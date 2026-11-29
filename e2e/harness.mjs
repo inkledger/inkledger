@@ -289,10 +289,7 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
     // clicks on markup with no handlers yet, which a slower machine (CI) shows at random. A page that is not
     // the app (no #root, or a page of its own such as outlook.html) is live as it loads; one whose app never
     // starts is the test's to find out.
-    const live = () =>
-      page
-        .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout: 15_000 })
-        .catch(() => {});
+    const live = () => untilLive(page);
     for (const name of ["goto", "reload"]) {
       const original = page[name].bind(page);
       page[name] = async (...args) => {
@@ -372,6 +369,15 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
     throw e;
   }
 }
+
+/**
+ * Waits until React has taken over the page (see `start`, which does it after each goto and reload of
+ * `page`): a page of another context or a new tab of the test's own is the test's to wait for.
+ */
+export const untilLive = p =>
+  p
+    .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout: 15_000 })
+    .catch(() => {});
 
 /** Runs `body` against a fresh app (see `start`), then asserts no page errors and stops it. */
 export async function withApp(opts, body) {

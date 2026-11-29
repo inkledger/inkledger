@@ -3,7 +3,7 @@
 // page opened later finds it, and the first answer closes it everywhere.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allDaySchedule, withApp } from "./harness.mjs";
+import { allDaySchedule, untilLive, withApp } from "./harness.mjs";
 
 let github = 0;
 const KEY = "acme/web#1";
@@ -83,7 +83,9 @@ test("a question asked while typing elsewhere waits in a banner, then opens once
     try {
       await page.goto(base + "/");
       await other.goto(base + "/issues");
-      const search = other.getByRole("searchbox").or(other.getByRole("textbox")).first();
+      await untilLive(other);
+      // The catalogue's own box, by name: "the first textbox" turns into another field (the timer's note) as the page fills in.
+      const search = other.getByRole("searchbox", { name: "Filter the local catalogue" });
       await search.click();
       await search.pressSequentially("safari");
       await page.getByRole("button", { name: `Stop and log time on ${KEY}` }).first().click();
