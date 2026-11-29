@@ -7,6 +7,7 @@
 //   pnpm ci:local                 HEAD
 //   pnpm ci:local -- --ref <rev>  another commit
 //   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
+//   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
 import { spawn, execFileSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,7 +84,7 @@ async function main() {
       job("audit", [["pnpm", ["audit", "--prod", "--audit-level=high"]]]),
     ]);
     if (!check) return false;
-    // The browser tests: every file, the two shards of CI side by side, one file at a time in each.
+    // The browser tests: every file, in shards side by side, one file at a time in each (as each CI machine runs them).
     const e2eEnv = {
       TZ: "UTC",
       PROVIDERS_READ_ONLY: "1",
@@ -95,9 +96,11 @@ async function main() {
       ...(flag("--no-throttle") ? {} : { E2E_CPU_THROTTLE: "4" }),
     };
     delete process.env.CHROMIUM; // the headless shell, as on CI
-    await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]]]);
-    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} 2)`, e2eEnv)]);
-    await Promise.all([shard(1), shard(2)]);
+    const shardsAt = args.indexOf("--shards");
+    const shards = shardsAt >= 0 ? Number(args[shardsAt + 1]) : 4;
+    await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]], ["node", ["scripts/e2e-shard.mjs", "--check", String(shards)]]]);
+    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, e2eEnv)]);
+    await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
     // After the browser tests, not beside them: on CI each job has its own machine.
     const appPort = await freePort();
     const forecastPort = await freePort();
