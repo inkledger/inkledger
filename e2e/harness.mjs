@@ -419,8 +419,15 @@ export const painted = (page, frames = 2) =>
 export const answered = (page, proc, match = () => true) =>
   page.waitForResponse(r => trpcProcs(r.url()).includes(proc) && match(r.request().postData() ?? ""));
 
-/** No API request of the page in flight (tracked from its start): what was sent has its answer. */
-export const apiIdle = page => until(() => page.__apiInFlight?.size ?? 0, n => n === 0);
+/**
+ * No API request of the page in flight (tracked from its start), the live event stream aside (always
+ * open): what was sent has its answer. Fails, never returns, when the page doesn't come to rest.
+ */
+export async function apiIdle(page, { timeout = 10_000 } = {}) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => !r.url().includes("/api/events")).length;
+  const left = await until(busy, n => n === 0, { timeout });
+  if (left !== 0) throw new Error(`apiIdle: ${left} API request(s) still in flight after ${timeout} ms`);
+}
 
 /** The current desk as stored (null while there is none). */
 export const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
