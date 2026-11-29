@@ -7,9 +7,49 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { start } from "./harness.mjs";
+import { apiIdle, painted, start, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
+
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
+}
 
 const KEY = generateKeyPairSync("ed25519");
 const PEM = KEY.publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -35,12 +75,9 @@ async function freshMap(page) {
   };
   await map.waitFor({ state: "attached", timeout: 20_000 });
   const from = (await read()).round;
-  for (let i = 0; i < 120; i++) {
-    const m = await read();
-    if (m.round >= from + 2) return { ...m, at: (x, y) => Number(m.v[Math.floor(y / m.step) * m.cols + Math.floor(x / m.step)]) };
-    await page.waitForTimeout(250);
-  }
-  throw new Error("no fresh importance map");
+  const m = await until(read, map => map.round >= from + 2, { timeout: 30_000 });
+  if (m.round < from + 2) throw new Error("no fresh importance map");
+  return { ...m, at: (x, y) => Number(m.v[Math.floor(y / m.step) * m.cols + Math.floor(x / m.step)]) };
 }
 
 const freeShare = m => Math.round((1000 * [...m.v].filter(d => d === "0").length) / m.v.length) / 10;
@@ -60,7 +97,7 @@ test("the Board's cards: the room between a card's title and its bottom row is f
     await page.goto(app.base + "/board");
     const card = page.locator("[draggable=true]").filter({ has: page.getByText("Test task number 2", { exact: true }) });
     await card.waitFor();
-    await page.waitForTimeout(500);
+    await atRest(page);
     await page.evaluate(() => {
       window.__inkLong = [];
       new PerformanceObserver(l => window.__inkLong.push(...l.getEntries().map(e => e.duration))).observe({ type: "longtask" });
@@ -84,7 +121,7 @@ test("the Board's cards: the room between a card's title and its bottom row is f
     for (const [name, path, ready] of [["dashboard", "/", "main h1"], ["issues", "/issues", "main h1"]]) {
       await page.goto(app.base + path);
       await page.locator(ready).first().waitFor();
-      await page.waitForTimeout(500);
+      await atRest(page);
       shares[name] = freeShare(await freshMap(page));
     }
     const long = await page.evaluate(() => window.__inkLong ?? []);
