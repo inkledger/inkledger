@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, painted, until, withApp } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, layerChip, openHistory, openPlanner, showAllNew, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
 
 const DAY = 86_400_000;
@@ -14,11 +14,7 @@ const DASHBOARD = { surfaceId: "dashboard", deviceClass: "desktop" };
 const SIDEBAR = { surfaceId: "shell-desktop", deviceClass: "desktop" };
 
 async function waitUntil(check, what, tries = 100) {
-  for (let i = 0; i < tries; i++) {
-    if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`timed out waiting for ${what}`);
+  if (!(await until(check, ok => ok, { timeout: tries * 100 }))) assert.fail(`timed out waiting for ${what}`);
 }
 
 const count = async (db, sql, ...params) => (await db.q(`SELECT count(*)::int AS n FROM ${sql}`, ...params))[0].n;
@@ -474,8 +470,7 @@ for (const viewport of [{ width: 1400, height: 900 }, { width: 320, height: 760 
       // As a person would: a block's controls are off while its last change is saved (Workspace keeps the
       // focus through it); on a loaded machine the save may still be on its way when the next key comes.
       const press = async (locator, key = "Enter") => {
-        await locator.waitFor();
-        for (let i = 0; i < 200 && !(await locator.isEnabled()); i++) await page.waitForTimeout(50);
+        await locator.and(page.locator(':not(:disabled):not([aria-disabled="true"])')).waitFor({ timeout: 10_000 });
         await locator.focus();
         await page.keyboard.press(key);
       };
@@ -566,7 +561,9 @@ test("#13 keyboard: a failed apply keeps the focus on the page's controls", asyn
     await page.getByRole("button", { name: "Apply layout", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelector('[role="alert"]')?.textContent);
-    await page.waitForTimeout(300);
+    // The page's controls back on after the failed save, the page drawn: where the keyboard is now stays.
+    await page.getByRole("button", { name: "Apply layout", exact: true }).and(page.locator(":enabled")).waitFor();
+    await painted(page);
     assert.notEqual(await focusedElement(page), "body");
   });
 });
@@ -580,7 +577,7 @@ test("#13 keyboard: discarding a draft keeps the focus on the page's controls", 
     await page.getByRole("button", { name: "Discard draft", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Apply layout", exact: true }).waitFor({ state: "detached" });
-    await page.waitForTimeout(300);
+    await painted(page);
     assert.notEqual(await focusedElement(page), "body");
   });
 });
@@ -598,15 +595,18 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     // Another tab on the Dashboard, its collector holding a batch it has not sent yet (it sends every 30 s or on leaving).
     const dashboard = await context.newPage();
     const beacons = [];
-    // Read on its way out (a beacon's body is not exposed on the request event), then let through untouched.
+    const answeredBeacons = [];
+    // Read on its way out (a beacon's body is not exposed on the request event), sent on untouched; noted once the server has answered it.
     await dashboard.route("**/api/trpc/flowMap.ingest*", async route => {
-      beacons.push(route.request().postDataBuffer()?.toString("utf8") ?? null);
-      await route.continue();
+      const body = route.request().postDataBuffer()?.toString("utf8") ?? null;
+      beacons.push(body);
+      const response = await route.fetch();
+      await route.fulfill({ response });
+      answeredBeacons.push(body);
     });
     await dashboard.goto(base + "/");
     await dashboard.getByRole("button", { name: "Customize dashboard", exact: true }).click();
     await dashboard.keyboard.press("Escape");
-    await dashboard.waitForTimeout(1_300);
     assert.equal(beacons.length, 0, "the batch is still queued");
 
     await studio.goto(`${base}/settings/workspace`);
@@ -631,13 +631,15 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     // The other tab leaves: its queued batch goes out now, after the deletion, and is refused. Leaving is its
     // pagehide, with the page still alive: a beacon sent while a page navigates away is sometimes cut off in
     // headless Chromium (net::ERR_ABORTED, seen 3 Nov), which made this step flaky under load.
+    // Queued all along, through everything the studio did: nothing went out before the tab left.
+    assert.equal(beacons.length, 0, "the batch was still queued when the tab left");
     await dashboard.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
     await waitUntil(() => beacons.length > 0, "the queued batch to be sent");
     // One batch per collecting page part (the sidebar has its own): the Dashboard's holds the click made before the deletion.
     const holdsClick = body => JSON.parse(body ?? "{}").json?.events.some(event => event.controlId === "dashboard.customize.open");
     await waitUntil(() => beacons.some(holdsClick), "the Dashboard's queued batch");
     const batch = beacons.find(holdsClick);
-    await dashboard.waitForTimeout(500);
+    await waitUntil(() => answeredBeacons.some(holdsClick), "the server's answer to the Dashboard's batch");
     assert.equal(await count(db, "workspace_flow_events"), 0, "a batch arriving after the deletion is not stored");
     const replayOff = await trpc(studio, "flowMap.ingest", batch);
     assert.equal(replayOff.body.result.data.json.received, 0, "refused while FlowMap is off");

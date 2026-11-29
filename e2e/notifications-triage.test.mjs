@@ -1,6 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeProcedures, withApp } from "./harness.mjs";
+import { fakeProcedures, painted, until as untilValue, withApp } from "./harness.mjs";
+
+/**
+ * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
+ * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
+ * always runs out its time.)
+ */
+async function apiQuiet(page) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
+  assert.equal(await untilValue(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
 
 // The notifications page (studio/notifications/design.md): one group per issue, categories and states
 // in the URL, the selected group read in the preview beside the list (over it on a narrow screen),
@@ -21,11 +31,22 @@ const pressed = async (page, key) => (await pick(page, key).getAttribute("aria-p
 const param = (page, name) => new URL(page.url()).searchParams.get(name);
 const scrollTop = page => page.evaluate(() => Math.max(document.getElementById("main")?.scrollTop ?? 0, scrollY));
 async function until(fn, what) {
-  for (let i = 0; i < 60; i++) {
-    if (await fn()) return;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  assert.fail(what);
+  if (!(await untilValue(fn, ok => ok, { timeout: 6_000 }))) assert.fail(what);
+}
+/** The scroll position once it has stopped moving: the same on two reads a painted frame apart. */
+async function scrollStill(page) {
+  let last = await scrollTop(page);
+  return untilValue(
+    async () => {
+      await painted(page);
+      const now = await scrollTop(page);
+      const still = now === last;
+      last = now;
+      return still ? now : null;
+    },
+    now => now !== null,
+    { timeout: 6_000 },
+  );
 }
 const count = async (db, sql, ...args) => (await db.q(sql, ...args))[0].n;
 
@@ -97,7 +118,10 @@ test("notifications: j / k, u, e, Esc and Enter from the keyboard", { timeout: 1
     await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NOT NULL")) === 1, "read once shown");
     await page.keyboard.press("u");
     await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL")) === 1, "u: unread again");
-    await page.waitForTimeout(500);
+    // The list read again after the change, drawn, and whatever its drawing sent answered: a read back would be stored by now.
+    await apiQuiet(page);
+    await painted(page);
+    await apiQuiet(page);
     assert.equal(await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL"), 1, "not read back while still shown");
     await page.keyboard.press("e");
     await until(() => pressed(page, "DEMO-102"), "e: done, on to the next");
@@ -118,8 +142,7 @@ test("notifications on a phone: the detail replaces the list, next / previous, B
     const target = pick(page, "DEMO-105");
     await target.scrollIntoViewIfNeeded();
     await page.mouse.wheel(0, 120);
-    await page.waitForTimeout(300);
-    const before = await scrollTop(page);
+    const before = await scrollStill(page);
     assert.ok(before > 100, `the list is scrolled (${before})`);
     await target.click();
     await until(async () => param(page, "detail") !== null, "the detail is an entry of its own");
@@ -133,8 +156,7 @@ test("notifications on a phone: the detail replaces the list, next / previous, B
     assert.equal(param(page, "detail"), null);
     await until(async () => Math.abs((await scrollTop(page)) - before) < 80, `about where it was (${before})`);
     // The browser's Back does the same, to the pixel.
-    await page.waitForTimeout(300);
-    const there = await scrollTop(page);
+    const there = await scrollStill(page);
     await pick(page, "DEMO-106").click();
     await preview.getByRole("heading", { name: "Test task number 6" }).first().waitFor();
     await page.goBack();

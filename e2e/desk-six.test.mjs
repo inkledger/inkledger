@@ -3,7 +3,15 @@
 // arrangement, Shift-click filling the sixth place (6/6), and six tabs on a 320 px phone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, storedDeskWhen, withApp } from "./harness.mjs";
+import { AXE, painted, settled, storedDeskWhen, until, withApp } from "./harness.mjs";
+
+/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
+async function inScheme(page, colorScheme) {
+  await page.emulateMedia({ colorScheme });
+  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+  await painted(page);
+  await settled(page);
+}
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -62,8 +70,7 @@ test("six: three columns over two rows at 1920×1080, no pane over another; 5 an
       await page.locator(`[data-desk-pane="1:DEMO-10${n}"][aria-current="true"]`).waitFor();
     }
     for (const colorScheme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.waitForTimeout(500);
+      await inScheme(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with six panes, ${colorScheme}`);
     }
   }));
@@ -87,7 +94,9 @@ test("six: a five-pane arrangement from the Layout picker keeps an empty slot; t
     await page.getByRole("button", { name: "Layout" }).click();
     await page.getByRole("button", { name: "Three above two", exact: true }).click();
     await page.keyboard.press("Escape");
-    await page.waitForTimeout(300);
+    await page.getByRole("button", { name: "Layout", expanded: false }).waitFor();
+    await painted(page);
+    await settled(page);
     shown = await assertTiled(page);
     const top = shown.slice(0, 3), bottom = shown.slice(3);
     assert.ok(top.every(box => Math.abs(box.top - top[0].top) < 2) && bottom.every(box => Math.abs(box.top - bottom[0].top) < 2), "two rows");
@@ -137,16 +146,11 @@ test("six on a phone: six tabs at 320 px scroll in their row, the page never sid
     await tabs.getByRole("tab", { name: "DEMO-106", selected: true }).waitFor();
     await page.locator('[data-desk-pane="1:DEMO-106"]').getByText("Test task number 6").first().waitFor();
     // It scrolls into view smoothly: read once the scroll has settled (a busy machine takes longer).
-    let box = await last.boundingBox();
-    for (let i = 0; i < 40 && !(box.x >= 0 && box.x + box.width <= 320); i++) {
-      await page.waitForTimeout(50);
-      box = await last.boundingBox();
-    }
+    const box = await until(() => last.boundingBox(), b => b.x >= 0 && b.x + b.width <= 320, { timeout: 2_000 });
     assert.ok(box.x >= 0 && box.x + box.width <= 320, `the last tab is in view: ${JSON.stringify(box)}`);
     assert.ok((await over()) <= 0, `still no sideways scroll (${await over()}px)`);
     for (const colorScheme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.waitForTimeout(500);
+      await inScheme(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with six tabs, ${colorScheme}`);
     }
   }));

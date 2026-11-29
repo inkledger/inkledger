@@ -4,7 +4,15 @@
 // from a list or the board; several picked in Issues opened together.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, storedDeskWhen, withApp } from "./harness.mjs";
+import { AXE, painted, settled, storedDeskWhen, withApp } from "./harness.mjs";
+
+/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
+async function inScheme(page, colorScheme) {
+  await page.emulateMedia({ colorScheme });
+  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+  await painted(page);
+  await settled(page);
+}
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -134,8 +142,7 @@ test("desk flow: Alt+Shift+→ on an issue page, then the Layout button's slots;
     const slots = page.getByRole("group", { name: "Places on the desk for DEMO-103" });
     await slots.waitFor();
     for (const colorScheme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.waitForTimeout(300);
+      await inScheme(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with the Layout popover, ${colorScheme}`);
     }
     // One Tab stop: the arrows go from slot to slot.
@@ -267,22 +274,26 @@ test("desk flow: x picks rows in Issues, Open on desk opens them together; seven
 
 test("desk flow on a phone: a long press on the title opens the places in a sheet; one opens the desk", () =>
   withApp({ viewport: { width: 390, height: 844 } }, async ({ page, base, db }) => {
+    // The press is timed on the page's clock (useLongPress: 500 ms), stepped here.
+    await page.clock.install();
     await openIssue(page, base, "DEMO-101", "Test task number 1");
     const title = page.getByRole("heading", { level: 1, name: "Test task number 1" });
     const box = await title.boundingBox();
     // A short tap is no press.
     await page.mouse.move(box.x + 20, box.y + box.height / 2);
     await page.mouse.down();
-    await page.waitForTimeout(150);
+    await page.clock.runFor(150);
     await page.mouse.up();
-    await page.waitForTimeout(600);
+    // Well past the press's time: the tap opened nothing.
+    await page.clock.runFor(600);
+    await painted(page);
     assert.equal(await page.getByRole("dialog").count(), 0);
     await page.mouse.down();
-    await page.waitForTimeout(700);
+    await page.clock.runFor(500);
     await page.mouse.up();
     const sheet = page.getByRole("dialog", { name: "Open DEMO-101 on the desk" });
     await sheet.waitFor();
-    await page.waitForTimeout(400);
+    await settled(page);
     assert.deepEqual(await axeViolations(page), [], "axe with the sheet open");
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(over <= 0, `no sideways scroll (${over}px)`);
@@ -318,8 +329,7 @@ test("desk flow: an empty slot is named, stays inside its place with a long titl
     });
     assert.deepEqual(spill, { scroll: 0, past: [] }, "nothing in the empty slot reaches past its right edge");
     for (const colorScheme of ["light", "dark"]) {
-      await page.emulateMedia({ colorScheme });
-      await page.waitForTimeout(400);
+      await inScheme(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe on the empty slot, ${colorScheme}`);
     }
     await slot.getByRole("button", { name: "Close this empty slot" }).click();

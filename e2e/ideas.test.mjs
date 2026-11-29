@@ -2,7 +2,7 @@
 // (Ready is earned), the palette's "New idea", and the page and its sheet at 320 px.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { trpcProcs, withApp } from "./harness.mjs";
+import { trpcProcs, until, withApp } from "./harness.mjs";
 
 const SEVEN = ["1) Bucket of its own in the add-in", "2) A record of purchases", "3. Keep what deleted mails showed", "- Notes in folders", "* Why the build is red", "4) A waiting room for ideas", "[ ] Estimates from my history"].join("\n");
 const column = (page, name) => page.getByRole("region", { name, exact: true });
@@ -59,8 +59,8 @@ test("ideas move by drag and by keyboard, and Ready is earned", () =>
       await page.getByRole("menuitem", { name: "Move to" }).click();
       await page.getByRole("menuitem", { name: "Discarded" }).click();
       await page.getByRole("status").filter({ hasText: "Key me: now in Discarded" }).waitFor({ state: "attached" });
-      for (let i = 0; i < 50 && (await db.q("SELECT state FROM ideas WHERE title = 'Key me'"))[0].state !== "discarded"; i++) await new Promise(r => setTimeout(r, 100));
-      assert.equal((await db.q("SELECT state FROM ideas WHERE title = 'Key me'"))[0].state, "discarded");
+      const keyMe = await until(async () => (await db.q("SELECT state FROM ideas WHERE title = 'Key me'"))[0].state, s => s === "discarded", { timeout: 5_000 });
+      assert.equal(keyMe, "discarded");
       // And Alt+→ on a focused card: the next column.
       await column(page, "Refining").getByRole("listitem", { name: "Drag me" }).focus();
       await page.keyboard.press("Alt+ArrowLeft");
@@ -79,8 +79,8 @@ test("ideas from the command palette", () =>
     await dialog.getByRole("textbox", { name: "New ideas" }).fill("From anywhere");
     await page.keyboard.press("ControlOrMeta+Enter");
     await dialog.waitFor({ state: "detached" });
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM ideas"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
-    assert.deepEqual(await db.q("SELECT title, state FROM ideas"), [{ title: "From anywhere", state: "raw" }]);
+    const stored = await until(() => db.q("SELECT title, state FROM ideas"), rows => rows.length > 0, { timeout: 5_000 });
+    assert.deepEqual(stored, [{ title: "From anywhere", state: "raw" }]);
     // And "Ideas" goes to the page, where it is.
     await page.keyboard.press("ControlOrMeta+k");
     await page.getByRole("dialog", { name: "Search" }).getByRole("combobox").fill("Ideas");
@@ -162,8 +162,8 @@ test("an idea becomes a Jira issue through the usual dialog", () =>
       await dialog.getByRole("button", { name: "Create issue" }).click();
       await page.waitForURL(/DEMO-101/);
       assert.equal(sent.at(-1).body, "Users ask for it.\n\nDone when…\n- A CSV with every column\n\nDecisions taken\n- Which separator? → Semicolon");
-      for (let i = 0; i < 50 && (await db.q("SELECT state FROM ideas"))[0].state !== "promoted"; i++) await new Promise(r => setTimeout(r, 100));
-      assert.deepEqual(await db.q("SELECT state, promoted_issue_key, promoted_connection_id FROM ideas"), [{ state: "promoted", promoted_issue_key: "DEMO-101", promoted_connection_id: 1 }]);
+      const promoted = await until(() => db.q("SELECT state, promoted_issue_key, promoted_connection_id FROM ideas"), rows => rows[0].state === "promoted", { timeout: 5_000 });
+      assert.deepEqual(promoted, [{ state: "promoted", promoted_issue_key: "DEMO-101", promoted_connection_id: 1 }]);
       // The issue page has nothing in triage; the idea sits under "Became an issue" with its key.
       assert.equal(await page.getByText("In triage").count(), 0);
       await page.goto(base + "/ideas");
@@ -241,13 +241,13 @@ test("a suggestion is used field by field", () =>
       await criteria.getByText("The range says how many issues it is based on").waitFor();
       await panel.getByText("Used").first().waitFor();
       assert.equal(await sheet.getByRole("textbox", { name: "Title" }).inputValue(), "Estimates");
-      await page.waitForTimeout(300);
-      const saved = JSON.parse((await db.q("SELECT acceptance FROM ideas WHERE title = 'Estimates'"))[0].acceptance);
-      assert.deepEqual(saved.map(c => c.text), ["The issue page shows a range", "The range says how many issues it is based on"]);
+      const criteriaSaved = ["The issue page shows a range", "The range says how many issues it is based on"];
+      const saved = await until(async () => JSON.parse((await db.q("SELECT acceptance FROM ideas WHERE title = 'Estimates'"))[0].acceptance).map(c => c.text), texts => JSON.stringify(texts) === JSON.stringify(criteriaSaved));
+      assert.deepEqual(saved, criteriaSaved);
       // Out of scope goes under the problem; the split makes new ideas, with Undo.
       await panel.getByRole("button", { name: "Use the suggested Out of scope" }).click();
-      await page.waitForTimeout(300);
-      assert.match((await db.q("SELECT body FROM ideas WHERE title = 'Estimates'"))[0].body, /^Rough\.\n\nOut of scope:\n- Team estimates$/);
+      const outOfScope = /^Rough\.\n\nOut of scope:\n- Team estimates$/;
+      assert.match(await until(async () => (await db.q("SELECT body FROM ideas WHERE title = 'Estimates'"))[0].body, body => outOfScope.test(body)), outOfScope);
       await panel.getByRole("button", { name: "Use the suggested Split into ideas" }).click();
       await page.getByText("2 new ideas in Raw").waitFor();
       assert.equal((await db.q("SELECT count(*)::int AS n FROM ideas WHERE title IN ('Range on the issue page', 'Accuracy in Reports') AND deleted_at IS NULL"))[0].n, 2);
@@ -268,14 +268,7 @@ test("a field still being typed in is saved when the sheet closes by Escape", ()
       },
     },
     async ({ page, base, db }) => {
-      const until = async (sql, ok) => {
-        for (let i = 0; i < 30; i++) {
-          const [r] = await db.q(sql);
-          if (ok(r)) return;
-          await page.waitForTimeout(100);
-        }
-        assert.fail(`never: ${sql}`);
-      };
+      const stored = async (sql, ok) => assert.ok(ok(await until(async () => (await db.q(sql))[0], ok, { timeout: 3_000 })), `never: ${sql}`);
       await page.goto(base + "/ideas");
       await page.getByRole("radio", { name: "Columns" }).click();
       const sheet = page.getByRole("dialog");
@@ -286,11 +279,11 @@ test("a field still being typed in is saved when the sheet closes by Escape", ()
         await sheet.waitFor({ state: "detached" });
       };
       await typeAndEscape("Open Draft", "Title", "Renamed");
-      await until("SELECT title FROM ideas", r => r.title === "Renamed");
+      await stored("SELECT title FROM ideas", r => r.title === "Renamed");
       await typeAndEscape("Open Renamed", "Problem", "New.");
-      await until("SELECT body FROM ideas", r => r.body === "New.");
+      await stored("SELECT body FROM ideas", r => r.body === "New.");
       await typeAndEscape("Open Renamed", "Answer: Who asked", "Anna");
-      await until("SELECT questions FROM ideas", r => JSON.parse(r.questions)[0].answer === "Anna");
+      await stored("SELECT questions FROM ideas", r => JSON.parse(r.questions)[0].answer === "Anna");
     },
   ));
 
@@ -353,8 +346,8 @@ test("an idea takes pictures (added, or pasted on a phone's picker) and links, s
       const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
       const [chooser] = await Promise.all([page.waitForEvent("filechooser"), sheet.getByRole("button", { name: "Add image" }).click()]);
       await chooser.setFiles({ name: "shelf.png", mimeType: "image/png", buffer: png });
-      for (let i = 0; i < 50 && !/idea-file:\d+/.test((await db.q("SELECT body FROM ideas"))[0].body); i++) await new Promise(r => setTimeout(r, 100));
-      assert.match((await db.q("SELECT body FROM ideas"))[0].body, /^See \[the spec\]\(https:\/\/example\.com\/spec\)\.\n!\[shelf\.png\]\(idea-file:\d+\)\n$/);
+      const body = await until(async () => (await db.q("SELECT body FROM ideas"))[0].body, b => /idea-file:\d+/.test(b), { timeout: 5_000 });
+      assert.match(body, /^See \[the spec\]\(https:\/\/example\.com\/spec\)\.\n!\[shelf\.png\]\(idea-file:\d+\)\n$/);
       await sheet.getByRole("radio", { name: "Preview" }).click();
       const img = sheet.getByRole("img", { name: "shelf.png" });
       await img.waitFor();

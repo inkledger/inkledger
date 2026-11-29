@@ -3,7 +3,7 @@
 // fields (phones). The holes follow the day's own hours; a closed week can't change.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, dayKey, lastWorkday, withApp } from "./harness.mjs";
+import { AXE, dayKey, lastWorkday, settled, until, withApp } from "./harness.mjs";
 
 /** The last working day: no worklogs, its holes whole (9–13 and 14–18 with lunch). */
 const day = () => dayKey(lastWorkday());
@@ -32,7 +32,7 @@ test("a click on the timeline never edits; in edit mode the break moves by drag 
     await brk.waitFor();
     // Keyboard: in edit mode on the break; no serious accessibility violation there (target sizes included).
     assert.match((await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))) ?? "", /^Break 13:00–14:00/);
-    await page.waitForTimeout(400);
+    await settled(page);
     await page.evaluate(AXE);
     const violations = await page.evaluate(async () =>
       (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations
@@ -98,8 +98,7 @@ test("removing the break asks: keep the target (end at 17:00) or the hours; Undo
     await page.getByRole("button", { name: /^Log missing time from 09:00 to 17:00/ }).waitFor();
 
     await page.getByRole("button", { name: "Undo" }).click();
-    for (let i = 0; i < 50 && (await own(db, key)); i++) await page.waitForTimeout(100);
-    assert.equal(await own(db, key), null, "back to the week's hours");
+    assert.equal(await until(() => own(db, key), hours => !hours, { timeout: 5_000 }), null, "back to the week's hours");
     await page.getByRole("button", { name: /^Log missing time from 14:00 to 18:00/ }).waitFor();
   }));
 
@@ -282,8 +281,7 @@ test("away in the afternoon: \"It was my break\" makes it the day's break and ta
     const dialog = await awayAtThree(app);
     await dialog.getByRole("button", { name: "It was my break" }).click();
     await dialog.waitFor({ state: "detached" });
-    for (let i = 0; i < 50 && !(await own(db, day())); i++) await page.waitForTimeout(100);
-    assert.deepEqual((await own(db, day()))?.breaks, [{ start: "15:00", end: "16:00" }], "lunch moved to the time away");
+    assert.deepEqual((await until(() => own(db, day()), hours => !!hours, { timeout: 5_000 }))?.breaks, [{ start: "15:00", end: "16:00" }], "lunch moved to the time away");
     const [timer] = await db.q("SELECT started_at FROM timers WHERE issue_key = 'DEMO-101'");
     assert.ok(Number(timer.started_at) >= now - 2 * 3_600_000 - 60_000, "the hour away left the timer");
   });
