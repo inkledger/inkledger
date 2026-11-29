@@ -182,7 +182,7 @@ function PaletteBody({ open, typed, setTyped, query, onSelected }: {
   const timerEntries = useTimerEntries(close);
   const issueView = (i: { key: string; summary: string; favorite?: number }) => (
     <>
-      <span className="mr-2 text-caption text-muted-foreground">{i.key}</span>
+      <span className="mr-2 truncate text-caption text-muted-foreground">{i.key}</span>
       <span className="truncate">{i.summary}</span>
       {i.favorite === 1 && (
         <span className="ml-2 text-warning" aria-label={t("ui.palette.favorite")}>
@@ -363,7 +363,7 @@ function PaletteBody({ open, typed, setTyped, query, onSelected }: {
       label={t("ui.palette.title")}
       empty={t("ui.palette.empty")}
       footer={
-        <div className="flex items-center gap-4 border-t px-3 py-2 text-caption text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-2 text-caption text-muted-foreground">
           <span className="flex items-center gap-1">
             <Kbd className="px-1">↑</Kbd>
             <Kbd className="px-1">↓</Kbd> {t("ui.palette.navigate")}
