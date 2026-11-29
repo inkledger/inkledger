@@ -181,6 +181,10 @@ test("a teammate is asked about an issue, reads and answers live; nobody else re
           // At 320 px the chat fits: nothing scrolls sideways.
           await giulia.setViewportSize({ width: 320, height: 720 });
           // Narrow, the list again (the chat picked beside it is the selection); opened, it replaces the list.
+          // Opened from the list scrolled down: the window goes back to its top only after the chat was fitted.
+          await giulia.waitForFunction(() => document.scrollingElement.scrollHeight > innerHeight);
+          await giulia.evaluate(() => scrollTo(0, document.scrollingElement.scrollHeight));
+          assert.ok(await giulia.evaluate(() => scrollY > 0), "the list scrolled down");
           await row.click();
           await herThread.getByText("Yes, since Monday").waitFor();
           await herThread.getByRole("textbox", { name: "Message" }).waitFor();
