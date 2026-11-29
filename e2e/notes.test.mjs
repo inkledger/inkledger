@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start } from "./harness.mjs";
+import { apiIdle, painted, start, trpcProcs, until } from "./harness.mjs";
 
 async function withApp(options, body) {
   const app = await start(options);
@@ -14,15 +14,16 @@ async function withApp(options, body) {
 
 async function waitFor(check, message = "condition") {
   let last;
-  for (let i = 0; i < 80; i++) {
+  const attempt = async () => {
     try {
-      const value = await check();
-      if (value) return value;
+      return await check();
     } catch (error) {
       last = error;
+      return undefined;
     }
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
+  };
+  const value = await until(attempt, Boolean, { timeout: 8_000 });
+  if (value) return value;
   throw last ?? new Error(`Timed out waiting for ${message}`);
 }
 
@@ -640,6 +641,10 @@ test("moving: drag into a folder or beside a row, never a folder into a note, Mo
         return { x: box.width / 2, y: box.height / 2 };
       };
 
+      // Every move the page sends.
+      const moves = [];
+      page.on("request", r => r.url().includes("/api/trpc/") && trpcProcs(r.url()).includes("notes.move") && moves.push(r.url()));
+
       // Into a folder: dropped on its middle; Undo puts it back.
       await item("Loose").dragTo(item("Beta, Folder"), { targetPosition: await middle(item("Beta, Folder")) });
       await waitFor(async () => (await parentOf("Loose")) === "00000000-0000-4000-8000-0000000000b2", "dropped into Beta");
@@ -651,9 +656,14 @@ test("moving: drag into a folder or beside a row, never a folder into a note, Mo
       await item("Beta, Folder").dragTo(alpha, { targetPosition: { x: 40, y: 2 } });
       await waitFor(async () => (await rootOrder()).join() === "Beta,Alpha,Loose", "Beta before Alpha");
 
-      // A folder never goes inside a note: nothing happens.
+      // A folder never goes inside a note: nothing happens. Nothing is sent: a frame after the drop, no move is
+      // on its way, and the move that follows (Move to… below) still finds Alpha where it was.
+      const movesBefore = moves.length;
+      assert.ok(movesBefore > 0, "the drops above were sent as moves");
       await item("Alpha, Folder").dragTo(item("Loose"), { targetPosition: await middle(item("Loose")) });
-      await page.waitForTimeout(300);
+      await painted(page);
+      await apiIdle(page);
+      assert.equal(moves.length, movesBefore, "no move sent");
       assert.equal(await parentOf("Alpha"), null);
 
       // Move to…, by search, with its path.
@@ -665,6 +675,7 @@ test("moving: drag into a folder or beside a row, never a folder into a note, Mo
       assert.equal(await dialog.getByRole("option", { name: "Beta", exact: true }).count(), 0, "search narrows the places");
       await dialog.getByRole("button", { name: "Move note" }).click();
       await waitFor(async () => (await parentOf("Loose")) === "00000000-0000-4000-8000-0000000000b1", "moved into Alpha");
+      assert.equal(await parentOf("Alpha"), null, "the refused drop never landed later");
       // The newest toast's Undo (an earlier move's may still show below it).
       await page.getByRole("button", { name: "Undo" }).first().click();
       await waitFor(async () => (await parentOf("Loose")) === null, "undone again");

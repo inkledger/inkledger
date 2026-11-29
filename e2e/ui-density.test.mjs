@@ -1,7 +1,62 @@
 // UI density audit (docs/work/ui-density.md): regressions found by the measured audit (B0) and fixed in BF0.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { holdRoute, lastWorkday, withApp } from "./harness.mjs";
+import { apiIdle, holdRoute, lastWorkday, painted, until, withApp } from "./harness.mjs";
+
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
+}
+
+/** The page's scrolling has come to a stop: the window and every scroller hold still for three frames. */
+const scrollStill = page =>
+  page.evaluate(() => new Promise(done => {
+    const at = () => [scrollX, scrollY, ...[...document.querySelectorAll("*")].filter(el => el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth).map(el => `${el.scrollTop},${el.scrollLeft}`)].join();
+    let last = "", same = 0, frames = 0;
+    const tick = () => {
+      const now = at();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      // Never still is the assertions' to report (at most 240 frames).
+      if (same >= 3 || ++frames > 240) done(); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
 
 /** A running timer and three favourites: the sidebar at its fullest. */
 async function fullSidebar(db) {
@@ -15,7 +70,7 @@ async function fullSidebar(db) {
 
 const ready = async page => {
   await page.locator("[data-surface-stage]").waitFor();
-  await page.waitForTimeout(800);
+  await atRest(page);
 };
 
 test("the quick stats card carries the Dashboard's anchor on the Dashboard alone", async () => {
@@ -105,12 +160,9 @@ async function flowEvents(db) {
 }
 
 async function waitForEvent(db, match) {
-  for (let i = 0; i < 100; i++) {
-    const found = (await flowEvents(db)).find(match);
-    if (found) return found;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`no such event: ${match}`);
+  const found = (await until(() => flowEvents(db), events => events.some(match), { timeout: 10_000 })).find(match);
+  if (!found) assert.fail(`no such event: ${match}`);
+  return found;
 }
 
 /** An hour logged today: Reports then shows its detail and its grouping. */
@@ -135,8 +187,11 @@ test("FlowMap counts the observed pages as their own, and hotkeys as keyboard us
     // A hotkey: "t" stands for the sidebar's Start timer, used from the keyboard.
     await page.locator("main").click({ position: { x: 5, y: 5 } });
     await page.keyboard.press("t");
-    await page.waitForTimeout(400);
+    // What "t" opens: the quick start, then closed again.
+    const quickStart = page.getByPlaceholder("Start timer on… (key or title)");
+    await quickStart.waitFor();
     await page.keyboard.press("Escape");
+    await quickStart.waitFor({ state: "detached" });
     // What leaving the page does (pagehide: every collector sends its queue), with the page still alive: a beacon
     // sent while the page navigates away is sometimes cut off in headless Chromium (net::ERR_ABORTED).
     const sent = page.waitForResponse(response => response.url().includes("flowMap.ingest"));
@@ -175,9 +230,22 @@ test("the row chosen with the keyboard is never left under the sticky header and
     await page.locator("main tbody tr").nth(10).waitFor();
     await page.locator("main").click({ position: { x: 5, y: 200 } });
     const covered = [];
+    const SELECTED = "main [data-issue-id][aria-selected=true], main [data-issue-id][data-selected=true]";
     const step = async key => {
+      // The row selected now, and whether the key has a row to go to from it.
+      const was = await page.evaluate(([sel, down]) => {
+        const row = document.querySelector(sel);
+        if (!row) return { id: null, moves: down };
+        // The rows of the same list as the selected one (the table and the cards both carry the selection).
+        const rows = [...document.querySelectorAll("main [data-issue-id]")].filter(r => r.tagName === row.tagName);
+        const at = rows.indexOf(row);
+        return { id: row.getAttribute("data-issue-id"), moves: down ? at < rows.length - 1 : at > 0 };
+      }, [SELECTED, key === "j"]);
       await page.keyboard.press(key);
-      await page.waitForTimeout(120);
+      // The selection moved, where it can, and the list scrolled to it.
+      if (was.moves) await page.waitForFunction(([sel, id]) => (document.querySelector(sel)?.getAttribute("data-issue-id") ?? null) !== id, [SELECTED, was.id]);
+      else await painted(page);
+      await scrollStill(page);
       const r = await page.evaluate(() => {
         const row = document.querySelector("main [data-issue-id][aria-selected=true], main [data-issue-id][data-selected=true]");
         if (!row) return null;
@@ -202,8 +270,12 @@ test("another week loading never shows as an empty week, nor as days under goal"
     await page.getByRole("heading", { name: "Days" }).waitFor();
     // The next week's worklogs held back: what the page shows meanwhile.
     const held = await holdRoute(page, url => url.pathname.includes("worklogs.list"));
+    const asked = page.waitForRequest(r => new URL(r.url()).pathname.includes("worklogs.list"));
     await page.getByRole("button", { name: /^Next/ }).first().click();
-    await page.waitForTimeout(600);
+    // The next week asked for and held: what the page draws meanwhile.
+    await asked;
+    await page.locator('main [aria-busy="true"]').first().waitFor();
+    await painted(page);
     const meanwhile = await page.evaluate(() => ({
       empty: /No time this week/.test(document.querySelector("main")?.innerText ?? ""),
       busy: document.querySelectorAll('main [aria-busy="true"]').length,

@@ -6,29 +6,64 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { holdRoute, start, startTimer, trpcProcs, withApp } from "./harness.mjs";
+import { apiIdle, holdRoute, painted, start, startTimer, trpcProcs, until, withApp } from "./harness.mjs";
 import { layerChip } from "./workspace-helpers.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
-const STUDIO_VIEWPORT = { width: 1280, height: 1400 };
-
-/** Until the page has started no request for a while: a late one would still be seen (polls never block it). */
-async function quiet(page, ms = 700) {
-  let last = Date.now();
-  const seen = () => { last = Date.now(); };
-  page.on("request", seen);
-  const deadline = Date.now() + 10_000;
-  while (Date.now() - last < ms && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
-  page.off("request", seen);
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
 }
 
+/** A page the harness did not open (another context): its API requests in flight, for apiIdle. */
+function tracked(page) {
+  page.__apiInFlight = new Set();
+  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
+  return page;
+}
+
+const STUDIO_VIEWPORT = { width: 1280, height: 1400 };
+
+
 async function waitUntil(check, what, tries = 100) {
-  for (let i = 0; i < tries; i++) {
-    if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`timed out waiting for ${what}`);
+  if (!(await until(check, Boolean, { timeout: tries * 100 }))) assert.fail(`timed out waiting for ${what}`);
 }
 
 const count = async (db, table, where = "true") => (await db.q(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`))[0].n;
@@ -51,7 +86,7 @@ test("E2E #7: applying while a field holds typed text and a timer runs defers ac
     await input.fill("half a thought");
     hold.release();
     await waitUntil(async () => await count(db, "workspace_revisions", "status = 'committed'") === 1, "the commit");
-    await quiet(page);
+    await atRest(page);
     // DEFER: the tab still presents the layout it had; the saved one is committed, not shown.
     const [presented] = await db.q("SELECT status, presented_descriptor::json->>'sourceActiveRevision' AS source FROM workspace_presentations WHERE surface_id = 'dashboard'");
     assert.equal(presented.source, "default", "the open tab was not swapped while typing");
@@ -79,7 +114,7 @@ test("C-02: app keyboard shortcuts on the Dashboard and in the Studio never chan
     for (const path of ["/", "/settings/workspace"]) {
       await page.goto(base + path);
       await page.locator("main").first().waitFor();
-      await quiet(page);
+      await atRest(page);
       for (const key of keys) {
         // Alt+arrows go back and forward on their own: going back to the page may race the browser getting there first.
         if (new URL(page.url()).pathname !== path) await page.goto(base + path).catch(error => { if (!/interrupted by another navigation/.test(String(error))) throw error; });
@@ -94,7 +129,7 @@ test("C-02: app keyboard shortcuts on the Dashboard and in the Studio never chan
         await page.locator('[data-anchor="dashboard.activity"]').getByRole("button", { name: /^More for / }).focus();
         for (const key of ["Delete", "Backspace", "h", "Control+z", "Enter", "Escape", "Escape"]) await page.keyboard.press(key);
       }
-      await quiet(page);
+      await atRest(page);
     }
     assert.equal(await count(db, "workspace_revisions"), 0, "no revision");
     assert.equal(await count(db, "workspace_drafts"), 0, "no draft");
@@ -112,7 +147,7 @@ test("T-03: a layout is not committed while the code that draws its page cannot 
     await page.getByText(/Preview, not applied yet/).waitFor();
     await page.getByRole("button", { name: "Apply layout", exact: true }).click();
     await page.getByRole("alert").filter({ hasText: /./ }).first().waitFor();
-    await quiet(page);
+    await atRest(page);
     assert.equal(await count(db, "workspace_revisions"), 0, "nothing committed without the Dashboard's code");
     assert.equal(await count(db, "workspace_prepared"), 0, "not even prepared");
     assert.equal(await page.evaluate(() => window.__samePage === true), true, "the page was not reloaded under the user");
@@ -130,13 +165,13 @@ test("T-03: a layout is not committed while the code that draws its page cannot 
 async function hideEverything(page, scopeName) {
   await page.getByRole("radio", { name: scopeName, exact: true }).click();
   await page.locator("[data-anchor]").first().waitFor();
-  await quiet(page);
+  await atRest(page);
   for (;;) {
     const shown = page.getByRole("button", { name: /^Show /, pressed: true }).and(page.locator(":not([disabled])"));
     if (await shown.count() === 0) break;
     await shown.first().click();
     await page.getByText(/Preview, not applied yet/).waitFor();
-    await quiet(page, 300);
+    await atRest(page);
   }
   if (await page.getByRole("button", { name: "Apply layout", exact: true }).count() === 0) return;
   await page.getByRole("button", { name: "Apply layout", exact: true }).click();
@@ -154,7 +189,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await page.setViewportSize(viewport);
       await page.goto(base + "/");
       await page.locator("main").first().waitFor();
-      await quiet(page);
+      await atRest(page);
       // The running timer can still be paused, from where the app shows it.
       await page.getByRole("button", { name: "Pause timer DEMO-101" }).filter({ visible: true }).first().waitFor();
       // The way back: from the page as it is now, by clicks alone, to the editor and its reset.
@@ -228,7 +263,7 @@ test("X-01: with reduced motion nothing animates: a Studio drag, switching the p
     }
     await page.goto(`${base}/settings/workspace`);
     await page.locator("[data-layout-canvas]").waitFor();
-    await quiet(page);
+    await atRest(page);
     await watchMotion(page);
     // Use on, another period, the pop-ups unfolded: each change is there at once, nothing slides or fades.
     await layerChip(page, "Use").click();
@@ -238,13 +273,14 @@ test("X-01: with reduced motion nothing animates: a Studio drag, switching the p
     await page.getByRole("option").last().click();
     await customize.getByText("Customize dashboard: 3 uses", { exact: true }).waitFor({ state: "attached" });
     await page.getByRole("button", { name: "Pop-ups (open over the page)", exact: true }).click();
-    await page.waitForTimeout(400);
+    await page.getByRole("button", { name: "Pop-ups (open over the page)", exact: true, expanded: true }).waitFor();
+    await painted(page);
     // A drag, its drop, and the activation of what it changed.
     await dragBlock(page, page.locator('[data-anchor="dashboard.activity"]'), page.locator('[data-drop-area="dashboard.secondary"]'));
     await page.getByText(/Preview, not applied yet/).waitFor();
     await page.getByRole("button", { name: "Apply layout", exact: true }).click();
     await page.getByText(/Preview, not applied yet/).waitFor({ state: "detached" });
-    await quiet(page);
+    await atRest(page);
     assert.deepEqual(await page.evaluate(() => { cancelAnimationFrame(window.__motionFrame); return [...new Set(window.__motion)]; }), []);
   }));
 
@@ -272,7 +308,7 @@ for (const state of ["pendingActivation", "activationUncertain"]) {
       assert.equal(served.includes("dashboard.activity"), false, "the saved layout, not the one the pending tab still shows");
       assert.deepEqual(await rows(), tabBefore, "rendering on the server claims no presentation for any tab");
       // A new load of the page: what first paints is what stays once the app has taken over.
-      const fresh = await context.newPage();
+      const fresh = tracked(await context.newPage());
       const consoleErrors = [];
       fresh.on("console", message => { if (message.type() === "error" && !/Failed to load resource/.test(message.text())) consoleErrors.push(message.text()); });
       await fresh.addInitScript(() => {
@@ -286,7 +322,7 @@ for (const state of ["pendingActivation", "activationUncertain"]) {
       });
       await fresh.goto(base + "/");
       await fresh.getByRole("button", { name: "Log time", exact: true }).first().waitFor();
-      await quiet(fresh);
+      await atRest(fresh);
       const hydrated = await fresh.evaluate(() => [...document.querySelectorAll("section[data-workspace-anchor]")].map(section => section.getAttribute("data-workspace-anchor")));
       assert.deepEqual(await fresh.evaluate(() => window.__painted), served, "first paint is the server's page");
       assert.deepEqual(hydrated, served, "and stays so once hydrated");
@@ -338,7 +374,7 @@ test("A-03 / integration #18: a block whose code is refused or unknown draws onl
     const { page, base, db } = app;
     await page.goto(base + "/");
     await page.getByRole("button", { name: "Log time", exact: true }).first().waitFor();
-    await quiet(page);
+    await atRest(page);
     // The refused renderer: nothing of it runs or shows, its desk stays hidden (the slot's declared fallback).
     assert.notEqual(await page.title(), "pwned");
     assert.equal(await page.getByTestId("module-widget").count(), 0);

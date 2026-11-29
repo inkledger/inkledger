@@ -5,7 +5,7 @@
 // and its week's status travel in one batch, so none shows: this pins it.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayKey, nearMidnight, start, withApp } from "./harness.mjs";
+import { dayKey, holdRoute, nearMidnight, start, until, withApp } from "./harness.mjs";
 
 /** Monday of last week, as the Dashboard's `from`: past, and the next day in the same week. */
 function lastMonday() {
@@ -68,12 +68,7 @@ test("a stopped timer left for later stays on the timeline, keeps what was typed
 
     const block = page.getByRole("button", { name: /^DEMO-101, .* tracked and not logged yet: log it$/ }).first();
     await block.waitFor();
-    for (let i = 0; i < 50; i++) {
-      const [row] = await db.q("SELECT state, note FROM timers WHERE issue_key = 'DEMO-101'");
-      if (row?.note) break;
-      await new Promise(r => setTimeout(r, 100));
-    }
-    const [row] = await db.q("SELECT state, note FROM timers WHERE issue_key = 'DEMO-101'");
+    const [row] = await until(() => db.q("SELECT state, note FROM timers WHERE issue_key = 'DEMO-101'"), ([r]) => !!r?.note, { timeout: 5_000 });
     assert.deepEqual(row, { state: "paused", note: "half of the import done" }, "the typed comment stays as the timer's note");
 
     await block.click();
@@ -151,25 +146,16 @@ test("Later waits for a draft save still on its way: what was typed is kept", { 
     await page.getByRole("button", { name: "Stop and log time on DEMO-101" }).first().click();
     const dialog = page.getByRole("dialog", { name: "Log time on DEMO-101" });
     await dialog.getByLabel("Comment").waitFor();
-    // The draft's saves reach the server only after a while.
-    let sent = () => {};
-    const started = new Promise(r => (sent = r));
-    await page.route(u => new URL(u).pathname.includes("decisions.patchDraft"), async route => {
-      sent();
-      await new Promise(r => setTimeout(r, 1500));
-      await route.continue();
-    });
+    // The draft's save is held on its way to the server.
+    const held = await holdRoute(page, u => new URL(u).pathname.includes("decisions.patchDraft"));
+    const started = page.waitForRequest(r => new URL(r.url()).pathname.includes("decisions.patchDraft"));
     await dialog.getByLabel("Comment").fill("half of the import done");
-    // Its save has left (the typing pause passed) and is still on its way: Later now.
+    // Its save has left (the typing pause passed) and is held on its way: Later now, and the dialog waits for it.
     await started;
     await dialog.getByRole("button", { name: "Later" }).click();
+    held.release();
     await dialog.waitFor({ state: "detached" });
-    let row;
-    for (let i = 0; i < 100; i++) {
-      [row] = await db.q("SELECT state, note FROM timers WHERE issue_key = 'DEMO-101'");
-      if (row?.note) break;
-      await new Promise(r => setTimeout(r, 100));
-    }
+    const [row] = await until(() => db.q("SELECT state, note FROM timers WHERE issue_key = 'DEMO-101'"), ([r]) => !!r?.note, { timeout: 10_000 });
     assert.deepEqual(row, { state: "paused", note: "half of the import done" }, "the typed comment stays as the timer's note");
     await page.unrouteAll({ behavior: "ignoreErrors" });
   } finally {
