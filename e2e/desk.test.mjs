@@ -2,7 +2,23 @@
 // desk kept across reloads, its keys, parking and maximize, and the phone's tabs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, storedDesk, storedDeskWhen, trpcProcs, withApp } from "./harness.mjs";
+import { AXE, painted, settled, storedDesk, storedDeskWhen, trpcProcs, withApp } from "./harness.mjs";
+
+/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
+async function inScheme(page, colorScheme) {
+  await page.emulateMedia({ colorScheme });
+  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
+  await painted(page);
+  await settled(page);
+}
+
+/** The window at `width`×`height`, the page laid out and drawn for it. */
+async function resized(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(w => window.innerWidth === w, width);
+  await painted(page);
+  await settled(page);
+}
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const seedDesk = (keys, more = {}) => db =>
@@ -83,6 +99,8 @@ test("desk: empty, two issues side by side, another layout, a divider by keyboar
 
 test("desk: Layout opened right as the issue picker closes stays open", () =>
   withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101"]) }, async ({ page, base }) => {
+    // The page's timers on a clock the test can run: the picker's focus return is one of them.
+    await page.clock.install();
     await page.goto(base + "/issues/desk");
     await page.locator('[data-desk-pane="1:DEMO-101"]').waitFor();
     await page.getByRole("button", { name: "Add issue" }).first().click();
@@ -99,8 +117,9 @@ test("desk: Layout opened right as the issue picker closes stays open", () =>
     });
     await page.getByRole("option", { name: /^DEMO-102 / }).click();
     await page.getByRole("button", { name: "One above the other" }).waitFor();
-    // Past the picker's queued focus return (timeouts run in order).
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    // Past the picker's queued focus return: every timer due on the page's clock fired.
+    await page.clock.runFor(1);
+    await painted(page);
     assert.equal(await page.getByRole("button", { name: "Layout" }).getAttribute("aria-expanded"), "true");
     await page.getByRole("button", { name: "One above the other" }).click();
     await page.keyboard.press("Escape");
@@ -132,6 +151,7 @@ test("desk: two arrangements chosen in a row are saved in order, the last one ke
       }
       await route.continue();
     });
+    await page.clock.install();
     await page.goto(base + "/issues/desk");
     await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor();
     const rowsSaved = page.waitForResponse(carries("rows-2"));
@@ -142,8 +162,10 @@ test("desk: two arrangements chosen in a row are saved in order, the last one ke
       await page.keyboard.press("Escape");
       await page.getByRole("button", { name: "Layout", expanded: false }).waitFor();
     }
-    // A request of the page's own after both choices: a save sent by then has reached the route first.
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)).then(() => fetch("/api/health")));
+    // Every timer due on the page's clock fired (tRPC's dispatch of a save), then a request of the page's
+    // own: a save sent by then has reached the route first.
+    await page.clock.runFor(1);
+    await page.evaluate(() => fetch("/api/health").then(r => r.ok));
     if (!overtaken) release();
     await Promise.all([rowsSaved, colsSaved]);
     assert.equal(overtaken, false, "the second save waited for the first");
@@ -204,16 +226,14 @@ test("desk on a phone: tabs switch the issue shown, nothing overflows; axe clean
     await page.keyboard.press("ArrowLeft");
     assert.equal(await tabs.getByRole("tab", { name: "DEMO-101" }).getAttribute("aria-selected"), "true");
     for (const width of [390, 320]) {
-      await page.setViewportSize({ width, height: 844 });
-      await page.waitForTimeout(200);
+      await resized(page, width, 844);
       const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(over <= 0, `no sideways scroll at ${width}px (${over}px)`);
     }
     for (const [width, height] of [[390, 844], [1280, 800]]) {
-      await page.setViewportSize({ width, height });
+      await resized(page, width, height);
       for (const colorScheme of ["light", "dark"]) {
-        await page.emulateMedia({ colorScheme });
-        await page.waitForTimeout(800);
+        await inScheme(page, colorScheme);
         assert.deepEqual(await axeViolations(page), [], `axe at ${width}px, ${colorScheme}`);
       }
     }

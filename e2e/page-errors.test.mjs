@@ -6,7 +6,7 @@
 // this lives in the bundle.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { holdRoute, start, trpcProcs } from "./harness.mjs";
+import { holdRoute, painted, start, trpcProcs, until } from "./harness.mjs";
 
 const sidebarLink = (page, href) => page.locator(`nav a[href="${href}"]`).first();
 
@@ -101,8 +101,11 @@ test("a page's code on its way: the page on screen stays until it is there, no s
     // The Reports page's code takes a while to come.
     const chunk = u => /\/assets\/Reports-[\w-]+\.js$/.test(new URL(u).pathname);
     const { release } = await holdRoute(context, chunk);
+    const asked = page.waitForRequest(r => chunk(r.url()));
     await sidebarLink(page, "/reports").click();
-    await page.waitForTimeout(600);
+    // The code is asked for and held: whatever the click drew in the meantime is on screen.
+    await asked;
+    await painted(page);
     assert.equal(await page.locator("main [role=status]").filter({ hasText: "Loading" }).count(), 0, "no spinner in place of the page");
     assert.equal(await dashboard.innerText(), before, "the page on screen stays");
     release();
@@ -126,18 +129,23 @@ test("a dialog whose code never arrives: no reload by itself, the error shows in
     });
     let loads = 0;
     page.on("load", () => loads++);
+    // A reload asks for the page again at once, long before it loads.
+    let documents = 0;
+    page.on("request", r => r.isNavigationRequest() && documents++);
+    const failed = page.waitForEvent("requestfailed", { predicate: r => chunk(r.url()), timeout: 10_000 });
     await page.goto(app.base + "/issues");
     await sidebarLink(page, "/reports").waitFor();
     // Fetched when the browser is free after start: failing then reloads nothing.
-    for (let i = 0; i < 50 && cut === 0; i++) await page.waitForTimeout(200);
+    await failed;
     assert.ok(cut >= 1, "the form was fetched ahead of use");
-    await page.waitForTimeout(1500);
-    assert.equal(loads, 1, "no reload by itself");
 
     await page.getByRole("button", { name: "New issue" }).first().click();
     const dialog = page.getByRole("dialog");
     const alert = dialog.getByRole("alert").filter({ hasText: "Something went wrong" });
     await alert.waitFor();
+    // Well after the failure was decided on (main.tsx, the next task): the page was never asked for again.
+    assert.equal(documents, 1, "no reload by itself");
+    assert.equal(loads, 1, "no reload by itself");
     assert.equal(await alert.getByRole("button", { name: "Retry" }).count(), 0, "no retry: React.lazy keeps the failure");
     assert.ok(await sidebarLink(page, "/").isVisible(), "the sidebar stays");
 
@@ -156,14 +164,22 @@ test("a dialog always in the shell whose code never arrives draws nothing under 
     const { page, context } = app;
     const chunk = u => /\/assets\/(IdeaCaptureDialog|ShortcutsDialog)-[\w-]+\.js$/.test(new URL(u).pathname);
     await context.route(chunk, route => route.abort("failed"));
+    // Failed as the page saw it: its import rejects from there.
+    const failures = [];
+    page.on("requestfailed", r => chunk(r.url()) && failures.push(r.url()));
     let loads = 0;
     page.on("load", () => loads++);
+    let documents = 0;
+    page.on("request", r => r.isNavigationRequest() && documents++);
     await page.goto(app.base + "/");
     await sidebarLink(page, "/reports").waitFor();
-    await page.waitForTimeout(4000);
+    // Both parts asked for when the browser is free, both cut; the notice says so once.
+    assert.ok((await until(() => failures.length, n => n >= 2, { timeout: 10_000 })) >= 2, "both parts were asked for");
+    await page.getByText("Something went wrong").first().waitFor();
+    await painted(page);
+    assert.equal(documents, 1, "no reload by itself");
     assert.equal(loads, 1, "no reload by itself");
     assert.equal(await page.getByRole("alert").filter({ hasText: "Something went wrong" }).count(), 0, "no error card in the shell");
-    await page.getByText("Something went wrong").first().waitFor();
     assert.ok(await sidebarLink(page, "/").isVisible(), "the sidebar stays");
   } finally {
     await app.stop();
@@ -177,14 +193,16 @@ test("a page's code failing while a dialog's is still on its way still reloads t
     // The new-issue form's chunk held back (its fetch ahead of use under way), the Reports page's cut.
     const part = u => /\/assets\/CreateIssueForm-[\w-]+\.js$/.test(new URL(u).pathname);
     const held = [];
-    await context.route(part, route => void held.push(route));
+    let heldOne = () => {};
+    const firstHeld = new Promise(r => (heldOne = r));
+    await context.route(part, route => void (held.push(route), heldOne()));
     const reports = u => /\/assets\/Reports-[\w-]+\.js$/.test(new URL(u).pathname);
     await context.route(reports, route => route.abort("failed"));
     let loads = 0;
     page.on("load", () => loads++);
     await page.goto(app.base + "/");
     await sidebarLink(page, "/reports").waitFor();
-    for (let i = 0; i < 50 && held.length === 0; i++) await page.waitForTimeout(200);
+    await firstHeld;
     assert.ok(held.length >= 1, "the dialog's code is on its way");
     const reloaded = page.waitForEvent("load");
     await sidebarLink(page, "/reports").click();
@@ -200,15 +218,13 @@ test("a dialog whose code came ahead of use opens at once, with its content", as
   const app = await start();
   try {
     const { page } = app;
-    let fetched = false;
-    page.on("requestfinished", r => {
-      if (/\/assets\/CreateIssueForm-[\w-]+\.js$/.test(new URL(r.url()).pathname)) fetched = true;
-    });
+    const fetched = page.waitForEvent("requestfinished", { predicate: r => /\/assets\/CreateIssueForm-[\w-]+\.js$/.test(new URL(r.url()).pathname), timeout: 10_000 });
     await page.goto(app.base + "/issues");
-    for (let i = 0; i < 50 && !fetched; i++) await page.waitForTimeout(200);
-    assert.ok(fetched, "the form's code was fetched ahead of use");
-    // Time to evaluate it too (a loaded machine is slow at it), so the opening finds it here.
-    await page.waitForTimeout(2000);
+    const form = await fetched;
+    assert.ok(form, "the form's code was fetched ahead of use");
+    // Evaluated too (a loaded machine is slow at it), so the opening finds it here: the same module
+    // asked for again resolves once it has run.
+    await page.evaluate(url => import(url).then(() => undefined), form.url());
     // Frames from the click to the form on screen: React.lazy alone held it ~300 ms (about 20).
     const frames = await page.evaluate(async () => {
       const button = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("New issue"));

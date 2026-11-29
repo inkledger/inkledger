@@ -3,7 +3,42 @@
 // dragging, a drop the tracker refuses goes back with its reason.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start, trpcProcs, withApp } from "./harness.mjs";
+import { answered, painted, start, trpcProcs, until, withApp } from "./harness.mjs";
+
+/**
+ * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
+ * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
+ * that line too, so it always runs out its time.)
+ */
+async function apiQuiet(page, held = () => false) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
+  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
+ * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
+ * has its answer too.
+ */
+async function atRest(page, held = () => false) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiQuiet(page, held);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
 
 let github = 0;
 const seed = async db => {
@@ -71,8 +106,10 @@ test("lanes per tracker, one tab each: while dragging only the statuses its work
     const jira = page.locator('[data-lane="1"]');
     await jira.waitFor();
     const card = page.locator("[draggable=true]").filter({ has: page.getByText("Test task number 1", { exact: true }) });
+    // The pointer on the card asks for its ways on ahead of the drag.
+    const ways = answered(page, "issues.transitions");
     await card.hover();
-    await page.waitForTimeout(300);
+    await ways;
     await lift(page, card);
     const inCorso = jira.getByRole("region", { name: "In corso" });
     await page.waitForFunction(() => document.querySelector('section[aria-label="In corso"]')?.getAttribute("data-drop") === "on");
@@ -127,10 +164,12 @@ test("two columns collapsed in a row both stay collapsed, whatever order their s
     let release = () => {};
     const held = new Promise(r => (release = r));
     let seen = 0;
+    let heldBody = null;
     let first = () => {};
     const firstSent = new Promise(r => (first = r));
     await page.route(u => new URL(u).pathname.startsWith("/api/trpc/") && new URL(u).pathname.includes("settings.update"), async route => {
       if (seen++ === 0) {
+        heldBody = route.request().postData();
         first();
         await held;
       }
@@ -138,10 +177,13 @@ test("two columns collapsed in a row both stay collapsed, whatever order their s
     });
     await lane.getByRole("button", { name: "Collapse Fatto" }).click();
     await firstSent;
+    const secondSaved = answered(page, "settings.update", body => body.includes("In corso"));
     await lane.getByRole("button", { name: "Collapse In corso" }).click();
-    await page.waitForTimeout(500);
+    await lane.getByRole("region", { name: "In corso (collapsed)" }).waitFor();
+    // Everything else the page sent has landed (a second save sent beside the held one would have by now).
+    await atRest(page, r => r.postData() === heldBody);
     release();
-    await page.waitForTimeout(1500);
+    await secondSaved;
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.reload();
     await page.locator('[data-lane="1"]').getByRole("region", { name: "Fatto (collapsed)" }).waitFor();
@@ -157,6 +199,8 @@ test("three columns collapsed in a row all stay, even when the list is read agai
     // The first two saves each held on their way.
     const gates = [];
     const sent = [];
+    const saved = [];
+    page.on("response", r => trpcProcs(r.url()).includes("settings.update") && saved.push(r));
     await page.route(u => new URL(u).pathname.startsWith("/api/trpc/") && new URL(u).pathname.includes("settings.update"), async route => {
       const n = sent.length;
       let open = () => {};
@@ -166,20 +210,20 @@ test("three columns collapsed in a row all stay, even when the list is read agai
       await gate;
       return route.continue();
     });
-    const until = async n => {
-      while (sent.length < n) await page.waitForTimeout(50);
-    };
+    const reached = async n => assert.ok((await until(() => sent.length, s => s >= n)) >= n, `save ${n} reached the server`);
+    const answers = async n => assert.ok((await until(() => saved.length, s => s >= n)) >= n, `save ${n} answered`);
     await lane.getByRole("button", { name: "Collapse Fatto" }).click();
-    await until(1);
+    await reached(1);
     await lane.getByRole("button", { name: "Collapse In corso" }).click();
     // The first save goes through; the second leaves and is held; the list may be read meanwhile.
     gates[0]();
-    await until(2);
-    await page.waitForTimeout(800);
+    await answers(1);
+    await reached(2);
+    await atRest(page, r => trpcProcs(r.url()).includes("settings.update"));
     await lane.getByRole("button", { name: "Collapse To Do" }).click();
     gates[1]();
-    await until(3);
-    await page.waitForTimeout(1500);
+    await reached(3);
+    await answers(3);
     await page.unrouteAll({ behavior: "ignoreErrors" });
     await page.reload();
     const after = page.locator('[data-lane="1"]');
@@ -195,8 +239,9 @@ test("by category, and from the card's menu (keyboard, long press): only where i
     const doing = page.getByRole("region", { name: "In progress" });
     await doing.waitFor();
     const card = page.locator("[draggable=true]", { hasText: "Login fails on Safari" }).first();
+    const ways = answered(page, "issues.transitions");
     await card.hover();
-    await page.waitForTimeout(300);
+    await ways;
     await lift(page, card);
     await page.waitForFunction(() => document.querySelector('section[aria-label="Done"]')?.getAttribute("data-drop") === "on");
     assert.equal(await doing.getAttribute("data-drop"), "off");
@@ -264,14 +309,16 @@ test("custom columns made in Settings → Buckets, each tracker's statuses mappe
     await unmapped.getByRole("link", { name: "Map statuses" }).waitFor();
     // GitHub's open issue can go to Finished (closed), Jira's To Do can't (only "In corso", in no column).
     const gh = page.locator("[draggable=true]").filter({ hasText: "Login fails on Safari" });
+    const ghWays = answered(page, "issues.transitions");
     await gh.hover();
-    await page.waitForTimeout(300);
+    await ghWays;
     await lift(page, gh);
     await page.waitForFunction(() => document.querySelector('section[aria-label="Finished"]')?.getAttribute("data-drop") === "on");
     await page.mouse.up();
     const jira = page.locator("[draggable=true]").filter({ has: page.getByText("Test task number 1", { exact: true }) });
+    const jiraWays = answered(page, "issues.transitions");
     await jira.hover();
-    await page.waitForTimeout(300);
+    await jiraWays;
     await lift(page, jira);
     await page.waitForFunction(() => document.querySelector('section[aria-label="Finished"]')?.getAttribute("data-drop") === "off");
     await page.mouse.up();
@@ -440,7 +487,8 @@ test("Belongs to: a board moved between buckets lands in the right group, its no
       await page.getByText("“Main” now belongs to “Jira work”").waitFor();
       const switcher = page.getByRole("button", { name: /^Pinboard: (?!Main)/ });
       await switcher.waitFor();
-      await page.waitForTimeout(800);
+      // The board shown instead has its notes read: asked for once it is drawn, answered, drawn.
+      await atRest(page);
       assert.equal(await board.getByText("main note").count(), 0, "no other board's notes under this one");
       await switcher.click();
       assert.equal(await menu.getByRole("menuitem", { name: /^Main/ }).count(), 0);
@@ -491,8 +539,7 @@ test("the priority filter: several levels at once, Italian names without a rank 
       await page.keyboard.press("Escape");
       await page.waitForURL(/prio=0%2C1|prio=0,1/);
       // The cards follow the filter a moment after the URL (a slower machine shows the step).
-      for (let i = 0; i < 50 && JSON.stringify(await shown()) !== JSON.stringify(["DEMO-101", "DEMO-102"]); i++) await page.waitForTimeout(100);
-      assert.deepEqual(await shown(), ["DEMO-101", "DEMO-102"]);
+      assert.deepEqual(await until(shown, s => JSON.stringify(s) === JSON.stringify(["DEMO-101", "DEMO-102"]), { timeout: 5_000 }), ["DEMO-101", "DEMO-102"]);
       await page.reload();
       await cards.filter({ hasText: "DEMO-101" }).first().waitFor();
       assert.deepEqual(await shown(), ["DEMO-101", "DEMO-102"]);
@@ -530,7 +577,7 @@ test("a long column draws its first cards and the rest on request (the board sta
       const cards = () => column.getByText(/^Long column card \d+$/).count();
       assert.ok((await cards()) <= 50, `at most 50 drawn at first (${await cards()})`);
       await column.getByRole("button", { name: /^Show \d+ more$/ }).click();
-      await page.waitForTimeout(300);
+      await column.getByText(/^Long column card \d+$/).nth(50).waitFor();
       assert.ok((await cards()) > 50, "more on request");
     },
   ));

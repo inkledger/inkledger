@@ -3,7 +3,29 @@
 // puts it back; the live region says each place; a moved pane keeps its scroll.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, storedDesk, storedDeskWhen, withApp } from "./harness.mjs";
+import { AXE, settled, storedDesk, storedDeskWhen, until, withApp } from "./harness.mjs";
+
+/**
+ * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
+ * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
+ * always runs out its time.)
+ */
+async function apiQuiet(page) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
+  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * Past the desk's quiet time before a save (useDesk: 300 ms) on the page's clock (installed before the
+ * page loads), every timer due fired (tRPC's dispatch too), then a request of the page's own: a save
+ * sent by then has left before it, and has its answer once nothing is in flight.
+ */
+async function pastSaveWindow(page) {
+  await page.clock.runFor(350);
+  await page.clock.runFor(50);
+  await page.evaluate(() => fetch("/api/health").then(r => r.ok));
+  await apiQuiet(page);
+}
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -45,7 +67,7 @@ test("snap: a pane dragged to the right edge takes the right half; axe clean wit
     // The snap bar offers both arrangements for two panes, the place under the pointer filled.
     assert.equal(await page.locator("[data-snap-overlay] [data-snap-preset]").count(), 4);
     assert.equal(await page.locator('[data-snap-dragging][data-desk-pane="1:DEMO-101"]').count(), 1);
-    await page.waitForTimeout(400);
+    await settled(page);
     await page.evaluate(AXE);
     const violations = await page.evaluate(async () =>
       (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations
@@ -77,8 +99,10 @@ test("snap: with three, the left edge makes the dragged pane the big one; with f
 
     // A slot of the snap bar: exactly that place of that arrangement.
     await dragTo(page, "DEMO-101", grid.x + grid.width / 2, grid.y + grid.height / 2);
-    await page.waitForTimeout(300);
-    const slot = await page.locator('[data-snap-overlay] [data-snap-preset="main-top"][data-snap-slot="2"]').boundingBox();
+    const slotOf = page.locator('[data-snap-overlay] [data-snap-preset="main-top"][data-snap-slot="2"]');
+    await slotOf.waitFor();
+    await settled(page);
+    const slot = await slotOf.boundingBox();
     await page.mouse.move(slot.x + slot.width / 2, slot.y + slot.height / 2, { steps: 4 });
     await page.locator("[data-snap-overlay]").getByText("Bottom right corner, with the big one on top").waitFor();
     await page.mouse.up();
@@ -100,6 +124,7 @@ test("snap: with three, the left edge makes the dragged pane the big one; with f
 
 test("snap: over the middle of another pane they swap, and the moved pane keeps its scroll; Esc puts one back", () =>
   withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101", "DEMO-102", "DEMO-103"], "main-left") }, async ({ page, base, db }) => {
+    await page.clock.install();
     await open(page, base, ["DEMO-101", "DEMO-102", "DEMO-103"]);
     // Every pane scrolled a little: whichever the page moves, none may lose its place.
     const scrollers = page.locator("section[data-desk-pane] [data-pane-size]");
@@ -117,7 +142,7 @@ test("snap: over the middle of another pane they swap, and the moved pane keeps 
     await page.locator("[data-snap-overlay]").waitFor({ state: "detached" });
     await page.mouse.up();
     assert.equal(await live(page), "DEMO-101: move cancelled");
-    await page.waitForTimeout(600);
+    await pastSaveWindow(page);
     assert.deepEqual(await storedDesk(db), before);
     assert.deepEqual(await shown(page), ["DEMO-101", "DEMO-102", "DEMO-103"]);
     assert.equal(await page.locator("[data-drag-ghost]").count(), 0, "no picture left behind");
@@ -134,6 +159,7 @@ test("snap: over the middle of another pane they swap, and the moved pane keeps 
 
 test("snap by keyboard: Space picks up, arrows say each place, Enter drops, the focus stays on the grip", () =>
   withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101", "DEMO-102"], "cols-2") }, async ({ page, base, db }) => {
+    await page.clock.install();
     await open(page, base, ["DEMO-101", "DEMO-102"]);
     const grip = page.getByRole("button", { name: "Move DEMO-101" });
     await grip.focus();
@@ -147,7 +173,7 @@ test("snap by keyboard: Space picks up, arrows say each place, Enter drops, the 
     assert.deepEqual(await onScreen(page), ["DEMO-102", "DEMO-101"]);
     assert.equal(await live(page), "DEMO-101 dropped: right half");
     await page.waitForFunction(() => document.activeElement?.getAttribute("data-snap-grip") === "1:DEMO-101");
-    // The drop saved first, so the wait after Esc below proves the cancel saved nothing over it.
+    // The drop saved first, so the save window run out after Esc below proves the cancel saved nothing over it.
     await storedDeskWhen(db, desk => desk.panes[0]?.key === "DEMO-102");
 
     // Space again, around to the top half, then Esc: back where it was.
@@ -156,7 +182,7 @@ test("snap by keyboard: Space picks up, arrows say each place, Enter drops, the 
     assert.equal(await live(page), "DEMO-101: top half");
     await page.keyboard.press("Escape");
     assert.equal(await live(page), "DEMO-101: move cancelled");
-    await page.waitForTimeout(500);
+    await pastSaveWindow(page);
     const stored = await storedDesk(db);
     assert.equal(stored.preset, "cols-2");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-102", "DEMO-101"]);

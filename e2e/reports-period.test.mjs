@@ -2,7 +2,7 @@
 // the picker says so, and choosing it changes nothing.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayKey, start, trpcProcs } from "./harness.mjs";
+import { dayKey, painted, settled, start, trpcProcs } from "./harness.mjs";
 
 test("Reports open on \"This month\", the preset's own range", async () => {
   const app = await start();
@@ -16,7 +16,9 @@ test("Reports open on \"This month\", the preset's own range", async () => {
     await picker.waitFor();
     await picker.click();
     await page.getByRole("button", { name: "This month", exact: true }).click();
-    await page.waitForTimeout(300);
+    // The choice is made: the presets have gone, the page drawn with it.
+    await page.getByRole("button", { name: "This month", exact: true }).waitFor({ state: "detached" });
+    await painted(page);
     const url = new URL(page.url());
     const first = dayKey(new Date(now.getFullYear(), now.getMonth(), 1));
     const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
@@ -49,7 +51,8 @@ test("Export by days waits for the days and stays off when they couldn't be read
     await page.goto(base + "/reports?group=days");
     const exportButton = page.locator("main").getByRole("button", { name: "Export CSV" });
     await exportButton.waitFor();
-    await page.waitForTimeout(1500);
+    // The days failed for good (after the one retry): the page says so.
+    await page.locator("main").getByRole("button", { name: "Retry" }).waitFor({ timeout: 10_000 });
     assert.equal(await exportButton.isDisabled(), true, "off: the days couldn't be read");
     down = false;
     await page.reload();
@@ -74,7 +77,8 @@ test("Reports at 320 px in Italian: every grouping option stays on screen, reach
     await answered;
     const group = page.getByRole("radiogroup", { name: "Raggruppa per" });
     await group.waitFor();
-    await page.waitForTimeout(500);
+    await painted(page);
+    await settled(page);
     const radios = group.getByRole("radio");
     const boxes = await radios.evaluateAll(els => els.map(e => { const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: e.textContent }; }));
     assert.ok(boxes.length >= 5, `five groupings: ${boxes.length}`);
