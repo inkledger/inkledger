@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { readFields, writeFields, type Fields } from "@/lib/urlCodecs";
 
@@ -10,20 +10,31 @@ import { readFields, writeFields, type Fields } from "@/lib/urlCodecs";
  */
 export function useUrlFields<T>(fields: Fields<T>): [T, (patch: Partial<T>, opts?: { push?: boolean }) => void] {
   const [params, setParams] = useSearchParams();
+  // What this hook wrote, in the address bar already but not yet in the router's state: the router
+  // applies a change in a transition, a render or more later. Shown meanwhile, or a field bound to
+  // it is put back to the old text after each key and a slow device drops what is typed. Gone once
+  // the router has it, or once the address bar says something else (Back, another writer).
+  const [written, setWritten] = useState<string | null>(null);
   const key = params.toString();
+  if (written !== null && (written === key || addressBar() !== written)) setWritten(null);
+  const shown = written ?? key;
   // `fields` must be stable (module constant or memoized): fallbacks may
   // depend on today. The URL text is the real input.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `params` is read through `key`
-  const value = useMemo(() => readFields(params, fields), [key, fields]);
+  const value = useMemo(() => readFields(new URLSearchParams(shown), fields), [shown, fields]);
   const set = useCallback(
     (patch: Partial<T>, opts?: { push?: boolean }) => {
       // From the URL as it is now, not as the last render saw it: a second
       // change made before the page re-rendered (a click, then typing) would
       // otherwise undo the first.
       const live = typeof window === "undefined" ? params : new URLSearchParams(window.location.search);
-      setParams(writeFields(live, fields, patch), { replace: !opts?.push });
+      const next = writeFields(live, fields, patch);
+      setWritten(next.toString());
+      setParams(next, { replace: !opts?.push });
     },
     [setParams, fields, params]
   );
   return [value, set];
 }
+
+/** The query of the address bar as it is now (null on the server). */
+const addressBar = (): string | null => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).toString());
