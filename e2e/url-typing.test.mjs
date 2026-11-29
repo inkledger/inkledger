@@ -3,9 +3,9 @@
 // so React put it back and the next key landed on it ("safari" became "fai").
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { ENGINE, withApp } from "./harness.mjs";
 
-test("a search typed fast on a slow page keeps every key", () =>
+test("a search typed fast on a slow page keeps every key", { skip: ENGINE !== "chromium" && "the CPU is slowed through CDP (Chromium only)" }, () =>
   withApp({}, async ({ page, context, base }) => {
     await page.goto(base + "/issues");
     // Slower than E2E_CPU_THROTTLE: on an idle machine too, keys come faster than the router's updates.
