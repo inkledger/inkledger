@@ -4,8 +4,13 @@
 // it between this check and the server's start.
 import { createServer } from "node:net";
 
-const LOW = 20000;
-const HIGH = 32000;
+// Several test runs side by side (ci:local's shards) each take their own slice: E2E_PORT_SLOT of
+// E2E_PORT_SLOTS. Random ports in one shared range collided now and then (EADDRINUSE).
+const SLOTS = Math.max(1, Number(process.env.E2E_PORT_SLOTS || 1));
+const SLOT = Math.min(SLOTS - 1, Math.max(0, Number(process.env.E2E_PORT_SLOT || 0)));
+const WIDTH = Math.floor((32000 - 20000) / SLOTS);
+const LOW = 20000 + SLOT * WIDTH;
+const HIGH = LOW + WIDTH;
 
 const free = (port, host) =>
   new Promise(resolve => {

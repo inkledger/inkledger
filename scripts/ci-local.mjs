@@ -2,10 +2,11 @@
 // The CI of .github/workflows/ci.yml, on this machine, before a push: the same jobs in the same order
 // (check, audit, e2e in two shards, native, docker), on a clean copy of one commit, so what passes here
 // is what was pushed. The browser tests run on the headless shell CI installs, in UTC, with the page's
-// CPU slowed 4x as on a loaded runner, so a test that only passes on a fast machine fails here first.
+// CPU slowed 2x as on a runner (--slow: 4x), so a test that only passes on a fast machine fails here first.
 // A pass is stamped for that commit; scripts/hooks/pre-push refuses a push of main without one.
 //   pnpm ci:local                 HEAD
 //   pnpm ci:local -- --ref <rev>  another commit
+//   pnpm ci:local -- --slow       pages 4x slower (flaky-test hunt)
 //   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
 //   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
 import { spawn, execFileSync } from "node:child_process";
@@ -95,13 +96,14 @@ async function main() {
       // CI has no modules build (mods-real skips there): the same here.
       MODS_BUILD: join(work, "no-modules-build"),
       E2E_ARTIFACTS: "1",
-      ...(flag("--no-throttle") ? {} : { E2E_CPU_THROTTLE: "4" }),
+      // A CI runner is about twice as slow as this machine; --slow (4x) hunts flaky tests harder.
+      ...(flag("--no-throttle") ? {} : { E2E_CPU_THROTTLE: flag("--slow") ? "4" : "2" }),
     };
     delete process.env.CHROMIUM; // the headless shell, as on CI
     const shardsAt = args.indexOf("--shards");
     const shards = shardsAt >= 0 ? Number(args[shardsAt + 1]) : 4;
     await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]], ["node", ["scripts/e2e-shard.mjs", "--check", String(shards)]]]);
-    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, e2eEnv)]);
+    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, { ...e2eEnv, E2E_PORT_SLOT: String(n - 1), E2E_PORT_SLOTS: String(shards) })]);
     await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
     // After the browser tests, not beside them: on CI each job has its own machine.
     const appPort = await freePort();
