@@ -86,6 +86,8 @@ async function main() {
     if (!check) return false;
     // The browser tests: every file, in shards side by side, one file at a time in each (as each CI machine runs them).
     const e2eEnv = {
+      // As on GitHub: CI=true (the visual sweep runs its CI matrix, SWEEP=full the whole one).
+      CI: "true",
       TZ: "UTC",
       PROVIDERS_READ_ONLY: "1",
       JIRA_READ_ONLY: "1",
@@ -99,12 +101,8 @@ async function main() {
     const shardsAt = args.indexOf("--shards");
     const shards = shardsAt >= 0 ? Number(args[shardsAt + 1]) : 4;
     await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]], ["node", ["scripts/e2e-shard.mjs", "--check", String(shards)]]]);
-    // The visual sweep checks looks, not timing: at full speed and on its own, beside the shards
-    // (slowed 4x its screenshots of every look alone took an hour).
-    const SWEEP = "e2e/visual-sweep.test.mjs";
-    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards} | grep -vx ${SWEEP})`, e2eEnv)]);
-    const { E2E_CPU_THROTTLE: _slow, ...sweepEnv } = e2eEnv;
-    await Promise.all([...Array.from({ length: shards }, (_, i) => shard(i + 1)), job("e2e-sweep", [["node", ["--test", "--test-concurrency=1", "--test-timeout=600000", SWEEP], { env: sweepEnv }]])]);
+    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, e2eEnv)]);
+    await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
     // After the browser tests, not beside them: on CI each job has its own machine.
     const appPort = await freePort();
     const forecastPort = await freePort();
