@@ -1,6 +1,7 @@
 # Services for development on this machine, beside the app (docs/work/ideas/infra.md).
 # Never the inkledger stack: its own project, names and ports.
 #   pnpm test:db          the e2e tests' Postgres (empty at every start)
+#   pnpm dev:db           the dev server's Postgres (DATABASE_URL in .env, inkledger_dev): kept in a volume
 #   pnpm dev:services     Ollama in a container (profile ai): CPU only on a Mac (no Metal in Docker);
 #                         a native `ollama serve` is faster, the app only sees OLLAMA_URL either way
 #   pnpm dev:services     also the forecast sidecar (profile ml, built from ml/forecast): its model is
@@ -25,6 +26,27 @@ services:
       - /var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U inkledger -d inkledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # The dev server's database (.env DATABASE_URL=postgres://inkledger:inkledger-dev@127.0.0.1:54329/inkledger_dev).
+  # Kept in a volume, unlike test-db; never the production container's.
+  dev-db:
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    container_name: inkledger-dev-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: inkledger
+      # Local only (127.0.0.1): dev data, no secret worth keeping.
+      POSTGRES_PASSWORD: inkledger-dev
+      POSTGRES_DB: inkledger_dev
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - dev-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inkledger -d inkledger_dev"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -66,5 +88,6 @@ services:
     cpus: 1
 
 volumes:
+  dev-pgdata:
   ollama-models:
   ml-models:
