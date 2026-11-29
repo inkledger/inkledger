@@ -157,15 +157,17 @@ for (const width of VIEWPORTS) {
       await page.keyboard.press("ControlOrMeta+k");
       const palette = page.getByRole("dialog").last();
       await palette.waitFor();
-      // The search for it sent (once the typing pauses: the palette filters for that text), its results drawn. Not
-      // its server answer: batched with the lookup of the pasted key on the tracker, which the test tracker leaves unanswered.
-      const searched = page.waitForRequest(r => trpcProcs(r.url()).includes("notes.search") && decodeURIComponent(r.url()).includes("MAGA-398"));
+      // The server's search for it (sent once the typing pauses) answered, its results drawn.
+      const searched = page.waitForResponse(r => trpcProcs(r.url()).includes("notes.search") && decodeURIComponent(r.url()).includes("MAGA-398"));
       await page.keyboard.type("MAGA-398");
       await searched;
-      await palette.getByRole("option").filter({ hasText: "MAGA-398" }).first().waitFor();
-      await painted(page);
+      await palette.getByRole("option").filter({ hasText: "DEMO-101" }).first().waitFor();
+      await atRest(page);
       await settled(page);
       assert.deepEqual(await overlayOverflow(palette), [], "command palette");
+      // A short key beside a long title is shown whole: only the title gives way.
+      const key = palette.getByRole("option").filter({ hasText: "DEMO-101" }).first().locator("span").first();
+      assert.ok(await key.evaluate(el => el.textContent === "DEMO-101" && el.scrollWidth <= el.clientWidth), "the key DEMO-101 shown whole");
       assert.deepEqual(app.errors, [], "no page errors");
     } finally {
       await app.stop();

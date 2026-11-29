@@ -64,8 +64,9 @@ async function dashboard(page, base, scheme) {
 }
 
 /**
- * Drawn and still: the fonts in, then rounds of a painted frame until none has an animation running (a list
- * fitted to its height again once the fonts or the data are in shows a card again, and that card fades in).
+ * Drawn and still: the fonts in, then rounds of a painted frame until none has an animation running. (Seen once
+ * on a loaded machine: the Dashboard's task cards fading in again after the page was at rest, read by axe as
+ * faded text; what restarted them was not pinned down.)
  */
 async function drawnStill(page) {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
