@@ -4,7 +4,7 @@ import { liveEvents } from "@/lib/liveEvents";
 import type { LiveEventType } from "@contracts/liveEvents";
 import { useTimers } from "@/hooks/useTimers";
 import { TIMER_HEARTBEAT_MS } from "@contracts/timerLock";
-import { deviceId } from "@/lib/device";
+import { clientId, deviceId } from "@/lib/device";
 import { isNoteDirty, publishServerNote } from "@/components/notes/noteSync";
 import { asChatEvent, emitChat, invalidateChatLists, invalidateChats, isRecord, noteTyping, type ChatEvent } from "@/components/chat/chatLive";
 import { useAuth } from "@/hooks/useAuth";
@@ -87,7 +87,8 @@ export function useLiveSync() {
         if (e?.change === "typing") noteTyping(e.threadId, e.by);
         else if (e) {
           emitChat(e);
-          askThread(e);
+          // This tab's own reading: its markRead already refetched what follows (MessageList), the echo would do it twice.
+          if (!(e.change === "read" && e.origin === clientId())) askThread(e);
         }
       }
       // Back after missing more than the server kept: everything shown is refetched.
