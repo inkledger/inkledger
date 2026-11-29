@@ -2,7 +2,7 @@
 // and where it lives (Settings → TODO).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayKey, fakeProcedures, holdRoute, start, trpcProcs, withApp } from "./harness.mjs";
+import { answered, dayKey, fakeProcedures, holdRoute, painted, start, trpcProcs, until, withApp } from "./harness.mjs";
 
 const inDays = n => {
   const d = new Date();
@@ -94,32 +94,41 @@ test("the list's keys: tick, plan, delete with Undo; the page behind gets none o
 
 test("the hot corner: a rest of the pointer opens the list, a pass does not; off in Settings, nothing", () =>
   withApp({}, async ({ page, base }) => {
+    // The rest the corner asks for is the page's own timer (HotCorner's 300 ms): the test moves its clock.
+    await page.clock.install();
     await page.goto(base + "/issues");
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     const { width, height } = page.viewportSize();
     const float = page.getByRole("region", { name: "Floating TODO list" });
-    // A pass: in and straight out.
+    // A pass: in and straight out; well past the rest, nothing opened.
     await page.mouse.move(width - 1, height - 1);
     await page.mouse.move(width / 2, height / 2);
-    await page.waitForTimeout(500);
+    await page.clock.runFor(1_000);
+    await painted(page);
     assert.equal(await float.count(), 0);
     // A rest.
     await page.mouse.move(width - 1, height - 1);
-    await page.waitForTimeout(450);
+    await page.clock.runFor(300);
     await float.waitFor();
     await page.keyboard.press("Escape");
     await float.waitFor({ state: "detached" });
     await page.mouse.move(width / 2, height / 2);
     // Off in Settings: the corner does nothing; neither does "d" without the widget and the menu.
     await page.goto(base + "/settings/todos");
+    const cornerOff = answered(page, "settings.update", body => body.includes("todosHotCorner"));
     await page.getByRole("switch", { name: "Bottom-right corner" }).click();
+    const widgetOff = answered(page, "settings.update", body => body.includes("todosWidget"));
     await page.getByRole("switch", { name: "Floating widget" }).click();
-    await page.waitForTimeout(300);
+    // Both saved (a page loaded later reads them back), and shown off: what the corner and "d" read too.
+    await Promise.all([cornerOff, widgetOff]);
+    await page.getByRole("switch", { name: "Bottom-right corner", checked: false }).waitFor();
+    await page.getByRole("switch", { name: "Floating widget", checked: false }).waitFor();
     const menuLink = page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "TODO" });
     await menuLink.waitFor();
     await page.mouse.move(width / 2, height / 2);
     await page.mouse.move(width - 1, height - 1);
-    await page.waitForTimeout(450);
+    await page.clock.runFor(1_000);
+    await painted(page);
     assert.equal(await float.count(), 0);
     // With only the menu: "d" goes to the page.
     await page.mouse.move(width / 2, height / 2);
@@ -130,7 +139,8 @@ test("the hot corner: a rest of the pointer opens the list, a pass does not; off
     await page.getByRole("switch", { name: "In the menu" }).click();
     await menuLink.waitFor({ state: "detached" });
     await page.keyboard.press("d");
-    await page.waitForTimeout(300);
+    // "d" acts at once (the widget is in the page's bundle, the page a route away): drawn by now if anything.
+    await painted(page);
     assert.equal(await page.getByRole("region", { name: /TODO/ }).count(), 0);
     assert.match(page.url(), /\/settings\/todos$/);
   }));
@@ -240,10 +250,16 @@ test("reminders: today's and late TODOs in the bell and beside the menu link; To
       // Still open, still on today's list: only the reminder is away.
       assert.equal((await db.q("SELECT done_at FROM todos WHERE text = 'Send the invoice'"))[0].done_at, null);
       // Back later the same day: no second toast.
+      // The reloaded page's own reminders (not a refetch of the page before).
+      let reloaded = false;
+      page.once("framenavigated", () => (reloaded = true));
+      const reminded = page.waitForResponse(r => reloaded && trpcProcs(r.url()).includes("todos.reminders"));
       await page.reload();
       // Its reminder hidden for today: no count left beside the link.
       await page.getByRole("link", { name: "TODO", exact: true }).waitFor();
-      await page.waitForTimeout(800);
+      // The toast would follow today's reminders as they arrive: read once they are in and drawn.
+      await reminded;
+      await painted(page);
       assert.equal(await page.getByText(/TODOs? for today/).count(), 0);
     },
   ));
@@ -327,8 +343,7 @@ test("no syntax needed: day, issue, priority, estimate and repeat from chips; st
     await row.getByRole("button", { name: "1 of 1 steps done: show them" }).waitFor();
     // Shown at once, stored a moment later.
     const storedSteps = async () => JSON.parse((await db.q("SELECT steps FROM todos"))[0].steps).map(s => [s.text, s.done]);
-    for (let i = 0; i < 50 && JSON.stringify(await storedSteps()) !== JSON.stringify([["Slides", true]]); i++) await page.waitForTimeout(100);
-    assert.deepEqual(await storedSteps(), [["Slides", true]]);
+    assert.deepEqual(await until(storedSteps, steps => JSON.stringify(steps) === JSON.stringify([["Slides", true]]), { timeout: 5_000 }), [["Slides", true]]);
     // Another issue, searched, from the row's menu.
     await row.getByRole("button", { name: "Actions for “Prepare the demo”" }).click();
     await page.getByRole("menuitem", { name: "Tie to another issue…" }).click();
@@ -462,21 +477,14 @@ test("a TODO on the pinboard: pinned from its row, ticked on the post-it, done i
       const row = page.getByRole("listitem", { name: "Water the plants" });
       await row.getByRole("button", { name: "Actions for “Water the plants”" }).click();
       await page.getByRole("menuitem", { name: "Pin this TODO to the pinboard" }).click();
-      const until = async (sql, ok) => {
-        for (let i = 0; i < 30; i++) {
-          const [r] = await db.q(sql);
-          if (ok(r)) return;
-          await page.waitForTimeout(100);
-        }
-        assert.fail(`never: ${sql}`);
-      };
-      await until("SELECT count(*)::int AS n FROM pinboard_notes WHERE todo_id IS NOT NULL", r => r.n === 1);
+      const stored = async (sql, ok) => assert.ok(ok(await until(async () => (await db.q(sql))[0], ok, { timeout: 3_000 })), `never: ${sql}`);
+      await stored("SELECT count(*)::int AS n FROM pinboard_notes WHERE todo_id IS NOT NULL", r => r.n === 1);
       await page.goto(base + "/pinboard");
       const note = page.getByRole("group", { name: "TODO: Water the plants" });
       await note.waitFor();
       await note.getByRole("checkbox", { name: "Done: Water the plants" }).click();
       await note.getByRole("checkbox", { name: "Not done: Water the plants" }).waitFor();
-      await until("SELECT done_at FROM todos", r => r.done_at !== null);
+      await stored("SELECT done_at FROM todos", r => r.done_at !== null);
       await page.goto(base + "/todos");
       await page.getByRole("radio", { name: /^Done/ }).click();
       await page.getByRole("listitem", { name: "Water the plants" }).waitFor();
@@ -502,12 +510,8 @@ test("two quick ticks on a TODO's steps both land, while the first is still on i
       // Both shown at once, before any answer.
       assert.equal(await row.getByRole("checkbox", { name: "Step done: A" }).getAttribute("aria-checked"), "true");
       release();
-      for (let i = 0; i < 30; i++) {
-        const done = JSON.parse((await db.q("SELECT steps FROM todos"))[0].steps).filter(s => s.done).map(s => s.text);
-        if (done.length === 2) return assert.deepEqual(done, ["A", "B"]);
-        await page.waitForTimeout(100);
-      }
-      assert.fail("both ticks never landed");
+      const done = async () => JSON.parse((await db.q("SELECT steps FROM todos"))[0].steps).filter(s => s.done).map(s => s.text);
+      assert.deepEqual(await until(done, ticked => ticked.length === 2, { timeout: 3_000 }), ["A", "B"], "both ticks landed");
     },
   ));
 
@@ -539,8 +543,13 @@ test("editing a TODO: clicking away keeps the new text, Esc drops it", () =>
       await edit.fill("not this");
       await page.keyboard.press("Escape");
       await edit.waitFor({ state: "detached" });
-      await page.waitForTimeout(300);
-      assert.equal((await db.q("SELECT text FROM todos"))[0].text, "first renamed");
+      // A save of the dropped text would have gone before the next change: once that one is answered, the text
+      // is still the one kept.
+      const ticked = answered(page, "todos.update");
+      await float.getByRole("listitem", { name: "first renamed" }).focus();
+      await page.keyboard.press("x");
+      await ticked;
+      assert.deepEqual(await db.q("SELECT text, done_at IS NOT NULL AS done FROM todos"), [{ text: "first renamed", done: true }]);
     },
   ));
 
@@ -570,7 +579,8 @@ test("a list key whose change fails: said once, no uncaught error", () =>
       await page.keyboard.press("x");
       await answered;
       await page.locator("[data-sonner-toast]").first().waitFor();
-      await page.waitForTimeout(300);
+      // An uncaught rejection is reported as its task ends: frames drawn after the toast come after it.
+      await painted(page);
       // withApp asserts no page errors.
     },
   ));

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, allDaySchedule, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, start, startTimer, withApp } from "./harness.mjs";
+import { APP, allDaySchedule, answered, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, painted, settled, start, startTimer, until, withApp } from "./harness.mjs";
 
 const note = (db, text, x, y) => {
   const now = Date.now();
@@ -15,13 +15,43 @@ const note = (db, text, x, y) => {
   );
 };
 
-/** Runs `body` against a fresh app, always stopping it. */
+/**
+ * No API request of the page in flight but the event stream (/api/events, open as long as the page is):
+ * what was sent has its answer. The kit's apiIdle counts that stream too, so on a page that opens it, it
+ * only gives up after its timeout.
+ */
+const apiQuiet = page => until(() => [...(page.__apiInFlight ?? [])].filter(r => !new URL(r.url()).pathname.startsWith("/api/events")).length, n => n === 0);
+
+/** The page as drawn once nothing is on its way: its answers in, its animations done, the result painted. */
+async function quiet(page) {
+  // A frame first: what the page sends as it draws is on its way before its answers are counted.
+  await painted(page);
+  await apiQuiet(page);
+  await settled(page);
+  await painted(page);
+}
+
+/** An element's scroll has moved (when `moved`) and then held for three frames running (at most 240 frames). */
+const scrollStill = (locator, moved = false) =>
+  locator.evaluate((el, moved) => new Promise(done => {
+    const start = `${el.scrollLeft},${el.scrollTop}`;
+    let last = start, same = 0, frames = 0;
+    const tick = () => {
+      const now = `${el.scrollLeft},${el.scrollTop}`;
+      same = now === last && (!moved || now !== start) ? same + 1 : 0;
+      last = now;
+      if (same >= 3 || ++frames > 240) done(); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), moved);
+
+/** Opens the Board with its pinboard panel, its post-its drawn and the panel settled. */
 async function openPinboard(page, base) {
   await page.addInitScript(() => localStorage.setItem("ikl-pinboard-panel", "open"));
   await page.goto(base + "/board");
   const board = page.getByRole("region", { name: "Pinboard" });
   await board.locator("[data-postit]").first().waitFor();
-  await page.waitForTimeout(300);
+  await quiet(page);
   return board;
 }
 
@@ -29,8 +59,9 @@ test("an issue card dropped on the pinboard becomes a post-it", () =>
   withApp({ seed: db => note(db, "reminder", 60, 60) }, async ({ page, base, db }) => {
     const board = await openPinboard(page, base);
     const card = page.locator("div[draggable]").filter({ hasText: "DEMO-105" }).first();
+    const added = answered(page, "pinboard.add");
     await card.dragTo(board.getByLabel(/^Pinboard area/), { targetPosition: { x: 260, y: 300 } });
-    await page.waitForTimeout(500);
+    await added;
     const [pinned] = await db.q("SELECT board_id FROM pinboard_notes WHERE issue_key = 'DEMO-105'");
     assert.equal(pinned?.board_id, 1);
   }));
@@ -105,9 +136,10 @@ test("the open hole on the Dashboard has a Play; from now starts the timer at on
     const picker = page.getByRole("dialog");
     await picker.getByRole("option", { name: /DEMO-103/ }).first().click();
     const ask = page.getByRole("alertdialog", { name: "Start DEMO-103" });
+    const started = answered(page, "timers.start");
     await ask.getByRole("button", { name: "From now" }).click();
     await ask.waitFor({ state: "detached" });
-    await page.waitForTimeout(500);
+    await started;
     const [row] = await db.q("SELECT started_at, state FROM timers WHERE issue_key = 'DEMO-103'");
     assert.equal(row?.state, "running");
     assert.ok(Date.now() - Number(row.started_at) < 60_000, "counted from now");
@@ -140,13 +172,16 @@ test("a board that follows a component shows my open issues with it; they move a
       await page.keyboard.press("Escape");
       const card = board.getByRole("group", { name: /DEMO-101/ });
       const before = await card.boundingBox();
+      const moved = answered(page, "pinboard.update", body => body.includes('"x"'));
       await page.mouse.move(before.x + 40, before.y + 60);
       await page.mouse.down();
       await page.mouse.move(before.x + 240, before.y + 260, { steps: 6 });
       await page.mouse.up();
       // Moved where the user drops it, and a colour of their choice: both kept after a reload.
+      const colored = answered(page, "pinboard.update", body => body.includes('"color"'));
       await card.getByRole("button", { name: "Tape 3" }).click();
-      await page.waitForTimeout(400);
+      await Promise.all([moved, colored]);
+      await quiet(page);
       const after = await card.boundingBox();
       assert.ok(Math.abs(after.x - (before.x + 200)) < 4 && Math.abs(after.y - (before.y + 200)) < 4, `moved: ${JSON.stringify({ before, after })}`);
       // Kept as this board's placement, nothing pinned anywhere else.
@@ -156,7 +191,7 @@ test("a board that follows a component shows my open issues with it; they move a
       await db.q("UPDATE issues SET category = 'done' WHERE key = 'DEMO-102'");
       await page.reload();
       await board.getByRole("group", { name: /DEMO-101/ }).waitFor();
-      await page.waitForTimeout(300);
+      await quiet(page);
       const reloaded = await board.getByRole("group", { name: /DEMO-101/ }).boundingBox();
       assert.ok(Math.abs(reloaded.x - after.x) < 4 && Math.abs(reloaded.y - after.y) < 4, "same place after a reload");
       assert.equal(await board.getByRole("group", { name: /DEMO-101/ }).getByRole("button", { name: "Tape 3" }).getAttribute("aria-pressed"), "true");
@@ -180,8 +215,9 @@ test("the pinboard's search pins an issue with Enter, once, and checks the ones 
     assert.equal(await pinned(), 1);
     await options.filter({ hasText: "DEMO-107" }).getByLabel("Already on this board").waitFor();
     // Again: brought to the front, never doubled.
+    const again = answered(page, "pinboard.add");
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(400);
+    await again;
     assert.equal(await pinned(), 1);
   }));
 
@@ -229,8 +265,7 @@ test("a private note from the issue page hangs on the pinboard, tied by a red st
     await page.locator(`[data-private-note="${id}"]`).getByRole("button", { name: "Delete the note" }).click();
     // Gone once the delete has reached the server (a fixed wait was too short on a slower machine).
     const left = async () => (await db.q("SELECT count(*)::int AS n FROM pinboard_notes WHERE issue_note_id IS NOT NULL"))[0].n;
-    for (let i = 0; i < 50 && (await left()) !== 0; i++) await page.waitForTimeout(200);
-    assert.equal(await left(), 0);
+    assert.equal(await until(left, n => n === 0, { timeout: 10_000 }), 0);
   }));
 
 test("the pinboard has no scrollbars and pans by dragging its background", () =>
@@ -241,7 +276,8 @@ test("the pinboard has no scrollbars and pans by dragging its background", () =>
     assert.equal(await area.evaluate(el => el.offsetHeight - el.clientHeight), 0, "no horizontal scrollbar");
     // A pill tells there is a note to the right; it brings it in view.
     await board.getByRole("button", { name: /note to the right/ }).click();
-    await page.waitForTimeout(700);
+    // Scrolled there smoothly: read once the scroll has moved and come to rest.
+    await scrollStill(area, true);
     const before = await area.evaluate(el => el.scrollLeft);
     assert.ok(before > 0, "pill scrolled to the note");
     const box = await area.boundingBox();
@@ -261,7 +297,7 @@ test("on a narrow window the pinboard sheet has one close button, and it closes"
     await sheet.waitFor();
     assert.equal(await sheet.getByRole("button", { name: /^Close/ }).count(), 1);
     await sheet.getByRole("button", { name: "Close the pinboard" }).click();
-    await page.waitForTimeout(500);
+    await page.getByRole("dialog").waitFor({ state: "detached" });
     assert.equal(await page.getByRole("dialog").count(), 0);
   }));
 
@@ -332,11 +368,14 @@ test("Settings → Pinboard: each place on or off, alone", () =>
     await page.getByRole("region", { name: "Pinboard" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Close the pinboard" }).count(), 0, "a page has nothing to close");
     await page.goto(base + "/settings/pinboard");
+    const menuOff = answered(page, "settings.update", body => body.includes("pinboardInMenu"));
     await sw("In the menu").click();
     await menuLink.waitFor({ state: "detached" });
+    await menuOff;
     // Off the Board: no panel, no button there; P opens the widget instead.
+    const saved = answered(page, "settings.update", body => body.includes("pinboardOnBoard"));
     await sw("On the Board").click();
-    await page.waitForTimeout(300);
+    await saved;
     const [row] = await db.q("SELECT pinboard_on_board, pinboard_in_menu, pinboard_widget FROM settings WHERE user_id = 1");
     assert.deepEqual(row, { pinboard_on_board: 0, pinboard_in_menu: 0, pinboard_widget: 1 });
     await page.goto(base + "/board");
@@ -348,13 +387,15 @@ test("Settings → Pinboard: each place on or off, alone", () =>
     await page.keyboard.press("Escape");
     // Every place off: P does nothing, the sidebar has no pin.
     await page.goto(base + "/settings/pinboard");
+    const widgetOff = answered(page, "settings.update", body => body.includes("pinboardWidget"));
     await sw("Floating widget").click();
-    await page.waitForTimeout(300);
+    await widgetOff;
     await page.goto(base + "/issues");
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     await page.getByRole("button", { name: "Open the pinboard" }).waitFor({ state: "detached" });
     await page.keyboard.press("p");
-    await page.waitForTimeout(300);
+    // P acts at once (the widget is in the page's bundle): drawn by now if anything.
+    await painted(page);
     assert.equal(await page.getByRole("region", { name: /pinboard/i }).count(), 0);
   }));
 
@@ -382,7 +423,7 @@ test("on the Board, P opens the floating pinboard first; the sidebar pin toggles
     assert.equal(await pin.getAttribute("aria-pressed"), "true");
     assert.equal(await float.count(), 0, "the pin opens the panel, not the widget");
     await pin.click();
-    await page.waitForTimeout(300);
+    await page.getByRole("region", { name: "Pinboard" }).waitFor({ state: "detached" });
     assert.equal(await page.evaluate(() => localStorage.getItem("ikl-pinboard-panel")), "closed");
     assert.equal(await page.getByRole("region", { name: "Pinboard" }).count(), 0);
   }));
@@ -402,7 +443,7 @@ test("on a narrow window More's pinboard opens the Board's pinboard sheet", () =
     await page.getByRole("dialog").getByRole("button", { name: "Open the pinboard" }).click();
     const sheet = page.getByRole("dialog");
     await sheet.getByRole("region", { name: "Pinboard" }).waitFor();
-    await page.waitForTimeout(400);
+    await page.getByRole("dialog").getByRole("button", { name: "Open the pinboard" }).waitFor({ state: "detached" });
     assert.equal(await page.getByRole("dialog").count(), 1, "More gave way to the pinboard");
   }));
 
@@ -420,7 +461,9 @@ test("filling a hole: click and C cut, arrows move a cut by 1 or 15 minutes", ()
     await hole.click();
     const strip = page.getByRole("group", { name: /Strip of time to log/ });
     await strip.waitFor();
-    await page.waitForTimeout(500);
+    // The sheet slid in and drawn: the strip's box is final.
+    await settled(page);
+    await painted(page);
     const cuts = () => page.locator("[data-cut]").count();
     const box = await strip.boundingBox();
     // Far apart, so the first cut has room to move right.
@@ -453,12 +496,15 @@ test("filling a hole: once a piece is logged, its cuts stay where they are", () 
     await hole.click();
     const strip = page.getByRole("group", { name: /Strip of time to log/ });
     await strip.waitFor();
-    await page.waitForTimeout(500);
+    // The sheet slid in and drawn: the strip's box is final.
+    await settled(page);
+    await painted(page);
     const box = await strip.boundingBox();
     await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
     await page.getByRole("button", { name: /Choose the issue/ }).first().click();
     await page.keyboard.type("DEMO-101");
-    await page.waitForTimeout(300);
+    // Enter once the search has answered and its issue is the one selected.
+    await page.getByRole("option", { name: /DEMO-101/, selected: true }).waitFor();
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: /^Log/ }).last().click();
     const cut = page.locator("[data-cut]").first();
@@ -489,7 +535,9 @@ test("filling a hole in parallel: a lane under the strip logs an overlapping spa
     await hole.click();
     const strip = page.getByRole("group", { name: /Strip of time to log/ });
     await strip.waitFor();
-    await page.waitForTimeout(500);
+    // The sheet slid in and drawn: the strip's box is final.
+    await settled(page);
+    await painted(page);
     // A lane added and taken away again leaves the hole as it was.
     await page.getByRole("button", { name: "In parallel" }).click();
     await page.getByRole("button", { name: "Remove lane" }).click();
@@ -501,7 +549,8 @@ test("filling a hole in parallel: a lane under the strip logs an overlapping spa
     // The whole hole on one issue; the middle of it, at the same time, on another.
     await page.getByRole("button", { name: /^Choose the issue…/ }).first().click();
     await page.keyboard.type("DEMO-101");
-    await page.waitForTimeout(300);
+    // Enter once the search has answered and its issue is the one selected.
+    await page.getByRole("option", { name: /DEMO-101/, selected: true }).waitFor();
     await page.keyboard.press("Enter");
     const box = await lane.boundingBox();
     await page.mouse.click(box.x + box.width * 0.3, box.y + box.height / 2);
@@ -510,7 +559,8 @@ test("filling a hole in parallel: a lane under the strip logs an overlapping spa
     assert.equal(await section.getByRole("listitem").count(), 3);
     await section.getByRole("button", { name: /Choose the issue \(empty/ }).nth(1).click();
     await page.keyboard.type("DEMO-102");
-    await page.waitForTimeout(300);
+    // Enter once the search has answered and its issue is the one selected.
+    await page.getByRole("option", { name: /DEMO-102/, selected: true }).waitFor();
     await page.keyboard.press("Enter");
     await page.getByText(/in parallel$/).waitFor();
     await page.getByRole("button", { name: "Log 2 worklogs" }).click();
@@ -564,7 +614,8 @@ test("filling a hole by extending the worklog before or after it, never a tiny n
       await hole.click();
       const strip = page.getByRole("group", { name: /Strip of time to log/ });
       await strip.waitFor();
-      await page.waitForTimeout(300);
+      await settled(page);
+      await painted(page);
       const box = await strip.boundingBox();
       await page.mouse.click(box.x + box.width * 0.5, box.y + box.height / 2);
       await page.getByRole("button", { name: "Extend DEMO-101 (ends 09:30)" }).click();
@@ -599,8 +650,9 @@ test("discarding a timer asks first: its time would be lost", () =>
       await dialog.getByRole("button", { name: "Cancel" }).click();
       assert.equal((await db.q("SELECT id FROM timers")).length, 1, "kept after Cancel");
       await discard.click();
+      const discarded = answered(page, "timers.discard");
       await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click();
-      await page.waitForTimeout(500);
+      await discarded;
       assert.equal((await db.q("SELECT id FROM timers")).length, 0, "gone once confirmed");
     },
   ));
@@ -722,7 +774,9 @@ test("sidebar: the same rows open and closed (nothing shifts), the other section
     assert.equal(navBox.overflow, "visible", "the sections don't scroll");
     await page.getByRole("button", { name: "Collapse sidebar" }).click();
     await page.getByRole("button", { name: "Expand sidebar" }).waitFor();
-    await page.waitForTimeout(400);
+    // Its width eased to the rail's: read once that is done and drawn.
+    await settled(page);
+    await painted(page);
     const closed = await rows();
     const closedTiles = await tiles();
     assert.ok(open.length >= 5);
@@ -790,8 +844,10 @@ test("native app: Settings has Server and Permissions; permissions act; sign-out
     await page.getByRole("button", { name: "Open", exact: true }).click(); // the other profile
     await page.getByRole("button", { name: "Sign out and disconnect" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Sign out and disconnect" }).click();
-    await page.waitForTimeout(800);
-    const calls = await page.evaluate(() => window.__nativeCalls);
+    // The session ends on the server, and the window is told to forget this server (the calls are kept
+    // across the page's loads).
+    await until(async () => (await db.q("SELECT count(*) n FROM sessions"))[0].n, n => n === 0);
+    const calls = await until(() => page.evaluate(() => window.__nativeCalls ?? []).catch(() => []), c => c.some(([name]) => name === "forget_server"));
     const names = calls.map(c => c[0]);
     assert.deepEqual(calls.find(c => c[0] === "open_system_settings")?.[1], { pane: "notifications" });
     assert.deepEqual(calls.find(c => c[0] === "open_profile")?.[1], { url: "http://localhost:47823" });
@@ -819,7 +875,8 @@ test("native app: Settings → Server adds, renames and removes servers; the one
     await page.getByLabel("Name (optional)").fill("Client");
     await page.getByLabel("Address").fill("localhost:4000");
     await page.getByRole("button", { name: "Add and open" }).click();
-    await page.waitForTimeout(300);
+    // The window is asked to add it (the calls before it were made as each step was done).
+    await page.waitForFunction(() => window.__nativeCalls.some(([name]) => name === "add_profile"));
     const calls = await page.evaluate(() => window.__nativeCalls);
     const args = name => calls.find(c => c[0] === name)?.[1];
     assert.deepEqual(args("rename_profile"), { url: "http://localhost:47823", name: "Office" });
@@ -854,10 +911,10 @@ test("login: a remembered device offers 'Continue as', never re-enters by itself
     await page.getByRole("menuitem", { name: "Sign out" }).click();
     const again = page.getByRole("button", { name: "Continue as Mario Rossi" });
     await again.waitFor();
-    await page.waitForTimeout(500);
-    assert.equal(resumes.length, 0, "signed out on purpose: no automatic resume");
     await page.getByRole("button", { name: "Use another account" }).click();
     await page.getByLabel("Password").waitFor();
+    // A resume would have gone as the page offered "Continue as": none by the time the next step is done.
+    assert.equal(resumes.length, 0, "signed out on purpose: no automatic resume");
     // The other server, straight from the login page.
     await page.getByRole("navigation", { name: "Other profiles" }).getByRole("button", { name: /Work/ }).click();
     const calls = await page.evaluate(() => window.__nativeCalls);
@@ -883,7 +940,8 @@ test("native app: links to other sites open in the system browser", () =>
   withApp({}, async ({ page, base, context }) => {
     await mockNative(context);
     await page.goto(base + "/");
-    await page.waitForTimeout(500);
+    // The native window's setup done (its look, and the links it sends to the system browser).
+    await page.waitForFunction(() => document.documentElement.classList.contains("native"));
     await page.evaluate(() => {
       const a = Object.assign(document.createElement("a"), { href: "https://jira.example.it/browse/X-1", textContent: "jira" });
       document.body.append(a);
@@ -1071,11 +1129,12 @@ test("issues: a new search or filter starts the list at its top", () =>
     const main = page.locator("#main");
     // Far down the list (the denser filter bar made the page shorter: as far as it goes).
     await main.evaluate(el => (el.scrollTop = el.scrollHeight));
-    await page.waitForTimeout(200);
+    await painted(page);
     assert.ok((await main.evaluate(el => el.scrollTop)) > 500);
     await page.getByRole("searchbox").first().fill("Work item 1");
     await page.waitForURL(u => u.searchParams.get("q") === "Work item 1");
-    await page.waitForTimeout(500);
+    // The results from their top (the list scrolls up as they come).
+    await page.waitForFunction(() => document.getElementById("main").scrollTop === 0);
     assert.equal(await main.evaluate(el => el.scrollTop), 0, "the results from their top");
   }));
 
@@ -1087,7 +1146,8 @@ test("navigation: from the Board to an issue and back, with the same search and 
     const col = page.locator('[data-scroll-key^="board-col-"]').first();
     await col.waitFor();
     await col.evaluate(el => (el.scrollTop = 600));
-    await page.waitForTimeout(200);
+    // The scroll is kept on the frame after it (useScrollRestoration).
+    await painted(page);
     await col.getByRole("link", { name: /DEMO-2\d\d/ }).last().click();
     await page.waitForURL(u => /^\/issues\/\d+\/DEMO-/.test(u.pathname));
     // The back button says where we came from.
@@ -1104,7 +1164,8 @@ test("navigation: Issues filters and scroll come back with Alt+←", () =>
     await page.waitForURL(u => u.searchParams.get("q") === "Work");
     await page.getByRole("link", { name: "DEMO-210" }).first().waitFor();
     await page.locator("main").evaluate(el => (el.scrollTop = 400));
-    await page.waitForTimeout(200);
+    // The scroll is kept on the frame after it (useScrollRestoration).
+    await painted(page);
     await page.getByRole("link", { name: "DEMO-220", exact: true }).first().click();
     await page.waitForURL(u => /^\/issues\/\d+\/DEMO-220$/.test(u.pathname));
     await page.locator("body").click({ position: { x: 5, y: 5 } });
@@ -1120,11 +1181,17 @@ test("navigation: Alt+Shift+← stays on the page (the Desk's own keys)", () =>
     await page.locator('aside a[href="/board"]').click();
     await page.waitForURL(u => u.pathname === "/board");
     await page.locator("body").click({ position: { x: 5, y: 5 } });
+    // Where the Board's entry is in the history (the router numbers its entries).
+    const step = () => page.evaluate(() => history.state?.idx);
+    const board = await step();
+    assert.equal(typeof board, "number", "the router numbers its history entries");
     await page.keyboard.press("Alt+Shift+ArrowLeft");
-    await page.waitForTimeout(400);
     assert.equal(new URL(page.url()).pathname, "/board");
+    // Then Alt+← goes back once, to the Issues: one entry back from the Board's, so Alt+Shift+← went nowhere.
     await page.keyboard.press("Alt+ArrowLeft");
     await page.waitForURL(u => u.pathname === "/issues");
+    await page.getByRole("heading", { name: "Issues" }).first().waitFor();
+    assert.equal(await step(), board - 1, "one step back in all");
   }));
 
 test("navigation: the Timesheet keeps its week when you come back", () =>
@@ -1302,7 +1369,7 @@ test("Settings → Backup: off-site copies on a read-only server say they are sk
         await page.getByRole("radiogroup", { name: "Contrast" }).getByRole("radio", { name: "High" }).click();
         await page.waitForFunction(() => document.documentElement.dataset.contrast === "high");
         // Shown at once; a reload is only fair once the server has it.
-        for (let i = 0; i < 100 && (await db.q("SELECT theme_contrast FROM settings WHERE user_id = 1"))[0]?.theme_contrast !== "high"; i++) await page.waitForTimeout(100);
+        await until(async () => (await db.q("SELECT theme_contrast FROM settings WHERE user_id = 1"))[0]?.theme_contrast, c => c === "high", { timeout: 10_000 });
       }
       await page.emulateMedia({ colorScheme: scheme });
       await page.goto(base + "/settings/backup#backup-offsite-status");
@@ -1310,7 +1377,8 @@ test("Settings → Backup: off-site copies on a read-only server say they are sk
       await status.getByRole("status").waitFor();
       await status.scrollIntoViewIfNeeded();
       await page.mouse.move(0, 0);
-      await page.waitForTimeout(300);
+      await settled(page);
+      await painted(page);
       await status.screenshot({ path: join(shots, `backup-offsite-read-only-${name}.png`) });
     }
   });
@@ -1338,7 +1406,7 @@ test("phone: the tab bar reaches the sections, More holds the rest", () =>
     await bar.getByRole("button", { name: "More" }).click();
     await page.getByRole("dialog").getByRole("link", { name: "Timesheet" }).click();
     await page.waitForURL(u => u.pathname === "/timesheet");
-    await page.waitForTimeout(400);
+    await page.getByRole("dialog").waitFor({ state: "detached" });
     assert.equal(await page.getByRole("dialog").count(), 0, "More closes on navigating");
     await bar.locator("button[aria-current=page]", { hasText: "More" }).waitFor({ timeout: 3000 });
   }));
@@ -1362,12 +1430,15 @@ test("phone: the page's end is not hidden under the tab bar", () =>
     await bar.waitFor();
     // The list first, then down to the end (again while it still grows).
     await page.getByRole("link", { name: /DEMO-1\d\d/ }).first().waitFor();
-    await page.waitForFunction(async () => {
+    await apiQuiet(page);
+    // Scrolled to the end until the page stops growing: the same height three frames running.
+    await page.waitForFunction(() => {
       const h = document.documentElement.scrollHeight;
       window.scrollTo(0, h);
-      await new Promise(r => setTimeout(r, 150));
-      return document.documentElement.scrollHeight === h;
-    });
+      const seen = window.__endSeen ?? { h: -1, same: 0 };
+      window.__endSeen = { h, same: seen.h === h ? seen.same + 1 : 0 };
+      return window.__endSeen.same >= 3;
+    }, null, { polling: "raf" });
     const main = await page.locator("main").boundingBox();
     const top = (await bar.boundingBox()).y;
     assert.ok(main.y + main.height <= top + 1, JSON.stringify({ main, top }));
@@ -1438,14 +1509,18 @@ test("Reports' bars show logged time only, never a running timer's", () =>
         nine.getTime(),
       );
     },
-  }, async ({ page, base }) => {
+  }, async ({ page, base, db }) => {
     await page.goto(base + "/issues/DEMO-101");
     await startTimer(page, "DEMO-101");
-    await page.waitForTimeout(2500);
+    // Running for a while already (a few seconds would only draw a sliver of what is not logged).
+    await db.q("UPDATE timers SET started_at = ? WHERE issue_key = 'DEMO-101'", Date.now() - 3_600_000);
     await page.goto(base + "/reports");
     await page.getByRole("heading", { name: "Reports", level: 1 }).waitFor();
     await page.getByRole("heading", { name: "Trend" }).waitFor();
-    await page.waitForTimeout(1500);
+    // The bars drawn (today's logged hour among them), with the timers already known: a pending part
+    // would be drawn with them.
+    await page.locator(".chart-seg").first().waitFor();
+    await quiet(page);
     assert.equal(await page.locator(".stripes-pending").count(), 0, "no pending segment on Reports");
   }));
 
@@ -1538,7 +1613,7 @@ test("issue page and settings, wide: the page holds still, each column scrolls o
   withApp({}, async ({ page, base }) => {
     await page.setViewportSize({ width: 1440, height: 520 });
     const columns = async (keys) => {
-      await page.waitForTimeout(300);
+      await quiet(page);
       return page.evaluate(keys => {
         const main = document.getElementById("main");
         const cols = keys.map(k => document.querySelector(`[data-scroll-key="${k}"]`));
@@ -1648,12 +1723,17 @@ test("Fill the gap: while its worklogs are being saved, the pieces can't be edit
       await page.getByRole("group", { name: /Strip of time to log/ }).waitFor();
       await page.getByRole("button", { name: /^Choose the issue…/ }).first().click();
       await page.keyboard.type("DEMO-103");
-      await page.waitForTimeout(300);
+      // Enter once the search has answered and its issue is the one selected.
+      await page.getByRole("option", { name: /DEMO-103/, selected: true }).waitFor();
       await page.keyboard.press("Enter");
       const comment = page.getByRole("textbox", { name: /Comment for 09:30/ });
       await comment.fill("planned");
       await page.getByRole("button", { name: "Log", exact: true }).click();
-      await page.waitForTimeout(200);
+      // Locked as the save starts (its answer is held until release below).
+      await comment.evaluate(el => new Promise(done => {
+        const check = () => (el.disabled ? done() : requestAnimationFrame(check));
+        check();
+      }));
       assert.equal(await comment.isDisabled(), true, "the comment is locked while saving");
       release();
       await page.getByText("1 worklog created").waitFor();
@@ -1689,7 +1769,8 @@ test("Fill the gap: a draft with changes asks before Escape throws it away; a cl
       await strip.waitFor();
       await page.getByRole("button", { name: /^Choose the issue…/ }).first().click();
       await page.keyboard.type("DEMO-103");
-      await page.waitForTimeout(300);
+      // Enter once the search has answered and its issue is the one selected.
+      await page.getByRole("option", { name: /DEMO-103/, selected: true }).waitFor();
       await page.keyboard.press("Enter");
       const comment = page.getByRole("textbox", { name: /Comment for 09:30/ });
       await comment.fill("half done");
@@ -1854,7 +1935,8 @@ test("Settings run within the page's CSP: no blocked eval (zod without JIT)", ()
     });
     await page.goto(base + "/settings/links");
     await page.getByRole("searchbox").first().waitFor();
-    await page.waitForTimeout(1500);
+    // Its forms checked and its answers in: a blocked eval would have been reported by now.
+    await quiet(page);
     assert.deepEqual(await page.evaluate(() => window.__cspv), []);
   }));
 
