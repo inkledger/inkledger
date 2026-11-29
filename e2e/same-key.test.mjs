@@ -3,13 +3,15 @@
 // "on more than one tracker").
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, awayFromMidnight, dayKey, mockNative, painted, start, trpcProcs, until, withApp } from "./harness.mjs";
+import { apiIdle, awayFromMidnight, dayKey, mockNative, painted, start, trpcProcs, until, withApp, untilLive } from "./harness.mjs";
 
 /**
  * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {

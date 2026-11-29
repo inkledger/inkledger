@@ -1,13 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { apiIdle, painted, start, APP, withApp, until } from "./harness.mjs";
+import { apiIdle, painted, start, APP, withApp, until, untilLive } from "./harness.mjs";
 
 /**
  * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {

@@ -1,13 +1,15 @@
 // UI density audit (docs/work/ui-density.md): regressions found by the measured audit (B0) and fixed in BF0.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, holdRoute, lastWorkday, painted, until, withApp } from "./harness.mjs";
+import { apiIdle, holdRoute, lastWorkday, painted, until, withApp, untilLive } from "./harness.mjs";
 
 /**
  * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {

@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiIdle, painted, start, until } from "./harness.mjs";
+import { apiIdle, painted, start, until, untilLive } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -16,6 +16,8 @@ import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {

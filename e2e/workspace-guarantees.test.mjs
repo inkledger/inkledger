@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { apiIdle, painted, until, withApp, trpcProcs } from "./harness.mjs";
+import { apiIdle, painted, until, withApp, trpcProcs, untilLive } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
 
 /**
@@ -15,6 +15,8 @@ import { closeOverlay, collectionSwitch, updatePeriods, workspaceMore } from "./
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {
