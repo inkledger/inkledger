@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { CHAT_TYPING_MS } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
 import { createStore } from "@/lib/store";
+import type { trpc } from "@/lib/trpc";
 
 /**
  * What /api/events says about chats, for the pages that show them: who is typing where (never
@@ -11,7 +12,18 @@ import { createStore } from "@/lib/store";
 
 export type ChatEvent = { threadId: number; change: ChatChange; by: number; messageId?: number; origin?: string };
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+type Utils = ReturnType<typeof trpc.useUtils>;
+
+/** The chat lists and counts (inbox, badges, an issue's chats) follow. */
+export const invalidateChatLists = (utils: Utils): Promise<unknown> =>
+  Promise.all([utils.chat.threads.invalidate(), utils.chat.unreadCount.invalidate(), utils.chat.forIssue.invalidate()]);
+
+/** A chat changed: its lists, counts and header follow (one thread's header when known, else every one's). */
+export function invalidateChats(utils: Utils, threadId?: number): Promise<unknown> {
+  return Promise.all([invalidateChatLists(utils), threadId === undefined ? utils.chat.thread.invalidate() : utils.chat.thread.invalidate({ threadId })]);
+}
 
 /** The event's data, when it is a chat event. */
 export function asChatEvent(data: unknown): ChatEvent | null {

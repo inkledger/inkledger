@@ -76,6 +76,15 @@ export async function candidates(userId: number, tracker: TrackerOf, remoteId: s
 /** What the tracker said when asked, with someone's own connection, whether they see an issue. */
 export type Reach = "ok" | "noAccess" | "reconnect" | "unreachable" | "unsupported";
 
+/** What a failed read says about reaching the issue. */
+function reachOf(e: unknown): Exclude<Reach, "ok" | "unsupported"> {
+  if (e instanceof ProviderError) {
+    if (e.kind === "notFound" || e.kind === "forbidden") return "noAccess";
+    if (e.kind === "auth") return "reconnect";
+  }
+  return "unreachable";
+}
+
 /** Whether `conn`'s account sees the issue on its tracker, and the issue when it does: one read, nothing written. */
 export async function lookIssue(conn: Connection, ref: { remoteId: string; key: string }): Promise<{ reach: Reach; issue: RemoteIssue | null }> {
   const b = boundTracker(conn);
@@ -84,11 +93,7 @@ export async function lookIssue(conn: Connection, ref: { remoteId: string; key: 
     const issue = await b.getIssue(callMeta("chat", 15_000), ref);
     return issue ? { reach: "ok", issue } : { reach: "noAccess", issue: null };
   } catch (e) {
-    if (e instanceof ProviderError) {
-      if (e.kind === "notFound" || e.kind === "forbidden") return { reach: "noAccess", issue: null };
-      if (e.kind === "auth") return { reach: "reconnect", issue: null };
-    }
-    return { reach: "unreachable", issue: null };
+    return { reach: reachOf(e), issue: null };
   }
 }
 
@@ -103,11 +108,7 @@ export async function findIssueByKey(conn: Connection, key: string): Promise<{ r
     const found = await b.findIssue(callMeta("chat", 15_000), { key });
     return found.kind === "found" ? { reach: "ok", issue: found.issue } : { reach: "noAccess", issue: null };
   } catch (e) {
-    if (e instanceof ProviderError) {
-      if (e.kind === "notFound" || e.kind === "forbidden") return { reach: "noAccess", issue: null };
-      if (e.kind === "auth") return { reach: "reconnect", issue: null };
-    }
-    return { reach: "unreachable", issue: null };
+    return { reach: reachOf(e), issue: null };
   }
 }
 

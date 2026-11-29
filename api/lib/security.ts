@@ -143,7 +143,7 @@ export async function assertSafeJiraUrl(
  * Only when every entry is blocked does the oldest go anyway: memory and work
  * stay bounded however many keys come.
  */
-export function createRateLimiter(limit: number, windowMs: number, o: { maxKeys?: number; name?: string } = {}) {
+export function createRateLimiter(limit: number, windowMs: number, o: { maxKeys?: number; name?: string; quiet?: boolean } = {}) {
   const maxKeys = o.maxKeys ?? 10_000;
   const name = o.name ?? "other";
   const hits = new Map<string, { count: number; resetAt: number }>();
@@ -173,12 +173,16 @@ export function createRateLimiter(limit: number, windowMs: number, o: { maxKeys?
       }
       entry.count++;
       if (entry.count <= limit) return 0;
-      // Every refused hit is counted (/api/metrics): a client hammering on shows as such.
-      noteRateLimited(name);
+      // Every refused hit is counted (/api/metrics): a client hammering on shows as such (a quiet one only dedupes: not counted).
+      if (!o.quiet) noteRateLimited(name);
       return Math.ceil((entry.resetAt - now) / 1000);
     },
     reset(key: string) {
       hits.delete(key);
+    },
+    /** Every key forgotten (tests). */
+    clear() {
+      hits.clear();
     },
     /** Keys held now. */
     size: () => hits.size,

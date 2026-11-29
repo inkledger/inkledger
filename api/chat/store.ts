@@ -24,10 +24,11 @@ import { getDb, type Db } from "../queries/connection";
 import { xactLock } from "../queries/locks";
 import { contextFor, ownConnection } from "../providers/connections";
 import { uploadAttachments } from "../jira/client";
-import { openBytesFor } from "../lib/crypto";
 import { publish as publishEvent } from "../lib/userEvents";
 import { addIssueComment } from "../routers/issues";
 import { fromMarkdown } from "../providers/core/richtext";
+import { escapeLike } from "../queries/issueQuery";
+import { openChatFile } from "./sealing";
 import { candidates as candidatesFor, connectionsTo, findIssueByKey, lookIssue, ownIssueRow, teammates, type Reach, type TrackerOf } from "./access";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -296,14 +297,14 @@ async function views(rows: MessageRow[]): Promise<ChatMessageView[]> {
   if (rows.length === 0) return [];
   const db = getDb();
   const ids = rows.map((r) => r.id);
-  const [files, reactions] = await Promise.all([
+  const replyIds = [...new Set(rows.map((r) => r.replyToId).filter((id): id is number => id !== null))];
+  const [files, reactions, replies] = await Promise.all([
     db.select(fileCols).from(chatFiles).where(inArray(chatFiles.messageId, ids)).orderBy(asc(chatFiles.id)),
     db.select({ messageId: chatReactions.messageId, userId: chatReactions.userId, emoji: chatReactions.emoji }).from(chatReactions).where(inArray(chatReactions.messageId, ids)).orderBy(asc(chatReactions.createdAt)),
+    replyIds.length
+      ? db.select({ id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, deletedAt: chatMessages.deletedAt }).from(chatMessages).where(inArray(chatMessages.id, replyIds))
+      : Promise.resolve([]),
   ]);
-  const replyIds = [...new Set(rows.map((r) => r.replyToId).filter((id): id is number => id !== null))];
-  const replies = replyIds.length
-    ? await db.select({ id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, deletedAt: chatMessages.deletedAt }).from(chatMessages).where(inArray(chatMessages.id, replyIds))
-    : [];
   const replyOf = new Map(replies.map((r) => [r.id, r]));
   const filesOf = new Map<number, ChatFileView[]>();
   for (const { messageId, ...f } of files) if (messageId !== null) filesOf.set(messageId, [...(filesOf.get(messageId) ?? []), f]);
@@ -361,9 +362,10 @@ async function issueViews(userId: number, threads: ChatThread[]): Promise<Map<nu
   const out = new Map<number, ChatIssueView>();
   const byTracker = new Map<string, ChatThread[]>();
   for (const th of threads) byTracker.set(th.trackerType + " " + th.trackerBase, [...(byTracker.get(th.trackerType + " " + th.trackerBase) ?? []), th]);
-  for (const list of byTracker.values()) {
-    const first = list[0];
-    const conn = (await connectionsTo([userId], first, first.issueRemoteId)).get(userId) ?? null;
+  const lists = [...byTracker.values()];
+  const conns = await Promise.all(lists.map(async ([first]) => (await connectionsTo([userId], first, first.issueRemoteId)).get(userId) ?? null));
+  for (const [i, list] of lists.entries()) {
+    const conn = conns[i];
     for (const th of list) {
       out.set(th.id, {
         trackerType: th.trackerType,
@@ -403,10 +405,10 @@ export async function listThreads(userId: number, query: ThreadsQuery): Promise<
   if (query.before !== undefined) where.push(lt(chatThreads.lastMessageAt, new Date(query.before)));
   const text = query.q?.trim();
   if (text) {
-    const like = `%${text.replace(/[\\%_]/g, (c) => "\\" + c)}%`;
-    where.push(sql`(${chatThreads.issueKey} ILIKE ${like} OR ${chatThreads.issueTitle} ILIKE ${like} OR EXISTS (
+    const like = `%${escapeLike(text)}%`;
+    where.push(sql`(${chatThreads.issueKey} ILIKE ${like} ESCAPE '\\' OR ${chatThreads.issueTitle} ILIKE ${like} ESCAPE '\\' OR EXISTS (
       SELECT 1 FROM ${chatMembers} om JOIN ${users} ou ON ou.id = om.user_id
-      WHERE om.thread_id = ${chatThreads.id} AND om.user_id <> ${userId} AND ou.display_name ILIKE ${like}))`);
+      WHERE om.thread_id = ${chatThreads.id} AND om.user_id <> ${userId} AND ou.display_name ILIKE ${like} ESCAPE '\\'))`);
   }
   const rows = await getDb()
     .select({ thread: chatThreads, muted: chatMembers.muted, pinned: chatMembers.pinned, archivedAt: chatMembers.archivedAt, unread })
@@ -677,13 +679,13 @@ export async function unreadCount(userId: number): Promise<{ threads: number; me
 
 /** Messages with this text in the user's threads, newest first. */
 export async function search(userId: number, text: string): Promise<{ threadId: number; issueKey: string; message: ChatMessageView }[]> {
-  const like = `%${text.trim().replace(/[\\%_]/g, (c) => "\\" + c)}%`;
+  const like = `%${escapeLike(text.trim())}%`;
   const rows = await getDb()
     .select({ message: chatMessages, issueKey: chatThreads.issueKey })
     .from(chatMessages)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMessages.threadId))
     .innerJoin(chatMembers, and(eq(chatMembers.threadId, chatMessages.threadId), eq(chatMembers.userId, userId), isNull(chatMembers.leftAt)))
-    .where(and(eq(chatMessages.kind, "text"), isNull(chatMessages.deletedAt), sql`${chatMessages.body} ILIKE ${like}`, ne(chatMessages.body, "")))
+    .where(and(eq(chatMessages.kind, "text"), isNull(chatMessages.deletedAt), sql`${chatMessages.body} ILIKE ${like} ESCAPE '\\'`, ne(chatMessages.body, "")))
     .orderBy(desc(chatMessages.id))
     .limit(CHAT_SEARCH_MAX);
   const vs = await views(rows.map((r) => r.message));
@@ -754,7 +756,7 @@ export async function publishFiles(user: User, messageId: number, origin?: strin
   await uploadAttachments(
     creds,
     key,
-    files.map((f) => new File([new Uint8Array(openBytesFor(f.data, `chat-file:${f.threadId}:${f.id}`))], f.name, { type: f.contentType })),
+    files.map((f) => new File([new Uint8Array(openChatFile(f))], f.name, { type: f.contentType })),
   );
   await getDb().transaction(async (tx) => {
     await systemLine(tx, th.id, user.id, { kind: "published", messageId });

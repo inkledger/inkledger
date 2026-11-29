@@ -16,6 +16,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { useListKeyboard } from "@/hooks/useListKeyboard";
 import { useUrlFields } from "@/hooks/useUrlState";
 import { trpc } from "@/lib/trpc";
+import { useLiveState } from "@/lib/liveEvents";
 import { errorText } from "@/lib/errorText";
 import { issuePath } from "@/lib/issues";
 import { relativeTime } from "@/lib/initials";
@@ -28,7 +29,7 @@ import { flag, int, oneOf, text, type Fields } from "@/lib/urlCodecs";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { AvatarStack } from "./People";
-import { nameIn, namesList } from "./chatText";
+import { lastLine, namesList, othersIn } from "./chatText";
 import { ChatThread } from "./ChatThread";
 
 type View = { filter: ChatFilter; q: string; thread: number; msg: number; detail: boolean };
@@ -63,9 +64,11 @@ export function ChatInbox() {
     const timer = setTimeout(() => typed !== view.q && setView({ q: typed }), 250);
     return () => clearTimeout(timer);
   }, [typed, view.q, setView]);
-  const threads = trpc.chat.threads.useQuery({ filter: view.filter, q: view.q || undefined }, { placeholderData: (prev) => prev, refetchInterval: 60_000 });
+  // Told live while the stream is up: polled only while it is down.
+  const poll = useLiveState() === "live" ? false : 60_000;
+  const threads = trpc.chat.threads.useQuery({ filter: view.filter, q: view.q || undefined }, { placeholderData: (prev) => prev, refetchInterval: poll });
   const found = trpc.chat.search.useQuery({ q: view.q }, { enabled: view.q.trim().length >= CHAT_SEARCH_MIN });
-  const unread = trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: 60_000 });
+  const unread = trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll });
   const list = threads.data?.threads ?? [];
   const keys = list.map((th) => String(th.id));
   const selected = view.thread && (list.some((th) => th.id === view.thread) || view.detail) ? view.thread : null;
@@ -259,15 +262,9 @@ export function ChatInbox() {
 
 /** One chat in the list: its people, its issue, the latest line, how much is unread. */
 function ThreadRow({ th, self, selected, onSelect }: { th: ChatThreadView; self: number | null; selected: boolean; onSelect: () => void }) {
-  const others = th.members.filter((m) => m.userId !== self && !m.left);
+  const others = othersIn(th.members, self);
   const [now] = useState(() => Date.now());
-  const last = th.last;
-  const preview = !last
-    ? ""
-    : last.kind === "system"
-      ? ""
-      : // Who wrote it, unless it can only be the one person shown already (a 1:1).
-        `${last.authorId === self ? `${t("pages.chat.you")}: ` : others.length > 1 ? `${nameIn(th.members, last.authorId, self)}: ` : ""}${last.preview || (last.files > 0 ? t("pages.chat.filesOnly", { count: last.files }) : "")}`;
+  const preview = lastLine(th, self);
   return (
     <li
       data-thread-id={th.id}

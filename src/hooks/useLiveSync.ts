@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { trpc } from "@/lib/trpc";
 import { liveEvents } from "@/lib/liveEvents";
 import type { LiveEventType } from "@contracts/liveEvents";
@@ -6,9 +6,8 @@ import { useTimers } from "@/hooks/useTimers";
 import { TIMER_HEARTBEAT_MS } from "@contracts/timerLock";
 import { deviceId } from "@/lib/device";
 import { isNoteDirty, publishServerNote } from "@/components/notes/noteSync";
-import { asChatEvent, emitChat, noteTyping } from "@/components/chat/chatLive";
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+import { asChatEvent, emitChat, invalidateChatLists, invalidateChats, isRecord, noteTyping, type ChatEvent } from "@/components/chat/chatLive";
+import { useAuth } from "@/hooks/useAuth";
 
 type Utils = ReturnType<typeof trpc.useUtils>;
 
@@ -21,7 +20,7 @@ const refetches: Record<"timers" | "schedule" | "notesLists" | "decisions" | "ch
   notesLists: u => Promise.all([u.notes.tree.invalidate(), u.notes.trash.invalidate(), u.notes.search.invalidate()]),
   decisions: u => u.decisions.list.invalidate(),
   // A chat changed: its lists, counts and header follow (an open thread's messages follow through emitChat).
-  chats: u => Promise.all([u.chat.threads.invalidate(), u.chat.unreadCount.invalidate(), u.chat.forIssue.invalidate(), u.chat.thread.invalidate()]),
+  chats: u => invalidateChats(u),
 };
 type Refetch = keyof typeof refetches;
 
@@ -36,6 +35,12 @@ const asks: Partial<Record<LiveEventType, Refetch[]>> = {
 };
 
 /**
+ * Whether a chat event touches only its thread's header (receipts): a reaction, or someone else
+ * reading. Lists and badges change only when the reader is this user.
+ */
+const headerOnly = (e: ChatEvent, self: number | null) => e.change === "react" || (e.change === "read" && self !== null && e.by !== self);
+
+/**
  * Keeps this tab in step with the user's other pages and devices: refetches
  * what /api/events names, and, while this device controls the running timer,
  * renews its lease (also in a background tab, and at once on waking or
@@ -43,18 +48,35 @@ const asks: Partial<Record<LiveEventType, Refetch[]>> = {
  */
 export function useLiveSync() {
   const utils = trpc.useUtils();
+  const self = useAuth().user?.id ?? null;
+  const selfRef = useRef(self);
+  useEffect(() => {
+    selfRef.current = self;
+  });
   useEffect(() => {
     // A burst of events (a switch pausing three timers) refetches once, a frame later.
     // A timeout, not requestAnimationFrame: a background tab (or a hidden app window) must follow too.
     const due = new Set<Refetch>();
+    // Chat threads changed, each with whether only its header follows.
+    const dueThreads = new Map<number, boolean>();
     let frame: ReturnType<typeof setTimeout> | null = null;
     const flush = () => {
       frame = null;
       for (const r of due) void refetches[r](utils);
+      // Every chat refetched already: nothing more per thread. Else each thread's header, and the lists once.
+      if (!due.has("chats")) {
+        if ([...dueThreads.values()].some(header => !header)) void invalidateChatLists(utils);
+        for (const threadId of dueThreads.keys()) void utils.chat.thread.invalidate({ threadId });
+      }
       due.clear();
+      dueThreads.clear();
     };
     const ask = (rs: readonly Refetch[]) => {
       rs.forEach(r => due.add(r));
+      frame ??= setTimeout(flush, 16);
+    };
+    const askThread = (e: ChatEvent) => {
+      dueThreads.set(e.threadId, (dueThreads.get(e.threadId) ?? true) && headerOnly(e, selfRef.current));
       frame ??= setTimeout(flush, 16);
     };
     const close = liveEvents.open((type, data) => {
@@ -65,7 +87,7 @@ export function useLiveSync() {
         if (e?.change === "typing") noteTyping(e.threadId, e.by);
         else if (e) {
           emitChat(e);
-          ask(["chats"]);
+          askThread(e);
         }
       }
       // Back after missing more than the server kept: everything shown is refetched.

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { Clock, CornerUpLeft, FileText, Hash, Paperclip, Pencil, SendHorizontal, X } from "lucide-react";
 import { CHAT_BODY_MAX, CHAT_FILE_MAX_BYTES, CHAT_FILES_PER_MESSAGE, CHAT_REFS_MAX, CHAT_TYPING_EVERY_MS, chatPreview, type ChatFileView, type ChatMessageView, type ChatRef, type ChatThreadView } from "@contracts/chat";
-import { formatDuration } from "@contracts/time";
+import { dayKey, formatDuration } from "@contracts/time";
 import { IssuePicker } from "@/components/app/IssuePicker";
 import { surface } from "@/components/app/surface";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ import { clientId } from "@/lib/device";
 import { formatBytes } from "@/lib/initials";
 import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
-import { nameIn } from "./chatText";
+import { chatFileUrl, nameIn } from "./chatText";
 
 const HINT_ID = "chat-composer-hint";
 const draftKey = (threadId: number) => `ikl-chat-draft-${threadId}`;
@@ -144,7 +144,7 @@ export function Composer({
   const dropUpload = (u: Upload) => {
     setUploads((list) => list.filter((x) => x.key !== u.key));
     // Uploaded but not sent: taken back on the server too (else it goes by itself in a day).
-    if (u.file) void fetch(chatDraftUrl(u.file.id), { method: "DELETE", credentials: "same-origin", headers: { "x-client-id": clientId() } }).catch(() => undefined);
+    if (u.file) void fetch(chatFileUrl(u.file.id), { method: "DELETE", credentials: "same-origin", headers: { "x-client-id": clientId() } }).catch(() => undefined);
   };
 
   const canSend = !busy && ready;
@@ -337,8 +337,7 @@ export function Composer({
                           type="button"
                           className="grid min-h-target w-full gap-0.5 rounded-md px-2 py-1.5 text-left outline-clear hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-touch"
                           onClick={() => {
-                            const started = new Date(w.started);
-                            const date = `${started.getFullYear()}-${String(started.getMonth() + 1).padStart(2, "0")}-${String(started.getDate()).padStart(2, "0")}`;
+                            const date = dayKey(new Date(w.started));
                             if (refs.length < CHAT_REFS_MAX) setRefs((list) => [...list, { kind: "worklog", key: w.issueKey, date, seconds: w.timeSpentSeconds, comment: (w.comment ?? "").slice(0, 2000) }]);
                             input.current?.focus();
                           }}
@@ -387,6 +386,3 @@ export function Composer({
     </form>
   );
 }
-
-/** A file uploaded and not sent: its address to take it back. */
-const chatDraftUrl = (id: number) => `/api/chat/files/${id}`;

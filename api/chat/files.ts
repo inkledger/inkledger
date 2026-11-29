@@ -11,16 +11,15 @@ import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { xactLockIn } from "../queries/locks";
 import { restUser } from "../context";
-import { openBytesFor, sealBytesFor } from "../lib/crypto";
+import { sealBytesFor } from "../lib/crypto";
 import { attachmentHeaders, asSandboxedDownload } from "../attachments";
 import { sniffImage } from "../ideaFiles";
-import { fits, UPLOADS_PER_MINUTE } from "./limits";
+import { CHAT_LIMITS, fits } from "./limits";
 import { memberOf } from "./store";
+import { chatFileScope as scopeOf, openChatFile } from "./sealing";
 
 type App = Hono<{ Bindings: HttpBindings }>;
 
-/** Sealed for its row: bytes moved to another file (or thread) don't open. */
-const scopeOf = (threadId: number, id: number) => `chat-file:${threadId}:${id}`;
 
 const startsWith = (b: Uint8Array, ...sig: number[]) => sig.every((x, i) => b[i] === x);
 
@@ -152,7 +151,7 @@ export async function chatFileFor(userId: number, id: number): Promise<{ name: s
     return null;
   }
   if (row.messageId === null && row.uploaderId !== userId) return null;
-  return { name: row.name, contentType: row.contentType, bytes: openBytesFor(row.data, scopeOf(row.threadId, row.id)), threadId: row.threadId };
+  return { name: row.name, contentType: row.contentType, bytes: openChatFile(row), threadId: row.threadId };
 }
 
 /** A file not sent yet, taken back by its uploader. */
@@ -177,7 +176,7 @@ export function registerChatFileRoutes(app: App) {
     } catch {
       return notFound;
     }
-    if (!fits(`upload:${who.user.id}`, UPLOADS_PER_MINUTE, 60_000)) return c.json({ error: t("server.chat.slowDown") }, 429);
+    if (!fits(CHAT_LIMITS.upload, String(who.user.id))) return c.json({ error: t("server.chat.slowDown") }, 429);
     let file: File | null;
     try {
       const got = (await c.req.formData()).get("file");

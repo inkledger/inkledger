@@ -330,7 +330,7 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
         actions={reading ? undefined : <Toolbar label={t("pages.notifications.title")} foldBelow="m" groups={[bulk]} />}
         tabs={reading ? undefined : tabs}
       />
-      <div role="tabpanel" id="notifications-panel-inbox" aria-labelledby="notifications-tab-inbox" className="contents">
+      <TabPanel value="inbox" current="inbox" idBase="notifications" focusable={false} className="contents">
         {!reading && (
           <PageToolbar label={t("pages.notifications.filters")}>
             <SegmentedControl
@@ -433,7 +433,7 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
             </aside>
           </div>
         </div>
-      </div>
+      </TabPanel>
     </>
   );
 }

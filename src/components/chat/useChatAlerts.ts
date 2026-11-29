@@ -28,7 +28,7 @@ export function useChatAlerts(): void {
       (e: ChatEvent) => {
         if (e.change !== "message" || self === null || e.by === self || e.messageId === undefined || threadOnScreen(e.threadId)) return;
         const messageId = e.messageId;
-        void Promise.all([utils.client.chat.thread.query({ threadId: e.threadId }), utils.client.chat.messages.query({ threadId: e.threadId, around: messageId })])
+        void Promise.all([utils.chat.thread.fetch({ threadId: e.threadId }), utils.client.chat.messages.query({ threadId: e.threadId, around: messageId })])
           .then(([thread, page]) => {
             if (thread.muted || threadOnScreen(e.threadId)) return;
             const m = page.messages.find((x) => x.id === messageId);
