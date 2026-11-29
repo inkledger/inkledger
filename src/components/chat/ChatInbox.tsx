@@ -127,8 +127,10 @@ export function ChatInbox() {
   useLayoutEffect(() => {
     const el = previewRef.current;
     if (!el || !reading) return;
+    // Measured as with the window at its top: opened from a list scrolled down, the window goes back to its top
+    // only after this has run (useScrollRestoration's effect on the pushed entry), and a scroll is no resize.
     const fit = () => {
-      const top = el.getBoundingClientRect().top;
+      const top = el.getBoundingClientRect().top + window.scrollY;
       const height = window.visualViewport?.height ?? window.innerHeight;
       // It ends where the first of these does: the window, the page's panel (a desktop's margin), the phone's
       // tab bar (and the timer button standing on it), with a little room.
@@ -137,7 +139,7 @@ export function ChatInbox() {
       // (fixed: no offsetParent to tell it is shown; a drawn bar has a height)
       const barBox = bar?.getBoundingClientRect();
       const barTop = barBox && barBox.height > 0 ? barBox.top - 12 : Infinity;
-      const bottom = Math.min(height, main ? main.bottom - 1 : Infinity, barTop);
+      const bottom = Math.min(height, main ? main.bottom + window.scrollY - 1 : Infinity, barTop);
       el.style.height = `${Math.max(0, bottom - top - 8)}px`;
     };
     fit();
