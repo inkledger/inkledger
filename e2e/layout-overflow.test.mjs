@@ -1,6 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dayKey, start } from "./harness.mjs";
+import { apiIdle, dayKey, painted, settled, start, trpcProcs } from "./harness.mjs";
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
+ * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
+ */
+async function atRest(page) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events") sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
 
 const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/timesheet?view=month", "/board", "/reports", "/settings", "/settings/store", "/info", "/feedback", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard"];
 const VIEWPORTS = [320, 390, 768, 1024, 1400];
@@ -80,7 +104,8 @@ for (const width of VIEWPORTS) {
       for (const route of ROUTES) {
         await app.page.goto(app.base + route);
         await app.page.locator("[data-surface-stage]").waitFor();
-        await app.page.waitForTimeout(1200);
+        await atRest(app.page);
+        await settled(app.page);
         const result = await measure(app.page, route);
         assert.ok(result.rootOverflow <= 1, `${route}: document overflow ${result.rootOverflow}px`);
         assert.ok(result.mainOverflow <= 1, `${route}: main overflow ${result.mainOverflow}px`);
@@ -110,25 +135,36 @@ for (const width of VIEWPORTS) {
       await page.waitForURL(/\/notifications/);
       const center = page.locator("main");
       await center.getByText(`Finish ${TOKEN}`).waitFor();
-      await page.waitForTimeout(300);
+      await atRest(page);
+      await settled(page);
       assert.deepEqual(await overlayOverflow(center), [], "notifications page");
       await page.goBack();
       await page.waitForURL(/\/issues/);
       await page.locator("[data-surface-stage]").waitFor();
-      // The floating TODO list (d), where it is offered.
+      // The TODO list (d): floating where it is offered, else a sheet. Closed before the palette (a sheet open
+      // keeps ⌘K from opening it).
       await page.keyboard.press("d");
       const float = page.getByRole("region", { name: "Floating TODO list" });
-      if (await float.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await page.waitForTimeout(300);
-        assert.deepEqual(await overlayOverflow(float), [], "floating TODO list");
-        await page.keyboard.press("Escape");
-      }
+      const sheet = page.getByRole("dialog").filter({ hasText: "What there is to do" });
+      const which = await Promise.race([float.waitFor().then(() => "floating"), sheet.waitFor().then(() => "sheet")]);
+      const todos = which === "floating" ? float : sheet;
+      await painted(page);
+      await settled(page);
+      assert.deepEqual(await overlayOverflow(todos), [], `${which} TODO list`);
+      await page.keyboard.press("Escape");
+      await todos.waitFor({ state: "hidden" });
       // The palette, with long results.
       await page.keyboard.press("ControlOrMeta+k");
       const palette = page.getByRole("dialog").last();
       await palette.waitFor();
+      // The search for it sent (once the typing pauses: the palette filters for that text), its results drawn. Not
+      // its server answer: batched with the lookup of the pasted key on the tracker, which the test tracker leaves unanswered.
+      const searched = page.waitForRequest(r => trpcProcs(r.url()).includes("notes.search") && decodeURIComponent(r.url()).includes("MAGA-398"));
       await page.keyboard.type("MAGA-398");
-      await page.waitForTimeout(800);
+      await searched;
+      await palette.getByRole("option").filter({ hasText: "MAGA-398" }).first().waitFor();
+      await painted(page);
+      await settled(page);
       assert.deepEqual(await overlayOverflow(palette), [], "command palette");
       assert.deepEqual(app.errors, [], "no page errors");
     } finally {

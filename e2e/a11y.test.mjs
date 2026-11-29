@@ -3,7 +3,31 @@
 // checks by hand stay part of a release.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, start } from "./harness.mjs";
+import { apiIdle, AXE, holdRoute, painted, settled, start, trpcProcs } from "./harness.mjs";
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
+ * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
+ */
+async function atRest(page) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events") sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
 
 const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/board", "/reports", "/settings", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard", "/notifications", "/notifications?sel=1:DEMO-101&open=1:DEMO-101", "/info", "/feedback", "/feedback/1"];
 
@@ -27,26 +51,15 @@ test("key routes have no serious or critical accessibility violation", async () 
     const { page, base } = app;
     // A page is checked once it has its data: requests still on their way (a loaded machine) would have it
     // checked while still loading.
-    let pending = 0;
-    const api = r => new URL(r.url()).pathname.startsWith("/api/trpc/");
-    page.on("request", r => api(r) && pending++);
-    page.on("requestfinished", r => api(r) && pending--);
-    page.on("requestfailed", r => api(r) && pending--);
-    const settled = async () => {
-      for (let quiet = 0, i = 0; quiet < 3 && i < 300; i++) {
-        quiet = pending <= 0 ? quiet + 1 : 0;
-        await page.waitForTimeout(100);
-      }
-    };
     const found = [];
     for (const route of ROUTES) {
       await page.goto(base + route);
       await page.waitForLoadState("load");
-      await page.waitForTimeout(1500);
-      await settled();
+      await atRest(page);
       // Contrast is measured at rest: a page's entry animation (its opacity) still running on a loaded machine
       // would be read as faded text.
       await page.evaluate(() => Promise.all(document.getAnimations().map(a => a.finished.catch(() => undefined))));
+      await settled(page);
       // Run in the page as the test (the app's CSP rightly refuses inline scripts).
       await page.evaluate(AXE);
       const result = await page.evaluate(async () =>
@@ -77,7 +90,8 @@ test("forced colors: no serious violation, and the focus is still drawn", async 
     for (const route of ["/", "/issues", "/issues/DEMO-101", "/timesheet", "/settings"]) {
       await page.goto(base + route);
       await page.waitForLoadState("load");
-      await page.waitForTimeout(1200);
+      await atRest(page);
+      await settled(page);
       await page.evaluate(AXE);
       const result = await page.evaluate(async () =>
         // Contrast is the system's here: forced colors replace text and background alike with the user's
@@ -108,13 +122,16 @@ test("the pinboard while it loads has no serious accessibility violation", async
   const app = await start();
   try {
     const { page, base } = app;
-    await page.route(u => new URL(u).pathname.startsWith("/api/trpc/"), async route => {
-      await new Promise(r => setTimeout(r, 4000));
-      await route.continue().catch(() => {});
-    });
+    // The pinboard's data (and what is asked with it) held until the check is done: read while still loading, for certain.
+    const pinboardData = u => new URL(u).pathname.startsWith("/api/trpc/") && trpcProcs(String(u)).some(p => p.startsWith("pinboard."));
+    const { release } = await holdRoute(page, pinboardData);
+    const asked = page.waitForRequest(r => pinboardData(r.url()));
     await page.goto(base + "/pinboard");
     await page.waitForLoadState("load");
-    await page.waitForTimeout(1500);
+    await asked;
+    await page.getByRole("group", { name: /^Pinboard area/ }).waitFor();
+    await painted(page);
+    await settled(page);
     await page.evaluate(AXE);
     const found = await page.evaluate(async () =>
       (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations
@@ -123,6 +140,7 @@ test("the pinboard while it loads has no serious accessibility violation", async
         .map(v => `${v.id}: ${v.nodes.map(n => n.target.join(" ")).join(" | ")}`),
     );
     assert.deepEqual(found, []);
+    release();
     await page.unrouteAll({ behavior: "ignoreErrors" });
   } finally {
     await app.stop();
