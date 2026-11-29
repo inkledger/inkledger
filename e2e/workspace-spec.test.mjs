@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiIdle, holdRoute, painted, start, startTimer, trpcProcs, until, withApp } from "./harness.mjs";
+import { apiIdle, holdRoute, painted, start, startTimer, trpcProcs, until, withApp, untilLive } from "./harness.mjs";
 import { layerChip } from "./workspace-helpers.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
@@ -16,6 +16,8 @@ import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
  * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
  */
 async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
   let sent = 0;
   const open = new Set();
   const count = r => {
@@ -71,6 +73,8 @@ const callsProcedure = name => url => url.pathname.startsWith("/api/trpc/") && t
 
 test("E2E #7: applying while a field holds typed text and a timer runs defers activation, keeps both, then activates", { timeout: 180_000 }, () =>
   withApp({ viewport: STUDIO_VIEWPORT }, async ({ page, base, db }) => {
+    // The page's clock, running: the typing task's own rechecks are then the test's to pass (below).
+    await page.clock.install();
     await page.goto(base + "/issues/DEMO-101");
     await startTimer(page, "DEMO-101");
     await page.goto(`${base}/settings/workspace`);
@@ -86,6 +90,8 @@ test("E2E #7: applying while a field holds typed text and a timer runs defers ac
     await input.fill("half a thought");
     hold.release();
     await waitUntil(async () => await count(db, "workspace_revisions", "status = 'committed'") === 1, "the commit");
+    // Past two of the typing task's rechecks (every 500 ms), each of which could have let the layout in.
+    await page.clock.runFor(1_100);
     await atRest(page);
     // DEFER: the tab still presents the layout it had; the saved one is committed, not shown.
     const [presented] = await db.q("SELECT status, presented_descriptor::json->>'sourceActiveRevision' AS source FROM workspace_presentations WHERE surface_id = 'dashboard'");
