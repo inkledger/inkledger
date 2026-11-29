@@ -182,7 +182,7 @@ function PaletteBody({ open, typed, setTyped, query, onSelected }: {
   const timerEntries = useTimerEntries(close);
   const issueView = (i: { key: string; summary: string; favorite?: number }) => (
     <>
-      <span className="mr-2 truncate text-caption text-muted-foreground">{i.key}</span>
+      <span className="mr-2 max-w-[50%] shrink-0 truncate text-caption text-muted-foreground">{i.key}</span>
       <span className="truncate">{i.summary}</span>
       {i.favorite === 1 && (
         <span className="ml-2 text-warning" aria-label={t("ui.palette.favorite")}>
