@@ -2,7 +2,7 @@
 // desk kept across reloads, its keys, parking and maximize, and the phone's tabs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, trpcProcs, withApp } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const seedDesk = (keys, more = {}) => db =>
@@ -57,14 +57,18 @@ test("desk: empty, two issues side by side, another layout, a divider by keyboar
     const divider = page.getByRole("separator", { name: "Resize between DEMO-101 and DEMO-102" });
     assert.equal(await divider.getAttribute("aria-valuenow"), "50");
     const before = (await boxes(page))[0].width;
+    // The save that carries the moved divider (each step may save on its own on a slow machine).
+    const saved = page.waitForResponse(r => trpcProcs(r.url()).includes("desks.setCurrent") && /"cols":\[0\.56,/.test(r.request().postData() ?? ""));
     await divider.focus();
     for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
     assert.equal(await divider.getAttribute("aria-valuenow"), "56");
     assert.ok((await boxes(page))[0].width > before + 30, "the first pane grew");
 
     // Saved after a moment of quiet: a reload brings the same arrangement and sizes.
-    await page.waitForTimeout(800);
-    assert.equal((await storedDesk(db)).preset, "cols-2");
+    await saved;
+    const stored = await storedDesk(db);
+    assert.equal(stored.preset, "cols-2");
+    assert.equal(stored.tracks["cols-2"].cols[0], 0.56);
     await page.reload();
     await page.getByRole("separator", { name: "Resize between DEMO-101 and DEMO-102" }).waitFor();
     assert.equal(await page.getByRole("separator").getAttribute("aria-valuenow"), "56");
@@ -76,6 +80,75 @@ test("desk: empty, two issues side by side, another layout, a divider by keyboar
     await page.keyboard.press("x");
     await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor({ state: "detached" });
     assert.equal((await boxes(page)).length, 1);
+  }));
+
+test("desk: Layout opened right as the issue picker closes stays open", () =>
+  withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101"]) }, async ({ page, base }) => {
+    await page.goto(base + "/issues/desk");
+    await page.locator('[data-desk-pane="1:DEMO-101"]').waitFor();
+    await page.getByRole("button", { name: "Add issue" }).first().click();
+    await page.getByPlaceholder("Search an issue to add…").fill("DEMO-102");
+    // A loaded machine: Layout clicked once the picker has gone, before its focus goes back to
+    // "Add issue" (a timeout queued as it leaves). That focus must not close Layout again.
+    await page.evaluate(() => {
+      const picker = document.querySelector("[data-slot=popover-content]");
+      new MutationObserver((_, observer) => {
+        if (picker?.isConnected) return;
+        observer.disconnect();
+        document.querySelector('button[title="Arrange the panes"]')?.click();
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.getByRole("option", { name: /^DEMO-102 / }).click();
+    await page.getByRole("button", { name: "One above the other" }).waitFor();
+    // Past the picker's queued focus return (timeouts run in order).
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await page.getByRole("button", { name: "Layout" }).getAttribute("aria-expanded"), "true");
+    await page.getByRole("button", { name: "One above the other" }).click();
+    await page.keyboard.press("Escape");
+    const [a, b] = await boxes(page);
+    assert.ok(Math.abs(a.left - b.left) < 2 && b.top >= a.bottom - 2, `stacked: ${JSON.stringify([a, b])}`);
+  }));
+
+test("desk: two arrangements chosen in a row are saved in order, the last one kept", () =>
+  withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101", "DEMO-102"]) }, async ({ page, base, db }) => {
+    const isSave = url => trpcProcs(String(url)).includes("desks.setCurrent");
+    const carries = preset => r => isSave(r.url()) && (r.request().postData() ?? "").includes(`"preset":"${preset}"`);
+    // The first save held on the way (a slow network or server). A second one sent meanwhile goes
+    // through first and the held one lands after it, as it can on a loaded machine.
+    let release = () => {};
+    const held = new Promise(resolve => (release = resolve));
+    let holding = false;
+    let overtaken = false;
+    await page.route(isSave, async route => {
+      const body = route.request().postData() ?? "";
+      if (body.includes('"preset":"rows-2"') && !holding) {
+        holding = true;
+        await held;
+        holding = false;
+      } else if (holding && body.includes('"preset":"cols-2"')) {
+        overtaken = true;
+        await route.fulfill({ response: await route.fetch() });
+        release();
+        return;
+      }
+      await route.continue();
+    });
+    await page.goto(base + "/issues/desk");
+    await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor();
+    const rowsSaved = page.waitForResponse(carries("rows-2"));
+    const colsSaved = page.waitForResponse(carries("cols-2"));
+    for (const name of ["One above the other", "Side by side"]) {
+      await page.getByRole("button", { name: "Layout" }).click();
+      await page.getByRole("button", { name }).click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Layout", expanded: false }).waitFor();
+    }
+    // A request of the page's own after both choices: a save sent by then has reached the route first.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)).then(() => fetch("/api/health")));
+    if (!overtaken) release();
+    await Promise.all([rowsSaved, colsSaved]);
+    assert.equal(overtaken, false, "the second save waited for the first");
+    assert.equal((await storedDesk(db)).preset, "cols-2");
   }));
 
 test("desk: a seventh issue parks one; maximize keeps the others' scroll, Esc restores", () =>
