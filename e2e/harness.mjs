@@ -280,6 +280,10 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
     });
     if (!bare) await context.addCookies([{ name: `ikl_session_${port}`, value: cookie, url: base }]);
     const page = await context.newPage();
+    // The API requests in flight (apiIdle): sent, not yet answered or failed.
+    page.__apiInFlight = new Set();
+    page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
+    for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
     // E2E_CPU_THROTTLE=4: the page's CPU slowed down as on a loaded CI runner (Chromium only), to shake out
     // a test that only passes on a fast machine.
     const throttle = Number(process.env.E2E_CPU_THROTTLE || 0);
@@ -393,6 +397,30 @@ export async function until(read, ok, { timeout = 20_000 } = {}) {
   }
   return value;
 }
+
+// Waiting on what happens, never on time (scripts/check-test-waits.mjs bans fixed waits in tests):
+// the kit below is where any polling lives.
+
+/** Every finite animation of the page finished (a menu slid in, a toast faded): what is drawn is final. */
+export const settled = page =>
+  page.waitForFunction(() => document.getAnimations().every(a => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+
+/** The page has painted `frames` more frames: a change already made is on screen (not a guess of time). */
+export const painted = (page, frames = 2) =>
+  page.evaluate(n => new Promise(resolve => {
+    const step = left => (left === 0 ? resolve(undefined) : requestAnimationFrame(() => step(left - 1)));
+    step(n);
+  }), frames);
+
+/**
+ * The next answer of a tRPC procedure (`proc`, e.g. "desks.setCurrent"), optionally only one whose
+ * request body passes `match`: start it BEFORE the action that sends it, await it after.
+ */
+export const answered = (page, proc, match = () => true) =>
+  page.waitForResponse(r => trpcProcs(r.url()).includes(proc) && match(r.request().postData() ?? ""));
+
+/** No API request of the page in flight (tracked from its start): what was sent has its answer. */
+export const apiIdle = page => until(() => page.__apiInFlight?.size ?? 0, n => n === 0);
 
 /** The current desk as stored (null while there is none). */
 export const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
