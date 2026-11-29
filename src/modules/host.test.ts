@@ -82,8 +82,10 @@ describe("host hub: a stopped or failing module never breaks the page", () => {
       throw new Error("boom");
     }));
     hub.emit("focus-mode", { on: true });
-    // The callback's failure caught and reported.
+    // The callback's failure caught and reported; Node tells unhandled rejections once the microtasks
+    // have drained, before its next turn: the listener stays on until that turn.
     await failed;
+    await new Promise(r => setImmediate(r));
     process.off("unhandledRejection", onUnhandled);
     expect(unhandled).toEqual([]);
     expect(errors).toHaveBeenCalled();
