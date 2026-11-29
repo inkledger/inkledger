@@ -1857,3 +1857,27 @@ test("Settings run within the page's CSP: no blocked eval (zod without JIT)", ()
     await page.waitForTimeout(1500);
     assert.deepEqual(await page.evaluate(() => window.__cspv), []);
   }));
+
+test("an issue picker in a dialog gives the focus back to its field (Escape, or an issue picked by keyboard)", () =>
+  withApp({ viewport: { width: 1440, height: 900 } }, async ({ page, base }) => {
+    await page.goto(base + "/");
+    await page.locator('[data-anchor="log-time"]').first().click();
+    const field = page.locator('[role="dialog"] button[role="combobox"]').first();
+    const list = page.locator("[data-slot=popover-content]");
+    const focusOnField = () => page.waitForFunction(() => document.activeElement?.matches('[role="dialog"] button[role="combobox"]'));
+    await field.focus();
+    await page.keyboard.press("Enter");
+    await list.waitFor();
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "detached" });
+    await focusOnField();
+    await page.keyboard.press("Enter");
+    await list.waitFor();
+    await page.keyboard.type("DEMO-101");
+    await page.getByRole("option", { name: /^DEMO-101 / }).waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await list.waitFor({ state: "detached" });
+    await focusOnField();
+    assert.equal(await page.locator('[role="dialog"]').count(), 1, "the dialog stays open");
+  }));
