@@ -78,8 +78,17 @@ test("the diary at 320 px never scrolls sideways", { timeout: 600_000 }, async (
 
 test("tidy up with AI: the copy goes beside the note; Keep AI swaps it, Undo brings the original back", { timeout: 600_000 }, async () => {
   await withApp({ seed, env: { OLLAMA_SIMULATOR: "1" } }, async ({ page, base, db }) => {
+    // Clicked before the page knows a model is there (a slow machine): the model still
+    // gets the note, no by-hand copy. The answer is held until the click is made.
+    let release = () => {};
+    const clicked = new Promise(r => (release = r));
+    await page.route(url => /\/trpc\/[^?]*\bnotes\.llm\b/.test(String(url)), async route => {
+      await clicked;
+      await route.continue();
+    });
     await page.goto(base + "/notes/00000000-0000-4000-8000-0000000000f2?view=edit");
     await page.getByRole("button", { name: "Tidy up with AI" }).click();
+    release();
     const versions = page.getByRole("radiogroup", { name: "Version shown" });
     await versions.waitFor();
     const copy = page.getByRole("article", { name: "AI" });

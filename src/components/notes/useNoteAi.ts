@@ -41,7 +41,10 @@ export function useNoteAi(controller: NoteDocumentController) {
     // The text as saved is what the model gets.
     await controller.flush();
     if (controller.getConflict()) return;
-    if (!llm.data?.available || controller.body.length > TIDY_MAX) {
+    // Clicked before the model's availability is known (a slow page): wait
+    // for it, or the note would go to the by-hand copy with a model at hand.
+    const info = llm.data ?? (await utils.notes.llm.fetch().catch(() => null));
+    if (!info?.available || controller.body.length > TIDY_MAX) {
       setByHand(true);
       return;
     }
