@@ -2,7 +2,7 @@
 // suggestion, the statuses that count as work in Settings, and all of it at 320 px, light and dark.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 import { seed } from "./fixtures/estimates.mjs";
 
 /** The "Likely" figure beside the issue's time */
@@ -35,12 +35,8 @@ test("a TODO takes the suggested estimate in one click", () =>
     assert.equal((await suggestion.innerText()).trim(), "~3 h 30 min");
     await suggestion.click();
     await suggestion.waitFor({ state: "detached" });
-    let stored = null;
-    for (let i = 0; i < 50 && stored !== 12600; i++) {
-      [{ estimate_seconds: stored }] = await db.q("SELECT estimate_seconds FROM todos WHERE text = 'Finish EST-1'");
-      if (stored !== 12600) await new Promise(r => setTimeout(r, 100));
-    }
-    assert.equal(stored, 12600);
+    const estimate = async () => (await db.q("SELECT estimate_seconds FROM todos WHERE text = 'Finish EST-1'"))[0].estimate_seconds;
+    assert.equal(await until(estimate, s => s === 12600, { timeout: 5_000 }), 12600);
   }));
 
 test("the statuses that count as work are chosen per connection", () =>

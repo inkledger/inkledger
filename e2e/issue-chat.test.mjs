@@ -5,7 +5,25 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { withApp } from "./harness.mjs";
+import { painted, settled, until, withApp } from "./harness.mjs";
+
+/** The window's scroll position once it has stopped moving: the same on two reads a painted frame apart. (Local: to move into the kit.) */
+async function scrollStill(page) {
+  const top = () => page.evaluate(() => Math.max(document.getElementById("main")?.scrollTop ?? 0, scrollY));
+  let last = await top();
+  const still = await until(
+    async () => {
+      await painted(page);
+      const now = await top();
+      const same = now === last;
+      last = now;
+      return same;
+    },
+    Boolean,
+    { timeout: 6_000 },
+  );
+  assert.ok(still, "the scroll came to rest");
+}
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000f478d4fa0000000d49444154789c63f8cfc0f01f0005fe02fea7d6a2bf0000000049454e44ae426082", "hex");
 
@@ -167,7 +185,8 @@ test("a teammate is asked about an issue, reads and answers live; nobody else re
           await giulia.goto(`${base}/notifications?tab=chat&thread=${threadId}&cdetail`);
           await herThread.getByRole("textbox", { name: "Message" }).waitFor();
           await giulia.evaluate(() => (document.documentElement.dataset.density = "comfortable"));
-          await giulia.waitForTimeout(300);
+          await painted(giulia);
+          await settled(giulia);
           const inPanel = await giulia.evaluate(() => {
             const composer = document.querySelector("[data-chat-composer]").getBoundingClientRect();
             const main = document.getElementById("main").getBoundingClientRect();
@@ -189,8 +208,11 @@ test("a teammate is asked about an issue, reads and answers live; nobody else re
           await herThread.getByText("Yes, since Monday").waitFor();
           await herThread.getByRole("textbox", { name: "Message" }).waitFor();
           // The composer is on screen and nothing (the tab bar) lies over it.
-          // Its whole box (not just its middle) ends above the tab bar, once the header has settled.
-          await giulia.waitForTimeout(300);
+          // Its whole box (not just its middle) ends above the tab bar, once the header has settled: the window back
+          // at its top, still, its transitions run out.
+          await giulia.waitForFunction(() => scrollY === 0);
+          await scrollStill(giulia);
+          await settled(giulia);
           const reach = await giulia.evaluate(() => {
             const composer = document.querySelector("[data-chat-composer]").getBoundingClientRect();
             const box = document.querySelector("[data-chat-composer] textarea");

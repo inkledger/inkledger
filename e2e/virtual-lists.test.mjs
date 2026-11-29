@@ -3,7 +3,7 @@
 // and say each option's place in the whole list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, painted, until, withApp } from "./harness.mjs";
 
 const ISSUES = 2000;
 const seed = async db => {
@@ -32,9 +32,27 @@ async function axeViolations(page) {
   );
 }
 
+/** The list's scroll position, the same on two reads a painted frame apart: its scroll has settled. */
+async function listStill(dialog) {
+  const top = () => dialog.evaluate(root => root.querySelector('[role="listbox"]')?.scrollTop ?? 0);
+  let last = await top();
+  const still = await until(
+    async () => {
+      await painted(dialog.page());
+      const now = await top();
+      const same = now === last;
+      last = now;
+      return same;
+    },
+    Boolean,
+    { timeout: 6_000 },
+  );
+  assert.ok(still, "the list's scroll came to rest");
+}
+
 /** The active option as the input names it: its text, place and set size (once its scroll has settled). */
 const activeOf = async dialog => {
-  await dialog.page().waitForTimeout(150);
+  await listStill(dialog);
   return activeNow(dialog);
 };
 const activeNow = dialog =>
@@ -103,10 +121,14 @@ test("Quick start over 2000 issues: only the rows in view, every key, Enter star
     await input.press("Enter");
     // An open hole of the day (only during work hours) asks first: from now.
     const ask = page.getByRole("alertdialog", { name: `Start ${key}` });
-    for (let i = 0; i < 50 && !(await db.q("SELECT 1 FROM timers WHERE issue_key = ?", key)).length; i++) {
-      if (await ask.isVisible()) await ask.getByRole("button", { name: "From now" }).click();
-      await page.waitForTimeout(100);
-    }
+    await until(
+      async () => {
+        if (await ask.isVisible()) await ask.getByRole("button", { name: "From now" }).click();
+        return (await db.q("SELECT 1 FROM timers WHERE issue_key = ?", key)).length;
+      },
+      n => n > 0,
+      { timeout: 5_000 },
+    );
     assert.equal((await db.q("SELECT issue_key FROM timers WHERE state = 'running'"))[0]?.issue_key, key);
   }));
 

@@ -1,6 +1,30 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { holdRoute, withApp } from "./harness.mjs";
+import { apiIdle, holdRoute, painted, trpcProcs, withApp } from "./harness.mjs";
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
+ * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
+ */
+async function atRest(page) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events") sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
 import { openHistory, showAllNew } from "./workspace-helpers.mjs";
 
 const NOW = Date.now();
@@ -59,12 +83,16 @@ test("Workspace Studio previews, applies and rolls back a scoped layout without 
     await page.getByText(/Preview, not applied yet/).waitFor({ state: "detached" });
     await page.locator('[data-anchor="dashboard.activity"]').getByRole("button", { name: /^Show /, pressed: true }).waitFor();
     assert.equal((await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n, 2);
+    // An already default layout makes no draft to apply: the reset sends no draft (it would on the click),
+    // and once the page is at rest there is nothing to apply.
+    const drafts = [];
+    const onRequest = r => trpcProcs(r.url()).includes("workspace.saveDraft") && drafts.push(r);
+    page.on("request", onRequest);
     await page.getByRole("button", { name: "Reset to default" }).click();
-    // Given time to make one, an already default layout makes no draft to apply.
-    for (let i = 0; i < 10; i++) {
-      assert.equal(await page.getByRole("button", { name: "Apply layout", exact: true }).count(), 0, "an already default layout does not need another revision");
-      await page.waitForTimeout(100);
-    }
+    await atRest(page);
+    page.off("request", onRequest);
+    assert.deepEqual(drafts.map(r => r.url()), [], "the reset sends no draft");
+    assert.equal(await page.getByRole("button", { name: "Apply layout", exact: true }).count(), 0, "an already default layout does not need another revision");
   });
 });
 

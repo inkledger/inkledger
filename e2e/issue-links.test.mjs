@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { dayKey, lastWorkday, start, withApp } from "./harness.mjs";
+import { dayKey, lastWorkday, settled, start, withApp } from "./harness.mjs";
 
 test("an old link by key, or by a key the issue had before, lands on the issue's own link", () =>
   withApp(
@@ -128,6 +128,7 @@ test("a dialog opened on one issue doesn't follow the user to another (Back with
     await page.goBack();
     await page.waitForURL(url => new URL(url).pathname === `/issues/${conn}/DEMO-101`);
     await page.getByText("Test task number 1").first().waitFor();
-    await page.waitForTimeout(300);
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    await settled(page);
     assert.equal(await page.getByRole("dialog").count(), 0, "the other issue's dialog is gone");
   }));

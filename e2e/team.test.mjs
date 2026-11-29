@@ -2,7 +2,7 @@
 // their own target; filters, search, a person's period and a day, read only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 
 const OCTOBER = "/team?from=2026-10-01&to=2026-10-31";
 const at = (day, hour, month = 9) => new Date(2026, month, day, hour).getTime();
@@ -55,11 +55,7 @@ test("the heat map: a row per person, filters, search, sort and a day read only"
     // Luca (4h a day) and Mario (nothing logged); the KPI counts the same two. Read once the
     // table has redrawn for the filter (the URL changes first).
     await page.getByRole("button", { name: /Below target\s*2/ }).waitFor();
-    let belowRows = await rowNames(page);
-    for (let i = 0; i < 50 && belowRows.length !== 2; i++) {
-      await page.waitForTimeout(100);
-      belowRows = await rowNames(page);
-    }
+    const belowRows = await until(() => rowNames(page), rows => rows.length === 2, { timeout: 5_000 });
     assert.equal(belowRows.length, 2);
     assert.match(belowRows.join(" "), /Luca Verdi.*Mario Rossi/s);
     await page.getByRole("button", { name: /Below target\s*2/ }).waitFor();

@@ -5,7 +5,38 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { AXE, start } from "./harness.mjs";
+import { AXE, painted, settled, start, trpcProcs, until } from "./harness.mjs";
+
+/** No API request in flight but those `held` marks (apiIdle, with requests the test holds left out). */
+async function apiQuiet(page, held) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
+  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
+ * sends nothing new, so what a redraw sends in turn has its answer too; `held(request)` marks requests the
+ * test holds itself, left out. (Local: to move into the kit.)
+ */
+async function atRest(page, held = () => false) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiQuiet(page, held);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -28,7 +59,24 @@ async function dashboard(page, base, scheme) {
   await page.emulateMedia({ colorScheme: scheme });
   await page.goto(base + "/");
   await page.waitForLoadState("load");
-  await page.waitForTimeout(1500);
+  await atRest(page);
+  await drawnStill(page);
+}
+
+/**
+ * Drawn and still: the fonts in, then rounds of a painted frame until none has an animation running. (Seen once
+ * on a loaded machine: the Dashboard's task cards fading in again after the page was at rest, read by axe as
+ * faded text; what restarted them was not pinned down.)
+ */
+async function drawnStill(page) {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (let round = 0; round < 20; round++) {
+    await painted(page);
+    const moving = await page.evaluate(() => document.getAnimations().some(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity));
+    if (!moving) return;
+    await settled(page);
+  }
+  assert.fail("the page never stood still");
 }
 
 test("style and contrast switch from Settings, persist, and stay accessible in every look", async () => {
@@ -37,12 +85,9 @@ test("style and contrast switch from Settings, persist, and stay accessible in e
     const { page, base, db } = app;
     // The page shows a choice at once (optimistic); a reload is only fair once the server has it.
     const saved = async (variant, contrast) => {
-      for (let i = 0; i < 100; i++) {
-        const [row] = await db.q("SELECT theme_variant, theme_contrast FROM settings WHERE user_id = 1");
-        if (row?.theme_variant === variant && row?.theme_contrast === contrast) return;
-        await new Promise(r => setTimeout(r, 100));
-      }
-      assert.fail(`the server never saved ${variant}/${contrast}`);
+      const read = async () => (await db.q("SELECT theme_variant, theme_contrast FROM settings WHERE user_id = 1"))[0];
+      const row = await until(read, r => r?.theme_variant === variant && r?.theme_contrast === contrast, { timeout: 10_000 });
+      assert.deepEqual([row?.theme_variant, row?.theme_contrast], [variant, contrast], `the server never saved ${variant}/${contrast}`);
     };
     await page.goto(base + "/settings/appearance");
     const style = page.getByRole("radiogroup", { name: /^(Style|Stile)$/ });
@@ -123,9 +168,11 @@ test("a slow answer to an earlier choice never takes back a later one (the focus
     const firstAnswered = new Promise(r => (answered = r));
     let sent = () => {};
     const firstSent = new Promise(r => (sent = r));
+    let firstRequest = null;
     await page.route(u => new URL(u).pathname.includes("settings.update"), async route => {
       if (!first) return route.continue();
       first = false;
+      firstRequest = route.request();
       sent();
       const response = await route.fetch();
       await held;
@@ -137,11 +184,13 @@ test("a slow answer to an earlier choice never takes back a later one (the focus
     await contrast.getByRole("radio", { checked: true }).focus();
     await page.keyboard.press("Home");
     await contrast.getByRole("radio", { name: /Normal|Normale/, checked: true }).waitFor();
-    await page.waitForTimeout(500);
-    // The contrast's own save waits too (its answer is the newest), so the stale one lands alone first.
+    // Whatever the contrast's choice sends while the first save is held has its answer: the stale one lands last.
+    await atRest(page, r => r === firstRequest);
     release();
     await firstAnswered;
-    await page.waitForTimeout(300);
+    // The stale answer taken in, and whatever it sends in turn answered and drawn.
+    await atRest(page);
+    await settled(page);
     assert.equal(await contrast.getByRole("radio", { name: /Normal|Normale/ }).getAttribute("aria-checked"), "true", "the later choice holds");
     assert.equal(await style.getByRole("radio", { name: /Soft|Morbido/ }).getAttribute("aria-checked"), "true", "the earlier one too");
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-checked")), "true", "the focus is on the chosen tile");

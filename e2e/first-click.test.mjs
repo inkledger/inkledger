@@ -4,7 +4,7 @@
 // opened). The page hydrates once its code is in, and <html data-live> says when that is done.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { holdRoute, start } from "./harness.mjs";
+import { holdRoute, painted, start } from "./harness.mjs";
 
 test("the server's Dashboard is live only with its code in; the first click then opens what it should", async () => {
   const now = Date.now();
@@ -20,12 +20,16 @@ test("the server's Dashboard is live only with its code in; the first click then
   });
   try {
     const { page, base } = app;
-    const { release } = await holdRoute(page, u => /^\/assets\/Dashboard-[^/]+\.js$/.test(new URL(u).pathname));
+    const dashboardCode = u => /^\/assets\/Dashboard-[^/]+\.js$/.test(new URL(u).pathname);
+    const { release } = await holdRoute(page, dashboardCode);
+    const asked = page.waitForRequest(r => dashboardCode(r.url()));
     // The harness's goto returns once the page is live: here only after the release below.
     const opened = page.goto(base + "/", { waitUntil: "commit" });
     const close = page.getByRole("button", { name: "Close the day" }).first();
     await close.waitFor();
-    await page.waitForTimeout(1000);
+    // The app's code ran as far as asking for the page's own (held), and what it drew is on screen.
+    await asked;
+    await painted(page);
     const live = () => page.evaluate(() => document.documentElement.hasAttribute("data-live"));
     assert.equal(await live(), false, "drawn by the server, not live while its code is held");
     release();

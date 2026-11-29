@@ -8,7 +8,38 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AXE, start } from "./harness.mjs";
+import { apiIdle, AXE, painted, settled, start, until } from "./harness.mjs";
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
+ * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
+ */
+async function atRest(page) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events") sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
+
+/** The page drawn in the look asked (next-themes marks <html> dark, data-contrast follows prefers-contrast), at rest, its transitions run out: what axe reads is final. */
+async function inLook(page, colorScheme, contrast = "no-preference") {
+  await page.waitForFunction(([dark, high]) => document.documentElement.classList.contains("dark") === dark && (document.documentElement.dataset.contrast === "high") === high, [colorScheme === "dark", contrast === "more"]);
+  await atRest(page);
+  await settled(page);
+}
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -91,8 +122,8 @@ test("a member with a module granted sees only it in the Store, switches it and 
     await menu.getByRole("menuitem", { name: /Settings/ }).click();
     await page.getByTestId("tune-save").click();
     await page.getByTestId("tune-said").filter({ hasText: "Saved" }).waitFor();
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM audit_events WHERE action = 'modules.configure' AND actor_user_id = 1"))[0].n === 0; i++) await page.waitForTimeout(100);
-    assert.equal((await db.q("SELECT count(*)::int AS n FROM audit_events WHERE action = 'modules.configure' AND actor_user_id = 1"))[0].n, 1, "the setting is audited");
+    const audited = async () => (await db.q("SELECT count(*)::int AS n FROM audit_events WHERE action = 'modules.configure' AND actor_user_id = 1"))[0].n;
+    assert.equal(await until(audited, n => n > 0, { timeout: 5_000 }), 1, "the setting is audited");
     await page.keyboard.press("Escape");
 
     // Clean for axe in light, dark and high contrast (the look as it is: only checked here).
@@ -100,7 +131,7 @@ test("a member with a module granted sees only it in the Store, switches it and 
       await page.emulateMedia({ colorScheme: scheme, contrast });
       await page.goto(base + "/settings/store");
       await card.waitFor();
-      await page.waitForTimeout(800);
+      await inLook(page, scheme, contrast);
       assert.deepEqual(await axeSerious(page), [], `${scheme} ${contrast}`);
     }
     assert.deepEqual(storeCalls, [], "no Store call the server would refuse");
@@ -155,7 +186,7 @@ test("a member who may acquire modules browses the catalogue and requests one, b
       await page.emulateMedia({ colorScheme: scheme });
       await page.goto(base + "/settings/store");
       await hello.waitFor();
-      await page.waitForTimeout(800);
+      await inLook(page, scheme);
       assert.deepEqual(await axeSerious(page), [], scheme);
     }
     assert.deepEqual(refused, [], "nothing refused");
@@ -215,7 +246,8 @@ test("Ugo, a member, sees only the module assigned to him and the one offered to
     assert.equal(await page.getByRole("button", { name: "Restore licence…" }).count(), 0);
     // The pointer off the badge (its hover dims it).
     await page.mouse.move(0, 0);
-    await page.waitForTimeout(500);
+    await painted(page);
+    await settled(page);
     assert.deepEqual(await axeSerious(page), []);
     // STORE_SHOTS=<dir>: Ugo's Store in both layouts, light and dark high contrast.
     if (process.env.STORE_SHOTS) {
@@ -226,7 +258,7 @@ test("Ugo, a member, sees only the module assigned to him and the one offered to
           await page.evaluate(l => localStorage.setItem("ikl-store-layout", l), layout);
           await page.goto(base + "/settings/store");
           await tune.waitFor();
-          await page.waitForTimeout(600);
+          await inLook(page, scheme, contrast);
           await page.screenshot({ path: join(process.env.STORE_SHOTS, `member-ugo-${look}-${layout}.png`) });
         }
       }

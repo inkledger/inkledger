@@ -2,7 +2,7 @@
 // even when an earlier save is slow and lands after a later one.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start } from "./harness.mjs";
+import { apiIdle, painted, start, trpcProcs } from "./harness.mjs";
 
 test("a slow earlier save never overwrites the note typed after it", async () => {
   const now = Date.now();
@@ -15,28 +15,32 @@ test("a slow earlier save never overwrites the note typed after it", async () =>
   });
   try {
     const { page, base, db } = app;
-    // The first save waits until a later one has been answered, then goes on.
+    // The first save held on its way until the later text was typed and the field left; any other save goes on.
     let first = true;
-    let laterDone = () => {};
-    const later = new Promise(r => (laterDone = r));
+    let release = () => {};
+    const held = new Promise(r => (release = r));
     await page.route(u => new URL(u).pathname.includes("timers.setNote"), async route => {
       if (first) {
         first = false;
-        await Promise.race([later, new Promise(r => setTimeout(r, 4000))]);
-        return route.continue();
+        await held;
       }
-      // Answered by the server before the first one goes on.
-      const res = await route.fetch();
-      await route.fulfill({ response: res });
-      laterDone();
+      return route.continue();
     });
     await page.goto(base + "/issues/DEMO-101");
     const box = page.getByRole("textbox", { name: "What are you working on in DEMO-101?" }).first();
+    const isSave = r => trpcProcs(r.url()).includes("timers.setNote");
+    const firstSent = page.waitForRequest(isSave);
     await box.fill("first draft");
-    await page.waitForTimeout(900);
+    const firstSave = await firstSent;
+    // The later text's save: sent beside the held one, or after it.
+    const finalSaved = page.waitForResponse(r => isSave(r.request()) && (r.request().postData() ?? "").includes("final words"));
     await box.fill("final words");
     await box.blur();
-    await page.waitForTimeout(5000);
+    await painted(page);
+    release();
+    await firstSave.response();
+    await finalSaved;
+    await apiIdle(page);
     const [row] = await db.q("SELECT note FROM timers WHERE issue_key = 'DEMO-101'");
     assert.equal(row.note, "final words");
     assert.deepEqual(app.errors, [], "no page errors");
