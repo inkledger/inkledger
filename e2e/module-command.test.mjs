@@ -41,8 +41,9 @@ test("a module's chord reaches its frame as a command, from the keys and from th
     await page.goto(app.base + "/");
     const heard = page.frameLocator("[data-page-overlay] iframe[data-module-frame=view]").getByTestId("chord-heard");
     await heard.waitFor({ state: "attached", timeout: 20_000 });
+    // Live: the frame says it mounted after its listener's call (page.events), which the host took first.
+    await page.locator('[data-page-overlay] iframe[data-module-frame=view][data-state="live"]').waitFor();
     const palette = page.locator('[data-slot="command-input-wrapper"]');
-    // Its listener comes a moment after the frame: pressed again until heard (none is held for a late one).
     const chord = async () => {
       await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
       await page.keyboard.down("ControlOrMeta");
@@ -54,13 +55,11 @@ test("a module's chord reaches its frame as a command, from the keys and from th
       await page.keyboard.up("Shift");
       await page.keyboard.up("ControlOrMeta");
     };
-    for (let i = 0; i < 20 && !/^command /.test((await heard.textContent()) ?? ""); i++) {
-      await chord();
-      await page.waitForTimeout(500);
-    }
-    await heard.filter({ hasText: /^command chord\.showWays \d+$/ }).waitFor({ timeout: 5_000 });
+    await chord();
+    // Heard once: one chord, one command.
+    await heard.filter({ hasText: "command chord.showWays 1" }).waitFor({ timeout: 5_000 });
     assert.equal(await palette.count(), 0, "no palette after the chord");
-    const n = Number((await heard.textContent()).split(" ").pop());
+    const n = 1;
 
     // In the shortcuts help, under Modules.
     await page.keyboard.press("?");

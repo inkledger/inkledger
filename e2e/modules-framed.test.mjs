@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineNoise, start } from "./harness.mjs";
+import { engineNoise, painted, settled, start, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -92,6 +92,28 @@ async function withFramed(body, { before, ids = DEFAULT_IDS } = {}) {
   }
 }
 
+/**
+ * The page's API requests from now on, but its event stream (open by design): `idle()` resolves once every one
+ * of them has its answer. (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
+ */
+function apiRequests(page) {
+  const open = new Set();
+  const add = r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r);
+  const done = r => open.delete(r);
+  page.on("request", add);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  return {
+    async idle() {
+      const left = await until(() => open.size, n => n === 0);
+      page.off("request", add);
+      page.off("requestfinished", done);
+      page.off("requestfailed", done);
+      assert.equal(left, 0, "every API request answered");
+    },
+  };
+}
+
 const WIDGET = '[data-module-slot="dashboard-widget"] iframe[data-module-frame="view"]';
 const OVERLAY = '[data-module-slot="dashboard-overlay"] iframe[data-module-frame="view"]';
 const viewFrame = async (page, sel = WIDGET) => (await page.locator(sel).elementHandle()).contentFrame();
@@ -127,8 +149,8 @@ test("a framed module draws in its card, talks to the host and its runtime, and 
     assert.notEqual(beside[0], "IFRAME");
     assert.equal(await page.frameLocator(OVERLAY).getByTestId("framed-dot").textContent(), "activated 1");
 
-    // Smooth while it mounted: no long task of the page, no frame gap worth a dropped beat.
-    await page.waitForTimeout(500);
+    // Smooth while it mounted: no long task of the page, no frame gap worth a dropped beat (thirty frames on, half a second at 60 Hz).
+    await painted(page, 30);
     const perf = await page.evaluate(() => {
       const from = window.__frameAt;
       return {
@@ -187,7 +209,8 @@ test("a framed module draws in its card, talks to the host and its runtime, and 
     // Navigating away stops the module: its frames go, and stay gone.
     await frame.evaluate(() => (location.href = "/modules/frame/elsewhere")).catch(() => {});
     await page.locator("iframe[data-module-frame]").first().waitFor({ state: "detached" });
-    await page.waitForTimeout(500);
+    // Thirty frames of the page on (half a second at 60 Hz): none comes back.
+    await painted(page, 30);
     assert.equal(await page.locator("iframe[data-module-frame]").count(), 0);
   }));
 
@@ -201,16 +224,23 @@ test("a frame the module nests runs nothing with a peer connection, and its code
       const entry = Object.keys(JSON.parse(document.querySelector('script[type="importmap"]').textContent).integrity)[0];
       // What the frame's own script elements give away (a nonce's IDL value is readable by the page).
       const nonce = [...document.scripts].map(s => s.nonce).find(Boolean) ?? "";
+      // Its scripts have run by its load (a module one too, deferred to before it); what one posted is queued
+      // before a message this window posts itself then, which says none came.
       const nested = html =>
         new Promise(resolve => {
           const f = document.createElement("iframe");
+          const sentinel = {};
           const heard = e => {
-            if (e.source !== f.contentWindow) return;
-            removeEventListener("message", heard);
-            resolve(e.data.probe);
+            if (e.source === window && e.data?.sentinel === sentinel.id) {
+              removeEventListener("message", heard);
+              resolve("did not run");
+            } else if (e.source === f.contentWindow) {
+              removeEventListener("message", heard);
+              resolve(e.data.probe);
+            }
           };
           addEventListener("message", heard);
-          setTimeout(() => resolve("did not run"), 3000);
+          f.addEventListener("load", () => postMessage({ sentinel: (sentinel.id = Math.random()) }, "*"), { once: true });
           f.srcdoc = html;
           document.body.append(f);
         });
@@ -226,7 +256,8 @@ test("a frame the module nests runs nothing with a peer connection, and its code
             resolve(e.data.imported);
           };
           addEventListener("message", heard);
-          setTimeout(() => resolve("did not run"), 3000);
+          // Refused by the frame's policy: the browser says so on the document.
+          document.addEventListener("securitypolicyviolation", e => e.effectiveDirective.startsWith("script-src") && resolve("did not run"));
           const s = document.createElement("script");
           s.type = "module";
           s.nonce = nonce;
@@ -293,8 +324,7 @@ test("a frame grabbing the focus from another frame, or again and again, never k
       b.focus();
     });
     await page.waitForFunction(sel => document.activeElement !== document.querySelector(sel), OVERLAY, { timeout: 15_000 });
-    await page.waitForTimeout(500);
-    // Away from the grabbing frame (back to the card's where the browser lets the host, else the page).
+    // Away from the grabbing frame (and kept away: the keys typed next would reach it) (back to the card's where the browser lets the host, else the page).
     assert.equal(await page.evaluate(sel => document.activeElement === document.querySelector(sel), OVERLAY), false, "not in the overlay's frame");
     await page.keyboard.type("abc");
     assert.equal(await overlay.evaluate(() => window.__keys), 0, "no key reached the overlay");
@@ -311,8 +341,7 @@ test("a frame grabbing the focus from another frame, or again and again, never k
     });
     await page.keyboard.type("twenty characters ok", { delay: 30 });
     // Each grab given back (WebKit), or the module stopped on the second (Chrome would keep sending the keys to its frame): the rest lands in the app.
-    await page.waitForTimeout(300);
-    assert.match(await page.locator("#typing-here").inputValue(), /ok$/);
+    assert.match(await until(() => page.locator("#typing-here").inputValue(), v => /ok$/.test(v)), /ok$/);
     assert.equal(await page.evaluate(() => document.activeElement?.id), "typing-here");
   }));
 
@@ -364,13 +393,16 @@ test("a page module beside a framed one keeps its mount across a route change", 
     await hello.waitFor();
     await page.locator(`${WIDGET}[data-state="live"]`).waitFor();
     await hello.evaluate(el => (el.__kept = true));
+    const reads = apiRequests(page);
     // A route change inside the app (no reload).
     await page.evaluate(() => {
       history.pushState(null, "", "/issues");
       dispatchEvent(new PopStateEvent("popstate"));
     });
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
-    await page.waitForTimeout(300);
+    // The page's reads answered and drawn: a remount would have come with them.
+    await reads.idle();
+    await painted(page);
     assert.equal(await page.getByTestId("module-hello").evaluate(el => el.__kept === true), true, "the same mount, not a new one");
   }));
 
@@ -380,7 +412,8 @@ test("a film past the picture cap is saved whole through the host, on the person
       const save = page.frameLocator('[data-module-slot="dashboard-widget"] [data-module="film"] iframe[data-module-frame="view"]').locator("button[data-ready]");
       await save.waitFor({ timeout: 30_000 });
       const type = await save.getAttribute("data-ready");
-      await page.waitForTimeout(500);
+      await page.locator('[data-module="film"] iframe[data-module-frame="view"][data-state="live"]').waitFor();
+      await settled(page);
       const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
       // Named by the type its bytes prove (MediaRecorder's own: WebM in Chromium, MP4 in WebKit).
       assert.equal(download.suggestedFilename(), `film.${type.includes("mp4") ? "mp4" : "webm"}`);

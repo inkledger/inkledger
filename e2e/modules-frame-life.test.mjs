@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, start } from "./harness.mjs";
+import { ENGINE, painted, start, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -79,7 +79,8 @@ test("six framed modules, a runtime and two views each: all within the budget, a
   return withLife(mods, async ({ page }) => {
     await page.waitForFunction(sel => document.querySelectorAll(sel).length === 18, LIVE, { timeout: 30_000 });
     assert.equal(await page.locator('[data-module-runtimes] iframe[data-module-frame="runtime"]').count(), 6);
-    await page.waitForTimeout(1500);
+    // All live: ninety frames of the page (a second and a half at 60 Hz) with the six running.
+    await painted(page, 90);
     const perf = await page.evaluate(() => {
       const from = window.__frameAt;
       const gaps = window.__gaps.filter(([t]) => t >= from).map(([, g]) => g).sort((a, b) => a - b);
@@ -153,8 +154,8 @@ test("no moveBefore (WebKit): a view removed with its box still runs its cleanup
         dispatchEvent(new PopStateEvent("popstate"));
       });
       await page.locator('[data-module="gone1"]').waitFor({ state: "detached" });
-      await page.waitForTimeout(300);
-      // (What it asks of the host from there is lost: the frame's document is going.)
+      // Its cleanup says so on the console as it runs. (What it asks of the host from there is lost: the frame's document is going.)
+      await until(() => said, s => s.includes("life cleanup ran: gone1"));
       assert.ok(said.includes("life cleanup ran: gone1"), JSON.stringify(said));
     },
     { before: app => app.context.addInitScript(() => delete Element.prototype.moveBefore) },
