@@ -75,7 +75,14 @@ const sh = (step, script, env) => ["bash", ["-euo", "pipefail", "-c", script], {
 
 async function main() {
   console.log(`ci:local ${short} (logs: ${logs})`);
+  // A run stopped halfway left its copy registered: drop it first.
+  try {
+    execFileSync("git", ["worktree", "remove", "--force", work], { cwd: REPO, stdio: "ignore" });
+  } catch {
+    // not there
+  }
   rmSync(work, { recursive: true, force: true });
+  execFileSync("git", ["worktree", "prune"], { cwd: REPO, stdio: "ignore" });
   execFileSync("git", ["worktree", "add", "--detach", work, sha], { cwd: REPO, stdio: "ignore" });
   try {
     if (!(await job("setup", [["pnpm", ["install", "--frozen-lockfile"]]]))) return false;
