@@ -30,7 +30,7 @@ services:
       timeout: 3s
       retries: 20
 
-  # The dev server's database (.env DATABASE_URL=postgres://inkledger:inkledger-dev@127.0.0.1:54329/inkledger_dev).
+  # The dev server's database (.env DATABASE_URL=postgres://inkledger:inkledger-dev@127.0.0.1:54332/inkledger_dev).
   # Kept in a volume, unlike test-db; never the production container's.
   dev-db:
     image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
@@ -42,7 +42,7 @@ services:
       POSTGRES_PASSWORD: inkledger-dev
       POSTGRES_DB: inkledger_dev
     ports:
-      - "127.0.0.1:54329:5432"
+      - "127.0.0.1:54332:5432"
     volumes:
       - dev-pgdata:/var/lib/postgresql/data
     healthcheck:

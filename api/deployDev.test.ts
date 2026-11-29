@@ -18,7 +18,7 @@ const composeConfig = (profiles: string[] = []): unknown =>
   JSON.parse(execFileSync("docker", ["compose", "-f", "deploy/dev.yml", ...profiles, "config", "--format", "json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
 
 describe("deploy/dev.yml", () => {
-  it.skipIf(!hasDocker)("the dev stack declares db, ai and ml", () => {
+  it.skipIf(!hasDocker)("the dev stack declares the test and dev dbs, ai and ml", () => {
     const c = composeConfig() as { name: string; services: Record<string, { container_name?: string; image?: string; ports?: { host_ip?: string; published?: string; target?: number }[]; tmpfs?: string[]; volumes?: unknown[] }> };
     expect(c.name).toBe("inkledger-dev");
     const db = c.services["test-db"];
@@ -29,6 +29,12 @@ describe("deploy/dev.yml", () => {
     expect(db.ports).toEqual([expect.objectContaining({ host_ip: "127.0.0.1", published: "54331", target: 5432 })]);
     expect(db.tmpfs).toEqual(["/var/lib/postgresql/data"]);
     expect(db.volumes ?? []).toEqual([]);
+    // The dev server's database: same pinned image, local, its own port, kept in a volume.
+    const dev = c.services["dev-db"];
+    expect(dev.container_name).toBe("inkledger-dev-db");
+    expect(dev.image).toBe(db.image);
+    expect(dev.ports).toEqual([expect.objectContaining({ host_ip: "127.0.0.1", published: "54332", target: 5432 })]);
+    expect(dev.volumes).toEqual([expect.objectContaining({ source: "dev-pgdata", target: "/var/lib/postgresql/data" })]);
     // Ollama only on request (profile ai), pinned, local, bounded (infra Q3: 8 GB, 4 CPU).
     expect(c.services.ollama).toBeUndefined();
     const ai = composeConfig(["--profile", "ai"]) as { services: Record<string, { image?: string; ports?: { host_ip?: string; published?: string }[]; mem_limit?: string | number; cpus?: number; environment?: Record<string, string> }> };
