@@ -4,12 +4,37 @@ import { fakeProcedures, painted, until as untilValue, withApp } from "./harness
 
 /**
  * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
- * always runs out its time.)
+ * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
+ * that line too, so it always runs out its time.)
  */
-async function apiQuiet(page) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
+async function apiQuiet(page, held = () => false) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
   assert.equal(await untilValue(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
+ * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
+ * has its answer too.
+ */
+async function atRest(page, held = () => false) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiQuiet(page, held);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
 }
 
 // The notifications page (studio/notifications/design.md): one group per issue, categories and states
@@ -119,9 +144,7 @@ test("notifications: j / k, u, e, Esc and Enter from the keyboard", { timeout: 1
     await page.keyboard.press("u");
     await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL")) === 1, "u: unread again");
     // The list read again after the change, drawn, and whatever its drawing sent answered: a read back would be stored by now.
-    await apiQuiet(page);
-    await painted(page);
-    await apiQuiet(page);
+    await atRest(page);
     assert.equal(await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL"), 1, "not read back while still shown");
     await page.keyboard.press("e");
     await until(() => pressed(page, "DEMO-102"), "e: done, on to the next");
@@ -141,7 +164,9 @@ test("notifications on a phone: the detail replaces the list, next / previous, B
     await page.goto(base + "/notifications");
     const target = pick(page, "DEMO-105");
     await target.scrollIntoViewIfNeeded();
+    const atFirst = await scrollTop(page);
     await page.mouse.wheel(0, 120);
+    await until(async () => (await scrollTop(page)) !== atFirst, "the wheel scrolls the list");
     const before = await scrollStill(page);
     assert.ok(before > 100, `the list is scrolled (${before})`);
     await target.click();

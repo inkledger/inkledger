@@ -7,12 +7,37 @@ import { answered, painted, start, trpcProcs, until, withApp } from "./harness.m
 
 /**
  * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
- * always runs out its time.)
+ * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
+ * that line too, so it always runs out its time.)
  */
-async function apiQuiet(page) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
+async function apiQuiet(page, held = () => false) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
   assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
+ * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
+ * has its answer too.
+ */
+async function atRest(page, held = () => false) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiQuiet(page, held);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
 }
 
 let github = 0;
@@ -139,10 +164,12 @@ test("two columns collapsed in a row both stay collapsed, whatever order their s
     let release = () => {};
     const held = new Promise(r => (release = r));
     let seen = 0;
+    let heldBody = null;
     let first = () => {};
     const firstSent = new Promise(r => (first = r));
     await page.route(u => new URL(u).pathname.startsWith("/api/trpc/") && new URL(u).pathname.includes("settings.update"), async route => {
       if (seen++ === 0) {
+        heldBody = route.request().postData();
         first();
         await held;
       }
@@ -153,6 +180,8 @@ test("two columns collapsed in a row both stay collapsed, whatever order their s
     const secondSaved = answered(page, "settings.update", body => body.includes("In corso"));
     await lane.getByRole("button", { name: "Collapse In corso" }).click();
     await lane.getByRole("region", { name: "In corso (collapsed)" }).waitFor();
+    // Everything else the page sent has landed (a second save sent beside the held one would have by now).
+    await atRest(page, r => r.postData() === heldBody);
     release();
     await secondSaved;
     await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -186,10 +215,11 @@ test("three columns collapsed in a row all stay, even when the list is read agai
     await lane.getByRole("button", { name: "Collapse Fatto" }).click();
     await reached(1);
     await lane.getByRole("button", { name: "Collapse In corso" }).click();
-    // The first save goes through; the second leaves and is held.
+    // The first save goes through; the second leaves and is held; the list may be read meanwhile.
     gates[0]();
     await answers(1);
     await reached(2);
+    await atRest(page, r => trpcProcs(r.url()).includes("settings.update"));
     await lane.getByRole("button", { name: "Collapse To Do" }).click();
     gates[1]();
     await reached(3);
@@ -457,10 +487,8 @@ test("Belongs to: a board moved between buckets lands in the right group, its no
       await page.getByText("“Main” now belongs to “Jira work”").waitFor();
       const switcher = page.getByRole("button", { name: /^Pinboard: (?!Main)/ });
       await switcher.waitFor();
-      // The board shown instead has its notes read: asked for once it is drawn, answered.
-      await painted(page);
-      await apiQuiet(page);
-      await painted(page);
+      // The board shown instead has its notes read: asked for once it is drawn, answered, drawn.
+      await atRest(page);
       assert.equal(await board.getByText("main note").count(), 0, "no other board's notes under this one");
       await switcher.click();
       assert.equal(await menu.getByRole("menuitem", { name: /^Main/ }).count(), 0);

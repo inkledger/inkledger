@@ -17,6 +17,41 @@ async function waitUntil(check, what, tries = 100) {
   if (!(await until(check, ok => ok, { timeout: tries * 100 }))) assert.fail(`timed out waiting for ${what}`);
 }
 
+/**
+ * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
+ * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
+ * that line too, so it always runs out its time.)
+ */
+async function apiQuiet(page, held = () => false) {
+  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
+  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
+}
+
+/**
+ * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
+ * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
+ * has its answer too.
+ */
+async function atRest(page, held = () => false) {
+  let sent = 0;
+  const count = r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
+  };
+  page.on("request", count);
+  try {
+    for (let round = 0; round < 20; round++) {
+      const before = sent;
+      await painted(page);
+      await apiQuiet(page, held);
+      if (sent === before) return;
+    }
+    assert.fail("the page never came to rest");
+  } finally {
+    page.off("request", count);
+  }
+}
+
 const count = async (db, sql, ...params) => (await db.q(`SELECT count(*)::int AS n FROM ${sql}`, ...params))[0].n;
 
 /** The .workspace checksum, as anyone who read the format can compute it (contracts/workspace/canonical). */
@@ -577,7 +612,7 @@ test("#13 keyboard: discarding a draft keeps the focus on the page's controls", 
     await page.getByRole("button", { name: "Discard draft", exact: true }).focus();
     await page.keyboard.press("Enter");
     await page.getByRole("button", { name: "Apply layout", exact: true }).waitFor({ state: "detached" });
-    await painted(page);
+    await atRest(page);
     assert.notEqual(await focusedElement(page), "body");
   });
 });
@@ -602,7 +637,7 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
       beacons.push(body);
       const response = await route.fetch();
       await route.fulfill({ response });
-      answeredBeacons.push(body);
+      answeredBeacons.push({ body, status: response.status() });
     });
     await dashboard.goto(base + "/");
     await dashboard.getByRole("button", { name: "Customize dashboard", exact: true }).click();
@@ -639,7 +674,8 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     const holdsClick = body => JSON.parse(body ?? "{}").json?.events.some(event => event.controlId === "dashboard.customize.open");
     await waitUntil(() => beacons.some(holdsClick), "the Dashboard's queued batch");
     const batch = beacons.find(holdsClick);
-    await waitUntil(() => answeredBeacons.some(holdsClick), "the server's answer to the Dashboard's batch");
+    await waitUntil(() => answeredBeacons.some(a => holdsClick(a.body)), "the server's answer to the Dashboard's batch");
+    assert.equal(answeredBeacons.find(a => holdsClick(a.body)).status, 200, "the batch was answered, not refused for another reason");
     assert.equal(await count(db, "workspace_flow_events"), 0, "a batch arriving after the deletion is not stored");
     const replayOff = await trpc(studio, "flowMap.ingest", batch);
     assert.equal(replayOff.body.result.data.json.received, 0, "refused while FlowMap is off");
