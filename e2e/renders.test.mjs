@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { chromiumPath } from "../scripts/chromium.mjs";
-import { start } from "./harness.mjs";
+import { start, until } from "./harness.mjs";
 import { clockStepper, renderHook, rendersOver, streamProbe } from "./renders.mjs";
 
 test("the counter: a 1 s ticker commits once a second, its plain child too, its memo child and a static sibling never", async () => {
@@ -39,9 +39,17 @@ test("the counter: a 1 s ticker commits once a second, its plain child too, its 
 
     // In real time.
     await page.goto("http://fixture.test/");
-    await page.getByTestId("plain-child").waitFor();
-    await page.waitForTimeout(1500);
-    check(await rendersOver(page, () => page.waitForTimeout(10_000)), 10, "real time");
+    // Mounted and ticking (its first second gone), then ten of its own seconds: ten ticks of its real timer.
+    const plain = page.getByTestId("plain-child");
+    await plain.filter({ hasText: /^[1-9]\d*$/ }).waitFor();
+    check(
+      await rendersOver(page, async () => {
+        const from = Number(await plain.textContent());
+        await plain.filter({ hasText: new RegExp(`^${from + 10}$`) }).waitFor();
+      }),
+      10,
+      "real time",
+    );
 
     // On the page's clock, stepped a second at a time: exactly one commit per step.
     await page.clock.install();
@@ -144,7 +152,8 @@ test("React work per five minutes, page by page", async () => {
       const seen = [];
       let cleanOver = 0;
       for (let attempt = 0; attempt < 4; attempt++) {
-        if (attempt > 0) await page.waitForTimeout(5000); // real time: the stream reconnects by itself
+        // The stream back first (it reconnects by itself, in real time): its open seen by the probe.
+        if (attempt > 0) await until(stream, s => s.up);
         const r = await window5min();
         seen.push(r);
         console.info(`[measure] ${attempt ? "again, " : "renders per 5 min, "}${line(name, r)}`);

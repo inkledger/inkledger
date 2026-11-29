@@ -173,7 +173,7 @@ describe("the frame's host API (bootstrap)", () => {
       void host.surfaces?.light?.({ "--sky-dim": "0.1" }).then(() => results.push("first"));
       void host.surfaces?.light?.({ "--sky-dim": "0.2" }, ["card"]).then(() => results.push("second"));
     });
-    await settle(10);
+    await settle();
     // Answers: the look's watch, and one light.
     expect(f.sent.filter(m => m.t === "res")).toHaveLength(2);
     expect(f.props.get("--sky-dim")).toBe("0.2");
@@ -400,7 +400,7 @@ describe("the frame's host API (bootstrap)", () => {
       },
       { ...quietEnv, share: async f => (shared.push(f), true) },
     );
-    await settle(10);
+    await settle();
     expect(results).toEqual(expect.arrayContaining([true, "share: too big to send"]));
     expect(shared[0]).toMatchObject({ name: "pic.png", type: "image/png" });
   });
@@ -420,7 +420,7 @@ describe("the frame's host API (bootstrap)", () => {
       },
       { ...quietEnv, download: f => void saved.push(f) },
     );
-    await settle(16);
+    await settle();
     expect(results.sort()).toEqual([2_300_000, PICTURE_MAX_BYTES].sort());
     expect(saved.map(b => [b.size, b.type])).toEqual([
       [2_300_000, "image/png"],
@@ -444,7 +444,7 @@ describe("the frame's host API (bootstrap)", () => {
       },
       { ...quietEnv, download: (f, name) => void saved.push([f.size, f.type, name]) },
     );
-    await settle(16);
+    await settle();
     expect(results.sort()).toEqual(["download: too big to send", "saved"]);
     expect(saved).toEqual([[PICTURE_MAX_BYTES + 1, "video/webm", "Bonsai.webm"]]);
   });
@@ -501,7 +501,7 @@ describe("the frame's host API (bootstrap)", () => {
     withModule(["cache"], (_el, host) => {
       void host.cache?.put("strip", new Blob(["abc"])).then(() => host.cache?.get("strip").then(b => (back = b)));
     });
-    await settle(12);
+    await settle();
     expect(back).not.toBeNull();
     expect(await (back as Blob | null)?.text()).toBe("abc");
   });
@@ -509,7 +509,7 @@ describe("the frame's host API (bootstrap)", () => {
   it("the app's look reaches every frame: tokens, then fonts", async () => {
     let atMount = "";
     const f = withModule([], () => (atMount = "mounted"));
-    await settle(12);
+    await settle();
     expect(atMount).toBe("mounted");
     expect(f.styles.get("ikl-theme")?.textContent).toBe(":root{--primary:1 2% 3%}");
     expect(f.styles.get("ikl-fonts")?.textContent).toBe("@font-face{}");
@@ -646,15 +646,15 @@ describe("the frame's host API (bootstrap)", () => {
     const scroller = { offsetTop: 0, offsetHeight: 0, scrollHeight: 120 };
     const mod = { id: "m", hostApi: 2, mount: { settings: (el: { children?: unknown[] }) => ((el.children = [row, scroller]), () => {}) } };
     bootFrame({ capabilities: [], mod, methods: {}, slot: "settings", fit: true, onSize: h => sizes.push(h), globals: { ResizeObserver } });
-    await settle(10);
+    await settle();
     expect(sizes).toEqual([120]);
     row.offsetHeight = 200.4;
     (resized as (() => void) | null)?.();
     (resized as (() => void) | null)?.();
-    await settle(10);
+    await settle();
     expect(sizes).toEqual([120, 201]);
     (resized as (() => void) | null)?.();
-    await settle(10);
+    await settle();
     expect(sizes).toEqual([120, 201]);
   });
 
@@ -703,7 +703,7 @@ describe("the frame's host API (bootstrap)", () => {
       },
     };
     bootFrame({ capabilities: [], mod, methods, slot: "dashboard-overlay" });
-    await settle(10);
+    await settle();
     expect(got).toEqual([rect(3)]);
   });
 });
@@ -746,7 +746,7 @@ describe("storage writes from a frame", () => {
     run(s.methods, host => {
       for (let i = 0; i < 40; i++) void host.storage.update<number>("n", n => (n ?? 0) + 1).then(v => results.push(v), (e: Error) => results.push(e.message));
     });
-    await settle(30);
+    await settle();
     expect(results).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
     expect(s.rows.get("n")?.value).toBe(40);
     expect(s.calls.setIf).toBeLessThanOrEqual(4);
@@ -758,7 +758,7 @@ describe("storage writes from a frame", () => {
     run(s.methods, host => {
       for (let i = 0; i < 40; i++) void host.storage.set("k", i).then(() => void done++);
     });
-    await settle(30);
+    await settle();
     expect(done).toBe(40);
     expect(s.rows.get("k")?.value).toBe(39);
     expect(s.calls.set).toBeLessThanOrEqual(2);

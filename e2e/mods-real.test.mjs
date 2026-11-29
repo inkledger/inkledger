@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AXE, start, TAB } from "./harness.mjs";
+import { AXE, painted, start, TAB, until } from "./harness.mjs";
 import { signedMods, unsignedIds } from "./unsigned-mods.mjs";
 
 const BUILD = process.env.MODS_BUILD ?? new URL("../../inkledger-modules/build-unsigned/", import.meta.url).pathname;
@@ -27,6 +27,21 @@ async function withAll(o, body) {
     await app.stop();
     rmSync(join(dir, ".."), { recursive: true, force: true });
   }
+}
+
+/**
+ * The page's API requests from now on (but its event stream, open by design): `idle()` resolves once every one
+ * has its answer. (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
+ */
+function traffic(page) {
+  const open = new Set();
+  page.on("request", r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
+  return {
+    async idle() {
+      assert.equal(await until(() => open.size, n => n === 0), 0, "every API request answered");
+    },
+  };
 }
 
 /** Page transitions finished (a page fading in is measured at its final colours); endless ones stay. */
@@ -54,7 +69,8 @@ const awake = async (locator, target) => {
   const box = await target.boundingBox();
   for (let i = 0; i < 50 && !(await inside.evaluate(() => window.__seen)); i++) {
     await page.mouse.move(box.x + box.width / 2 + (i % 2), box.y + box.height / 2);
-    await page.waitForTimeout(50);
+    // Its frames, not time: Chrome routes the next frame's input into the frame once it is awake.
+    await painted(page, 1);
   }
 };
 /** Outside the dialog the page takes no pointer (the host's modal layer). */
@@ -73,11 +89,16 @@ const axe = async page => {
 
 test("all six modules load with the real loader, the dashboard and the Store stay clean (axe, no errors)", { skip, timeout: 600_000 }, () =>
   withAll({}, async ({ page, base }) => {
+    const net = traffic(page);
     await page.goto(base + "/");
     await page.waitForFunction(ids => ids.every(id => document.querySelector(`[data-module="${id}"]`)), IDS, { timeout: 30_000 }).catch(() => undefined);
     const mounted = await page.evaluate(() => [...new Set([...document.querySelectorAll("[data-module]")].map(e => e.getAttribute("data-module")))].sort());
     assert.ok(mounted.length >= IDS.length - 1, `modules mounted: ${mounted.join(", ")}`);
-    await page.waitForTimeout(3000);
+    // Every module's frames up (or failed), what they asked answered, the page's transitions over and drawn.
+    await page.waitForFunction(() => [...document.querySelectorAll("iframe[data-module-frame]")].every(f => f.dataset.state === "live" || f.dataset.state === "failed"), null, { timeout: 30_000 });
+    await net.idle();
+    await settled(page);
+    await painted(page);
     assert.deepEqual(await axe(page), [], "dashboard with every module");
     await page.goto(base + "/settings/store");
     await page.getByRole("heading", { name: /Store/ }).first().waitFor();
@@ -123,8 +144,10 @@ test("Stitch's sheet on a phone is modal: Tab stays inside, a redraw keeps the f
     const tile = panel.locator('button[aria-pressed]:not([disabled]):not([aria-disabled="true"])').last();
     await tile.focus();
     const label = await tile.getAttribute("aria-label");
+    const before = await tile.elementHandle();
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(300);
+    // Redrawn: the tile pressed is gone, made again.
+    await inside.waitForFunction(el => !el.isConnected, before);
     assert.equal(await sheetFrame.evaluate(el => el === document.activeElement), true, "the host's focus on the sheet's frame");
     assert.equal(await inside.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null), label, "focus kept through the redraw");
     await page.keyboard.press("Escape");
@@ -138,7 +161,11 @@ test("Stitch's sheet on a phone is modal: Tab stays inside, a redraw keeps the f
 const openKanbunny = async page => {
   const hit = page.locator('[data-module-slot="panel-edge"] [data-module="kanbunny"][role="button"][tabindex="0"]');
   await hit.waitFor({ state: "attached", timeout: 30_000 });
-  await page.waitForTimeout(1500);
+  // Its frames up: the host has someone to hand the Enter to.
+  await page.waitForFunction(() => {
+    const frames = [...document.querySelectorAll('[data-module="kanbunny"] iframe[data-module-frame], [data-module-runtimes] iframe[data-module-frame][title="Kanbunny"]')];
+    return frames.length > 0 && frames.every(f => f.dataset.state === "live");
+  }, null, { timeout: 30_000 });
   await hit.focus();
   await page.keyboard.press("Enter");
   // It asks for the wide panel: the host's centered dialog (the whole screen on a phone).
@@ -260,7 +287,9 @@ test("a module's sheet closes on a click on its backdrop, a click in its frame k
     await settled(page);
     const box = await sheetFrame.boundingBox();
     await page.mouse.click(box.x + 6, box.y + 6);
-    await page.waitForTimeout(500);
+    // A close it set off would be animating by the next frames: drawn, and any animation over.
+    await painted(page);
+    await settled(page);
     assert.equal(await sheet.isVisible(), true, "a click in the frame keeps the sheet");
     // Outside the panel, on the backdrop (over the dashboard's own frames): closed, the focus back on the opener's frame.
     await page.mouse.click(600, 450);
@@ -284,6 +313,7 @@ test("a module's sheet closes on a click on its backdrop, a click in its frame k
 
 test("Shadow asks no weather until the person turns it on", { skip: skip || (!IDS.includes("shadow") && "no shadow"), timeout: 600_000 }, () =>
   withAll({}, async ({ page, base }) => {
+    const net = traffic(page);
     // The frame reaches nothing itself (connect-src 'none'): it asks the host, whose page fetches.
     const asked = [];
     page.on("request", r => {
@@ -293,7 +323,10 @@ test("Shadow asks no weather until the person turns it on", { skip: skip || (!ID
     await page.locator('[data-module="shadow"]').first().waitFor({ state: "attached", timeout: 30_000 });
     // Its light is cast from its runtime frame: running, and still asking nothing.
     await page.locator('[data-module-runtimes] iframe[data-module-frame="runtime"][title="Shadow"][data-state="live"]').waitFor({ state: "attached", timeout: 30_000 });
-    await page.waitForTimeout(3000);
+    // Its first light cast: it does so once its saved choices are in, after asking for the weather if they say so.
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--sh-1") !== "", null, { timeout: 30_000 });
+    await painted(page);
+    await net.idle();
     assert.deepEqual(asked, [], "no weather request by default");
     await page.goto(base + "/settings/store");
     await page.locator('[data-store-item="shadow"]').getByRole("button", { name: /: manage Shadow$/ }).click();
@@ -311,6 +344,9 @@ test("Shadow asks no weather until the person turns it on", { skip: skip || (!ID
     await box.check();
     await saved;
     await page.goto(base + "/");
-    for (let i = 0; i < 30 && !asked.length; i++) await page.waitForTimeout(200);
+    // The same window as with it off: its first light cast, drawn, every request answered.
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--sh-1") !== "", null, { timeout: 30_000 });
+    await painted(page);
+    await net.idle();
     assert.ok(asked.length > 0, "asked once turned on");
   }));

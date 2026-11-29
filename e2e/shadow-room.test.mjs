@@ -4,7 +4,30 @@
 // --surface-room (12 px, the mod's default reach with a margin).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start } from "./harness.mjs";
+import { painted, settled, start, until } from "./harness.mjs";
+
+/**
+ * The page's API requests from now on (but its event stream, open by design): `idle()` resolves once every one
+ * has its answer. (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
+ */
+function traffic(page) {
+  const open = new Set();
+  page.on("request", r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
+  return {
+    async idle() {
+      assert.equal(await until(() => open.size, n => n === 0), 0, "every API request answered");
+    },
+  };
+}
+
+/** The page as it will stay: its reads answered, the fonts in, its animations over, drawn. */
+async function still(page, net) {
+  await net.idle();
+  await page.evaluate(() => document.fonts.ready);
+  await settled(page);
+  await painted(page);
+}
 
 const CASTS = ["control", "chip", "picture", "bar", "card", "panel", "nav"];
 /** The room reserved in scrollers (src/index.css --surface-room). */
@@ -74,18 +97,19 @@ test("shadows keep their room in every clipping container, the sun on either sid
     });
     try {
       const { page, base } = app;
+      const net = traffic(page);
       await page.addInitScript(() => localStorage.setItem("ikl-pinboard-panel", "open"));
       for (const path of ["/board", "/", "/issues", "/issues#widget", "/pinboard", "/timesheet", "/reports", "/settings"]) {
         await page.goto(base + path.replace("#widget", ""));
         await page.getByRole("main").waitFor();
-        await page.waitForTimeout(800);
+        await still(page, net);
         if (path.endsWith("#widget")) {
           await page.keyboard.press("p");
           await page.getByRole("region", { name: "Floating pinboard" }).locator("[data-postit]").first().waitFor();
         }
         for (const sun of [...SUNS, EXTREME]) {
           await page.evaluate(s => document.documentElement.style.setProperty("--sh-1", s), sun);
-          await page.waitForTimeout(150);
+          await painted(page);
           assert.deepEqual(await page.evaluate(cutShadows, { casts: CASTS, reach: held(sun), room: ROOM }), [], `${path}, sun ${sun}`);
         }
         await page.evaluate(() => document.documentElement.style.removeProperty("--sh-1"));
@@ -121,21 +145,17 @@ test("a shadow moves nothing: the same places with no shadow, a long one and the
     });
     try {
       const { page, base } = app;
+      const net = traffic(page);
       await page.addInitScript(() => localStorage.setItem("ikl-pinboard-panel", "open"));
       for (const path of ["/", "/board", "/settings"]) {
         await page.goto(base + path);
         await page.getByRole("main").waitFor();
         // Settled: lanes, counts and fonts in place.
-        let before = await page.evaluate(places);
-        for (let i = 0; i < 20; i++) {
-          await page.waitForTimeout(200);
-          const now = await page.evaluate(places);
-          if (JSON.stringify(now) === JSON.stringify(before)) break;
-          before = now;
-        }
+        await still(page, net);
+        const before = await page.evaluate(places);
         for (const sun of [SUNS[0], "-10px 6px 14px -1px hsl(0 0% 0% / 0.2)", EXTREME]) {
           await page.evaluate(s => document.documentElement.style.setProperty("--sh-1", s), sun);
-          await page.waitForTimeout(250);
+          await painted(page);
           assert.deepEqual(await page.evaluate(places), before, `${path}: nothing moves with ${sun}`);
         }
         await page.evaluate(() => document.documentElement.style.removeProperty("--sh-1"));
@@ -144,7 +164,7 @@ test("a shadow moves nothing: the same places with no shadow, a long one and the
       await page.goto(base + "/board");
       await page.locator("[draggable=true]").first().waitFor();
       await page.evaluate(s => document.documentElement.style.setProperty("--sh-1", s), EXTREME);
-      await page.waitForTimeout(200);
+      await painted(page);
       const hits = await page.evaluate(() =>
         [...document.querySelectorAll("[draggable=true]")].slice(0, 12).map(c => {
           const r = c.getBoundingClientRect();

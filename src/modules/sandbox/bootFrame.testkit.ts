@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { beforeEach } from "vitest";
 import { BOOTSTRAP } from "../../../api/modules/frame";
 import type { ModuleCapability } from "@contracts/modules";
 import { createRpcPeer, RPC_VERSION, type HostMessage, type Method } from "./rpc";
@@ -35,11 +36,16 @@ export function bootFrame(o: {
   const pagehides: (() => void)[] = [];
   const focuses: ((e: unknown) => void)[] = [];
   const inputs = new Map<string, ((e: unknown) => void)[]>();
+  const work = track();
   const parentWin = {
     postMessage(m: unknown, _origin: string, transfer: Transferable[] = []) {
       // Into the host's realm, as the browser's structured clone would.
       const data: unknown = structuredClone(m, { transfer });
-      queueMicrotask(() => peer.receive({ source: frameWin, origin: "null", data }));
+      work.begin();
+      queueMicrotask(() => {
+        work.took(data, peer.receive({ source: frameWin, origin: "null", data }));
+        work.end();
+      });
     },
   };
   const frameWin = {};
@@ -67,7 +73,17 @@ export function bootFrame(o: {
     load: async () => ({ default: o.mod }),
     URL,
     Blob,
-    setTimeout,
+    // The frame's own timers (a burst's coalescing, a size told next turn) are its work until they run.
+    setTimeout: (fn: (...a: unknown[]) => void, ms?: number, ...a: unknown[]) => {
+      work.begin();
+      return setTimeout(() => {
+        try {
+          fn(...a);
+        } finally {
+          work.end();
+        }
+      }, ms);
+    },
     // The beat to the watchdog (twice a second): not what these tests read.
     setInterval: () => 0,
     clearInterval: () => undefined,
@@ -82,10 +98,15 @@ export function bootFrame(o: {
     source: () => frameWin,
     post(m, transfer) {
       sent.push(m);
+      work.answered(m);
       // Ports go with the event, as the browser's would (cloning them over would close them).
       const ports = transfer.filter(t => t instanceof MessagePort);
       const data: unknown = structuredClone(m, { transfer: transfer.filter(t => !(t instanceof MessagePort)) });
-      queueMicrotask(() => frameListeners.forEach(fn => fn({ source: parentWin, data, ports })));
+      work.begin();
+      queueMicrotask(() => {
+        frameListeners.forEach(fn => fn({ source: parentWin, data, ports }));
+        work.end();
+      });
     },
     capabilities: o.capabilities,
     methods: o.methods,
@@ -120,7 +141,62 @@ export function bootFrame(o: {
   };
 }
 
-/** Lets the messages both ways go round. */
-export const settle = async (rounds = 6) => {
-  for (let i = 0; i < rounds; i++) await new Promise(r => setTimeout(r, 0));
+/** What every frame booted here still has going: `settle()` waits until none has any. */
+const frames = new Set<{ busy(): boolean }>();
+let whenIdle: (() => void)[] = [];
+// A frame left with work (a call a disposed peer never answers) is no later test's to wait for.
+beforeEach(() => frames.clear());
+const idle = () => [...frames].every(f => !f.busy());
+const wake = () => {
+  if (!idle()) return;
+  const waiting = whenIdle;
+  whenIdle = [];
+  waiting.forEach(r => r());
+};
+
+/**
+ * One frame's work in progress: messages on their way (both ways), calls the host took and has not
+ * answered yet, timers it set and still has to run, and its boot (init sent, neither mounted nor failed yet).
+ */
+function track() {
+  let transit = 0;
+  let booting = false;
+  const open = new Set<number>();
+  // Answers the host sent before `took` saw their call (a refusal answers inside `receive`).
+  const early = new Set<number>();
+  const f = { busy: () => transit > 0 || booting || open.size > 0 };
+  frames.add(f);
+  return {
+    begin: () => void transit++,
+    end() {
+      transit--;
+      wake();
+    },
+    /** A frame message the host read (`out`: its verdict). */
+    took(data: unknown, out: { ok: boolean }) {
+      const d = data as { t?: unknown; id?: unknown } | null;
+      if (d?.t === "mounted" || d?.t === "failed") booting = false;
+      if (out.ok && d?.t === "call" && typeof d.id === "number" && !early.delete(d.id)) open.add(d.id);
+    },
+    /** A host message on its way to the frame. */
+    answered(m: HostMessage) {
+      if (m.t === "init") booting = true;
+      if (m.t !== "res") return;
+      if (!open.delete(m.id)) early.add(m.id);
+    },
+  };
+}
+
+/**
+ * Lets the messages both ways go round: resolves once no frame has a message on its way, a call
+ * unanswered or a boot unfinished, and the turn's microtasks (a module's code going on after an
+ * answer, which may send more) have all run with that still so.
+ */
+export const settle = async (): Promise<void> => {
+  for (;;) {
+    if (!idle()) await new Promise<void>(r => whenIdle.push(r));
+    // The microtask queue drained (setImmediate runs after it): nothing queued could still send.
+    await new Promise<void>(r => setImmediate(r));
+    if (idle()) return;
+  }
 };

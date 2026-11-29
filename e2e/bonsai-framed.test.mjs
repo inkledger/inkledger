@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { start } from "./harness.mjs";
+import { painted, settled, start } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -143,15 +143,20 @@ async function shot(page, selector, name) {
 
 const measured = {};
 
-/** A person at work while the tree traces (it starts a few seconds after the page): scrolling and keys for about 25 s. */
+/**
+ * A person at work while the tree traces: from its mount on (it starts tracing a few seconds later, on a quiet
+ * period of its own), scrolling and keys, fifty gestures thirty frames of the page apart (about 25 s at 60 Hz).
+ */
 async function workWhileTracing(page) {
-  await page.waitForTimeout(4000);
   for (let i = 0; i < 50; i++) {
     await page.mouse.wheel(0, i % 2 ? -240 : 240);
     if (i % 5 === 0) await page.keyboard.press(i % 10 ? "ArrowUp" : "ArrowDown");
-    await page.waitForTimeout(500);
+    await painted(page, 30);
   }
 }
+
+/** A long task is 50 ms of this machine: with the page's CPU slowed (E2E_CPU_THROTTLE, ci:local) the same work takes longer. */
+const LONG_TASK_MS = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
 
 /** The Store's settings for Bonsai, place chosen: in the page (v1) or in its frame (v2). */
 async function choosePlace(page, base, place, framed) {
@@ -161,10 +166,13 @@ async function choosePlace(page, base, place, framed) {
   const scope = framed ? (await page.locator(`${SETTINGS_FRAME}[data-state="live"]`).waitFor(), await (await page.locator(SETTINGS_FRAME).elementHandle()).contentFrame()) : page.mainFrame();
   const radio = scope.locator(`input[type=radio][value="${place}"]:not([disabled])`);
   await radio.first().waitFor();
-  await page.waitForTimeout(500);
+  // The sheet slid in: the click lands where it aims.
+  await settled(page);
+  // The choice is saved in the module's storage before the sheet closes.
+  const saved = page.waitForResponse(r => /modules\.storage(Set|Update)(If)?/.test(r.url()) && (r.request().postData() ?? "").replaceAll("\\", "").includes(`"place":"${place}"`));
   await radio.first().click();
   await scope.waitForFunction(p => document.querySelector(`input[type=radio][value="${p}"]`)?.checked === true, place);
-  await page.waitForTimeout(1500);
+  await saved;
   await page.keyboard.press("Escape");
 }
 
@@ -188,8 +196,9 @@ test("in-page Bonsai (v1): the tree on the timeline, the frame gaps to compare w
     await workWhileTracing(page);
     await drawnAndSettled(page.mainFrame(), PERCH);
     measured.v1 = { load: await perfSince(page, from), trace: await perfSince(page, traceFrom) };
+    // Idle: 180 frames of the page (3 s at 60 Hz).
     const idleFrom = await now(page);
-    await page.waitForTimeout(3000);
+    await painted(page, 180);
     measured.v1.idle = await perfSince(page, idleFrom);
     await shot(page, PERCH_BOX, "v1-perch.png");
     for (const [k, p] of Object.entries(measured.v1)) console.info(`[bonsai] ${show("v1 " + k, p)}`);
@@ -208,12 +217,13 @@ test("framed Bonsai (v2): the tree draws on the timeline, the card stays off the
     const perch = await (await page.locator(PERCH_FRAME).elementHandle()).contentFrame();
     await drawnAndSettled(perch, "#ikl-box");
     measured.v2 = { load: await perfSince(page, from), trace: await perfSince(page, traceFrom) };
+    // Idle: 180 frames of the page (3 s at 60 Hz).
     const idleFrom = await now(page);
-    await page.waitForTimeout(3000);
+    await painted(page, 180);
     measured.v2.idle = await perfSince(page, idleFrom);
     await shot(page, PERCH_BOX, "v2-perch.png");
     for (const [k, p] of Object.entries(measured.v2)) console.info(`[bonsai] ${show("v2 " + k, p)}`);
-    for (const k of ["trace", "idle"]) assert.deepEqual(measured.v2[k].longTasks.filter(d => d > 50), [], `no long task over 50 ms (${k})`);
+    for (const k of ["trace", "idle"]) assert.deepEqual(measured.v2[k].longTasks.filter(d => d > LONG_TASK_MS), [], `no long task over ${LONG_TASK_MS} ms (${k})`);
 
     // "Quick stats" (the default): the card asked the host to take it off the Desk.
     const card = page.locator(`${WIDGET} [data-module="bonsai"]`);
@@ -257,7 +267,8 @@ test("framed Bonsai (v2): the tree draws on the timeline, the card stays off the
     await page.locator(`${SHEET_FRAME}[data-state="live"]`).waitFor({ timeout: 15_000 });
     const sheet = await (await page.locator(SHEET_FRAME).elementHandle()).contentFrame();
     await sheet.locator("canvas").first().waitFor();
-    await page.waitForTimeout(2500);
+    // The film playing: 150 frames of the page (2.5 s at 60 Hz).
+    await painted(page, 150);
     measured.v2.film = await perfSince(page, filmFrom);
     console.info(`[bonsai] ${show("v2 film", measured.v2.film)}`);
     if (SHOTS) await page.locator(SHEET_FRAME).screenshot({ path: join(SHOTS, "v2-film.png") });
@@ -276,8 +287,10 @@ test("framed Bonsai without a graphics card: no tree on the timeline, the card a
     async ({ page, base }) => {
       await page.goto(base + "/");
       await page.locator(`${PERCH_FRAME}[data-state="live"]`).waitFor({ timeout: 60_000 });
-      await page.waitForTimeout(6000);
       const perch = await (await page.locator(PERCH_FRAME).elementHandle()).contentFrame();
+      // Told there is no graphics card, the module hides its tree's layer on the timeline (its words stay).
+      await perch.waitForFunction(() => [...document.querySelectorAll("#ikl-box div")].some(d => d.style.position === "absolute" && d.style.display === "none"), null, { timeout: 60_000 });
+      await painted(page);
       const canvases = await perch.evaluate(() => document.querySelectorAll("canvas[aria-hidden=true]").length);
       assert.equal(canvases, 0, "no tree traced on the timeline");
       await shot(page, PERCH_BOX, "v2-software-perch.png");

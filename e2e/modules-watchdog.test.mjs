@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, engineNoise, start } from "./harness.mjs";
+import { ENGINE, engineNoise, painted, start } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -86,7 +86,8 @@ test("a module that hogs the thread is demoted, paused and stopped; the page and
     // Then it goes, for the session.
     await page.locator(view("hog")).waitFor({ state: "detached", timeout: 15_000 });
     const stoppedAt = await page.evaluate(() => performance.now());
-    await page.waitForTimeout(1500);
+    // Ninety frames of the page on (a second and a half at 60 Hz): nothing brings it back.
+    await painted(page, 90);
     assert.equal(await page.locator(view("hog")).count(), 0, "stopped modules stay stopped");
 
     // WebKit runs the frames on the page's own thread: the page is smooth again once the hog is gone.
