@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { start } from "./harness.mjs";
+import { painted, start, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -106,20 +106,26 @@ const cardDrawn = frame =>
     return false;
   });
 
-/** The dashboard's card on screen and drawn, idle for 3 s, then its panel opened: what each phase cost the page. */
+/**
+ * The dashboard's card on screen and drawn, idle for 180 frames of the page (3 s at 60 Hz), then its panel
+ * opened and 60 frames on (1 s): what each phase cost the page.
+ */
 async function dashboardPhases(page, card, panelOpen) {
   await card.scrollIntoViewIfNeeded();
   await card.waitFor();
   const idleFrom = await now(page);
-  await page.waitForTimeout(3000);
+  await painted(page, 180);
   const idle = await perfSince(page, idleFrom);
   const openFrom = await now(page);
   await card.click();
   await panelOpen();
-  await page.waitForTimeout(1000);
+  await painted(page, 60);
   const open = await perfSince(page, openFrom);
   return { idle, open };
 }
+
+/** A long task is 50 ms of this machine: with the page's CPU slowed (E2E_CPU_THROTTLE, ci:local) the same work takes longer. */
+const LONG_TASK_MS = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
 
 test("in-page Stitch (v1): the frame gaps to compare with", { skip: skipV1 || skipV2, timeout: 300_000 }, () =>
   withStitch(V1, async ({ page, base }) => {
@@ -146,7 +152,7 @@ test("framed Stitch (v2): the card draws, the panel opens in the host's sheet, a
     measured.v2 = await dashboardPhases(page, card, () => page.locator(`${SHEET}[data-state="live"]`).waitFor());
     console.info(`[stitch] ${show("v2 idle", measured.v2.idle)}`);
     console.info(`[stitch] ${show("v2 panel", measured.v2.open)}`);
-    for (const [phase, p] of Object.entries(measured.v2)) assert.deepEqual(p.longTasks.filter(d => d > 50), [], `no long task over 50 ms (${phase})`);
+    for (const [phase, p] of Object.entries(measured.v2)) assert.deepEqual(p.longTasks.filter(d => d > LONG_TASK_MS), [], `no long task over ${LONG_TASK_MS} ms (${phase})`);
 
     // The panel draws in the host's sheet, and its PNG comes down whole through the host.
     const panel = page.frameLocator(SHEET).locator("[data-stitch-panel]");
@@ -161,7 +167,7 @@ test("framed Stitch (v2): the card draws, the panel opens in the host's sheet, a
     assert.match(download.suggestedFilename(), /^stitch-.+\.png$/);
     assert.deepEqual([...head], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "a PNG");
     assert.ok(bytes > 1024 * 1024, `a picture over the old 1 MB cap (${bytes} B)`);
-    assert.deepEqual(exported.longTasks.filter(d => d > 50), [], "no long task over 50 ms (export)");
+    assert.deepEqual(exported.longTasks.filter(d => d > LONG_TASK_MS), [], `no long task over ${LONG_TASK_MS} ms (export)`);
 
     // Closed: the sheet's frame is parked while its cleanup runs, then goes; nothing left parked.
     await page.evaluate(() => {
@@ -189,15 +195,18 @@ test("framed Stitch (v2): the card draws, the panel opens in the host's sheet, a
     const settings = await (await page.locator(SETTINGS).elementHandle()).contentFrame();
     await settings.locator("[data-stitch-settings] input[type=checkbox]").first().waitFor();
     await page.waitForFunction(sel => (document.querySelector(sel)?.getBoundingClientRect().height ?? 0) > 0, SETTINGS);
-    await page.waitForTimeout(300);
-    const height = await page.locator(SETTINGS).evaluate(el => el.getBoundingClientRect().height);
-    // Its content measured on its own: from the root's top to its last row's bottom (the root itself fills the frame).
-    const inside = await settings.evaluate(() => {
-      const root = document.querySelector("[data-stitch-settings]");
-      const top = root.getBoundingClientRect().top - root.scrollTop;
-      const bottom = Math.max(...[...root.children].map(c => c.getBoundingClientRect().bottom));
-      return { content: bottom - top + parseFloat(getComputedStyle(root).paddingBottom), scrolls: root.scrollHeight > root.clientHeight + 1 };
+    // The frame told the host its content's height (again on each change, fonts landing late): read once the host has applied it.
+    const measure = async () => ({
+      height: await page.locator(SETTINGS).evaluate(el => el.getBoundingClientRect().height),
+      // Its content measured on its own: from the root's top to its last row's bottom (the root itself fills the frame).
+      inside: await settings.evaluate(() => {
+        const root = document.querySelector("[data-stitch-settings]");
+        const top = root.getBoundingClientRect().top - root.scrollTop;
+        const bottom = Math.max(...[...root.children].map(c => c.getBoundingClientRect().bottom));
+        return { content: bottom - top + parseFloat(getComputedStyle(root).paddingBottom), scrolls: root.scrollHeight > root.clientHeight + 1 };
+      }),
     });
+    const { height, inside } = await until(measure, m => Math.abs(m.height - m.inside.content) <= 2);
     console.info(`[stitch] settings frame ${height} px; content ${inside.content.toFixed(1)} px`);
     assert.notEqual(height, 150, "not the browser's default frame height");
     assert.ok(Math.abs(height - inside.content) <= 2, `the frame is as tall as its content (${height} vs ${inside.content})`);
