@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dayKey, lastWorkday, start, trpcProcs } from "./harness.mjs";
+import { answered, dayKey, lastWorkday, painted, settled, start, trpcProcs, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -48,14 +48,36 @@ function install(modulesDir, id) {
 const licensed = (...ids) => db =>
   db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('modules.licenses', ?, ?)", JSON.stringify(ids.map(license)), Date.now());
 
+/**
+ * The page's API requests (but its event stream, open by design) and the module code it fetched, from now on:
+ * `idle()` resolves once every request has its answer. (Kit candidate: apiIdle counts the stream, so it never
+ * sees the page idle.)
+ */
+function traffic(page) {
+  const open = new Set();
+  const code = [];
+  page.on("request", r => {
+    if (r.url().includes("/api/") && r.resourceType() !== "eventsource") open.add(r);
+    if (/\/modules\/.+\.js(\?|$)/.test(new URL(r.url()).pathname)) code.push(r.url());
+  });
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
+  return {
+    code,
+    async idle() {
+      assert.equal(await until(() => open.size, n => n === 0), 0, "every API request answered");
+    },
+  };
+}
+
 async function withModules({ modules = [], seed, path = "/issues", viewport, userAgent }, body) {
   const modulesDir = join(mkdtempSync(join(tmpdir(), "ikl-e2e-modules-")), "modules");
   for (const id of modules) install(modulesDir, id);
   const app = await start({ seed, viewport, userAgent, env: { MODULES_DIR: modulesDir, MODULES_TRUST_EXTRA_KEY: PEM, MODULES_TRUST_EXTRA_KEY_IN_PRODUCTION: "1" } });
   try {
+    const net = traffic(app.page);
     await app.page.goto(app.base + path);
     await app.page.getByRole("link", { name: "Board" }).first().waitFor();
-    await body({ ...app, modulesDir });
+    await body({ ...app, modulesDir, net });
     assert.deepEqual(app.errors, [], "no page errors");
   } finally {
     await app.stop();
@@ -68,8 +90,9 @@ test("a licensed module draws in the sidebar and keeps its data", () =>
     const hello = page.getByTestId("module-hello");
     await hello.waitFor();
     assert.equal(await hello.textContent(), "hello idle 0");
+    const saved = answered(page, "modules.storageSet");
     await hello.click();
-    await page.waitForTimeout(500);
+    await saved;
     await page.reload();
     await page.getByTestId("module-hello").filter({ hasText: "hello idle 1" }).waitFor();
   }));
@@ -132,18 +155,19 @@ test("a module hears an issue closed while the app was closed, once", () =>
       // The module counts closures from its first claim on: closed before that, it is the past it never hears.
       // A slow machine may claim only after the close below (then after the reload), so it waits for that start.
       const counting = () => db.q("SELECT 1 FROM module_storage WHERE module_id = 'hello' AND key = '__closures'");
-      for (let i = 0; i < 150 && (await counting()).length === 0; i++) await new Promise(r => setTimeout(r, 100));
-      assert.equal((await counting()).length, 1, "the module started counting closures");
+      assert.equal((await until(counting, rows => rows.length > 0)).length, 1, "the module started counting closures");
       // Closed in the tracker meanwhile (the sync writes it): no tab saw it move.
       await db.q("UPDATE issues SET category = 'done', status = 'Chiuso', status_changed_at = ? WHERE jira_id = 'closed-1'", Date.now() + 1000);
       await page.reload();
       await page.waitForFunction(() => (document.querySelector('[data-testid="module-hello"]')?.dataset.heard ?? "").includes("issue-closed"));
       const heard = JSON.parse(await page.getByTestId("module-hello").getAttribute("data-heard"));
       assert.deepEqual(heard.filter(h => h.e === "issue-closed"), [{ e: "issue-closed", issueKey: "DEMO-901", priorityRank: 1, ref: { connectionId: 1, key: "DEMO-901" } }]);
-      // Told once: a reload hears nothing again.
+      // Told once: a reload hears nothing again (its claim answered, and whatever it told drawn).
+      const claimed = answered(page, "modules.claimClosures");
       await page.reload();
       await page.getByTestId("module-hello").waitFor();
-      await page.waitForTimeout(3000);
+      await claimed;
+      await painted(page);
       assert.ok(!((await page.getByTestId("module-hello").getAttribute("data-heard")) ?? "").includes("issue-closed"));
     },
   ));
@@ -190,14 +214,17 @@ test("a module that throws on mount does not break the app", () =>
   }));
 
 test("with all modules off, opening the Store loads none (its data must not wake them)", () =>
-  withModules({ modules: ["hello"], seed: licensed("hello"), path: "/settings/store?modules=off" }, async ({ page }) => {
+  withModules({ modules: ["hello"], seed: licensed("hello"), path: "/settings/store?modules=off" }, async ({ page, net }) => {
     await page.locator('[data-store-item="hello"]').waitFor();
-    await page.waitForTimeout(800);
+    // Everything the Store asked for answered and drawn: a module it woke would have been fetched by then.
+    await net.idle();
+    await painted(page);
+    assert.deepEqual(net.code, [], "no module code fetched");
     assert.equal(await page.getByTestId("module-hello").count(), 0);
   }));
 
 test("removing the licence of a running module leaves no page error", () =>
-  withModules({ modules: ["kit"], seed: licensed("kit"), path: "/settings/store" }, async ({ page }) => {
+  withModules({ modules: ["kit"], seed: licensed("kit"), path: "/settings/store" }, async ({ page, net }) => {
     await page.getByTestId("kit-sidebar-footer").waitFor();
     // The module keeps writing right up to the moment it stops.
     await page.evaluate(() => {
@@ -208,12 +235,19 @@ test("removing the licence of a running module leaves no page error", () =>
     await page.getByRole("menuitem", { name: "Remove licence" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Remove licence" }).click();
     await card.getByRole("button", { name: "Needs a licence: manage kit" }).waitFor();
-    await page.waitForTimeout(500);
+    // It stops: gone from the page, with what it had asked answered.
+    await page.getByTestId("kit-sidebar-footer").waitFor({ state: "detached" });
+    await net.idle();
+    await painted(page);
   }));
 
 test("?modules=off loads no module", () =>
-  withModules({ modules: ["hello"], seed: licensed("hello"), path: "/issues?modules=off" }, async ({ page }) => {
-    await page.waitForTimeout(800);
+  withModules({ modules: ["hello"], seed: licensed("hello"), path: "/issues?modules=off" }, async ({ page, net }) => {
+    // The page drawn with all it asked for: a module it loaded would have been fetched by then.
+    await page.getByRole("heading", { name: "Issues" }).first().waitFor();
+    await net.idle();
+    await painted(page);
+    assert.deepEqual(net.code, [], "no module code fetched");
     assert.equal(await page.getByTestId("module-hello").count(), 0);
   }));
 
@@ -318,7 +352,7 @@ test("the folded sidebar shows the rail slot instead of the footer, mounted once
   }));
 
 test("on a phone a module gets a row in More and a dock on the tab bar that covers no tab", () =>
-  withModules({ modules: ["kit"], seed: licensed("kit"), path: "/", viewport: { width: 390, height: 844 } }, async ({ page }) => {
+  withModules({ modules: ["kit"], seed: licensed("kit"), path: "/", viewport: { width: 390, height: 844 } }, async ({ page, net }) => {
     const dock = page.getByTestId("kit-mobile-dock");
     await dock.waitFor();
     const bar = await page.getByRole("navigation", { name: "Quick sections" }).boundingBox();
@@ -327,13 +361,11 @@ test("on a phone a module gets a row in More and a dock on the tab bar that cove
     // The page's last row scrolls clear of the docked control. The shell (and the dock) is up
     // before the page has drawn all it reads: scroll to the end once the page stops growing.
     await page.locator("main h1").first().waitFor();
-    let height = -1;
-    for (let i = 0; i < 20; i++) {
-      const now = await page.evaluate(() => document.body.scrollHeight);
-      if (now === height) break;
-      height = now;
-      await page.waitForTimeout(150);
-    }
+    // Done growing: every read answered, the fonts in, the page drawn and its animations over.
+    await net.idle();
+    await page.evaluate(() => document.fonts.ready);
+    await painted(page);
+    await settled(page);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     const main = await page.locator("main").boundingBox();
     const docked = await dock.boundingBox();
@@ -369,8 +401,9 @@ test("a dashboard backdrop sits behind the page, lets clicks through and stays o
 test("backdrop visibility (Settings → Appearance) changes how much of the scene shows", () =>
   withModules({ modules: ["scene"], seed: licensed("scene"), path: "/settings/appearance" }, async ({ page }) => {
     const level = () => page.locator("[data-backdrop-visibility]").getAttribute("data-backdrop-visibility");
+    const saved = answered(page, "settings.update", body => body.includes("scenic"));
     await page.getByRole("radio", { name: "Scenic" }).click();
-    await page.waitForTimeout(300);
+    await saved;
     await page.getByRole("link", { name: "Dashboard" }).first().click();
     await page.getByTestId("module-scene").waitFor({ state: "attached" });
     assert.equal(await level(), "scenic");
@@ -459,7 +492,9 @@ test("a module stands on the day timeline's entries, never in the way of a click
     const r = await perch.boundingBox();
     const under = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-module]"), { x: r.x + r.width / 2, y: r.y + r.height / 2 });
     assert.equal(under, null, "clicks go through");
-    await page.waitForTimeout(300);
+    // Its card hid itself as it mounted: the host took it off the Desk, and no desk section is left.
+    await page.waitForFunction(() => document.querySelector('[data-module-slot="dashboard-widget"] [data-module="perch"]')?.hidden === true);
+    await painted(page);
     assert.equal(await page.getByRole("heading", { name: "On your desk" }).isVisible(), false);
     // Its server cache: what one device put, the page reads back.
     assert.deepEqual(await page.evaluate(() => window.__perchFile()), [3000, "image/webp", true]);
@@ -495,9 +530,11 @@ test("an app-wide module mounts once for every page, and reads the surface catal
     });
     assert.deepEqual(seen, { kinds: true, panelCasts: true, root: true, panel: true, bad: 0, marked: true, leftovers: 0 });
     // Pages come and go; the module stays mounted (no restart of what it draws).
-    for (const name of ["Issues", "Board", "Dashboard"]) {
-      await page.getByRole("link", { name }).first().click();
-      await page.waitForTimeout(200);
+    for (const [name, path] of [["Issues", "/issues"], ["Board", "/board"], ["Dashboard", "/"]]) {
+      await page.getByRole("link", { name, exact: true }).first().click();
+      await page.waitForFunction(p => location.pathname === p, path, { timeout: 10_000 }).catch(() => assert.fail(`${name}: at ${page.url()}`));
+      await page.locator("main h1").first().waitFor();
+      await painted(page);
     }
     assert.equal(await page.evaluate(() => window.__stageMounts), 1);
     // Night as the person set it reaches the module.
