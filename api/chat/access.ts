@@ -3,7 +3,7 @@
 // teammate (someone sharing a team) with a connection to the same tracker may be asked in, and
 // only once the tracker, asked with *their* connection, shows them the issue: a chat never shows
 // an issue's words to someone the tracker wouldn't. Reads only: nothing here writes to a tracker.
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { connections, issues, itemAliases, users, type Connection } from "@db/schema";
 import type { ChatCandidate } from "@contracts/chat";
 import { getDb } from "../queries/connection";
@@ -32,20 +32,16 @@ export async function teammates(userId: number): Promise<Map<number, string[]>> 
 export async function connectionsTo(userIds: number[], tracker: TrackerOf, remoteId: string | null): Promise<Map<number, Connection>> {
   const out = new Map<number, Connection>();
   if (userIds.length === 0) return out;
+  // One read: each connection with whether its catalogue holds the issue. The connection's id is
+  // named in full: a one-table select names its columns bare, and a bare "id" there is the issue's.
+  const holds = remoteId === null ? sql<boolean>`false` : sql<boolean>`EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.connectionId} = "connections"."id" AND ${issues.remoteId} = ${remoteId})`;
   const rows = await getDb()
-    .select()
+    .select({ conn: connections, holds })
     .from(connections)
     .where(and(inArray(connections.userId, userIds), eq(connections.type, tracker.trackerType), eq(connections.baseUrl, tracker.trackerBase), isNull(connections.archivedAt)))
     .orderBy(asc(connections.id));
-  const holding = new Set<number>();
-  if (remoteId !== null && rows.length > 0) {
-    const has = await getDb()
-      .select({ connectionId: issues.connectionId })
-      .from(issues)
-      .where(and(inArray(issues.connectionId, rows.map((r) => r.id)), eq(issues.remoteId, remoteId)));
-    for (const h of has) holding.add(h.connectionId);
-  }
-  for (const r of rows) {
+  const holding = new Set(rows.filter((r) => r.holds).map((r) => r.conn.id));
+  for (const { conn: r } of rows) {
     const had = out.get(r.userId);
     if (!had || (!holding.has(had.id) && holding.has(r.id))) out.set(r.userId, r);
   }

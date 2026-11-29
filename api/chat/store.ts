@@ -2,7 +2,8 @@
 // decided here too (a member of the thread, nobody else: anyone else's thread reads as missing),
 // and every change is told live to the thread's members (api/lib/userEvents.ts).
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, users, type ChatThread, type Connection, type User } from "@db/schema";
 import { CHAT_MEMBERS_MAX, CHAT_PAGE, CHAT_SEARCH_MAX, CHAT_THREADS_PAGE, chatPreview, isChatReaction } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
@@ -82,16 +83,23 @@ export async function candidates(userId: number, connectionId: number, key: stri
 
 type Membership = { thread: ChatThread; role: string; lastReadId: number; muted: boolean; pinned: boolean; archived: boolean };
 
+/** What a membership read selects (with its thread). */
+const membershipCols = { thread: chatThreads, role: chatMembers.role, lastReadId: chatMembers.lastReadId, muted: chatMembers.muted, pinned: chatMembers.pinned, archivedAt: chatMembers.archivedAt };
+type MembershipRow = { thread: ChatThread; role: string; lastReadId: number; muted: number; pinned: number; archivedAt: Date | null };
+const membership = (row: MembershipRow): Membership => ({ thread: row.thread, role: row.role, lastReadId: row.lastReadId, muted: row.muted === 1, pinned: row.pinned === 1, archived: row.archivedAt !== null });
+/** `userId` in the thread now (and not gone). */
+const activeIn = (userId: number) => and(eq(chatMembers.userId, userId), isNull(chatMembers.leftAt));
+
 /** The thread, when `userId` is in it (and hasn't left); NOT_FOUND otherwise, never "forbidden". */
 export async function memberOf(userId: number, threadId: number, db: Pick<Db, "select"> = getDb()): Promise<Membership> {
   const [row] = await db
-    .select({ thread: chatThreads, role: chatMembers.role, lastReadId: chatMembers.lastReadId, muted: chatMembers.muted, pinned: chatMembers.pinned, archivedAt: chatMembers.archivedAt })
+    .select(membershipCols)
     .from(chatMembers)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMembers.threadId))
-    .where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId), isNull(chatMembers.leftAt)))
+    .where(and(eq(chatMembers.threadId, threadId), activeIn(userId)))
     .limit(1);
   if (!row) throw notFound();
-  return { thread: row.thread, role: row.role, lastReadId: row.lastReadId, muted: row.muted === 1, pinned: row.pinned === 1, archived: row.archivedAt !== null };
+  return membership(row);
 }
 
 /** Who is in a thread now. */
@@ -292,15 +300,20 @@ function parseSystem(json: string | null): ChatSystemEvent | null {
 
 type MessageRow = typeof chatMessages.$inferSelect;
 
-/** Messages as the thread shows them: files, reactions and what each answers. */
-async function views(rows: MessageRow[]): Promise<ChatMessageView[]> {
+/**
+ * Messages as the thread shows them: files, reactions and what each answers. `known` skips a read
+ * whose answer is already known (a message just written has no reactions; files only if sent with some).
+ */
+async function views(rows: MessageRow[], known: { noFiles?: boolean; noReactions?: boolean } = {}): Promise<ChatMessageView[]> {
   if (rows.length === 0) return [];
   const db = getDb();
   const ids = rows.map((r) => r.id);
   const replyIds = [...new Set(rows.map((r) => r.replyToId).filter((id): id is number => id !== null))];
   const [files, reactions, replies] = await Promise.all([
-    db.select(fileCols).from(chatFiles).where(inArray(chatFiles.messageId, ids)).orderBy(asc(chatFiles.id)),
-    db.select({ messageId: chatReactions.messageId, userId: chatReactions.userId, emoji: chatReactions.emoji }).from(chatReactions).where(inArray(chatReactions.messageId, ids)).orderBy(asc(chatReactions.createdAt)),
+    known.noFiles ? Promise.resolve([]) : db.select(fileCols).from(chatFiles).where(inArray(chatFiles.messageId, ids)).orderBy(asc(chatFiles.id)),
+    known.noReactions
+      ? Promise.resolve([])
+      : db.select({ messageId: chatReactions.messageId, userId: chatReactions.userId, emoji: chatReactions.emoji }).from(chatReactions).where(inArray(chatReactions.messageId, ids)).orderBy(asc(chatReactions.createdAt)),
     replyIds.length
       ? db.select({ id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, deletedAt: chatMessages.deletedAt }).from(chatMessages).where(inArray(chatMessages.id, replyIds))
       : Promise.resolve([]),
@@ -357,13 +370,19 @@ async function membersOfThreads(threadIds: number[]): Promise<Map<number, ChatMe
   return out;
 }
 
-/** The thread's issue as `userId` sees it: through their own connection to its tracker, if any. */
-async function issueViews(userId: number, threads: ChatThread[]): Promise<Map<number, ChatIssueView>> {
+/**
+ * The thread's issue as `userId` sees it: through their own connection to its tracker, if any.
+ * `known`: that connection, already looked up for a single thread (threadView).
+ */
+async function issueViews(userId: number, threads: ChatThread[], known?: Connection | null): Promise<Map<number, ChatIssueView>> {
   const out = new Map<number, ChatIssueView>();
   const byTracker = new Map<string, ChatThread[]>();
   for (const th of threads) byTracker.set(th.trackerType + " " + th.trackerBase, [...(byTracker.get(th.trackerType + " " + th.trackerBase) ?? []), th]);
   const lists = [...byTracker.values()];
-  const conns = await Promise.all(lists.map(async ([first]) => (await connectionsTo([userId], first, first.issueRemoteId)).get(userId) ?? null));
+  const conns =
+    known !== undefined && threads.length === 1
+      ? [known]
+      : await Promise.all(lists.map(async ([first]) => (await connectionsTo([userId], first, first.issueRemoteId)).get(userId) ?? null));
   for (const [i, list] of lists.entries()) {
     const conn = conns[i];
     for (const th of list) {
@@ -423,17 +442,40 @@ export async function listThreads(userId: number, query: ThreadsQuery): Promise<
 
 type ThreadRow = { thread: ChatThread; muted: number; pinned: number; archivedAt: Date | null; unread: number };
 
-async function threadViews(userId: number, rows: ThreadRow[]): Promise<ChatThreadView[]> {
+/** Each thread's latest line, read from the end of each (not every line of every thread). */
+function lastLines(ids: number[]) {
+  const db = getDb();
+  const last = db
+    .select({
+      id: chatMessages.id,
+      authorId: chatMessages.authorId,
+      body: chatMessages.body,
+      kind: chatMessages.kind,
+      deletedAt: chatMessages.deletedAt,
+      createdAt: chatMessages.createdAt,
+      // Named in full: a one-table select names its columns bare, and a bare "id" here is the file's own
+      // (it counted the files whose id was their message's).
+      files: sql<number>`(SELECT count(*)::int FROM ${chatFiles} f WHERE f.message_id = "chat_messages"."id")`.as("files"),
+    })
+    .from(chatMessages)
+    .where(eq(chatMessages.threadId, chatThreads.id))
+    .orderBy(desc(chatMessages.id))
+    .limit(1)
+    .as("last");
+  return db
+    .select({ threadId: chatThreads.id, id: last.id, authorId: last.authorId, body: last.body, kind: last.kind, deletedAt: last.deletedAt, createdAt: last.createdAt, files: last.files })
+    .from(chatThreads)
+    .innerJoinLateral(last, sql`true`)
+    .where(inArray(chatThreads.id, ids));
+}
+
+async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connection | null): Promise<ChatThreadView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.thread.id);
   const [members, issuesOf, lasts] = await Promise.all([
     membersOfThreads(ids),
-    issueViews(userId, rows.map((r) => r.thread)),
-    getDb()
-      .selectDistinctOn([chatMessages.threadId], { threadId: chatMessages.threadId, id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, kind: chatMessages.kind, deletedAt: chatMessages.deletedAt, createdAt: chatMessages.createdAt, files: sql<number>`(SELECT count(*)::int FROM ${chatFiles} f WHERE f.message_id = ${chatMessages.id})` })
-      .from(chatMessages)
-      .where(inArray(chatMessages.threadId, ids))
-      .orderBy(chatMessages.threadId, desc(chatMessages.id)),
+    issueViews(userId, rows.map((r) => r.thread), knownConn),
+    lastLines(ids),
   ]);
   const lastOf = new Map(lasts.map((l) => [l.threadId, l]));
   return rows.map((r) => {
@@ -456,26 +498,31 @@ async function threadViews(userId: number, rows: ThreadRow[]): Promise<ChatThrea
 
 /** One thread for its member; its issue snapshot refreshed from their own copy when that is newer. */
 export async function threadView(userId: number, threadId: number): Promise<ChatThreadView> {
-  const m = await memberOf(userId, threadId);
-  await refreshSnapshot(userId, m.thread);
+  // The membership and its unread count in one read; the snapshot refreshed on that copy.
   const [row] = await getDb()
     .select({ thread: chatThreads, muted: chatMembers.muted, pinned: chatMembers.pinned, archivedAt: chatMembers.archivedAt, unread: unreadSql(userId) })
     .from(chatMembers)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMembers.threadId))
-    .where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId)))
+    .where(and(eq(chatMembers.threadId, threadId), activeIn(userId)))
     .limit(1);
   if (!row) throw notFound();
-  return (await threadViews(userId, [row]))[0];
+  const { thread, conn } = await refreshSnapshot(userId, row.thread);
+  return (await threadViews(userId, [{ ...row, thread }], conn))[0];
 }
 
-/** The thread's key, title and status as the member's own copy has them (a move, a new status). */
-async function refreshSnapshot(userId: number, th: ChatThread): Promise<void> {
-  const conn = (await connectionsTo([userId], th, th.issueRemoteId)).get(userId);
-  if (!conn) return;
+/**
+ * The thread's key, title and status as the member's own copy has them (a move, a new status):
+ * the thread as it is now, and the member's connection to its tracker (null: none).
+ */
+async function refreshSnapshot(userId: number, th: ChatThread): Promise<{ thread: ChatThread; conn: Connection | null }> {
+  const conn = (await connectionsTo([userId], th, th.issueRemoteId)).get(userId) ?? null;
+  if (!conn) return { thread: th, conn };
   const row = await ownIssueRow(userId, conn.id, th.issueRemoteId, th.issueKey);
-  if (!row || row.remoteId !== th.issueRemoteId) return;
-  if (row.key === th.issueKey && row.summary === th.issueTitle && row.status === th.issueStatus && row.category === th.issueCategory) return;
-  await getDb().update(chatThreads).set({ issueKey: row.key, issueTitle: row.summary, issueStatus: row.status, issueCategory: row.category }).where(eq(chatThreads.id, th.id));
+  if (!row || row.remoteId !== th.issueRemoteId) return { thread: th, conn };
+  if (row.key === th.issueKey && row.summary === th.issueTitle && row.status === th.issueStatus && row.category === th.issueCategory) return { thread: th, conn };
+  const fresh = { issueKey: row.key, issueTitle: row.summary, issueStatus: row.status, issueCategory: row.category };
+  await getDb().update(chatThreads).set(fresh).where(eq(chatThreads.id, th.id));
+  return { thread: { ...th, ...fresh }, conn };
 }
 
 /** The user's threads about one issue (theirs, by connection and key). */
@@ -527,10 +574,21 @@ export async function messages(userId: number, query: MessagesQuery): Promise<{ 
 
 /** One message of a thread the user is in, or NOT_FOUND. */
 async function messageIn(userId: number, messageId: number): Promise<MessageRow & { membership: Membership }> {
-  const [row] = await getDb().select().from(chatMessages).where(eq(chatMessages.id, messageId)).limit(1);
+  // The message and the caller's place in its thread, in one read: not there or not theirs reads alike.
+  const [row] = await getDb()
+    .select({ message: chatMessages, ...membershipCols })
+    .from(chatMessages)
+    .innerJoin(chatMembers, and(eq(chatMembers.threadId, chatMessages.threadId), activeIn(userId)))
+    .innerJoin(chatThreads, eq(chatThreads.id, chatMessages.threadId))
+    .where(eq(chatMessages.id, messageId))
+    .limit(1);
   if (!row) throw notFound();
-  const membership = await memberOf(userId, row.threadId);
-  return { ...row, membership };
+  return { ...row.message, membership: membership(row) };
+}
+
+/** One message as the thread shows it (after an edit or a reaction, for a toast), for a member. */
+export async function message(userId: number, messageId: number): Promise<ChatMessageView> {
+  return (await views([await messageIn(userId, messageId)]))[0];
 }
 
 // ---------------------------------------------------------------------------
@@ -577,14 +635,25 @@ export async function send(userId: number, input: SendInput): Promise<ChatMessag
       .update(chatThreads)
       .set(thread.state === "resolved" ? { lastMessageAt: now, state: "open", resolvedBy: null, resolvedAt: null } : { lastMessageAt: now })
       .where(eq(chatThreads.id, input.threadId));
-    await tx.update(chatMembers).set({ lastReadId: m.id }).where(and(eq(chatMembers.threadId, input.threadId), eq(chatMembers.userId, userId)));
-    await tx.update(chatMembers).set({ archivedAt: null }).where(and(eq(chatMembers.threadId, input.threadId), isNull(chatMembers.leftAt)));
+    // In one write: the writer has read up to it; it comes back to whoever archived the thread.
+    await tx
+      .update(chatMembers)
+      .set({
+        lastReadId: sql`CASE WHEN ${chatMembers.userId} = ${userId} THEN ${m.id}::int ELSE ${chatMembers.lastReadId} END`,
+        archivedAt: sql`CASE WHEN ${chatMembers.leftAt} IS NULL THEN NULL ELSE ${chatMembers.archivedAt} END`,
+      })
+      .where(and(eq(chatMembers.threadId, input.threadId), or(eq(chatMembers.userId, userId), isNull(chatMembers.leftAt))));
     return m;
   });
-  // Lost the race to its own retry: the one that won is the message.
-  const row = written ?? (await db.select().from(chatMessages).where(and(eq(chatMessages.authorId, userId), eq(chatMessages.clientNonce, input.clientNonce))).limit(1))[0];
-  if (written) await tell(input.threadId, "message", userId, { messageId: written.id, origin: input.origin });
-  return (await views([row]))[0];
+  if (!written) {
+    // Lost the race to its own retry: the one that won is the message.
+    const [row] = await db.select().from(chatMessages).where(and(eq(chatMessages.authorId, userId), eq(chatMessages.clientNonce, input.clientNonce))).limit(1);
+    return (await views([row]))[0];
+  }
+  // Just written: no reactions yet, and files only when it was sent with some.
+  const [view] = await views([written], { noReactions: true, noFiles: fileIds.length === 0 });
+  await tell(input.threadId, "message", userId, { messageId: written.id, origin: input.origin });
+  return view;
 }
 
 /** A member's own message, rewritten. */
@@ -626,16 +695,29 @@ export async function react(userId: number, messageId: number, emoji: ChatReacti
 
 /** Read up to a message: never moves back (a late call from another tab can't undo a newer read). */
 export async function markRead(userId: number, threadId: number, messageId: number, origin?: string): Promise<void> {
-  const m = await memberOf(userId, threadId);
-  if (messageId <= m.lastReadId) return;
-  const [msg] = await getDb().select({ threadId: chatMessages.threadId }).from(chatMessages).where(eq(chatMessages.id, messageId)).limit(1);
-  if (!msg || msg.threadId !== threadId) throw notFound();
-  const moved = await getDb()
+  const db = getDb();
+  // The usual case in one write: a member, a message of this thread, further than they had read.
+  const moved = await db
     .update(chatMembers)
     .set({ lastReadId: messageId })
-    .where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId), lt(chatMembers.lastReadId, messageId)))
+    .where(
+      and(
+        eq(chatMembers.threadId, threadId),
+        activeIn(userId),
+        lt(chatMembers.lastReadId, messageId),
+        exists(db.select({ one: sql`1` }).from(chatMessages).where(and(eq(chatMessages.id, messageId), eq(chatMessages.threadId, threadId)))),
+      ),
+    )
     .returning({ id: chatMembers.lastReadId });
-  if (moved.length > 0) await tell(threadId, "read", userId, { messageId, origin });
+  if (moved.length > 0) {
+    await tell(threadId, "read", userId, { messageId, origin });
+    return;
+  }
+  // Nothing moved: say why as before (not a member, or not a message of the thread, read NOT_FOUND).
+  const m = await memberOf(userId, threadId);
+  if (messageId <= m.lastReadId) return;
+  const [msg] = await db.select({ threadId: chatMessages.threadId }).from(chatMessages).where(eq(chatMessages.id, messageId)).limit(1);
+  if (!msg || msg.threadId !== threadId) throw notFound();
 }
 
 /** Resolved (the question had its answer) or open again. */
@@ -668,12 +750,15 @@ export async function setPrefs(userId: number, threadId: number, prefs: { muted?
 
 /** What the badges count: threads with news and their messages (muted and archived ones left out). */
 export async function unreadCount(userId: number): Promise<{ threads: number; messages: number }> {
-  const unread = unreadSql(userId);
-  const [row] = await getDb()
-    .select({ threads: sql<number>`count(*) FILTER (WHERE ${unread} > 0)::int`, messages: sql<number>`coalesce(sum(${unread}), 0)::int` })
+  const db = getDb();
+  // Each thread's count once (not once per aggregate).
+  const per = db
+    .select({ unread: unreadSql(userId).as("unread") })
     .from(chatMembers)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMembers.threadId))
-    .where(and(eq(chatMembers.userId, userId), isNull(chatMembers.leftAt), isNull(chatMembers.archivedAt), eq(chatMembers.muted, 0)));
+    .where(and(eq(chatMembers.userId, userId), isNull(chatMembers.leftAt), isNull(chatMembers.archivedAt), eq(chatMembers.muted, 0)))
+    .as("per");
+  const [row] = await db.select({ threads: sql<number>`count(*) FILTER (WHERE ${per.unread} > 0)::int`, messages: sql<number>`coalesce(sum(${per.unread}), 0)::int` }).from(per);
   return { threads: Number(row?.threads ?? 0), messages: Number(row?.messages ?? 0) };
 }
 
@@ -702,8 +787,7 @@ export async function publish(user: User, messageId: number, origin?: string): P
   if (m.kind !== "text" || m.deletedAt || !m.body.trim()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.nothingToPublish") });
   if (m.jiraCommentId) throw new TRPCError({ code: "CONFLICT", message: t("server.chat.published") });
   const th = m.membership.thread;
-  await refreshSnapshot(user.id, th);
-  const conn = (await connectionsTo([user.id], th, th.issueRemoteId)).get(user.id);
+  const { conn } = await refreshSnapshot(user.id, th);
   if (!conn) throw refused(t("server.chat.noConnectionYours", { tracker: trackerName(th.trackerBase) }));
   const row = await ownIssueRow(user.id, conn.id, th.issueRemoteId, th.issueKey);
   const key = row?.key ?? th.issueKey;
@@ -746,8 +830,7 @@ export async function publishFiles(user: User, messageId: number, origin?: strin
   const files = await getDb().select().from(chatFiles).where(eq(chatFiles.messageId, messageId)).orderBy(asc(chatFiles.id));
   if (files.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.nothingToPublish") });
   const th = m.membership.thread;
-  await refreshSnapshot(user.id, th);
-  const conn = (await connectionsTo([user.id], th, th.issueRemoteId)).get(user.id);
+  const { conn } = await refreshSnapshot(user.id, th);
   if (!conn) throw refused(t("server.chat.noConnectionYours", { tracker: trackerName(th.trackerBase) }));
   if (conn.type !== "jira") throw refused(t("server.chat.unsupported", { tracker: trackerName(th.trackerBase) }));
   const row = await ownIssueRow(user.id, conn.id, th.issueRemoteId, th.issueKey);
@@ -768,6 +851,23 @@ export async function publishFiles(user: User, messageId: number, origin?: strin
 
 /** Members to tell that someone is typing (the typer's own other tabs too). */
 export async function typingTargets(userId: number, threadId: number): Promise<number[]> {
+  const db = getDb();
+  const me = alias(chatMembers, "me");
+  // Who is in it, read only when the typer is: one read for every keystroke burst.
+  const rows = await db
+    .select({ userId: chatMembers.userId })
+    .from(chatMembers)
+    .innerJoin(users, eq(users.id, chatMembers.userId))
+    .where(
+      and(
+        eq(chatMembers.threadId, threadId),
+        isNull(chatMembers.leftAt),
+        isNull(users.disabledAt),
+        exists(db.select({ one: sql`1` }).from(me).where(and(eq(me.threadId, threadId), eq(me.userId, userId), isNull(me.leftAt)))),
+      ),
+    );
+  if (rows.length > 0) return rows.map((r) => r.userId);
+  // Nobody: either not a member (NOT_FOUND) or nobody left to tell.
   await memberOf(userId, threadId);
-  return activeMemberIds(threadId);
+  return [];
 }

@@ -484,3 +484,28 @@ describe("housekeeping", () => {
     expect(page.messages.find((m) => m.body === "my analysis")?.authorId).toBeNull();
   });
 });
+
+describe("one message read again", () => {
+  it("is the copy the page shows, for members only", async () => {
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-1", userIds: [bob] })).threadId;
+    const first = await (await as(bob)).chat.send({ threadId: thread, body: "the **numbers**", clientNonce: nonce() });
+    const answer = await (await as(ann)).chat.send({ threadId: thread, body: "checked", replyToId: first.id, clientNonce: nonce() });
+    await (await as(ann)).chat.react({ messageId: first.id, emoji: "👍", on: true });
+    const one = await (await as(bob)).chat.message({ messageId: first.id });
+    const page = await (await as(bob)).chat.messages({ threadId: thread, around: first.id });
+    expect(one).toEqual(page.messages.find((m) => m.id === first.id));
+    expect(one.reactions).toEqual([{ emoji: "👍", userIds: [ann] }]);
+    expect((await (await as(ann)).chat.message({ messageId: answer.id })).replyTo).toMatchObject({ id: first.id, preview: "the numbers", deleted: false });
+    expect(await codeOf((await as(dee)).chat.message({ messageId: first.id }))).toBe("NOT_FOUND");
+    expect(await codeOf((await as(eve)).chat.message({ messageId: first.id }))).toBe("NOT_FOUND");
+    expect(await codeOf((await as(ann)).chat.message({ messageId: 999_999 }))).toBe("NOT_FOUND");
+  });
+
+  it("a thread's header shows the issue as the reader's own copy has it, on the call that refreshes it", async () => {
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-1", userIds: [bob] })).threadId;
+    await q("UPDATE issues SET summary = 'Fix the export, renamed' WHERE user_id = ? AND jira_id = '10001'", ann);
+    expect((await (await as(ann)).chat.thread({ threadId: thread })).issue.title).toBe("Fix the export, renamed");
+    await q("UPDATE issues SET summary = 'Fix the export' WHERE user_id = ? AND jira_id = '10001'", ann);
+    expect((await (await as(ann)).chat.thread({ threadId: thread })).issue.title).toBe("Fix the export");
+  });
+});
