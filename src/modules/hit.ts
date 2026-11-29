@@ -80,7 +80,8 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
   /** A press on a draggable shape, not yet a click or a drag. */
   let press: { area: Area; x: number; y: number; id: number; touch: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
   /** The shape being carried: the pointer's recent places, the move waiting for the next frame. */
-  let drag: { area: Area; id: number; samples: { x: number; y: number; t: number }[]; next: { x: number; y: number } | null; release: () => void } | null = null;
+  /** `far`: it left the press's spot (picked up by moving, or carried past a few px): a carry, never a click. */
+  let drag: { area: Area; id: number; samples: { x: number; y: number; t: number }[]; origin: { x: number; y: number }; far: boolean; next: { x: number; y: number } | null; release: () => void } | null = null;
   /** A drag just ended: the click its release makes is no click. */
   let swallowClick = false;
 
@@ -117,13 +118,13 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
     if (press) clearTimeout(press.timer);
     press = null;
   };
-  const pickUp = () => {
+  const pickUp = (moved = false) => {
     const p = press;
     if (!p) return;
     unpress();
     owner = null;
     const release = layer(p.id);
-    drag = { area: p.area, id: p.id, samples: [{ x: p.x, y: p.y, t: performance.now() }], next: null, release };
+    drag = { area: p.area, id: p.id, samples: [{ x: p.x, y: p.y, t: performance.now() }], origin: { x: p.x, y: p.y }, far: moved, next: null, release };
     listenDrag(true);
     p.area.drag?.({ phase: "start", ...inBox(p.area, p.x, p.y) });
   };
@@ -146,6 +147,7 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
     const d = drag;
     if (!d || p.pointerId !== d.id) return;
     take(e);
+    if (Math.hypot(p.clientX - d.origin.x, p.clientY - d.origin.y) > DRAG_SLOP) d.far = true;
     d.samples.push({ x: p.clientX, y: p.clientY, t: performance.now() });
     if (d.samples.length > 32) d.samples.shift();
     // One move a frame, the latest.
@@ -180,7 +182,14 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
       take(e);
       if (e.type === "pointerup" || e.type === "pointercancel") {
         swallowClick = true;
+        // Picked up by the hold alone and let go where it was pressed: a slow click, not a carry.
+        const d = drag;
+        const click = e.type === "pointerup" && !d.far && Math.hypot(p.clientX - d.origin.x, p.clientY - d.origin.y) <= DRAG_SLOP;
         putDown(e.type === "pointerup");
+        if (click) {
+          const r = d.area.el.getBoundingClientRect();
+          d.area.activate({ via: "pointer", x: p.clientX - r.left, y: p.clientY - r.top });
+        }
       }
       return;
     }
@@ -219,7 +228,7 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
       if (press.touch) {
         unpress();
         owner = null;
-      } else pickUp();
+      } else pickUp(true);
     }
     if (p.pointerType !== "mouse") return;
     const on = at(p.clientX, p.clientY) !== null;

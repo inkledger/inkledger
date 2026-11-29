@@ -326,6 +326,40 @@ describe("carrying a module's shape (drag)", () => {
     expect(u.layers()).toBe(0);
   });
 
+  it("a slow click (held past the pick-up, let go where pressed) still activates, once", () => {
+    vi.useFakeTimers();
+    const s = setup();
+    s.fire("pointerdown", 20, 20);
+    vi.advanceTimersByTime(DRAG_HOLD_MS + 100);
+    s.fire("pointermove", 23, 21);
+    s.fire("pointerup", 23, 21);
+    s.fire("click", 23, 21);
+    expect(s.opened()).toBe(1);
+    expect(s.got.at(-1)).toMatchObject({ phase: "end" });
+    const t = setup();
+    t.fire("pointerdown", 20, 20, "touch");
+    vi.advanceTimersByTime(TOUCH_HOLD_MS + 100);
+    t.fire("pointerup", 20, 20, "touch");
+    expect(t.opened()).toBe(1);
+  });
+
+  it("carried away and back to where it was pressed is a carry, not a click", () => {
+    vi.useFakeTimers();
+    const s = setup();
+    s.fire("pointerdown", 20, 20);
+    vi.advanceTimersByTime(DRAG_HOLD_MS);
+    s.fire("pointermove", 200, 20);
+    s.fire("pointermove", 20, 20);
+    s.fire("pointerup", 20, 20);
+    s.fire("click", 20, 20);
+    expect(s.opened()).toBe(0);
+    const m = setup();
+    m.fire("pointerdown", 20, 20);
+    m.fire("pointermove", 30, 20);
+    m.fire("pointerup", 30, 20);
+    expect(m.opened()).toBe(0);
+  });
+
   it("Esc lets it go where it is, with no speed", () => {
     vi.useFakeTimers();
     const s = setup();
