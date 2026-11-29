@@ -1,34 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AXE, start } from "./harness.mjs";
+import { GRACE_MS } from "../src/components/screensaver/exit.ts";
 
 test("screensaver swallows closing keys and supports scene navigation and pointer exit", async () => {
   const app = await start({});
   try {
     const { page, base } = app;
+    // The opening grace (keys and presses ignored at first) on the page's clock.
+    await page.clock.install();
     await page.goto(base + "/issues");
     // Keys only once the app is live (hydrated), as in the other keyboard tests.
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
+    // The picker loaded once (it is a lazy part): had a key below reached the app, it would show at once.
+    await page.keyboard.press("t");
+    await page.getByRole("dialog", { name: "Start timer" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Start timer" }).waitFor({ state: "detached" });
     await page.keyboard.press("z");
     const stage = page.locator("[data-screensaver]");
     await stage.waitFor({ state: "visible" });
     assert.equal(await stage.getAttribute("data-scene"), "ink");
     await stage.locator("canvas").waitFor({ state: "visible" });
 
-    await page.waitForTimeout(550);
+    await page.clock.runFor(GRACE_MS + 50);
     await page.keyboard.press("ArrowRight");
     await stage.waitFor({ state: "visible" });
     assert.equal(await stage.getAttribute("data-scene"), "ink");
 
     await page.keyboard.press("t");
     await stage.waitFor({ state: "detached" });
-    // Time for QuickStart to open, had the key reached the app.
-    await page.waitForTimeout(400);
+    // A key after it that the app does take, through the same listener: by its dialog, the picker's would be there.
+    await page.keyboard.press("?");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).or(page.getByRole("dialog", { name: "Start timer" })).waitFor();
     assert.equal(await page.getByRole("dialog", { name: "Start timer" }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ state: "detached" });
 
     await page.getByRole("button", { name: /^Screensaver/ }).click();
     await stage.waitFor({ state: "visible" });
-    await page.waitForTimeout(550);
+    await page.clock.runFor(GRACE_MS + 50);
     await stage.click({ position: { x: 20, y: 20 } });
     await stage.waitFor({ state: "detached" });
     assert.deepEqual(app.errors, [], "no page errors");
@@ -44,12 +55,13 @@ test("screensaver opens from More and closes with a tap on mobile", async () => 
   });
   try {
     const { page, base } = app;
+    await page.clock.install();
     await page.goto(base);
     await page.getByRole("button", { name: "More", exact: true }).click();
     await page.getByRole("button", { name: "Screensaver", exact: true }).click();
     const stage = page.locator("[data-screensaver]");
     await stage.waitFor({ state: "visible" });
-    await page.waitForTimeout(550);
+    await page.clock.runFor(GRACE_MS + 50);
     await stage.tap({ position: { x: 20, y: 20 } });
     await stage.waitFor({ state: "detached" });
     assert.deepEqual(app.errors, [], "no page errors");
@@ -84,13 +96,16 @@ test("screensaver stays open through React StrictMode on the Vite dev server", a
   const app = await start({ viteDev: true });
   try {
     const { page, base } = app;
+    await page.clock.install();
     await page.goto(base + "/issues");
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     await page.keyboard.press("z");
     const stage = page.locator("[data-screensaver]");
     await stage.waitFor({ state: "visible" });
-    await page.waitForTimeout(1500);
-    await stage.waitFor({ state: "visible" });
+    // StrictMode's discarded setup must not leave fullscreen (which closes it): in, and still open past the grace.
+    await page.waitForFunction(() => document.fullscreenElement !== null);
+    await page.clock.runFor(1500);
+    assert.equal(await stage.isVisible(), true, "still open");
     await page.keyboard.press("t");
     await stage.waitFor({ state: "detached" });
     assert.deepEqual(app.errors, [], "no page errors");
