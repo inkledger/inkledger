@@ -204,14 +204,19 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
 
   it("a create whose call times out after it landed is kept and queued (a timeout is not a cancel), then adopted once", async () => {
     const at = "2026-10-16T08:00:00+02:00";
-    // The call's own deadline, short: the signal aborts with a TimeoutError, as fetch's does.
+    // The call's own deadline, passing once the create landed: the signal aborts with a TimeoutError, as fetch's does.
+    const deadlines: AbortController[] = [];
     const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
       const c = new AbortController();
-      setTimeout(() => c.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")), 5);
+      deadlines.push(c);
       return c.signal;
     });
     tracker.afterLanding = {
-      create: (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true })),
+      create: (signal) =>
+        new Promise((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+          for (const c of deadlines) c.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+        }),
     };
     try {
       const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 1500, started: at, comment: "slow" });
@@ -351,10 +356,26 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
     const [{ id: userId }] = await q<{ id: number }>("SELECT id FROM users LIMIT 1");
     // The other process holds the user's write lease while it closes that week.
     await q("INSERT INTO write_leases (user_id, holder, expires_at) VALUES (?, 'other-process', ?)", userId, Date.now() + 60_000);
+    // Its asks for the lease: a second one means the first was refused and it waits its turn.
+    const { getDb } = await import("../queries/connection");
+    const { writeLeases } = await import("@db/schema");
+    const db = getDb();
+    const insert = db.insert.bind(db);
+    let asks = 0;
+    let refusedOnce = () => {};
+    const askedAgain = new Promise<void>((r) => (refusedOnce = r));
+    const spy = vi.spyOn(db, "insert").mockImplementation((table) => {
+      if (table === writeLeases && ++asks === 2) refusedOnce();
+      return insert(table);
+    });
     let settled = false;
     const creating = caller.worklogs.create({ issueKey: "FAKE-1", seconds: 600, started: at, comment: "racing" }).finally(() => (settled = true));
     creating.catch(() => {});
-    await new Promise((r) => setTimeout(r, 150));
+    try {
+      await askedAgain;
+    } finally {
+      spy.mockRestore();
+    }
     expect(settled).toBe(false);
     await q("INSERT INTO week_locks (user_id, week_start, note, closed_at) VALUES (?, '2026-10-19', '', ?) ON CONFLICT DO NOTHING", userId, Date.now());
     await q("DELETE FROM write_leases WHERE holder = 'other-process'");

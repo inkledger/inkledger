@@ -56,7 +56,7 @@ describe("isRefusal", () => {
 describe("a timeout is no answer, not a cancel", () => {
   it("a deadline that aborts the call's signal (AbortSignal.timeout) is a timeout; the caller's own abort is a cancel", async () => {
     const deadline = AbortSignal.timeout(1);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => deadline.addEventListener("abort", r, { once: true }));
     expect(deadline.aborted).toBe(true);
     // fetch rejects with the signal's reason, and the adapter's own wrapping may hide its name.
     expect(normalizeError(deadline.reason, deadline).kind).toBe("timeout");

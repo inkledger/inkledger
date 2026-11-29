@@ -145,6 +145,7 @@ describe("webhooks", () => {
     const { takeDelivery } = await import("./hooks");
     const maintenance = await import("./lib/maintenance");
     const shutdown = await import("./lib/shutdown");
+    const { pendingHookReads } = await import("./hooks");
     reads.length = 0;
     jiraPasses.length = 0;
     const deliver = async (id: string, during: () => void) => {
@@ -158,7 +159,9 @@ describe("webhooks", () => {
       } finally {
         vi.useRealTimers();
       }
-      await new Promise((r) => setTimeout(r, 100));
+      // The debounce has fired: its read, had one started, is under way and is waited for here.
+      expect((globalThis as { __iklHookTimers?: Map<number, unknown> }).__iklHookTimers?.size ?? 0).toBe(0);
+      await Promise.all(pendingHookReads());
     };
     try {
       await deliver("j-20", () => maintenance.enterMaintenance("restore"));
@@ -193,11 +196,17 @@ describe("webhooks", () => {
     }
     await vi.waitFor(() => expect(jiraPasses).toHaveLength(1));
     let settled = false;
-    const settling = settleInFlightSyncs(10_000).then(() => (settled = true));
-    await new Promise((r) => setTimeout(r, 100));
-    expect(settled).toBe(false);
-    release();
-    await settling;
+    // Its deadline on a clock the test moves: still waiting a moment before it, so it waits on the read.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const settling = settleInFlightSyncs(10_000).then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      release();
+      await settling;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(settled).toBe(true);
     jiraGate.wait = Promise.resolve();
   });

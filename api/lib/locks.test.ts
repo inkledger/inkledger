@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keyedLock, singleFlight } from "./locks";
 
-const tick = () => new Promise(r => setTimeout(r, 0));
 function deferred<T = void>() {
   let resolve!: (v: T) => void;
   let reject!: (e: unknown) => void;
@@ -18,12 +17,14 @@ describe("keyedLock", () => {
     const first = run(1, async () => (log.push("a start"), await a.promise, log.push("a end"), "a"));
     const second = run(1, async () => (log.push("b"), "b"));
     const other = run(2, async () => (log.push("other"), "o"));
-    await tick();
+    // Key 2 ran to its end: key 1's first call started before it, its second still waits.
+    await other;
     expect(log).toEqual(["a start", "other"]);
     a.resolve();
     expect(await Promise.all([first, second, other])).toEqual(["a", "b", "o"]);
     expect(log).toEqual(["a start", "other", "a end", "b"]);
-    await tick();
+    // The map's own cleanup was attached to each tail first: it has run once the tails settle.
+    await Promise.all([...tails.values()]);
     expect(tails.size).toBe(0);
   });
 
@@ -41,11 +42,12 @@ describe("keyedLock", () => {
     const tails = new Map<string, Promise<unknown>>();
     const run = keyedLock(tails);
     await run("k", async () => 1);
-    await tick();
+    await tails.get("k");
     expect(tails.has("k")).toBe(false);
     let started = false;
     const again = run("k", async () => (started = true));
-    await tick();
+    // Nothing queued before it: it starts as the very next job, ahead of one queued after it on another key.
+    await run("other", async () => undefined);
     expect(started).toBe(true);
     await again;
   });

@@ -489,13 +489,17 @@ describe("gitlab, time on an older server (13.6: no timelogs in GraphQL)", () =>
   it("the feed reads the notes of many issues a few at a time, never all at once", async () => {
     const { b, sim } = simulated({ version: "13.6" });
     for (let n = 0; n < 12; n++) sim.add("acme/web", `Busy ${n}`);
+    // Each one held until a second one is in flight: a pool that reads one at a time never gets there.
     let inFlight = 0;
     let most = 0;
+    let parallel = () => {};
+    const twoAtOnce = new Promise<void>((r) => (parallel = r));
     vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
       const notes = String(url).includes("/notes");
       if (notes) most = Math.max(most, ++inFlight);
+      if (inFlight > 1) parallel();
       try {
-        if (notes) await new Promise((r) => setTimeout(r, 5));
+        if (notes) await twoAtOnce;
         return await sim.fetch(url, init);
       } finally {
         if (notes) inFlight--;

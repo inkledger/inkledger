@@ -83,13 +83,17 @@ describe("basecamp, to-dos and cards", () => {
   it("a first read looks the assigned to-dos up a few at a time, never a page at once (the limit is 50 calls in 10 s)", async () => {
     const { b, sim, web } = simulated();
     for (let n = 0; n < 12; n++) sim.add(`Busy ${n}`, { project: web });
+    // Each one held until a second one is in flight: a pool that reads one at a time never gets there.
     let inFlight = 0;
     let most = 0;
+    let parallel = () => {};
+    const twoAtOnce = new Promise<void>((r) => (parallel = r));
     vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
       const lookup = /\/(todos|cards)\/\d+\.json/.test(String(url));
       if (lookup) most = Math.max(most, ++inFlight);
+      if (inFlight > 1) parallel();
       try {
-        if (lookup) await new Promise((r) => setTimeout(r, 5));
+        if (lookup) await twoAtOnce;
         return await sim.fetch(url, init);
       } finally {
         if (lookup) inFlight--;

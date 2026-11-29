@@ -11,7 +11,11 @@ vi.mock("node:dns/promises", () => ({
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let nextId = 1;
-/** Jira answers slowly: both pages' answers are in flight at once. */
+/**
+ * Jira holding its worklog answers while a test says so: until both pages' writes are in
+ * flight, or one of them has been told no.
+ */
+const slowJira = { held: null as Promise<void> | null, release: () => {}, posts: 0 };
 vi.stubGlobal(
   "fetch",
   vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -20,7 +24,8 @@ vi.stubGlobal(
     if (url.endsWith("/myself")) return json({ accountId: "acc-1", displayName: "Mario", avatarUrls: {} });
     if (url.includes("DEC-5/worklog") && method === "POST") return json({ errorMessages: ["Jira refuses it"] }, 400);
     if (url.endsWith("/worklog") && method === "POST") {
-      await new Promise((r) => setTimeout(r, 30));
+      if (++slowJira.posts >= 2) slowJira.release();
+      await slowJira.held;
       const body = JSON.parse(String(init?.body)) as { timeSpentSeconds: number; started: string };
       return json({ id: `wl-${nextId++}`, ...body, author: { accountId: "acc-1" } });
     }
@@ -82,7 +87,17 @@ describe("decisions: the same question on every page, the first answer wins", ()
     await a.timers.stop({ issueKey: "DEC-2" });
     const [d] = await b.decisions.list();
     const log = (p: Caller) => p.worklogs.create({ issueKey: "DEC-2", timeSpent: "1h", started, fromTimer: true, decision: { id: d.id, revision: d.revision } });
-    const results = await Promise.allSettled([log(a), log(b)]);
+    slowJira.posts = 0;
+    slowJira.held = new Promise<void>((r) => (slowJira.release = r));
+    // The first no lets Jira answer: told before the other's write lands.
+    const told = (p: ReturnType<typeof log>) => p.catch((e: unknown) => {
+      slowJira.release();
+      throw e;
+    });
+    const results = await Promise.allSettled([told(log(a)), told(log(b))]).finally(() => {
+      slowJira.release();
+      slowJira.held = null;
+    });
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const lost = results.find((r) => r.status === "rejected");
     expect(String(lost?.status === "rejected" ? lost.reason : "")).toMatch(/decision:(busy|decided|changed)/);
