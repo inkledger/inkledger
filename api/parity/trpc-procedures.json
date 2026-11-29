@@ -172,6 +172,10 @@
     "type": "mutation"
   },
   {
+    "path": "chat.message",
+    "type": "query"
+  },
+  {
     "path": "chat.messages",
     "type": "query"
   },

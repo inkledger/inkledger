@@ -526,6 +526,7 @@ const CASES: Case[] = [
   { proc: "chat.open", fields: ["connectionId", "key"], call: (c, a, b) => c.chat.open({ ...on(a), userIds: [b.chatThread + 100000] }), codes: ["NOT_FOUND"] },
   { proc: "chat.thread", fields: ["threadId"], call: (c, a) => c.chat.thread({ threadId: a.chatThread }) },
   { proc: "chat.messages", fields: ["threadId"], call: (c, a) => c.chat.messages({ threadId: a.chatThread }) },
+  { proc: "chat.message", fields: ["messageId"], call: (c, a) => c.chat.message({ messageId: a.chatMessage }) },
   { proc: "chat.send", fields: ["threadId"], call: (c, a) => c.chat.send({ threadId: a.chatThread, body: "mine", clientNonce: "n-" + Math.random().toString(36).slice(2) }) },
   { proc: "chat.send", fields: ["replyToId"], call: (c, a, b) => c.chat.send({ threadId: b.chatThread, body: "mine", replyToId: a.chatMessage, clientNonce: "n-" + Math.random().toString(36).slice(2) }), noOwner: "an answer is to a message of the same thread (api/chat/chat.test.ts)" },
   { proc: "chat.send", fields: ["fileIds"], call: (c, a, b) => c.chat.send({ threadId: b.chatThread, body: "mine", fileIds: [a.chatFile], clientNonce: "n-" + Math.random().toString(36).slice(2) }), noOwner: "a file goes with a message of the thread it was uploaded to (api/chat/chat.test.ts)" },

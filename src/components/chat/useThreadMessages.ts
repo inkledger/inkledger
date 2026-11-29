@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChatFileView, ChatMessageView, ChatRef } from "@contracts/chat";
+import { chatPreview, type ChatFileView, type ChatMessageView, type ChatRef } from "@contracts/chat";
 import { trpc } from "@/lib/trpc";
 import { randomUUID } from "@/lib/randomId";
 import { useLiveState } from "@/lib/liveEvents";
@@ -17,6 +17,19 @@ export type PendingMessage = {
 };
 
 const newNonce = () => randomUUID();
+
+/**
+ * One message read again (edited, removed, a reaction, published): its new copy where it is loaded,
+ * and the answers to it that are loaded say what it says now (as the server words a reply).
+ */
+export function patchOne(list: ChatMessageView[], m: ChatMessageView): ChatMessageView[] {
+  if (!list.some((x) => x.id === m.id || x.replyTo?.id === m.id)) return list;
+  return list.map((x) => {
+    if (x.id === m.id) return m;
+    if (x.replyTo?.id !== m.id) return x;
+    return { ...x, replyTo: { id: m.id, authorId: m.authorId, preview: m.deleted ? "" : chatPreview(m.body, 120), deleted: m.deleted } };
+  });
+}
 
 /** Messages by id, oldest first, the newer copy of each winning. */
 function merge(into: ChatMessageView[], add: ChatMessageView[]): ChatMessageView[] {
@@ -94,14 +107,14 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
     }
   }, [fetchNewer]);
 
-  /** One message changed (edited, removed, a reaction): read again with those around it. */
-  const refreshAround = useCallback(
+  /** One message changed (edited, removed, a reaction): that one read again, when it is loaded here (or answered). */
+  const refreshOne = useCallback(
     async (id: number) => {
+      if (!latest.current.messages.some((m) => m.id === id || m.replyTo?.id === id)) return;
       try {
-        const page = await utils.client.chat.messages.query({ threadId, around: id });
-        if (latest.current.threadId !== threadId) return;
-        const known = new Set(latest.current.messages.map((m) => m.id));
-        setMessages((m) => merge(m, page.messages.filter((x) => known.has(x.id))));
+        const m = await utils.client.chat.message.query({ messageId: id });
+        if (latest.current.threadId !== threadId || m.threadId !== threadId) return;
+        setMessages((list) => patchOne(list, m));
       } catch {
         // Shown as it was until the next change.
       }
@@ -131,12 +144,12 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
           clearTyping(threadId, e.by);
           void refreshNewer();
         } else if ((e.change === "edit" || e.change === "react") && e.messageId !== undefined) {
-          void refreshAround(e.messageId);
+          void refreshOne(e.messageId);
           // A publish adds a line too.
           if (e.change === "edit") void refreshNewer();
         } else if (e.change === "members" || e.change === "state") void refreshNewer();
       },
-      [threadId, refreshNewer, refreshAround],
+      [threadId, refreshNewer, refreshOne],
     ),
   );
 
@@ -190,8 +203,8 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
   const discard = useCallback((nonce: string) => setPending((list) => list.filter((x) => x.nonce !== nonce)), []);
 
   return useMemo(
-    () => ({ messages, pending, olderMore, loadingOlder, status, error, reload: load, loadOlder, send, retry, discard, refreshNewer, refreshAround }),
-    [messages, pending, olderMore, loadingOlder, status, error, load, loadOlder, send, retry, discard, refreshNewer, refreshAround],
+    () => ({ messages, pending, olderMore, loadingOlder, status, error, reload: load, loadOlder, send, retry, discard, refreshNewer, refreshOne }),
+    [messages, pending, olderMore, loadingOlder, status, error, load, loadOlder, send, retry, discard, refreshNewer, refreshOne],
   );
 }
 

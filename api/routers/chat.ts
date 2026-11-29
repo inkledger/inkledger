@@ -13,6 +13,7 @@ import {
   leave,
   listThreads,
   markRead,
+  message,
   messages,
   openThread,
   publish,
@@ -65,6 +66,9 @@ export const chatRouter = createRouter({
   messages: protectedProcedure
     .input(z.object({ threadId: id, before: id.optional(), after: z.number().int().nonnegative().optional(), around: id.optional() }))
     .query(({ ctx, input }) => messages(ctx.user.id, input)),
+
+  /** One message of a chat, as the thread shows it (what changed after an edit or a reaction). */
+  message: protectedProcedure.input(z.object({ messageId: id })).query(({ ctx, input }) => message(ctx.user.id, input.messageId)),
 
   /** A message (a retry with the same nonce writes it once). */
   send: protectedProcedure

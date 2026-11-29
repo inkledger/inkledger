@@ -51,5 +51,16 @@ targeted e2e, visual review in every look and density.
   tab bar (fixed: detected by its height), re-measured when anything above it resizes.
 - No zod in contracts/chat.ts: the client contract was pulling it into the first load (954 KiB > 925).
 
+## Performance (perf/chat-deep)
+- `api/chat/chat-perf.test.ts` counts SQL statements per hot procedure on 60 threads + a 3000-message thread and
+  holds a ceiling for each (wall time printed, never asserted). EXPLAIN on postgres:17 with 200k messages decided
+  the plan changes: each thread's last line is read from the end of each thread (LATERAL), not from every line.
+  Search kept as it was: a per-thread LATERAL won where the reader holds few messages (158 -> 3 ms) but lost
+  badly where they hold most (1 -> 550 ms). pg_trgm skipped: not clearly justified (worst rare-word case ~70 ms
+  at 200k own messages, and an index write on every send).
+- `chat.message` reads one message (an edit/reaction refreshes that line; a toast reads only what it shows).
+- Message list not virtualized: pages of 50, scroll anchoring by height delta and `[data-message-id]` lookups
+  (focus, jump to an answer, permalinks) need the rows in the DOM.
+
 ## Blockers and next step
 None. Next: merge main, re-run the gate, merge into main, CI.

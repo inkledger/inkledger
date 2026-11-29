@@ -28,11 +28,11 @@ export function useChatAlerts(): void {
       (e: ChatEvent) => {
         if (e.change !== "message" || self === null || e.by === self || e.messageId === undefined || threadOnScreen(e.threadId)) return;
         const messageId = e.messageId;
-        void Promise.all([utils.chat.thread.fetch({ threadId: e.threadId }), utils.client.chat.messages.query({ threadId: e.threadId, around: messageId })])
-          .then(([thread, page]) => {
+        // Only the message the toast shows, not a page around it.
+        void Promise.all([utils.chat.thread.fetch({ threadId: e.threadId }), utils.client.chat.message.query({ messageId })])
+          .then(([thread, m]) => {
             if (thread.muted || threadOnScreen(e.threadId)) return;
-            const m = page.messages.find((x) => x.id === messageId);
-            if (!m || m.deleted) return;
+            if (m.deleted) return;
             const title = t("pages.chat.notify.title", { name: nameIn(thread.members, m.authorId, self), key: thread.issue.key });
             const body = m.body ? chatPreview(m.body, 160) : t("pages.chat.notify.files", { count: m.files.length });
             const url = chatPath(e.threadId);

@@ -198,6 +198,14 @@ describe("files and publishing, between members", () => {
     expect(await (await as(bob)).chat.publishFiles({ messageId: plain.id }).catch((e: { code: string }) => e.code)).toBe("BAD_REQUEST");
   });
 
+  it("says in the list how many files a line of files alone carried", async () => {
+    const a = (await (await upload(bob, thread, "one.csv", Buffer.from("1\n"))).json()) as { id: number };
+    const b = (await (await upload(bob, thread, "two.csv", Buffer.from("2\n"))).json()) as { id: number };
+    const m = await (await as(bob)).chat.send({ threadId: thread, body: "", fileIds: [a.id, b.id], clientNonce: "nonce-files-only" });
+    const listed = (await (await as(ann)).chat.threads({ filter: "all" })).threads.find((t) => t.id === thread);
+    expect(listed?.last).toMatchObject({ id: m.id, preview: "", files: 2 });
+  });
+
   it("draws Markdown as a rich-text tree", async () => {
     const m = await (await as(ann)).chat.send({ threadId: thread, body: "**bold** and `code`", clientNonce: "nonce-doc-1" });
     expect(m.doc?.blocks.length).toBeGreaterThan(0);
