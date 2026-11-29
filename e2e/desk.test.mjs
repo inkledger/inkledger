@@ -2,23 +2,7 @@
 // desk kept across reloads, its keys, parking and maximize, and the phone's tabs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, settled, storedDesk, storedDeskWhen, trpcProcs, withApp } from "./harness.mjs";
-
-/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
-async function inScheme(page, colorScheme) {
-  await page.emulateMedia({ colorScheme });
-  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
-  await painted(page);
-  await settled(page);
-}
-
-/** The window at `width`×`height`, the page laid out and drawn for it. */
-async function resized(page, width, height) {
-  await page.setViewportSize({ width, height });
-  await page.waitForFunction(w => window.innerWidth === w, width);
-  await painted(page);
-  await settled(page);
-}
+import { AXE, painted, storedDesk, storedDeskWhen, trpcProcs, withApp, inLook, resized } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const seedDesk = (keys, more = {}) => db =>
@@ -233,7 +217,7 @@ test("desk on a phone: tabs switch the issue shown, nothing overflows; axe clean
     for (const [width, height] of [[390, 844], [1280, 800]]) {
       await resized(page, width, height);
       for (const colorScheme of ["light", "dark"]) {
-        await inScheme(page, colorScheme);
+        await inLook(page, colorScheme);
         assert.deepEqual(await axeViolations(page), [], `axe at ${width}px, ${colorScheme}`);
       }
     }

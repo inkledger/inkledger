@@ -3,17 +3,7 @@
 // puts it back; the live region says each place; a moved pane keeps its scroll.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, settled, storedDesk, storedDeskWhen, until, withApp } from "./harness.mjs";
-
-/**
- * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
- * always runs out its time.)
- */
-async function apiQuiet(page) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
-  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
+import { AXE, settled, storedDesk, storedDeskWhen, withApp, apiIdle } from "./harness.mjs";
 
 /**
  * Past the desk's quiet time before a save (useDesk: 300 ms) on the page's clock (installed before the
@@ -24,7 +14,7 @@ async function pastSaveWindow(page) {
   await page.clock.runFor(350);
   await page.clock.runFor(50);
   await page.evaluate(() => fetch("/api/health").then(r => r.ok));
-  await apiQuiet(page);
+  await apiIdle(page);
 }
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });

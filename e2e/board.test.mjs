@@ -3,42 +3,7 @@
 // dragging, a drop the tracker refuses goes back with its reason.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answered, painted, start, trpcProcs, until, withApp } from "./harness.mjs";
-
-/**
- * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
- * that line too, so it always runs out its time.)
- */
-async function apiQuiet(page, held = () => false) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
-  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
- * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
- * has its answer too.
- */
-async function atRest(page, held = () => false) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiQuiet(page, held);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { answered, trpcProcs, until, withApp, atRest } from "./harness.mjs";
 
 let github = 0;
 const seed = async db => {
@@ -181,7 +146,7 @@ test("two columns collapsed in a row both stay collapsed, whatever order their s
     await lane.getByRole("button", { name: "Collapse In corso" }).click();
     await lane.getByRole("region", { name: "In corso (collapsed)" }).waitFor();
     // Everything else the page sent has landed (a second save sent beside the held one would have by now).
-    await atRest(page, r => r.postData() === heldBody);
+    await atRest(page, { held: r => r.postData() === heldBody });
     release();
     await secondSaved;
     await page.unrouteAll({ behavior: "ignoreErrors" });
@@ -219,7 +184,7 @@ test("three columns collapsed in a row all stay, even when the list is read agai
     gates[0]();
     await answers(1);
     await reached(2);
-    await atRest(page, r => trpcProcs(r.url()).includes("settings.update"));
+    await atRest(page, { held: r => trpcProcs(r.url()).includes("settings.update") });
     await lane.getByRole("button", { name: "Collapse To Do" }).click();
     gates[1]();
     await reached(3);

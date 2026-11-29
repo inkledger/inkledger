@@ -1,30 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, painted, settled, start } from "./harness.mjs";
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
- * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
- */
-async function atRest(page) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events") sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { settled, start, atRest } from "./harness.mjs";
 
 // The spatial system's budgets (docs/design-system.md §7.1), page by page, on a phone and a laptop.
 // Enforced: no focusable control clipped out of sight by an ancestor that does not scroll, and no

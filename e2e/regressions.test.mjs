@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, allDaySchedule, answered, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, painted, settled, start, startTimer, until, withApp } from "./harness.mjs";
+import { APP, allDaySchedule, answered, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, painted, settled, start, startTimer, until, withApp, atRest, scrollStill, apiIdle } from "./harness.mjs";
 
 const note = (db, text, x, y) => {
   const now = Date.now();
@@ -15,43 +15,13 @@ const note = (db, text, x, y) => {
   );
 };
 
-/**
- * No API request of the page in flight but the event stream (/api/events, open as long as the page is):
- * what was sent has its answer. The kit's apiIdle counts that stream too, so on a page that opens it, it
- * only gives up after its timeout.
- */
-const apiQuiet = page => until(() => [...(page.__apiInFlight ?? [])].filter(r => !new URL(r.url()).pathname.startsWith("/api/events")).length, n => n === 0);
-
-/** The page as drawn once nothing is on its way: its answers in, its animations done, the result painted. */
-async function quiet(page) {
-  // A frame first: what the page sends as it draws is on its way before its answers are counted.
-  await painted(page);
-  await apiQuiet(page);
-  await settled(page);
-  await painted(page);
-}
-
-/** An element's scroll has moved (when `moved`) and then held for three frames running (at most 240 frames). */
-const scrollStill = (locator, moved = false) =>
-  locator.evaluate((el, moved) => new Promise(done => {
-    const start = `${el.scrollLeft},${el.scrollTop}`;
-    let last = start, same = 0, frames = 0;
-    const tick = () => {
-      const now = `${el.scrollLeft},${el.scrollTop}`;
-      same = now === last && (!moved || now !== start) ? same + 1 : 0;
-      last = now;
-      if (same >= 3 || ++frames > 240) done(); else requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }), moved);
-
 /** Opens the Board with its pinboard panel, its post-its drawn and the panel settled. */
 async function openPinboard(page, base) {
   await page.addInitScript(() => localStorage.setItem("ikl-pinboard-panel", "open"));
   await page.goto(base + "/board");
   const board = page.getByRole("region", { name: "Pinboard" });
   await board.locator("[data-postit]").first().waitFor();
-  await quiet(page);
+  await atRest(page);
   return board;
 }
 
@@ -181,7 +151,7 @@ test("a board that follows a component shows my open issues with it; they move a
       const colored = answered(page, "pinboard.update", body => body.includes('"color"'));
       await card.getByRole("button", { name: "Tape 3" }).click();
       await Promise.all([moved, colored]);
-      await quiet(page);
+      await atRest(page);
       const after = await card.boundingBox();
       assert.ok(Math.abs(after.x - (before.x + 200)) < 4 && Math.abs(after.y - (before.y + 200)) < 4, `moved: ${JSON.stringify({ before, after })}`);
       // Kept as this board's placement, nothing pinned anywhere else.
@@ -191,7 +161,7 @@ test("a board that follows a component shows my open issues with it; they move a
       await db.q("UPDATE issues SET category = 'done' WHERE key = 'DEMO-102'");
       await page.reload();
       await board.getByRole("group", { name: /DEMO-101/ }).waitFor();
-      await quiet(page);
+      await atRest(page);
       const reloaded = await board.getByRole("group", { name: /DEMO-101/ }).boundingBox();
       assert.ok(Math.abs(reloaded.x - after.x) < 4 && Math.abs(reloaded.y - after.y) < 4, "same place after a reload");
       assert.equal(await board.getByRole("group", { name: /DEMO-101/ }).getByRole("button", { name: "Tape 3" }).getAttribute("aria-pressed"), "true");
@@ -277,7 +247,7 @@ test("the pinboard has no scrollbars and pans by dragging its background", () =>
     // A pill tells there is a note to the right; it brings it in view.
     await board.getByRole("button", { name: /note to the right/ }).click();
     // Scrolled there smoothly: read once the scroll has moved and come to rest.
-    await scrollStill(area, true);
+    await scrollStill(area, { moved: true });
     const before = await area.evaluate(el => el.scrollLeft);
     assert.ok(before > 0, "pill scrolled to the note");
     const box = await area.boundingBox();
@@ -1430,7 +1400,7 @@ test("phone: the page's end is not hidden under the tab bar", () =>
     await bar.waitFor();
     // The list first, then down to the end (again while it still grows).
     await page.getByRole("link", { name: /DEMO-1\d\d/ }).first().waitFor();
-    await apiQuiet(page);
+    await apiIdle(page);
     // Scrolled to the end until the page stops growing: the same height three frames running.
     await page.waitForFunction(() => {
       const h = document.documentElement.scrollHeight;
@@ -1520,7 +1490,7 @@ test("Reports' bars show logged time only, never a running timer's", () =>
     // The bars drawn (today's logged hour among them), with the timers already known: a pending part
     // would be drawn with them.
     await page.locator(".chart-seg").first().waitFor();
-    await quiet(page);
+    await atRest(page);
     assert.equal(await page.locator(".stripes-pending").count(), 0, "no pending segment on Reports");
   }));
 
@@ -1613,7 +1583,7 @@ test("issue page and settings, wide: the page holds still, each column scrolls o
   withApp({}, async ({ page, base }) => {
     await page.setViewportSize({ width: 1440, height: 520 });
     const columns = async (keys) => {
-      await quiet(page);
+      await atRest(page);
       return page.evaluate(keys => {
         const main = document.getElementById("main");
         const cols = keys.map(k => document.querySelector(`[data-scroll-key="${k}"]`));
@@ -1936,7 +1906,7 @@ test("Settings run within the page's CSP: no blocked eval (zod without JIT)", ()
     await page.goto(base + "/settings/links");
     await page.getByRole("searchbox").first().waitFor();
     // Its forms checked and its answers in: a blocked eval would have been reported by now.
-    await quiet(page);
+    await atRest(page);
     assert.deepEqual(await page.evaluate(() => window.__cspv), []);
   }));
 

@@ -5,38 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { AXE, painted, settled, start, trpcProcs, until } from "./harness.mjs";
-
-/** No API request in flight but those `held` marks (apiIdle, with requests the test holds left out). */
-async function apiQuiet(page, held) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
-  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
- * sends nothing new, so what a redraw sends in turn has its answer too; `held(request)` marks requests the
- * test holds itself, left out. (Local: to move into the kit.)
- */
-async function atRest(page, held = () => false) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiQuiet(page, held);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { AXE, settled, start, until, atRest } from "./harness.mjs";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -60,23 +29,9 @@ async function dashboard(page, base, scheme) {
   await page.goto(base + "/");
   await page.waitForLoadState("load");
   await atRest(page);
-  await drawnStill(page);
-}
-
-/**
- * Drawn and still: the fonts in, then rounds of a painted frame until none has an animation running. (Seen once
- * on a loaded machine: the Dashboard's task cards fading in again after the page was at rest, read by axe as
- * faded text; what restarted them was not pinned down.)
- */
-async function drawnStill(page) {
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  for (let round = 0; round < 20; round++) {
-    await painted(page);
-    const moving = await page.evaluate(() => document.getAnimations().some(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity));
-    if (!moving) return;
-    await settled(page);
-  }
-  assert.fail("the page never stood still");
+  // The Dashboard's task cards were once seen fading in again after the page was at rest (read by axe as
+  // faded text): drawn and still, every animation finished, or the test says so.
+  assert.ok(await settled(page, { rounds: 20 }), "the page stood still");
 }
 
 test("style and contrast switch from Settings, persist, and stay accessible in every look", async () => {
@@ -185,7 +140,7 @@ test("a slow answer to an earlier choice never takes back a later one (the focus
     await page.keyboard.press("Home");
     await contrast.getByRole("radio", { name: /Normal|Normale/, checked: true }).waitFor();
     // Whatever the contrast's choice sends while the first save is held has its answer: the stale one lands last.
-    await atRest(page, r => r === firstRequest);
+    await atRest(page, { held: r => r === firstRequest });
     release();
     await firstAnswered;
     // The stale answer taken in, and whatever it sends in turn answered and drawn.

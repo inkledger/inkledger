@@ -3,31 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { apiIdle, painted, start, trpcProcs, withApp } from "./harness.mjs";
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
- * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
- */
-async function atRest(page) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events") sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { trpcProcs, withApp, atRest } from "./harness.mjs";
 
 /** A Jira Server asking for a CAPTCHA after failed logins: every API call is a 401 saying so (on a private address: never loopback). */
 async function captchaJira() {

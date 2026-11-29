@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineNoise, painted, settled, start, until } from "./harness.mjs";
+import { engineNoise, painted, settled, start, until, apiIdle } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -90,28 +90,6 @@ async function withFramed(body, { before, ids = DEFAULT_IDS } = {}) {
     await app.stop();
     rmSync(join(modulesDir, ".."), { recursive: true, force: true });
   }
-}
-
-/**
- * The page's API requests from now on, but its event stream (open by design): `idle()` resolves once every one
- * of them has its answer. (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
- */
-function apiRequests(page) {
-  const open = new Set();
-  const add = r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r);
-  const done = r => open.delete(r);
-  page.on("request", add);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
-  return {
-    async idle() {
-      const left = await until(() => open.size, n => n === 0);
-      page.off("request", add);
-      page.off("requestfinished", done);
-      page.off("requestfailed", done);
-      assert.equal(left, 0, "every API request answered");
-    },
-  };
 }
 
 const WIDGET = '[data-module-slot="dashboard-widget"] iframe[data-module-frame="view"]';
@@ -393,7 +371,6 @@ test("a page module beside a framed one keeps its mount across a route change", 
     await hello.waitFor();
     await page.locator(`${WIDGET}[data-state="live"]`).waitFor();
     await hello.evaluate(el => (el.__kept = true));
-    const reads = apiRequests(page);
     // A route change inside the app (no reload).
     await page.evaluate(() => {
       history.pushState(null, "", "/issues");
@@ -401,7 +378,7 @@ test("a page module beside a framed one keeps its mount across a route change", 
     });
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     // The page's reads answered and drawn: a remount would have come with them.
-    await reads.idle();
+    await apiIdle(page);
     await painted(page);
     assert.equal(await page.getByTestId("module-hello").evaluate(el => el.__kept === true), true, "the same mount, not a new one");
   }));

@@ -1,41 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeProcedures, painted, until as untilValue, withApp } from "./harness.mjs";
-
-/**
- * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
- * that line too, so it always runs out its time.)
- */
-async function apiQuiet(page, held = () => false) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
-  assert.equal(await untilValue(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
- * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
- * has its answer too.
- */
-async function atRest(page, held = () => false) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiQuiet(page, held);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { fakeProcedures, withApp, atRest, scrollStill, waitFor } from "./harness.mjs";
 
 // The notifications page (studio/notifications/design.md): one group per issue, categories and states
 // in the URL, the selected group read in the preview beside the list (over it on a narrow screen),
@@ -55,24 +20,6 @@ const pick = (page, key) => rowOf(page, key).locator("button[data-row-select]");
 const pressed = async (page, key) => (await pick(page, key).getAttribute("aria-pressed")) === "true";
 const param = (page, name) => new URL(page.url()).searchParams.get(name);
 const scrollTop = page => page.evaluate(() => Math.max(document.getElementById("main")?.scrollTop ?? 0, scrollY));
-async function until(fn, what) {
-  if (!(await untilValue(fn, ok => ok, { timeout: 6_000 }))) assert.fail(what);
-}
-/** The scroll position once it has stopped moving: the same on two reads a painted frame apart. */
-async function scrollStill(page) {
-  let last = await scrollTop(page);
-  return untilValue(
-    async () => {
-      await painted(page);
-      const now = await scrollTop(page);
-      const still = now === last;
-      last = now;
-      return still ? now : null;
-    },
-    now => now !== null,
-    { timeout: 6_000 },
-  );
-}
 const count = async (db, sql, ...args) => (await db.q(sql, ...args))[0].n;
 
 /** Many groups: made-up issues first (newest), then the demo ones, so a demo one sits below the fold. */
@@ -93,14 +40,14 @@ test("notifications: a group opens in the preview, read; done moves on to the ne
     const preview = page.getByRole("complementary", { name: "Preview" });
     await preview.getByRole("heading", { name: "Test task number 1" }).first().waitFor();
     assert.equal(param(page, "sel"), "1:DEMO-101");
-    await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NOT NULL")) === 3, "opened = read");
+    await waitFor(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NOT NULL")) === 3, "opened = read");
     // Read while looked at, it stays under "Unread".
     assert.ok(await row.isVisible(), "the read group stays in place");
     await preview.getByRole("button", { name: /^Done/ }).click();
     await preview.getByRole("heading", { name: "Test task number 2" }).first().waitFor();
     assert.ok(await pressed(page, "DEMO-102"), "the next group is selected");
     await row.waitFor({ state: "detached" });
-    await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND dismissed_at IS NOT NULL")) === 3, "done = dismissed");
+    await waitFor(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND dismissed_at IS NOT NULL")) === 3, "done = dismissed");
     // Done ones are a state of their own, and come back.
     await page.getByRole("radio", { name: "Done" }).click();
     await pick(page, "DEMO-101").waitFor();
@@ -110,7 +57,7 @@ test("notifications: the issue's page and Back restore category, selection and s
   withApp({ viewport: { width: 1440, height: 800 }, seed: seedNotes(MANY) }, async ({ page, base }) => {
     await page.goto(base + "/notifications");
     await page.getByRole("radio", { name: /^Comments \d+$/ }).click();
-    await until(async () => param(page, "cat") === "comments", "category in the URL");
+    await waitFor(async () => param(page, "cat") === "comments", "category in the URL");
     const target = pick(page, "DEMO-111");
     await target.scrollIntoViewIfNeeded();
     await target.click();
@@ -125,8 +72,8 @@ test("notifications: the issue's page and Back restore category, selection and s
     await page.waitForURL(/\/notifications/);
     assert.equal(param(page, "cat"), "comments");
     assert.equal(param(page, "sel"), "1:DEMO-111");
-    await until(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
-    await until(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before})`);
+    await waitFor(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
+    await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before})`);
     await preview.getByRole("heading", { name: "Test task number 11" }).first().waitFor();
   }));
 
@@ -135,24 +82,24 @@ test("notifications: j / k, u, e, Esc and Enter from the keyboard", { timeout: 1
     await page.goto(base + "/notifications");
     await pick(page, "DEMO-101").waitFor();
     await page.keyboard.press("j");
-    await until(() => pressed(page, "DEMO-101"), "j selects the first");
+    await waitFor(() => pressed(page, "DEMO-101"), "j selects the first");
     await page.keyboard.press("j");
-    await until(() => pressed(page, "DEMO-102"), "j moves on");
+    await waitFor(() => pressed(page, "DEMO-102"), "j moves on");
     await page.keyboard.press("k");
-    await until(() => pressed(page, "DEMO-101"), "k moves back");
-    await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NOT NULL")) === 1, "read once shown");
+    await waitFor(() => pressed(page, "DEMO-101"), "k moves back");
+    await waitFor(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NOT NULL")) === 1, "read once shown");
     await page.keyboard.press("u");
-    await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL")) === 1, "u: unread again");
+    await waitFor(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL")) === 1, "u: unread again");
     // The list read again after the change, drawn, and whatever its drawing sent answered: a read back would be stored by now.
     await atRest(page);
     assert.equal(await count(db, "SELECT count(*)::int AS n FROM notifications WHERE issue_key = 'DEMO-101' AND read_at IS NULL"), 1, "not read back while still shown");
     await page.keyboard.press("e");
-    await until(() => pressed(page, "DEMO-102"), "e: done, on to the next");
-    await until(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE dismissed_at IS NOT NULL")) === 1, "e dismisses");
+    await waitFor(() => pressed(page, "DEMO-102"), "e: done, on to the next");
+    await waitFor(async () => (await count(db, "SELECT count(*)::int AS n FROM notifications WHERE dismissed_at IS NOT NULL")) === 1, "e dismisses");
     await page.keyboard.press("Escape");
-    await until(async () => (await page.locator("button[data-row-select][aria-pressed=true]").count()) === 0, "Esc: back to the list");
+    await waitFor(async () => (await page.locator("button[data-row-select][aria-pressed=true]").count()) === 0, "Esc: back to the list");
     await page.keyboard.press("j");
-    await until(() => pressed(page, "DEMO-102"), "j again");
+    await waitFor(() => pressed(page, "DEMO-102"), "j again");
     // Enter on the row's own button (focused by a click) opens the issue too.
     await pick(page, "DEMO-102").focus();
     await page.keyboard.press("Enter");
@@ -166,27 +113,29 @@ test("notifications on a phone: the detail replaces the list, next / previous, B
     await target.scrollIntoViewIfNeeded();
     const atFirst = await scrollTop(page);
     await page.mouse.wheel(0, 120);
-    await until(async () => (await scrollTop(page)) !== atFirst, "the wheel scrolls the list");
-    const before = await scrollStill(page);
+    await waitFor(async () => (await scrollTop(page)) !== atFirst, "the wheel scrolls the list");
+    assert.ok(await scrollStill(page), "the list's scroll came to rest");
+    const before = await scrollTop(page);
     assert.ok(before > 100, `the list is scrolled (${before})`);
     await target.click();
-    await until(async () => param(page, "detail") !== null, "the detail is an entry of its own");
+    await waitFor(async () => param(page, "detail") !== null, "the detail is an entry of its own");
     const preview = page.getByRole("complementary", { name: "Preview" });
     await preview.getByRole("heading", { name: "Test task number 5" }).first().waitFor();
     assert.equal(await target.isVisible(), false, "the list makes room for the detail");
     await preview.getByRole("button", { name: "Next" }).click();
     await preview.getByRole("heading", { name: "Test task number 6" }).first().waitFor();
     await preview.getByRole("button", { name: "Notifications" }).click();
-    await until(() => pressed(page, "DEMO-106"), "back on the list, the one last read selected");
+    await waitFor(() => pressed(page, "DEMO-106"), "back on the list, the one last read selected");
     assert.equal(param(page, "detail"), null);
-    await until(async () => Math.abs((await scrollTop(page)) - before) < 80, `about where it was (${before})`);
+    await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 80, `about where it was (${before})`);
     // The browser's Back does the same, to the pixel.
-    const there = await scrollStill(page);
+    assert.ok(await scrollStill(page), "the list's scroll came to rest");
+    const there = await scrollTop(page);
     await pick(page, "DEMO-106").click();
     await preview.getByRole("heading", { name: "Test task number 6" }).first().waitFor();
     await page.goBack();
-    await until(async () => (await pick(page, "DEMO-106").isVisible()) && (await pressed(page, "DEMO-106")), "selection kept");
-    await until(async () => Math.abs((await scrollTop(page)) - there) < 4, `scroll kept (${there})`);
+    await waitFor(async () => (await pick(page, "DEMO-106").isVisible()) && (await pressed(page, "DEMO-106")), "selection kept");
+    await waitFor(async () => Math.abs((await scrollTop(page)) - there) < 4, `scroll kept (${there})`);
     // A detail whose group is gone (done elsewhere, Forward after Done) shows the list, not an empty page.
     await page.goto(base + "/notifications?sel=1:NOPE-1&detail");
     await pick(page, "DEMO-101").waitFor();

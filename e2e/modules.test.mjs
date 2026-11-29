@@ -6,7 +6,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { answered, dayKey, lastWorkday, painted, settled, start, trpcProcs, until } from "./harness.mjs";
+import { answered, dayKey, lastWorkday, painted, settled, start, trpcProcs, until, apiIdle } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -48,25 +48,11 @@ function install(modulesDir, id) {
 const licensed = (...ids) => db =>
   db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('modules.licenses', ?, ?)", JSON.stringify(ids.map(license)), Date.now());
 
-/**
- * The page's API requests (but its event stream, open by design) and the module code it fetched, from now on:
- * `idle()` resolves once every request has its answer. (Kit candidate: apiIdle counts the stream, so it never
- * sees the page idle.)
- */
+/** The module code the page fetches from now on (`code`), and `idle()`: the kit's apiIdle. */
 function traffic(page) {
-  const open = new Set();
   const code = [];
-  page.on("request", r => {
-    if (r.url().includes("/api/") && r.resourceType() !== "eventsource") open.add(r);
-    if (/\/modules\/.+\.js(\?|$)/.test(new URL(r.url()).pathname)) code.push(r.url());
-  });
-  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
-  return {
-    code,
-    async idle() {
-      assert.equal(await until(() => open.size, n => n === 0), 0, "every API request answered");
-    },
-  };
+  page.on("request", r => /\/modules\/.+\.js(\?|$)/.test(new URL(r.url()).pathname) && code.push(r.url()));
+  return { code, idle: () => apiIdle(page) };
 }
 
 async function withModules({ modules = [], seed, path = "/issues", viewport, userAgent }, body) {

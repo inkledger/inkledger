@@ -3,7 +3,7 @@
 // that scrolls sideways, and rows of controls of unequal height. Shared by e2e/visual-sweep.test.mjs
 // and the studio script that also saves the screenshots.
 
-import { painted, settled, until } from "./harness.mjs";
+import { painted, settled, apiIdle } from "./harness.mjs";
 
 export const LOOKS = [
   ["standard", "normal", "light"], ["standard", "normal", "dark"], ["soft", "normal", "light"],
@@ -203,30 +203,21 @@ export function scanLayout() {
 }
 
 /**
- * The page's API requests from now on (but its event stream, open by design): `idle()` resolves once every one
- * has its answer, or after 20 s with what is still open (the sweep then reads the page as it is, and says so
- * through what it finds). (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
+ * What the page shows is final: its reads answered (or, after apiIdle's 20 s, read as it is: the sweep says so
+ * through what it finds), nothing busy, the fonts in, its animations over, drawn.
  */
-function traffic(page) {
-  const open = new Set();
-  page.on("request", r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r));
-  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
-  return { idle: () => until(() => open.size, n => n === 0) };
-}
-
-/** What the page shows is final: its reads answered, nothing busy, the fonts in, its animations over, drawn. */
-async function still(page, net) {
-  await net.idle();
+async function still(page) {
+  await apiIdle(page).catch(() => {});
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 8000 }).catch(() => {});
   await page.evaluate(() => document.fonts.ready);
   await settled(page);
   await painted(page);
 }
 
-async function settle(page, net) {
+async function settle(page) {
   await page.waitForLoadState("load");
   await page.locator("[data-surface-stage]").first().waitFor({ timeout: 15_000 }).catch(() => {});
-  await still(page, net);
+  await still(page);
   await page.mouse.move(0, 0);
 }
 
@@ -237,7 +228,6 @@ async function settle(page, net) {
 export async function sweepLook({ page, base, db }, look, { densities = DENSITIES, widths = WIDTHS, pages = PAGES, shot = null, shotType = "jpeg" } = {}) {
   const [variant, contrast, scheme] = look;
   const found = [];
-  const net = traffic(page);
   // Before the theme columns existed (an older build for the pixel diff) this just does nothing.
   await db.q("INSERT INTO settings (user_id, theme_variant, theme_contrast) VALUES (1, ?, ?) ON CONFLICT (user_id) DO UPDATE SET theme_variant = EXCLUDED.theme_variant, theme_contrast = EXCLUDED.theme_contrast", variant, contrast).catch(() => {});
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
@@ -253,10 +243,10 @@ export async function sweepLook({ page, base, db }, look, { densities = DENSITIE
         const where = { page: name, look: lookName(look), density, width };
         try {
           await page.goto(base + path);
-          await settle(page, net);
+          await settle(page);
           if (action) {
             await action(page);
-            await still(page, net);
+            await still(page);
           }
           for (const p of await page.evaluate(scanLayout)) found.push({ ...where, ...p });
           const file = shot?.(name, lookName(look), density, width);

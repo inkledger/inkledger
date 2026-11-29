@@ -2,15 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { until, withApp } from "./harness.mjs";
+import { until, withApp, apiIdle } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, layerChip, openPlanner, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
-
-/**
- * No API request of the page in flight but the event stream (/api/events, open as long as the page is):
- * what was sent has its answer. The kit's apiIdle counts that stream too, so on a page that opens it, it
- * only gives up after its timeout.
- */
-const apiQuiet = page => until(() => [...(page.__apiInFlight ?? [])].filter(r => !new URL(r.url()).pathname.startsWith("/api/events")).length, n => n === 0);
 
 /** The rows of `table` once there are at least `expected` (none when expected is 0): the caller asserts on the count. */
 const waitForCount = (db, table, expected) =>
@@ -37,7 +30,7 @@ test("FlowMap is opt-in, exports only aggregates and deletes all derived data", 
     await page.keyboard.press("Escape");
     // A presentation change restarts it (the held clicks go to the new one): with no answer still on its way
     // that could bring one, leave only with one running.
-    await apiQuiet(page);
+    await apiIdle(page);
     await dashboardCollects();
     // Leave inside the app, as a person does: the dashboard's collection ends with the page alive and sends
     // its events. A full load away (page.goto) would leave them to unload beacons, which Chromium may drop.

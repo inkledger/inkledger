@@ -5,25 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { painted, settled, until, withApp } from "./harness.mjs";
-
-/** The window's scroll position once it has stopped moving: the same on two reads a painted frame apart. (Local: to move into the kit.) */
-async function scrollStill(page) {
-  const top = () => page.evaluate(() => Math.max(document.getElementById("main")?.scrollTop ?? 0, scrollY));
-  let last = await top();
-  const still = await until(
-    async () => {
-      await painted(page);
-      const now = await top();
-      const same = now === last;
-      last = now;
-      return same;
-    },
-    Boolean,
-    { timeout: 6_000 },
-  );
-  assert.ok(still, "the scroll came to rest");
-}
+import { painted, settled, withApp, scrollStill } from "./harness.mjs";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000f478d4fa0000000d49444154789c63f8cfc0f01f0005fe02fea7d6a2bf0000000049454e44ae426082", "hex");
 
@@ -211,7 +193,7 @@ test("a teammate is asked about an issue, reads and answers live; nobody else re
           // Its whole box (not just its middle) ends above the tab bar, once the header has settled: the window back
           // at its top, still, its transitions run out.
           await giulia.waitForFunction(() => scrollY === 0);
-          await scrollStill(giulia);
+          assert.ok(await scrollStill(giulia), "the scroll came to rest");
           await settled(giulia);
           const reach = await giulia.evaluate(() => {
             const composer = document.querySelector("[data-chat-composer]").getBoundingClientRect();

@@ -8,38 +8,8 @@ import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiIdle, AXE, painted, settled, start, until } from "./harness.mjs";
+import { AXE, painted, settled, start, until, atRest, inLook } from "./harness.mjs";
 
-/**
- * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
- * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
- */
-async function atRest(page) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events") sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
-
-/** The page drawn in the look asked (next-themes marks <html> dark, data-contrast follows prefers-contrast), at rest, its transitions run out: what axe reads is final. */
-async function inLook(page, colorScheme, contrast = "no-preference") {
-  await page.waitForFunction(([dark, high]) => document.documentElement.classList.contains("dark") === dark && (document.documentElement.dataset.contrast === "high") === high, [colorScheme === "dark", contrast === "more"]);
-  await atRest(page);
-  await settled(page);
-}
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -132,6 +102,7 @@ test("a member with a module granted sees only it in the Store, switches it and 
       await page.goto(base + "/settings/store");
       await card.waitFor();
       await inLook(page, scheme, contrast);
+      await atRest(page);
       assert.deepEqual(await axeSerious(page), [], `${scheme} ${contrast}`);
     }
     assert.deepEqual(storeCalls, [], "no Store call the server would refuse");
@@ -186,7 +157,8 @@ test("a member who may acquire modules browses the catalogue and requests one, b
       await page.emulateMedia({ colorScheme: scheme });
       await page.goto(base + "/settings/store");
       await hello.waitFor();
-      await inLook(page, scheme);
+      await inLook(page, scheme, "no-preference");
+      await atRest(page);
       assert.deepEqual(await axeSerious(page), [], scheme);
     }
     assert.deepEqual(refused, [], "nothing refused");
@@ -259,6 +231,7 @@ test("Ugo, a member, sees only the module assigned to him and the one offered to
           await page.goto(base + "/settings/store");
           await tune.waitFor();
           await inLook(page, scheme, contrast);
+          await atRest(page);
           await page.screenshot({ path: join(process.env.STORE_SHOTS, `member-ugo-${look}-${layout}.png`) });
         }
       }
