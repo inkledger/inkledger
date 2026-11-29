@@ -3,17 +3,14 @@
 // kept beside it (Original | AI) until it is kept or discarded.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { awayFromMidnight, dayKey, withApp } from "./harness.mjs";
+import { awayFromMidnight, dayKey, until, withApp } from "./harness.mjs";
 
 const day = (d = new Date()) => dayKey(d);
 const yesterday = () => day(new Date(Date.now() - 86_400_000));
 
 async function waitFor(check, message) {
-  for (let i = 0; i < 80; i++) {
-    const v = await check().catch(() => null);
-    if (v) return v;
-    await new Promise(r => setTimeout(r, 100));
-  }
+  const v = await until(() => check().catch(() => null), Boolean, { timeout: 8_000 });
+  if (v) return v;
   throw new Error(`Timed out: ${message}`);
 }
 

@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { start } from "./harness.mjs";
+import { start, until } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -82,8 +82,14 @@ for (const motion of ["no-preference", "reduce"])
       // The shape over a header button: the button keeps the click, the module hears nothing.
       const dayRadio = header.getByRole("radio", { name: "Day" });
       const day = await dayRadio.boundingBox();
+      // The pointer over the shape where it stands: the hit cursor shows (the host has that shape).
+      const hitCursor = () => page.evaluate(() => document.documentElement.classList.contains("ikl-hit-cursor"));
+      const nudge = async step => page.mouse.move(cx + (step % 2), cy);
+      let step = 0;
+      assert.equal(await until(async () => (await nudge(step++), hitCursor()), on => on, { timeout: 5_000 }), true, "the hit cursor over the shape");
       await frame.evaluate(s => window.place(s.x, s.y, s.w, s.h), { x: Math.round(day.x), y: Math.round(day.y), w: Math.round(day.width), h: Math.round(day.height) });
-      await page.waitForTimeout(200);
+      // Moved to the button: the old spot no longer shows it, so the host has the new shape.
+      assert.equal(await until(async () => (await nudge(step++), hitCursor()), on => !on, { timeout: 5_000 }), false, "the shape left its old spot");
       const before = await frame.evaluate(() => window.heard.length);
       await page.mouse.click(day.x + day.width / 2, day.y + day.height / 2);
       await page.waitForFunction(el => el.getAttribute("aria-checked") === "true", await dayRadio.elementHandle());

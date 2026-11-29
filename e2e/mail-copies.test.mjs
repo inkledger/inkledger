@@ -2,7 +2,7 @@
 // the viewer that loads nothing from outside, and the pages at 320 px.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { painted, withApp } from "./harness.mjs";
 
 /** Settings → Outlook: signed in to the simulated mailbox, then copies on (consent asked once). */
 async function copiesOn(page, base, mode = "Text and layout") {
@@ -94,7 +94,11 @@ test("a saved mail shows without loading remote images", () =>
     await viewer.frameLocator("iframe").getByText("Hello Mario, about").waitFor();
     // The mail's image (a tracking pixel would be one) is in its HTML, and never asked for.
     assert.equal(await viewer.frameLocator("iframe").locator('img[src="https://tracker.example.net/pixel.gif"]').count(), 1);
-    await page.waitForTimeout(500);
+    // Every load of the mail's document over (its load event waits for each image it asks for), and drawn:
+    // a request for the image would have been seen by now.
+    const mail = await (await viewer.locator("iframe").elementHandle()).contentFrame();
+    await mail.waitForFunction(() => document.readyState === "complete" && [...document.images].every(img => img.complete));
+    await painted(page);
     assert.deepEqual(outside, []);
     // Full copies list their attachments as downloads.
     await viewer.getByRole("link", { name: "notes.bin" }).waitFor();

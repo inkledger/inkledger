@@ -2,7 +2,7 @@
 // kept), and a long delete counts its progress.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { awayFromMidnight, start } from "./harness.mjs";
+import { awayFromMidnight, holdRoute, start } from "./harness.mjs";
 
 let github = 0;
 test("Select all, a day's own checkbox, and a delete that counts x/y", { timeout: 600_000 }, async () => {
@@ -44,14 +44,12 @@ test("Select all, a day's own checkbox, and a delete that counts x/y", { timeout
     await page.getByRole("checkbox", { name: /^Select the entries of / }).first().click();
     await page.getByRole("button", { name: `Delete ${total - 3} selected` }).waitFor();
     await page.getByRole("checkbox", { name: /^Select the entries of / }).first().click();
-    // Each delete held a moment: the button counts.
-    await page.route(u => new URL(u).pathname.includes("worklogs.delete"), async route => {
-      await new Promise(r => setTimeout(r, 300));
-      return route.continue();
-    });
+    // The deletes held until the progress shows: the button counts.
+    const { release } = await holdRoute(page, u => new URL(u).pathname.includes("worklogs.delete"));
     await page.getByRole("button", { name: `Delete ${total} selected` }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: /^Delete/ }).click();
     await page.getByText(new RegExp(`Deleting \\d/${total}`)).first().waitFor();
+    release();
     await page.getByText(`${total} worklogs deleted`).first().waitFor({ timeout: 20_000 });
     assert.deepEqual(await db.q("SELECT count(*)::int AS n FROM worklogs WHERE connection_id = ?", github), [{ n: 0 }]);
   } finally {

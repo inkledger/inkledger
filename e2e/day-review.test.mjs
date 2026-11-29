@@ -4,7 +4,7 @@
 // sheet opened).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { awayFromMidnight, holdRoute, start } from "./harness.mjs";
+import { awayFromMidnight, holdRoute, painted, start } from "./harness.mjs";
 
 // Its own timeout: near midnight it first waits up to 8 minutes (see below).
 test("while the day is being logged, the summary shows what is being logged", { timeout: 600_000 }, async () => {
@@ -36,7 +36,11 @@ test("while the day is being logged, the summary shows what is being logged", { 
     // The next poll asked after that change (5–15 s), and its answer.
     const asked = await page.waitForRequest(r => new URL(r.url()).pathname.includes("timers.list"), { timeout: 30_000 });
     await (await asked.response())?.finished();
-    await page.waitForTimeout(300);
+    // That answer taken in: the tab's title ("▶ h:mm:ss DEMO-101", from the same timers) counts the longer length.
+    await page.waitForFunction(min => {
+      const m = /▶ (?:(\d+):)?(\d+):(\d+) DEMO-101/.exec(document.title);
+      return !!m && Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) >= min * 60;
+    }, first + extra);
     await sheet.getByRole("button", { name: /^Log 1 to / }).click();
     const confirm = page.getByRole("alertdialog");
     await confirm.waitFor();
@@ -46,8 +50,11 @@ test("while the day is being logged, the summary shows what is being logged", { 
     assert.ok([`${first + extra} min`, `${first + extra + 1} min`].includes(logged), `the live length, not ${first} min: ${logged}`);
     // The save held on its way to the server.
     const { release } = await holdRoute(page, u => new URL(u).pathname.startsWith("/api/trpc/") && new URL(u).pathname.includes("worklogs.create"));
+    const saving = page.waitForRequest(r => new URL(r.url()).pathname.includes("worklogs.create"));
     await confirm.getByRole("button", { name: "Log", exact: true }).click();
-    await page.waitForTimeout(400);
+    // The save on its way (held), the click drawn.
+    await saving;
+    await painted(page);
     const summary = await sheet.locator("footer, [class*=border-t]").last().innerText().catch(() => sheet.innerText());
     assert.ok(summary.includes(`${logged} in 1 entry`), `the summary shows ${logged}: ${summary}`);
     release();

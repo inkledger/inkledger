@@ -3,7 +3,7 @@
 // event stream cut, the page falls back to polling and says it may be behind.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start, startTimer } from "./harness.mjs";
+import { start, startTimer, until } from "./harness.mjs";
 
 async function withTwoDevices(body) {
   const app = await start({});
@@ -82,13 +82,12 @@ test("the palette pauses, resumes and stops the running timer (keyboard only)", 
       await box.waitFor();
       await box.fill(name.split(" ")[0]);
       await page.getByRole("option", { name }).click();
-      await page.waitForTimeout(500);
     };
     const state = async () => (await db.q("SELECT state FROM timers WHERE issue_key = 'DEMO-101'"))[0]?.state;
     await run("Pause timer DEMO-101");
-    assert.equal(await state(), "paused");
+    assert.equal(await until(state, s => s === "paused", { timeout: 5_000 }), "paused");
     await run("Resume timer DEMO-101");
-    assert.equal(await state(), "running");
+    assert.equal(await until(state, s => s === "running", { timeout: 5_000 }), "running");
     await run("Stop and log time on DEMO-101");
     // The usual log dialog, for that issue and its time.
     await page.getByRole("dialog").filter({ hasText: "DEMO-101" }).waitFor();
@@ -116,8 +115,9 @@ test("a start that fails says so with Retry, which starts the same issue (no sea
     if (await Promise.race([ask.waitFor().then(() => true), toast.waitFor().then(() => false)]))
       await ask.getByRole("button", { name: "From now" }).click();
     await toast.waitFor();
+    const retried = page.waitForResponse(r => new URL(r.url()).pathname.includes("timers.start"));
     await toast.getByRole("button", { name: "Retry" }).click();
-    await page.waitForTimeout(800);
+    assert.equal((await retried).status(), 200, "the retry is answered");
     const [row] = await db.q("SELECT state FROM timers WHERE issue_key = 'DEMO-101'");
     assert.equal(row?.state, "running");
   } finally {

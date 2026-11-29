@@ -2,14 +2,10 @@
 // touched, and nothing is decided by whoever writes last.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 
 async function waitUntil(check, what) {
-  for (let i = 0; i < 80; i++) {
-    if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`timed out waiting for ${what}`);
+  if (!(await until(check, Boolean, { timeout: 8_000 }))) assert.fail(`timed out waiting for ${what}`);
 }
 
 test("Two devices on one layout: the phone is told of the desktop's change and keeps only its own, by choice", () =>
