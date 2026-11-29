@@ -86,7 +86,7 @@ describe("a framed module's session store", () => {
       },
     };
     bootFrame({ capabilities: [], mod, methods: frameMethods(api, cas, null, undefined, { moduleId: "m", store }).methods });
-    await settle(20);
+    await settle();
     expect(seen).toEqual([null, "1", "bad-arguments"]);
     expect(b.rows.get("ikl-module-session:m:greeted")).toBe("1");
   });
