@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Refuses a push of main whose commit has not passed `pnpm ci:local` (scripts/ci-local.mjs).
+# Installed by `pnpm hooks:install`. Bypass on purpose only: git push --no-verify.
+set -euo pipefail
+stamps="$(git rev-parse --path-format=absolute --git-common-dir)/ci-local"
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ "$remote_ref" = "refs/heads/main" ] || continue
+  [ "$local_sha" = "$zero" ] && continue
+  if [ ! -f "$stamps/$local_sha" ]; then
+    echo "pre-push: main at ${local_sha:0:8} has not passed ci:local. Run: pnpm ci:local (it tests HEAD), then push." >&2
+    status=1
+  fi
+done
+exit $status

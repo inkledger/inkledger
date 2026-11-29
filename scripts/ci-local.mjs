@@ -1,0 +1,155 @@
+#!/usr/bin/env node
+// The CI of .github/workflows/ci.yml, on this machine, before a push: the same jobs in the same order
+// (check, audit, e2e in two shards, native, docker), on a clean copy of one commit, so what passes here
+// is what was pushed. The browser tests run on the headless shell CI installs, in UTC, with the page's
+// CPU slowed 4x as on a loaded runner, so a test that only passes on a fast machine fails here first.
+// A pass is stamped for that commit; scripts/hooks/pre-push refuses a push of main without one.
+//   pnpm ci:local                 HEAD
+//   pnpm ci:local -- --ref <rev>  another commit
+//   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
+import { spawn, execFileSync } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { freePort } from "./freePort.mjs";
+
+const REPO = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
+const args = process.argv.slice(2);
+const flag = name => args.includes(name);
+const refAt = args.indexOf("--ref");
+const ref = refAt >= 0 ? args[refAt + 1] : "HEAD";
+const sha = execFileSync("git", ["rev-parse", "--verify", `${ref}^{commit}`], { cwd: REPO, encoding: "utf8" }).trim();
+const short = sha.slice(0, 8);
+const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: REPO, encoding: "utf8" }).trim();
+const stampDir = join(commonDir, "ci-local");
+const logs = join(stampDir, `logs-${short}`);
+const work = join(tmpdir(), `inkledger-ci-${short}`);
+mkdirSync(logs, { recursive: true });
+
+if (ref === "HEAD" && execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: REPO, encoding: "utf8" }).trim()) {
+  console.log("Note: uncommitted changes are not tested (only the commit is) and the stamp is for the commit.");
+}
+
+/** The test cluster CI's e2e uses its own Postgres; here the e2e one (pnpm test:db). */
+function e2eDatabase() {
+  if (process.env.E2E_DATABASE_URL) return process.env.E2E_DATABASE_URL;
+  const env = existsSync(join(REPO, ".env")) ? readFileSync(join(REPO, ".env"), "utf8") : "";
+  return /^E2E_DATABASE_URL=(.+)$/m.exec(env)?.[1]?.trim() ?? "postgres://inkledger:inkledger-test@127.0.0.1:54331/inkledger";
+}
+
+const results = [];
+/** One command, its output into the step's log; resolves its exit code. */
+function run(step, command, commandArgs, opts = {}) {
+  return new Promise(resolve => {
+    const log = createWriteStream(join(logs, `${step}.log`), { flags: "a" });
+    log.write(`$ ${command} ${commandArgs.join(" ")}\n`);
+    const child = spawn(command, commandArgs, { cwd: opts.cwd ?? work, env: { ...process.env, ...opts.env }, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.pipe(log, { end: false });
+    child.stderr.pipe(log, { end: false });
+    child.on("close", code => {
+      log.end(`[exit ${code}]\n`);
+      resolve(code ?? 1);
+    });
+  });
+}
+/** A job: its commands in order, stopping at the first that fails. */
+async function job(name, steps) {
+  const started = Date.now();
+  process.stdout.write(`▶ ${name}\n`);
+  let ok = true;
+  for (const [command, commandArgs, opts] of steps) {
+    if ((await run(name, command, commandArgs, opts)) !== 0) {
+      ok = false;
+      break;
+    }
+  }
+  const minutes = ((Date.now() - started) / 60000).toFixed(1);
+  results.push({ name, ok, minutes });
+  process.stdout.write(`${ok ? "✓" : "✗"} ${name} (${minutes} min)${ok ? "" : ` — ${join(logs, `${name}.log`)}`}\n`);
+  return ok;
+}
+
+const sh = (step, script, env) => ["bash", ["-euo", "pipefail", "-c", script], { env }];
+
+async function main() {
+  console.log(`ci:local ${short} (logs: ${logs})`);
+  rmSync(work, { recursive: true, force: true });
+  execFileSync("git", ["worktree", "add", "--detach", work, sha], { cwd: REPO, stdio: "ignore" });
+  try {
+    if (!(await job("setup", [["pnpm", ["install", "--frozen-lockfile"]]]))) return false;
+    // check and audit, as CI runs them side by side.
+    const [check] = await Promise.all([
+      job("check", [["pnpm", ["lint"]], ["pnpm", ["check"]], ["pnpm", ["test"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
+      job("audit", [["pnpm", ["audit", "--prod", "--audit-level=high"]]]),
+    ]);
+    if (!check) return false;
+    // The browser tests: every file, the two shards of CI side by side, one file at a time in each.
+    const e2eEnv = {
+      TZ: "UTC",
+      PROVIDERS_READ_ONLY: "1",
+      JIRA_READ_ONLY: "1",
+      E2E_DATABASE_URL: e2eDatabase(),
+      // CI has no modules build (mods-real skips there): the same here.
+      MODS_BUILD: join(work, "no-modules-build"),
+      E2E_ARTIFACTS: "1",
+      ...(flag("--no-throttle") ? {} : { E2E_CPU_THROTTLE: "4" }),
+    };
+    delete process.env.CHROMIUM; // the headless shell, as on CI
+    await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]]]);
+    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} 2)`, e2eEnv)]);
+    await Promise.all([shard(1), shard(2)]);
+    // After the browser tests, not beside them: on CI each job has its own machine.
+    const appPort = await freePort();
+    const forecastPort = await freePort();
+    const tag = `inkledger:ci-local-${short}`;
+    const names = { net: `ikl-ci-${short}`, db: `ikl-ci-db-${short}`, app: `ikl-ci-app-${short}`, forecast: `ikl-ci-forecast-${short}` };
+    const cleanup = `docker rm -f ${names.app} ${names.db} ${names.forecast} >/dev/null 2>&1 || true; docker network rm ${names.net} >/dev/null 2>&1 || true`;
+    await Promise.all([
+      job("native", [["cargo", ["fmt", "--check"], { cwd: join(work, "src-tauri") }], ["cargo", ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: join(REPO, "src-tauri/target") } }], ["cargo", ["test", "--locked"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: join(REPO, "src-tauri/target") } }]]),
+      job("docker", [
+        sh("docker", `${cleanup}
+docker build -t ${tag} .
+docker network create ${names.net}
+docker run -d --name ${names.db} --network ${names.net} -e POSTGRES_USER=inkledger -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=inkledger postgres:17-alpine
+for _ in {1..30}; do docker exec ${names.db} pg_isready -U inkledger && break; sleep 1; done
+docker run -d --name ${names.app} --network ${names.net} -p 127.0.0.1:${appPort}:47823 \\
+  -e DATABASE_URL=postgres://inkledger:ci@${names.db}:5432/inkledger -e SESSION_SECRET="$(openssl rand -hex 32)" \\
+  -e INKLEDGER_ADMIN_PASSWORD="$(openssl rand -hex 16)" -e PROVIDERS_READ_ONLY=1 -e STORE_URL=off -e WEATHER=off -e SYNC_INTERVAL_MIN=0 ${tag}
+for _ in {1..60}; do curl -fs http://127.0.0.1:${appPort}/api/health && break; sleep 1; done
+curl -fs http://127.0.0.1:${appPort}/api/health | grep -q '"ok"'
+curl -fs -H 'accept: text/html' http://127.0.0.1:${appPort}/timesheet | grep -q 'id="root"'
+curl -fs -H 'accept: text/html' http://127.0.0.1:${appPort}/login | grep -q 'id="inkledger-ssr-state"'
+curl -fs http://127.0.0.1:${appPort}/offline.html | grep -q '<div id="root"></div>'
+docker exec ${names.db} psql -U inkledger -d inkledger -Atc "select count(*) from drizzle.__drizzle_migrations" | grep -qv '^0$'
+docker exec ${names.app} sh -c 'PGPASSWORD=ci pg_dump -h ${names.db} -U inkledger -Fc inkledger > /tmp/ci.dump && test -s /tmp/ci.dump'
+docker build --target test ml/forecast
+docker build -t inkledger-forecast:ci-local ml/forecast
+docker run -d --name ${names.forecast} -p 127.0.0.1:${forecastPort}:8601 -e FORECAST_FAKE=1 inkledger-forecast:ci-local
+for _ in {1..60}; do curl -fs http://127.0.0.1:${forecastPort}/health && break; sleep 1; done
+curl -fs http://127.0.0.1:${forecastPort}/health | grep -q '"up":true'
+for _ in {1..30}; do curl -fs http://127.0.0.1:${forecastPort}/ready && break; sleep 1; done
+curl -fs -X POST http://127.0.0.1:${forecastPort}/forecast -H 'content-type: application/json' \\
+  -d '{"series":[1,2,3,4,5,6,7],"freq":"D","horizon":3,"quantiles":[0.1,0.5,0.9]}' | grep -q '"0.5"'`),
+      ]).finally(() => run("docker", "bash", ["-c", `docker logs ${names.app} > ${join(logs, "docker-app.log")} 2>&1 || true; ${cleanup}; docker rmi ${tag} >/dev/null 2>&1 || true`])),
+    ]);
+    return results.every(r => r.ok);
+  } finally {
+    if (!flag("--keep")) {
+      execFileSync("git", ["worktree", "remove", "--force", work], { cwd: REPO, stdio: "ignore" });
+    }
+  }
+}
+
+const ok = await main().catch(error => {
+  console.error(error);
+  return false;
+});
+console.log("");
+for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.name.padEnd(11)} ${r.minutes} min`);
+if (ok) {
+  writeFileSync(join(stampDir, sha), JSON.stringify({ sha, at: new Date().toISOString(), throttle: !flag("--no-throttle"), results }, null, 2));
+  console.log(`\nci:local passed for ${short}: pushing it is allowed (scripts/hooks/pre-push).`);
+} else {
+  console.log(`\nci:local FAILED for ${short}: logs in ${logs}${flag("--keep") ? `, copy in ${work}` : ""}`);
+}
+process.exit(ok ? 0 : 1);
