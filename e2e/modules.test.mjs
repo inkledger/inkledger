@@ -216,10 +216,7 @@ test("with all modules off, opening the Store loads none (its data must not wake
 test("removing the licence of a running module leaves no page error", () =>
   withModules({ modules: ["kit"], seed: licensed("kit"), path: "/settings/store" }, async ({ page, net }) => {
     await page.getByTestId("kit-sidebar-footer").waitFor();
-    // The module keeps writing right up to the moment it stops.
-    await page.evaluate(() => {
-      window.__kitWrite = setInterval(() => void 0, 50);
-    });
+    // The module keeps writing right up to the moment it stops (the kit fixture writes every 40 ms).
     const card = page.locator('[data-store-item="kit"]');
     await card.getByRole("button", { name: "Active: manage kit" }).click();
     await page.getByRole("menuitem", { name: "Remove licence" }).click();
@@ -412,28 +409,32 @@ test("a module on the day timeline scrolls under the page header, never over it"
     // has stopped moving (data landing late changes the header's height and what is above).
     // Found the same way in each step: the sticky header, the timeline's bar, the scrolling panel.
     const SEL = { header: "main h1", sticky: "div.lg\\:sticky", bar: '[data-module="perch"]', box: ".h-56" };
-    const settled = () =>
-      page.waitForFunction(
+    // Still: what the page asked for answered (data landing late moves things), then the header and the
+    // bar where they were for three painted frames running.
+    const steady = async () => {
+      await apiIdle(page);
+      await page.waitForFunction(
         sel => {
           const h = document.querySelector(sel.header)?.closest(sel.sticky);
           const bar = document.querySelector(sel.bar)?.closest(sel.box);
           if (!h || !bar) return false;
           const now = JSON.stringify([h.getBoundingClientRect(), bar.getBoundingClientRect()]);
-          const same = window.__still === now;
+          window.__stillFrames = window.__still === now ? (window.__stillFrames ?? 0) + 1 : 0;
           window.__still = now;
-          return same;
+          return window.__stillFrames >= 3;
         },
         SEL,
-        { polling: 150, timeout: 10_000 },
+        { polling: "raf", timeout: 10_000 },
       );
-    await settled();
+    };
+    await steady();
     await page.evaluate(sel => {
       const h = document.querySelector(sel.header).closest(sel.sticky);
       const bar = document.querySelector(sel.bar).closest(sel.box);
       const main = document.getElementById("main");
       main.scrollTop += bar.getBoundingClientRect().top - h.getBoundingClientRect().top - 20;
     }, SEL);
-    await settled();
+    await steady();
     // The header as it is now, right before the picture.
     const header = await page.evaluate(sel => {
       const h = document.querySelector(sel.header)?.closest(sel.sticky);

@@ -315,7 +315,12 @@ test("a frame grabbing the focus from another frame, or again and again, never k
     await page.locator("#typing-here").click();
     await overlay.evaluate(() => {
       const b = document.body.querySelector("button");
-      setInterval(() => b.focus(), 20);
+      // A grab on every frame, for as long as the frame lives.
+      const grab = () => {
+        b.focus();
+        requestAnimationFrame(grab);
+      };
+      grab();
     });
     await page.keyboard.type("twenty characters ok", { delay: 30 });
     // Each grab given back (WebKit), or the module stopped on the second (Chrome would keep sending the keys to its frame): the rest lands in the app.
