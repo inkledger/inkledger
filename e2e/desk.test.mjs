@@ -2,7 +2,7 @@
 // desk kept across reloads, its keys, parking and maximize, and the phone's tabs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, trpcProcs, withApp } from "./harness.mjs";
+import { AXE, storedDesk, storedDeskWhen, trpcProcs, withApp } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const seedDesk = (keys, more = {}) => db =>
@@ -20,7 +20,6 @@ async function addIssue(page, key) {
 }
 
 const boxes = page => page.locator("section[data-desk-pane]:visible").evaluateAll(els => els.map(el => el.getBoundingClientRect().toJSON()));
-const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
 
 async function axeViolations(page) {
   await page.evaluate(AXE);
@@ -160,8 +159,8 @@ test("desk: a seventh issue parks one; maximize keeps the others' scroll, Esc re
     const tray = page.getByRole("button", { name: /^DEMO-106\W+show in place of the focused pane$/ });
     await tray.waitFor();
     await page.getByText("DEMO-107 added to the desk; DEMO-106 was parked").first().waitFor();
-    await page.waitForTimeout(800);
-    const stored = await storedDesk(db);
+    // Saves go one at a time: the last lands once the one before it is back. Wait for it, not a guess.
+    const stored = await storedDeskWhen(db, desk => desk.parked.some(p => p.key === "DEMO-106"));
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-101", "DEMO-102", "DEMO-103", "DEMO-104", "DEMO-105", "DEMO-107"]);
     assert.deepEqual(stored.parked.map(p => p.key), ["DEMO-106"]);
     assert.equal(stored.preset, "grid-3x2");

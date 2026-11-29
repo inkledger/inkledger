@@ -3,13 +3,12 @@
 // arrangement, Shift-click filling the sixth place (6/6), and six tabs on a 320 px phone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, storedDeskWhen, withApp } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
 const seedDesk = (keys, preset) => db =>
   db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(layout(keys, preset)));
-const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
 const keysOf = n => Array.from({ length: n }, (_, i) => `DEMO-${101 + i}`);
 /** The slots shown, each with its box: an issue's key, "_" for an empty slot. */
 const boxes = page =>
@@ -83,8 +82,7 @@ test("six: a five-pane arrangement from the Layout picker keeps an empty slot; t
     assert.deepEqual(shown.map(box => box.key), [...keysOf(4), "_"]);
     const grid = await page.locator("[data-desk-grid]").boundingBox();
     assert.ok(shown[0].height > grid.height - 4 && shown[0].left < grid.x + 4, `the first is big on the left: ${JSON.stringify(shown[0])}`);
-    await page.waitForTimeout(500);
-    assert.equal((await storedDesk(db)).preset, "main-left-4");
+    assert.equal((await storedDeskWhen(db, desk => desk.preset === "main-left-4")).preset, "main-left-4");
 
     await page.getByRole("button", { name: "Layout" }).click();
     await page.getByRole("button", { name: "Three above two", exact: true }).click();
@@ -107,8 +105,7 @@ test("six: a five-pane arrangement from the Layout picker keeps an empty slot; t
     await page.getByRole("menuitem", { name: "Move to" }).click();
     await page.getByRole("menuitem", { name: "Two above three" }).click();
     await page.getByRole("menuitem", { name: "Bottom right corner" }).click();
-    await page.waitForTimeout(500);
-    const stored = await storedDesk(db);
+    const stored = await storedDeskWhen(db, desk => desk.preset === "top-2-bottom-3" && desk.panes.at(-1)?.key === "DEMO-101");
     assert.equal(stored.preset, "top-2-bottom-3");
     assert.deepEqual(stored.panes.map(p => (p.empty ? "_" : p.key)), ["DEMO-102", "DEMO-103", "DEMO-104", "_", "DEMO-101"]);
   }));
@@ -118,7 +115,7 @@ test("six: Shift-click fills the sixth place (6/6), the seventh parks one", () =
     await page.goto(base + "/issues");
     await page.getByRole("link", { name: "DEMO-106", exact: true }).first().click({ modifiers: ["Shift"] });
     await page.getByText("DEMO-106 added to the desk (6/6)").waitFor();
-    const stored = await storedDesk(db);
+    const stored = await storedDeskWhen(db, desk => desk.panes.length === 6);
     assert.equal(stored.preset, "grid-3x2");
     assert.deepEqual(stored.panes.map(p => p.key), keysOf(6));
     await page.getByRole("link", { name: "DEMO-108", exact: true }).first().click({ modifiers: ["Shift"] });

@@ -3,13 +3,12 @@
 // puts it back; the live region says each place; a moved pane keeps its scroll.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, storedDesk, storedDeskWhen, withApp } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
 const seedDesk = (keys, preset) => db =>
   db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(layout(keys, preset)));
-const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
 const shown = page => page.locator("section[data-desk-pane]").evaluateAll(els => els.map(el => el.dataset.deskPane.split(":")[1]));
 /** The panes in reading order on screen (top to bottom, then left to right). */
 const onScreen = page =>
@@ -58,8 +57,7 @@ test("snap: a pane dragged to the right edge takes the right half; axe clean wit
     await page.locator("[data-snap-overlay]").waitFor({ state: "detached" });
     assert.deepEqual(await onScreen(page), ["DEMO-102", "DEMO-101"]);
     assert.equal(await live(page), "DEMO-101 dropped: right half");
-    await page.waitForTimeout(500);
-    const stored = await storedDesk(db);
+    const stored = await storedDeskWhen(db, desk => desk.panes[0]?.key === "DEMO-102");
     assert.equal(stored.preset, "cols-2");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-102", "DEMO-101"]);
   }));
@@ -71,8 +69,7 @@ test("snap: with three, the left edge makes the dragged pane the big one; with f
     await dragTo(page, "DEMO-103", grid.x + 15, grid.y + grid.height / 2);
     await page.locator("[data-snap-overlay]").getByText("Big on the left").waitFor();
     await page.mouse.up();
-    await page.waitForTimeout(500);
-    let stored = await storedDesk(db);
+    let stored = await storedDeskWhen(db, desk => desk.preset === "main-left");
     assert.equal(stored.preset, "main-left");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-103", "DEMO-101", "DEMO-102"]);
     const big = await page.locator('[data-desk-pane="1:DEMO-103"]').boundingBox();
@@ -85,8 +82,7 @@ test("snap: with three, the left edge makes the dragged pane the big one; with f
     await page.mouse.move(slot.x + slot.width / 2, slot.y + slot.height / 2, { steps: 4 });
     await page.locator("[data-snap-overlay]").getByText("Bottom right corner, with the big one on top").waitFor();
     await page.mouse.up();
-    await page.waitForTimeout(500);
-    stored = await storedDesk(db);
+    stored = await storedDeskWhen(db, desk => desk.preset === "main-top");
     assert.equal(stored.preset, "main-top");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-103", "DEMO-102", "DEMO-101"]);
 
@@ -96,8 +92,7 @@ test("snap: with three, the left edge makes the dragged pane the big one; with f
     await dragTo(page, "DEMO-101", grid.x + grid.width - 15, grid.y + grid.height - 15);
     await page.locator("[data-snap-overlay]").getByText("Bottom right corner").waitFor();
     await page.mouse.up();
-    await page.waitForTimeout(500);
-    stored = await storedDesk(db);
+    stored = await storedDeskWhen(db, desk => desk.panes.at(-1)?.key === "DEMO-101");
     assert.equal(stored.preset, "quad");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-102", "DEMO-103", "DEMO-104", "DEMO-101"]);
     assert.deepEqual(await onScreen(page), ["DEMO-102", "DEMO-103", "DEMO-104", "DEMO-101"]);
@@ -131,8 +126,7 @@ test("snap: over the middle of another pane they swap, and the moved pane keeps 
     await dragTo(page, "DEMO-101", target.x + target.width / 2, target.y + target.height / 2);
     await page.locator("[data-snap-overlay]").getByText("In place of DEMO-103").waitFor();
     await page.mouse.up();
-    await page.waitForTimeout(500);
-    assert.deepEqual((await storedDesk(db)).panes.map(p => p.key), ["DEMO-103", "DEMO-102", "DEMO-101"]);
+    assert.deepEqual((await storedDeskWhen(db, desk => desk.panes[0]?.key === "DEMO-103")).panes.map(p => p.key), ["DEMO-103", "DEMO-102", "DEMO-101"]);
     const moved = await page.locator('[data-desk-pane="1:DEMO-103"]').boundingBox();
     assert.ok(moved.height > grid.height - 4, "DEMO-103 is the big one now");
     assert.deepEqual(await scrollTops(), scrolled, "every pane kept its scroll");
@@ -153,6 +147,8 @@ test("snap by keyboard: Space picks up, arrows say each place, Enter drops, the 
     assert.deepEqual(await onScreen(page), ["DEMO-102", "DEMO-101"]);
     assert.equal(await live(page), "DEMO-101 dropped: right half");
     await page.waitForFunction(() => document.activeElement?.getAttribute("data-snap-grip") === "1:DEMO-101");
+    // The drop saved first, so the wait after Esc below proves the cancel saved nothing over it.
+    await storedDeskWhen(db, desk => desk.panes[0]?.key === "DEMO-102");
 
     // Space again, around to the top half, then Esc: back where it was.
     await page.keyboard.press("Space");
@@ -178,8 +174,7 @@ test("snap from the pane menu (Move to) and with Alt+Shift+arrows, which never g
     await page.getByRole("button", { name: "More actions on DEMO-101" }).click();
     await page.getByRole("menuitem", { name: "Move to" }).click();
     await page.getByRole("menuitem", { name: "Bottom half" }).click();
-    await page.waitForTimeout(500);
-    let stored = await storedDesk(db);
+    let stored = await storedDeskWhen(db, desk => desk.preset === "rows-2");
     assert.equal(stored.preset, "rows-2");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-102", "DEMO-101"]);
     assert.equal(await live(page), "DEMO-101 moved: bottom half");
@@ -188,25 +183,23 @@ test("snap from the pane menu (Move to) and with Alt+Shift+arrows, which never g
     await page.getByRole("button", { name: "More actions on DEMO-101" }).click();
     await page.getByRole("menuitem", { name: "Move to" }).click();
     await page.getByRole("menuitem", { name: "Swap with DEMO-102" }).click();
-    await page.waitForTimeout(500);
-    assert.deepEqual((await storedDesk(db)).panes.map(p => p.key), ["DEMO-101", "DEMO-102"]);
+    assert.deepEqual((await storedDeskWhen(db, desk => desk.panes[0]?.key === "DEMO-101")).panes.map(p => p.key), ["DEMO-101", "DEMO-102"]);
 
     // The second pane focused, Alt+Shift+← sends it to the left half; the page stays.
-    await page.getByRole("menu").waitFor({ state: "detached" });
+    // Both the menu and its "Move to" submenu gone (they close together, one may linger a moment).
+    await page.waitForFunction(() => !document.querySelector('[role="menu"]'));
     await page.locator("body").click({ position: { x: 5, y: 5 } });
     await page.keyboard.press("2");
     await page.locator('[data-desk-pane="1:DEMO-102"][aria-current="true"]').waitFor();
     await page.keyboard.press("Alt+Shift+ArrowLeft");
-    await page.waitForTimeout(500);
+    stored = await storedDeskWhen(db, desk => desk.preset === "cols-2");
     assert.equal(new URL(page.url()).pathname, "/issues/desk");
-    stored = await storedDesk(db);
     assert.equal(stored.preset, "cols-2");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-102", "DEMO-101"]);
     assert.equal(await live(page), "DEMO-102 moved: left half");
     // Still the focused one: Alt+Shift+↓ sends it to the bottom.
     await page.keyboard.press("Alt+Shift+ArrowDown");
-    await page.waitForTimeout(500);
-    stored = await storedDesk(db);
+    stored = await storedDeskWhen(db, desk => desk.preset === "rows-2");
     assert.equal(stored.preset, "rows-2");
     assert.deepEqual(stored.panes.map(p => p.key), ["DEMO-101", "DEMO-102"]);
   }));

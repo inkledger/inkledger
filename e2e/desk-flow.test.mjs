@@ -4,15 +4,16 @@
 // from a list or the board; several picked in Issues opened together.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, storedDeskWhen, withApp } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
 const seedDesk = (keys, preset) => db =>
   db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(layout(keys, preset)));
-const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
-/** The stored desk's slots: each issue's key, "_" for an empty slot. */
-const storedShape = async db => (await storedDesk(db))?.panes.map(p => (p.empty ? "_" : p.key)) ?? [];
+/** A desk's slots: each issue's key, "_" for an empty slot. */
+const shapeOf = desk => desk.panes.map(p => (p.empty ? "_" : p.key));
+/** The stored desk's slots once they are `want` (or the wait is over): the caller asserts them. */
+const storedShape = (db, want) => storedDeskWhen(db, desk => JSON.stringify(shapeOf(desk)) === JSON.stringify(want)).then(desk => (desk ? shapeOf(desk) : []));
 /** The slots on screen in reading order (top to bottom, then left to right). */
 const onScreen = page =>
   page.locator("section[data-desk-pane]:visible").evaluateAll(els =>
@@ -101,8 +102,9 @@ test("desk flow: the title's grip dragged to the right edge puts the issue on th
     await onDesk(page);
     await page.locator('[data-desk-pane="1:DEMO-101"]').getByText("Test task number 1").first().waitFor();
     assert.deepEqual(await onScreen(page), ["_", "DEMO-101"]);
-    assert.deepEqual(await storedShape(db), ["_", "DEMO-101"]);
-    assert.equal((await storedDesk(db)).preset, "cols-2");
+    const placed = await storedDeskWhen(db, desk => desk.panes.length === 2);
+    assert.deepEqual(shapeOf(placed), ["_", "DEMO-101"]);
+    assert.equal(placed.preset, "cols-2");
 
     // The empty slot: its search opens another issue in its place.
     const slot = page.getByRole("region", { name: "Open an issue here" });
@@ -112,8 +114,7 @@ test("desk flow: the title's grip dragged to the right edge puts the issue on th
     await page.locator('[data-desk-pane="1:DEMO-103"]').waitFor();
     assert.deepEqual(await onScreen(page), ["DEMO-103", "DEMO-101"]);
     assert.equal(await page.locator("[data-empty-slot]").count(), 0);
-    await page.waitForTimeout(500);
-    assert.deepEqual(await storedShape(db), ["DEMO-103", "DEMO-101"]);
+    assert.deepEqual(await storedShape(db, ["DEMO-103", "DEMO-101"]), ["DEMO-103", "DEMO-101"]);
   }));
 
 test("desk flow: Alt+Shift+→ on an issue page, then the Layout button's slots; axe clean with the popover open", () =>
@@ -126,7 +127,7 @@ test("desk flow: Alt+Shift+→ on an issue page, then the Layout button's slots;
     await page.keyboard.press("Alt+Shift+ArrowRight");
     await onDesk(page);
     await page.locator('[data-desk-pane="1:DEMO-101"]').waitFor();
-    assert.deepEqual(await storedShape(db), ["DEMO-102", "DEMO-101"]);
+    assert.deepEqual(await storedShape(db, ["DEMO-102", "DEMO-101"]), ["DEMO-102", "DEMO-101"]);
 
     await openIssue(page, base, "DEMO-103", "Test task number 3");
     await page.getByRole("button", { name: "Layout: open DEMO-103 on the desk" }).click();
@@ -145,9 +146,9 @@ test("desk flow: Alt+Shift+→ on an issue page, then the Layout button's slots;
     await slots.getByRole("button", { name: "big on the left (Large on the left)" }).click();
     await onDesk(page);
     await page.locator('[data-desk-pane="1:DEMO-103"]').waitFor();
-    const stored = await storedDesk(db);
+    const stored = await storedDeskWhen(db, desk => desk.preset === "main-left" && desk.panes[0]?.key === "DEMO-103");
     assert.equal(stored.preset, "main-left");
-    assert.deepEqual(await storedShape(db), ["DEMO-103", "DEMO-102", "DEMO-101"]);
+    assert.deepEqual(shapeOf(stored), ["DEMO-103", "DEMO-102", "DEMO-101"]);
   }));
 
 test("desk flow: Shift-click adds from a list (toast with the count), opens two side by side from an issue page, fills an empty slot on the desk", () =>
@@ -167,7 +168,7 @@ test("desk flow: Shift-click adds from a list (toast with the count), opens two 
     await onDesk(page);
     await page.locator('[data-desk-pane="1:SHOP-7"]').waitFor();
     assert.deepEqual(await onScreen(page), ["DEMO-101", "SHOP-7"]);
-    assert.deepEqual((await storedDesk(db)).parked.map(p => p.key), ["DEMO-102"]);
+    assert.deepEqual((await storedDeskWhen(db, desk => desk.parked.length > 0)).parked.map(p => p.key), ["DEMO-102"]);
 
     // On the desk: a layout with room for one more keeps an empty slot; Shift-click fills it.
     await chooseLayout(page, "Large on the left");
@@ -186,7 +187,7 @@ test("desk flow: a row dragged onto the sidebar's Desk; a board card carries the
     const desk = page.getByRole("link", { name: /^Desk/ }).first();
     await link.dragTo(desk);
     await page.getByText("DEMO-105 added to the desk (1/6)").waitFor();
-    assert.deepEqual(await storedShape(db), ["DEMO-105"]);
+    assert.deepEqual(await storedShape(db, ["DEMO-105"]), ["DEMO-105"]);
 
     // A board card's drag carries the issue (beside the board's own types).
     await page.goto(base + "/board");
@@ -221,10 +222,9 @@ test("desk flow: a row dragged onto the sidebar's Desk; a board card carries the
     await page.evaluate(() => window.__drop());
     await page.locator('[data-desk-pane="1:DEMO-107"]').waitFor();
     await page.locator("[data-snap-overlay]").waitFor({ state: "detached" });
-    await page.waitForTimeout(500);
-    const stored = await storedDesk(db);
+    const stored = await storedDeskWhen(db, desk => desk.preset === "main-right" && desk.panes.length === 3);
     assert.equal(stored.preset, "main-right");
-    assert.deepEqual(await storedShape(db), ["DEMO-107", "DEMO-105", "DEMO-106"]);
+    assert.deepEqual(shapeOf(stored), ["DEMO-107", "DEMO-105", "DEMO-106"]);
   }));
 
 test("desk flow: x picks rows in Issues, Open on desk opens them together; seven can't; a full desk parks one for a seventh", () =>
@@ -247,7 +247,7 @@ test("desk flow: x picks rows in Issues, Open on desk opens them together; seven
     await onDesk(page);
     await page.locator("section[data-desk-pane]").nth(2).waitFor();
     assert.equal((await onScreen(page)).length, 3);
-    assert.equal((await storedDesk(db)).preset, "main-left");
+    assert.equal((await storedDeskWhen(db, desk => desk.panes.length === 3)).preset, "main-left");
 
     // Seven picked: the button says why it can't.
     await page.goto(base + "/issues");
@@ -288,7 +288,7 @@ test("desk flow on a phone: a long press on the title opens the places in a shee
     assert.ok(over <= 0, `no sideways scroll (${over}px)`);
     await sheet.getByRole("button", { name: "left half (Side by side)" }).click();
     await onDesk(page);
-    assert.deepEqual(await storedShape(db), ["DEMO-101", "_"]);
+    assert.deepEqual(await storedShape(db, ["DEMO-101", "_"]), ["DEMO-101", "_"]);
     // The phone shows the issues alone: one tab, no empty slot.
     await page.getByRole("tab", { name: "DEMO-101" }).waitFor();
     assert.equal(await page.locator("[data-empty-slot]").count(), 0);
@@ -324,7 +324,7 @@ test("desk flow: an empty slot is named, stays inside its place with a long titl
     }
     await slot.getByRole("button", { name: "Close this empty slot" }).click();
     await slot.waitFor({ state: "detached" });
-    await page.waitForTimeout(500);
-    assert.deepEqual(await storedShape(db), ["DEMO-101"]);
-    assert.equal((await storedDesk(db)).preset, "single");
+    const stored = await storedDeskWhen(db, desk => desk.panes.length === 1);
+    assert.deepEqual(shapeOf(stored), ["DEMO-101"]);
+    assert.equal(stored.preset, "single");
   }));

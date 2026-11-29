@@ -379,6 +379,27 @@ export const untilLive = p =>
     .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout: 15_000 })
     .catch(() => {});
 
+/**
+ * Reads `read()` until `ok(value)` holds or `timeout` ms pass, and resolves the last value read: the
+ * caller asserts on it as before, so a timeout fails there, saying what differs. For state the app
+ * writes in its own time (a save after the one in flight), instead of a guessed wait.
+ */
+export async function until(read, ok, { timeout = 20_000 } = {}) {
+  const end = Date.now() + timeout;
+  let value = await read();
+  while (!(await ok(value)) && Date.now() < end) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    value = await read();
+  }
+  return value;
+}
+
+/** The current desk as stored (null while there is none). */
+export const storedDesk = async db => JSON.parse((await db.q("SELECT layout FROM desks WHERE user_id = 1 AND name IS NULL"))[0]?.layout ?? "null");
+
+/** The stored desk once `ok(desk)` holds: saves go one at a time (useDesk), the last lands after the ones before it. */
+export const storedDeskWhen = (db, ok, opts) => until(() => storedDesk(db), desk => desk !== null && ok(desk), opts);
+
 /** Runs `body` against a fresh app (see `start`), then asserts no page errors and stops it. */
 export async function withApp(opts, body) {
   const app = await start(opts);
