@@ -2,18 +2,23 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, layerChip, openPlanner, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
 
-/** At least `expected` rows (exactly 0 when expected is 0), or the test fails: a timeout is never an answer. */
-async function waitForCount(db, table, expected) {
-  for (let i = 0; i < 200; i++) {
-    const [row] = await db.q(`SELECT count(*)::int AS n FROM ${table}`);
-    if (expected === 0 ? row.n === 0 : row.n >= expected) return row.n;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`${table}: expected ${expected === 0 ? "no rows" : `at least ${expected}`}`);
-}
+/**
+ * No API request of the page in flight but the event stream (/api/events, open as long as the page is):
+ * what was sent has its answer. The kit's apiIdle counts that stream too, so on a page that opens it, it
+ * only gives up after its timeout.
+ */
+const apiQuiet = page => until(() => [...(page.__apiInFlight ?? [])].filter(r => !new URL(r.url()).pathname.startsWith("/api/events")).length, n => n === 0);
+
+/** The rows of `table` once there are at least `expected` (none when expected is 0): the caller asserts on the count. */
+const waitForCount = (db, table, expected) =>
+  until(async () => (await db.q(`SELECT count(*)::int AS n FROM ${table}`))[0].n, n => (expected === 0 ? n === 0 : n >= expected));
+
+/** The Dashboard's presented layout, stored on its first read with FlowMap on (the caller reads it next). */
+const descriptorStored = db =>
+  until(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n, n => n > 0, { timeout: 5_000 });
 
 test("FlowMap is opt-in, exports only aggregates and deletes all derived data", { timeout: 120_000 }, async () => {
   await withApp({}, async ({ page, base, db }) => {
@@ -30,8 +35,9 @@ test("FlowMap is opt-in, exports only aggregates and deletes all derived data", 
     await dashboardCollects();
     await page.getByRole("button", { name: "Customize dashboard", exact: true }).click();
     await page.keyboard.press("Escape");
-    // A presentation change restarts it (the held clicks go to the new one): leave only with one running.
-    await page.waitForTimeout(1_300);
+    // A presentation change restarts it (the held clicks go to the new one): with no answer still on its way
+    // that could bring one, leave only with one running.
+    await apiQuiet(page);
     await dashboardCollects();
     // Leave inside the app, as a person does: the dashboard's collection ends with the page alive and sends
     // its events. A full load away (page.goto) would leave them to unload beacons, which Chromium may drop.
@@ -41,8 +47,7 @@ test("FlowMap is opt-in, exports only aggregates and deletes all derived data", 
     });
     await page.waitForFunction(() => !(document.documentElement.getAttribute("data-flowmap") ?? "").split(" ").includes("dashboard"));
     const clicked = async () => (await db.q("SELECT count(*)::int AS n FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload LIKE '%\"controlId\":\"dashboard.customize.open\"%'"))[0].n;
-    for (let i = 0; i < 200 && await clicked() === 0; i++) await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal(await clicked(), 1, "the real collector recorded the allowlisted click");
+    assert.equal(await until(clicked, n => n > 0), 1, "the real collector recorded the allowlisted click");
     await updatePeriods(page);
     // The usage map of the period shown: downloaded at once, no picture put on the page.
     const downloaded = page.waitForEvent("download");
@@ -82,7 +87,7 @@ async function seedPlannerEvidence(db, page, base, steps = EXPECTATION_STEPS) {
   const presented = page.waitForResponse(response => response.url().includes("workspace.get"));
   await page.goto(base + "/");
   await presented;
-  for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
+  await descriptorStored(db);
   const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
   const descriptor = JSON.parse(stored.descriptor);
   for (let index = 0; index < 15; index++) {
@@ -236,7 +241,7 @@ test("Adaptation review compares successful outcomes without claiming causality"
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
     // The Dashboard stores its presented layout on its first read (FlowMap is on).
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
+    await descriptorStored(db);
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
     const descriptor = JSON.parse(stored.descriptor);
     const scope = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -280,7 +285,7 @@ test("Each page's use over time: one period per choice of the Use layer, the new
     seed: db => db.q("INSERT INTO workspace_flow_settings (user_id, enabled, updated_at) VALUES (1, true, ?)", Date.now()),
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
+    await descriptorStored(db);
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
     const descriptor = JSON.parse(stored.descriptor);
     const scope = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -313,7 +318,7 @@ test("The Use layer lays the chosen period over the editor's blocks: tint, dots 
     seed: db => db.q("INSERT INTO workspace_flow_settings (user_id, enabled, updated_at) VALUES (1, true, ?)", Date.now()),
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
+    await descriptorStored(db);
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
     const descriptor = JSON.parse(stored.descriptor);
     const scope = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -422,8 +427,7 @@ test("Clicks across the Dashboard count: the period, the quick actions and their
     await page.locator('a[href="/settings"]').first().click();
     await page.waitForURL(/\/settings/);
     const counted = async () => (await db.q("SELECT DISTINCT payload::json->>'controlId' AS id FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload::json->>'kind' = 'control.activate'")).map(row => row.id).sort();
-    for (let i = 0; i < 80 && (await counted()).length < 4; i++) await new Promise(resolve => setTimeout(resolve, 100));
-    assert.deepEqual(await counted(), ["dashboard.logTime", "dashboard.period.day", "dashboard.period.week", "dashboard.quickLog.cancel"]);
+    assert.deepEqual(await until(counted, ids => ids.length >= 4, { timeout: 8_000 }), ["dashboard.logTime", "dashboard.period.day", "dashboard.period.week", "dashboard.quickLog.cancel"]);
   }));
 
 test("Clicks made while FlowMap was off never count, not even once it is turned on in the same tab", { timeout: 120_000 }, () =>
@@ -444,6 +448,5 @@ test("Clicks made while FlowMap was off never count, not even once it is turned 
     await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
     await go("/settings");
     const counted = async () => (await db.q("SELECT DISTINCT payload::json->>'controlId' AS id FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload::json->>'kind' = 'control.activate'")).map(row => row.id).sort();
-    for (let i = 0; i < 80 && (await counted()).length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
-    assert.deepEqual(await counted(), ["dashboard.logTime", "dashboard.quickLog.cancel"]);
+    assert.deepEqual(await until(counted, ids => ids.length >= 2, { timeout: 8_000 }), ["dashboard.logTime", "dashboard.quickLog.cancel"]);
   }));
