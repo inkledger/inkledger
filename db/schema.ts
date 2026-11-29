@@ -2340,6 +2340,7 @@ export const chatMessages = pgTable(
   },
   (t) => [
     index("idx_chat_messages_thread").on(t.threadId, t.id),
+    index("idx_chat_messages_reply_to").on(t.replyToId),
     uniqueIndex("uq_chat_messages_nonce").on(t.authorId, t.clientNonce),
     check("chat_messages_kind", sql`${t.kind} IN ('text', 'system')`),
     check("chat_messages_body", sql`length(${t.body}) <= 10000`),
@@ -2375,6 +2376,7 @@ export const chatFiles = pgTable(
   (t) => [
     index("idx_chat_files_thread").on(t.threadId),
     index("idx_chat_files_message").on(t.messageId),
+    index("idx_chat_files_uploader").on(t.uploaderId),
     check("chat_files_name", sql`length(${t.name}) BETWEEN 1 AND 200`),
   ],
 );
