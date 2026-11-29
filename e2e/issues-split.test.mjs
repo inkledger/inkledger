@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, TAB, withApp } from "./harness.mjs";
+import { AXE, TAB, painted, withApp } from "./harness.mjs";
 import { seedDense } from "./fixtures/dense.mjs";
 import { LOOKS, lookName, scanLayout } from "./visual-sweep.mjs";
 
@@ -11,6 +11,49 @@ import { LOOKS, lookName, scanLayout } from "./visual-sweep.mjs";
 // (timer, actions) while the middle scrolls sideways. Its header stays under the bars while the rows scroll.
 
 const previewWidth = page => page.locator("[data-issues-preview]").evaluate(el => el.getBoundingClientRect().width);
+
+/**
+ * The split as drawn, read in one frame: the preview's and the list's widths, the list's least width
+ * (`--list-min`) and the handle's limits.
+ */
+const readSplit = page =>
+  page.evaluate(() => {
+    const host = document.querySelector("[data-list-min-host]");
+    const handle = document.querySelector("[role=separator][aria-controls=issues-preview]");
+    return {
+      preview: document.querySelector("[data-issues-preview]").getBoundingClientRect().width,
+      list: document.querySelector("section[data-workspace-anchor='issues.catalog']").getBoundingClientRect().width,
+      listMin: parseFloat(host.style.getPropertyValue("--list-min")),
+      max: Number(handle.getAttribute("aria-valuemax")),
+    };
+  });
+
+/**
+ * The split has stopped changing: the same widths and limits for three frames running. A new width settles
+ * over a few frames — the list's columns are measured again once it narrows (useStickyTable), which can raise
+ * its least width, and the grid's track then clamps the preview to it — and a loaded machine takes longer.
+ */
+const splitSettled = page =>
+  page.evaluate(() => new Promise(done => {
+    const host = document.querySelector("[data-list-min-host]");
+    const handle = document.querySelector("[role=separator][aria-controls=issues-preview]");
+    const read = () => [
+      document.querySelector("[data-issues-preview]").getBoundingClientRect().width,
+      document.querySelector("section[data-workspace-anchor='issues.catalog']").getBoundingClientRect().width,
+      host.style.getPropertyValue("--list-min"),
+      handle.getAttribute("aria-valuemax"),
+      handle.getAttribute("aria-valuenow"),
+    ].join();
+    let last = "", same = 0, frames = 0;
+    const tick = () => {
+      const now = read();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      // Never settling is the assertions' to report (at most 240 frames).
+      if (same >= 3 || ++frames > 240) done(); else requestAnimationFrame(tick);
+    };
+    tick();
+  }));
 
 test("issues: the preview is resized on its edge and keeps its width", { timeout: 180_000 }, () =>
   withApp({ viewport: { width: 1440, height: 900 } }, async ({ page, base }) => {
@@ -28,7 +71,8 @@ test("issues: the preview is resized on its edge and keeps its width", { timeout
     await page.mouse.down();
     for (let i = 1; i <= 6; i++) await page.mouse.move(box.x + box.width / 2 - i * 20, y);
     await page.mouse.up();
-    await page.waitForTimeout(100);
+    // Let go: the width is set at once, the handle's value once its observer has seen the pane (next frame).
+    await painted(page);
     const dragged = await previewWidth(page);
     assert.ok(Math.abs(dragged - (before + 120)) <= 2, `dragged to ${dragged}, expected ${before + 120}`);
     assert.equal(Number(await handle.getAttribute("aria-valuenow")), Math.round(dragged));
@@ -40,13 +84,18 @@ test("issues: the preview is resized on its edge and keeps its width", { timeout
     await page.mouse.move(grab.x + grab.width / 2, grab.y + grab.height / 2);
     await page.mouse.down();
     await page.mouse.up();
-    await page.waitForTimeout(150);
+    // A scroll would come with the focus or the pane's observer, before the next frames are drawn.
+    await painted(page);
     assert.equal(await page.evaluate(() => document.getElementById("main").scrollTop), scrolled, "grabbing the edge never scrolls the page");
     await page.evaluate(() => document.getElementById("main").scrollTo(0, 0));
 
     // Kept after a reload.
     await page.reload();
     await handle.waitFor();
+    // The list's rows in (it is busy until its answer): its least width is measured from them (useStickyTable),
+    // and End below goes only as far as that leaves the list. Pressed before, it went as far as 480 px.
+    await page.locator("section[data-workspace-anchor='issues.catalog'] .sticky-table tbody tr").first().waitFor();
+    await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
     assert.ok(Math.abs((await previewWidth(page)) - dragged) <= 1, "the width survives a reload");
 
     // Keys: → narrows by 16 px, Shift+← widens by 64, Home to 320, End to the largest (the list keeps 480).
@@ -58,19 +107,20 @@ test("issues: the preview is resized on its edge and keeps its width", { timeout
     await page.keyboard.press("Home");
     assert.equal(Math.round(await previewWidth(page)), 320, "Home: its smallest");
     await page.keyboard.press("End");
-    const widest = await previewWidth(page);
-    assert.equal(Math.round(widest), Number(await handle.getAttribute("aria-valuemax")));
-    const list = await page.locator("section[data-workspace-anchor='issues.catalog']").evaluate(el => el.getBoundingClientRect().width);
+    // Read once the split has settled: the list, narrowed, is measured again and its least width can grow.
+    await splitSettled(page);
+    const { preview: widest, list, listMin, max } = await readSplit(page);
+    assert.equal(Math.round(widest), max);
     assert.ok(list >= 480 - 1, `the list keeps 480 px (${list})`);
     assert.ok(widest <= 1440 * 0.6 + 1, "at most 60% of the window");
     // At its widest the list keeps its least width (the row's name frozen, one column scrolling beside it):
     // scrolled to the end, every row's key is still there, not under anything.
-    const listMin = await page.locator("[data-list-min-host]").evaluate(el => parseFloat(el.style.getPropertyValue("--list-min")));
     assert.ok(listMin > 480 ? list >= listMin - 1 : true, `the list keeps its table's least width (${list} < ${listMin})`);
     const main = page.locator(".sticky-table").last();
     assert.equal(await main.getAttribute("data-sticky"), "", "the row's name stays frozen");
     await main.locator("[data-slot=table-container]").evaluate(s => (s.scrollLeft = s.scrollWidth));
-    await page.waitForTimeout(200);
+    // The other groups follow on the scroll event, drawn by the next frames.
+    await painted(page);
     const hidden = await main.evaluate(w =>
       [...w.querySelectorAll("table[data-slot=table] tbody tr")]
         .map(tr => tr.cells[2])
