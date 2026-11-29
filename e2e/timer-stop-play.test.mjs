@@ -5,7 +5,7 @@
 // right there.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nearMidnight, startTimer, withApp } from "./harness.mjs";
+import { nearMidnight, startTimer, until, withApp } from "./harness.mjs";
 
 const MINUTE = 60_000;
 // Time kept here (a GitHub connection): logged with no tracker to write to, as a read-only test server must.
@@ -31,24 +31,26 @@ const seed = async db => {
   );
 };
 
-/** Early in a minute: the stop's block ends on that minute, before the Play (rounded down). */
-async function earlyInMinute() {
-  const s = new Date().getSeconds();
-  if (s > 10) await new Promise(r => setTimeout(r, (62 - s) * 1000));
-}
-
 async function stopOnTimeline(page, base) {
   await page.goto(`${base}/`);
   await page.getByRole("button", { name: `Pause timer ${KEY}` }).first().waitFor();
-  await earlyInMinute();
   await page.getByRole("button", { name: `Stop and log time on ${KEY}` }).first().click();
   const dialog = page.getByRole("dialog", { name: `Log time on ${KEY}` });
   await dialog.waitFor();
   return dialog;
 }
 
-/** A pause long enough to show a slide (seconds), well under the minute that is asked about. */
-const pause = () => new Promise(r => setTimeout(r, 2_000));
+/**
+ * A pause long enough to show a slide (seconds), well under the minute that is asked about: the stop
+ * moved two seconds into the past, as if the Play came two seconds after it, instead of waiting for them.
+ * What the timer counted moves with it, so where it began stays the same.
+ */
+const PAUSE_S = 2;
+const pausedEarlier = async db => {
+  await db.q("UPDATE timers SET paused_at = paused_at - ?::bigint * 1000, accumulated_seconds = accumulated_seconds - ? WHERE issue_key = ? AND state = 'paused'", PAUSE_S, PAUSE_S, KEY);
+  // Its run ended at the stop too.
+  await db.q("UPDATE timer_runs SET ended_at = ended_at - ?::bigint * 1000 WHERE issue_key = ? AND ended_at IS NOT NULL", PAUSE_S, KEY);
+};
 
 test("stop, Later, Play again: the block keeps its start", { skip: nearMidnight(5 * MINUTE, 25 * MINUTE), timeout: 300_000 }, async () => {
   started = Date.now() - 20 * MINUTE;
@@ -56,7 +58,9 @@ test("stop, Later, Play again: the block keeps its start", { skip: nearMidnight(
     const dialog = await stopOnTimeline(page, base);
     await dialog.getByRole("button", { name: "Later" }).click();
     await dialog.waitFor({ state: "detached" });
-    await pause();
+    const [stopped] = await until(() => db.q("SELECT state FROM timers WHERE issue_key = ?", KEY), ([r]) => r?.state === "paused", { timeout: 5_000 });
+    assert.equal(stopped.state, "paused");
+    await pausedEarlier(db);
     // Stopped and kept (Later): its own control resumes it.
     await page.getByRole("button", { name: `Resume timer ${KEY}` }).first().click();
     await page.getByRole("button", { name: `Pause timer ${KEY}` }).first().waitFor();
@@ -74,8 +78,12 @@ test("stop, Log, Play again: the new block starts where the logged one ends", { 
     const dialog = await stopOnTimeline(page, base);
     await dialog.getByRole("button", { name: "Log", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
+    const [logged] = await until(() => db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = ?", KEY), rows => rows.length > 0, { timeout: 5_000 });
+    assert.ok(logged, "logged");
+    // Logged on whole minutes, its end may be the next minute, still ahead: the block, as long as logged,
+    // moved to end a pause before now, as if that much time went by before the Play, instead of waiting.
+    await db.q("UPDATE worklogs SET started = ?::bigint - time_spent_seconds * 1000 WHERE issue_key = ?", Date.now() - PAUSE_S * 1000, KEY);
     const [w] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = ?", KEY);
-    await pause();
     await page.goto(`${base}/issues`);
     await startTimer(page, KEY);
     const [t] = await db.q("SELECT started_at FROM timers WHERE issue_key = ?", KEY);

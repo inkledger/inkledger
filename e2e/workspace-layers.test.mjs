@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AXE, withApp } from "./harness.mjs";
+import { AXE, until, withApp } from "./harness.mjs";
 
 const DAY = 86_400_000;
 const SCOPE = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -16,7 +16,7 @@ const point = (controlId, anchorId, uses, cells = grid(), modalities = { pointer
 
 async function presentedDescriptor(db, page, base) {
   await page.goto(base + "/");
-  for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n === 0; i++) await new Promise(r => setTimeout(r, 100));
+  await until(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'dashboard'"))[0].n, n => n > 0, { timeout: 5_000 });
   const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
   return JSON.parse(stored.descriptor);
 }

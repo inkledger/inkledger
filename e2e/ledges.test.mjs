@@ -8,9 +8,59 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, start } from "./harness.mjs";
+import { ENGINE, apiIdle, painted, start, until, untilLive } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
+
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
+}
+
+/** A page the harness did not open (another context): its API requests in flight, for apiIdle. */
+function tracked(page) {
+  page.__apiInFlight = new Set();
+  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
+  return page;
+}
 
 const KEY = generateKeyPairSync("ed25519");
 const PEM = KEY.publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -36,12 +86,9 @@ async function fresh(page) {
     return t ? JSON.parse(t) : { round: 0 };
   };
   const from = (await read()).round;
-  for (let i = 0; i < 80; i++) {
-    const m = await read();
-    if (m.round >= from + 2) return m;
-    await page.waitForTimeout(250);
-  }
-  throw new Error("no fresh answer");
+  const m = await until(read, answer => answer.round >= from + 2, { timeout: 20_000 });
+  if (m.round < from + 2) throw new Error("no fresh answer");
+  return m;
 }
 
 /** Frame gaps and long tasks on the page's thread from now on. */
@@ -102,7 +149,7 @@ test("page.info and page.ledges on the real pages, a dense Board included", { ti
     log.engine = ENGINE;
     await page.goto(app.base + "/");
     await page.locator("main h1").first().waitFor();
-    await page.waitForTimeout(800);
+    await atRest(page);
     await watchThread(page);
     const dash = await fresh(page);
     const logTime = page.getByRole("button", { name: "Log time" }).first();
@@ -115,7 +162,7 @@ test("page.info and page.ledges on the real pages, a dense Board included", { ti
     await page.goto(app.base + "/board");
     const cards = page.locator("[draggable=true]");
     await cards.first().waitFor();
-    await page.waitForTimeout(800);
+    await atRest(page);
     await watchThread(page);
     const board = await fresh(page);
     // Idle: the version holds (answered from what was read)?
@@ -141,10 +188,10 @@ test("page.info and page.ledges on the real pages, a dense Board included", { ti
 
     // DPR 2, same account: the same rect within 1 px.
     const ctx2 = await page.context().browser().newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, storageState: await page.context().storageState() });
-    const page2 = await ctx2.newPage();
+    const page2 = tracked(await ctx2.newPage());
     await page2.goto(app.base + "/");
     await page2.locator("main h1").first().waitFor();
-    await page2.waitForTimeout(800);
+    await atRest(page2);
     const dash2 = await fresh(page2);
     log.dpr2 = { logTimeOff: await offBy(page2, dash2.info, page2.getByRole("button", { name: "Log time" }).first(), "control") };
     await ctx2.close();

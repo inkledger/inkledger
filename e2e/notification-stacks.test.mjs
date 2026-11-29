@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 
 // The bell leads to the notifications page, which groups a burst on one issue into one row (its newest
 // leads, the rest open in place, done in one call) and filters by category.
@@ -30,6 +30,6 @@ test("notifications: a group per issue, opened and done at once; one category at
     await main.getByRole("radio", { name: "All 4" }).click();
     // Done in one call.
     await main.getByRole("button", { name: "Done: all 3 on DEMO-101" }).click();
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM notifications WHERE dismissed_at IS NULL"))[0].n !== 1; i++) await page.waitForTimeout(100);
+    await until(async () => (await db.q("SELECT count(*)::int AS n FROM notifications WHERE dismissed_at IS NULL"))[0].n, n => n === 1, { timeout: 5_000 });
     assert.equal((await db.q("SELECT count(*)::int AS n FROM notifications WHERE dismissed_at IS NULL"))[0].n, 1, "only DEMO-102's left");
   }));

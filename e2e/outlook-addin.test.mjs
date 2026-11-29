@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { start } from "./harness.mjs";
+import { apiIdle, start, until } from "./harness.mjs";
 
 const KEY = "ikl_ol_" + "k".repeat(43);
 
@@ -47,7 +47,7 @@ const OFFICE = `
     },
     MailboxEnums: { RestVersion: { v2_0: "v2.0" } },
     EventType: { ItemChanged: "olkItemSelectedChanged" },
-    onReady: ready => setTimeout(ready, 10),
+    onReady: ready => Promise.resolve().then(ready),
   };
 `;
 
@@ -137,7 +137,7 @@ test("the task pane: key once, pin to an issue and a TODO, where it is pinned, t
     await page.getByRole("button", { name: "Copy link" }).click();
     await page.getByText(/^Link copied/).waitFor();
     assert.equal(await page.locator("#clip").inputValue(), `[✉ Kick-off notes](https://outlook.office.com/mail/deeplink/read/${encodeURIComponent("AAMkAGI2T-EST_2AAA=")})`);
-    for (let i = 0; i < 50 && (await db.q("SELECT count(*)::int AS n FROM mails"))[0].n < 2; i++) await page.waitForTimeout(100);
+    await until(async () => (await db.q("SELECT count(*)::int AS n FROM mails"))[0].n, n => n >= 2, { timeout: 5_000 });
     assert.deepEqual(await db.q("SELECT subject FROM mails ORDER BY id"), [{ subject: "Budget 2027" }, { subject: "Kick-off notes" }]);
 
     // No mail selected (several, or none): nothing to pin.
@@ -235,7 +235,7 @@ test("a pin made before the pane knows the copy setting still sends the copy", a
     await page.getByRole("button", { name: "Add TODO" }).click();
     await pinned;
     release();
-    for (let i = 0; i < 50 && !(await db.q("SELECT 1 FROM mail_copies")).length; i++) await page.waitForTimeout(100);
+    await until(() => db.q("SELECT 1 FROM mail_copies"), rows => rows.length > 0, { timeout: 5_000 });
     assert.deepEqual(await db.q("SELECT c.source, c.mode FROM mail_copies c"), [{ source: "addin", mode: "body" }]);
   } finally {
     await app.stop();
@@ -283,7 +283,10 @@ test("a pin's copy is of the mail pinned, even when the pane moved on before the
     const settled = page.waitForResponse(response => response.url().includes("/api/outlook/me"));
     release();
     await settled;
-    await page.waitForLoadState("networkidle");
+    // The pane's decision, as it shows it: Outlook can no longer read the pinned mail, the server makes its copy.
+    await page.getByTestId("copy-unsupported").waitFor();
+    await apiIdle(page);
+    assert.deepEqual(copied, [], "no copy sent from the pane");
     assert.equal(copied.some(eml => eml.includes("Kick-off notes")), false, "never the next mail's file under the pinned one");
   } finally {
     await app.stop();
@@ -308,7 +311,7 @@ test("the pane sends the copy where Outlook can", async () => {
     // Outlook with Mailbox 1.14: pinned, then its copy sent by the pane, kept as the add-in's.
     await page.getByRole("button", { name: "Add TODO" }).click();
     await page.getByText(/Pinned already: TODO/).waitFor();
-    for (let i = 0; i < 50 && !(await db.q("SELECT 1 FROM mail_copies")).length; i++) await page.waitForTimeout(100);
+    await until(() => db.q("SELECT 1 FROM mail_copies"), rows => rows.length > 0, { timeout: 5_000 });
     assert.deepEqual(await db.q("SELECT c.source, c.mode, m.subject FROM mail_copies c JOIN mails m ON m.id = c.mail_id"), [{ source: "addin", mode: "body", subject: "Budget 2027" }]);
     assert.equal(await page.getByTestId("copy-unsupported").count(), 0);
     // An older Outlook: no copy from here, and the pane says how to get one.

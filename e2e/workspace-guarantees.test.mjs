@@ -7,8 +7,50 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { withApp, trpcProcs } from "./harness.mjs";
+import { apiIdle, painted, until, withApp, trpcProcs, untilLive } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
+
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
+}
 
 const WORKSPACE_PROCS = /^(workspace|flowMap|planner)\./;
 
@@ -43,22 +85,9 @@ function recordProcedures(page) {
   return seen;
 }
 
-/** Until the page has started no request for a while: a late one would still be seen (polls never block it). */
-async function quiet(page, ms = 700) {
-  let last = Date.now();
-  const seen = () => { last = Date.now(); };
-  page.on("request", seen);
-  const deadline = Date.now() + 10_000;
-  while (Date.now() - last < ms && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
-  page.off("request", seen);
-}
 
 async function waitUntil(check, what) {
-  for (let i = 0; i < 80; i++) {
-    if (await check()) return;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.fail(`timed out waiting for ${what}`);
+  if (!(await until(check, Boolean, { timeout: 8_000 }))) assert.fail(`timed out waiting for ${what}`);
 }
 
 for (const viewport of [{ width: 1400, height: 900 }, { width: 375, height: 800 }]) {
@@ -69,7 +98,7 @@ for (const viewport of [{ width: 1400, height: 900 }, { width: 375, height: 800 
         await page.goto(base + path);
         await page.locator("main").first().waitFor();
         // Until the page has made every request it was going to: a late one would still be counted.
-        await quiet(page);
+        await atRest(page);
       }
       assert.deepEqual(seen.filter(name => WORKSPACE_PROCS.test(name)), []);
       for (const table of ["workspace_presentations", "workspace_descriptors", "workspace_revisions", "workspace_drafts"]) {
@@ -116,7 +145,7 @@ test("Two quick ticks in Customize both stick, the first never undone by the sec
       await page.setViewportSize(viewport);
       await page.reload();
       await page.getByRole("button", { name: "Customize dashboard" }).waitFor();
-      await quiet(page);
+      await atRest(page);
       assert.equal(await page.locator('[data-workspace-anchor="dashboard.activity"]').count(), 0, `activity hidden at ${viewport.width}px`);
       assert.equal(await page.locator('[data-workspace-anchor="dashboard.timeline"]').count(), 0, `timeline hidden at ${viewport.width}px`);
     }
@@ -176,7 +205,7 @@ test("A customized phone Dashboard never shows the default first", () =>
     await page.goto(base + "/");
     await page.getByRole("button", { name: "Log time", exact: true }).first().waitFor();
     // The layout's own answer arrived and was drawn: from then on the section could only come by mistake.
-    await quiet(page);
+    await atRest(page);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.evaluate(() => window.__sawActivity), false);
   }));
@@ -354,7 +383,7 @@ test("A layout saved under older rules still shows: what the rules now refuse is
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
     await page.getByRole("button", { name: "Log time", exact: true }).first().waitFor();
-    await quiet(page);
+    await atRest(page);
     assert.equal(await page.getByRole("button", { name: "Customize dashboard" }).count(), 0, "the user's own choice still applies");
     await page.goto(`${base}/settings/workspace`);
     await page.locator('[data-anchor="dashboard.customize"][data-visible="false"]').waitFor();
@@ -374,14 +403,14 @@ test("A tab left on an older layout moves to the one saved since when it loads, 
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
     await page.getByRole("button", { name: "Customize dashboard" }).waitFor();
-    await quiet(page);
+    await atRest(page);
     assert.equal((await db.q("SELECT count(*)::int AS n FROM workspace_presentations WHERE surface_id = 'dashboard'"))[0].n, 1, "this tab presents the default layout");
     // Saved meanwhile somewhere else (or saved earlier and unreadable when this tab first looked): Customize hidden.
     const operations = [{ operation: { type: "visibility", operationId: "hide-customize", anchorId: "dashboard.customize", visible: false }, origin: "user", acceptedByUser: true }];
     await db.q("INSERT INTO workspace_revisions (id, user_id, surface_id, device_class, revision_number, catalog_version, product_default_version, committed_at, operations, constraints) VALUES ('saved-elsewhere', 1, 'dashboard', 'desktop', 1, '1.0.0', 'product-1', ?, ?, '[]')", Date.now(), JSON.stringify(operations));
     await page.reload();
     await page.getByRole("button", { name: "Log time", exact: true }).first().waitFor();
-    await quiet(page);
+    await atRest(page);
     assert.equal(await page.getByRole("button", { name: "Customize dashboard" }).count(), 0, "the saved layout shows after a reload of the same tab");
     const [presented] = await db.q("SELECT presented_descriptor::json->>'sourceActiveRevision' AS source FROM workspace_presentations WHERE surface_id = 'dashboard'");
     assert.equal(presented.source, "saved-elsewhere");
@@ -400,7 +429,7 @@ test("The Studio draws the Dashboard as it is laid out: the numbers above the ti
     await page.goto(`${base}/settings/workspace`);
     // Measure the settled canvas, not a frame from while the editor is still loading.
     await page.locator('[data-anchor="dashboard.recap"]').waitFor();
-    await quiet(page);
+    await atRest(page);
     const box = async anchorId => page.locator(`[data-anchor="${anchorId}"]`).boundingBox();
     const [timeline, stats, summary, tasks, activity, recap] = await Promise.all(["dashboard.timeline", "dashboard.stats", "dashboard.summary", "dashboard.tasks", "dashboard.activity", "dashboard.recap"].map(box));
     assert.ok(stats.y + stats.height <= timeline.y + 1 && stats.width > timeline.width * 0.9, "Quick numbers above the timeline, as wide");

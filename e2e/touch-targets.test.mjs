@@ -1,7 +1,57 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { start, APP, withApp } from "./harness.mjs";
+import { apiIdle, painted, start, APP, withApp, until, untilLive } from "./harness.mjs";
+
+/**
+ * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
+ * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
+ */
+async function atRest(page) {
+  // React has taken over (a page the harness did not open is the caller's to wait for).
+  await untilLive(page);
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (new URL(r.url()).pathname === "/api/events") return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page);
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  // The animations running now have ended (or were replaced): a live bar that grows every second
+  // starts a new one each tick, so "none running" may never hold while a timer runs.
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
+  );
+  await painted(page);
+}
+
+/** A page the harness did not open (another context): its API requests in flight, for apiIdle. */
+function tracked(page) {
+  page.__apiInFlight = new Set();
+  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
+  return page;
+}
 
 // Every control FlowMap counts declares its minimum target (the catalog's accessibility contract,
 // minTouchTargetPx). On a touch screen its real hit area, the pseudo-element that widens a small icon
@@ -56,7 +106,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
   test(`touch targets at ${viewport.width}px, as the catalog declares them`, { timeout: 300_000 }, async () => {
     const app = await start({ viewport });
     const context = await app.context.browser().newContext({ viewport, isMobile: true, hasTouch: true, baseURL: app.base, storageState: await app.page.context().storageState() });
-    const page = await context.newPage();
+    const page = tracked(await context.newPage());
     try {
       await page.goto(app.base + "/");
       assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true, "a coarse pointer");
@@ -65,7 +115,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       for (const route of ROUTES) {
         await page.goto(app.base + route);
         await page.locator("[data-surface-stage]").waitFor();
-        await page.waitForTimeout(1000);
+        await atRest(page);
         for (const item of await probe(page, MIN)) {
           // The probe steps 1 px from the centre on both sides: a 44 px target reads 43.
           if (item.size + 2 < item.need) below.push(`${route} ${item.id} "${item.label}": ${item.size} px < ${item.need}`);
