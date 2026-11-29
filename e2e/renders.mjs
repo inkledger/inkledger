@@ -63,36 +63,60 @@ export function renderHook() {
  * refetches everything when back.
  */
 export function streamProbe() {
-  const S = (window.__stream = { errors: 0, opens: 0 });
+  // up: the latest of the stream's events was an open (not an error).
+  const S = (window.__stream = { errors: 0, opens: 0, up: false });
   const Native = window.EventSource;
   if (!Native) return;
   window.EventSource = class extends Native {
     constructor(...args) {
       super(...args);
-      this.addEventListener("error", () => S.errors++);
-      this.addEventListener("open", () => S.opens++);
+      this.addEventListener("error", () => {
+        S.errors++;
+        S.up = false;
+      });
+      this.addEventListener("open", () => {
+        S.opens++;
+        S.up = true;
+      });
     }
   };
 }
 
 /**
  * Steps a page under Playwright's clock (page.clock.install before it loads) one second at a
- * time, each step waiting for the requests it started and React's commits: the page's time
- * runs on the stepped clock, its network and rendering in real time.
+ * time, each step waiting for the requests it started and what their answers set off: the
+ * page's time runs on the stepped clock, its network and rendering in real time.
  */
 export function clockStepper(page) {
   // The event stream stays open by design: only requests that end are waited for.
   const counted = r => r.resourceType() !== "eventsource";
   let inflight = 0;
+  let waiting = [];
   page.on("request", r => counted(r) && inflight++);
-  const done = r => counted(r) && inflight--;
+  const done = r => {
+    if (!counted(r)) return;
+    inflight--;
+    if (inflight > 0) return;
+    waiting.forEach(resolve => resolve());
+    waiting = [];
+  };
   page.on("requestfinished", done);
   page.on("requestfailed", done);
-  // Up to 30 s for a step's requests: a slow answer (a loaded machine) must not overlap the
-  // next steps' timers, or polls and refetches pile up that real time would never see.
+  /** One turn of the page's own task queue (a real message, not the page's stepped timers): queued work runs before it. */
+  const turn = () => page.evaluate(() => new Promise(resolve => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => resolve(undefined);
+    ch.port2.postMessage(0);
+  }));
+  // Every request of the step answered, however slow (a loaded machine): an answer must not overlap
+  // the next steps' timers, or polls and refetches pile up that real time would never see. Then the
+  // page's turn with those answers (what they set off, a request more included), until none is left.
   const settle = async () => {
-    for (let i = 0; i < 1500 && inflight > 0; i++) await page.waitForTimeout(20);
-    await page.waitForTimeout(60);
+    for (;;) {
+      if (inflight > 0) await new Promise(resolve => waiting.push(resolve));
+      await turn();
+      if (inflight === 0) return;
+    }
   };
   return {
     settle,
