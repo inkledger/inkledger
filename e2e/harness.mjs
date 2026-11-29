@@ -138,11 +138,13 @@ export async function startTimer(page, key, { mode = "switch" } = {}) {
  * `viewport` overrides the 1400×900 default; `env` adds server variables
  * (e.g. ALLOWED_HOSTS); `userAgent` sets the browser's (a phone). `devBuild`
  * serves the production bundle through tsx; `viteDev` starts the real Vite dev
- * server. Each run has its own Postgres database, dropped at stop(). `serviceWorkers`: "allow" or
- * "block"; WebKit blocks them by default, as its page.route misses what passes through one.
+ * server. Each run has its own Postgres database, dropped at stop(). `serviceWorkers`: "block" by
+ * default: page.route never sees a request the worker answers, and on a slow machine the worker takes
+ * over before the test's first click (a route set to fail a save let it through). "allow" for the
+ * tests of the worker itself.
  * `browserArgs`: Chromium switches for this test's browser only.
  */
-export async function start({ seed, viewport, env: extraEnv, userAgent, bare = false, devBuild = false, viteDev = false, serviceWorkers = ENGINE === "webkit" ? "block" : "allow", browserArgs = [] } = {}) {
+export async function start({ seed, viewport, env: extraEnv, userAgent, bare = false, devBuild = false, viteDev = false, serviceWorkers = "block", browserArgs = [] } = {}) {
   // A port nothing listens on, out of the outgoing-connection range (see freePort.mjs): a
   // random one could be another app's (the Docker stacks'), whose health check would
   // answer for a server still starting.
