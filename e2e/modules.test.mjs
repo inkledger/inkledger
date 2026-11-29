@@ -162,11 +162,15 @@ test("a module hears an issue closed while the app was closed, once", () =>
       await page.waitForFunction(() => (document.querySelector('[data-testid="module-hello"]')?.dataset.heard ?? "").includes("issue-closed"));
       const heard = JSON.parse(await page.getByTestId("module-hello").getAttribute("data-heard"));
       assert.deepEqual(heard.filter(h => h.e === "issue-closed"), [{ e: "issue-closed", issueKey: "DEMO-901", priorityRank: 1, ref: { connectionId: 1, key: "DEMO-901" } }]);
-      // Told once: a reload hears nothing again (its claim answered, and whatever it told drawn).
-      const claimed = answered(page, "modules.claimClosures");
+      // Told once: a reload hears nothing again (the reloaded page's claim answered, and whatever it told drawn).
+      const claimed = new Promise(resolve => {
+        let reloaded = false;
+        page.on("framenavigated", f => f === page.mainFrame() && (reloaded = true));
+        page.on("request", r => reloaded && trpcProcs(r.url()).includes("modules.claimClosures") && resolve(r));
+      });
       await page.reload();
       await page.getByTestId("module-hello").waitFor();
-      await claimed;
+      await (await claimed).response();
       await painted(page);
       assert.ok(!((await page.getByTestId("module-hello").getAttribute("data-heard")) ?? "").includes("issue-closed"));
     },

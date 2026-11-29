@@ -344,5 +344,9 @@ test("Shadow asks no weather until the person turns it on", { skip: skip || (!ID
     await box.check();
     await saved;
     await page.goto(base + "/");
-    assert.ok((await until(() => asked.length, n => n > 0)) > 0, "asked once turned on");
+    // The same window as with it off: its first light cast, drawn, every request answered.
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--sh-1") !== "", null, { timeout: 30_000 });
+    await painted(page);
+    await net.idle();
+    assert.ok(asked.length > 0, "asked once turned on");
   }));

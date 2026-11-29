@@ -256,8 +256,8 @@ test("a frame the module nests runs nothing with a peer connection, and its code
             resolve(e.data.imported);
           };
           addEventListener("message", heard);
-          // Refused by the frame's policy: the browser says so on the document.
-          document.addEventListener("securitypolicyviolation", e => e.effectiveDirective.startsWith("script-src") && resolve("did not run"));
+          // The script itself refused by the frame's policy (not an import it made): the browser says so on the document.
+          document.addEventListener("securitypolicyviolation", e => e.blockedURI === "inline" && e.effectiveDirective.startsWith("script-src") && resolve("did not run"));
           const s = document.createElement("script");
           s.type = "module";
           s.nonce = nonce;
