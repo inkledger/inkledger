@@ -155,14 +155,17 @@ test("FlowMap counts the observed pages as their own, and hotkeys as keyboard us
   });
 });
 
-/** Forty more issues of mine: a list that scrolls under the sticky header and filters. */
+/**
+ * Forty more issues of mine (assigned to his Jira account, as the harness's own: the Issues page lists
+ * his): a full page of 25 and the favourite above it, a list that scrolls well under the sticky header and filters.
+ */
 async function longList(db) {
   const now = Date.now();
   for (let i = 1; i <= 40; i++) {
     const key = `LONG-${i}`;
     await db.q(
       `INSERT INTO issues (user_id, jira_id, key, summary, status, status_category, project_key, project_name, issue_type, priority, labels, assignee_id, url, synced_at, favorite)
-       VALUES (1, ?, ?, ?, 'To Do', 'To Do', 'LONG', 'Long', 'Task', 'Medium', '[]', 'me', ?, ?, 0)`,
+       VALUES (1, ?, ?, ?, 'To Do', 'To Do', 'LONG', 'Long', 'Task', 'Medium', '[]', 'mrossi', ?, ?, 0)`,
       key, key, `Row number ${i}`, `https://jira.example.it/browse/${key}`, now,
     );
   }
@@ -172,7 +175,13 @@ test("the row chosen with the keyboard is never left under the sticky header and
   await withApp({ viewport: { width: 1280, height: 800 }, seed: longList }, async ({ page, base }) => {
     await page.goto(base + "/issues");
     await ready(page);
-    await page.locator("main tbody tr").nth(10).waitFor();
+    // The long list it claims to walk: a full page and the favourite, scrolling more than a screen's worth.
+    await page.locator("main tbody tr[data-issue-id]").nth(25).waitFor();
+    const list = await page.evaluate(() => {
+      const main = document.getElementById("main");
+      return { rows: document.querySelectorAll("main tbody tr[data-issue-id]").length, scroll: Math.max(main.scrollHeight - main.clientHeight, document.documentElement.scrollHeight - innerHeight) };
+    });
+    assert.ok(list.rows >= 26 && list.scroll > 600, `a long list that scrolls: ${JSON.stringify(list)}`);
     await page.locator("main").click({ position: { x: 5, y: 200 } });
     const covered = [];
     const SELECTED = "main [data-issue-id][aria-selected=true], main [data-issue-id][data-selected=true]";
