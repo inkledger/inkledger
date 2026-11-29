@@ -14,6 +14,7 @@ import { errorText } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { PersonAvatar } from "./People";
+import { invalidateChats } from "./chatLive";
 
 const newNonce = () => randomUUID();
 
@@ -65,13 +66,13 @@ export function TeammatePicker({
     try {
       if (addTo) {
         await add.mutateAsync({ threadId: addTo.threadId, userIds: picked });
-        await Promise.all([utils.chat.thread.invalidate({ threadId: addTo.threadId }), utils.chat.threads.invalidate()]);
+        await invalidateChats(utils, addTo.threadId);
         onDone(addTo.threadId);
         return;
       }
       const { threadId } = await openChat.mutateAsync({ connectionId, key: issueKey, userIds: picked });
       if (text.trim() || firstRefs.length > 0) await send.mutateAsync({ threadId, body: text, refs: firstRefs, clientNonce: newNonce() });
-      await Promise.all([utils.chat.threads.invalidate(), utils.chat.forIssue.invalidate()]);
+      await invalidateChats(utils, threadId);
       onDone(threadId);
     } catch (e) {
       setError(errorText(e));

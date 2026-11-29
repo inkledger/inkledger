@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES, CHAT_TYPING_EVERY_MS } from "@contracts/chat";
+import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES } from "@contracts/chat";
 import { chatRefs } from "@contracts/chatSchemas";
 import { createRouter, protectedProcedure } from "../middleware";
 import { issueKeyInput } from "../lib/inputs";
 import { record } from "../lib/audit";
 import { publishEphemeral } from "../lib/userEvents";
-import { fits, forget, limit, SEND_PER_MINUTE } from "../chat/limits";
+import { CHAT_LIMITS, fits, throttle, typingKey } from "../chat/limits";
 import {
   addMembers,
   candidates,
@@ -79,9 +79,9 @@ export const chatRouter = createRouter({
       }),
     )
     .mutation(({ ctx, input }) => {
-      limit(`send:${ctx.user.id}`, SEND_PER_MINUTE, 60_000);
+      throttle(CHAT_LIMITS.send, String(ctx.user.id));
       // The message ends its writer's typing on the other side: typing again is told at once.
-      forget(`typing:${ctx.user.id}:${input.threadId}`);
+      CHAT_LIMITS.typing.reset(typingKey(ctx.user.id, input.threadId));
       return send(ctx.user.id, { ...input, origin: ctx.clientId });
     }),
 
@@ -105,7 +105,7 @@ export const chatRouter = createRouter({
   /** "Is typing", told to the others now and never kept. */
   typing: protectedProcedure.input(z.object({ threadId: id })).mutation(async ({ ctx, input }) => {
     // Faster than this only repeats what the others already show.
-    if (!fits(`typing:${ctx.user.id}:${input.threadId}`, 1, CHAT_TYPING_EVERY_MS - 200)) return;
+    if (!fits(CHAT_LIMITS.typing, typingKey(ctx.user.id, input.threadId))) return;
     for (const userId of await typingTargets(ctx.user.id, input.threadId)) {
       publishEphemeral(userId, { type: "chat", threadId: input.threadId, change: "typing", by: ctx.user.id }, userId === ctx.user.id ? ctx.clientId : undefined);
     }

@@ -3,7 +3,7 @@ import type { ChatFileView, ChatMessageView, ChatRef } from "@contracts/chat";
 import { trpc } from "@/lib/trpc";
 import { randomUUID } from "@/lib/randomId";
 import { useLiveState } from "@/lib/liveEvents";
-import { clearTyping, useChatEvents, type ChatEvent } from "./chatLive";
+import { clearTyping, invalidateChats, useChatEvents, type ChatEvent } from "./chatLive";
 
 /** A message on its way: shown at once, sent (and retried) with its nonce, so it is written once. */
 export type PendingMessage = {
@@ -39,10 +39,25 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
   const [error, setError] = useState<unknown>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pending, setPending] = useState<PendingMessage[]>([]);
-  const latest = useRef({ messages, threadId });
+  const latest = useRef({ messages, threadId, status });
   useEffect(() => {
-    latest.current = { messages, threadId };
+    latest.current = { messages, threadId, status };
   });
+
+  /** Pages after `after` until there are no more (at most `max` pages), merged in. */
+  const fetchNewer = useCallback(
+    async (after: number, max: number) => {
+      let at = after;
+      for (let i = 0; i < max; i++) {
+        const page = await utils.client.chat.messages.query({ threadId, after: at });
+        if (latest.current.threadId !== threadId) return;
+        setMessages((m) => merge(m, page.messages));
+        if (!page.newerMore || page.messages.length === 0) break;
+        at = page.messages.at(-1)!.id;
+      }
+    },
+    [threadId, utils],
+  );
 
   const load = useCallback(async () => {
     setStatus("loading");
@@ -53,14 +68,8 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
       setMessages(page.messages);
       setOlderMore(page.olderMore);
       if (focusId && page.newerMore) {
-        let after = page.messages.at(-1)?.id ?? 0;
-        for (let i = 0; i < 20; i++) {
-          const next = await utils.client.chat.messages.query({ threadId, after });
-          if (latest.current.threadId !== threadId) return;
-          setMessages((m) => merge(m, next.messages));
-          if (!next.newerMore || next.messages.length === 0) break;
-          after = next.messages.at(-1)!.id;
-        }
+        await fetchNewer(page.messages.at(-1)?.id ?? 0, 20);
+        if (latest.current.threadId !== threadId) return;
       }
       setStatus("ready");
       setError(null);
@@ -68,7 +77,7 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
       setError(e);
       setStatus("error");
     }
-  }, [threadId, utils, focusId]);
+  }, [threadId, utils, focusId, fetchNewer]);
 
   useEffect(() => {
     setMessages([]);
@@ -78,20 +87,12 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
 
   /** What came after the newest one here. */
   const refreshNewer = useCallback(async () => {
-    const last = latest.current.messages.at(-1)?.id ?? 0;
     try {
-      let after = last;
-      for (let i = 0; i < 10; i++) {
-        const page = await utils.client.chat.messages.query({ threadId, after });
-        if (latest.current.threadId !== threadId) return;
-        setMessages((m) => merge(m, page.messages));
-        if (!page.newerMore || page.messages.length === 0) break;
-        after = page.messages.at(-1)!.id;
-      }
+      await fetchNewer(latest.current.messages.at(-1)?.id ?? 0, 10);
     } catch {
       // The next event or poll tries again.
     }
-  }, [threadId, utils]);
+  }, [fetchNewer]);
 
   /** One message changed (edited, removed, a reaction): read again with those around it. */
   const refreshAround = useCallback(
@@ -140,21 +141,23 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
   );
 
   // While the stream is down nothing is told: newer messages are asked for every few seconds.
+  // The stream back (not its state at mount: the first page is loading then): catch up at once.
   const live = useLiveState();
+  const wasLive = useRef(live);
   useEffect(() => {
+    const back = live === "live" && wasLive.current !== "live";
+    wasLive.current = live;
+    if (back && latest.current.status === "ready") void refreshNewer();
     if (live === "live") return;
     const timer = setInterval(() => void refreshNewer(), 10_000);
     return () => clearInterval(timer);
   }, [live, refreshNewer]);
-  // Back to the page, or the stream back: catch up at once.
+  // Back to the page: catch up at once.
   useEffect(() => {
     const now = () => document.visibilityState === "visible" && void refreshNewer();
     document.addEventListener("visibilitychange", now);
     return () => document.removeEventListener("visibilitychange", now);
   }, [refreshNewer]);
-  useEffect(() => {
-    if (live === "live") void refreshNewer();
-  }, [live, refreshNewer]);
 
   const sendMutation = trpc.chat.send.useMutation();
   const sendOne = useCallback(
@@ -164,9 +167,7 @@ export function useThreadMessages(threadId: number, focusId: number | null = nul
         const m = await sendMutation.mutateAsync({ threadId, body: p.body, refs: p.refs, fileIds: p.files.map((f) => f.id), replyToId: p.replyToId, clientNonce: p.nonce });
         setMessages((list) => merge(list, [m]));
         setPending((list) => list.filter((x) => x.nonce !== p.nonce));
-        void utils.chat.threads.invalidate();
-        void utils.chat.forIssue.invalidate();
-        void utils.chat.thread.invalidate({ threadId });
+        void invalidateChats(utils, threadId);
       } catch (e) {
         setPending((list) => list.map((x) => (x.nonce === p.nonce ? { ...x, state: "failed", error: e instanceof Error ? e.message : String(e) } : x)));
       }

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUpRight, Clock, CornerUpLeft, Download, FileText, Link2, MessageSquareQuote, MoreHorizontal, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { formatDuration } from "@contracts/time";
+import { addDays, dayKey, formatDuration, parseDayKey } from "@contracts/time";
 import { CHAT_REACTIONS, type ChatFileView, type ChatMemberView, type ChatMessageView, type ChatReaction, type ChatRef, type ChatThreadView } from "@contracts/chat";
 import { RichText } from "@/components/app/RichText";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
@@ -23,19 +23,24 @@ import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
 import { PersonAvatar } from "./People";
 import { chatFileUrl, nameIn, namesList } from "./chatText";
+import { invalidateChats } from "./chatLive";
 import type { PendingMessage, ThreadMessages } from "./useThreadMessages";
 
 /** Lines of one author within this long read as one group (one name, one avatar). */
 const GROUP_MS = 5 * 60_000;
 
-const dayOf = (at: number) => new Date(at).toDateString();
+const dayOf = (at: number) => dayKey(new Date(at));
+
+/** A card's day ("3 Nov"), or the key itself when it names no real day. */
+function refDay(key: string): string {
+  const d = parseDayKey(key);
+  return d ? dateFormat({ day: "numeric", month: "short" }).format(d) : key;
+}
 
 function dayLabel(at: number, now = new Date()): string {
   const d = new Date(at);
-  if (d.toDateString() === now.toDateString()) return t("pages.chat.messages.today");
-  const y = new Date(now);
-  y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return t("pages.chat.messages.yesterday");
+  if (dayOf(at) === dayKey(now)) return t("pages.chat.messages.today");
+  if (dayOf(at) === dayKey(addDays(now, -1))) return t("pages.chat.messages.yesterday");
   return dateFormat({ weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d);
 }
 
@@ -77,7 +82,6 @@ export function MessageList({
   const [behind, setBehind] = useState(false);
   const { messages, pending } = data;
   const me = thread.members.find((m) => m.userId === self);
-  // Where the reader had read to when the thread opened: the "New" mark stays there while they read.
   // Where the reader had read to when the thread opened: the "New" mark sits on the first line they hadn't read
   // then, and stays there while they read; lines arriving while they watch get none.
   const [firstNew, setFirstNew] = useState<number | null | undefined>(undefined);
@@ -109,7 +113,7 @@ export function MessageList({
     readUpTo.current = lastId;
     markRead.mutate(
       { threadId: thread.id, messageId: lastId },
-      { onSuccess: () => void Promise.all([utils.chat.unreadCount.invalidate(), utils.chat.threads.invalidate(), utils.chat.forIssue.invalidate()]) },
+      { onSuccess: () => void invalidateChats(utils, thread.id) },
     );
   }, [lastId, thread.id, markRead, utils]);
   useEffect(() => {
@@ -427,7 +431,7 @@ function Card({ r, thread }: { r: ChatRef; thread: ChatThreadView }) {
         <span className="flex min-w-0 items-center gap-2 text-caption text-muted-foreground">
           <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="truncate">
-            {t("pages.chat.messages.card.worklog")} · {r.key} · {dateFormat({ day: "numeric", month: "short" }).format(new Date(r.date + "T12:00:00"))}
+            {t("pages.chat.messages.card.worklog")} · {r.key} · {refDay(r.date)}
           </span>
         </span>
         <span className="text-body font-semibold tabular-nums">{formatDuration(r.seconds)}</span>

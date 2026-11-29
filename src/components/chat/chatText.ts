@@ -1,4 +1,4 @@
-import type { ChatMemberView } from "@contracts/chat";
+import type { ChatMemberView, ChatThreadView } from "@contracts/chat";
 import { INTL_TAG } from "@contracts/i18n";
 import { currentLocale, t } from "@/i18n";
 
@@ -13,6 +13,18 @@ export function nameIn(members: readonly ChatMemberView[], id: number | null, se
   if (id === null) return t("pages.chat.removedUser");
   if (id === self) return t("pages.chat.you");
   return members.find((m) => m.userId === id)?.name || t("pages.chat.removedUser");
+}
+
+/** The other people still in a thread (not the reader, not who left). */
+export const othersIn = (members: readonly ChatMemberView[], self: number | null): ChatMemberView[] => members.filter((m) => m.userId !== self && !m.left);
+
+/** A thread's latest line as a list shows it ("" for none or a system line). */
+export function lastLine(thread: Pick<ChatThreadView, "members" | "last">, self: number | null): string {
+  const last = thread.last;
+  if (!last || last.kind === "system") return "";
+  // Who wrote it, unless it can only be the one person shown already (a 1:1).
+  const who = last.authorId === self ? `${t("pages.chat.you")}: ` : othersIn(thread.members, self).length > 1 ? `${nameIn(thread.members, last.authorId, self)}: ` : "";
+  return `${who}${last.preview || (last.files > 0 ? t("pages.chat.filesOnly", { count: last.files }) : "")}`;
 }
 
 /** "Ann, Bob and 2 more". */

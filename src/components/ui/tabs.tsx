@@ -80,10 +80,17 @@ export function Tabs<T extends string>({
 }
 
 /** One tab's content: rendered only while chosen (what is not shown costs nothing). */
-export function TabPanel<T extends string>({ value, current, idBase, children, className }: { value: T; current: T; idBase: string; children: React.ReactNode; className?: string }) {
+/** A tab's panel; `focusable={false}` when its content has its own tab stops right away (no stop on the panel itself). */
+export function TabPanel<T extends string>({ value, current, idBase, children, className, focusable = true }: { value: T; current: T; idBase: string; children: React.ReactNode; className?: string; focusable?: boolean }) {
   if (value !== current) return null;
   return (
-    <div role="tabpanel" id={`${idBase}-panel-${value}`} aria-labelledby={`${idBase}-tab-${value}`} tabIndex={0} className={cn("outline-clear focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring", className)}>
+    <div
+      role="tabpanel"
+      id={`${idBase}-panel-${value}`}
+      aria-labelledby={`${idBase}-tab-${value}`}
+      tabIndex={focusable ? 0 : undefined}
+      className={focusable ? cn("outline-clear focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring", className) : className}
+    >
       {children}
     </div>
   );

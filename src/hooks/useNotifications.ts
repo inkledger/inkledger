@@ -2,6 +2,7 @@ import { useTodoReminders } from "@/hooks/useTodoReminders";
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import { trpc } from "@/lib/trpc";
+import { useLiveState } from "@/lib/liveEvents";
 import { toast } from "sonner";
 import { showBrowserNotification } from "@/lib/browserNotifications";
 import { notificationCenter } from "@/lib/flag";
@@ -68,7 +69,9 @@ export function useInboxCount(): number {
 
 /** Unread chat messages (muted and archived chats aside): the Chat tab's count. */
 export function useChatUnread(): number {
-  return trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: 60_000, refetchIntervalInBackground: true }).data?.messages ?? 0;
+  // Told live while the stream is up: polled only while it is down.
+  const poll = useLiveState() === "live" ? false : 60_000;
+  return trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll, refetchIntervalInBackground: true }).data?.messages ?? 0;
 }
 
 /** Everything waiting behind the bell (its badge): the inbox and unread chats; shares the polled queries. */

@@ -20,12 +20,12 @@ import { projectOf } from "@/lib/projectColors";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { AvatarStack, PersonAvatar } from "./People";
-import { nameIn, namesList } from "./chatText";
+import { nameIn, namesList, othersIn } from "./chatText";
 import { MessageList } from "./MessageList";
 import { Composer } from "./Composer";
 import { TeammatePicker } from "./TeammatePicker";
 import { useThreadMessages } from "./useThreadMessages";
-import { useThreadOnScreen, useTyping } from "./chatLive";
+import { invalidateChats, useThreadOnScreen, useTyping } from "./chatLive";
 
 /**
  * One chat: its issue and people on top (open the issue, add someone, resolve, mute, pin,
@@ -94,7 +94,7 @@ function Loaded({ thread, self, variant, onBack, focusId, onGone }: { thread: Ch
 function Header({ thread, self, onBack, onGone }: { thread: ChatThreadView; self: number | null; onBack?: () => void; onGone?: () => void }) {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
-  const refresh = () => Promise.all([utils.chat.thread.invalidate({ threadId: thread.id }), utils.chat.threads.invalidate(), utils.chat.unreadCount.invalidate(), utils.chat.forIssue.invalidate()]);
+  const refresh = () => invalidateChats(utils, thread.id);
   const prefs = trpc.chat.prefs.useMutation({ onSuccess: refresh, onError: (e) => toastError(e) });
   const state = trpc.chat.setState.useMutation({ onSuccess: refresh, onError: (e) => toastError(e) });
   const leave = trpc.chat.leave.useMutation({
@@ -106,7 +106,7 @@ function Header({ thread, self, onBack, onGone }: { thread: ChatThreadView; self
   });
   const [adding, setAdding] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const others = thread.members.filter((m) => m.userId !== self && !m.left);
+  const others = othersIn(thread.members, self);
   const href = thread.issue.connectionId ? issuePath({ key: thread.issue.key, connectionId: thread.issue.connectionId, remoteId: thread.issue.remoteId }) : null;
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 @m:px-4" {...surface("ground")}>
