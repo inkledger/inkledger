@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start } from "./harness.mjs";
+import { painted, settled, start, until } from "./harness.mjs";
 
 // WCAG 2.4.11 Focus Not Obscured, page by page: Tab through the first controls and check that each one,
 // once the browser has scrolled it into view, is not entirely covered by a bar that stays put (the
@@ -9,23 +9,50 @@ import { start } from "./harness.mjs";
 const ROUTES = ["/", "/issues", "/issues/DEMO-101", "/timesheet", "/reports", "/team", "/settings"];
 const STEPS = 70;
 
+/**
+ * No API request of the page in flight but the event stream (/api/events, open as long as the page is):
+ * what was sent has its answer. The kit's apiIdle counts that stream too, so on a page that opens it, it
+ * only gives up after its timeout.
+ */
+const apiQuiet = page => until(() => [...(page.__apiInFlight ?? [])].filter(r => !new URL(r.url()).pathname.startsWith("/api/events")).length, n => n === 0);
+
+/**
+ * The page holds still: for three frames running nothing scrolls and the focused control stays where it
+ * is (at most 120 frames). The page brings a covered control out a frame after the focus lands
+ * (useFocusClearOfBars), and content still arriving above it moves it after that: a loaded runner is late
+ * with both, so this waits for them, not for a guessed time.
+ */
+const still = page =>
+  page.evaluate(() => new Promise(done => {
+    const at = () => {
+      const r = document.activeElement?.getBoundingClientRect();
+      return [scrollY, ...[...document.querySelectorAll("main, [data-surface-stage]")].map(el => el.scrollTop), r ? `${r.top},${r.left}` : ""].join(",");
+    };
+    let last = "", same = 0, frames = 0;
+    const tick = () => {
+      const now = at();
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 3 || ++frames > 120) done(); else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
+
+/** A page as it opens has its answers in, its animations done and their result drawn. */
+const loaded = async page => {
+  // A frame first: what the page sends as it draws is on its way before its answers are counted.
+  await painted(page);
+  await apiQuiet(page);
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await settled(page);
+  await painted(page);
+};
+
 async function sweep(page) {
   const covered = [];
   for (let step = 0; step < STEPS; step += 1) {
     await page.keyboard.press("Tab");
-    // The page brings a covered control out a frame after the focus lands (useFocusClearOfBars): wait until
-    // nothing scrolls any more (three still frames), not for a guessed time — a loaded CI runner is late.
-    await page.evaluate(() => new Promise(done => {
-      const tops = () => [scrollY, ...[...document.querySelectorAll("main, [data-surface-stage]")].map(el => el.scrollTop)].join(",");
-      let last = "", still = 0, frames = 0;
-      const tick = () => {
-        const now = tops();
-        still = now === last ? still + 1 : 0;
-        last = now;
-        if (still >= 3 || ++frames > 120) done(); else requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    }));
+    await still(page);
     const result = await page.evaluate(() => {
       const element = document.activeElement;
       if (!element || element === document.body) return null;
@@ -66,7 +93,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
       for (const route of ROUTES) {
         await app.page.goto(app.base + route);
         await app.page.locator("[data-surface-stage]").waitFor();
-        await app.page.waitForTimeout(800);
+        await loaded(app.page);
         for (const item of await sweep(app.page)) problems.push(`${route}: ${item}`);
       }
     } finally {
@@ -93,10 +120,11 @@ test("focusing a control inside a sticky bar never scrolls the page", { timeout:
     await page.getByRole("link", { name: /DEMO-2\d\d/ }).first().waitFor();
     const main = page.locator("#main");
     await main.evaluate(el => (el.scrollTop = 1200));
-    await page.waitForTimeout(200);
+    await still(page);
     const before = await main.evaluate(el => el.scrollTop);
     await page.getByRole("searchbox", { name: "Filter the local catalogue" }).focus();
-    await page.waitForTimeout(300);
+    // A scroll to "uncover" it would come a frame after the focus: the page has held still since.
+    await still(page);
     assert.equal(await main.evaluate(el => el.scrollTop), before, "the list stays where it was");
   } finally {
     await app.stop();
@@ -112,7 +140,9 @@ test("a focused control pushed under the tab bar by content loading above it com
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(base + "/issues/DEMO-101");
     await page.locator("[data-surface-stage]").waitFor();
-    await page.waitForTimeout(800);
+    await loaded(page);
+    // The room the page keeps under its end on a phone (drawn once the page knows it is on one).
+    await page.locator("#main div[aria-hidden].h-16").first().waitFor({ state: "attached" });
     // A control near the page's end, reached with the keyboard and brought clear of the bars.
     await page.evaluate(() => {
       const main = document.getElementById("main");
