@@ -1,11 +1,56 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { HitActivation, HitDrag } from "../hostV2";
 import type { HostApiV1, TimerState } from "../types";
 import { frameMethods, onMask, type Cas } from "./methods";
-import { createRpcPeer, type HostMessage } from "./rpc";
+import { createRpcPeer as createPeer, type HostMessage } from "./rpc";
+
+/**
+ * Peers that count the calls they took: `settle()` resolves once every call any of them took has
+ * been answered (no call in flight), however many turns its method needed.
+ */
+const taken = new Set<object>();
+let whenIdle: (() => void)[] = [];
+const answered = (call: object) => {
+  taken.delete(call);
+  if (taken.size > 0) return;
+  whenIdle.forEach(r => r());
+  whenIdle = [];
+};
+const settle = () => (taken.size === 0 ? Promise.resolve() : new Promise<void>(r => whenIdle.push(r)));
+function createRpcPeer(o: Parameters<typeof createPeer>[0]): ReturnType<typeof createPeer> {
+  const open = new Map<number, object>();
+  const done = new Set<number>();
+  const peer = createPeer({
+    ...o,
+    post(m, transfer) {
+      o.post(m, transfer);
+      if (m.t !== "res") return;
+      const call = open.get(m.id);
+      if (!call) {
+        done.add(m.id);
+        return;
+      }
+      open.delete(m.id);
+      answered(call);
+    },
+  });
+  return {
+    ...peer,
+    receive(e) {
+      const out = peer.receive(e);
+      const d = e.data as { t?: unknown; id?: unknown } | null;
+      if (out.ok && d?.t === "call" && typeof d.id === "number" && !done.delete(d.id)) {
+        const call = {};
+        open.set(d.id, call);
+        taken.add(call);
+      }
+      return out;
+    },
+  };
+}
+beforeEach(() => taken.clear());
 
 const frame = {};
-const settle = () => new Promise(r => setTimeout(r, 0));
 
 function setup({ capabilities = [] as string[], conflict = false } = {}) {
   const timerFns = new Set<(t: TimerState) => void>();

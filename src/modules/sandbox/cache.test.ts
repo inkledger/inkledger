@@ -59,7 +59,7 @@ describe("a framed module's cache", () => {
     const cache = pageCache(() => b);
     await cache.put("stitch", "render", new Blob(["the last account's picture"]));
     forgetSessionState();
-    await new Promise(r => setTimeout(r, 0));
+    // The clear it started is under way: a read waits for it.
     expect(await cache.get("stitch", "render")).toBeNull();
     expect(rows.size).toBe(0);
   });
@@ -67,12 +67,15 @@ describe("a framed module's cache", () => {
   it("reads and writes wait for a clear under way", async () => {
     const { b } = memory();
     let release = () => {};
-    const slow: CacheBackend = { ...b, clear: () => new Promise<void>(r => (release = () => void b.clear().then(r))) };
+    let clearing = () => {};
+    const reached = new Promise<void>(r => (clearing = r));
+    const slow: CacheBackend = { ...b, clear: () => new Promise<void>(r => ((release = () => void b.clear().then(r)), clearing())) };
     const cache = createModuleCache(slow);
     await cache.put("m", "k", new Blob(["old"]));
     const cleared = cache.clear();
     const got = cache.get("m", "k");
-    await new Promise(r => setTimeout(r, 0));
+    // The backend's clear has begun; it ends only when released.
+    await reached;
     release();
     await cleared;
     expect(await got).toBeNull();

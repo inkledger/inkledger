@@ -10,6 +10,18 @@ beforeAll(() => {
 });
 afterAll(() => vi.unstubAllGlobals());
 
+/**
+ * Resolves once the hub has looked at the cache after its next change: the hub subscribed first and
+ * queues its look first, so it has run by the time this one's turn comes.
+ */
+const looked = (qc: QueryClient) =>
+  new Promise<void>(resolve => {
+    const off = qc.getQueryCache().subscribe(() => {
+      off();
+      queueMicrotask(resolve);
+    });
+  });
+
 type Timer = { issueKey: string; connectionId: number | null; state: "running" | "paused" };
 
 /** Only what the hub reads: the timers list, everything else not loaded yet. */
@@ -35,8 +47,9 @@ describe("host hub: timer-started", () => {
     api.on("timer-started", d => heard.push(d));
     // DEMO-1 of tracker 2 starts (tracker 1's stops): a new timer.
     timers = [{ issueKey: "DEMO-1", connectionId: 2, state: "running" }];
+    const seen = looked(qc);
     qc.setQueryData(["tick"], 1);
-    await new Promise(r => setTimeout(r, 0));
+    await seen;
     expect(heard).toEqual([{ issueKey: "DEMO-1", ref: { connectionId: 2, key: "DEMO-1" } }]);
     dispose();
     hub.dispose();
@@ -59,7 +72,9 @@ describe("host hub: a stopped or failing module never breaks the page", () => {
     };
     const hub = createHub(qc, utils as never);
     const { api, dispose } = hub.apiFor("test", "dashboard-widget");
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let reported = () => {};
+    const failed = new Promise<void>(r => (reported = r));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => reported());
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => unhandled.push(e);
     process.on("unhandledRejection", onUnhandled);
@@ -67,7 +82,8 @@ describe("host hub: a stopped or failing module never breaks the page", () => {
       throw new Error("boom");
     }));
     hub.emit("focus-mode", { on: true });
-    await new Promise(r => setTimeout(r, 10));
+    // The callback's failure caught and reported.
+    await failed;
     process.off("unhandledRejection", onUnhandled);
     expect(unhandled).toEqual([]);
     expect(errors).toHaveBeenCalled();
@@ -75,8 +91,10 @@ describe("host hub: a stopped or failing module never breaks the page", () => {
     dispose();
     let settled = false;
     for (const p of [api.totals(), api.history?.daily() ?? Promise.resolve(), api.weather({ lat: 0, lon: 0 }), api.geocode("x")]) void p.then(() => (settled = true), () => (settled = true));
-    await new Promise(r => setTimeout(r, 10));
-    expect(fetched).toEqual([]);
+    // The same reads by a module still running, asked after them, answer: by then the stopped one's would have.
+    const live = hub.apiFor("live", "dashboard-widget").api;
+    await Promise.all([live.totals(), live.history?.daily(), live.weather({ lat: 0, lon: 0 }), live.geocode("x")]);
+    expect(fetched).toEqual(["totals", "history", "weather", "geocode"]);
     expect(settled).toBe(false);
     hub.dispose();
   });
@@ -172,8 +190,7 @@ describe("host hub: after a module stops", () => {
     const out = api.storage.update?.("state", (cur: number | null) => (cur ?? 0) + 1);
     dispose();
     answer({ value: 1, revision: 1 });
-    const result = await Promise.race([out, new Promise(r => setTimeout(() => r("hung"), 50))]);
-    expect(result).toBe(2);
+    expect(await out).toBe(2);
     hub.dispose();
   });
 });
@@ -189,12 +206,14 @@ describe("host hub: timer-started on the first data", () => {
     const heard: unknown[] = [];
     api.on("timer-started", d => heard.push(d));
     timers = [{ issueKey: "DEMO-1", connectionId: 1, state: "running" }];
+    let seen = looked(qc);
     qc.setQueryData(["tick"], 1);
-    await new Promise(r => setTimeout(r, 0));
+    await seen;
     expect(heard).toEqual([]);
     timers = [...timers, { issueKey: "DEMO-2", connectionId: 1, state: "running" }];
+    seen = looked(qc);
     qc.setQueryData(["tick"], 2);
-    await new Promise(r => setTimeout(r, 0));
+    await seen;
     expect(heard).toEqual([{ issueKey: "DEMO-2", ref: { connectionId: 1, key: "DEMO-2" } }]);
     dispose();
     hub.dispose();
@@ -216,8 +235,9 @@ describe("host hub: cache notifications", () => {
     const moved: unknown[] = [];
     api.on("issue-moved", d => moved.push(d));
     const tick = async (n: number) => {
+      const seen = looked(qc);
       qc.setQueryData(["tick"], n);
-      await new Promise(r => setTimeout(r, 0));
+      await seen;
     };
     const before = reads;
     for (let n = 1; n <= 3; n++) await tick(n);
@@ -307,7 +327,17 @@ describe("host hub: a closure heard live, then caught up", () => {
     const { createHub } = await import("./host");
     const pending = [{ connectionId: 3, issueKey: "OPS-7", priority: "Critica", priorityRank: 1 }];
     // The server's claim: whoever asks first gets it.
-    const claimClosures = { mutate: async () => pending.splice(0) };
+    // Each tab ends on an empty claim (the one that got it asks again): both are done at the second.
+    let empties = 0;
+    let bothDone = () => {};
+    const claimed = new Promise<void>(r => (bothDone = r));
+    const claimClosures = {
+      mutate: async () => {
+        const got = pending.splice(0);
+        if (got.length === 0 && ++empties === 2) bothDone();
+        return got;
+      },
+    };
     const counted = new Set<string>();
     let carrots = 0;
     const tab = () => {
@@ -327,7 +357,7 @@ describe("host hub: a closure heard live, then caught up", () => {
     const one = tab();
     const two = tab();
     await Promise.all([one.m.api.storage.get("state"), two.m.api.storage.get("state")]);
-    await new Promise(r => setTimeout(r, 10));
+    await claimed;
     expect(carrots).toBe(1);
     expect([...counted]).toEqual(["closed:3:OPS-7"]);
     for (const t of [one, two]) {
