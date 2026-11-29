@@ -3,7 +3,7 @@
 // paused or stopped first).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start } from "./harness.mjs";
+import { start, until } from "./harness.mjs";
 
 const running = async db => {
   const now = Date.now();
@@ -15,11 +15,7 @@ const running = async db => {
 };
 
 async function gone(db) {
-  for (let i = 0; i < 50; i++) {
-    if ((await db.q("SELECT count(*)::int AS n FROM timers"))[0].n === 0) return true;
-    await new Promise(r => setTimeout(r, 100));
-  }
-  return false;
+  return (await until(async () => (await db.q("SELECT count(*)::int AS n FROM timers"))[0].n, n => n === 0, { timeout: 5_000 })) === 0;
 }
 
 test("the log dialog of a stopped timer discards it, after asking, and logs nothing", async () => {

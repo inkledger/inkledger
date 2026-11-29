@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { APP, adminUrl, start } from "./harness.mjs";
+import { APP, adminUrl, start, until } from "./harness.mjs";
 import { freePort } from "../scripts/freePort.mjs";
 
 let github = 0;
@@ -38,16 +38,17 @@ async function secondServer(db) {
     stdio: "ignore",
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; ; i++) {
-    if (child.exitCode !== null) throw new Error("the second server stopped");
-    try {
-      if ((await fetch(`${base}/api/health`)).ok) break;
-    } catch {
-      // not up yet
-    }
-    if (i > 300) throw new Error("the second server did not start");
-    await new Promise(r => setTimeout(r, 100));
-  }
+  // Up when its health answers (or stopped: then it never will).
+  const up = await until(
+    async () => {
+      if (child.exitCode !== null) return "stopped";
+      return fetch(`${base}/api/health`).then(r => (r.ok ? "up" : "starting"), () => "starting");
+    },
+    state => state !== "starting",
+    { timeout: 30_000 },
+  );
+  if (up === "stopped") throw new Error("the second server stopped");
+  if (up !== "up") throw new Error("the second server did not start");
   return { base, port, stop: () => new Promise(r => { child.once("exit", r); child.kill("SIGTERM"); }) };
 }
 

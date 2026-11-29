@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
-import { withApp } from "./harness.mjs";
+import { until, withApp } from "./harness.mjs";
 
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -143,7 +143,7 @@ test("Analyse: with the project's repositories set, the issue's menu copies a te
         await page.getByRole("button", { name: /^Add a path to DEMOX/ }).click();
         await page.getByRole("textbox", { name: /^Path 1 of DEMOX/ }).fill("~/code/demo app");
         await page.getByRole("textbox", { name: /^Name of path 1 of DEMOX/ }).click();
-        for (let i = 0; i < 50 && !(await db.q("SELECT path FROM container_paths")).length; i++) await new Promise(r => setTimeout(r, 100));
+        await until(() => db.q("SELECT path FROM container_paths"), rows => rows.length > 0, { timeout: 5_000 });
         assert.deepEqual(await db.q("SELECT label, path FROM container_paths"), [{ label: "app", path: "~/code/demo app" }]);
         // The issue's menu: Analyse.
         await page.goto(`${base}/issues/DEMO-101`);
