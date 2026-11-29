@@ -75,7 +75,12 @@ describe("the frame's host API (bootstrap)", () => {
   it("tells the host the person's real gestures in the frame, over a port the module never gets", async () => {
     const ch = new MessageChannel();
     const told: unknown[] = [];
-    ch.port1.onmessage = e => told.push(e.data);
+    let keyTold = () => {};
+    const heardKey = new Promise<void>(r => (keyTold = r));
+    ch.port1.onmessage = e => {
+      told.push(e.data);
+      if (e.data === "key") keyTold();
+    };
     const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": () => () => {} } };
     const f = bootFrame({ capabilities: [], mod, methods: {}, own: ch.port2 });
     await settle();
@@ -83,7 +88,8 @@ describe("the frame's host API (bootstrap)", () => {
     // A script's own event is no gesture.
     f.input("pointerdown", { isTrusted: false });
     f.input("keydown", { isTrusted: true });
-    await new Promise(r => setTimeout(r, 50));
+    // The port keeps their order: a report of the script's event would have come before the key's.
+    await heardKey;
     ch.port1.close();
     expect(told).toEqual(["pointer", "key"]);
   });
@@ -91,19 +97,23 @@ describe("the frame's host API (bootstrap)", () => {
   it("tells the host its window took the focus (the page sees no move between frames), never as a gesture", async () => {
     const kinds: string[] = [];
     let focuses = 0;
-    const own = ownReports(k => kinds.push(k), () => focuses++);
+    let reported = () => {};
+    const heardPointer = new Promise<void>(r => (reported = r));
+    const own = ownReports(k => (kinds.push(k), reported()), () => focuses++);
     const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": () => () => {} } };
     const f = bootFrame({ capabilities: [], mod, methods: {}, own: own.port });
     await settle();
     f.focus({ isTrusted: true });
     // A script's own focus event says nothing.
     f.focus({ isTrusted: false });
-    await new Promise(r => setTimeout(r, 50));
+    // A gesture after them, over the same port: by its report, theirs would have come.
+    f.input("pointerdown", { isTrusted: true });
+    await heardPointer;
     expect(focuses).toBe(1);
-    expect(kinds).toEqual([]);
-    // Not counted: a call after it waits for no report.
-    expect(own.settle(0)).toBeNull();
-    expect(own.settle(1)).not.toBeNull();
+    expect(kinds).toEqual(["pointer"]);
+    // Not counted: a call after it waits for no report but the pointer's.
+    expect(own.settle(1)).toBeNull();
+    expect(own.settle(2)).not.toBeNull();
     own.close();
   });
 
@@ -113,13 +123,19 @@ describe("the frame's host API (bootstrap)", () => {
     let host: HostApiV2 | null = null;
     const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": (_el: unknown, h: HostApiV2) => ((host = h), () => {}) } };
     const opened: number[] = [];
+    let ran = () => {};
+    const answered = new Promise<void>(r => (ran = r));
     const methods = {
       openSettings: method({
         args: z.tuple([]),
         rate: [1, 2],
         run() {
-          if (pointers === 0) throw new Error("needs the person's gesture");
-          opened.push(pointers);
+          try {
+            if (pointers === 0) throw new Error("needs the person's gesture");
+            opened.push(pointers);
+          } finally {
+            ran();
+          }
         },
       }),
     };
@@ -128,7 +144,7 @@ describe("the frame's host API (bootstrap)", () => {
     expect(host).not.toBeNull();
     f.input("pointerdown", { isTrusted: true });
     (host as HostApiV2 | null)?.openSettings?.();
-    await new Promise(r => setTimeout(r, 50));
+    await answered;
     own.close();
     expect(opened).toEqual([1]);
   });
@@ -164,12 +180,17 @@ describe("the frame's host API (bootstrap)", () => {
     expect(results).toEqual(["first", "second"]);
 
     const errors: string[] = [];
-    withModule(["surfaces.light"], (_el, host) => {
-      void host.surfaces?.light?.({ "--sky-dim": "2" }).catch((e: Error) => errors.push(e.message));
-      setTimeout(() => void host.surfaces?.light?.({ "--sky-dim": "0.5" }, ["nope"]).catch((e: Error) => errors.push(e.message)), 40);
-    });
-    await new Promise(r => setTimeout(r, 80));
-    await settle(10);
+    // Mounted, the module casts; the second once the first was refused: a cast of its own, not one burst with it.
+    await new Promise(done =>
+      withModule(["surfaces.light"], (_el, host) =>
+        done(
+          host.surfaces!.light!({ "--sky-dim": "2" })
+            .catch((e: Error) => errors.push(e.message))
+            .then(() => host.surfaces!.light!({ "--sky-dim": "0.5" }, ["nope"]))
+            .catch((e: Error) => errors.push(e.message)),
+        ),
+      ),
+    );
     expect(errors).toEqual(["light: --sky-dim refused", "light: an unknown surface kind refused"]);
   });
 
@@ -746,15 +767,21 @@ describe("storage writes from a frame", () => {
   it("reads for updates of many keys keep the host's pace too (more than its burst, none refused)", async () => {
     const s = store();
     const errors: string[] = [];
-    run(s.methods, host => {
-      // A change that refuses: a read each, no write.
-      for (let i = 0; i < 36; i++)
-        void host.storage.update("r" + i, () => {
-          throw new Error("kept");
-        }).catch((e: Error) => errors.push(e.message));
-    });
-    await new Promise(r => setTimeout(r, 1200));
-    await settle(10);
+    // Every caller's answer, however long the pace makes it.
+    await new Promise(done =>
+      run(s.methods, host =>
+        // A change that refuses: a read each, no write.
+        done(
+          Promise.all(
+            Array.from({ length: 36 }, (_, i) =>
+              host.storage.update("r" + i, () => {
+                throw new Error("kept");
+              }).catch((e: Error) => errors.push(e.message)),
+            ),
+          ),
+        ),
+      ),
+    );
     expect(errors).toEqual(Array.from({ length: 36 }, () => "kept"));
   });
 
@@ -762,17 +789,46 @@ describe("storage writes from a frame", () => {
     const s = store();
     const errors: string[] = [];
     let done = 0;
-    run(s.methods, host => {
-      for (let i = 0; i < 20; i++) void host.storage.update<number>("k" + i, () => i).then(() => void done++, (e: Error) => errors.push(e.message));
-    });
-    await new Promise(r => setTimeout(r, 1800));
-    await settle(10);
+    // Every caller's answer, however long the pace makes it.
+    await new Promise(answered =>
+      run(s.methods, host => answered(Promise.all(Array.from({ length: 20 }, (_, i) => host.storage.update<number>("k" + i, () => i).then(() => void done++, (e: Error) => errors.push(e.message)))))),
+    );
     expect(errors).toEqual([]);
     expect(done).toBe(20);
   });
 });
 
 describe("cleanups that save", () => {
+  /**
+   * The frame's own timers, held: each one armed is kept with its delay, run only by the test. Its
+   * beat too: `sent()` has the frame beat and resolves once the host heard it, after anything the
+   * frame sent before.
+   */
+  const heldTimers = () => {
+    const armed: { fn: () => void; ms: number }[] = [];
+    let waiting: (() => void)[] = [];
+    let beat = () => {};
+    let heard: (() => void)[] = [];
+    return {
+      armed,
+      globals: {
+        setTimeout: (fn: () => void, ms = 0) => {
+          armed.push({ fn, ms });
+          waiting.forEach(w => w());
+          waiting = [];
+          return armed.length;
+        },
+        setInterval: (fn: () => void, ms: number) => ((ms === 500 ? (beat = fn) : null), 0),
+      },
+      onBeat: () => {
+        heard.forEach(h => h());
+        heard = [];
+      },
+      /** Resolves once the frame arms its next timer. */
+      next: () => new Promise<void>(r => waiting.push(r)),
+      sent: () => new Promise<void>(r => (heard.push(r), beat())),
+    };
+  };
   const timeline = () => {
     const t0 = Date.now();
     const log: [string, number][] = [];
@@ -781,34 +837,61 @@ describe("cleanups that save", () => {
 
   it("a view's cleanup promise is waited for: the host hears it is done only once it settles", async () => {
     const { log, mark } = timeline();
-    const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": () => () => new Promise<void>(r => setTimeout(() => (mark("saved"), r()), 60)) } };
-    const f = bootFrame({ capabilities: [], mod, methods: {}, onUnmounted: () => mark("unmounted") });
+    const t = heldTimers();
+    let save = () => {};
+    const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": () => () => new Promise<void>(r => (save = () => (mark("saved"), r()))) } };
+    let told = () => {};
+    const unmounted = new Promise<void>(r => (told = r));
+    const f = bootFrame({ capabilities: [], mod, methods: {}, onUnmounted: () => (mark("unmounted"), told()), globals: t.globals, onBeat: t.onBeat });
     await settle();
+    const deadline = t.next();
     f.peer.send({ v: RPC_VERSION, t: "unmount" });
-    await new Promise(r => setTimeout(r, 300));
+    // The cleanup ran and the frame armed its deadline; by its next message it has told nothing.
+    await deadline;
+    await t.sent();
+    expect(log).toEqual([]);
+    save();
+    await unmounted;
     expect(log.map(([w]) => w)).toEqual(["saved", "unmounted"]);
   });
 
   it("a cleanup promise that never settles holds the frame about a second, no more", async () => {
     const { log, mark } = timeline();
+    const t = heldTimers();
     const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": () => () => new Promise<void>(() => {}) } };
-    const f = bootFrame({ capabilities: [], mod, methods: {}, onUnmounted: () => mark("unmounted") });
+    let told = () => {};
+    const unmounted = new Promise<void>(r => (told = r));
+    const f = bootFrame({ capabilities: [], mod, methods: {}, onUnmounted: () => (mark("unmounted"), told()), globals: t.globals, onBeat: t.onBeat });
     await settle();
+    const deadline = t.next();
     f.peer.send({ v: RPC_VERSION, t: "unmount" });
-    await new Promise(r => setTimeout(r, 600));
+    await deadline;
+    await t.sent();
+    expect(t.armed.map(({ ms }) => ms)).toEqual([1000]);
     expect(log).toEqual([]);
-    await new Promise(r => setTimeout(r, 900));
+    // The second passes.
+    t.armed[0].fn();
+    await unmounted;
     expect(log.map(([w]) => w)).toEqual(["unmounted"]);
   });
 
   it("the runtime's cleanup runs when the host closes it, and on pagehide, once", async () => {
     const order: string[] = [];
-    const runtime = () => () => new Promise<void>(r => setTimeout(() => (order.push("flushed"), r()), 20));
+    const t = heldTimers();
+    let flush = () => {};
+    const runtime = () => () => new Promise<void>(r => (flush = () => (order.push("flushed"), r())));
     const mod = { id: "m", hostApi: 2, runtime, mount: {} };
-    const f = bootFrame({ capabilities: ["runtime"], mod, methods: {}, role: "runtime", onUnmounted: () => order.push("unmounted") });
+    let told = () => {};
+    const unmounted = new Promise<void>(r => (told = r));
+    const f = bootFrame({ capabilities: ["runtime"], mod, methods: {}, role: "runtime", onUnmounted: () => (order.push("unmounted"), told()), globals: t.globals, onBeat: t.onBeat });
     await settle();
+    const deadline = t.next();
     f.peer.send({ v: RPC_VERSION, t: "unmount" });
-    await new Promise(r => setTimeout(r, 200));
+    await deadline;
+    await t.sent();
+    expect(order).toEqual([]);
+    flush();
+    await unmounted;
     expect(order).toEqual(["flushed", "unmounted"]);
 
     let ran = 0;

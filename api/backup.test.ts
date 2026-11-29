@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -55,6 +55,12 @@ vi.mock("./queries/connection", async (importOriginal) => {
     },
   };
 });
+
+// The wall clock held, moved a second on by the test: a dump's name has seconds, and the safety
+// backup a restore takes first must not get the name of one just made.
+beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"], now: Date.now() }));
+afterAll(() => void vi.useRealTimers());
+const nextSecond = () => vi.setSystemTime(Date.now() + 1000);
 
 describe("backup schedule", () => {
   it("computes the next run", async () => {
@@ -124,7 +130,7 @@ describe("backups on disk", () => {
     const [admin] = await getDb().select().from(users).where(eq(users.id, id));
     const last = await recordSystem({ kind: "system", label: "test" }, "backup.run", { after: { name: "before-restore" } });
     await flushAudit();
-    await new Promise((r) => setTimeout(r, 1100)); // a new second → a new safety file name
+    nextSecond(); // a new second → a new safety file name
     const caller = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user: admin, sessionId: null, deviceId: "dev-restore" });
     await caller.backup.restore({ name: "inkledger-20200102-000000.dump" });
     // The file, whatever the database says now: before and after, with the log's last hash before it.
@@ -147,7 +153,7 @@ describe("backups on disk", () => {
   it("restoring makes a safety backup first, and refuses unknown files", async () => {
     const b = await import("./backup");
     const [newest] = b.listBackups();
-    await new Promise((r) => setTimeout(r, 1100)); // a new second → a new file name
+    nextSecond(); // a new second → a new file name
     const { safety } = await b.restoreBackup("inkledger-20200102-000000.dump");
     expect(safety).not.toBe(newest.name);
     // The dump goes in whole, in one transaction, over an emptied database: a backup from
@@ -176,7 +182,7 @@ describe("backups on disk", () => {
     const b = await import("./backup");
     const m = await import("./lib/maintenance");
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
-    await new Promise((r) => setTimeout(r, 1100));
+    nextSecond();
     process.env.FAKE_RESTORE_SLOW = "1";
     try {
       const restoring = b.restoreBackup("inkledger-20200102-000000.dump");
@@ -197,7 +203,7 @@ describe("backups on disk", () => {
     const b = await import("./backup");
     const m = await import("./lib/maintenance");
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
-    await new Promise((r) => setTimeout(r, 1100));
+    nextSecond();
     migrate.failures = 1;
     const err = await b.restoreBackup("inkledger-20200102-000000.dump").catch((e: unknown) => e as Error);
     expect(err).toBeInstanceOf(Error);
@@ -208,7 +214,7 @@ describe("backups on disk", () => {
     expect(last).not.toContain("inkledger-20200102-000000.dump");
     expect(m.inMaintenance()).toBe(false);
 
-    await new Promise((r) => setTimeout(r, 1100));
+    nextSecond();
     migrate.failures = 2;
     await expect(b.restoreBackup("inkledger-20200102-000000.dump")).rejects.toThrow(/stays closed/);
     expect(m.inMaintenance()).toBe(true);

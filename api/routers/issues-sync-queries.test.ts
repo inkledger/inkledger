@@ -97,7 +97,6 @@ describe("a sync of K issues assigned to the user", () => {
         const first = counter.n;
         expect(first).toBeLessThanOrEqual(MEASURED.first[k]);
         assigned = keys.map((key) => jiraIssue(key, "acc-1", "In Progress"));
-        await new Promise((r) => setTimeout(r, 2));
         counter.reset();
         await caller.issues.sync();
         console.info(`[measure] sync of ${k} assigned: first=${first} changed=${counter.n}`);

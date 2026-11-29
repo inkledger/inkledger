@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -85,6 +85,12 @@ beforeAll(async () => {
   const { offsiteDeps } = await import("./backupOffsite");
   offsiteDeps.resolve = async () => ["203.0.113.7"];
 });
+
+// The wall clock held, moved a second on by the test: a dump's name has seconds, and the safety
+// backup a restore takes first must not get the name of one just made.
+beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"], now: Date.now() }));
+afterAll(() => void vi.useRealTimers());
+const nextSecond = () => vi.setSystemTime(Date.now() + 1000);
 
 afterEach(() => {
   process.env.BACKUP_KEY = KEY_A;
@@ -384,7 +390,7 @@ describe("after each backup", () => {
     const name = await b.runBackup();
     await expect.poll(async () => (await o.getOffsiteState()).lastName, { timeout: 10_000 }).toBe(name);
     expect(s3.objects.has(`srv1/${name}.enc`)).toBe(true);
-    await new Promise((r) => setTimeout(r, 1100)); // a new second: a new safety file name
+    nextSecond(); // a new second: a new safety file name
     const { safety } = await b.restoreBackup(name);
     expect(safety).not.toBe(name);
     // Anything queued before this has run once it resolves.

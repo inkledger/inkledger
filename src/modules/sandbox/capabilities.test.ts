@@ -1,8 +1,54 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { SURFACES } from "@/components/app/surface";
 import { capabilityMethods, PICTURE_MAX_BYTES, type CapabilityDeps } from "./capabilities";
 import { createPageLight } from "./light";
-import { createRpcPeer } from "./rpc";
+import { createRpcPeer as createPeer } from "./rpc";
+
+/**
+ * Peers that count the calls they took: `settle()` resolves once every call any of them took has
+ * been answered (no call in flight), however many turns its method needed.
+ */
+const taken = new Set<object>();
+let whenIdle: (() => void)[] = [];
+const answered = (call: object) => {
+  taken.delete(call);
+  if (taken.size > 0) return;
+  whenIdle.forEach(r => r());
+  whenIdle = [];
+};
+const settle = () => (taken.size === 0 ? Promise.resolve() : new Promise<void>(r => whenIdle.push(r)));
+function createRpcPeer(o: Parameters<typeof createPeer>[0]): ReturnType<typeof createPeer> {
+  const open = new Map<number, object>();
+  const done = new Set<number>();
+  const peer = createPeer({
+    ...o,
+    post(m, transfer) {
+      o.post(m, transfer);
+      if (m.t !== "res") return;
+      const call = open.get(m.id);
+      if (!call) {
+        done.add(m.id);
+        return;
+      }
+      open.delete(m.id);
+      answered(call);
+    },
+  });
+  return {
+    ...peer,
+    receive(e) {
+      const out = peer.receive(e);
+      const d = e.data as { t?: unknown; id?: unknown } | null;
+      if (out.ok && d?.t === "call" && typeof d.id === "number" && !done.delete(d.id)) {
+        const call = {};
+        open.set(d.id, call);
+        taken.add(call);
+      }
+      return out;
+    },
+  };
+}
+beforeEach(() => taken.clear());
 
 const unused = (): never => {
   throw new Error("not reached");
@@ -51,7 +97,7 @@ describe("capabilities, held by the host", () => {
     const peer = createRpcPeer({ source: () => frame, post: m => m.t === "res" && res.push(m.ok ? m.value : m.error), capabilities: ["cache"], methods });
     const call = async (id: number, m: string, a: unknown[]) => {
       peer.receive({ source: frame, origin: "null", data: { v: 1, t: "call", id, m, a } });
-      await new Promise(r => setTimeout(r, 0));
+      await settle();
     };
     await call(1, "cache.put", ["render", new Blob(["the first account's picture"])]);
     await call(2, "cache.get", ["render"]);
@@ -72,7 +118,7 @@ describe("capabilities, held by the host", () => {
       const frame = {};
       const peer = createRpcPeer({ source: () => frame, post: m => m.t === "res" && res.push(m.ok ? "ok" : m.error), capabilities: ["sheet"], methods });
       peer.receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 1, m: "sheet.open", a } });
-      await new Promise(r => setTimeout(r, 0));
+      await settle();
     };
     await ask([]);
     await ask([undefined]);
@@ -102,7 +148,7 @@ describe("capabilities, held by the host", () => {
     peer(["download"]).receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 1, m: "download.large", a: [film, "film"] } });
     peer(["download", "download.large"]).receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 2, m: "download", a: [film, "film"] } });
     peer(["download.large"]).receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 3, m: "download.large", a: [film, "film"] } });
-    await new Promise(r => setTimeout(r, 0));
+    await settle();
     expect(res).toEqual(["capability", "bad-arguments", "ok"]);
     expect(saved).toEqual([[PICTURE_MAX_BYTES + 1, "film"]]);
   });
@@ -114,7 +160,7 @@ describe("capabilities, held by the host", () => {
     const pushed: unknown[] = [];
     const peer = createRpcPeer({ source: () => frame, post: m => m.t === "push" && pushed.push(m.value), capabilities: [], methods });
     peer.receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 1, m: "look", a: [7] } });
-    await new Promise(r => setTimeout(r, 0));
+    await settle();
     tell("a");
     tell("a");
     tell("b");

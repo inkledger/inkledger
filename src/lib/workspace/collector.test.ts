@@ -162,18 +162,19 @@ describe("FlowMap collection delivery", () => {
     expect(sendBeacon).not.toHaveBeenCalled();
   });
 
-  it("records an action's outcome even when another mutation finishes first", () => {
+  it("records an action's outcome even when another mutation finishes first", async () => {
     const sends: FlowEvent[][] = [];
-    vi.stubGlobal("navigator", { sendBeacon: vi.fn((_url: string, body: Blob) => { void body.text().then(text => sends.push((JSON.parse(text) as { json: { events: FlowEvent[] } }).json.events)); return true; }) });
+    const reads: Promise<unknown>[] = [];
+    vi.stubGlobal("navigator", { sendBeacon: vi.fn((_url: string, body: Blob) => { reads.push(body.text().then(text => sends.push((JSON.parse(text) as { json: { events: FlowEvent[] } }).json.events))); return true; }) });
     const { document, window, stop } = setup(async () => {});
     document.emit("click", { target: new ElementMock("dashboard.timer.pause", "dashboard.headerTimer"), detail: 1, clientX: 10, clientY: 10 });
     window.emit("workspace:mutation-result", { detail: { path: "flowMap.ingest", succeeded: true } });
     window.emit("workspace:mutation-result", { detail: { path: "timers.pause", succeeded: true } });
     window.emit("pagehide");
     stop();
-    return new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => {
-      expect(sends.flat().filter(event => event.kind === "action.succeeded")).toHaveLength(1);
-    });
+    // Every beacon's body, read.
+    await Promise.all(reads);
+    expect(sends.flat().filter(event => event.kind === "action.succeeded")).toHaveLength(1);
   });
 });
 
@@ -194,19 +195,21 @@ describe("clicks before the collection has started", () => {
 });
 
 describe("keys and tall blocks", () => {
-  const beaconEvents = (sent: FlowEvent[][]) => (_url: string, body: Blob) => {
-    void body.text().then(text => sent.push((JSON.parse(text) as { json: { events: FlowEvent[] } }).json.events));
+  /** The beacon's events into `sent`, each body's reading into `reads` (awaited, every beacon is in). */
+  const beaconEvents = (sent: FlowEvent[][], reads: Promise<unknown>[]) => (_url: string, body: Blob) => {
+    reads.push(body.text().then(text => sent.push((JSON.parse(text) as { json: { events: FlowEvent[] } }).json.events)));
     return true;
   };
 
   it("counts a hotkey as its control, used from the keyboard, with no spot in a block", async () => {
     const sent: FlowEvent[][] = [];
-    vi.stubGlobal("navigator", { sendBeacon: beaconEvents(sent) });
+    const reads: Promise<unknown>[] = [];
+    vi.stubGlobal("navigator", { sendBeacon: beaconEvents(sent, reads) });
     const { window, stop } = setup(async () => {});
     window.emit("workspace:key", { detail: { controlId: "dashboard.logTime", path: "/" } });
     window.emit("pagehide");
     stop();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.all(reads);
     const activations = sent.flat().filter(event => event.kind === "control.activate");
     expect(activations.map(event => [event.controlId, event.modality, event.cell])).toEqual([["dashboard.logTime", "keyboard", undefined]]);
   });
@@ -214,7 +217,8 @@ describe("keys and tall blocks", () => {
   it("counts a block taller than the screen as seen once it fills half the screen", async () => {
     vi.useFakeTimers();
     const sent: FlowEvent[][] = [];
-    vi.stubGlobal("navigator", { sendBeacon: beaconEvents(sent) });
+    const reads: Promise<unknown>[] = [];
+    vi.stubGlobal("navigator", { sendBeacon: beaconEvents(sent, reads) });
     let report: ((entries: unknown[]) => void) | undefined;
     const block = { dataset: { workspaceAnchor: "dashboard.summary" } };
     vi.stubGlobal("document", Object.assign(new EventTargetMock(), { hidden: false, body: {}, querySelectorAll: () => [block] }));
@@ -235,7 +239,7 @@ describe("keys and tall blocks", () => {
     (globalThis.window as unknown as EventTargetMock).emit("pagehide");
     stop();
     vi.useRealTimers();
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await Promise.all(reads);
     expect(sent.flat().filter(event => event.kind === "anchor.exposure").map(event => event.anchorId)).toEqual(["dashboard.summary"]);
   });
 

@@ -148,15 +148,21 @@ describe("trello, cards", () => {
 
 describe("trello, passes", () => {
   it("reads only the cards with activity since a checkpoint (the list has no 'since': the filter is the adapter's)", async () => {
-    const { b, sim } = simulated();
-    const first = await pass(b);
-    expect((await pass(b, first.checkpoint)).items).toEqual([]);
-    // A later millisecond: the change is newer than anything the first pass saw.
-    await new Promise((r) => setTimeout(r, 5));
-    sim.outside.setList("Ex9rtCs2", "Doing");
-    const next = await pass(b, first.checkpoint);
-    expect(next.items.map((i) => [i.key, i.status.name, i.status.category])).toEqual([["Ex9rtCs2", "Doing", "doing"]]);
-    expect(next.checkpoint).not.toBe(first.checkpoint);
+    // The wall clock held, moved on by the test: a pass's checkpoint is the time it read at.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const { b, sim } = simulated();
+      const first = await pass(b);
+      expect((await pass(b, first.checkpoint)).items).toEqual([]);
+      // A later millisecond: the change is newer than anything the first pass saw.
+      vi.setSystemTime(Date.now() + 5);
+      sim.outside.setList("Ex9rtCs2", "Doing");
+      const next = await pass(b, first.checkpoint);
+      expect(next.items.map((i) => [i.key, i.status.name, i.status.category])).toEqual([["Ex9rtCs2", "Doing", "doing"]]);
+      expect(next.checkpoint).not.toBe(first.checkpoint);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("a first read leaves archived cards and cards on closed boards out; a later one reports an archived card as deleted", async () => {

@@ -111,9 +111,11 @@ describe("idea pictures", () => {
     const db = (await import("./queries/connection")).getDb();
     const transaction = db.transaction.bind(db);
     let arrived = 0;
+    let allArrived = () => {};
+    const everyone = new Promise<void>((r) => (allArrived = r));
     const spy = vi.spyOn(db, "transaction").mockImplementation((async (...args: Parameters<typeof db.transaction>) => {
-      arrived++;
-      for (let waited = 0; arrived < 5 && waited < 40; waited++) await new Promise((r) => setTimeout(r, 5));
+      if (++arrived === 5) allArrived();
+      await everyone;
       return transaction(...args);
     }));
     const answers = await Promise.all(Array.from({ length: 5 }, async () => upload(idea.id, PNG))).finally(() => spy.mockRestore());

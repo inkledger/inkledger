@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -29,12 +29,23 @@ describe("the write lease", () => {
       );
       tries.push(got[0]?.holder === "other");
     };
-    await withWriteLease(u.id, async () => {
-      for (let i = 0; i < 12; i++) {
-        await new Promise((r) => setTimeout(r, 100));
-        await other();
-      }
-    });
+    const expiresAt = async () => Number((await q<{ at: number }>("SELECT expires_at AS at FROM write_leases WHERE user_id = ?", u.id))[0]?.at);
+    // The beat's clock only, moved by the test: twelve beats, three times the lease. The database keeps its real timers.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"], now: Date.now() });
+    try {
+      await withWriteLease(u.id, async () => {
+        for (let i = 0; i < 12; i++) {
+          vi.advanceTimersByTime(100);
+          const renewed = Date.now() + 400;
+          await other();
+          // The beat's write went to the database first, which answers in order.
+          expect(await expiresAt()).toBe(renewed);
+        }
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(tries).toHaveLength(12);
     expect(tries.some(Boolean)).toBe(false);
   });
 });

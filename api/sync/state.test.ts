@@ -43,7 +43,7 @@ describe("a sync stream's lease across processes", () => {
       await withStream({ id: connId }, "issues", { full: false, background: true }, async () => {
         [{ until: until0 }] = await q<{ until: number }>("SELECT lease_until AS until FROM connection_sync WHERE connection_id = ?", connId);
         vi.advanceTimersByTime(HEARTBEAT_MS + 1);
-        await new Promise((r) => setTimeout(r, 100));
+        // The beat's write went to the database first, which answers in order.
         [{ until: until1 }] = await q<{ until: number }>("SELECT lease_until AS until FROM connection_sync WHERE connection_id = ?", connId);
         return { result: 1 };
       });

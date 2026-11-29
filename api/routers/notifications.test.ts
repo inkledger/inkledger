@@ -1,5 +1,5 @@
 import { jiraSignIn } from "../testing/signIn";
-import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, onTestFinished, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -103,6 +103,13 @@ vi.stubGlobal(
 
 type Caller = ReturnType<typeof import("../router").appRouter.createCaller>;
 
+/** The wall clock held for the rest of the test; it moves on only by the `ms` handed to the function returned. A sync stamps its start in its notifications' dedupe: two syncs are apart only when the test says so. */
+function holdClock(): (ms: number) => void {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  onTestFinished(() => void vi.useRealTimers());
+  return (ms) => vi.setSystemTime(Date.now() + ms);
+}
+
 describe("notifications, incremental sync, watchers", () => {
   let caller: Caller;
   let other: Caller;
@@ -192,6 +199,7 @@ describe("notifications, incremental sync, watchers", () => {
   });
 
   it("unassigned when reassigned away (refresh of stale issues); re-assignment notifies again", async () => {
+    const later = holdClock();
     await freshStart();
     assigned = [jiraIssue("AB-1")];
     byKey.set("AB-2", jiraIssue("AB-2", { assignee: "someone" }));
@@ -200,17 +208,18 @@ describe("notifications, incremental sync, watchers", () => {
     // also when Jira does not return it at all (assignee cleared locally)
     await raw("UPDATE issues SET assignee_id = 'acc-1' WHERE key = 'AB-2'");
     byKey.clear();
-    await new Promise((r) => setTimeout(r, 2));
+    later(2);
     await caller.issues.sync();
     expect((await kinds()).filter((k) => k === "unassigned:AB-2")).toHaveLength(2);
     await caller.notifications.dismissAll();
-    await new Promise((r) => setTimeout(r, 2));
+    later(2);
     assigned = [jiraIssue("AB-1"), jiraIssue("AB-2")];
     await caller.issues.sync();
     expect(await kinds()).toEqual(["assigned:AB-2"]);
   });
 
   it("priority: entering the critical set, mine and open only; again after leaving it", async () => {
+    const later = holdClock();
     await freshStart({ mine: [jiraIssue("AB-1"), jiraIssue("AB-2", { done: true }), jiraIssue("AB-3")] });
     assigned = [
       jiraIssue("AB-1", { priority: "Critica" }),
@@ -225,7 +234,7 @@ describe("notifications, incremental sync, watchers", () => {
     expect(await kinds()).toEqual(["priority:AB-1:Critica"]);
     assigned[0] = jiraIssue("AB-1", { priority: "Media" });
     await caller.issues.sync();
-    await new Promise((r) => setTimeout(r, 2));
+    later(2);
     assigned[0] = jiraIssue("AB-1", { priority: "Critica" });
     await caller.issues.sync();
     expect(await kinds()).toEqual(["priority:AB-1:Critica", "priority:AB-1:Critica"]);
@@ -393,7 +402,6 @@ describe("notifications, incremental sync, watchers", () => {
     await freshStart({ watch: [jiraIssue("WW-1", { assignee: "someone" })] });
     const unread = async () => (await caller.issues.all()).filter((i) => i.unread).map((i) => i.key);
     expect(await unread()).toEqual([]);
-    await new Promise((r) => setTimeout(r, 2));
     assigned = [...assigned, jiraIssue("WW-1")];
     watched = [jiraIssue("WW-1")];
     await caller.issues.sync();

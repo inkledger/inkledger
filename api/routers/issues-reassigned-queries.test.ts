@@ -96,7 +96,6 @@ describe("a sync that finds K issues reassigned away", () => {
       // Now someone else's: not in the assigned search, found by key.
       assigned = [];
       for (const key of keys) byKey.set(key, jiraIssue(key, "someone"));
-      await new Promise((r) => setTimeout(r, 2));
       const counter = countQueries();
       try {
         await caller.issues.sync();
@@ -129,7 +128,6 @@ describe("a sync that finds K issues reassigned away", () => {
     byKey.set("RB-3", moved);
     twice.on = true;
     try {
-      await new Promise((r) => setTimeout(r, 2));
       await caller.issues.sync();
     } finally {
       twice.on = false;
