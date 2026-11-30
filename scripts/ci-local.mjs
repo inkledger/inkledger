@@ -7,6 +7,7 @@
 //   pnpm ci:local                 HEAD
 //   pnpm ci:local -- --ref <rev>  another commit
 //   pnpm ci:local -- --slow       pages 4x slower (flaky-test hunt)
+//   pnpm ci:local -- --host       browser tests on this Mac instead of Linux (quicker, less like CI)
 //   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
 //   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
 import { spawn, execFileSync } from "node:child_process";
@@ -25,7 +26,8 @@ const short = sha.slice(0, 8);
 const commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: REPO, encoding: "utf8" }).trim();
 const stampDir = join(commonDir, "ci-local");
 const logs = join(stampDir, `logs-${short}`);
-const work = join(tmpdir(), `inkledger-ci-${short}`);
+// Under the repo (gitignored), not the system temp: Docker on a Mac shares only the home folder.
+const work = join(REPO, ".claude/worktrees", `ci-local-${short}`);
 mkdirSync(logs, { recursive: true });
 
 if (ref === "HEAD" && execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: REPO, encoding: "utf8" }).trim()) {
@@ -73,6 +75,43 @@ async function job(name, steps) {
 
 const sh = (step, script, env) => ["bash", ["-euo", "pipefail", "-c", script], { env }];
 
+/** Playwright's own Linux image, the version this repo pins: CI's system for the browser tests. */
+const LINUX_IMAGE = () => `mcr.microsoft.com/playwright:v${JSON.parse(readFileSync(join(work, "node_modules/playwright-core/package.json"), "utf8")).version}-noble`;
+
+/**
+ * The browser tests on Linux, as GitHub runs them: Playwright's image and a Postgres of their own on one
+ * network, the shards side by side inside one container, each logging to its own file here.
+ */
+async function linuxShards(shards, env) {
+  const started = Date.now();
+  const net = `ikl-ci-e2e-${short}`;
+  const pg = `ikl-ci-e2e-pg-${short}`;
+  const down = `docker rm -f ${pg} >/dev/null 2>&1 || true; docker network rm ${net} >/dev/null 2>&1 || true`;
+  const inner = { ...env, E2E_DATABASE_URL: `postgres://postgres:postgres@${pg}:5432/postgres`, E2E_PORT_SLOTS: String(shards) };
+  const exports = Object.entries(inner).map(([k, v]) => `-e ${k}=${v}`).join(" ");
+  const each = Array.from({ length: shards }, (_, i) => i + 1)
+    .map(n => `(E2E_PORT_SLOT=${n - 1} node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards}) > /logs/e2e-${n}.log 2>&1; echo $? > /logs/e2e-${n}.exit) &`)
+    .join(" ");
+  process.stdout.write(`▶ e2e (Linux, ${shards} shards)\n`);
+  await run("e2e-linux", "bash", ["-c", `${down}
+docker network create ${net} >/dev/null
+docker run -d --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
+docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && until pg_isready -h ${pg} >/dev/null 2>&1 || node -e "require(\"net\").connect(5432,\"${pg}\").on(\"connect\",()=>process.exit(0)).on(\"error\",()=>process.exit(1))"; do :; done; ${each} wait'
+${down}`]);
+  const minutes = ((Date.now() - started) / 60000).toFixed(1);
+  for (let n = 1; n <= shards; n++) {
+    let code = "1";
+    try {
+      code = readFileSync(join(logs, `e2e-${n}.exit`), "utf8").trim();
+    } catch {
+      // the container never got there
+    }
+    const ok = code === "0";
+    results.push({ name: `e2e-${n}`, ok, minutes });
+    process.stdout.write(`${ok ? "✓" : "✗"} e2e-${n} (Linux, ${minutes} min)${ok ? "" : ` — ${join(logs, `e2e-${n}.log`)}`}\n`);
+  }
+}
+
 async function main() {
   console.log(`ci:local ${short} (logs: ${logs})`);
   // A run stopped halfway left its copy registered: drop it first.
@@ -110,8 +149,11 @@ async function main() {
     const shardsAt = args.indexOf("--shards");
     const shards = shardsAt >= 0 ? Number(args[shardsAt + 1]) : 4;
     await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]], ["node", ["scripts/e2e-shard.mjs", "--check", String(shards)]]]);
-    const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, { ...e2eEnv, E2E_PORT_SLOT: String(n - 1), E2E_PORT_SLOTS: String(shards) })]);
-    await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
+    if (flag("--host")) {
+      // On this Mac: quicker, but not CI's system (fonts, timing, full screen behave otherwise on Linux).
+      const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, { ...e2eEnv, E2E_PORT_SLOT: String(n - 1), E2E_PORT_SLOTS: String(shards) })]);
+      await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
+    } else await linuxShards(shards, e2eEnv);
     // After the browser tests, not beside them: on CI each job has its own machine.
     const appPort = await freePort();
     const forecastPort = await freePort();
