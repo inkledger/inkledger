@@ -23,9 +23,9 @@ const issueWidth = deviceSetting("ikl-chat-issue-width", parseWidth, formatWidth
 const rootRem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 
 /** The chat's issue as the reader's own tracker shows it, or why it cannot be shown (no connection to it). */
-function IssueOfChat({ thread }: { thread: ChatThreadView }) {
+function IssueOfChat({ thread, beside = false }: { thread: ChatThreadView; beside?: boolean }) {
   if (!thread.issue.connectionId) return <EmptyState icon={Lock} title={thread.issue.key} message={t("pages.chat.header.noIssueAccess")} />;
-  return <IssueBody variant="pane" issueKey={thread.issue.key} connectionId={thread.issue.connectionId} maxSize="m" scrollKeyPrefix="chat-issue" besideChat />;
+  return <IssueBody variant="pane" issueKey={thread.issue.key} connectionId={thread.issue.connectionId} maxSize="m" scrollKeyPrefix="chat-issue" besideChat actionsOnly={beside} />;
 }
 
 /**
@@ -60,7 +60,8 @@ export function ChatIssueSplit({ thread, panel, children }: { thread: ChatThread
               onChange={(w) => issueWidth.set(w)}
               label={t("pages.chat.resizeIssue")}
             />
-            <IssueOfChat thread={thread} />
+            {/* Key, title and status are in the chat's header right above: the panel keeps its actions only. */}
+            <IssueOfChat thread={thread} beside />
           </aside>
         )}
       </div>

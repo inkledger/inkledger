@@ -103,6 +103,8 @@ export function IssueBody(props: {
    * draft) and its words (description, comments) right after the fields, before time and worklogs.
    */
   besideChat?: boolean;
+  /** A pane whose key, title and status are already shown just above it (the chat's header): only its actions. */
+  actionsOnly?: boolean;
 }) {
   return props.variant === "page" ? <PageBody {...props} /> : <PaneBody {...props} />;
 }
@@ -208,7 +210,7 @@ function PageBody({ issueKey: key, connectionId }: BodyProps) {
   );
 }
 
-function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header, besideChat = false }: BodyProps) {
+function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header, besideChat = false, actionsOnly = false }: BodyProps) {
   const root = useRef<HTMLDivElement>(null);
   const measured = usePaneSize(root);
   const size = PANE_SIZES.indexOf(measured) > PANE_SIZES.indexOf(maxSize) ? maxSize : measured;
@@ -233,12 +235,16 @@ function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", 
         <>
           {!header && (
             // surface: none — the pane's own title row, on the pane's panel like the page header.
-            <div className="sticky top-0 z-10 flex min-w-0 items-center gap-2 border-b bg-card px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-caption text-muted-foreground">{i.key}</p>
-                <h2 className="truncate text-body-sm font-semibold">{i.summary}</h2>
-              </div>
-              <StatusBadge status={i.status} category={i.category} />
+            <div className={cn("sticky top-0 z-10 flex min-w-0 items-center gap-2 border-b bg-card px-3 py-2", actionsOnly && "justify-end")}>
+              {!actionsOnly && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-caption text-muted-foreground">{i.key}</p>
+                    <h2 className="truncate text-body-sm font-semibold">{i.summary}</h2>
+                  </div>
+                  <StatusBadge status={i.status} category={i.category} />
+                </>
+              )}
               <IssueActions issue={i} data={data} connectionId={connectionId} act={act} onLogTime={body.openLog} compact />
             </div>
           )}
