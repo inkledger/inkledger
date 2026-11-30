@@ -71,7 +71,9 @@ test("notifications: the issue's page and Back restore category, selection and s
     assert.ok(before > 100, `the list is scrolled (${before})`);
     await preview.getByRole("button", { name: "Open issue" }).click();
     await page.waitForURL(/\/issues\/(1\/)?DEMO-111/);
+    // The issue's page drawn in place of the list (the preview's heading says the same title).
     await page.getByRole("heading", { name: /Test task number 11/ }).first().waitFor();
+    await rowOf(page, "DEMO-111").waitFor({ state: "detached" });
     await page.goBack();
     await page.waitForURL(/\/notifications/);
     assert.equal(param(page, "cat"), "comments");
@@ -79,6 +81,72 @@ test("notifications: the issue's page and Back restore category, selection and s
     await waitFor(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
     await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before})`);
     await preview.getByRole("heading", { name: "Test task number 11" }).first().waitFor();
+  }));
+
+/**
+ * A busy device: React's deferred work (a navigation's passive effects, the previous entry's recorder going)
+ * held for two frames while `on()` says so, as when frames come before it. `off()` resolves once all that
+ * was held has run, with the counts the page kept: the tasks held, and the scrolls #main made while some were
+ * still waiting.
+ */
+async function holdDeferredWork(page) {
+  await page.addInitScript(() => {
+    const post = MessagePort.prototype.postMessage;
+    const w = /** @type {any} */ (window);
+    w.__held = { on: false, waiting: 0, tasks: 0, scrolls: 0 };
+    MessagePort.prototype.postMessage = function (...args) {
+      if (!w.__held.on) return post.apply(this, args);
+      w.__held.tasks++;
+      w.__held.waiting++;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          w.__held.waiting--;
+          post.apply(this, args);
+        }),
+      );
+    };
+    addEventListener("scroll", e => { if (w.__held.waiting > 0 && /** @type {HTMLElement} */ (e.target).id === "main") w.__held.scrolls++; }, true);
+  });
+  return {
+    on: () => page.evaluate(() => { /** @type {any} */ (window).__held.on = true; }),
+    off: () =>
+      page.evaluate(
+        () =>
+          new Promise(resolve => {
+            const h = /** @type {any} */ (window).__held;
+            h.on = false;
+            const drained = () => (h.waiting === 0 ? resolve({ tasks: h.tasks, scrolls: h.scrolls }) : requestAnimationFrame(drained));
+            drained();
+          }),
+      ),
+  };
+}
+
+test("notifications: Back from the issue lands where the list was on a device too busy for React's deferred work", { timeout: 180_000 }, () =>
+  withApp({ viewport: { width: 1440, height: 800 }, seed: seedNotes(MANY) }, async ({ page, base }) => {
+    const held = await holdDeferredWork(page);
+    await page.goto(base + "/notifications");
+    const target = pick(page, "DEMO-111");
+    await target.scrollIntoViewIfNeeded();
+    await target.click();
+    const preview = page.getByRole("complementary", { name: "Preview" });
+    await preview.getByRole("heading", { name: "Test task number 11" }).first().waitFor();
+    await atRest(page);
+    assert.ok(await scrollStill(page), "the list has stopped scrolling");
+    const before = await scrollTop(page);
+    assert.ok(before > 100, `the list is scrolled (${before})`);
+    await held.on();
+    await preview.getByRole("button", { name: "Open issue" }).click();
+    await page.waitForURL(/\/issues\/(1\/)?DEMO-111/);
+    await rowOf(page, "DEMO-111").waitFor({ state: "detached" });
+    // The issue's page took the panel to its top while React's deferred work waited: the order this is about.
+    const { tasks, scrolls } = await held.off();
+    assert.ok(tasks > 0 && scrolls > 0, `order not forced (tasks held ${tasks}, scrolls ${scrolls})`);
+    await atRest(page);
+    await page.goBack();
+    await page.waitForURL(/\/notifications/);
+    await waitFor(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
+    await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before}, now ${await scrollTop(page)})`);
   }));
 
 /**
