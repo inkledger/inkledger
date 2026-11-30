@@ -63,6 +63,10 @@ test("notifications: the issue's page and Back restore category, selection and s
     await target.click();
     const preview = page.getByRole("complementary", { name: "Preview" });
     await preview.getByRole("heading", { name: "Test task number 11" }).first().waitFor();
+    // Read where the list rests when the issue is opened: the selection and the preview may still move it a little,
+    // and Back brings back the place it was left at, not an earlier one.
+    await atRest(page);
+    assert.ok(await scrollStill(page), "the list has stopped scrolling");
     const before = await scrollTop(page);
     assert.ok(before > 100, `the list is scrolled (${before})`);
     await preview.getByRole("button", { name: "Open issue" }).click();
