@@ -263,6 +263,8 @@ test("a module's sheet closes on a click on its backdrop, a click in its frame k
     const actionFrame = page.locator('[data-module-slot="dashboard-action"] [data-module="citywindow"] iframe[data-module-frame="view"]');
     const look = page.frameLocator('[data-module-slot="dashboard-action"] [data-module="citywindow"] iframe[data-module-frame="view"]').getByRole("button", { name: "Look outside" });
     await look.waitFor({ timeout: 30_000 });
+    // Live as the page has just come up: a click in its first frames may reach the page, not the frame.
+    await awake(actionFrame, look);
     await look.click();
     const sheet = moduleSheet(page, "City Window");
     const sheetFrame = sheet.locator('iframe[data-module-frame="view"]');
