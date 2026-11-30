@@ -264,6 +264,31 @@ test("notifications on a phone: the detail replaces the list, next / previous, B
     await page.getByRole("radiogroup", { name: "Category" }).waitFor();
   }));
 
+test("notifications on a phone: the detail's own back button returns through the history even while the router lags", { timeout: 180_000 }, () =>
+  withApp({ viewport: { width: 390, height: 844 }, seed: seedNotes(MANY) }, async ({ page, base }) => {
+    const held = await holdDeferredWork(page);
+    await page.goto(base + "/notifications");
+    const target = pick(page, "DEMO-105");
+    await target.scrollIntoViewIfNeeded();
+    await page.mouse.wheel(0, 120);
+    assert.ok(await scrollStill(page), "the list's scroll came to rest");
+    const before = await scrollTop(page);
+    assert.ok(before > 100, `the list is scrolled (${before})`);
+    // Opened and left again while React's deferred work (the router taking the new entry) waits.
+    await held.on();
+    await target.click();
+    const preview = page.getByRole("complementary", { name: "Preview" });
+    await preview.getByRole("heading", { name: "Test task number 5" }).first().waitFor();
+    await preview.getByRole("button", { name: "Notifications" }).click();
+    const { tasks } = await held.off();
+    assert.ok(tasks > 0, `order not forced (tasks held ${tasks})`);
+    await waitFor(() => pressed(page, "DEMO-105"), "back on the list, the one read selected");
+    assert.equal(param(page, "detail"), null);
+    // Back through the history: the list's entry, its scroll with it.
+    await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before}, now ${await scrollTop(page)})`);
+    assert.equal(await page.evaluate(() => history.state?.idx ?? 0), 0, "no entry left over the list");
+  }));
+
 test("notifications: the preview says what happened (the comment, from → to, who), the issue folded below", { timeout: 180_000 }, () =>
   withApp({
     viewport: { width: 1440, height: 900 },
