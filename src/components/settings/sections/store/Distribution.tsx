@@ -155,6 +155,8 @@ function GiveDialog({ entry, locale, dist, mode: initial, onClose, onDone }: { e
   const [target, setTarget] = useState<"person" | "team">("person");
   const [picked, setPicked] = useState<string>("");
   const [emails, setEmails] = useState<Record<number, string>>({});
+  // One address for everyone included (a company mailbox), then each row still changeable.
+  const [shared, setShared] = useState("");
   const [left, setLeft] = useState<Set<number>>(new Set());
   const [links, setLinks] = useState<{ userId: number; url: string }[] | null>(null);
   const name = nameOf(entry, locale);
@@ -178,7 +180,10 @@ function GiveDialog({ entry, locale, dist, mode: initial, onClose, onDone }: { e
     onError: e => toastError(e),
   });
   const count = chosen.length;
-  const ready = picked !== "" && (mode === "offer" || (count > 0 && chosen.every(p => /.+@.+\..+/.test(addr(p.id, p.email)))));
+  const valid = (p: { id: number; email: string }) => /.+@.+\..+/.test(addr(p.id, p.email));
+  // Who still needs an address: said under the list, or the Buy button stays off with no reason given.
+  const missing = chosen.filter(p => !valid(p)).length;
+  const ready = picked !== "" && (mode === "offer" || (count > 0 && missing === 0));
   const submit = () => {
     if (mode === "offer") offer.mutate(target === "team" ? { product: entry.product, teamId: Number(picked) } : { product: entry.product, userId: Number(picked) });
     else
@@ -251,23 +256,50 @@ function GiveDialog({ entry, locale, dist, mode: initial, onClose, onDone }: { e
             {mode === "assign" && picked !== "" && (
               <div className="grid min-w-0 gap-2" data-dist-people>
                 {target === "team" && people.length === 0 && <p className="text-body-sm text-muted-foreground">{t("settings.store.dist.noMembers")}</p>}
+                {people.length > 1 && (
+                  <form
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2"
+                    onSubmit={e => {
+                      e.preventDefault();
+                      if (!/.+@.+\..+/.test(shared)) return;
+                      setEmails(m => ({ ...m, ...Object.fromEntries(chosen.map(p => [p.id, shared])) }));
+                    }}
+                  >
+                    <Input
+                      type="email"
+                      value={shared}
+                      onChange={e => setShared(e.target.value)}
+                      aria-label={t("settings.store.dist.sharedEmail")}
+                      placeholder={t("settings.store.dist.sharedEmail")}
+                    />
+                    <Button type="submit" variant="outline" disabled={!/.+@.+\..+/.test(shared) || count === 0}>{t("settings.store.dist.useForAll")}</Button>
+                  </form>
+                )}
                 {people.map(p => (
-                  <div key={p.id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+                  <div key={p.id} className="grid grid-cols-[auto_minmax(0,9rem)_minmax(0,1fr)] items-center gap-2">
                     <Checkbox
                       checked={!left.has(p.id)}
                       aria-label={t("settings.store.dist.include", { name: p.name })}
                       onCheckedChange={v => setLeft(s => { const n = new Set(s); if (v) n.delete(p.id); else n.add(p.id); return n; })}
                     />
+                    <span className="truncate text-body-sm" title={p.name}>{p.name}</span>
                     <Input
+                      type="email"
                       value={addr(p.id, p.email)}
                       disabled={left.has(p.id)}
                       onChange={e => setEmails(m => ({ ...m, [p.id]: e.target.value }))}
                       aria-label={t("settings.store.dist.email", { name: p.name })}
-                      placeholder={p.name}
+                      aria-invalid={!left.has(p.id) && !valid(p) ? true : undefined}
+                      placeholder={t("settings.store.dist.emailPlaceholder")}
                     />
                   </div>
                 ))}
                 <p className="text-body-sm font-medium tabular" data-dist-count>{countText}</p>
+                {missing > 0 && (
+                  <p role="status" className="text-body-sm text-muted-foreground" data-dist-missing>
+                    {missing === 1 ? t("settings.store.dist.missingOne") : t("settings.store.dist.missing", { count: missing })}
+                  </p>
+                )}
               </div>
             )}
           </div>
