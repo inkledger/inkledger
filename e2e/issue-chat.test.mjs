@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { painted, settled, withApp, scrollStill } from "./harness.mjs";
+import { AXE, atRest, inLook, painted, resized, settled, until, withApp, scrollStill } from "./harness.mjs";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000f478d4fa0000000d49444154789c63f8cfc0f01f0005fe02fea7d6a2bf0000000049454e44ae426082", "hex");
 
@@ -33,6 +33,7 @@ async function fakeJira() {
         key: "DEMO-101",
         fields: {
           summary: "Test task number 1",
+          description: "The export must carry the VAT column for every invoice line.",
           status: { id: "1", name: "To Do", statusCategory: { key: "new" } },
           project: { key: "DEMO", name: "Project" },
           issuetype: { name: "Task" },
@@ -325,6 +326,193 @@ test("a message is answered, reacted to, edited and removed; a chat is found by 
         await page.getByRole("region", { name: /Messages with/ }).getByText("The reconciliation report lacks March").waitFor();
       },
     );
+  } finally {
+    await jira.close();
+  }
+});
+
+/** Mario and Giulia's chat on DEMO-101 (a few lines), and one on an issue of a tracker Mario has no connection to. */
+const seedPaneChats = jiraUrl => async db => {
+  const now = Date.now();
+  await db.q("UPDATE connections SET base_url = ? WHERE id = 1", jiraUrl);
+  await db.q("INSERT INTO users (id, username, role, email, display_name, created_at) VALUES (2, 'gverdi', 'member', 'gverdi', 'Giulia Verdi', ?)", now);
+  await db.q("INSERT INTO chat_threads (id, created_by, tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, created_at, last_message_at) SELECT 1, 1, 'jira', base_url, 'DEMO-101', 'DEMO-101', 'Test task number 1', ?, ? FROM connections WHERE id = 1", now, now);
+  await db.q("INSERT INTO chat_threads (id, created_by, tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, created_at, last_message_at) VALUES (2, 1, 'jira', 'https://tracker.invalid', 'OPS-7', 'OPS-7', 'Rotate the keys', ?, ?)", now, now - 60_000);
+  await db.q("INSERT INTO chat_members (thread_id, user_id, role, joined_at, last_read_id) VALUES (1, 1, 'owner', ?, 999), (1, 2, 'member', ?, 0), (2, 1, 'owner', ?, 999), (2, 2, 'member', ?, 0)", now, now, now, now);
+  for (let i = 1; i <= 6; i++) await db.q("INSERT INTO chat_messages (thread_id, author_id, body, created_at) VALUES (1, 2, ?, ?)", i === 6 ? "Does the export need the VAT column?" : `line ${i}`, now - (7 - i) * 1000);
+  await db.q("INSERT INTO chat_messages (thread_id, author_id, body, created_at) VALUES (2, 2, ?, ?)", "Keys rotated?", now - 60_000);
+};
+
+/** What scrolls sideways in the window (px): nothing may. */
+const sideways = page => page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+
+async function axeViolations(page, where) {
+  await page.evaluate(AXE);
+  const found = await page.evaluate(async () =>
+    (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations
+      .filter(v => v.impact === "serious" || v.impact === "critical")
+      .map(v => `${v.id}: ${v.nodes.slice(0, 3).map(n => n.target.join(" ")).join(" | ")}`),
+  );
+  assert.deepEqual(found, [], `axe ${where}`);
+}
+
+/** Clean for axe in light, dark and high contrast (prefers-contrast: more, the default "System" contrast). */
+async function axeEveryLook(page, where) {
+  for (const [scheme, contrast] of [["light"], ["dark"], ["light", "more"], ["dark", "more"]]) {
+    await inLook(page, scheme, contrast ?? "no-preference");
+    await axeViolations(page, `${where}, ${scheme}${contrast ? " high contrast" : ""}`);
+  }
+  await inLook(page, "light", "no-preference");
+}
+
+test("the chat's issue opens beside the conversation (wide) and over it (phone); the draft and the width are kept", { timeout: 240_000 }, async () => {
+  const jira = await fakeJira();
+  try {
+    await withApp({ viewport: { width: 1440, height: 900 }, seed: seedPaneChats(jira.url) }, async ({ page, base }) => {
+      await page.goto(base + "/notifications?tab=chat&thread=1");
+      const thread = page.locator("[data-chat-thread]");
+      const box = thread.getByRole("textbox", { name: "Message" });
+      await thread.getByText("Does the export need the VAT column?").waitFor();
+      await box.fill("Yes, for every line");
+
+      // Wide: "Issue" opens it beside the conversation; three do not fit at 1440, the list yields to them.
+      const toggle = thread.getByRole("button", { name: "Issue", exact: true });
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await toggle.getAttribute("aria-controls"), null);
+      await toggle.click();
+      const pane = page.locator("#chat-issue-1");
+      await pane.getByText("The export must carry the VAT column for every invoice line.").waitFor();
+      // Key, title and status once, in the chat's header right above: the panel keeps its actions only.
+      assert.equal(await pane.getByRole("heading", { name: "Test task number 1" }).count(), 0);
+      await thread.getByRole("heading", { name: "Test task number 1" }).waitFor();
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      assert.equal(await toggle.getAttribute("aria-controls"), "chat-issue-1");
+      assert.equal(await pane.getAttribute("data-chat-issue"), "side");
+      await page.locator("[data-chat-list]").waitFor({ state: "hidden" });
+      assert.equal(await page.getByRole("separator", { name: /^Resize the chat/ }).isVisible(), false);
+      // Its own Chat section is left out: one composer on the page.
+      assert.equal(await page.getByRole("textbox", { name: "Message" }).count(), 1);
+      // The conversation is still there and typable, the draft as it was.
+      assert.equal(await box.inputValue(), "Yes, for every line");
+      await box.press("End");
+      await box.type(" of the invoice");
+      assert.equal(await box.inputValue(), "Yes, for every line of the invoice");
+      await atRest(page);
+      // Side by side, nothing over the other: the conversation at least 22rem, the issue at least 24rem.
+      const widths = await page.evaluate(() => ({
+        conversation: document.querySelector("[data-chat-conversation]").getBoundingClientRect().width,
+        issue: document.getElementById("chat-issue-1").getBoundingClientRect().width,
+        rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+      }));
+      assert.ok(widths.conversation >= 22 * widths.rem - 1 && widths.issue >= 24 * widths.rem - 1, JSON.stringify(widths));
+      // The issue scrolls on its own: the window does not.
+      const scroller = pane.locator("[data-scroll-key^='chat-issue-']");
+      assert.equal(await scroller.evaluate(el => getComputedStyle(el).overflowY), "auto");
+      assert.ok(await scroller.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight + 1), "the issue ends inside the window");
+      assert.ok((await sideways(page)) <= 0, "no sideways scroll at 1440");
+      await axeEveryLook(page, "chat with its issue beside it");
+
+      // Dragged 100 px wider: kept on this device, open again after a reload.
+      const handle = page.getByRole("separator", { name: /^Resize the issue/ });
+      assert.equal(await handle.getAttribute("aria-controls"), "chat-issue-1");
+      const before = (await pane.boundingBox()).width;
+      const hb = await handle.boundingBox();
+      const y = hb.y + hb.height / 2;
+      await page.mouse.move(hb.x + hb.width / 2, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 5; i++) await page.mouse.move(hb.x + hb.width / 2 - i * 20, y);
+      await page.mouse.up();
+      await painted(page);
+      const dragged = (await pane.boundingBox()).width;
+      assert.ok(Math.abs(dragged - (before + 100)) <= 2, `dragged to ${dragged}, expected ${before + 100}`);
+      await page.reload();
+      await pane.getByText("The export must carry the VAT column for every invoice line.").waitFor();
+      await atRest(page);
+      const kept = (await pane.boundingBox()).width;
+      assert.ok(Math.abs(kept - dragged) <= 2, `kept ${kept}, dragged ${dragged}`);
+      // The draft survives the reload too (kept on this device by the composer).
+      assert.equal(await box.inputValue(), "Yes, for every line of the invoice");
+
+      // The list yielded: "Chats" brings it back, the issue kept open for the next chat; closing the issue does too.
+      await thread.getByRole("button", { name: "Chats" }).click();
+      await page.locator("[data-chat-list]").waitFor();
+      await page.getByPlaceholder("Issue, person or words").waitFor();
+      await page.locator('[data-thread-id="1"] button').click();
+      await pane.getByText("The export must carry the VAT column for every invoice line.").waitFor();
+      await page.locator("[data-chat-list]").waitFor({ state: "hidden" });
+      await toggle.click();
+      await pane.waitFor({ state: "detached" });
+      await page.locator("[data-chat-list]").waitFor();
+      await toggle.click();
+      await pane.getByText("The export must carry the VAT column for every invoice line.").waitFor();
+
+      // 1024: the chat alone (the list yields), the issue still beside the conversation.
+      await resized(page, 1024, 800);
+      await page.goto(base + "/notifications?tab=chat&thread=1&cdetail");
+      await pane.getByText("The export must carry the VAT column for every invoice line.").waitFor();
+      await atRest(page);
+      assert.equal(await pane.getAttribute("data-chat-issue"), "side");
+      assert.ok(await box.isVisible(), "the conversation beside the issue at 1024");
+      assert.ok((await sideways(page)) <= 0, "no sideways scroll at 1024");
+
+      // Closed again: no panel, nothing controlled.
+      await toggle.click();
+      await pane.waitFor({ state: "detached" });
+      assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(await toggle.getAttribute("aria-controls"), null);
+
+      // A chat on an issue the reader has no connection to: the panel says so, as Open issue does.
+      await resized(page, 1440, 900);
+      await page.goto(base + "/notifications?tab=chat&thread=2");
+      await thread.getByText("Keys rotated?").waitFor();
+      await toggle.click();
+      await page.locator("#chat-issue-2").getByText("You have no connection to this issue's tracker").waitFor();
+      await toggle.click();
+
+      // A phone: over the chat, full screen; Back returns to the conversation with its draft.
+      await resized(page, 390, 844);
+      await page.goto(base + "/notifications?tab=chat");
+      await page.locator('[data-thread-id="1"] button').click();
+      await box.waitFor();
+      await box.fill("Draft from the phone");
+      await toggle.click();
+      const layer = page.getByRole("dialog", { name: "Issue DEMO-101" });
+      await layer.getByRole("heading", { name: "Test task number 1" }).waitFor();
+      await page.waitForURL(/cissue/);
+      await atRest(page);
+      const full = await layer.boundingBox();
+      assert.deepEqual([full.x, full.y, full.width, full.height].map(Math.round), [0, 0, 390, 844], "the layer fills the screen");
+      const back = layer.getByRole("button", { name: "Back to the chat" });
+      assert.ok((await back.boundingBox()).height >= 44, "a 44 px way back");
+      assert.ok((await sideways(page)) <= 0, "no sideways scroll at 390 with the issue over the chat");
+      for (const scheme of ["light", "dark"]) {
+        await inLook(page, scheme);
+        await axeViolations(page, `issue over the chat, ${scheme}`);
+      }
+      await inLook(page, "light");
+      await page.goBack();
+      await layer.waitFor({ state: "detached" });
+      assert.doesNotMatch(page.url(), /cissue/);
+      assert.equal(await box.inputValue(), "Draft from the phone");
+      assert.ok(await box.isVisible(), "back on the conversation");
+
+      // Esc closes it too (its entry gone), the focus back on the toggle.
+      await toggle.click();
+      await layer.getByRole("heading", { name: "Test task number 1" }).waitFor();
+      await page.keyboard.press("Escape");
+      await layer.waitFor({ state: "detached" });
+      await page.waitForURL(u => !/cissue/.test(String(u)));
+      const focused = await until(() => toggle.evaluate(el => el === document.activeElement), Boolean, { timeout: 5_000 });      assert.ok(focused, "the focus is back on Issue");
+      assert.equal(await box.inputValue(), "Draft from the phone");
+
+      // 320: the header, the chat and the layer fit.
+      await resized(page, 320, 720);
+      assert.ok((await sideways(page)) <= 0, "no sideways scroll at 320");
+      await toggle.click();
+      await layer.getByRole("heading", { name: "Test task number 1" }).waitFor();
+      await atRest(page);
+      assert.ok((await sideways(page)) <= 0, "no sideways scroll at 320 with the issue over the chat");
+    });
   } finally {
     await jira.close();
   }

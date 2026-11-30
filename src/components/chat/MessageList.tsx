@@ -209,12 +209,12 @@ export function MessageList({
             return (
               <Fragment key={m.id}>
                 {newDay && (
-                  <li role="presentation" className="my-2 flex items-center gap-3 text-caption text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+                  <li className="my-2 flex items-center gap-3 text-caption text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
                     {dayLabel(m.createdAt)}
                   </li>
                 )}
                 {m.id === firstNew && (
-                  <li role="presentation" data-chat-new className="my-2 flex items-center gap-3 text-caption font-semibold text-primary-strong after:h-px after:flex-1 after:bg-primary-strong/60">
+                  <li data-chat-new className="my-2 flex items-center gap-3 text-caption font-semibold text-primary-strong after:h-px after:flex-1 after:bg-primary-strong/60">
                     {t("pages.chat.messages.newDivider")}
                   </li>
                 )}

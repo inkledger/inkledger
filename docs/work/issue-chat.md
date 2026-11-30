@@ -50,6 +50,11 @@ targeted e2e, visual review in every look and density.
 - The chat over the list (narrow) is sized from where it starts to the first of: window, page panel,
   tab bar (fixed: detected by its height), re-measured when anything above it resizes.
 - No zod in contracts/chat.ts: the client contract was pulling it into the first load (954 KiB > 925).
+- The chat's issue (header "Issue", src/lib/layout/chatIssue.ts): beside the conversation with a draggable edge
+  (open state and width per device) while both keep 22rem / 24rem; the list stays beside both only from 110rem,
+  else it yields (closing the issue brings it back); narrower than 46rem it opens over the chat, full screen, as a
+  history entry (`cissue`: Back, Esc or its button return, focus back on the toggle). The pane leaves out its own
+  Chat section (two composers on one draft) and puts description and comments before time and worklogs.
 
 ## Performance (perf/chat-deep)
 - `api/chat/chat-perf.test.ts` counts SQL statements per hot procedure on 60 threads + a 3000-message thread and

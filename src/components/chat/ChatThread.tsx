@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, ArrowUpRight, BellOff, Bell, Check, ChevronLeft, LogOut, MoreHorizontal, Pin, PinOff, RotateCcw, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowUpRight, BellOff, Bell, Check, ChevronLeft, LogOut, MoreHorizontal, PanelRight, Pin, PinOff, RotateCcw, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router";
 import type { ChatMessageView, ChatThreadView } from "@contracts/chat";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
@@ -20,19 +20,21 @@ import { projectOf } from "@/lib/projectColors";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { AvatarStack, PersonAvatar } from "./People";
-import { nameIn, namesList, othersIn } from "./chatText";
+import { chatIssuePaneId, nameIn, namesList, othersIn } from "./chatText";
 import { MessageList } from "./MessageList";
 import { Composer } from "./Composer";
 import { TeammatePicker } from "./TeammatePicker";
 import { useThreadMessages } from "./useThreadMessages";
 import { invalidateChats, useThreadOnScreen, useTyping } from "./chatLive";
+import { ChatIssueSplit, type ChatIssuePanel } from "./ChatIssuePane";
 
 /**
  * One chat: its issue and people on top (open the issue, add someone, resolve, mute, pin,
  * archive, leave), the messages, who is typing, and the composer. The same in the Chat tab
- * (variant "pane", beside or over the list) and under an issue (variant "inline", bounded).
+ * (variant "pane", beside or over the list) and under an issue (variant "inline", bounded). In the Chat tab
+ * `issuePanel` adds the issue beside the conversation, or over it on a narrow screen ("Issue" in the header).
  */
-export function ChatThread({ threadId, variant = "pane", onBack, focusId, onGone }: { threadId: number; variant?: "pane" | "inline"; onBack?: () => void; focusId?: number | null; onGone?: () => void }) {
+export function ChatThread({ threadId, variant = "pane", onBack, focusId, onGone, issuePanel }: { threadId: number; variant?: "pane" | "inline"; onBack?: () => void; focusId?: number | null; onGone?: () => void; issuePanel?: ChatIssuePanel }) {
   const thread = trpc.chat.thread.useQuery({ threadId }, { retry: false });
   const self = useAuth().user?.id ?? null;
   useThreadOnScreen(thread.data ? threadId : null);
@@ -44,10 +46,10 @@ export function ChatThread({ threadId, variant = "pane", onBack, focusId, onGone
       </div>
     );
   if (thread.error) return <ErrorState message={errorText(thread.error)} onRetry={() => void thread.refetch()} />;
-  return <Loaded key={threadId} thread={thread.data} self={self} variant={variant} onBack={onBack} focusId={focusId ?? null} onGone={onGone} />;
+  return <Loaded key={threadId} thread={thread.data} self={self} variant={variant} onBack={onBack} focusId={focusId ?? null} onGone={onGone} issuePanel={issuePanel} />;
 }
 
-function Loaded({ thread, self, variant, onBack, focusId, onGone }: { thread: ChatThreadView; self: number | null; variant: "pane" | "inline"; onBack?: () => void; focusId: number | null; onGone?: () => void }) {
+function Loaded({ thread, self, variant, onBack, focusId, onGone, issuePanel }: { thread: ChatThreadView; self: number | null; variant: "pane" | "inline"; onBack?: () => void; focusId: number | null; onGone?: () => void; issuePanel?: ChatIssuePanel }) {
   const data = useThreadMessages(thread.id, focusId);
   const [replyTo, setReplyTo] = useState<ChatMessageView | null>(null);
   const [editing, setEditing] = useState<ChatMessageView | null>(null);
@@ -56,42 +58,47 @@ function Loaded({ thread, self, variant, onBack, focusId, onGone }: { thread: Ch
   const lastOwn = useMemo(() => [...data.messages].reverse().find((m) => m.authorId === self && m.kind === "text" && !m.deleted) ?? null, [data.messages, self]);
   return (
     <div className={cn("region flex min-h-0 min-w-0 flex-col", variant === "inline" ? "h-[min(32rem,70dvh)] rounded-lg border" : "h-full flex-1")} {...(variant === "inline" ? surface("card") : {})} data-chat-thread={thread.id}>
-      <Header thread={thread} self={self} onBack={onBack} onGone={onGone} />
-      <MessageList
-        thread={thread}
-        data={data}
-        self={self}
-        focusId={focusId}
-        className="flex-1"
-        onReply={(m) => {
-          setEditing(null);
-          setReplyTo(m);
-        }}
-        onEdit={(m) => {
-          setReplyTo(null);
-          setEditing(m);
-        }}
-      />
-      <p role="status" aria-live="polite" className="min-h-5 shrink-0 truncate px-4 text-caption text-muted-foreground">
-        {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : ""}
-      </p>
-      <Composer
-        thread={thread}
-        self={self}
-        onSend={data.send}
-        replyTo={replyTo}
-        onCancelReply={() => setReplyTo(null)}
-        editing={editing}
-        onDoneEditing={() => setEditing(null)}
-        lastOwn={lastOwn}
-        onEditLast={setEditing}
-        autoFocus={variant === "pane"}
-      />
+      <Header thread={thread} self={self} onBack={onBack} onGone={onGone} issuePanel={issuePanel} />
+      <ChatIssueSplit thread={thread} panel={issuePanel}>
+        {/* Its own region: the conversation's parts adapt to its width, not the whole chat's. */}
+        <div className="region flex min-h-0 min-w-0 flex-col" data-chat-conversation>
+          <MessageList
+            thread={thread}
+            data={data}
+            self={self}
+            focusId={focusId}
+            className="flex-1"
+            onReply={(m) => {
+              setEditing(null);
+              setReplyTo(m);
+            }}
+            onEdit={(m) => {
+              setReplyTo(null);
+              setEditing(m);
+            }}
+          />
+          <p role="status" aria-live="polite" className="min-h-5 shrink-0 truncate px-4 text-caption text-muted-foreground">
+            {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : ""}
+          </p>
+          <Composer
+            thread={thread}
+            self={self}
+            onSend={data.send}
+            replyTo={replyTo}
+            onCancelReply={() => setReplyTo(null)}
+            editing={editing}
+            onDoneEditing={() => setEditing(null)}
+            lastOwn={lastOwn}
+            onEditLast={setEditing}
+            autoFocus={variant === "pane"}
+          />
+        </div>
+      </ChatIssueSplit>
     </div>
   );
 }
 
-function Header({ thread, self, onBack, onGone }: { thread: ChatThreadView; self: number | null; onBack?: () => void; onGone?: () => void }) {
+function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThreadView; self: number | null; onBack?: () => void; onGone?: () => void; issuePanel?: ChatIssuePanel }) {
   const navigate = useNavigate();
   const utils = trpc.useUtils();
   const refresh = () => invalidateChats(utils, thread.id);
@@ -135,9 +142,13 @@ function Header({ thread, self, onBack, onGone }: { thread: ChatThreadView; self
       <div className="flex shrink-0 items-center gap-1">
         <Popover>
           <PopoverTrigger asChild>
-            <Button variant="ghost" size="sm" aria-label={`${t("pages.chat.header.members")}: ${namesList(others.map((m) => m.name))}`} title={t("pages.chat.header.members")}>
+            <Button variant="ghost" size="sm" title={t("pages.chat.header.members")}>
               <AvatarStack names={others.map((m) => m.name)} />
-              <span className="tabular-nums">{others.length + 1}</span>
+              {/* Named by its text (the count, then who), never by a label the initials and count would not match. */}
+              <span className="tabular-nums" aria-hidden>
+                {others.length + 1}
+              </span>
+              <span className="sr-only">{`${t("pages.chat.header.membersCount", { count: others.length + 1 })}: ${namesList(others.map((m) => m.name))}`}</span>
             </Button>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-72 p-2">
@@ -157,6 +168,22 @@ function Header({ thread, self, onBack, onGone }: { thread: ChatThreadView; self
             </Button>
           </PopoverContent>
         </Popover>
+        {issuePanel && (
+          <Button
+            variant="outline"
+            size="sm"
+            data-chat-issue-toggle={thread.id}
+            aria-expanded={issuePanel.open}
+            aria-controls={issuePanel.open ? chatIssuePaneId(thread.id) : undefined}
+            title={issuePanel.open ? t("pages.chat.header.hideIssue") : t("pages.chat.header.showIssue")}
+            // On: the tonal pressed look of a ToggleChip (the outline's own dark ground replaced too).
+            className={cn(issuePanel.open && "border-primary-strong/40 bg-primary-soft text-primary-strong hover:bg-primary-soft dark:border-primary-strong/40 dark:bg-primary-soft dark:hover:bg-primary-soft")}
+            onClick={() => issuePanel.onOpenChange(!issuePanel.open)}
+          >
+            <PanelRight className="h-4 w-4" />
+            <span className="max-@m:sr-only">{t("pages.chat.header.issue")}</span>
+          </Button>
+        )}
         <Button variant="outline" size="sm" disabled={!href} title={href ? undefined : t("pages.chat.header.noIssueAccess")} onClick={() => href && void navigate(href)}>
           <ArrowUpRight className="h-4 w-4" />
           <span className="max-@m:sr-only">{t("pages.chat.header.openIssue")}</span>

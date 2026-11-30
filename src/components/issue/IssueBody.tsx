@@ -31,6 +31,7 @@ import { useIssueHotkeys } from "@/components/issue/useIssueHotkeys";
 import { SendToDeskButton, TitleGrip } from "@/components/desk/SendToDesk";
 import { useDeskKeys, useLongPress } from "@/lib/desk/useSendToDesk";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 type Variant = "page" | "pane";
 
@@ -97,6 +98,13 @@ export function IssueBody(props: {
    * issue as loaded (none yet while loading or when missing: the key alone is known).
    */
   header?: (pane: PaneHeaderProps) => ReactNode;
+  /**
+   * A pane beside the issue's own chat: its Chat section left out (the same chat twice, two composers on one
+   * draft) and its words (description, comments) right after the fields, before time and worklogs.
+   */
+  besideChat?: boolean;
+  /** A pane whose key, title and status are already shown just above it (the chat's header): only its actions. */
+  actionsOnly?: boolean;
 }) {
   return props.variant === "page" ? <PageBody {...props} /> : <PaneBody {...props} />;
 }
@@ -202,7 +210,7 @@ function PageBody({ issueKey: key, connectionId }: BodyProps) {
   );
 }
 
-function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header }: BodyProps) {
+function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header, besideChat = false, actionsOnly = false }: BodyProps) {
   const root = useRef<HTMLDivElement>(null);
   const measured = usePaneSize(root);
   const size = PANE_SIZES.indexOf(measured) > PANE_SIZES.indexOf(maxSize) ? maxSize : measured;
@@ -227,16 +235,20 @@ function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", 
         <>
           {!header && (
             // surface: none — the pane's own title row, on the pane's panel like the page header.
-            <div className="sticky top-0 z-10 flex min-w-0 items-center gap-2 border-b bg-card px-3 py-2">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-caption text-muted-foreground">{i.key}</p>
-                <h2 className="truncate text-body-sm font-semibold">{i.summary}</h2>
-              </div>
-              <StatusBadge status={i.status} category={i.category} />
+            <div className={cn("sticky top-0 z-10 flex min-w-0 items-center gap-2 border-b bg-card px-3 py-2", actionsOnly && "justify-end")}>
+              {!actionsOnly && (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-caption text-muted-foreground">{i.key}</p>
+                    <h2 className="truncate text-body-sm font-semibold">{i.summary}</h2>
+                  </div>
+                  <StatusBadge status={i.status} category={i.category} />
+                </>
+              )}
               <IssueActions issue={i} data={data} connectionId={connectionId} act={act} onLogTime={body.openLog} compact />
             </div>
           )}
-          <Columns issue={i} body={body} lazy idScope={`${i.connectionId ?? connectionId ?? 0}-`} />
+          <Columns issue={i} body={body} lazy idScope={`${i.connectionId ?? connectionId ?? 0}-`} besideChat={besideChat} />
           {body.logDialog}
         </>
       )}
@@ -326,6 +338,7 @@ function Columns({
   scrollKeys,
   lazy = false,
   idScope,
+  besideChat = false,
 }: {
   issue: Issue;
   body: Body;
@@ -333,6 +346,7 @@ function Columns({
   scrollKeys?: { columns: string; left: string; right: string };
   lazy?: boolean;
   idScope?: string;
+  besideChat?: boolean;
 }) {
   const layout = LAYOUT[variant];
   const logRows = mergeIssueWorklogs(data.logs.data ?? [], data.team.data?.entries);
@@ -351,7 +365,8 @@ function Columns({
           // One view transition name per document: the page's alone.
           transitionName={variant === "page" ? `issue-${i.key}` : undefined}
         />
-        <IssueTextSections issue={i} className={layout.text} lazy={lazy} idScope={idScope} />
+        {/* Beside the chat, read for its words: right after the fields (order-1, after them in the DOM). */}
+        <IssueTextSections issue={i} className={besideChat ? cn(layout.text, "order-1") : layout.text} lazy={lazy} idScope={idScope} chat={!besideChat} />
       </div>
       <div className={layout.right} data-scroll-key={scrollKeys?.right}>
         <IssueTimeCard issue={i} data={data} logTotal={logTotal} logCount={logRows.length} />
