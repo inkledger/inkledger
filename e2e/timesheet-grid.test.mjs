@@ -107,5 +107,21 @@ test("the month on a phone: one calendar, one Tab stop, arrows by day and week, 
     assert.match(after.label, /\b21\b/, "the 21st");
     const box = await grid.boundingBox();
     assert.ok(box.height < 420, `the month is short (${Math.round(box.height)} px)`);
+
+    // At the month's end a week down goes on into the next month, as a calendar does: from Thursday
+    // 29 Oct, in the last row, to Thursday 5 Nov, November shown with the keyboard on that day.
+    await page.locator("[role=gridcell]", { hasText: /^29/ }).last().focus();
+    assert.match((await focusedDay(page)).label, /\b29\b/, "the 29th, in the last row");
+    await page.keyboard.press("ArrowDown");
+    await page.getByRole("heading", { name: "November 2026" }).waitFor();
+    await page.waitForFunction(() => /\b5\b/.test(document.activeElement?.getAttribute("aria-label") ?? ""));
+    const landed = await focusedDay(page);
+    assert.match(landed.label, /Nov/, "a day of November");
+    assert.equal(await grid.locator("[role=gridcell][tabindex='0']").getAttribute("aria-label"), landed.label, "the Tab stop moved with it");
+    // Back up a week: the 29th again, drawn in November's first row (its days of October stay in it).
+    await page.keyboard.press("ArrowUp");
+    const back = await focusedDay(page);
+    assert.match(back.label, /\b29\b.*Oct|Oct.*\b29\b/, "Thursday 29 Oct");
+    assert.equal(back.index, landed.index - 7, "a week up, inside November's calendar");
   });
 });
