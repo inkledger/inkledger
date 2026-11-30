@@ -618,8 +618,10 @@ export async function withApp(opts, body) {
  * Holds every request `matcher` matches on `target` (a page or context) until `release()`, then lets it through.
  * With `{ holdAnswer: true }` the server answers at once and only its answer is held (a slow network, or a slow
  * part of a batch): `served` resolves when the server has answered the first such request.
+ * With `{ fallback: true }` a released request goes on to the routes set before this one (a `fakeProcedures`
+ * answer) instead of straight to the server.
  */
-export async function holdRoute(target, matcher, { holdAnswer = false } = {}) {
+export async function holdRoute(target, matcher, { holdAnswer = false, fallback = false } = {}) {
   let release = () => {};
   const held = new Promise(r => (release = r));
   let answer = () => {};
@@ -627,7 +629,7 @@ export async function holdRoute(target, matcher, { holdAnswer = false } = {}) {
   await target.route(matcher, async route => {
     if (!holdAnswer) {
       await held;
-      return route.continue();
+      return fallback ? route.fallback() : route.continue();
     }
     // A slow batch (a tracker that does not answer) may take long: as long as a test waits.
     const response = await route.fetch({ timeout: 60_000 });
