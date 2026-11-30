@@ -5,8 +5,8 @@ import { awayFromMidnight, withApp } from "./harness.mjs";
 // The week as a grid of issues × days (docs/design-system.md §7.1): one Tab stop and arrows between
 // cells, a cell's entries in its popover, the day's totals in the last row, the whole week on one screen
 // at 1280; on a phone a strip of the seven days and the chosen day's entries. The day cards stay one choice away.
-async function week(db) {
-  const monday = new Date();
+async function week(db, now = new Date()) {
+  const monday = new Date(now);
   monday.setHours(10, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const at = (dayOffset, hour) => monday.getTime() + dayOffset * 86_400_000 + (hour - 10) * 3_600_000;
@@ -78,20 +78,50 @@ test("the week on a phone: the days' strip and the chosen day's entries", { time
   });
 });
 
+/** Where the keyboard is in the month: the focused day's place among the grid's cells, and its name. */
+const focusedDay = page =>
+  page.evaluate(() => {
+    const cells = [...document.querySelectorAll("[role=grid] [role=gridcell]")];
+    return { index: cells.indexOf(document.activeElement), label: document.activeElement?.getAttribute("aria-label") ?? "" };
+  });
+
 test("the month on a phone: one calendar, one Tab stop, arrows by day and week, on one screen", { timeout: 300_000 }, async () => {
-  await awayFromMidnight();
-  await withApp({ viewport: { width: 390, height: 844 }, seed: week }, async ({ page, base }) => {
+  // Today is a Wednesday in mid-October for the page and for its worklogs, whatever day the test runs on
+  // (on 30 Nov a week down from today left the month): the page's clock is the test's.
+  const today = new Date(2026, 9, 14, 12);
+  await withApp({ viewport: { width: 390, height: 844 }, seed: db => week(db, today) }, async ({ page, base }) => {
+    await page.clock.install({ time: today });
     await page.goto(base + "/timesheet?view=month");
     const grid = page.getByRole("grid", { name: "Days of the month" });
     await grid.waitFor();
     assert.equal(await grid.locator("[role=gridcell][tabindex='0']").count(), 1, "one Tab stop");
+    // The Tab stop is today's.
     const current = grid.locator("[role=gridcell][tabindex='0']");
+    assert.equal(await current.getAttribute("aria-current"), "date", "the Tab stop is today");
     await current.focus();
-    const before = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    const before = await focusedDay(page);
+    assert.match(before.label, /\b14\b/, "today, the 14th");
     await page.keyboard.press("ArrowDown");
-    const after = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-    assert.notEqual(after, before, "a week down");
+    const after = await focusedDay(page);
+    assert.equal(after.index, before.index + 7, "a week down");
+    assert.match(after.label, /\b21\b/, "the 21st");
     const box = await grid.boundingBox();
     assert.ok(box.height < 420, `the month is short (${Math.round(box.height)} px)`);
+
+    // At the month's end a week down goes on into the next month, as a calendar does: from Thursday
+    // 29 Oct, in the last row, to Thursday 5 Nov, November shown with the keyboard on that day.
+    await page.locator("[role=gridcell]", { hasText: /^29/ }).last().focus();
+    assert.match((await focusedDay(page)).label, /\b29\b/, "the 29th, in the last row");
+    await page.keyboard.press("ArrowDown");
+    await page.getByRole("heading", { name: "November 2026" }).waitFor();
+    await page.waitForFunction(() => /\b5\b/.test(document.activeElement?.getAttribute("aria-label") ?? ""));
+    const landed = await focusedDay(page);
+    assert.match(landed.label, /Nov/, "a day of November");
+    assert.equal(await grid.locator("[role=gridcell][tabindex='0']").getAttribute("aria-label"), landed.label, "the Tab stop moved with it");
+    // Back up a week: the 29th again, drawn in November's first row (its days of October stay in it).
+    await page.keyboard.press("ArrowUp");
+    const back = await focusedDay(page);
+    assert.match(back.label, /\b29\b.*Oct|Oct.*\b29\b/, "Thursday 29 Oct");
+    assert.equal(back.index, landed.index - 7, "a week up, inside November's calendar");
   });
 });
