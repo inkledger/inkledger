@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeProcedures, withApp, atRest, scrollStill, waitFor } from "./harness.mjs";
+import { fakeProcedures, withApp, atRest, scrollStill, waitFor, holdRoute, painted, trpcProcs } from "./harness.mjs";
 
 // The notifications page (studio/notifications/design.md): one group per issue, categories and states
 // in the URL, the selected group read in the preview beside the list (over it on a narrow screen),
@@ -75,6 +75,56 @@ test("notifications: the issue's page and Back restore category, selection and s
     await waitFor(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
     await waitFor(async () => Math.abs((await scrollTop(page)) - before) < 4, `the scroll is back (${before})`);
     await preview.getByRole("heading", { name: "Test task number 11" }).first().waitFor();
+  }));
+
+/**
+ * The list scrolled down to DEMO-111 and selected, then its issue's page, reloaded there (no list kept from
+ * before: the Back has to wait for it), then Back with the list's answer held past the frames the scroll
+ * used to be retried for (about two seconds at 60 Hz). Resolves the scroll before, and `release`.
+ */
+async function backWithListLate(page, base) {
+  await page.goto(base + "/notifications");
+  const target = pick(page, "DEMO-111");
+  await target.scrollIntoViewIfNeeded();
+  await target.click();
+  await page.getByRole("complementary", { name: "Preview" }).getByRole("heading", { name: "Test task number 11" }).first().waitFor();
+  assert.ok(await scrollStill(page), "the list's scroll came to rest");
+  const before = await scrollTop(page);
+  assert.ok(before > 100, `the list is scrolled (${before})`);
+  await page.getByRole("complementary", { name: "Preview" }).getByRole("button", { name: "Open issue" }).click();
+  await page.waitForURL(/\/issues\/(1\/)?DEMO-111/);
+  await page.reload();
+  await page.getByRole("heading", { name: /Test task number 11/ }).first().waitFor();
+  const { release, served } = await holdRoute(page, url => trpcProcs(url).includes("notifications.inbox"), { holdAnswer: true });
+  await page.goBack();
+  await page.waitForURL(/\/notifications/);
+  await served;
+  await painted(page, 150);
+  assert.equal(await rowOf(page, "DEMO-111").count(), 0, "the list is still on its way");
+  return { before, release };
+}
+
+test("notifications: Back lands where the list was even when the list comes late", { timeout: 180_000 }, () =>
+  withApp({ viewport: { width: 1440, height: 800 }, seed: seedNotes(MANY) }, async ({ page, base }) => {
+    const { before, release } = await backWithListLate(page, base);
+    release();
+    await waitFor(async () => (await pick(page, "DEMO-111").isVisible()) && (await pressed(page, "DEMO-111")), "the selection is back");
+    assert.ok(await scrollStill(page), "the list's scroll came to rest");
+    assert.ok(Math.abs((await scrollTop(page)) - before) < 2, `the scroll is back (${before}, now ${await scrollTop(page)})`);
+  }));
+
+test("notifications: a scroll of the user's while the list comes is not undone", { timeout: 180_000 }, () =>
+  withApp({ viewport: { width: 1440, height: 800 }, seed: seedNotes(MANY) }, async ({ page, base }) => {
+    const { before, release } = await backWithListLate(page, base);
+    const wheeled = page.evaluate(() => new Promise(resolve => addEventListener("wheel", () => resolve(undefined), { once: true, capture: true })));
+    await page.mouse.move(720, 400);
+    await page.mouse.wheel(0, 120);
+    await wheeled;
+    release();
+    await pick(page, "DEMO-111").waitFor();
+    assert.ok(await scrollStill(page), "the list's scroll came to rest");
+    const now = await scrollTop(page);
+    assert.ok(Math.abs(now - before) > 4, `not taken back to where it was before the user scrolled (${before}, now ${now})`);
   }));
 
 test("notifications: j / k, u, e, Esc and Enter from the keyboard", { timeout: 180_000 }, () =>
