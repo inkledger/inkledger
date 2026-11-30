@@ -16,6 +16,7 @@ import { trpc } from "@/lib/trpc";
 import { currentLocale } from "@/i18n";
 import { clientId, deviceId } from "@/lib/device";
 import { pageQueriesOf } from "@/lib/pageQueries";
+import { restartFirstReads } from "@/lib/firstReads";
 import { logFault } from "@/lib/errorText";
 import { APP_BUILD_CHANGED, APP_BUILD_HEADER, APP_BUILD_META } from "@contracts/appBuild";
 
@@ -109,6 +110,7 @@ function createTRPCContext(existing?: QueryClient) {
       },
     },
   });
+  restartFirstReads(queryClient);
   if (typeof window !== "undefined") pageQueriesOf(queryClient);
   const trpcClient = trpc.createClient({
     links: [

@@ -1,7 +1,7 @@
 // Pinned mails: a pasted Outlook link, a dropped .eml file, the pinboard and a TODO about a mail.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { start, withApp } from "./harness.mjs";
+import { holdRoute, start, trpcProcs, withApp } from "./harness.mjs";
 
 const ID = "AAQkADAwATM0MDAAMS1iNTcwLWI2NTEtMDACLTAwCgAQAGxqR1k8Q3FAqK-hm_o3Zr8=";
 const EML = [
@@ -71,6 +71,37 @@ test("a pasted link and a dropped .eml pin to an issue; one goes on the board, o
     await row.getByTitle("About the mail Budget 2027").waitFor();
     const [todo] = await db.q("SELECT m.subject FROM todos t JOIN mails m ON m.id = t.mail_id WHERE t.text = 'Answer Giulia'");
     assert.deepEqual(todo, { subject: "Budget 2027" });
+  }));
+
+// A slow tracker: the issue page's first read (its mails asked with the tracker's description and
+// comments) is still on its way when a mail is pinned. Its answer, from before the pin, must not stand.
+test("a mail pinned while the issue's first read is still on its way shows", () =>
+  withApp({}, async ({ page, base }) => {
+    const procs = u => (new URL(u).pathname.startsWith("/api/trpc/") ? trpcProcs(String(u)) : []);
+    // Only the first read of the issue's mails is held: what is asked after the pin goes through.
+    let first = true;
+    const firstRead = u => {
+      if (!first || !procs(u).includes("mails.forIssue")) return false;
+      first = false;
+      return true;
+    };
+    // The server reads the mails before the pin; its answer reaches the page after it.
+    const { release, served } = await holdRoute(page, firstRead, { holdAnswer: true });
+    await page.goto(base + "/issues/DEMO-101");
+    await served;
+    await page.getByRole("tab", { name: "Mails" }).click();
+    await page.getByRole("button", { name: "Pin a mail" }).click();
+    const dialog = page.getByRole("dialog", { name: "Pin a mail" });
+    await dialog.getByRole("textbox", { name: "Outlook link" }).fill(`https://outlook.office.com/mail/inbox/id/${encodeURIComponent(ID)}`);
+    await dialog.getByRole("textbox", { name: "Subject", exact: true }).fill("Release 2.3");
+    // The pin answered and the mails asked again: only then does the old read come back.
+    const pinned = page.waitForResponse(r => procs(r.url()).includes("mails.pin"));
+    const reread = pinned.then(() => page.waitForRequest(r => procs(r.url()).includes("mails.recent")));
+    await dialog.getByRole("button", { name: "Pin", exact: true }).click();
+    await reread;
+    release();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("tabpanel").getByText("Release 2.3", { exact: true }).waitFor();
   }));
 
 test("signed in to the mailbox: search a mail, choose the issue; a dropped .eml asks where", () =>
