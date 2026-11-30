@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { formatDuration, formatSeconds } from "@contracts/time";
+import { useEffect, useRef, useState } from "react";
+import { dayKey, formatDuration, formatSeconds } from "@contracts/time";
 import { cn } from "@/lib/utils";
 import type { TimesheetLog } from "./WeekView";
 import { Meter } from "@/components/app/Meter";
@@ -8,6 +8,7 @@ import { goalTone } from "@/lib/goalTone";
 import { t, dateFormat } from "@/i18n";
 import { workedSeconds } from "@/lib/worked";
 import { capitalize } from "@/lib/dates";
+import { monthMove } from "./monthMove";
 
 /** Monday-first short weekday names, in the current language. */
 const weekdays = () =>
@@ -23,6 +24,8 @@ type Props = {
   targetFor: (day: Date) => number;
   todayKey: string;
   onOpenDay: (date: Date) => void;
+  /** An arrow past the calendar's edge: the month of that day is shown, the keyboard lands on it. */
+  onLeave: (date: Date) => void;
 };
 
 function Fill({ seconds, target }: { seconds: number; target: number }) {
@@ -35,7 +38,7 @@ function Fill({ seconds, target }: { seconds: number; target: number }) {
  * hours and a fill against its goal; by its own width (a region) a narrow one shows the day number and
  * the short hours ("5h 10m") in 44 px cells, a wide one the full card. It was 30 stacked day cards on a
  * phone (about 1,750 px); now about 300. One Tab stop: the arrows move day to day, a week with up/down
- * (the ARIA grid pattern); Enter opens the day.
+ * (the ARIA grid pattern), on into the month before or after past the edge; Enter opens the day.
  */
 export function MonthView({
   cells,
@@ -43,21 +46,41 @@ export function MonthView({
   targetFor,
   todayKey,
   onOpenDay,
+  onLeave,
 }: Props) {
   // The hours worked that day: parallel work once.
   const totalOf = (key: string) => workedSeconds(byDay.get(key) ?? []);
   const grid = useRef<HTMLDivElement>(null);
+  // The Tab stop is a day, kept by its key: today's, or the month's first, until the keyboard moves it;
+  // another month shown keeps it only if that day is in it.
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const todayAt = cells.findIndex(c => c.key === todayKey);
-  const [active, setActive] = useState(todayAt >= 0 ? todayAt : Math.max(0, cells.findIndex(c => c.inMonth)));
-  const at = Math.min(active, cells.length - 1);
+  const fallback = todayAt >= 0 ? todayAt : Math.max(0, cells.findIndex(c => c.inMonth));
+  const kept = activeKey === null ? -1 : cells.findIndex(c => c.key === activeKey);
+  const at = kept >= 0 ? kept : fallback;
+  const focusCell = (index: number) => grid.current?.querySelectorAll<HTMLButtonElement>("[role=gridcell]")[index]?.focus();
+  // A day past the edge: focused once its month's cells are drawn.
+  const landing = useRef<string | null>(null);
+  useEffect(() => {
+    const index = landing.current === null ? -1 : cells.findIndex(c => c.key === landing.current);
+    if (index < 0) return;
+    landing.current = null;
+    focusCell(index);
+  }, [cells]);
   const move = (event: React.KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 7, ArrowUp: -7 }[event.key];
-    const to = step !== undefined ? at + step : event.key === "Home" ? at - (at % 7) : event.key === "End" ? at - (at % 7) + 6 : null;
-    if (to === null || to < 0 || to >= cells.length) return;
+    const to = monthMove(cells, at, event.key);
+    if (!to) return;
     event.preventDefault();
-    setActive(to);
-    grid.current?.querySelectorAll<HTMLButtonElement>("[role=gridcell]")[to]?.focus();
+    if ("index" in to) {
+      setActiveKey(cells[to.index]?.key ?? null);
+      focusCell(to.index);
+      return;
+    }
+    const key = dayKey(to.outside);
+    setActiveKey(key);
+    landing.current = key;
+    onLeave(to.outside);
   };
 
   return (
@@ -79,7 +102,7 @@ export function MonthView({
               type="button"
               role="gridcell"
               tabIndex={index === at ? 0 : -1}
-              onFocus={() => setActive(index)}
+              onFocus={() => setActiveKey(c.key)}
               onClick={() => onOpenDay(c.date)}
               {...surface("control", { on: c.inMonth })}
               aria-label={`${long().format(c.date)}: ${total > 0 ? formatDuration(total) : t("views.timesheet.month.noEntries")}`}

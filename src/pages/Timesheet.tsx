@@ -783,6 +783,7 @@ export default function Timesheet() {
                   targetFor={targetFor}
                   todayKey={todayKey}
                   onOpenDay={date => setShown({ view: "week", anchor: date })}
+                  onLeave={setAnchor}
                 />
               )}
             </>
