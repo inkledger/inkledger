@@ -48,7 +48,8 @@ const ROOM: Partial<Record<ViewSlot, { top: number; right: number; bottom: numbe
 };
 
 const budget = createFrameBudget();
-const peers = new Set<RpcPeer>();
+/** Each frame's peer, with its frame's window as last read (see openFrame). */
+const peers = new Map<RpcPeer, () => unknown>();
 const killed = new Set<string>();
 /** Each module's rates for its costly methods, shared by its frames (a module with more frames gets no more). */
 const rates = new Map<string, RateBuckets>();
@@ -59,10 +60,15 @@ const ratesOf = (id: string) => {
 };
 const onKill = new Map<string, Set<() => void>>();
 
-const onMessage = (e: MessageEvent) => peers.forEach(p => p.receive(e));
-const addPeer = (p: RpcPeer) => {
+// To the frame whose window it comes from, found without reading any other frame's window. A window
+// not known yet (a frame put in the page again has a new one) has every peer read its own, as they all did before.
+const onMessage = (e: MessageEvent) => {
+  for (const [p, known] of peers) if (known() === e.source) return void p.receive(e);
+  peers.forEach((_, p) => p.receive(e));
+};
+const addPeer = (p: RpcPeer, known: () => unknown) => {
   if (peers.size === 0) window.addEventListener("message", onMessage);
-  peers.add(p);
+  peers.set(p, known);
   return () => {
     peers.delete(p);
     p.dispose();
@@ -369,8 +375,15 @@ function openFrame(
   let mounted = false;
   let onUnmounted: (() => void) | null = null;
   const warned = new Set<string>();
+  // Its window as last read: read as it joins the page (below), and whenever its peer checks a message.
+  // Messages are matched against the windows already read (onMessage): reading `contentWindow` of a
+  // frame still on its first, empty document makes that document a script context in the page's thread,
+  // and one message used to do it for all the frames not yet loaded at once (a long task as a dozen frames
+  // mount). The WindowProxy stays the same object as the frame loads its own document, in or out of the
+  // page's process.
+  let win: Window | null = null;
   const peer = createRpcPeer({
-    source: () => iframe.contentWindow,
+    source: () => (win = iframe.contentWindow),
     post: (m: HostMessage, transfer) => iframe.contentWindow?.postMessage(m, "*", transfer),
     capabilities: entry.capabilities,
     methods: { ...served.methods, ...caps.methods },
@@ -426,7 +439,7 @@ function openFrame(
       console.warn(`[module ${entry.id}] refused ${m ?? "a message"}: ${why}`);
     },
   });
-  const removePeer = addPeer(peer);
+  const removePeer = addPeer(peer, () => win);
   // Named by the host while the focus is in it (a sheet's own header names it already).
   const leaveBadge = role === "view" && slot !== "sheet" ? pageFocusBadge().add(iframe, { moduleId: entry.id, name: entry.name, box: parent }) : null;
   let loads = 0;
@@ -437,6 +450,7 @@ function openFrame(
   });
   iframe.src = entry.frameUrl;
   parent.append(iframe);
+  win = iframe.contentWindow;
   // Judged from its first beat on (the ladder gives startup its grace).
   let watch: ReturnType<typeof watchFrame> | null = null;
   watch = watchFrame(entry.id, iframe, role, why => kill(entry.id, why, "slow"));
