@@ -341,3 +341,49 @@ test("a licence shows its Bitcoin proof", async () => {
   );
 });
 
+
+test("assigning to a team: people with no address are said so, one company address fills them all, then each buys", () =>
+  withStore(
+    { items: [item({ mode: "paid" })] },
+    async ({ page, state }) => {
+      await page.getByRole("button", { name: "Details of Hello" }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.getByRole("button", { name: "Assign…" }).click();
+      const dialog = page.getByRole("dialog", { name: "Who gets Hello" });
+      await dialog.getByRole("radio", { name: "A team" }).click();
+      await dialog.getByRole("combobox", { name: "Team" }).click();
+      await page.getByRole("option", { name: "Shop floor" }).click();
+      // No addresses on their profiles: the names are labels, the fields empty, and the dialog says what is missing.
+      await dialog.getByText("Federico Sandri", { exact: true }).waitFor();
+      const federico = dialog.getByRole("textbox", { name: "Address for Federico Sandri" });
+      assert.equal(await federico.inputValue(), "");
+      assert.equal(await federico.getAttribute("aria-invalid"), "true");
+      await dialog.locator("[data-dist-missing]").getByText(/^2 people have no email address yet/).waitFor();
+      const buy = dialog.getByRole("button", { name: "Buy 2 licences" });
+      assert.equal(await buy.isDisabled(), true);
+      // The company's mailbox for everyone, typed once; a row can still be changed by hand.
+      await dialog.getByRole("textbox", { name: /^Same address for everyone/ }).fill("licences@company.example");
+      await dialog.getByRole("button", { name: "Use for all" }).click();
+      assert.equal(await federico.inputValue(), "licences@company.example");
+      assert.equal(await dialog.getByRole("textbox", { name: "Address for Gianluca Basso" }).inputValue(), "licences@company.example");
+      await dialog.locator("[data-dist-missing]").waitFor({ state: "detached" });
+      await buy.click();
+      await dialog.getByText("Pay each one", { exact: false }).waitFor();
+      assert.deepEqual(
+        state.calls.filter(c => c.path === "/checkout").map(c => c.body),
+        [
+          { product: "inkledger.hello", method: "card", email: "licences@company.example" },
+          { product: "inkledger.hello", method: "card", email: "licences@company.example" },
+        ],
+      );
+    },
+    async db => {
+      const ids = [];
+      for (const name of ["Federico Sandri", "Gianluca Basso"]) {
+        const [{ id }] = await db.q("INSERT INTO users (username, role, display_name, created_at) VALUES (?, 'member', ?, 1) RETURNING id", name.split(" ")[0].toLowerCase(), name);
+        ids.push(id);
+      }
+      const [{ id: team }] = await db.q("INSERT INTO teams (name, created_at) VALUES ('Shop floor', 1) RETURNING id");
+      for (const id of ids) await db.q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", team, id);
+    },
+  ));
