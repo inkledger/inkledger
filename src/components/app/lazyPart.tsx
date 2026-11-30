@@ -85,10 +85,10 @@ export function lazyPart<P extends object>(load: () => Promise<ComponentType<P>>
     // Chosen once per mount: a body that switched from Lazy to the code itself would remount,
     // losing what was typed in it.
     const [Body] = useState<ComponentType<P>>(() => loaded ?? Lazy);
-    // The fallback draws nothing; it marks the part as still coming (React holds the content back a while
-    // even with its code here), for whoever waits for the page to be complete (the e2e harness's atRest).
+    // The fallback draws nothing; it says the part is still coming (aria-busy, as the page spinner does:
+    // React holds the content back a while even with its code here).
     const body = (
-      <Suspense fallback={<span hidden data-loading="" />}>
+      <Suspense fallback={<span hidden aria-busy="true" />}>
         <Body {...props} />
       </Suspense>
     );

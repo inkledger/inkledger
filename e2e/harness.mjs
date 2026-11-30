@@ -474,7 +474,7 @@ export async function apiIdle(page, { timeout = 20_000, held = () => false } = {
 /**
  * The page at rest: React has taken it over (untilLive); rounds of a painted frame and every request
  * answered (the API's, apiIdle, and the code and files it loads) until a round sends nothing new, so what
- * a redraw sends in turn has its answer too; then nothing says aria-busy or data-loading (a lazy part
+ * a redraw sends in turn has its answer too; then nothing says aria-busy (a lazy part
  * React has not revealed yet: it holds one back a while even with its code here), the fonts are in
  * (document.fonts.ready), the animations are done (settled) and drawn. `held(request)` marks requests the
  * test holds itself, left out.
@@ -508,7 +508,7 @@ export async function atRest(page, { held = () => false } = {}) {
     page.off("requestfinished", done);
     page.off("requestfailed", done);
   }
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"], [data-loading]'));
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await settled(page);
   await painted(page);
