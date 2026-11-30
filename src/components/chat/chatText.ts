@@ -32,3 +32,6 @@ export function namesList(names: string[], max = 3): string {
   if (names.length <= max) return new Intl.ListFormat(INTL_TAG[currentLocale()], { type: "conjunction" }).format(names);
   return t("pages.chat.and", { names: names.slice(0, max).join(", "), count: names.length - max });
 }
+
+/** The id of a chat's issue pane or layer (the header's toggle controls it). */
+export const chatIssuePaneId = (threadId: number) => `chat-issue-${threadId}`;

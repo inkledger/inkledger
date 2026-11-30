@@ -22,6 +22,7 @@ import { issuePath } from "@/lib/issues";
 import { relativeTime } from "@/lib/initials";
 import { formatWidth, parseWidth, splitBounds } from "@/lib/layout/split";
 import { regionSize } from "@/lib/layout/regions";
+import { CHAT_TRACK_MIN_PX, chatIssuePlacement, chatListBeside, chatTrackMin } from "@/lib/layout/chatIssue";
 import { projectOf } from "@/lib/projectColors";
 import { deviceSetting } from "@/lib/storage";
 import { createStore } from "@/lib/store";
@@ -31,8 +32,9 @@ import { t } from "@/i18n";
 import { AvatarStack } from "./People";
 import { lastLine, namesList, othersIn } from "./chatText";
 import { ChatThread } from "./ChatThread";
+import type { ChatIssuePanel } from "./ChatIssuePane";
 
-type View = { filter: ChatFilter; q: string; thread: number; msg: number; detail: boolean };
+type View = { filter: ChatFilter; q: string; thread: number; msg: number; detail: boolean; issue: boolean };
 
 /** What the Chat tab keeps in the URL: Back from an issue finds the filter, the search and the chat as they were. */
 const FIELDS: Fields<View> = {
@@ -41,17 +43,23 @@ const FIELDS: Fields<View> = {
   thread: { key: "thread", fallback: 0, codec: int },
   msg: { key: "msg", fallback: 0, codec: int },
   detail: { key: "cdetail", fallback: false, codec: flag },
+  // The chat's issue over the chat on a narrow screen: an entry of its own, so Back closes it.
+  issue: { key: "cissue", fallback: false, codec: flag },
 };
 
 const previewWidth = deviceSetting("ikl-chat-preview-width", parseWidth, formatWidth);
-const previewBounds = (container: number) => splitBounds({ container, viewport: window.innerWidth, paneMin: 380, mainMin: 320, viewportShare: 0.7 });
+const previewBounds = (container: number, paneMin: number) => splitBounds({ container, viewport: window.innerWidth, paneMin, mainMin: 320, viewportShare: 0.7 });
+/** The chat's issue beside the conversation, open or not, kept on this device. */
+const issueOpen = deviceSetting("ikl-chat-issue-open", (raw) => raw === "1", (open: boolean) => (open ? "1" : null));
 /** The chat the detail showed when its Back was pressed: the list selects it again. */
 const selectAfterBack = createStore<number | null>(null);
 
 /**
  * The Chat tab of Notifications: the reader's chats (pinned first, then the latest), filtered
  * and searched, and the one picked beside the list from a wide region, over it when narrower
- * (Back returns). j/k move, Enter opens the issue, Esc goes back.
+ * (Back returns). j/k move, Enter opens the issue, Esc goes back. The chat's issue opens beside the
+ * conversation (the list beside both from xl, else the chat alone as when narrow) or over it, full screen,
+ * when even the two do not fit (src/lib/layout/chatIssue.ts).
  */
 export function ChatInbox() {
   const navigate = useNavigate();
@@ -77,14 +85,18 @@ export function ChatInbox() {
   const splitRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLElement>(null);
   const width = previewWidth.use();
-  const [wide, setWide] = useState(false);
+  const [region, setRegion] = useState({ width: 0, rem: 16 });
   useEffect(() => {
     const el = regionRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setWide(regionSize(el.clientWidth, parseFloat(getComputedStyle(document.documentElement).fontSize)) === "xl"));
+    const ro = new ResizeObserver(() => {
+      const next = { width: el.clientWidth, rem: parseFloat(getComputedStyle(document.documentElement).fontSize) || 16 };
+      setRegion((r) => (r.width === next.width && r.rem === next.rem ? r : next));
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+  const wide = regionSize(region.width, region.rem) === "xl";
 
   const select = (id: number | null, how: "click" | "keys" = "keys") => {
     if (id === null) setView({ thread: 0, msg: 0 });
@@ -122,6 +134,32 @@ export function ChatInbox() {
   );
 
   const reading = view.detail && !wide && selected !== null;
+  // The chat's issue: beside the conversation (kept open or closed on this device) or over the chat (its own
+  // history entry), only while the chat itself is on screen.
+  const placement = chatIssuePlacement(region.width, region.rem);
+  const issueKept = issueOpen.use();
+  const chatShown = selected !== null && (wide || reading);
+  const issueShown = chatShown && (placement === "side" ? issueKept : view.issue);
+  const issueBeside = wide && placement === "side" && issueShown;
+  // Not room for the three: the list yields (closing the issue brings it back), thread and issue first.
+  const listAway = issueBeside && !chatListBeside(region.width, region.rem, true);
+  // Beside the list, the chat's track holds the conversation and the issue at their least widths.
+  const trackMin = chatTrackMin(region.rem, issueBeside && !listAway);
+  const closeIssueOver = () => {
+    if (location.key === "default" || navigationType !== NavigationType.Push) setView({ issue: false });
+    else void navigate(-1);
+  };
+  const issuePanel: ChatIssuePanel = {
+    placement,
+    open: issueShown,
+    onOpenChange: (open) => {
+      if (placement === "side") {
+        issueOpen.set(open);
+        if (view.issue) setView({ issue: false });
+      } else if (open) setView({ issue: true }, { push: true });
+      else if (view.issue) closeIssueOver();
+    },
+  };
   // Over the list (narrow), the chat fills what is left of the screen above the tab bar, measured where it
   // starts (the phone's own bar, the header): the composer always in reach, with the keyboard up too.
   useLayoutEffect(() => {
@@ -180,10 +218,10 @@ export function ChatInbox() {
       <div ref={regionRef} className="region">
         <div
           ref={splitRef}
-          style={{ "--chat-preview-w": width === null ? undefined : `${width}px` } as CSSProperties}
-          className="@xl:grid @xl:grid-cols-[minmax(0,1fr)_clamp(380px,var(--chat-preview-w,60cqw),min(70vw,100cqw_-_320px))]"
+          style={{ "--chat-preview-w": width === null ? undefined : `${width}px`, "--chat-pane-min": issueBeside && !listAway ? `${trackMin}px` : undefined } as CSSProperties}
+          className={cn(!listAway && "@xl:grid @xl:grid-cols-[minmax(0,1fr)_clamp(var(--chat-pane-min,380px),var(--chat-preview-w,60cqw),min(70vw,100cqw_-_320px))]")}
         >
-          <div className={cn("min-w-0 p-3 md:p-4", reading && "@max-xl:hidden")}>
+          <div className={cn("min-w-0 p-3 md:p-4", reading && "@max-xl:hidden", listAway && "hidden")}>
             {threads.isPending ? (
               <div className="grid gap-2" role="status" aria-label={t("pages.chat.messages.loading")}>
                 <Skeleton className="h-16" aria-hidden />
@@ -239,17 +277,19 @@ export function ChatInbox() {
             className={cn(
               "min-h-0 min-w-0 flex-col @xl:sticky @xl:top-[calc(var(--page-header-h,0px)+var(--page-toolbar-h,0px))] @xl:flex @xl:h-[calc(100dvh-2rem-var(--page-header-h,0px)-var(--page-toolbar-h,0px))] @xl:border-l",
               reading ? "flex min-h-80" : "hidden",
+              listAway && "@xl:border-l-0",
             )}
           >
-            <Splitter grid={splitRef} pane={{ id: "chat-preview", ref: previewRef }} cssVar="--chat-preview-w" bounds={previewBounds} onChange={(w) => previewWidth.set(w)} label={t("pages.chat.resizePreview")} className="@max-xl:hidden" />
+            <Splitter grid={splitRef} pane={{ id: "chat-preview", ref: previewRef }} cssVar="--chat-preview-w" bounds={(container) => previewBounds(container, parseFloat(splitRef.current?.style.getPropertyValue("--chat-pane-min") ?? "") || CHAT_TRACK_MIN_PX)} onChange={(w) => previewWidth.set(w)} label={t("pages.chat.resizePreview")} className={cn("@max-xl:hidden", listAway && "hidden")} />
             {selected !== null ? (
               <ChatThread
                 key={selected}
                 threadId={selected}
                 onBack={reading ? backToList : undefined}
                 focusId={view.msg || null}
+                issuePanel={issuePanel}
                 onGone={() => {
-                  setView({ thread: 0, msg: 0, detail: false });
+                  setView({ thread: 0, msg: 0, detail: false, issue: false });
                 }}
               />
             ) : (

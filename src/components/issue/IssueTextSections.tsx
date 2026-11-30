@@ -19,18 +19,21 @@ import { t } from "@/i18n";
 /**
  * The issue's text: description, comments, then TODOs, private and linked notes and mails.
  * `lazy` (a pane) mounts the mails and comments once they near the screen; `idScope`
- * keeps the composers' ids unique where the same key could be shown twice.
+ * keeps the composers' ids unique where the same key could be shown twice; `chat` off leaves the
+ * Chat section out (the issue shown beside its own chat).
  */
 export function IssueTextSections({
   issue: i,
   className,
   lazy = false,
   idScope = "",
+  chat = true,
 }: {
   issue: Issue;
   className: string;
   lazy?: boolean;
   idScope?: string;
+  chat?: boolean;
 }) {
   return (
     <div className={className}>
@@ -53,7 +56,7 @@ export function IssueTextSections({
             />
           </PanelSection>
         </LazySection>
-        {i.connectionId && (
+        {chat && i.connectionId && (
           <LazySection lazy={lazy}>
             <PanelSection title={t("pages.chat.section")} className="border-b">
               <IssueChatSection issueKey={i.key} connectionId={i.connectionId} />

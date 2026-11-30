@@ -31,6 +31,7 @@ import { useIssueHotkeys } from "@/components/issue/useIssueHotkeys";
 import { SendToDeskButton, TitleGrip } from "@/components/desk/SendToDesk";
 import { useDeskKeys, useLongPress } from "@/lib/desk/useSendToDesk";
 import { t } from "@/i18n";
+import { cn } from "@/lib/utils";
 
 type Variant = "page" | "pane";
 
@@ -97,6 +98,11 @@ export function IssueBody(props: {
    * issue as loaded (none yet while loading or when missing: the key alone is known).
    */
   header?: (pane: PaneHeaderProps) => ReactNode;
+  /**
+   * A pane beside the issue's own chat: its Chat section left out (the same chat twice, two composers on one
+   * draft) and its words (description, comments) right after the fields, before time and worklogs.
+   */
+  besideChat?: boolean;
 }) {
   return props.variant === "page" ? <PageBody {...props} /> : <PaneBody {...props} />;
 }
@@ -202,7 +208,7 @@ function PageBody({ issueKey: key, connectionId }: BodyProps) {
   );
 }
 
-function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header }: BodyProps) {
+function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", scrollKeyPrefix = "pane", header, besideChat = false }: BodyProps) {
   const root = useRef<HTMLDivElement>(null);
   const measured = usePaneSize(root);
   const size = PANE_SIZES.indexOf(measured) > PANE_SIZES.indexOf(maxSize) ? maxSize : measured;
@@ -236,7 +242,7 @@ function PaneBody({ issueKey: key, connectionId, active = false, maxSize = "l", 
               <IssueActions issue={i} data={data} connectionId={connectionId} act={act} onLogTime={body.openLog} compact />
             </div>
           )}
-          <Columns issue={i} body={body} lazy idScope={`${i.connectionId ?? connectionId ?? 0}-`} />
+          <Columns issue={i} body={body} lazy idScope={`${i.connectionId ?? connectionId ?? 0}-`} besideChat={besideChat} />
           {body.logDialog}
         </>
       )}
@@ -326,6 +332,7 @@ function Columns({
   scrollKeys,
   lazy = false,
   idScope,
+  besideChat = false,
 }: {
   issue: Issue;
   body: Body;
@@ -333,6 +340,7 @@ function Columns({
   scrollKeys?: { columns: string; left: string; right: string };
   lazy?: boolean;
   idScope?: string;
+  besideChat?: boolean;
 }) {
   const layout = LAYOUT[variant];
   const logRows = mergeIssueWorklogs(data.logs.data ?? [], data.team.data?.entries);
@@ -351,7 +359,8 @@ function Columns({
           // One view transition name per document: the page's alone.
           transitionName={variant === "page" ? `issue-${i.key}` : undefined}
         />
-        <IssueTextSections issue={i} className={layout.text} lazy={lazy} idScope={idScope} />
+        {/* Beside the chat, read for its words: right after the fields (order-1, after them in the DOM). */}
+        <IssueTextSections issue={i} className={besideChat ? cn(layout.text, "order-1") : layout.text} lazy={lazy} idScope={idScope} chat={!besideChat} />
       </div>
       <div className={layout.right} data-scroll-key={scrollKeys?.right}>
         <IssueTimeCard issue={i} data={data} logTotal={logTotal} logCount={logRows.length} />
