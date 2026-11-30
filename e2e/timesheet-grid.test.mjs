@@ -5,8 +5,8 @@ import { awayFromMidnight, withApp } from "./harness.mjs";
 // The week as a grid of issues × days (docs/design-system.md §7.1): one Tab stop and arrows between
 // cells, a cell's entries in its popover, the day's totals in the last row, the whole week on one screen
 // at 1280; on a phone a strip of the seven days and the chosen day's entries. The day cards stay one choice away.
-async function week(db) {
-  const monday = new Date();
+async function week(db, now = new Date()) {
+  const monday = new Date(now);
   monday.setHours(10, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const at = (dayOffset, hour) => monday.getTime() + dayOffset * 86_400_000 + (hour - 10) * 3_600_000;
@@ -78,19 +78,33 @@ test("the week on a phone: the days' strip and the chosen day's entries", { time
   });
 });
 
+/** Where the keyboard is in the month: the focused day's place among the grid's cells, and its name. */
+const focusedDay = page =>
+  page.evaluate(() => {
+    const cells = [...document.querySelectorAll("[role=grid] [role=gridcell]")];
+    return { index: cells.indexOf(document.activeElement), label: document.activeElement?.getAttribute("aria-label") ?? "" };
+  });
+
 test("the month on a phone: one calendar, one Tab stop, arrows by day and week, on one screen", { timeout: 300_000 }, async () => {
-  await awayFromMidnight();
-  await withApp({ viewport: { width: 390, height: 844 }, seed: week }, async ({ page, base }) => {
+  // Today is a Wednesday in mid-October for the page and for its worklogs, whatever day the test runs on
+  // (on 30 Nov a week down from today left the month): the page's clock is the test's.
+  const today = new Date(2026, 9, 14, 12);
+  await withApp({ viewport: { width: 390, height: 844 }, seed: db => week(db, today) }, async ({ page, base }) => {
+    await page.clock.install({ time: today });
     await page.goto(base + "/timesheet?view=month");
     const grid = page.getByRole("grid", { name: "Days of the month" });
     await grid.waitFor();
     assert.equal(await grid.locator("[role=gridcell][tabindex='0']").count(), 1, "one Tab stop");
+    // The Tab stop is today's.
     const current = grid.locator("[role=gridcell][tabindex='0']");
+    assert.equal(await current.getAttribute("aria-current"), "date", "the Tab stop is today");
     await current.focus();
-    const before = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    const before = await focusedDay(page);
+    assert.match(before.label, /\b14\b/, "today, the 14th");
     await page.keyboard.press("ArrowDown");
-    const after = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-    assert.notEqual(after, before, "a week down");
+    const after = await focusedDay(page);
+    assert.equal(after.index, before.index + 7, "a week down");
+    assert.match(after.label, /\b21\b/, "the 21st");
     const box = await grid.boundingBox();
     assert.ok(box.height < 420, `the month is short (${Math.round(box.height)} px)`);
   });
