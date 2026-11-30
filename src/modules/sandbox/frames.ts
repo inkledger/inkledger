@@ -185,19 +185,36 @@ function signalSources(api: Pick<HostApiV1, "on">, moduleId: string): ((fn: (s: 
     fn => {
       let open = commandPalette.get();
       let wait = 0;
-      // The palette itself (its field is its top row; its edge is where to stand), once drawn and done growing in
-      // (its body may load first): else the app's search.
+      let watch: MutationObserver | undefined;
+      // The palette itself (its field is its top row; its edge is where to stand), once drawn and done growing in.
+      // Its body may load first, as long as its code takes (a slow device): watched for until it is there, never
+      // given up on after a while (that told the overlay to stand at the app's search, beside an open palette).
       const field = (): AnchorEl | undefined => document.querySelector<HTMLElement>('[data-slot="command-input-wrapper"]')?.closest<HTMLElement>('[data-slot="dialog-content"]') ?? undefined;
-      const tellOpen = (tries: number) => {
+      const unwatch = () => {
+        watch?.disconnect();
+        watch = undefined;
+      };
+      const tell = (f: AnchorEl) => {
+        wait = window.setTimeout(() => open && fn({ kind: "search", focused: true, field: field() ?? f }), PALETTE_GROW_MS);
+      };
+      const tellOpen = () => {
         const f = field();
-        if (!f && tries > 0) return void (wait = window.setTimeout(() => tellOpen(tries - 1), 50));
-        wait = window.setTimeout(() => open && fn({ kind: "search", focused: true, field: field() ?? f }), f ? PALETTE_GROW_MS : 0);
+        if (f) return tell(f);
+        const seen = new MutationObserver(() => {
+          const drawn = field();
+          if (!drawn) return;
+          unwatch();
+          tell(drawn);
+        });
+        watch = seen;
+        seen.observe(document.body, { childList: true, subtree: true });
       };
       const off = commandPalette.subscribe(() => {
         if (commandPalette.get() === open) return;
         open = commandPalette.get();
         clearTimeout(wait);
-        if (open) tellOpen(20);
+        unwatch();
+        if (open) tellOpen();
         else fn({ kind: "search", focused: false });
       });
       const onIn = (e: FocusEvent) => isSearch(e.target) && fn({ kind: "search", focused: true, field: e.target });
@@ -207,6 +224,7 @@ function signalSources(api: Pick<HostApiV1, "on">, moduleId: string): ((fn: (s: 
       return () => {
         off();
         clearTimeout(wait);
+        unwatch();
         document.removeEventListener("focusin", onIn);
         document.removeEventListener("focusout", onOut);
       };

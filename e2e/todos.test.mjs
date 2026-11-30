@@ -219,6 +219,63 @@ test("from a comment, a private note, a card's menu: each TODO tied to it, and i
     },
   ));
 
+test("a slow device: the list's code arriving late, the capture field still takes the focus", () =>
+  withApp({}, async ({ page, base }) => {
+    // The list's code (fetched while idle after load, or on opening) held well past the 60 frames the
+    // panel used to wait for its field before giving up.
+    const chunk = u => /\/assets\/TodoList-[\w-]+\.js$/.test(new URL(u).pathname);
+    const { release } = await holdRoute(page, chunk);
+    const asked = page.waitForRequest(r => chunk(r.url()));
+    // A page whose own code doesn't share that chunk (the Issues page does).
+    await page.goto(base + "/reports");
+    await page.getByRole("heading", { name: "Reports", level: 1 }).waitFor();
+    await page.keyboard.press("d");
+    const float = page.getByRole("region", { name: "Floating TODO list" });
+    await float.waitFor();
+    await asked;
+    await painted(page, 90);
+    const field = float.getByRole("textbox", { name: "New TODO" });
+    assert.equal(await field.count(), 0, "the list's code is still on its way");
+    assert.ok(await float.evaluate(el => el.contains(document.activeElement)), "the focus is in the panel meanwhile");
+    release();
+    await field.waitFor();
+    await painted(page);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "New TODO");
+  }));
+
+test("a slow tracker: a comment's link scrolls to it and marks it however late the comments come", () =>
+  withApp({}, async ({ page, base }) => {
+    // The page's own clock: the comments are held past the 5 s the page used to look for them.
+    await page.clock.install();
+    await fakeProcedures(page, {
+      "issues.comments": [
+        {
+          id: "10042",
+          author: "Anna Bianchi",
+          isMine: false,
+          body: "Can you check the logs?",
+          doc: { v: 1, blocks: [{ t: "p", c: [{ t: "text", v: "Can you check the logs?" }] }] },
+          created: new Date().toISOString(),
+          edited: false,
+        },
+      ],
+    });
+    const comments = u => trpcProcs(u).includes("issues.comments");
+    const { release } = await holdRoute(page, comments, { fallback: true });
+    const asked = page.waitForRequest(r => comments(r.url()));
+    await page.goto(base + "/issues/DEMO-101#comment-10042");
+    await asked;
+    await page.clock.runFor(6_000);
+    assert.equal(await page.locator("#comment-10042").count(), 0, "the comments are still on their way");
+    release();
+    // Marked: then scrolled to as well.
+    const comment = page.locator("#comment-10042");
+    await page.waitForFunction(() => document.getElementById("comment-10042")?.hasAttribute("data-flash"));
+    const box = await comment.boundingBox();
+    const { height } = page.viewportSize();
+    assert.ok(box && box.y >= 0 && box.y + box.height <= height, "the comment is in view");
+  }));
+
 test("reminders: today's and late TODOs in the bell and beside the menu link; Tomorrow moves one, Hide puts one away until tomorrow", () =>
   withApp(
     {
