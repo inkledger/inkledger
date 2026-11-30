@@ -97,7 +97,7 @@ async function linuxShards(shards, env) {
 docker network create ${net} >/dev/null
 docker run -d --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
 until docker exec ${pg} pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
-docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && ${each} wait'
+docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && { ${each} wait; }'
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
