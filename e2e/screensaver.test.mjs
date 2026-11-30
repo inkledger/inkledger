@@ -30,6 +30,8 @@ test("screensaver swallows closing keys and supports scene navigation and pointe
 
     await page.keyboard.press("t");
     await stage.waitFor({ state: "detached" });
+    // Out of full screen too (left after the saver, asynchronously): until then Escape is the browser's, to leave it.
+    await page.waitForFunction(() => document.fullscreenElement === null);
     // A key after it that the app does take, through the same listener: by its dialog, the picker's would be there.
     await page.keyboard.press("?");
     await page.getByRole("dialog", { name: "Keyboard shortcuts" }).or(page.getByRole("dialog", { name: "Start timer" })).waitFor();

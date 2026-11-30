@@ -100,6 +100,9 @@ test("the hot corner: a rest of the pointer opens the list, a pass does not; off
     await page.getByRole("heading", { name: "Issues" }).first().waitFor();
     const { width, height } = page.viewportSize();
     const float = page.getByRole("region", { name: "Floating TODO list" });
+    // The corner is there once the settings it reads are in (the page's own hit area), and no toast covers it.
+    await page.locator("[data-todo-corner]").waitFor({ state: "attached" });
+    await page.locator("[data-sonner-toast]").waitFor({ state: "detached" });
     // A pass: in and straight out; well past the rest, nothing opened.
     await page.mouse.move(width - 1, height - 1);
     await page.mouse.move(width / 2, height / 2);
