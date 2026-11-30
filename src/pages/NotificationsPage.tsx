@@ -175,9 +175,14 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
     else if (how === "click" && !split()) setView({ sel: key, detail: true }, { push: true });
     else setView({ sel: key });
   };
-  /** Back to the list: through the history when the detail was opened from it (scroll and all), else in place. */
+  /**
+   * Back to the list: through the history when the detail was opened from it (scroll and all), else in place.
+   * Read from the browser's own history (the router's idx), not the router's location: the router takes a
+   * new entry in a transition, and on a busy device the detail's push is in the history before its location.
+   */
   const backToList = () => {
-    if (location.key === "default") {
+    const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+    if (idx === 0) {
       setView({ detail: false });
       return;
     }
@@ -189,8 +194,10 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
     if (key === null || detail) return;
     selectAfterBack.set(null);
     if (key !== sel) setView({ sel: key });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per history entry: the one Back landed on
-  }, [location.key]);
+    // Once per history entry, the one Back landed on, or once the detail is gone: with the router lagging, the
+    // detail's entry may never have reached its location, and Back then lands on the same key it had.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on landing, not on every selection change
+  }, [location.key, detail]);
   /** `key` leaves the list (done, unread under "Read"): the selection goes to the next one, asked before it leaves. */
   const moveOn = (key: string) => {
     const next = nextAfter(keys, key);

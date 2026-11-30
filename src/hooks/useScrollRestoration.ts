@@ -44,6 +44,14 @@ const marked = () => [...document.querySelectorAll<HTMLElement>("[data-scroll-ke
 let restoring = false;
 
 /**
+ * The entry on screen, set in the commit that shows it. The previous entry's recorder only goes in a passive
+ * cleanup, which a busy device runs a frame or more later: the scrolls the new page makes meanwhile (to the
+ * top, clamped by shorter content) would otherwise be recorded as the previous entry's, and Back to it would
+ * find the top.
+ */
+let shown: string | null = null;
+
+/**
  * An event that means the user moves the page: from then on it is theirs, whatever was still being restored.
  * Any key but a lone modifier counts (the arrows and Page keys scroll, and so do list keys such as j / k).
  */
@@ -173,7 +181,7 @@ export function useScrollRestoration(main: RefObject<HTMLElement | null>) {
     let frame = 0;
     const take = () => {
       frame = 0;
-      if (restoring) return;
+      if (restoring || shown !== location.key) return;
       const els: Snapshot["els"] = {};
       for (const el of marked()) els[el.dataset.scrollKey!] = [el.scrollLeft, el.scrollTop];
       scrollMemory.remember(location.key, { main: main.current?.scrollTop ?? 0, win: window.scrollY, els });
@@ -196,6 +204,7 @@ export function useScrollRestoration(main: RefObject<HTMLElement | null>) {
   }, [location.key, main, type]);
 
   useLayoutEffect(() => {
+    shown = location.key;
     if (type === NavigationType.Replace) return; // filters typed: stay where you are
     const target = type === NavigationType.Pop ? saved[location.key] : undefined;
     if (!target) {
