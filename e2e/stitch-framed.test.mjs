@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { painted, start, until } from "./harness.mjs";
+import { painted, start, until, LONG_TASK_MS } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -125,7 +125,6 @@ async function dashboardPhases(page, card, panelOpen) {
 }
 
 /** A long task is 50 ms of this machine: with the page's CPU slowed (E2E_CPU_THROTTLE, ci:local) the same work takes longer. */
-const LONG_TASK_MS = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
 
 test("in-page Stitch (v1): the frame gaps to compare with", { skip: skipV1 || skipV2, timeout: 300_000 }, () =>
   withStitch(V1, async ({ page, base }) => {

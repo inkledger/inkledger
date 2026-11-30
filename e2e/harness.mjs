@@ -403,6 +403,9 @@ export async function until(read, ok, { timeout = 20_000 } = {}) {
   return value;
 }
 
+/** A long task: 50 ms of this machine, more when the page's CPU is slowed on purpose (E2E_CPU_THROTTLE, ci:local). */
+export const LONG_TASK_MS = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
+
 // Waiting on what happens, never on time (scripts/check-test-waits.mjs bans fixed waits in tests):
 // the kit below is where any polling lives.
 

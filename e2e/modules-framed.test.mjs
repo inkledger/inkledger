@@ -7,7 +7,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineNoise, painted, settled, start, until, apiIdle } from "./harness.mjs";
+import { engineNoise, painted, settled, start, until, apiIdle, LONG_TASK_MS } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -139,9 +139,7 @@ test("a framed module draws in its card, talks to the host and its runtime, and 
     });
     console.info(`[framed] frame at ${Math.round(perf.from)} ms, worst frame gap after it ${perf.worstGap.toFixed(1)} ms`);
     assert.notEqual(perf.from, null);
-    // A long task is 50 ms of this machine: with the page's CPU slowed (E2E_CPU_THROTTLE, ci:local) the same work takes longer.
-    const longTaskMs = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
-    assert.deepEqual(perf.longTasks.filter(t => t.duration > longTaskMs), [], "no long task while the frame mounts");
+    assert.deepEqual(perf.longTasks.filter(t => t.duration > LONG_TASK_MS), [], "no long task while the frame mounts");
 
     // Headers as served: code readable by an opaque origin, a policy of its own for the frame document.
     const code = responses.find(r => r.url().includes("/modules/run/") && r.url().endsWith("/index.js"));

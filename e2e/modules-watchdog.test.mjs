@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, engineNoise, painted, start } from "./harness.mjs";
+import { ENGINE, engineNoise, painted, start, LONG_TASK_MS } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -112,8 +112,8 @@ test("a module that hogs the thread is demoted, paused and stopped; the page and
     await page.frameLocator(view("framed")).getByTestId("framed-hello").filter({ hasText: "framed hello" }).waitFor();
 
     // The page itself stayed within its budget the whole time.
-    assert.deepEqual(perf.longTasks.filter(t => t.duration > 50), [], "no long task of the page");
-    assert.ok(perf.worstGap < 100, `worst page frame gap ${perf.worstGap} ms`);
+    assert.deepEqual(perf.longTasks.filter(t => t.duration > LONG_TASK_MS), [], "no long task of the page");
+    assert.ok(perf.worstGap < 2 * LONG_TASK_MS, `worst page frame gap ${perf.worstGap} ms`);
     assert.deepEqual(errors, [], "no console errors");
     assert.deepEqual(app.errors, [], "no page errors");
   } finally {

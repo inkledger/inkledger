@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
-import { painted, settled, start } from "./harness.mjs";
+import { painted, settled, start, LONG_TASK_MS } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -168,7 +168,6 @@ async function workWhileTracing(page) {
 }
 
 /** A long task is 50 ms of this machine: with the page's CPU slowed (E2E_CPU_THROTTLE, ci:local) the same work takes longer. */
-const LONG_TASK_MS = 50 * Math.max(1, Number(process.env.E2E_CPU_THROTTLE || 1));
 
 /** The Store's settings for Bonsai, place chosen: in the page (v1) or in its frame (v2). */
 async function choosePlace(page, base, place, framed) {

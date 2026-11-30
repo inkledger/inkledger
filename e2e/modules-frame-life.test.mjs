@@ -8,7 +8,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, painted, start, until } from "./harness.mjs";
+import { ENGINE, painted, start, until, LONG_TASK_MS } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
@@ -91,7 +91,7 @@ test("six framed modules, a runtime and two views each: all within the budget, a
       };
     });
     console.info(`[frame budget] 18 frames: worst frame gap ${perf.worstGap.toFixed(1)} ms, p95 ${perf.p95Gap.toFixed(1)} ms, long tasks ${perf.longTasks.map(t => Math.round(t.duration)).join(",") || "none"}`);
-    assert.deepEqual(perf.longTasks.filter(t => t.duration > 50), [], "no long task while 18 frames mount");
+    assert.deepEqual(perf.longTasks.filter(t => t.duration > LONG_TASK_MS), [], "no long task while 18 frames mount");
     // The perf guard leaves every one of them alone.
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("iframe[data-module-frame]")].map(f => f.dataset.watch ?? "normal").filter(w => w !== "normal")), []);
   });
