@@ -279,11 +279,16 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
       ...(userAgent ? { userAgent, isMobile: true, hasTouch: true } : {}),
     });
     if (!bare) await context.addCookies([{ name: `ikl_session_${port}`, value: cookie, url: base }]);
+    // Every page of this browser has its API requests tracked for apiIdle and atRest: this context's
+    // (a tab the test opens too) and those of any context the test makes on it (another person, a phone).
+    context.on("page", tracked);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async (...args) => {
+      const made = await newContext(...args);
+      made.on("page", tracked);
+      return made;
+    };
     const page = await context.newPage();
-    // The API requests in flight (apiIdle): sent, not yet answered or failed.
-    page.__apiInFlight = new Set();
-    page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
-    for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
     // E2E_CPU_THROTTLE=4: the page's CPU slowed down as on a loaded CI runner (Chromium only), to shake out
     // a test that only passes on a fast machine.
     const throttle = Number(process.env.E2E_CPU_THROTTLE || 0);
@@ -401,9 +406,30 @@ export async function until(read, ok, { timeout = 20_000 } = {}) {
 // Waiting on what happens, never on time (scripts/check-test-waits.mjs bans fixed waits in tests):
 // the kit below is where any polling lives.
 
-/** Every finite animation of the page finished (a menu slid in, a toast faded): what is drawn is final. */
-export const settled = page =>
-  page.waitForFunction(() => document.getAnimations().every(a => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity));
+/**
+ * Waits until the animations running now have finished (`Animation.finished`, each one), then a frame,
+ * in rounds until a round finds none running: a menu slid in, a toast faded, what is drawn is final.
+ * Endless ones (a spinner) aside. A bar that grows every second starts a new animation each tick, so
+ * "none running" may never hold while a timer runs: after `rounds` rounds it stops waiting and resolves
+ * false (true when the page stood still), for a caller that needs stillness to assert on.
+ */
+export async function settled(page, { rounds = 5 } = {}) {
+  for (let round = 0; round < rounds; round++) {
+    const running = await page
+      .evaluate(() => {
+        const moving = document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity);
+        return Promise.all(moving.map(a => a.finished.catch(() => undefined))).then(() => moving.length);
+      })
+      // The page navigated meanwhile: the new one's animations are the next round's.
+      .catch(e => {
+        if (/context was destroyed|navigat/i.test(String(e))) return -1;
+        throw e;
+      });
+    if (running === 0) return true;
+    await painted(page);
+  }
+  return false;
+}
 
 /** The page has painted `frames` more frames: a change already made is on screen (not a guess of time). */
 export const painted = (page, frames = 2) =>
@@ -420,13 +446,152 @@ export const answered = (page, proc, match = () => true) =>
   page.waitForResponse(r => trpcProcs(r.url()).includes(proc) && match(r.request().postData() ?? ""));
 
 /**
- * No API request of the page in flight (tracked from its start), the live event stream aside (always
- * open): what was sent has its answer. Fails, never returns, when the page doesn't come to rest.
+ * Tracks `page`'s API requests in flight (sent, not yet answered or failed) for apiIdle and atRest, and
+ * returns it. Every page of the harness's browser is tracked already; for a page of a browser of the
+ * test's own. Calling it again changes nothing.
  */
-export async function apiIdle(page, { timeout = 10_000 } = {}) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => !r.url().includes("/api/events")).length;
+export function tracked(page) {
+  if (page.__apiInFlight) return page;
+  page.__apiInFlight = new Set();
+  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
+  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
+  return page;
+}
+
+/** The live event stream (open as long as the page is): never "in flight" for the waits below. */
+const liveStream = r => new URL(r.url()).pathname.startsWith("/api/events");
+
+/**
+ * No API request of the page in flight but the live event stream and those `held(request)` marks (a test
+ * holding a route itself): what was sent has its answer. Fails, never returns, when the page doesn't come to rest.
+ */
+export async function apiIdle(page, { timeout = 20_000, held = () => false } = {}) {
+  const busy = () => [...tracked(page).__apiInFlight].filter(r => !liveStream(r) && !held(r)).length;
   const left = await until(busy, n => n === 0, { timeout });
   if (left !== 0) throw new Error(`apiIdle: ${left} API request(s) still in flight after ${timeout} ms`);
+}
+
+/**
+ * The page at rest: React has taken it over (untilLive); rounds of a painted frame and every request
+ * answered (the API's, apiIdle, and the code and files it loads) until a round sends nothing new, so what
+ * a redraw sends in turn has its answer too; then nothing says aria-busy (a lazy part
+ * React has not revealed yet: it holds one back a while even with its code here), the fonts are in
+ * (document.fonts.ready), the animations are done (settled) and drawn. `held(request)` marks requests the
+ * test holds itself, left out.
+ */
+export async function atRest(page, { held = () => false } = {}) {
+  await untilLive(page);
+  let sent = 0;
+  const open = new Set();
+  const count = r => {
+    if (liveStream(r) || held(r)) return;
+    sent++;
+    open.add(r);
+  };
+  const done = r => open.delete(r);
+  page.on("request", count);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  try {
+    for (let round = 0; ; round++) {
+      if (round === 20) assert.fail("the page never came to rest");
+      const before = sent;
+      await painted(page);
+      await apiIdle(page, { held });
+      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
+      // A frame after the answers: what they make the page send next (a query enabled by one) is sent by then.
+      await painted(page);
+      if (sent === before) break;
+    }
+  } finally {
+    page.off("request", count);
+    page.off("requestfinished", done);
+    page.off("requestfailed", done);
+  }
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await settled(page);
+  await painted(page);
+}
+
+/**
+ * Scrolling has stopped: the scroll positions read the same for `frames` painted frames running (at most
+ * `max` frames). `target` a page: the window and every element that scrolls (with `focus`, the focused
+ * control's place too: the page moves a covered one into view a frame after the focus lands); a locator:
+ * that element's own scroll, with `moved` only once it has left where it was. Resolves true when it held
+ * still, false after `max` frames: the caller asserts where never stopping is a failure.
+ */
+export const scrollStill = (target, { frames = 3, max = 240, focus = false, moved = false } = {}) =>
+  // A page is read through its root element, standing for the whole page.
+  ("mainFrame" in target ? target.locator(":root") : target).evaluate(
+    (root, { whole, frames, max, focus, moved }) =>
+      new Promise(done => {
+        const at = () => {
+          if (!whole) return `${root.scrollLeft},${root.scrollTop}`;
+          const r = focus ? document.activeElement?.getBoundingClientRect() : null;
+          const scrollers = [...document.querySelectorAll("*")].filter(e => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth);
+          return [scrollX, scrollY, ...scrollers.map(e => `${e.scrollTop},${e.scrollLeft}`), r ? `${r.top},${r.left}` : ""].join();
+        };
+        const start = at();
+        let last = start, same = 0, count = 0;
+        const tick = () => {
+          const now = at();
+          same = now === last && (!moved || now !== start) ? same + 1 : 0;
+          last = now;
+          if (same >= frames) done(true);
+          else if (++count > max) done(false);
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    { whole: "mainFrame" in target, frames, max, focus, moved },
+  );
+
+/**
+ * The page drawn in the look asked: the media emulated, <html> marked dark or not (next-themes), and when
+ * `contrast` is given, data-contrast high for "more" and not otherwise; then its transitions run out
+ * (settled) and drawn: what axe reads is final.
+ */
+export async function inLook(page, colorScheme, contrast) {
+  await page.emulateMedia(contrast ? { colorScheme, contrast } : { colorScheme });
+  await page.waitForFunction(
+    ([dark, high]) => document.documentElement.classList.contains("dark") === dark && (high === null || (document.documentElement.dataset.contrast === "high") === high),
+    [colorScheme === "dark", contrast ? contrast === "more" : null],
+  );
+  await painted(page);
+  await settled(page);
+}
+
+/** The window at `width`×`height`: the page has seen the new size (innerWidth), laid out, drawn and settled for it. */
+export async function resized(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(w => window.innerWidth === w, width);
+  await painted(page);
+  await settled(page);
+}
+
+/**
+ * Waits until `check()` returns something truthy (a stored row, a request seen; a thrown error counts as
+ * not yet), and resolves it. Fails with the check's last error, else "timed out waiting for `what`".
+ */
+export async function waitFor(check, what = "the condition", { timeout = 10_000 } = {}) {
+  let last = null;
+  const value = await until(
+    async () => {
+      try {
+        const v = await check();
+        last = null;
+        return v;
+      } catch (e) {
+        last = e;
+        return undefined;
+      }
+    },
+    Boolean,
+    { timeout },
+  );
+  if (value) return value;
+  throw last ?? new assert.AssertionError({ message: `timed out waiting for ${what}` });
 }
 
 /** The current desk as stored (null while there is none). */

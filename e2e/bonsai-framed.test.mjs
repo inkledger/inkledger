@@ -2,8 +2,9 @@
 // both built here from the modules repo's sources with esbuild into a scratch folder (never
 // committed), signed with a throwaway key (MODULES_TRUST_EXTRA_KEY, as modules-framed does).
 // Skipped when those sources are not on this machine (the modules repo is private).
-// Screenshots go to $BONSAI_SHOTS when set; $BONSAI_QUIET (ms, default 25 s) is how long a tree
-// must stay unchanged to count as drawn (a cold final trace takes about a minute: 60000 waits for it).
+// Screenshots go to $BONSAI_SHOTS when set; $BONSAI_QUIET_FRAMES (painted frames, default 1500: about 25 s
+// at 60 Hz) is how long a tree must stay unchanged to count as drawn (a cold final trace takes about a
+// minute: 3600 waits for it).
 //   BONSAI_V2_SRC=<port worktree> BONSAI_V1_SRC=<modules checkout> PROVIDERS_READ_ONLY=1 node --test e2e/bonsai-framed.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -104,15 +105,26 @@ const SETTINGS_FRAME = '[data-module-slot="settings"] iframe[data-module-frame="
 // The module's own sheet, over its settings' sheet (both dialogs).
 const SHEET_FRAME = '[role="dialog"]:not(:has([data-module-slot="settings"])) iframe[data-module-frame="view"]';
 
-/** In `frame` (the page, or a view's frame): the tree's latest picture has pixels, and no new one came for `quietMs` (the final picture). */
-async function drawnAndSettled(frame, scope, quietMs = Number(process.env.BONSAI_QUIET ?? 25_000), timeout = 240_000) {
+/**
+ * In `frame` (the page, or a view's frame): the tree's latest picture has pixels, and no new one came for
+ * `quietFrames` painted frames of that frame running (the final picture). Counted in frames, not time: a
+ * loaded machine paints fewer of them and traces slower alike. The module says nothing when its picture is
+ * final, so its stillness is what can be waited on.
+ */
+async function drawnAndSettled(frame, scope, quietFrames = Number(process.env.BONSAI_QUIET_FRAMES ?? 1500), timeout = 240_000) {
   await frame.waitForFunction(
-    ({ scope, quietMs }) => {
+    ({ scope, quietFrames }) => {
       const root = document.querySelector(scope) ?? document.body;
       const w = window;
       if (!w.__treeWatch) {
-        w.__treeWatch = { last: performance.now() };
-        new MutationObserver(() => (w.__treeWatch.last = performance.now())).observe(root, { childList: true, subtree: true });
+        // Frames painted since the last change of the tree's pictures: reset by a new picture, counted by a frame loop.
+        w.__treeWatch = { frames: 0 };
+        new MutationObserver(() => (w.__treeWatch.frames = 0)).observe(root, { childList: true, subtree: true });
+        const tick = () => {
+          w.__treeWatch.frames++;
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
       }
       const cv = [...root.querySelectorAll("canvas")].filter(c => c.width && c.getAttribute("aria-hidden") === "true").at(-1);
       if (!cv) return false;
@@ -124,10 +136,10 @@ async function drawnAndSettled(frame, scope, quietMs = Number(process.env.BONSAI
       const d = g.getImageData(0, 0, 64, 50).data;
       let on = 0;
       for (let i = 3; i < d.length; i += 4) if (d[i] > 40) on++;
-      return on > 20 && performance.now() - w.__treeWatch.last > quietMs;
+      return on > 20 && w.__treeWatch.frames >= quietFrames;
     },
-    { scope, quietMs },
-    { timeout, polling: 500 },
+    { scope, quietFrames },
+    { timeout, polling: "raf" },
   );
 }
 
@@ -177,13 +189,13 @@ async function choosePlace(page, base, place, framed) {
 }
 
 /** The card on the Desk, scrolled into view (offscreen frames are paused), drawn and settled; its screenshot. */
-async function cardShot(page, base, framed, name, quietMs = 8000) {
+async function cardShot(page, base, framed, name, quietFrames = 480) {
   await page.goto(base + "/");
   const box = page.locator(`${WIDGET} [data-module="bonsai"]`);
   await box.waitFor();
   await box.scrollIntoViewIfNeeded();
   const frame = framed ? (await page.locator(`${WIDGET_FRAME}[data-state="live"]`).waitFor(), await (await page.locator(WIDGET_FRAME).elementHandle()).contentFrame()) : page.mainFrame();
-  await drawnAndSettled(frame, framed ? "#ikl-box" : `${WIDGET} [data-module="bonsai"]`, quietMs);
+  await drawnAndSettled(frame, framed ? "#ikl-box" : `${WIDGET} [data-module="bonsai"]`, quietFrames);
   await shot(page, `${WIDGET} [data-module="bonsai"]`, name);
 }
 

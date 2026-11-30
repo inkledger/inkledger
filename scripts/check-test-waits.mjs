@@ -11,8 +11,21 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(fileURLToPath(import.meta.url), "../..");
 const BASELINE = join(ROOT, "scripts/test-waits-baseline.json");
 
-/** What counts as a fixed wait, by kind of file. */
-const E2E = [/\.waitForTimeout\(/g, /["']networkidle["']/g, /\bsetTimeout\(/g, /\bsleep\(/g];
+/**
+ * What counts as a fixed wait, by kind of file. In e2e files also the time-shaped waits that dress up as
+ * events: polling on a timer (setInterval, waitForFunction's numeric `polling`) and a quiet window, "nothing
+ * changed for so long" (now() minus the last change, compared with a span). Frames (requestAnimationFrame,
+ * polling: "raf") and answers are what to count instead.
+ */
+const E2E = [
+  /\.waitForTimeout\(/g,
+  /["']networkidle["']/g,
+  /\bsetTimeout\(/g,
+  /\bsleep\(/g,
+  /\bsetInterval\(/g,
+  /\bpolling:\s*\d/g,
+  /\.now\(\)\s*-\s*[A-Za-z_$][\w$.]*\s*>=?/g,
+];
 const UNIT = [/new Promise\(\(?\s*\w*\s*\)?\s*=>\s*setTimeout\(\s*\w+\s*,\s*\d/g, /\bawait\s+sleep\(\s*\d/g, /\.waitForTimeout\(/g];
 
 function* files(dir) {

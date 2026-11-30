@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, painted, start, trpcProcs, until } from "./harness.mjs";
+import { apiIdle, painted, start, trpcProcs, waitFor } from "./harness.mjs";
 
 async function withApp(options, body) {
   const app = await start(options);
@@ -10,21 +10,6 @@ async function withApp(options, body) {
   } finally {
     await app.stop();
   }
-}
-
-async function waitFor(check, message = "condition") {
-  let last;
-  const attempt = async () => {
-    try {
-      return await check();
-    } catch (error) {
-      last = error;
-      return undefined;
-    }
-  };
-  const value = await until(attempt, Boolean, { timeout: 8_000 });
-  if (value) return value;
-  throw last ?? new Error(`Timed out waiting for ${message}`);
 }
 
 async function createNote(page, base, db, title, body) {

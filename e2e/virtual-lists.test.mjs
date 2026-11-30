@@ -3,7 +3,7 @@
 // and say each option's place in the whole list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, until, withApp } from "./harness.mjs";
+import { AXE, until, withApp, scrollStill } from "./harness.mjs";
 
 const ISSUES = 2000;
 const seed = async db => {
@@ -32,27 +32,9 @@ async function axeViolations(page) {
   );
 }
 
-/** The list's scroll position, the same on two reads a painted frame apart: its scroll has settled. */
-async function listStill(dialog) {
-  const top = () => dialog.evaluate(root => root.querySelector('[role="listbox"]')?.scrollTop ?? 0);
-  let last = await top();
-  const still = await until(
-    async () => {
-      await painted(dialog.page());
-      const now = await top();
-      const same = now === last;
-      last = now;
-      return same;
-    },
-    Boolean,
-    { timeout: 6_000 },
-  );
-  assert.ok(still, "the list's scroll came to rest");
-}
-
 /** The active option as the input names it: its text, place and set size (once its scroll has settled). */
 const activeOf = async dialog => {
-  await listStill(dialog);
+  assert.ok(await scrollStill(dialog.locator('[role="listbox"]').first()), "the list's scroll came to rest");
   return activeNow(dialog);
 };
 const activeNow = dialog =>

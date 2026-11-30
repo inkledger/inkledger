@@ -2,11 +2,7 @@
 // touched, and nothing is decided by whoever writes last.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { until, withApp } from "./harness.mjs";
-
-async function waitUntil(check, what) {
-  if (!(await until(check, Boolean, { timeout: 8_000 }))) assert.fail(`timed out waiting for ${what}`);
-}
+import { withApp, waitFor } from "./harness.mjs";
 
 test("Two devices on one layout: the phone is told of the desktop's change and keeps only its own, by choice", () =>
   withApp({ viewport: { width: 1280, height: 1400 } }, async ({ page, base, db, context }) => {
@@ -23,7 +19,7 @@ test("Two devices on one layout: the phone is told of the desktop's change and k
       await page.locator('[data-anchor="dashboard.stats"]').getByRole("button", { name: /^Show / }).click();
       await page.getByText(/Preview, not applied yet/).waitFor();
       await page.getByRole("button", { name: "Apply layout" }).click();
-      await waitUntil(async () => (await revisions()) === 1, "the desktop's change to apply");
+      await waitFor(async () => (await revisions()) === 1, "the desktop's change to apply");
 
       // The phone still shows the layout from before: its change to the same block is refused, then an unrelated one.
       await phone.locator('[data-anchor="dashboard.stats"]').getByRole("button", { name: /^Pin / }).click();
@@ -34,7 +30,7 @@ test("Two devices on one layout: the phone is told of the desktop's change and k
       await phone.getByText(/Preview, not applied yet/).waitFor();
       assert.equal(await revisions(), 1, "kept as a preview only");
       await phone.getByRole("button", { name: "Apply layout" }).click();
-      await waitUntil(async () => (await revisions()) === 2, "the phone's own change to apply");
+      await waitFor(async () => (await revisions()) === 2, "the phone's own change to apply");
 
       const [live] = await db.q("SELECT operations FROM workspace_revisions WHERE status = 'committed'");
       const visibility = Object.fromEntries(JSON.parse(live.operations).map(item => item.operation).filter(operation => operation.type === "visibility").map(operation => [operation.anchorId, operation.visible]));

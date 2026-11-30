@@ -8,59 +8,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ENGINE, apiIdle, painted, start, until, untilLive } from "./harness.mjs";
+import { ENGINE, start, until, atRest, tracked } from "./harness.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
-
-/**
- * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
- * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
- */
-async function atRest(page) {
-  // React has taken over (a page the harness did not open is the caller's to wait for).
-  await untilLive(page);
-  let sent = 0;
-  const open = new Set();
-  const count = r => {
-    if (new URL(r.url()).pathname === "/api/events") return;
-    sent++;
-    open.add(r);
-  };
-  const done = r => open.delete(r);
-  page.on("request", count);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
-  try {
-    for (let round = 0; ; round++) {
-      if (round === 20) assert.fail("the page never came to rest");
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
-      if (sent === before) break;
-    }
-  } finally {
-    page.off("request", count);
-    page.off("requestfinished", done);
-    page.off("requestfailed", done);
-  }
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  // The animations running now have ended (or were replaced): a live bar that grows every second
-  // starts a new one each tick, so "none running" may never hold while a timer runs.
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
-  );
-  await painted(page);
-}
-
-/** A page the harness did not open (another context): its API requests in flight, for apiIdle. */
-function tracked(page) {
-  page.__apiInFlight = new Set();
-  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
-  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
-  return page;
-}
 
 const KEY = generateKeyPairSync("ed25519");
 const PEM = KEY.publicKey.export({ type: "spki", format: "pem" }).toString();

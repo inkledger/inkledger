@@ -122,6 +122,22 @@ test("a person's period opens beside the map; Back closes it", () =>
     assert.equal(new URL(page.url()).pathname, "/team");
   }));
 
+test("Back right after opening a person, before the page has caught up, closes the panel", () =>
+  withApp({ seed: seedTeam }, async ({ page, base }) => {
+    await page.goto(base + OCTOBER);
+    await page.getByRole("table", { name: "Hours by person and day" }).waitFor();
+    // The click shows the panel at once (from the address bar); the router takes the new address in a
+    // transition, a render or more later. Back in the same task comes before that: the panel must follow
+    // the address bar back, not wait for a router that never sees a change (it was never on the new address).
+    await page.evaluate(() => {
+      document.querySelector('button[aria-label^="Open Sara Neri\'s period"]').click();
+      history.back();
+    });
+    await page.waitForURL(url => new URL(url).searchParams.get("person") === null);
+    await page.getByRole("dialog").waitFor({ state: "detached" });
+    assert.equal(new URL(page.url()).pathname, "/team");
+  }));
+
 test("two quick changes never undo each other (the URL is read as it is now)", () =>
   withApp({ seed: seedTeam }, async ({ page, base }) => {
     await page.goto(base + OCTOBER + "&show=below");

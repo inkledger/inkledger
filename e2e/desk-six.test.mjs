@@ -3,15 +3,7 @@
 // arrangement, Shift-click filling the sixth place (6/6), and six tabs on a 320 px phone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, settled, storedDeskWhen, until, withApp } from "./harness.mjs";
-
-/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
-async function inScheme(page, colorScheme) {
-  await page.emulateMedia({ colorScheme });
-  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
-  await painted(page);
-  await settled(page);
-}
+import { AXE, painted, settled, storedDeskWhen, until, withApp, inLook } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -70,7 +62,7 @@ test("six: three columns over two rows at 1920×1080, no pane over another; 5 an
       await page.locator(`[data-desk-pane="1:DEMO-10${n}"][aria-current="true"]`).waitFor();
     }
     for (const colorScheme of ["light", "dark"]) {
-      await inScheme(page, colorScheme);
+      await inLook(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with six panes, ${colorScheme}`);
     }
   }));
@@ -150,7 +142,7 @@ test("six on a phone: six tabs at 320 px scroll in their row, the page never sid
     assert.ok(box.x >= 0 && box.x + box.width <= 320, `the last tab is in view: ${JSON.stringify(box)}`);
     assert.ok((await over()) <= 0, `still no sideways scroll (${await over()}px)`);
     for (const colorScheme of ["light", "dark"]) {
-      await inScheme(page, colorScheme);
+      await inLook(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with six tabs, ${colorScheme}`);
     }
   }));

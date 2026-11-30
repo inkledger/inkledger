@@ -2,25 +2,7 @@
 // chips, a streamed answer (OLLAMA_SIMULATOR), Stop, Save as note, the model off, a phone.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, settled, until, withApp } from "./harness.mjs";
-
-/**
- * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is: what was sent has its answer. (apiIdle counts that line too, so it
- * always runs out its time.)
- */
-async function apiQuiet(page) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events").length;
-  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
-
-/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
-async function inScheme(page, colorScheme) {
-  await page.emulateMedia({ colorScheme });
-  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
-  await painted(page);
-  await settled(page);
-}
+import { AXE, painted, settled, withApp, inLook, apiIdle } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const seedDesk = (keys, parked = []) => db =>
@@ -40,7 +22,7 @@ async function axeViolations(page) {
 }
 async function axeBothThemes(page, where) {
   for (const colorScheme of ["light", "dark"]) {
-    await inScheme(page, colorScheme);
+    await inLook(page, colorScheme);
     assert.deepEqual(await axeViolations(page), [], `axe ${where}, ${colorScheme}`);
   }
   await page.emulateMedia({ colorScheme: "light" });
@@ -125,7 +107,7 @@ test("desk chat: a, Enter sends and Shift+Enter adds a line, Stop keeps what cam
     const kept = await panel.locator('[data-chat-answer="stopped"]').textContent();
     assert.match(kept, /Stopped\./);
     // The answer's request is over (aborted): nothing more can come from it.
-    await apiQuiet(page);
+    await apiIdle(page);
     await painted(page);
     assert.equal(await panel.locator('[data-chat-answer="stopped"]').textContent(), kept, "nothing more after Stop");
     // Asked again: an answer to the end.
@@ -196,7 +178,7 @@ async function shots(page, name) {
   const dir = process.env.DESK_CHAT_SHOTS;
   if (!dir) return;
   for (const colorScheme of ["light", "dark"]) {
-    await inScheme(page, colorScheme);
+    await inLook(page, colorScheme);
     await page.locator("[data-desk-chat]").screenshot({ path: `${dir}/${name}-${colorScheme}.png` });
   }
   await page.emulateMedia({ colorScheme: "light" });

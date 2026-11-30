@@ -4,15 +4,7 @@
 // from a list or the board; several picked in Issues opened together.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, settled, storedDeskWhen, withApp } from "./harness.mjs";
-
-/** The page drawn in `colorScheme` (next-themes marks <html> with it), its transitions run out: what axe reads is final. */
-async function inScheme(page, colorScheme) {
-  await page.emulateMedia({ colorScheme });
-  await page.waitForFunction(dark => document.documentElement.classList.contains("dark") === dark, colorScheme === "dark");
-  await painted(page);
-  await settled(page);
-}
+import { AXE, painted, settled, storedDeskWhen, withApp, inLook } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -142,7 +134,7 @@ test("desk flow: Alt+Shift+→ on an issue page, then the Layout button's slots;
     const slots = page.getByRole("group", { name: "Places on the desk for DEMO-103" });
     await slots.waitFor();
     for (const colorScheme of ["light", "dark"]) {
-      await inScheme(page, colorScheme);
+      await inLook(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe with the Layout popover, ${colorScheme}`);
     }
     // One Tab stop: the arrows go from slot to slot.
@@ -329,7 +321,7 @@ test("desk flow: an empty slot is named, stays inside its place with a long titl
     });
     assert.deepEqual(spill, { scroll: 0, past: [] }, "nothing in the empty slot reaches past its right edge");
     for (const colorScheme of ["light", "dark"]) {
-      await inScheme(page, colorScheme);
+      await inLook(page, colorScheme);
       assert.deepEqual(await axeViolations(page), [], `axe on the empty slot, ${colorScheme}`);
     }
     await slot.getByRole("button", { name: "Close this empty slot" }).click();

@@ -6,67 +6,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { apiIdle, holdRoute, painted, start, startTimer, trpcProcs, until, withApp, untilLive } from "./harness.mjs";
+import { holdRoute, painted, start, startTimer, trpcProcs, withApp, atRest, tracked, waitFor } from "./harness.mjs";
 import { layerChip } from "./workspace-helpers.mjs";
 import { signEnvelope } from "../api/vendor/seal/envelope.ts";
 import { sha256hex, signManifest } from "../api/vendor/seal/package.ts";
 
-/**
- * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
- * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
- */
-async function atRest(page) {
-  // React has taken over (a page the harness did not open is the caller's to wait for).
-  await untilLive(page);
-  let sent = 0;
-  const open = new Set();
-  const count = r => {
-    if (new URL(r.url()).pathname === "/api/events") return;
-    sent++;
-    open.add(r);
-  };
-  const done = r => open.delete(r);
-  page.on("request", count);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
-  try {
-    for (let round = 0; ; round++) {
-      if (round === 20) assert.fail("the page never came to rest");
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
-      if (sent === before) break;
-    }
-  } finally {
-    page.off("request", count);
-    page.off("requestfinished", done);
-    page.off("requestfailed", done);
-  }
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  // The animations running now have ended (or were replaced): a live bar that grows every second
-  // starts a new one each tick, so "none running" may never hold while a timer runs.
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
-  );
-  await painted(page);
-}
-
-/** A page the harness did not open (another context): its API requests in flight, for apiIdle. */
-function tracked(page) {
-  page.__apiInFlight = new Set();
-  page.on("request", r => r.url().includes("/api/") && page.__apiInFlight.add(r));
-  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => page.__apiInFlight.delete(r));
-  return page;
-}
-
 const STUDIO_VIEWPORT = { width: 1280, height: 1400 };
 
-
-async function waitUntil(check, what, tries = 100) {
-  if (!(await until(check, Boolean, { timeout: tries * 100 }))) assert.fail(`timed out waiting for ${what}`);
-}
 
 const count = async (db, table, where = "true") => (await db.q(`SELECT count(*)::int AS n FROM ${table} WHERE ${where}`))[0].n;
 const callsProcedure = name => url => url.pathname.startsWith("/api/trpc/") && trpcProcs(url).includes(name);
@@ -89,7 +35,7 @@ test("E2E #7: applying while a field holds typed text and a timer runs defers ac
     const input = page.getByPlaceholder("Start timer on… (key or title)");
     await input.fill("half a thought");
     hold.release();
-    await waitUntil(async () => await count(db, "workspace_revisions", "status = 'committed'") === 1, "the commit");
+    await waitFor(async () => await count(db, "workspace_revisions", "status = 'committed'") === 1, "the commit");
     // Past two of the typing task's rechecks (every 500 ms), each of which could have let the layout in.
     await page.clock.runFor(1_100);
     await atRest(page);
@@ -104,7 +50,7 @@ test("E2E #7: applying while a field holds typed text and a timer runs defers ac
     await page.keyboard.press("Escape");
     await input.waitFor({ state: "detached" });
     const [committed] = await db.q("SELECT id FROM workspace_revisions WHERE status = 'committed'");
-    await waitUntil(async () => {
+    await waitFor(async () => {
       const [row] = await db.q("SELECT status, presented_descriptor::json->>'sourceActiveRevision' AS source FROM workspace_presentations WHERE surface_id = 'dashboard'");
       return row.status === "stable" && row.source === committed.id;
     }, "the saved layout to be activated once the field is let go", 150);
@@ -251,7 +197,7 @@ test("X-01: with reduced motion nothing animates: a Studio drag, switching the p
   }, async ({ page, base, db }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(base + "/");
-    await waitUntil(async () => await count(db, "workspace_descriptors", "surface_id = 'dashboard' AND device_class = 'desktop'") > 0, "the Dashboard's presented layout");
+    await waitFor(async () => await count(db, "workspace_descriptors", "surface_id = 'dashboard' AND device_class = 'desktop'") > 0, "the Dashboard's presented layout");
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'dashboard' AND device_class = 'desktop' LIMIT 1");
     const descriptor = JSON.parse(stored.descriptor);
     const scope = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -300,7 +246,7 @@ for (const state of ["pendingActivation", "activationUncertain"]) {
       await page.route(url => callsProcedure("workspace.acknowledge")(url), route => route.abort());
       await page.getByRole("button", { name: "Apply layout", exact: true }).click();
       await page.getByRole("alert").filter({ hasText: /./ }).first().waitFor();
-      await waitUntil(async () => await count(db, "workspace_presentations", "surface_id = 'dashboard' AND status = 'pendingActivation'") === 1, "the pending tab");
+      await waitFor(async () => await count(db, "workspace_presentations", "surface_id = 'dashboard' AND status = 'pendingActivation'") === 1, "the pending tab");
       if (state === "activationUncertain") {
         // Past the activation's deadline: read as uncertain from now on.
         await db.q("UPDATE workspace_presentations SET pending = jsonb_set(pending::jsonb, '{activationExpiresAt}', to_jsonb(?::bigint))::text WHERE surface_id = 'dashboard' AND status = 'pendingActivation'", Date.now() - 1000);

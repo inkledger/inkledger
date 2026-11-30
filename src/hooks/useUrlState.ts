@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { useSearchParams } from "react-router";
 import { readFields, writeFields, type Fields } from "@/lib/urlCodecs";
 
@@ -18,6 +18,16 @@ export function useUrlFields<T>(fields: Fields<T>): [T, (patch: Partial<T>, opts
   const key = params.toString();
   if (written !== null && (written === key || addressBar() !== written)) setWritten(null);
   const shown = written ?? key;
+  // Back or Forward before the router has committed the write: going back to where its committed state
+  // still is changes nothing for it, so nothing renders again and the write stays shown (a panel that
+  // Back or Escape does not close). The address bar's move itself renders again, and the check above
+  // drops the write. A counter: an update that compares equal to the last render's state (setWritten(null)
+  // after a render the router threw away) is skipped without rendering.
+  const [, moved] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    window.addEventListener("popstate", moved);
+    return () => window.removeEventListener("popstate", moved);
+  }, []);
   // `fields` must be stable (module constant or memoized): fallbacks may
   // depend on today. The URL text is the real input.
   const value = useMemo(() => readFields(new URLSearchParams(shown), fields), [shown, fields]);

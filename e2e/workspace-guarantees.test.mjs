@@ -7,50 +7,8 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { apiIdle, painted, until, withApp, trpcProcs, untilLive } from "./harness.mjs";
+import { until, withApp, trpcProcs, atRest, waitFor } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
-
-/**
- * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
- * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
- */
-async function atRest(page) {
-  // React has taken over (a page the harness did not open is the caller's to wait for).
-  await untilLive(page);
-  let sent = 0;
-  const open = new Set();
-  const count = r => {
-    if (new URL(r.url()).pathname === "/api/events") return;
-    sent++;
-    open.add(r);
-  };
-  const done = r => open.delete(r);
-  page.on("request", count);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
-  try {
-    for (let round = 0; ; round++) {
-      if (round === 20) assert.fail("the page never came to rest");
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
-      if (sent === before) break;
-    }
-  } finally {
-    page.off("request", count);
-    page.off("requestfinished", done);
-    page.off("requestfailed", done);
-  }
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  // The animations running now have ended (or were replaced): a live bar that grows every second
-  // starts a new one each tick, so "none running" may never hold while a timer runs.
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
-  );
-  await painted(page);
-}
 
 const WORKSPACE_PROCS = /^(workspace|flowMap|planner)\./;
 
@@ -86,10 +44,6 @@ function recordProcedures(page) {
 }
 
 
-async function waitUntil(check, what) {
-  if (!(await until(check, Boolean, { timeout: 8_000 }))) assert.fail(`timed out waiting for ${what}`);
-}
-
 for (const viewport of [{ width: 1400, height: 900 }, { width: 375, height: 800 }]) {
   test(`A user who never customized asks nothing of the workspace and writes nothing (${viewport.width}px)`, () =>
     withApp({ viewport }, async ({ page, base, db }) => {
@@ -118,13 +72,13 @@ test("Customize lists the six Dashboard sections by name and its first change ma
     await page.getByRole("dialog").getByRole("checkbox", { name: "Recent activity" }).click();
     await page.getByRole("heading", { name: "Recent activity" }).waitFor({ state: "detached" });
     // One setting for every device, as before the workspace: the desktop and the phone Dashboard both change.
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "a revision on each Dashboard");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "a revision on each Dashboard");
     assert.deepEqual((await db.q("SELECT device_class FROM workspace_revisions ORDER BY device_class")).map(row => row.device_class), ["desktop", "mobile"]);
     const seen = recordProcedures(page);
     await page.reload();
     await page.locator("main").first().waitFor();
     assert.equal(await page.getByRole("heading", { name: "Recent activity" }).count(), 0, "still hidden after a reload");
-    await waitUntil(() => seen.some(name => name === "workspace.get"), "the now customized Dashboard to ask for its layout");
+    await waitFor(() => seen.some(name => name === "workspace.get"), "the now customized Dashboard to ask for its layout");
   }));
 
 test("Two quick ticks in Customize both stick, the first never undone by the second", () =>
@@ -136,10 +90,10 @@ test("Two quick ticks in Customize both stick, the first never undone by the sec
     await dialog.getByRole("checkbox", { name: "Period trend" }).click();
     // Both gone at once, before the server answered.
     await page.getByRole("heading", { name: "Recent activity" }).waitFor({ state: "detached" });
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 4, "both ticks on both Dashboards");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 4, "both ticks on both Dashboards");
     // Saved is not done: each tick still activates and closes its draft. A reload cutting that off is this test's, not the user's.
     const openDrafts = async () => (await db.q("SELECT count(*)::int AS n FROM workspace_drafts WHERE status NOT IN ('applied', 'discarded', 'aborted')"))[0].n;
-    await waitUntil(async () => (await openDrafts()) === 0, "both ticks to close their drafts");
+    await waitFor(async () => (await openDrafts()) === 0, "both ticks to close their drafts");
     assert.equal(await page.getByText(/Preference not saved/).count(), 0, "neither tick refused");
     for (const viewport of [{ width: 1400, height: 900 }, { width: 390, height: 800 }]) {
       await page.setViewportSize(viewport);
@@ -181,7 +135,7 @@ test("Starting a timer from the quick start with Enter does not hold the layout 
     await input.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Customize dashboard" }).click();
     await page.getByRole("dialog").getByRole("checkbox", { name: "Your week" }).click();
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "the change to apply");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "the change to apply");
     assert.equal(await page.getByText(/Not changed while something is being typed/).count(), 0);
   }));
 
@@ -221,7 +175,7 @@ test("Cancelling a half-typed time entry does not hold the layout back afterward
     await dialog.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Customize dashboard" }).click();
     await page.getByRole("dialog").getByRole("checkbox", { name: "Your week" }).click();
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "the change to apply");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "the change to apply");
     assert.equal(await page.getByText(/Not changed while something is being typed/).count(), 0);
   }));
 
@@ -245,7 +199,7 @@ test("Two tabs editing the layout: the second is told it changed, nothing is ove
     await other.reload();
     await other.getByText(/Preview, not applied yet/).waitFor();
     await other.locator('[data-anchor="dashboard.activity"]').getByRole("button", { name: /^Show / }).click();
-    await waitUntil(async () => {
+    await waitFor(async () => {
       const [latest] = await db.q("SELECT patches FROM workspace_drafts ORDER BY updated_at DESC LIMIT 1");
       return JSON.parse(latest.patches).length === 2;
     }, "both intents in one draft once the second tab is up to date");
@@ -270,12 +224,12 @@ test("A tab left on an older layout keeps its changes nobody touched since, as a
       await route.continue();
     });
     await page.getByRole("button", { name: "Apply layout" }).click();
-    await waitUntil(async () => (await revisions()) === 1, "the first tab's change to apply");
+    await waitFor(async () => (await revisions()) === 1, "the first tab's change to apply");
     // The second tab, still on the layout before it, pins the same block and hides an unrelated one.
     await other.locator('[data-anchor="dashboard.stats"]').getByRole("button", { name: /^Pin / }).click();
     await other.getByRole("alert").filter({ hasText: "The layout changed meanwhile" }).waitFor();
     release();
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_drafts WHERE status NOT IN ('applied', 'discarded', 'aborted')"))[0].n === 0, "the first tab's draft to close");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_drafts WHERE status NOT IN ('applied', 'discarded', 'aborted')"))[0].n === 0, "the first tab's draft to close");
     await other.locator('[data-anchor="dashboard.activity"]').getByRole("button", { name: /^Show / }).click();
     const keep = other.getByRole("alert").getByRole("button", { name: "Keep my other change (1)" });
     await keep.click();
@@ -286,7 +240,7 @@ test("A tab left on an older layout keeps its changes nobody touched since, as a
     assert.deepEqual(JSON.parse(draft.patches).flatMap(patch => patch.operations.map(operation => [operation.type, operation.anchorId])), [["visibility", "dashboard.activity"]], "only the unrelated change is proposed");
     assert.equal(await revisions(), 1, "nothing is applied until the user says so");
     await other.getByRole("button", { name: "Apply layout" }).click();
-    await waitUntil(async () => (await revisions()) === 2, "the kept change to apply");
+    await waitFor(async () => (await revisions()) === 2, "the kept change to apply");
     const [live] = await db.q("SELECT operations FROM workspace_revisions WHERE status = 'committed'");
     const operations = JSON.parse(live.operations).map(item => item.operation);
     assert.deepEqual(operations.filter(operation => operation.anchorId === "dashboard.stats").map(operation => [operation.type, operation.visible]), [["visibility", false]], "the first tab's value stays");
@@ -329,7 +283,7 @@ test("Searches that find nothing say something may be missing, without naming it
     seed: db => db.q("INSERT INTO workspace_flow_settings (user_id, enabled, updated_at) VALUES (1, true, ?)", Date.now()),
   }, async ({ page, base, db }) => {
     await page.goto(base + "/");
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'shell-desktop'"))[0].n > 0, "the sidebar's presented layout");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_descriptors WHERE surface_id = 'shell-desktop'"))[0].n > 0, "the sidebar's presented layout");
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = 'shell-desktop' LIMIT 1");
     const descriptor = JSON.parse(stored.descriptor);
     let sequence = 0;
@@ -419,7 +373,7 @@ test("A tab left on an older layout moves to the one saved since when it loads, 
     // On within the app, as a user goes: leaving the Dashboard sends what it collected.
     await page.locator('a[href="/settings"]').first().click();
     await page.waitForURL(/\/settings/);
-    await waitUntil(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload::json->>'kind' = 'control.activate'"))[0].n > 0, "the click to arrive");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload::json->>'kind' = 'control.activate'"))[0].n > 0, "the click to arrive");
     const sources = await db.q("SELECT DISTINCT payload::json->'descriptor'->>'sourceActiveRevision' AS source FROM workspace_flow_events WHERE surface_id = 'dashboard' AND payload::json->>'kind' = 'control.activate'");
     assert.deepEqual(sources.map(row => row.source), ["saved-elsewhere"], "counted on the layout on screen, which the maps of the saved layout read");
   }));

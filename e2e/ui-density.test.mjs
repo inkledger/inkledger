@@ -1,64 +1,7 @@
 // UI density audit (docs/work/ui-density.md): regressions found by the measured audit (B0) and fixed in BF0.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, holdRoute, lastWorkday, painted, until, withApp, untilLive } from "./harness.mjs";
-
-/**
- * The page at rest: what it sent has its answer (the code it loads too), and a frame later it sends
- * nothing new (rounds until then), nothing says busy, its animations are done and drawn, its fonts in.
- */
-async function atRest(page) {
-  // React has taken over (a page the harness did not open is the caller's to wait for).
-  await untilLive(page);
-  let sent = 0;
-  const open = new Set();
-  const count = r => {
-    if (new URL(r.url()).pathname === "/api/events") return;
-    sent++;
-    open.add(r);
-  };
-  const done = r => open.delete(r);
-  page.on("request", count);
-  page.on("requestfinished", done);
-  page.on("requestfailed", done);
-  try {
-    for (let round = 0; ; round++) {
-      if (round === 20) assert.fail("the page never came to rest");
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if ((await until(() => open.size, n => n === 0, { timeout: 10_000 })) !== 0) assert.fail("a request of the page never ended");
-      if (sent === before) break;
-    }
-  } finally {
-    page.off("request", count);
-    page.off("requestfinished", done);
-    page.off("requestfailed", done);
-  }
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  // The animations running now have ended (or were replaced): a live bar that grows every second
-  // starts a new one each tick, so "none running" may never hold while a timer runs.
-  await page.evaluate(() =>
-    Promise.all(document.getAnimations().filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => undefined))).then(() => undefined),
-  );
-  await painted(page);
-}
-
-/** The page's scrolling has come to a stop: the window and every scroller hold still for three frames. */
-const scrollStill = page =>
-  page.evaluate(() => new Promise(done => {
-    const at = () => [scrollX, scrollY, ...[...document.querySelectorAll("*")].filter(el => el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth).map(el => `${el.scrollTop},${el.scrollLeft}`)].join();
-    let last = "", same = 0, frames = 0;
-    const tick = () => {
-      const now = at();
-      same = now === last ? same + 1 : 0;
-      last = now;
-      // Never still is the assertions' to report (at most 240 frames).
-      if (same >= 3 || ++frames > 240) done(); else requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  }));
+import { holdRoute, lastWorkday, painted, until, withApp, atRest, scrollStill } from "./harness.mjs";
 
 /** A running timer and three favourites: the sidebar at its fullest. */
 async function fullSidebar(db) {
@@ -212,14 +155,17 @@ test("FlowMap counts the observed pages as their own, and hotkeys as keyboard us
   });
 });
 
-/** Forty more issues of mine: a list that scrolls under the sticky header and filters. */
+/**
+ * Forty more issues of mine (assigned to his Jira account, as the harness's own: the Issues page lists
+ * his): a full page of 25 and the favourite above it, a list that scrolls well under the sticky header and filters.
+ */
 async function longList(db) {
   const now = Date.now();
   for (let i = 1; i <= 40; i++) {
     const key = `LONG-${i}`;
     await db.q(
       `INSERT INTO issues (user_id, jira_id, key, summary, status, status_category, project_key, project_name, issue_type, priority, labels, assignee_id, url, synced_at, favorite)
-       VALUES (1, ?, ?, ?, 'To Do', 'To Do', 'LONG', 'Long', 'Task', 'Medium', '[]', 'me', ?, ?, 0)`,
+       VALUES (1, ?, ?, ?, 'To Do', 'To Do', 'LONG', 'Long', 'Task', 'Medium', '[]', 'mrossi', ?, ?, 0)`,
       key, key, `Row number ${i}`, `https://jira.example.it/browse/${key}`, now,
     );
   }
@@ -229,7 +175,13 @@ test("the row chosen with the keyboard is never left under the sticky header and
   await withApp({ viewport: { width: 1280, height: 800 }, seed: longList }, async ({ page, base }) => {
     await page.goto(base + "/issues");
     await ready(page);
-    await page.locator("main tbody tr").nth(10).waitFor();
+    // The long list it claims to walk: a full page and the favourite, scrolling more than a screen's worth.
+    await page.locator("main tbody tr[data-issue-id]").nth(25).waitFor();
+    const list = await page.evaluate(() => {
+      const main = document.getElementById("main");
+      return { rows: document.querySelectorAll("main tbody tr[data-issue-id]").length, scroll: Math.max(main.scrollHeight - main.clientHeight, document.documentElement.scrollHeight - innerHeight) };
+    });
+    assert.ok(list.rows >= 26 && list.scroll > 600, `a long list that scrolls: ${JSON.stringify(list)}`);
     await page.locator("main").click({ position: { x: 5, y: 200 } });
     const covered = [];
     const SELECTED = "main [data-issue-id][aria-selected=true], main [data-issue-id][data-selected=true]";

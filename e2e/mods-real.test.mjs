@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AXE, painted, start, TAB, until } from "./harness.mjs";
+import { AXE, painted, start, TAB, until, apiIdle } from "./harness.mjs";
 import { signedMods, unsignedIds } from "./unsigned-mods.mjs";
 
 const BUILD = process.env.MODS_BUILD ?? new URL("../../inkledger-modules/build-unsigned/", import.meta.url).pathname;
@@ -27,21 +27,6 @@ async function withAll(o, body) {
     await app.stop();
     rmSync(join(dir, ".."), { recursive: true, force: true });
   }
-}
-
-/**
- * The page's API requests from now on (but its event stream, open by design): `idle()` resolves once every one
- * has its answer. (Kit candidate: apiIdle counts the stream, so it never sees the page idle.)
- */
-function traffic(page) {
-  const open = new Set();
-  page.on("request", r => r.url().includes("/api/") && r.resourceType() !== "eventsource" && open.add(r));
-  for (const done of ["requestfinished", "requestfailed"]) page.on(done, r => open.delete(r));
-  return {
-    async idle() {
-      assert.equal(await until(() => open.size, n => n === 0), 0, "every API request answered");
-    },
-  };
 }
 
 /** Page transitions finished (a page fading in is measured at its final colours); endless ones stay. */
@@ -89,14 +74,13 @@ const axe = async page => {
 
 test("all six modules load with the real loader, the dashboard and the Store stay clean (axe, no errors)", { skip, timeout: 600_000 }, () =>
   withAll({}, async ({ page, base }) => {
-    const net = traffic(page);
     await page.goto(base + "/");
     await page.waitForFunction(ids => ids.every(id => document.querySelector(`[data-module="${id}"]`)), IDS, { timeout: 30_000 }).catch(() => undefined);
     const mounted = await page.evaluate(() => [...new Set([...document.querySelectorAll("[data-module]")].map(e => e.getAttribute("data-module")))].sort());
     assert.ok(mounted.length >= IDS.length - 1, `modules mounted: ${mounted.join(", ")}`);
     // Every module's frames up (or failed), what they asked answered, the page's transitions over and drawn.
     await page.waitForFunction(() => [...document.querySelectorAll("iframe[data-module-frame]")].every(f => f.dataset.state === "live" || f.dataset.state === "failed"), null, { timeout: 30_000 });
-    await net.idle();
+    await apiIdle(page);
     await settled(page);
     await painted(page);
     assert.deepEqual(await axe(page), [], "dashboard with every module");
@@ -313,7 +297,6 @@ test("a module's sheet closes on a click on its backdrop, a click in its frame k
 
 test("Shadow asks no weather until the person turns it on", { skip: skip || (!IDS.includes("shadow") && "no shadow"), timeout: 600_000 }, () =>
   withAll({}, async ({ page, base }) => {
-    const net = traffic(page);
     // The frame reaches nothing itself (connect-src 'none'): it asks the host, whose page fetches.
     const asked = [];
     page.on("request", r => {
@@ -326,7 +309,7 @@ test("Shadow asks no weather until the person turns it on", { skip: skip || (!ID
     // Its first light cast: it does so once its saved choices are in, after asking for the weather if they say so.
     await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--sh-1") !== "", null, { timeout: 30_000 });
     await painted(page);
-    await net.idle();
+    await apiIdle(page);
     assert.deepEqual(asked, [], "no weather request by default");
     await page.goto(base + "/settings/store");
     await page.locator('[data-store-item="shadow"]').getByRole("button", { name: /: manage Shadow$/ }).click();
@@ -347,6 +330,6 @@ test("Shadow asks no weather until the person turns it on", { skip: skip || (!ID
     // The same window as with it off: its first light cast, drawn, every request answered.
     await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--sh-1") !== "", null, { timeout: 30_000 });
     await painted(page);
-    await net.idle();
+    await apiIdle(page);
     assert.ok(asked.length > 0, "asked once turned on");
   }));

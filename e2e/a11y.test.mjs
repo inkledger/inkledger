@@ -3,31 +3,7 @@
 // checks by hand stay part of a release.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, AXE, holdRoute, painted, settled, start, trpcProcs } from "./harness.mjs";
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (apiIdle) until a round
- * sends nothing new, so what a redraw sends in turn has its answer too. (Local: to move into the kit.)
- */
-async function atRest(page) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events") sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiIdle(page);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
+import { AXE, holdRoute, painted, settled, start, trpcProcs, atRest } from "./harness.mjs";
 
 const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/board", "/reports", "/settings", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard", "/notifications", "/notifications?sel=1:DEMO-101&open=1:DEMO-101", "/info", "/feedback", "/feedback/1"];
 

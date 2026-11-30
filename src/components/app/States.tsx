@@ -12,7 +12,7 @@ import { feedbackHost, openFeedback } from "@/lib/flag";
 /** A page on its way (its code or its first data): a spinner where the page goes. */
 export function PageSpinner() {
   return (
-    <div className="flex min-h-[50vh] items-center justify-center" role="status">
+    <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-busy="true">
       <Spinner decorative className="h-6 w-6" />
       <span className="sr-only">{t("ui.app.loading")}</span>
     </div>

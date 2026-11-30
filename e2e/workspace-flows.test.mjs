@@ -6,51 +6,12 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { AXE, painted, until, withApp } from "./harness.mjs";
+import { AXE, painted, until, withApp, atRest, waitFor } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, layerChip, openHistory, openPlanner, showAllNew, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
 
 const DAY = 86_400_000;
 const DASHBOARD = { surfaceId: "dashboard", deviceClass: "desktop" };
 const SIDEBAR = { surfaceId: "shell-desktop", deviceClass: "desktop" };
-
-async function waitUntil(check, what, tries = 100) {
-  if (!(await until(check, ok => ok, { timeout: tries * 100 }))) assert.fail(`timed out waiting for ${what}`);
-}
-
-/**
- * No API request of the page in flight (as the kit's apiIdle tracks them) but its live line, /api/events,
- * open for as long as the page is, and what `held` names: what was sent has its answer. (apiIdle counts
- * that line too, so it always runs out its time.)
- */
-async function apiQuiet(page, held = () => false) {
-  const busy = () => [...(page.__apiInFlight ?? [])].filter(r => new URL(r.url()).pathname !== "/api/events" && !held(r)).length;
-  assert.equal(await until(busy, n => n === 0, { timeout: 10_000 }), 0, "every API request answered");
-}
-
-/**
- * The page at rest: rounds of a painted frame and every API request answered (see apiQuiet) until a
- * round sends nothing new, so what a redraw sends in turn (a read back, a list for the board now shown)
- * has its answer too.
- */
-async function atRest(page, held = () => false) {
-  let sent = 0;
-  const count = r => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith("/api/") && path !== "/api/events" && !held(r)) sent++;
-  };
-  page.on("request", count);
-  try {
-    for (let round = 0; round < 20; round++) {
-      const before = sent;
-      await painted(page);
-      await apiQuiet(page, held);
-      if (sent === before) return;
-    }
-    assert.fail("the page never came to rest");
-  } finally {
-    page.off("request", count);
-  }
-}
 
 const count = async (db, sql, ...params) => (await db.q(`SELECT count(*)::int AS n FROM ${sql}`, ...params))[0].n;
 
@@ -70,7 +31,7 @@ function workspaceChecksum(body) {
 async function presentedDescriptor(db, page, base, scope = DASHBOARD) {
   await db.q("INSERT INTO workspace_flow_settings (user_id, enabled, updated_at) VALUES (1, true, ?) ON CONFLICT (user_id) DO UPDATE SET enabled = true", Date.now());
   await page.goto(base + "/");
-  await waitUntil(async () => (await count(db, "workspace_descriptors WHERE surface_id = ? AND device_class = ?", scope.surfaceId, scope.deviceClass)) > 0, `the ${scope.surfaceId} layout to be presented`);
+  await waitFor(async () => (await count(db, "workspace_descriptors WHERE surface_id = ? AND device_class = ?", scope.surfaceId, scope.deviceClass)) > 0, `the ${scope.surfaceId} layout to be presented`);
   const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE surface_id = ? AND device_class = ? ORDER BY created_at DESC LIMIT 1", scope.surfaceId, scope.deviceClass);
   return JSON.parse(stored.descriptor);
 }
@@ -159,7 +120,7 @@ test("#1 manual edit, complementary suggestions, partial acceptance, another edi
     // 3. Partial acceptance: the first card taken, the second put aside with "Not now".
     await cards.nth(1).getByRole("button", { name: "Not now", exact: true }).click();
     await cards.nth(0).getByRole("button", { name: "Add selected changes to the draft", exact: true }).click();
-    await waitUntil(async () => {
+    await waitFor(async () => {
       const [row] = await db.q("SELECT patches FROM workspace_drafts WHERE status NOT IN ('applied','discarded','aborted')");
       return row && JSON.parse(row.patches).length === 2;
     }, "the accepted suggestion in the draft");
@@ -180,7 +141,7 @@ test("#1 manual edit, complementary suggestions, partial acceptance, another edi
     await summary.getByRole("button", { name: "More for Summary", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Compact", exact: true }).click();
     await page.locator('[data-anchor="dashboard.summary"][data-variant="compact"]').waitFor();
-    await waitUntil(async () => {
+    await waitFor(async () => {
       const [row] = await db.q("SELECT patches FROM workspace_drafts WHERE status NOT IN ('applied','discarded','aborted')");
       return row && JSON.parse(row.patches).length === 3;
     }, "the third change in the draft");
@@ -192,7 +153,7 @@ test("#1 manual edit, complementary suggestions, partial acceptance, another edi
     const operations = JSON.parse(revision.operations);
     assert.deepEqual(operations.map(item => [item.operation.type, item.origin]), [["visibility", "user"], ["reorder", "user"], ["variant", "user"]]);
     assert.deepEqual(operations[1].operation.anchorIds, acceptedOrder, "only the accepted candidate was applied");
-    await waitUntil(async () => (await presented(db)).some(row => row.descriptor.sourceActiveRevision === revision.id), "the new layout acknowledged");
+    await waitFor(async () => (await presented(db)).some(row => row.descriptor.sourceActiveRevision === revision.id), "the new layout acknowledged");
     const [shown] = (await presented(db)).filter(row => row.descriptor.sourceActiveRevision === revision.id);
     assert.equal(shown.status, "stable");
     assert.equal(shown.pending, null, "no activation left pending");
@@ -212,7 +173,7 @@ test("#1 manual edit, complementary suggestions, partial acceptance, another edi
     const [undo] = await db.q("SELECT id, caused_by_revision FROM workspace_revisions WHERE revision_number = 2");
     assert.equal(undo.caused_by_revision, revision.id, "history is extended, never rewritten");
     assert.equal(await count(db, "workspace_revisions"), 2);
-    await waitUntil(async () => (await presented(db)).some(row => row.descriptor.sourceActiveRevision === undo.id && row.status === "stable"), "the undo acknowledged");
+    await waitFor(async () => (await presented(db)).some(row => row.descriptor.sourceActiveRevision === undo.id && row.status === "stable"), "the undo acknowledged");
     const restored = await page.locator('[data-drop-area="dashboard.primary"] [data-tile]').evaluateAll(tiles => tiles.filter(tile => tile.closest("[data-drop-area]")?.getAttribute("data-drop-area") === "dashboard.primary").map(tile => tile.getAttribute("data-anchor")));
     assert.deepEqual(restored, ["dashboard.timeline", "dashboard.summary", "dashboard.tasks", "dashboard.activity", "dashboard.recap"]);
   });
@@ -422,20 +383,20 @@ test("#12 use on two layouts is mapped per layout: each period on its own page, 
     await seedSessions(db, DASHBOARD, before, [["control.activate", "dashboard.customize.open", "dashboard.customize"]], { sessions: 7, prefix: "before", daysAgo: 6 });
     await page.goto(`${base}/settings/workspace`);
     await updatePeriods(page);
-    await waitUntil(async () => (await count(db, "workspace_flow_aggregates")) === 1, "the first period");
+    await waitFor(async () => (await count(db, "workspace_flow_aggregates")) === 1, "the first period");
 
     // A new layout (Recent activity hidden), then used differently: My issues, never Customize.
     await page.locator('[data-anchor="dashboard.activity"]').getByRole("button", { name: "Show Recent activity", exact: true }).click();
     await preview(page).waitFor();
     await applyLayout(page);
     const [revision] = await db.q("SELECT id FROM workspace_revisions");
-    await waitUntil(async () => (await count(db, "workspace_descriptors WHERE source_active_revision = ?", revision.id)) > 0, "the new layout's descriptor");
+    await waitFor(async () => (await count(db, "workspace_descriptors WHERE source_active_revision = ?", revision.id)) > 0, "the new layout's descriptor");
     const [stored] = await db.q("SELECT descriptor FROM workspace_descriptors WHERE source_active_revision = ?", revision.id);
     const after = JSON.parse(stored.descriptor);
     assert.notEqual(after.effectiveRevision, before.effectiveRevision);
     await seedSessions(db, DASHBOARD, after, [["control.activate", "dashboard.tasks.openBoard", "dashboard.tasks"]], { sessions: 5, prefix: "after" });
     await updatePeriods(page);
-    await waitUntil(async () => (await count(db, "workspace_flow_aggregates")) === 2, "the second period");
+    await waitFor(async () => (await count(db, "workspace_flow_aggregates")) === 2, "the second period");
     const periods = await db.q("SELECT id, effective_revision FROM workspace_flow_aggregates ORDER BY created_at");
     assert.deepEqual(periods.map(row => row.effective_revision), [before.effectiveRevision, after.effectiveRevision], "one period per effective revision");
 
@@ -530,7 +491,7 @@ for (const viewport of [{ width: 1400, height: 900 }, { width: 320, height: 760 
       await page.keyboard.press("Enter");
       await page.getByText("My issues put down. The preview shows it.", { exact: true }).waitFor();
       await focusKept("moving with the keyboard");
-      await waitUntil(async () => (await db.q("SELECT patches FROM workspace_drafts WHERE status NOT IN ('applied','discarded','aborted')")).some(row => JSON.parse(row.patches).length === 3), "three changes in the draft");
+      await waitFor(async () => (await db.q("SELECT patches FROM workspace_drafts WHERE status NOT IN ('applied','discarded','aborted')")).some(row => JSON.parse(row.patches).length === 3), "three changes in the draft");
       await accessible("preview");
 
       // Apply, with the acknowledgement lost on the way: the page says so, then the user shows the saved layout.
@@ -546,7 +507,7 @@ for (const viewport of [{ width: 1400, height: 900 }, { width: 320, height: 760 
       await press(page.getByRole("button", { name: "Show the saved layout", exact: true }));
       await saved.waitFor({ state: "detached" });
       await focusKept("activation from the UI");
-      await waitUntil(async () => (await presented(db)).some(row => row.status === "stable"), "the activation acknowledged");
+      await waitFor(async () => (await presented(db)).some(row => row.status === "stable"), "the activation acknowledged");
       await page.locator('[data-anchor="dashboard.activity"][data-visible="false"]').waitFor();
       await accessible("activated");
       assert.equal(await count(db, "workspace_revisions"), 1);
@@ -660,7 +621,7 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     await studio.getByRole("button", { name: "Delete data", exact: true }).click();
     assert.equal((await deleting).status(), 200);
     for (const table of ["workspace_flow_events", "workspace_flow_aggregates", "workspace_flow_imports", "workspace_flow_feedback", "workspace_planner_feedback"]) {
-      await waitUntil(async () => (await count(db, table)) === 0, `${table} emptied`);
+      await waitFor(async () => (await count(db, table)) === 0, `${table} emptied`);
     }
 
     // The other tab leaves: its queued batch goes out now, after the deletion, and is refused. Leaving is its
@@ -669,12 +630,12 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     // Queued all along, through everything the studio did: nothing went out before the tab left.
     assert.equal(beacons.length, 0, "the batch was still queued when the tab left");
     await dashboard.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
-    await waitUntil(() => beacons.length > 0, "the queued batch to be sent");
+    await waitFor(() => beacons.length > 0, "the queued batch to be sent");
     // One batch per collecting page part (the sidebar has its own): the Dashboard's holds the click made before the deletion.
     const holdsClick = body => JSON.parse(body ?? "{}").json?.events.some(event => event.controlId === "dashboard.customize.open");
-    await waitUntil(() => beacons.some(holdsClick), "the Dashboard's queued batch");
+    await waitFor(() => beacons.some(holdsClick), "the Dashboard's queued batch");
     const batch = beacons.find(holdsClick);
-    await waitUntil(() => answeredBeacons.some(a => holdsClick(a.body)), "the server's answer to the Dashboard's batch");
+    await waitFor(() => answeredBeacons.some(a => holdsClick(a.body)), "the server's answer to the Dashboard's batch");
     assert.equal(answeredBeacons.find(a => holdsClick(a.body)).status, 200, "the batch was answered, not refused for another reason");
     assert.equal(await count(db, "workspace_flow_events"), 0, "a batch arriving after the deletion is not stored");
     const replayOff = await trpc(studio, "flowMap.ingest", batch);
@@ -695,7 +656,7 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     const gone = await trpc(studio, "flowMap.export", { scope: DASHBOARD, evidenceId: evidence.id, view: "heat" });
     assert.equal(gone.body.error?.json?.data?.code, "NOT_FOUND", "the deleted period cannot be exported");
     await updatePeriods(studio);
-    await waitUntil(async () => (await count(db, "workspace_flow_aggregates")) === 1, "a fresh aggregate");
+    await waitFor(async () => (await count(db, "workspace_flow_aggregates")) === 1, "a fresh aggregate");
     const [fresh] = await db.q("SELECT payload FROM workspace_flow_aggregates");
     const aggregate = JSON.parse(fresh.payload);
     assert.deepEqual([aggregate.heat, aggregate.flows, aggregate.friction, aggregate.expectations, aggregate.coverage.activeDays], [[], [], [], [], 0], "the aggregate has no rows");
