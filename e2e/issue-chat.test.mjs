@@ -431,6 +431,19 @@ test("the chat's issue opens beside the conversation (wide) and over it (phone);
       // The draft survives the reload too (kept on this device by the composer).
       assert.equal(await box.inputValue(), "Yes, for every line of the invoice");
 
+      // The list yielded: "Chats" brings it back, the issue kept open for the next chat; closing the issue does too.
+      await thread.getByRole("button", { name: "Chats" }).click();
+      await page.locator("[data-chat-list]").waitFor();
+      await page.getByPlaceholder("Issue, person or words").waitFor();
+      await page.locator('[data-thread-id="1"] button').click();
+      await pane.getByRole("heading", { name: "Test task number 1" }).waitFor();
+      await page.locator("[data-chat-list]").waitFor({ state: "hidden" });
+      await toggle.click();
+      await pane.waitFor({ state: "detached" });
+      await page.locator("[data-chat-list]").waitFor();
+      await toggle.click();
+      await pane.getByRole("heading", { name: "Test task number 1" }).waitFor();
+
       // 1024: the chat alone (the list yields), the issue still beside the conversation.
       await resized(page, 1024, 800);
       await page.goto(base + "/notifications?tab=chat&thread=1&cdetail");

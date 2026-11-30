@@ -176,7 +176,8 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
             aria-expanded={issuePanel.open}
             aria-controls={issuePanel.open ? chatIssuePaneId(thread.id) : undefined}
             title={issuePanel.open ? t("pages.chat.header.hideIssue") : t("pages.chat.header.showIssue")}
-            className={cn(issuePanel.open && "bg-accent text-accent-foreground")}
+            // On: the tonal pressed look of a ToggleChip (the outline's own dark ground replaced too).
+            className={cn(issuePanel.open && "border-primary-strong/40 bg-primary-soft text-primary-strong hover:bg-primary-soft dark:border-primary-strong/40 dark:bg-primary-soft dark:hover:bg-primary-soft")}
             onClick={() => issuePanel.onOpenChange(!issuePanel.open)}
           >
             <PanelRight className="h-4 w-4" />

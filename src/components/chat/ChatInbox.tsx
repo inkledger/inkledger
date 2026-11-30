@@ -200,7 +200,7 @@ export function ChatInbox() {
   const unreadThreads = unread.data?.threads ?? 0;
   return (
     <>
-      {!reading && (
+      {!reading && !listAway && (
         <PageToolbar label={t("pages.chat.filtersLabel")}>
           <SegmentedControl
             label={t("pages.chat.filtersLabel")}
@@ -285,7 +285,8 @@ export function ChatInbox() {
               <ChatThread
                 key={selected}
                 threadId={selected}
-                onBack={reading ? backToList : undefined}
+                // The list yielded to the chat and its issue: back to it, the issue still kept open for the next chat.
+                onBack={reading ? backToList : listAway ? () => select(null) : undefined}
                 focusId={view.msg || null}
                 issuePanel={issuePanel}
                 onGone={() => {
