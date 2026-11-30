@@ -62,23 +62,29 @@ export function FloatingPanel({
   // Opened by the user: the focus goes in, so its keys work at once. Back on
   // another page it doesn't take it: that page's keys keep working.
   // A field marked data-float-autofocus (the TODO capture) takes it instead,
-  // as soon as its lazily loaded content is there.
+  // as soon as its lazily loaded content is there, however long its code takes
+  // (a slow device): watched for, never given up on after so many frames. Only
+  // while the focus is still on the box: moved elsewhere meanwhile, it stays.
   useEffect(() => {
     if (!focus.get()) return;
     focus.set(false);
-    box.current?.focus({ preventScroll: true });
-    let frames = 0;
-    let raf = 0;
-    const field = () => {
-      const f = box.current?.querySelector<HTMLElement>("[data-float-autofocus]");
-      if (f) {
-        if (document.activeElement === box.current) f.focus({ preventScroll: true });
-        return;
-      }
-      if (++frames < 60) raf = requestAnimationFrame(field);
+    const el = box.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    const field = () => el.querySelector<HTMLElement>("[data-float-autofocus]");
+    const take = (f: HTMLElement) => {
+      if (document.activeElement === el) f.focus({ preventScroll: true });
     };
-    raf = requestAnimationFrame(field);
-    return () => cancelAnimationFrame(raf);
+    const there = field();
+    if (there) return take(there);
+    const watch = new MutationObserver(() => {
+      const f = field();
+      if (!f) return;
+      watch.disconnect();
+      take(f);
+    });
+    watch.observe(el, { childList: true, subtree: true });
+    return () => watch.disconnect();
   }, [focus]);
 
   const place = (next: Rect, keep = false) => {
