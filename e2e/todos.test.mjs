@@ -268,10 +268,9 @@ test("a slow tracker: a comment's link scrolls to it and marks it however late t
     await page.clock.runFor(6_000);
     assert.equal(await page.locator("#comment-10042").count(), 0, "the comments are still on their way");
     release();
+    // Marked: then scrolled to as well.
     const comment = page.locator("#comment-10042");
-    await comment.waitFor();
-    await painted(page);
-    assert.ok(await comment.evaluate(el => el.hasAttribute("data-flash")), "the comment is marked");
+    await page.waitForFunction(() => document.getElementById("comment-10042")?.hasAttribute("data-flash"));
     const box = await comment.boundingBox();
     const { height } = page.viewportSize();
     assert.ok(box && box.y >= 0 && box.y + box.height <= height, "the comment is in view");
