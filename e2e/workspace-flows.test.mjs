@@ -588,8 +588,17 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
       ["control.activate", "dashboard.timeline.gap", "dashboard.timeline"],
       ["action.succeeded", "dashboard.timeline.gap", "dashboard.timeline"],
     ]);
-    // Another tab on the Dashboard, its collector holding a batch it has not sent yet (it sends every 30 s or on leaving).
-    const dashboard = await context.newPage();
+    // Another window on the Dashboard, its collector holding a batch it has not sent yet (it sends every 30 s or
+    // on leaving). Its own context, signed in as the same person, so that its clock is the test's alone: held
+    // once the collector runs, the 30 s flush cannot go out however long the studio's steps take (they took
+    // 34 s on a loaded Linux runner, and the batch had gone before the tab left).
+    const dashboardContext = await context.browser().newContext({ viewport: { width: 1280, height: 1400 }, timezoneId: "Europe/Rome", locale: "en-US" });
+    await dashboardContext.addCookies(await context.cookies());
+    // Held from the start: no timer of the Dashboard's fires unless the test runs the clock.
+    const held = Date.now();
+    await dashboardContext.clock.install({ time: held });
+    await dashboardContext.clock.pauseAt(held);
+    const dashboard = await dashboardContext.newPage();
     const beacons = [];
     const answeredBeacons = [];
     // Read on its way out (a beacon's body is not exposed on the request event), sent on untouched; noted once the server has answered it.
@@ -601,6 +610,10 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
       answeredBeacons.push({ body, status: response.status() });
     });
     await dashboard.goto(base + "/");
+    // The page loads on the test's clock, a tenth of a second at a time, until the Dashboard's collector runs
+    // (its surfaces are named on <html>); then the clock stays still.
+    const collecting = dashboard.locator('html[data-flowmap~="dashboard"]');
+    await until(async () => (await dashboardContext.clock.runFor(100), collecting.count()), n => n > 0);
     await dashboard.getByRole("button", { name: "Customize dashboard", exact: true }).click();
     await dashboard.keyboard.press("Escape");
     assert.equal(beacons.length, 0, "the batch is still queued");
@@ -675,7 +688,7 @@ test("#14 after Delete FlowMap data nothing derived is delivered again: no late 
     await workspaceMore(studio, "Export layout (.workspace)");
     const exportedWorkspace = readFileSync(await (await workspaceDownload).path(), "utf8");
     assert.equal(exportedWorkspace.includes(evidence.id), false, "the .workspace names no deleted evidence");
-    await dashboard.close();
+    await dashboardContext.close();
   });
 });
 
