@@ -96,7 +96,8 @@ async function linuxShards(shards, env) {
   await run("e2e-linux", "bash", ["-c", `${down}
 docker network create ${net} >/dev/null
 docker run -d --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
-docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && until pg_isready -h ${pg} >/dev/null 2>&1 || node -e "require(\"net\").connect(5432,\"${pg}\").on(\"connect\",()=>process.exit(0)).on(\"error\",()=>process.exit(1))"; do :; done; ${each} wait'
+until docker exec ${pg} pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
+docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && ${each} wait'
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
