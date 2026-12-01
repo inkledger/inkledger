@@ -88,6 +88,19 @@ describe("following projects: which ones", () => {
     expect((await caller.follows.options({ connectionId })).containers[0].followed).toBe(true);
   });
 
+  it("a followed project the tracker no longer lists is still offered, followed (a save never drops it)", async () => {
+    await follow();
+    await q("UPDATE containers SET remote_id = 'moved' WHERE remote_id = '100'");
+    try {
+      expect((await caller.follows.options({ connectionId })).containers.map((c) => [c.remoteId, c.followed]).sort()).toEqual([
+        ["100", true],
+        ["moved", false],
+      ]);
+    } finally {
+      await q("UPDATE containers SET remote_id = '100' WHERE remote_id = 'moved'");
+    }
+  });
+
   it("refuses a project the tracker doesn't list, and more than 20 on one connection", async () => {
     await expect(caller.follows.set({ connectionId, remoteIds: ["999"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(caller.follows.set({ connectionId, remoteIds: Array.from({ length: 21 }, (_, i) => String(i)) })).rejects.toMatchObject({ code: "BAD_REQUEST" });

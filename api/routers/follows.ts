@@ -122,10 +122,14 @@ export const followsRouter = createRouter({
   options: protectedProcedure.input(z.object({ connectionId: id })).query(async ({ ctx, input }) => {
     const conn = await ownConnection(ctx.user.id, input.connectionId);
     const { available, containers: list } = await followable(conn);
-    const followed = new Set(
-      (await getDb().select({ remoteId: followedProjects.containerRemoteId }).from(followedProjects).where(and(eq(followedProjects.userId, ctx.user.id), eq(followedProjects.connectionId, conn.id)))).map((r) => r.remoteId),
-    );
-    return { connectionId: conn.id, provider: providerName(conn.type), available, limit: FOLLOW_LIMITS.projectsPerConnection, containers: list.map((c) => ({ ...c, followed: followed.has(c.remoteId) })) };
+    const mine = await getDb()
+      .select({ remoteId: followedProjects.containerRemoteId, key: followedProjects.key, name: followedProjects.name })
+      .from(followedProjects)
+      .where(and(eq(followedProjects.userId, ctx.user.id), eq(followedProjects.connectionId, conn.id)));
+    const followed = new Set(mine.map((r) => r.remoteId));
+    // One followed that the tracker doesn't list now (out of reach, renamed): still there, never dropped by a save.
+    const all = [...list, ...mine.filter((m) => !list.some((c) => c.remoteId === m.remoteId))].sort((a, b) => a.key.localeCompare(b.key));
+    return { connectionId: conn.id, provider: providerName(conn.type), available, limit: FOLLOW_LIMITS.projectsPerConnection, containers: all.map((c) => ({ ...c, followed: followed.has(c.remoteId) })) };
   }),
 
   /** The projects followed on one connection become exactly these (by their id on the tracker; names from the tracker, not the caller). */
@@ -144,6 +148,7 @@ export const followsRouter = createRouter({
         if (!available) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.follows.notAvailable", { provider: providerName(conn.type) }) });
         const rows = adding.map((remoteId) => {
           const c = list.find((x) => x.remoteId === remoteId);
+          // (Already followed ones never get here: `adding` holds only new ones.)
           if (!c) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.follows.unknownProject", { key: remoteId }) });
           return { userId: ctx.user.id, connectionId: conn.id, containerRemoteId: c.remoteId, key: c.key, name: c.name };
         });
@@ -308,6 +313,23 @@ export const followsRouter = createRouter({
     return { ok: true };
   }),
 
-  /** How many new issues the followed projects have (the Following tab's count). */
-  count: protectedProcedure.query(async ({ ctx }) => ({ count: await newFollowedCount(ctx.user.id) })),
+  /** How many new issues the followed projects have (the Following tab's count), and the newest one's id (a toast's cue). */
+  count: protectedProcedure.query(async ({ ctx }) => {
+    const [latest] = await getDb()
+      .select({ id: sql<number | null>`max(${projectIssues.id})` })
+      .from(projectIssues)
+      .where(and(inArray(projectIssues.followId, ownFollows(ctx.user.id)), isNotNull(projectIssues.noticedAt)));
+    return { count: await newFollowedCount(ctx.user.id), latestId: latest?.id ?? null };
+  }),
+
+  /** New issues after `afterId` of the projects whose news is announced (a toast says them), oldest first. */
+  news: protectedProcedure.input(z.object({ afterId: z.number().int().nonnegative() })).query(async ({ ctx, input }) =>
+    getDb()
+      .select({ id: projectIssues.id, followId: projectIssues.followId, key: projectIssues.key, title: projectIssues.title, project: followedProjects.key })
+      .from(projectIssues)
+      .innerJoin(followedProjects, eq(followedProjects.id, projectIssues.followId))
+      .where(and(eq(followedProjects.userId, ctx.user.id), eq(followedProjects.notify, 1), sql`${projectIssues.id} > ${input.afterId}`, isNotNull(projectIssues.noticedAt), isNull(projectIssues.handledAt), isNull(projectIssues.hiddenStatus)))
+      .orderBy(asc(projectIssues.id))
+      .limit(20),
+  ),
 });

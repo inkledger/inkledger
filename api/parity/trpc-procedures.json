@@ -480,6 +480,10 @@
     "type": "mutation"
   },
   {
+    "path": "follows.news",
+    "type": "query"
+  },
+  {
     "path": "follows.options",
     "type": "query"
   },

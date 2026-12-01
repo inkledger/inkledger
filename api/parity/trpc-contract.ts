@@ -125,6 +125,7 @@ export interface FrozenIn {
   "follows.handleAll": { followId: number };
   "follows.list": void;
   "follows.markRead": { followId: number; ids?: number[] | undefined };
+  "follows.news": { afterId: number };
   "follows.options": { connectionId: number };
   "follows.refollowIssue": { id: number };
   "follows.set": { connectionId: number; remoteIds: string[] };
@@ -568,11 +569,12 @@ export interface FrozenOut {
   "flowMap.ingest": { isolated: number; received: number; stored: number } | { isolated: number; received: number; stored?: undefined };
   "flowMap.settings": { aggregateRetentionDays: number; enabled: boolean; rawRetentionDays: number; updatedAt: number; userId: number };
   "follows.board": { issues: { area: "active" | "completed" | "parked"; assignee: null | string; category: string; id: number; isNew: boolean; key: string; priority: null | string; status: string; statusChangedAt: null | number; statusId: string; title: string; unclassified: boolean; unread: boolean; updatedAt: null | number; url: string }[]; project: { areasSet: boolean; connectionId: number; firstRead: boolean; id: number; key: string; name: string } };
-  "follows.count": { count: number };
+  "follows.count": { count: number; latestId: null | number };
   "follows.handle": { handled: number };
   "follows.handleAll": { handled: number };
   "follows.list": { areasSet: boolean; connectionId: number; firstRead: boolean; fresh: number; id: number; key: string; name: string; notify: boolean; provider: string; shown: number }[];
   "follows.markRead": { read: number };
+  "follows.news": { followId: number; id: number; key: string; project: string; title: string }[];
   "follows.options": { available: boolean; connectionId: number; containers: { followed: boolean; key: string; name: string; remoteId: string }[]; limit: 20; provider: string };
   "follows.refollowIssue": { ok: boolean };
   "follows.set": { following: number };

@@ -77,6 +77,7 @@ const NOT_OWNED: Record<string, string> = {
   "target.remoteId": "the sink's target, on a sink checked first",
   "target.path[].remoteId": "the sink's target, on a sink checked first",
   remoteIds: "the tracker's projects, on a connection checked first",
+  afterId: "a cursor over the caller's own rows",
   "areas[].statusKey": "the tracker's status, in a followed project checked first",
 };
 
