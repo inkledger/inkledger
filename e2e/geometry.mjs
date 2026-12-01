@@ -8,8 +8,8 @@ import { PAGES as SWEEP_PAGES, settle, still } from "./visual-sweep.mjs";
 /** The pages the check walks: the main ones and a dialog. */
 const NAMES = ["dashboard", "dialog-log-time", "issues", "issue", "desk", "board", "timesheet", "notifications", "notifications-detail", "settings-appearance", "settings-connections"];
 /** Opens what `trigger` names and waits for `open`; a page without that trigger (a narrow width) is scanned as it is. */
-const opens = (trigger, open) => async page => {
-  const t = page.locator(trigger).first();
+const opens = (trigger, open, hasText) => async page => {
+  const t = page.locator(trigger, hasText ? { hasText } : {}).first();
   if (!(await t.isVisible())) return;
   await t.click();
   await page.locator(open).first().waitFor();
@@ -19,7 +19,8 @@ export const PAGES = [
   SWEEP_PAGES.find(p => p[0] === "dialog-palette"),
   ["menu-board-view", "/board", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
   ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
-  ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]')],
+  ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]', /^(Filtri|Filters)/)],
+  ["notifications-following", "/notifications?tab=followed"],
 ].filter(Boolean);
 
 /** Visits one page (and its action) and scans it. */
