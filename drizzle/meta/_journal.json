@@ -442,6 +442,13 @@
       "when": 1795937137479,
       "tag": "0062_chat_fk_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796130765971,
+      "tag": "0063_follow",
+      "breakpoints": true
     }
   ]
 }

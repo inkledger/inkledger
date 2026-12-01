@@ -549,6 +549,10 @@ export const issues = pgTable(
     hidden: integer("hidden").notNull().default(0),
     /** 1 = the user watches it on Jira (refreshed by full syncs) */
     watching: integer("watching").notNull().default(0),
+    /** 1 = followed in inkledger only (never written to its tracker): its news reaches the Issues tab */
+    followed: integer("followed").notNull().default(0),
+    /** When it was followed */
+    followedAt: ms("followed_at"),
     timeEstimateSeconds: integer("time_estimate_seconds"),
     timeSpentSeconds: integer("time_spent_seconds"),
     dueDate: text("due_date"),
@@ -1677,6 +1681,95 @@ export const notifications = pgTable(
 );
 
 export type Notification = typeof notifications.$inferSelect;
+
+/**
+ * A container (project, repository) the user follows without working in it: its issues, anyone's, read by
+ * the tracker's container feed into project_issues (never the issues catalogue). One per user, connection
+ * and container.
+ */
+export const followedProjects = pgTable(
+  "followed_projects",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    connectionId: integer("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    /** ContainerRef.remoteId: what the feed is asked for (the key may change) */
+    containerRemoteId: text("container_remote_id").notNull(),
+    key: text("key").notNull(),
+    name: text("name").notNull().default(""),
+    /** 1 = a toast for each new issue */
+    notify: integer("notify").notNull().default(1),
+    /** 1 = its statuses were placed in the three areas (the proposal by category is only the first time) */
+    areasSet: integer("areas_set").notNull().default(0),
+    /** The feed's checkpoint (opaque, the "follow" stream of this container) */
+    checkpoint: text("checkpoint"),
+    /** When the first read (silent: nothing marked new) was done */
+    firstReadAt: ms("first_read_at"),
+    /** When the issues were last read in full (the weekly correction) */
+    correctedAt: ms("corrected_at"),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("uq_followed_projects").on(t.userId, t.connectionId, t.containerRemoteId), index("idx_followed_projects_connection").on(t.connectionId)],
+);
+
+/** A followed project's issue, as its feed last said it, with the user's marks: new, read, handled, taken out of the follow. */
+export const projectIssues = pgTable(
+  "project_issues",
+  {
+    id: serial("id").primaryKey(),
+    followId: integer("follow_id")
+      .notNull()
+      .references(() => followedProjects.id, { onDelete: "cascade" }),
+    remoteId: text("remote_id").notNull(),
+    key: text("key").notNull(),
+    title: text("title").notNull(),
+    url: text("url").notNull(),
+    /** RemoteStatus.id and name, and the canonical category */
+    statusId: text("status_id").notNull(),
+    statusName: text("status_name").notNull(),
+    category: text("category").notNull(),
+    issueType: text("issue_type").notNull().default(""),
+    priority: text("priority"),
+    assigneeName: text("assignee_name"),
+    reporterName: text("reporter_name"),
+    remoteCreatedAt: epochMs("remote_created_at"),
+    remoteUpdatedAt: epochMs("remote_updated_at"),
+    statusChangedAt: epochMs("status_changed_at"),
+    /** Arrived after the first read: "new" until handled */
+    noticedAt: ms("noticed_at"),
+    readAt: ms("read_at"),
+    /** Handled: the "new" mark is gone */
+    handledAt: ms("handled_at"),
+    /** Taken out of the follow while in this status (RemoteStatus.id): back in once its status changes */
+    hiddenStatus: text("hidden_status"),
+    hiddenAt: ms("hidden_at"),
+    syncedAt: ms("synced_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("uq_project_issues_remote").on(t.followId, t.remoteId), index("idx_project_issues_follow_noticed").on(t.followId, t.noticedAt)],
+);
+
+/** Where a followed project's statuses go on its board: parked, active or completed (a status not here: active, to classify). */
+export const projectStatusAreas = pgTable(
+  "project_status_areas",
+  {
+    followId: integer("follow_id")
+      .notNull()
+      .references(() => followedProjects.id, { onDelete: "cascade" }),
+    /** RemoteStatus.id; the name for a match when the id changed (a status renamed keeps its id) */
+    statusKey: text("status_key").notNull(),
+    statusName: text("status_name").notNull(),
+    area: text("area").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.followId, t.statusKey] }), check("project_status_areas_area", sql`${t.area} IN ('parked', 'active', 'completed')`)],
+);
 
 /** Add-on module state, per user (host API storage): small JSON values. */
 export const moduleStorage = pgTable(

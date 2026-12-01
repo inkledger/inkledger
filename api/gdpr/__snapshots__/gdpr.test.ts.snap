@@ -72,6 +72,10 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
       "rows": 1,
     },
     {
+      "name": "data/followed_projects.json",
+      "rows": 1,
+    },
+    {
       "name": "data/idea_files.json",
       "rows": 1,
     },
@@ -161,6 +165,14 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
     },
     {
       "name": "data/planned_entries.csv",
+      "rows": 1,
+    },
+    {
+      "name": "data/project_issues.json",
+      "rows": 1,
+    },
+    {
+      "name": "data/project_status_areas.json",
       "rows": 1,
     },
     {
