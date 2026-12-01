@@ -449,7 +449,7 @@ export function NoteTree({
                     size="icon-sm"
                     tabIndex={-1}
                     aria-label={t("pages.notes.actionsFor", { title: label })}
-                    className="mr-1 size-7 shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 data-[state=open]:opacity-100 coarse:opacity-100"
+                    className="mr-1 size-7 shrink-0 text-muted-foreground hover:text-foreground"
                     onClick={event => event.stopPropagation()}
                   >
                     <MoreHorizontal />

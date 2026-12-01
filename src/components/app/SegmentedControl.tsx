@@ -3,7 +3,10 @@ import { cn } from "@/lib/utils";
 import { surface } from "@/components/app/surface";
 import type { FlowControlAttributes } from "@/lib/workspace/instrumentation";
 
-/** Pill segmented control (radio group semantics, arrow-key navigable). */
+/**
+ * Segmented control (radio group semantics, arrow-key navigable): connected parts (docs/design-system.md
+ * §4.6), a 2 px gap between them, full outer ends, small inner corners, the chosen part fully round.
+ */
 export function SegmentedControl<T extends string>({
   value,
   onChange,
@@ -38,10 +41,9 @@ export function SegmentedControl<T extends string>({
       // Under a light the chosen option stands out of the group.
       {...surface("ground")}
       className={cn(
-        // Wraps on a narrow screen: every option stays on it, never cut off. The row's control height
-        // (h-control, border inside it) like the buttons beside it; whole-pixel border and padding, so
-        // the chosen option sits in the middle (3 px above and below).
-        "inline-flex min-h-control max-w-full flex-wrap items-center gap-0.5 rounded-lg border bg-muted/70 p-[2px]",
+        // Wraps on a narrow screen: every option stays on it, never cut off. Each part has the row's
+        // control height (h-control) like the buttons beside it.
+        "connected min-h-control max-w-full flex-wrap items-center",
         className
       )}
       onKeyDown={e => {
@@ -65,10 +67,10 @@ export function SegmentedControl<T extends string>({
             tabIndex={active || (!hasValue && i === 0) ? 0 : -1}
             onClick={() => onChange(v)}
             className={cn(
-              "inline-flex h-[calc(var(--control-h)-6px)] items-center gap-1.5 rounded-md px-2.5 text-body-sm font-medium transition-colors focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring",
+              "inline-flex h-(--h) items-center gap-1.5 text-body-sm font-medium [--h:var(--control-h)] pad-optical icon-lead press focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring",
               active
                 ? "bg-card text-foreground shadow-xs ring-1 ring-inset ring-border"
-                : "text-muted-foreground hover:text-foreground"
+                : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
             )}
           >
             {Icon && <Icon className="h-4 w-4" />}

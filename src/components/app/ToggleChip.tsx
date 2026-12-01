@@ -21,10 +21,11 @@ export function ToggleChip({
       // Stands out when it has a ground of its own: pressed, or the small filters' (always opaque).
       {...surface("control", { on: pressed || size === "sm" })}
       className={cn(
-        "rounded-md border outline-clear transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+        // Optical padding from its height (docs/design-system.md §4.5); press feedback (§4.6).
+        "rounded-md border [--bw:1px] pad-optical icon-lead outline-clear press focus-visible:ring-2 focus-visible:ring-ring",
         size === "md"
-          ? "px-2.5 py-1 text-body-sm tabular"
-          : "inline-flex h-7 items-center gap-1.5 px-2.5 text-caption font-medium",
+          ? "py-1 text-body-sm tabular [--h:calc(1lh+0.5rem+2px)]"
+          : "inline-flex h-(--h) items-center gap-1.5 text-caption font-medium [--h:calc(var(--spacing)*7)]",
         pressed
           ? "border-primary-strong/40 bg-primary-soft text-primary-strong"
           : size === "md"

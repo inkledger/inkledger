@@ -125,7 +125,13 @@ export function scanGeometry() {
     while (outerEl && outerEl !== root.parentElement && !info.get(outerEl)?.boxed) outerEl = outerEl.parentElement;
     if (!outerEl || !info.get(outerEl)?.boxed) continue;
     const outer = info.get(outerEl);
-    const clips = outer.st.overflowX !== "visible" || outer.st.overflowY !== "visible";
+    // Clipped by the outer box, or by a box between them with a radius of its own (a bar's clipping layer).
+    let clips = outer.st.overflowX !== "visible" || outer.st.overflowY !== "visible";
+    for (let e = el.parentElement; !clips && e && e !== outerEl; e = e.parentElement) {
+      const es = getComputedStyle(e);
+      if ((es.overflowX !== "visible" || es.overflowY !== "visible") && px(es.borderTopLeftRadius) > 0) clips = true;
+    }
+    const clipSlack = clips ? 1.5 : 0;
     for (const [c, sx, sy] of CORNERS) {
       const ro = outer.rad[c];
       if (ro < 2) continue;
@@ -133,7 +139,7 @@ export function scanGeometry() {
       const gy = sy === "t" ? inner.r.top - (outer.r.top + outer.e.t) : outer.r.bottom - outer.e.b - inner.r.bottom;
       if (gx < -0.5 || gy < -0.5 || gx >= ro || gy >= ro) continue; // not in the corner, or past the exception
       const g = Math.max(0, (gx + gy) / 2);
-      if (clips && g < 0.5) continue; // flush and clipped by the outer curve
+      if (clips && g < 0.5 + clipSlack) continue; // flush and clipped by the outer curve
       const b = (outer.e[sx] + outer.e[sy]) / 2;
       const maxOwn = Math.min(inner.r.width, inner.r.height) / 2;
       const expected = Math.min(maxOwn, Math.max(FLOOR, ro / 2, ro - b - g));
@@ -192,8 +198,9 @@ export function scanGeometry() {
   };
   const CONTROLS = 'button, a[data-slot="button"], [role="tab"], [role="radio"], [data-surface="chip"]';
   for (const el of root.querySelectorAll(CONTROLS)) {
-    // A key cap (Kbd) is a glyph, square and centred, not a padded label.
-    if (!shown(el) || el.matches("kbd") || el.closest('[role="menu"], [role="listbox"], table')) continue;
+    // A key cap (Kbd) is a glyph, square and centred, not a padded label. The sidebar's search row keeps
+    // the rail's icon column (an icon never moves when the rail folds), like the rows under it.
+    if (!shown(el) || el.matches("kbd, [data-anchor='search']") || el.closest('[role="menu"], [role="listbox"], table')) continue;
     const st = getComputedStyle(el);
     const ghost = el.getAttribute("data-slot") === "button";
     if (!painted(st) && !ghost) continue;
@@ -236,11 +243,16 @@ export function scanGeometry() {
     const startSide = first.left - inner.left;
     const endSide = inner.right - last.right;
     const rad = radii(st, r);
-    const pill = Math.min(rad.tl, rad.bl) >= r.height / 2 - 0.5;
-    const curve = pill ? (r.height / 2) * (1 - Math.PI / 4) : 0;
+    // A round end (a pill, the outer end of a connected part) takes the curve's share: r·(1 − π/4).
+    // A chosen part of a connected group is round but keeps its rest padding (no shift on a choice).
+    const chosenPart = el.matches('[aria-checked="true"], [aria-pressed="true"]') && el.parentElement?.classList.contains("connected");
+    const roundStart = chosenPart ? el === el.parentElement.firstElementChild : Math.min(rad.tl, rad.bl) >= r.height / 2 - 0.5;
+    const roundEnd = chosenPart ? el === el.parentElement.lastElementChild : Math.min(rad.tr, rad.br) >= r.height / 2 - 0.5;
+    const pill = roundStart && roundEnd;
+    const curveOf = round => (round ? (r.height / 2) * (1 - Math.PI / 4) : 0);
     const glyphSpace = q => ((q.top - inner.top) + (inner.bottom - q.bottom)) / 2;
-    const wantStart = first.text ? vertical + curve : glyphSpace(first);
-    const wantEnd = last.text ? vertical + curve : glyphSpace(last);
+    const wantStart = first.text ? vertical + curveOf(roundStart) : glyphSpace(first);
+    const wantEnd = last.text ? vertical + curveOf(roundEnd) : glyphSpace(last);
     const centred = st.justifyContent === "center" || st.textAlign === "center";
     // Stretched by its container (a full-width button): what is stretched is not judged.
     if (centred && startSide > wantStart + 2 && endSide > wantEnd + 2 && Math.abs(startSide - endSide) < 2) continue;
@@ -259,6 +271,8 @@ export function scanGeometry() {
     const kids = [...el.children];
     const iconKid = kids.find(k => {
       if (k instanceof SVGElement) return true;
+      // A picture (an avatar, a tile, the brand mark) is not an icon of the text: list canon centres it.
+      if (k.matches('[data-surface="picture"]') || k.querySelector('[data-surface="picture"]')) return false;
       const r = k.getBoundingClientRect();
       return k.children.length === 1 && k.firstElementChild instanceof SVGElement && !k.textContent.trim() && r.width <= 32 && r.height <= 32;
     });
@@ -285,6 +299,10 @@ export function scanGeometry() {
       const tops = new Set([...range.getClientRects()].filter(q => q.width > 0.5).map(q => Math.round(q.top)));
       return tops.size > 1;
     });
+    // Beside a stack of lines (a title over its subtitle), a control at the row's end is centred on the
+    // row (list canon); only an icon of the text goes to the first line.
+    const control = iconKid.matches("button, a, [role='button']") || !!iconKid.querySelector("button, a");
+    if (!wraps && control) continue;
     if (Math.abs(iconCy - lineCy) > TOL + 0.5)
       found.push({ kind: wraps ? "icon-line" : "icon-stack", sig: sig(el), path: path(el), text: label(textKid), lines: lines.length, off: +(iconCy - lineCy).toFixed(2), box: box(el.getBoundingClientRect()) });
   }

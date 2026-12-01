@@ -50,13 +50,13 @@ export function WeekRecapCard({
         <p
           {...surface("chip")}
           className={cn(
-            "mt-2 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-caption font-medium",
+            "mt-2 inline-flex items-center gap-1 rounded-sm py-0.5 text-caption font-medium [--h:calc(1lh+0.25rem)] pad-optical icon-lead",
             d !== null && d > 0
               ? "bg-primary-soft text-primary-strong"
               : "bg-muted text-muted-foreground"
           )}
         >
-          <Arrow className="h-3.5 w-3.5" aria-hidden />
+          <Arrow className="h-3.5 w-3.5 [--glyph:0.875rem]" aria-hidden />
           {d === null
             ? t("views.dashboard.recap.noComparison")
             : t("views.dashboard.recap.vsLastWeek", { delta: `${d > 0 ? "+" : ""}${d}` })}

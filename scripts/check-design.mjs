@@ -199,6 +199,19 @@ for (const file of walkAll(ROOT)) {
   }
 }
 
+// No control on hover only (docs/design-system.md §4.5, §7): a button drawn at opacity 0 until its
+// row is hovered lands a pointer on a target it could not see (a close under the pointer).
+const HOVER_ONLY = /(?<![\w:-])opacity-0(?![\w-])[^"`]*group-hover(?:\/[\w-]+)?:opacity-100|group-hover(?:\/[\w-]+)?:opacity-100[^"`]*(?<![\w:-])opacity-0(?![\w-])/;
+for (const file of walkAll(ROOT)) {
+  const text = readFileSync(file, "utf8");
+  for (const { tag, line } of tags(text)) {
+    if (!/^<(?:button|Button|a|Link|NavLink)[\s>]/.test(tag) && !/role="button"/.test(tag)) continue;
+    if (!HOVER_ONLY.test(tag)) continue;
+    problems++;
+    console.log(`${relative(process.cwd(), file)}:${line}  a control shown on hover only  → draw it at rest (muted), full strength on hover or focus`);
+  }
+}
+
 if (problems > 0) {
   console.log(`\n✖ ${problems} design-system violation(s)`);
   process.exit(1);

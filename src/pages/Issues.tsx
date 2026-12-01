@@ -627,9 +627,10 @@ export default function Issues() {
               <span className="text-muted-foreground">
                 {t("pages.issues.pageOf", { page: data.page, total: data.totalPages })}
               </span>
-              <div className="flex items-center gap-2">
+              {/* Previous and next: connected parts of one control (docs/design-system.md §4.6). */}
+              <div role="group" aria-label={t("pages.issues.pageOf", { page: data.page, total: data.totalPages })} className="connected items-center">
                 <Button
-                  variant="outline"
+                  variant="tonal"
                   size="sm"
                   disabled={page <= 1}
                   onClick={() => setPage(page - 1)}
@@ -638,13 +639,13 @@ export default function Issues() {
                   {t("pages.issues.previous")}
                 </Button>
                 <Button
-                  variant="outline"
+                  variant="tonal"
                   size="sm"
                   disabled={page >= data.totalPages}
                   onClick={() => setPage(page + 1)}
                 >
                   {t("pages.issues.next")}
-                  <ChevronRight className="h-4 w-4" />
+                  <ChevronRight className="glyph-end h-4 w-4" />
                 </Button>
               </div>
             </nav>

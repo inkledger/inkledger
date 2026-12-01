@@ -136,7 +136,7 @@ function PickBox({ issue, pick, className }: { issue: IssueItem; pick: PickProps
       onCheckedChange={() => pick.onPick(issueId(issue))}
       aria-label={t("pages.issues.pick", { key: issue.key })}
       title={t("pages.issues.pickTitle")}
-      className={cn(!pick.picking && !pick.picked && "opacity-0 focus-visible:opacity-100 group-hover:opacity-100", className)}
+      className={className}
     />
   );
 }

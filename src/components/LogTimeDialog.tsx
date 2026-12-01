@@ -468,7 +468,7 @@ function LogTimeForm({
                 autoFocus
               />
               <div
-                className="flex flex-wrap gap-1.5"
+                className="connected flex-wrap"
                 role="group"
                 aria-label={t("ui.logTime.presets")}
               >

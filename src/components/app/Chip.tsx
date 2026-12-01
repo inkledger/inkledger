@@ -46,13 +46,14 @@ export function Chip({
       {...surface("chip")}
       title={title}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-sm px-1.5 text-caption font-medium",
-        wrap ? "min-h-5 max-w-full py-0.5 [overflow-wrap:anywhere]" : "h-5 whitespace-nowrap",
+        // Optical padding from its height (docs/design-system.md §4.5); the dot sits like an icon.
+        "inline-flex items-center gap-1.5 rounded-sm pad-optical icon-lead text-caption font-medium",
+        wrap ? "min-h-5 max-w-full py-0.5 [overflow-wrap:anywhere] [--h:calc(1lh+0.25rem)]" : "h-5 whitespace-nowrap [--h:calc(var(--spacing)*5)]",
         dot ? "bg-muted text-foreground/75" : TONES[tone],
         className
       )}
     >
-      {dot && <Dot tone={tone} className="h-1.5 w-1.5 shrink-0" />}
+      {dot && <Dot tone={tone} className="glyph h-1.5 w-1.5 shrink-0 [--glyph:0.375rem]" />}
       {children}
     </span>
   );

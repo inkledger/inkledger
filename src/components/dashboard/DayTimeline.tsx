@@ -604,7 +604,7 @@ export function DayTimeline({
                 {...surface("glass")}
                 onClick={() => onGap(g)}
                 {...flowControlProps("dashboard.timeline.gap")}
-                className="flex min-h-touch w-full items-center justify-between gap-3 rounded-lg border-2 border-dashed border-primary-strong/35 bg-primary-soft/50 px-3 text-body-sm outline-clear transition-colors hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-h-touch w-full items-center justify-between gap-3 rounded-lg border-2 border-dashed border-primary-strong/35 bg-primary-soft/50 [--bw:2px] [--h:var(--spacing-touch)] pad-optical text-body-sm outline-clear transition-colors hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {/* Named in words; the short form shown is for the eye (a label must contain what is shown). */}
                 <span className="sr-only">
@@ -629,7 +629,7 @@ export function DayTimeline({
                 {...surface("glass")}
                 onClick={() => onPending(e)}
                 data-workspace-control="dashboard.timeline.pendingLog"
-                className="stripes-pending flex min-h-touch w-full min-w-0 items-center justify-between gap-3 rounded-lg px-3 text-body-sm outline-clear focus-visible:ring-2 focus-visible:ring-ring"
+                className="stripes-pending flex min-h-touch w-full min-w-0 items-center justify-between gap-3 rounded-lg [--h:var(--spacing-touch)] pad-optical text-body-sm outline-clear focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="sr-only">
                   {t("views.dashboard.timeline.pendingLabel", { key: e.issueKey, duration: formatDurationLong(e.seconds) })}

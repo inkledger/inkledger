@@ -77,7 +77,7 @@ export function SidebarFavorites({ onNavigate }: { onNavigate?: () => void }) {
                 title={t("ui.sidebar.startTimer")}
                 disabled={start.isPending}
                 onClick={() => start.mutate({ issueKey: i.key, connectionId: i.connectionId })}
-                className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
               >
                 <Play className="h-3.5 w-3.5" />
               </button>

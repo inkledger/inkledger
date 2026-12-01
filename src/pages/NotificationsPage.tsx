@@ -575,6 +575,8 @@ function GroupRow({
           <Button
             variant="ghost"
             size="icon-sm"
+            // Concentric with the card's corner (docs/design-system.md §4.5): half its radius.
+            className="rounded-sm"
             aria-expanded={expanded}
             aria-label={expanded ? t("pages.notifications.collapse", { issueKey: g.issueKey }) : t("pages.notifications.expand", { count: g.items.length, issueKey: g.issueKey })}
             title={expanded ? t("pages.notifications.collapse", { issueKey: g.issueKey }) : t("pages.notifications.expand", { count: g.items.length, issueKey: g.issueKey })}
@@ -586,6 +588,7 @@ function GroupRow({
         <Button
           variant="ghost"
           size="icon-sm"
+          className="rounded-sm"
           aria-label={done ? t("pages.notifications.restoreGroup", { issueKey: g.issueKey }) : t("pages.notifications.doneGroup", { count: g.items.length, issueKey: g.issueKey })}
           title={done ? t("pages.notifications.restore") : t("pages.notifications.done")}
           onClick={onFinish}
@@ -606,7 +609,7 @@ function GroupRow({
                 {n.readAt === null && <span className="sr-only">, {t("pages.notifications.unreadDot")}</span>}
               </span>
               {!done && (
-                <Button variant="ghost" size="icon-sm" aria-label={t("pages.notifications.doneOne", { issueKey: g.issueKey })} title={t("pages.notifications.done")} onClick={() => onFinishOne(n.id)}>
+                <Button variant="ghost" size="icon-sm" className="rounded-sm" aria-label={t("pages.notifications.doneOne", { issueKey: g.issueKey })} title={t("pages.notifications.done")} onClick={() => onFinishOne(n.id)}>
                   <Check className="h-4 w-4" />
                 </Button>
               )}

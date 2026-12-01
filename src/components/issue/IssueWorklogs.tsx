@@ -192,6 +192,8 @@ export function IssueWorklogs({
                       </p>
                     )}
                   </div>
+                  {/* On the first line (docs/design-system.md §4.5): the actions centre on its line, not the block. */}
+                  <div className="icon-first-line gap-1">
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -221,6 +223,7 @@ export function IssueWorklogs({
                   >
                     <Trash2 className="h-4 w-4" />
                   </Button>
+                  </div>
                 </li>
               );
             })}

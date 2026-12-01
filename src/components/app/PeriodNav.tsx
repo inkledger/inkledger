@@ -1,7 +1,6 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { surface } from "@/components/app/surface";
 import type { FlowControlAttributes } from "@/lib/workspace/instrumentation";
 
 /** ‹ Today › grouped control for period navigation. */
@@ -22,12 +21,12 @@ export function PeriodNav({
   controls?: { prev: FlowControlAttributes; today: FlowControlAttributes; next: FlowControlAttributes };
 }) {
   return (
-    // The row's control height with its border inside (h-control); the buttons fill it border to border.
-    <div {...surface("card")} className="flex h-control items-stretch rounded-lg border bg-background">
+    // Connected parts (docs/design-system.md §4.6): three buttons of the row's control height, a 2 px
+    // gap, full outer ends, small inner corners.
+    <div role="group" className="connected h-control items-stretch">
       <Button
-        variant="ghost"
+        variant="tonal"
         size="icon"
-        className="h-full rounded-r-none"
         onClick={onPrev}
         aria-label={t("ui.period.prev")}
         {...controls?.prev}
@@ -35,8 +34,7 @@ export function PeriodNav({
         <ChevronLeft className="h-4 w-4" />
       </Button>
       <Button
-        variant="ghost"
-        className="h-full rounded-none border-x px-3"
+        variant="tonal"
         onClick={onToday}
         disabled={isCurrent}
         {...controls?.today}
@@ -44,9 +42,8 @@ export function PeriodNav({
         {todayLabel}
       </Button>
       <Button
-        variant="ghost"
+        variant="tonal"
         size="icon"
-        className="h-full rounded-l-none"
         onClick={onNext}
         aria-label={t("ui.period.next")}
         {...controls?.next}

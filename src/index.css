@@ -156,6 +156,8 @@
   --radius-md: calc(var(--radius) - 0.125rem);
   --radius-sm: calc(var(--radius) - 0.25rem);
   --radius-xs: calc(var(--radius) - 0.3125rem);
+  /* The inner corners of a connected part (docs/design-system.md §4.6): rounded-inner. */
+  --radius-inner: calc(var(--radius) - 0.25rem);
   /* Two soft layers tinted with the theme's --shadow-color. (A module's light on the Dashboard adds its
      own layers on top: src/modules/light.ts.) */
   --shadow-xs: 0 1px 1px hsl(var(--shadow-color) / 0.04), 0 0px 0px hsl(var(--shadow-color) / 0);
@@ -213,6 +215,97 @@
   & > :not([hidden]) ~ :not([hidden]) {
     border-right-width: 0px;
     border-left-width: 1px;
+  }
+}
+/* Geometry (docs/design-system.md §4.5). pad-optical: the side padding that matches the space above a
+   capital letter, from the control's height (--h) and border (--bw): (h - 2·bw - 1cap) / 2. */
+@utility pad-optical {
+  --px: calc((var(--h) - 2 * var(--bw, 0px) - var(--cap)) / 2);
+  padding-inline-start: calc(var(--px) + var(--curve-s, 0px));
+  padding-inline-end: calc(var(--px) + var(--curve-e, 0px));
+}
+/* A round end takes away area: r·(1 − π/4) more room at that end (r = h / 2), so the space reads equal. */
+@utility pill-ends {
+  --curve-s: calc(var(--h) / 2 * 0.2146);
+  --curve-e: calc(var(--h) / 2 * 0.2146);
+}
+/* An icon (or a .glyph: a dot) at either end of a padded label sits as far from the edge as from the
+   top and bottom: (1cap - its size) / 2 past the text's padding. --glyph is its size (1rem: size-4).
+   CSS can't see a text node, so a trailing icon after plain text says so: glyph-end. */
+@utility icon-lead {
+  & > :is(svg, .glyph):first-child:not(.glyph-end) {
+    margin-inline-start: calc((var(--cap) - var(--glyph, 1rem)) / 2 - var(--curve-s, 0px));
+  }
+  & > :is(svg, .glyph):is(:last-child:not(:first-child), .glyph-end) {
+    margin-inline-end: calc((var(--cap) - var(--glyph, 1rem)) / 2 - var(--curve-e, 0px));
+  }
+}
+/* Nested radii: the outer box sets --nest-r (its radius) and --nest-inset (its border plus padding);
+   what sits in its corners takes rounded-nested: concentric, never under half the outer radius or
+   rounded-xs. Past the exception (gap ≥ outer radius) an element keeps its own radius instead. */
+@utility nest-* {
+  --nest-r: --value(--radius-*, [length]);
+}
+@utility nest-inset-* {
+  --nest-inset: --value([length]);
+  --nest-inset: calc(var(--spacing) * --value(number));
+}
+@utility rounded-nested {
+  border-radius: max(var(--radius-xs), calc(var(--nest-r) / 2), calc(var(--nest-r) - var(--nest-inset)));
+}
+/* An icon beside text that may wrap: a box one line of the text high, the icon centred in it, at the
+   row's start: it stays on the first line at every width (the row is items-start). */
+@utility icon-first-line {
+  display: flex;
+  height: 1lh;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: flex-start;
+}
+/* Press feedback (§4.6): a squish while pressed, transform and radius only, off with reduced motion. */
+@utility press {
+  transition-property: color, background-color, border-color, box-shadow, scale, border-radius;
+  transition-duration: 120ms;
+  transition-timing-function: var(--ease-spring);
+  &:active:not(:disabled) {
+    scale: 0.97;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &:active:not(:disabled) {
+      scale: none;
+    }
+  }
+}
+/* Connected parts of one control (§4.6): a 2 px gap, full outer ends, small inner corners; a chosen
+   part is fully round; a pressed part's inner corners round up. :nth-child(n) lifts these over a
+   part's own rounded-* class. */
+@utility connected {
+  display: inline-flex;
+  gap: var(--group-gap);
+  & > :nth-child(n) {
+    border-radius: var(--radius-inner);
+  }
+  & > :first-child:nth-child(n) {
+    --curve-s: calc(var(--h) / 2 * 0.2146);
+    border-start-start-radius: 9999px;
+    border-end-start-radius: 9999px;
+  }
+  & > :last-child:nth-child(n) {
+    --curve-e: calc(var(--h) / 2 * 0.2146);
+    border-start-end-radius: 9999px;
+    border-end-end-radius: 9999px;
+  }
+  /* Chosen: fully round, its padding kept (a choice never moves the parts). */
+  & > :is([aria-checked="true"], [aria-pressed="true"]):nth-child(n) {
+    border-radius: 9999px;
+  }
+  & > :not(:first-child):not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
+    border-start-start-radius: var(--radius-lg);
+    border-end-start-radius: var(--radius-lg);
+  }
+  & > :not(:last-child):not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
+    border-start-end-radius: var(--radius-lg);
+    border-end-end-radius: var(--radius-lg);
   }
 }
 
@@ -691,6 +784,21 @@
   @supports (height: round(1rem, 1px)) {
     :root {
       --control-h: round(2.25rem, 2px);
+    }
+  }
+  /* Geometry (docs/design-system.md §4.5, §4.6). --cap is the height of a capital letter in the font
+     of the element that reads it (a variable is resolved where it is used): 1cap where the engine has
+     it, Inter's 0.727em elsewhere. --group-gap parts connected parts of one control (a seam, px like a
+     hairline); --ease-spring is for press feedback only. */
+  :root {
+    --cap: 0.727em;
+    --group-gap: 2px;
+    --track-gap: 4px;
+    --ease-spring: cubic-bezier(0.3, 1.3, 0.5, 1);
+  }
+  @supports (height: 1cap) {
+    :root {
+      --cap: 1cap;
     }
   }
   /* Inside an overlay (a dialog, the palette, a popover) the room is the overlay's own tight padding. */

@@ -110,8 +110,10 @@ export function PageHeader({
             </div>
           </div>
         ) : (
-        <div className="flex min-w-0 items-center gap-2">
-          {titleLead}
+        // Lead and addon on the title's first line when it wraps (docs/design-system.md §4.5): each in a
+        // box one title line high.
+        <div className="flex min-w-0 items-start gap-2">
+          {titleLead && <span className="icon-first-line font-display text-heading sm:text-title">{titleLead}</span>}
           <h1
             {...titleProps}
             className={cn(
@@ -122,7 +124,7 @@ export function PageHeader({
           >
             {title}
           </h1>
-          {titleAddon}
+          {titleAddon && <span className="icon-first-line gap-2 font-display text-heading sm:text-title">{titleAddon}</span>}
         </div>
         )}
         {description && (
