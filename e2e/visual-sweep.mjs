@@ -206,7 +206,7 @@ export function scanLayout() {
  * What the page shows is final: its reads answered (or, after apiIdle's 20 s, read as it is: the sweep says so
  * through what it finds), nothing busy, the fonts in, its animations over, drawn.
  */
-async function still(page) {
+export async function still(page) {
   await apiIdle(page).catch(() => {});
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 8000 }).catch(() => {});
   await page.evaluate(() => document.fonts.ready);
@@ -214,7 +214,7 @@ async function still(page) {
   await painted(page);
 }
 
-async function settle(page) {
+export async function settle(page) {
   await page.waitForLoadState("load");
   await page.locator("[data-surface-stage]").first().waitFor({ timeout: 15_000 }).catch(() => {});
   await still(page);

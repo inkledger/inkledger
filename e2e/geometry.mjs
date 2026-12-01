@@ -1,0 +1,281 @@
+// The geometry check (docs/design-system.md §4.5): concentric radii of nested rounded boxes, optical
+// padding of controls with text, icons on the first line of text that wraps, and controls shown on hover
+// only. scanGeometry runs in the page and returns what it measured out of tolerance; shared by
+// e2e/geometry.test.mjs and the studio audit that also saves screenshots.
+
+import { PAGES as SWEEP_PAGES, settle, still } from "./visual-sweep.mjs";
+
+/** The pages the check walks: the main ones and a dialog. */
+const NAMES = ["dashboard", "dialog-log-time", "issues", "issue", "desk", "board", "timesheet", "notifications", "notifications-detail", "settings-appearance", "settings-connections"];
+export const PAGES = NAMES.map(name => SWEEP_PAGES.find(p => p[0] === name)).filter(Boolean);
+
+/** Visits one page (and its action) and scans it. */
+export async function scanPage(page, base, [, path, action]) {
+  await page.goto(base + path);
+  await settle(page);
+  if (action) {
+    await action(page);
+    await still(page);
+  }
+  return page.evaluate(scanGeometry);
+}
+
+/** Runs in the page: what is out of tolerance. Self-contained (page.evaluate). */
+export function scanGeometry() {
+  const TOL = 1;
+  const found = [];
+  const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]');
+  const root = dialog ?? document.body;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const FLOOR = 0.1875 * rem; // rounded-xs
+  const px = v => parseFloat(v) || 0;
+  const alpha = c => {
+    if (!c || c === "transparent") return 0;
+    const m = /rgba?\(([^)]+)\)/.exec(c);
+    if (!m) return 1;
+    const parts = m[1].split(/[\s,/]+/).filter(Boolean);
+    return parts.length > 3 ? parseFloat(parts[3]) : 1;
+  };
+  const shown = el => {
+    if (el.closest(".sr-only, [hidden], [inert], [aria-hidden='true']")) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      const st = getComputedStyle(e);
+      if (st.visibility === "hidden" || st.opacity === "0" || st.display === "none") return false;
+    }
+    return true;
+  };
+  const edges = st => ({ t: px(st.borderTopWidth), r: px(st.borderRightWidth), b: px(st.borderBottomWidth), l: px(st.borderLeftWidth) });
+  /** A fill, a border or a shadow (an inset ring too): an edge of its own. */
+  const painted = st => {
+    if (alpha(st.backgroundColor) > 0.02 || st.backgroundImage !== "none") return true;
+    const e = edges(st);
+    if ((e.t && alpha(st.borderTopColor) > 0.02 && st.borderTopStyle !== "none") || (e.l && alpha(st.borderLeftColor) > 0.02 && st.borderLeftStyle !== "none")) return true;
+    return st.boxShadow !== "none";
+  };
+  /** The radii as drawn: percentages resolved, scaled down when they overlap (CSS's own rule). */
+  const radii = (st, r) => {
+    const one = (v, side) => {
+      const first = String(v).split(" ")[0];
+      return first.endsWith("%") ? (parseFloat(first) / 100) * side : px(first);
+    };
+    let tl = one(st.borderTopLeftRadius, r.width), tr = one(st.borderTopRightRadius, r.width);
+    let br = one(st.borderBottomRightRadius, r.width), bl = one(st.borderBottomLeftRadius, r.width);
+    const f = Math.min(1, r.width / (tl + tr || 1), r.width / (bl + br || 1), r.height / (tl + bl || 1), r.height / (tr + br || 1));
+    return { tl: tl * f, tr: tr * f, br: br * f, bl: bl * f };
+  };
+  const GEOM = /^(?:rounded|p[xytrbl]?-|h-|size-|min-h-|border(?:-[0-9xytrbl])?$|gap-|has-|coarse:after:size)/;
+  const sig = el => {
+    const attrs = ["data-slot", "data-variant", "data-size", "role", "data-surface"].map(a => (el.getAttribute(a) ? "[" + a + "=" + el.getAttribute(a) + "]" : "")).join("");
+    const cls = (typeof el.className === "string" ? el.className : "").split(/\s+/).filter(c => GEOM.test(c)).sort().slice(0, 8).join(" ");
+    return (el.tagName.toLowerCase() + attrs + (cls ? " " + cls : "")).trim();
+  };
+  const path = el => {
+    const parts = [];
+    for (let e = el; e && e !== document.body && e.parentElement; e = e.parentElement) {
+      const tag = e.tagName.toLowerCase();
+      const same = [...e.parentElement.children].filter(c => c.tagName === e.tagName);
+      parts.unshift(same.length > 1 ? tag + ":nth-of-type(" + (same.indexOf(e) + 1) + ")" : tag);
+    }
+    return "body > " + parts.join(" > ");
+  };
+  const label = el => (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+  const box = r => ({ x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
+  const all = [...root.querySelectorAll("*")].filter(el => !(el instanceof SVGElement) && el.tagName !== "IFRAME");
+
+  // 1. Concentric radii: each painted box against its nearest painted ancestor, corner by corner.
+  const info = new Map();
+  const boxed = st => {
+    if (alpha(st.backgroundColor) > 0.02 || st.backgroundImage !== "none" || st.boxShadow !== "none") return true;
+    const e = edges(st);
+    return e.t > 0 && e.r > 0 && e.b > 0 && e.l > 0 && alpha(st.borderTopColor) > 0.02 && st.borderTopStyle !== "none";
+  };
+  for (const el of all) {
+    const st = getComputedStyle(el);
+    if (!boxed(st) || !shown(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) continue;
+    info.set(el, { st, r, rad: radii(st, r), e: edges(st) });
+  }
+  const CORNERS = [["tl", "l", "t"], ["tr", "r", "t"], ["br", "r", "b"], ["bl", "l", "b"]];
+  for (const [el, inner] of info) {
+    let outerEl = el.parentElement;
+    while (outerEl && outerEl !== root.parentElement && !info.has(outerEl)) outerEl = outerEl.parentElement;
+    if (!outerEl || !info.has(outerEl)) continue;
+    const outer = info.get(outerEl);
+    const clips = outer.st.overflowX !== "visible" || outer.st.overflowY !== "visible";
+    for (const [c, sx, sy] of CORNERS) {
+      const ro = outer.rad[c];
+      if (ro < 2) continue;
+      const gx = sx === "l" ? inner.r.left - (outer.r.left + outer.e.l) : outer.r.right - outer.e.r - inner.r.right;
+      const gy = sy === "t" ? inner.r.top - (outer.r.top + outer.e.t) : outer.r.bottom - outer.e.b - inner.r.bottom;
+      if (gx < -0.5 || gy < -0.5 || gx >= ro || gy >= ro) continue; // not in the corner, or past the exception
+      const g = Math.max(0, (gx + gy) / 2);
+      if (clips && g < 0.5) continue; // flush and clipped by the outer curve
+      const b = (outer.e[sx] + outer.e[sy]) / 2;
+      const maxOwn = Math.min(inner.r.width, inner.r.height) / 2;
+      const expected = Math.min(maxOwn, Math.max(FLOOR, ro / 2, ro - b - g));
+      const actual = inner.rad[c];
+      const tol = TOL + (Number.isInteger(expected * 4) ? 0 : 0.5);
+      if (Math.abs(actual - expected) > tol)
+        found.push({ kind: "radius", corner: c, sig: sig(el), outer: sig(outerEl), path: path(el), outerPath: path(outerEl), text: label(el), outerR: +ro.toFixed(2), border: +b.toFixed(2), gap: +g.toFixed(2), gx: +gx.toFixed(2), gy: +gy.toFixed(2), expected: +expected.toFixed(2), actual: +actual.toFixed(2), off: +(actual - expected).toFixed(2), box: box(outer.r) });
+    }
+  }
+
+  // Probes in an element's own font: its cap height, its line height and its baseline.
+  const metrics = host => {
+    const cap = document.createElement("span");
+    cap.style.cssText = "position:absolute;visibility:hidden;width:0;height:1cap;";
+    const lh = document.createElement("span");
+    lh.style.cssText = "position:absolute;visibility:hidden;width:0;height:1lh;";
+    const base = document.createElement("span");
+    base.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline;";
+    host.append(cap, lh);
+    host.insertBefore(base, host.firstChild);
+    const fs = px(getComputedStyle(host).fontSize);
+    const m = { cap: cap.getBoundingClientRect().height || 0.727 * fs, lh: lh.getBoundingClientRect().height, baseline: base.getBoundingClientRect().bottom, fs };
+    cap.remove();
+    lh.remove();
+    base.remove();
+    return m;
+  };
+  const textNodes = el => {
+    const out = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.textContent.trim() || n.parentElement.closest("svg, .sr-only")) continue;
+      if (!shown(n.parentElement)) continue;
+      out.push(n);
+    }
+    return out;
+  };
+  const rectsOf = nodes =>
+    nodes.flatMap(n => {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      return [...range.getClientRects()].filter(r => r.width > 0.5);
+    });
+
+  // 2. Optical padding of controls with text: side space = space above the cap height. What stands at
+  // either end is text, or a glyph (an icon, a dot, a key cap, a count pill): a glyph sits as far from
+  // the edge as from the top and bottom; text by the cap height (plus the curve's share on a pill).
+  const drawn = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      const st = getComputedStyle(e);
+      if (st.visibility === "hidden" || st.opacity === "0" || st.display === "none") return false;
+    }
+    return !el.closest(".sr-only");
+  };
+  const CONTROLS = 'button, a[data-slot="button"], [role="tab"], [role="radio"], [data-surface="chip"]';
+  for (const el of root.querySelectorAll(CONTROLS)) {
+    // A key cap (Kbd) is a glyph, square and centred, not a padded label.
+    if (!shown(el) || el.matches("kbd") || el.closest('[role="menu"], [role="listbox"], table')) continue;
+    const st = getComputedStyle(el);
+    const ghost = el.getAttribute("data-slot") === "button";
+    if (!painted(st) && !ghost) continue;
+    const r = el.getBoundingClientRect();
+    const e = edges(st);
+    const inner = { left: r.left + e.l, right: r.right - e.r, top: r.top + e.t, bottom: r.bottom - e.b };
+    // Only a control of one line in its own box: a big row button (a card, a list row) is not a control.
+    if (inner.bottom - inner.top > 3 * px(st.fontSize) + 4) continue;
+    const items = [];
+    let truncated = false;
+    const visit = node => {
+      for (const c of node.childNodes) {
+        if (c.nodeType === 3) {
+          if (!c.textContent.trim() || !drawn(c.parentElement)) continue;
+          const range = document.createRange();
+          range.selectNodeContents(c);
+          for (const q of range.getClientRects()) if (q.width > 0.5) items.push({ text: true, host: c.parentElement, left: Math.max(q.left, inner.left), right: Math.min(q.right, inner.right), top: q.top, bottom: q.bottom });
+          continue;
+        }
+        if (c.nodeType !== 1 || !drawn(c) || c.matches(".sr-only")) continue;
+        const cs = getComputedStyle(c);
+        if (c.scrollWidth > c.clientWidth + 1 && cs.overflowX !== "visible") truncated = true;
+        const q = c.getBoundingClientRect();
+        if (c instanceof SVGElement || (painted(cs) && c !== el) || (!c.textContent.trim() && q.width >= 3)) items.push({ text: false, left: q.left, right: q.right, top: q.top, bottom: q.bottom });
+        else visit(c);
+      }
+    };
+    visit(el);
+    const texts = items.filter(i => i.text);
+    if (!texts.length) continue;
+    const top = Math.min(...texts.map(q => q.top));
+    if (texts.some(q => q.top - top > 2)) continue; // wraps: rule 4, not here
+    const m = metrics(texts[0].host);
+    const capTop = m.baseline - m.cap;
+    const above = capTop - inner.top;
+    const below = inner.bottom - m.baseline;
+    const vertical = (above + below) / 2;
+    const first = items.reduce((a, b) => (b.left < a.left ? b : a));
+    const last = items.reduce((a, b) => (b.right > a.right ? b : a));
+    const startSide = first.left - inner.left;
+    const endSide = inner.right - last.right;
+    const rad = radii(st, r);
+    const pill = Math.min(rad.tl, rad.bl) >= r.height / 2 - 0.5;
+    const curve = pill ? (r.height / 2) * (1 - Math.PI / 4) : 0;
+    const glyphSpace = q => ((q.top - inner.top) + (inner.bottom - q.bottom)) / 2;
+    const wantStart = first.text ? vertical + curve : glyphSpace(first);
+    const wantEnd = last.text ? vertical + curve : glyphSpace(last);
+    const centred = st.justifyContent === "center" || st.textAlign === "center";
+    // Stretched by its container (a full-width button): what is stretched is not judged.
+    if (centred && startSide > wantStart + 2 && endSide > wantEnd + 2 && Math.abs(startSide - endSide) < 2) continue;
+    const startAligned = !centred && st.justifyContent !== "space-between" && endSide > wantEnd + 2 && r.width > 160;
+    const offStart = startSide - wantStart;
+    const offEnd = truncated || startAligned ? 0 : endSide - wantEnd;
+    const tol = TOL + 0.5;
+    if (Math.abs(offStart) > tol || Math.abs(offEnd) > tol)
+      found.push({ kind: "padding", sig: sig(el), path: path(el), text: label(el), h: +r.height.toFixed(2), border: e.l, cap: +m.cap.toFixed(2), lh: +m.lh.toFixed(2), above: +above.toFixed(2), below: +below.toFixed(2), start: +startSide.toFixed(2), end: +endSide.toFixed(2), wantStart: +wantStart.toFixed(2), wantEnd: +wantEnd.toFixed(2), lead: !first.text, trail: !last.text, pill, off: +(Math.abs(offStart) > Math.abs(offEnd) ? offStart : offEnd).toFixed(2), box: box(r) });
+  }
+
+  // 3. An icon beside text that wraps: on the first line.
+  for (const el of all) {
+    const st = getComputedStyle(el);
+    if (!(st.display.includes("flex") || st.display.includes("grid"))) continue;
+    const kids = [...el.children];
+    const iconKid = kids.find(k => {
+      if (k instanceof SVGElement) return true;
+      const r = k.getBoundingClientRect();
+      return k.children.length === 1 && k.firstElementChild instanceof SVGElement && !k.textContent.trim() && r.width <= 32 && r.height <= 32;
+    });
+    if (!iconKid || iconKid.getBoundingClientRect().width < 1) continue;
+    const textKid = kids.find(k => k !== iconKid && !(k instanceof SVGElement) && k.textContent.trim());
+    if (!textKid || !shown(textKid)) continue;
+    const nodes = textNodes(textKid);
+    const rects = rectsOf(nodes);
+    if (rects.length < 2) continue;
+    const firstTop = Math.min(...rects.map(r => r.top));
+    const lines = [...new Set(rects.map(r => Math.round(r.top)))];
+    if (lines.length < 2 || !rects.some(r => r.top - firstTop > 3)) continue;
+    const ir = (iconKid instanceof SVGElement ? iconKid : iconKid.firstElementChild).getBoundingClientRect();
+    const tlh = px(getComputedStyle(nodes[0].parentElement).lineHeight) || 1.4 * px(getComputedStyle(nodes[0].parentElement).fontSize);
+    if (ir.height > 1.3 * tlh) continue; // a mark spanning the lines (a logo, an avatar), not an icon of the first line
+    if (ir.left > textKid.getBoundingClientRect().left + 1 && ir.top > firstTop + 2 * px(st.fontSize)) continue; // not beside the first line
+    const first = rects.filter(r => r.top - firstTop < 2);
+    const lineCy = Math.min(...first.map(r => r.top)) / 2 + Math.max(...first.map(r => r.bottom)) / 2;
+    const iconCy = (ir.top + ir.bottom) / 2;
+    if (Math.abs(iconCy - lineCy) > TOL + 0.5)
+      found.push({ kind: "icon-line", sig: sig(el), path: path(el), text: label(textKid), lines: lines.length, off: +(iconCy - lineCy).toFixed(2), box: box(el.getBoundingClientRect()) });
+  }
+
+  // 4. Controls hidden at rest in a row that shows: on hover only.
+  for (const el of root.querySelectorAll('button, a[href], [role="button"]')) {
+    if (el.closest(".sr-only, [hidden], [inert], [aria-hidden='true']")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) continue;
+    let hidden = null;
+    for (let e = el; e && e !== document.body; e = e.parentElement) {
+      const st = getComputedStyle(e);
+      if (st.display === "none") { hidden = null; break; }
+      if (st.opacity === "0" || st.visibility === "hidden") { hidden = e; }
+    }
+    if (!hidden) continue;
+    const row = hidden.parentElement;
+    if (!row || !shown(row)) continue;
+    found.push({ kind: "hover-only", sig: sig(el), path: path(el), text: label(el), box: box(r) });
+  }
+  return found;
+}
