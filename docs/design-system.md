@@ -171,7 +171,7 @@ A few measured rules decide whether nested shapes, padded labels and icons look 
 - **The exception:** when the gap is as large as the outer radius or larger, the curves no longer face each other and the inner box keeps its own radius (a button in a `p-5` panel stays `rounded-md`). So the curve is: concentric while the gap is small, then the floor, then the element's own radius.
 - In CSS: the outer box declares `nest` (it sets `--nest-r`, its radius, and `--nest-inset`, its border plus padding); the inner box takes `rounded-nested`: `border-radius: max(var(--radius-xs), var(--nest-r) / 2, var(--nest-r) - var(--nest-inset))`. The result falls between the scale's steps on purpose, which is why it is a utility and never a `rounded-[…]` (the lint refuses those).
 - A pill in a pill (`rounded-full` in `rounded-full`) with an even inset is concentric by itself: its used radius is half its height.
-- Here: the segmented control (`rounded-lg`, 1 px border, 2 px inset) gives its chosen option 7 − 3 = 4 px compact, 5 px comfortable, not `rounded-md`. A menu (`rounded-xl`, 1 px border, `p-1`) gives its items 8.75 − 4.5 = 4.25 px. The dialog's close button, 0.75 rem from a `rounded-2xl` corner, is past the floor: half the dialog's radius. A field with a button inside (an adornment) inset by 2 px gives it 5.25 − 3 = 2.25 px, so the floor, `rounded-xs`.
+- Here: the segmented control (`rounded-lg`, 1 px border, 2 px inset) gives its chosen option 7 − 3 = 4 px compact, 5 px comfortable, not `rounded-md`. A menu (`rounded-md` today, 1 px border, `p-1`) leaves its items no room (5.25 − 4.5 < the floor): the floor, half the menu's radius; a menu on `rounded-xl` like a popover gives them 8.75 − 4.5 = 4.25 px. The dialog's close button, 0.75 rem from a `rounded-2xl` corner, is past the floor: half the dialog's radius. A field with a button inside (an adornment) inset by 2 px gives it 5.25 − 3 = 2.25 px, so the floor, `rounded-xs`.
 
 | Do | Don't |
 | --- | --- |
@@ -197,6 +197,31 @@ A few measured rules decide whether nested shapes, padded labels and icons look 
 **6. Targets.** Geometry never shrinks a target: a control is at least `size-target` (24 px) on a mouse and 44 px on a touch screen (`coarse:after:size-touch`, no layout change), whatever its padding formula gives (`e2e/touch-targets.test.mjs`).
 
 **What the e2e measures** (`e2e/geometry.test.mjs`, tolerance 1 px, or 1.5 px where a radius is fractional): every rounded box with an edge of its own (a fill or a border) inside a rounded box with one, at a corner where both gaps are smaller than the outer radius; the side padding of buttons, chips, toggle chips, segmented options and tabs with text against `(h − 2 × border − 1cap) / 2`; the distance of a leading icon from the edge against its distance from the top; icons beside wrapping text against the first line's centre; and controls drawn at `opacity: 0` or `visibility: hidden` at rest inside a visible row (hover-only).
+
+### 4.6 Connected controls and press feedback
+
+Controls made of parts read as one control when the parts are separated by a small, even **gap** instead of shared borders, with round outer ends and small inner corners (the connected button groups of Material 3 Expressive). The gap and the radii follow §4.5: they are tokens, they scale with density, and the math is the same in every look.
+
+**Tokens** (in `src/index.css`):
+- `--group-gap`: the gap between connected parts, 2 px in both densities (a seam, like a hairline: px, not rem). In high contrast the canvas shows through it, so the parts stay distinct without a border between them.
+- `--radius-inner`: the inner corners of a part, `rounded-sm` (3.5 px compact, 4 px comfortable). Outer corners are `rounded-full` (half the part's height).
+- `--ease-spring`: `cubic-bezier(.3, 1.3, .5, 1)`, a short overshoot for press feedback only; durations stay `fast` (120 ms) and `DEFAULT` (180 ms).
+
+**Connected button group** (`ButtonGroup`, `variant="connected"`): parts in a row with `gap: var(--group-gap)`; the first part's start corners and the last part's end corners are full, every other corner `--radius-inner`. A part keeps the control height (`h-control`) and the optical padding of §4.5; its icon follows the pill rule (§4.5, 2) at an outer end.
+- **Toggle group** (a choice of one: `SegmentedControl`): the chosen part becomes fully rounded (all four corners), so the choice reads by shape as well as fill. With a ground behind the parts (the group's own fill and border), the parts are inset concentrically: a pill in a pill (§4.5, 1).
+- **On press** the pressed part's inner corners morph towards full. Optionally it widens a little while its neighbours give the same width back, so the group's width never changes: no layout moves outside the group.
+
+**Standard button group** (separate buttons that belong together: a dialog's footer, a timer's controls): the same shapes and press feedback, with the row's usual gap (`gap-2`); only connected parts use `--group-gap`.
+
+**Split button** (`SplitButton`): the main action and a trailing menu part, joined by `--group-gap`; outer corners full, inner corners `--radius-inner`. The trailing part is an icon button of the same height with a chevron that turns 180° while its menu is open (`aria-expanded`). Both parts are real buttons with their own names and targets (24 px, 44 px on touch). Use it only where a main action has a menu of variants already; never to hide a primary action.
+
+**Press feedback** (every `Button` and part): while pressed, a squish: `scale: 0.97` and the radius one step rounder, eased with `--ease-spring` over `fast`. Only `transform`, `scale` and `border-radius` animate (paint and composite, never layout), so nothing jitters and no neighbour moves. Press feedback explains a press; it is not decoration (§5.3), and it is off under `prefers-reduced-motion: reduce` like every other motion. A state is never shown by motion alone: the fill, the shape or the text says it too.
+
+| Do | Don't |
+| --- | --- |
+| Parts separated by `--group-gap`, outer corners full, inner `--radius-inner` | Parts sharing one border with a divider line |
+| The chosen part fully rounded, its fill and `aria-checked` too | A choice shown by colour only |
+| Press: transform and radius, `fast`, spring ease | Animating width, padding or margin of the group; motion under reduced motion |
 
 ---
 
@@ -239,7 +264,7 @@ The shadows are `shadow-xs`, `sm`, `md`, `lg` and `xl`: two soft layers tinted w
 ### 5.3 Motion
 
 - The durations are 180 ms (`DEFAULT`), `fast` (120 ms) and `slow` (260 ms), with ease `cubic-bezier(.2,.8,.2,1)`.
-- Motion explains a change: a page appears, a panel opens. **It never decorates**: no hover lifts, no bouncing, no animated gradients.
+- Motion explains a change: a page appears, a panel opens, a button is pressed (the squish of §4.6). **It never decorates**: no hover lifts, no bouncing, no animated gradients.
 - `prefers-reduced-motion: reduce` stops all animations and transitions app-wide.
 - **Smoothness first.** Nothing may cause jank. Writes to `:root` cost a frame, and modules are measured on GPU and on software rendering.
 
@@ -429,7 +454,7 @@ Do:
   - If a value is missing, say so; do not invent one.
 - Reuse the components in §6.1.
 - Mark every standing box with `surface()`.
-- Take nested radii, padding and icon offsets from the geometry utilities (§4.5): `rounded-nested` inside a `nest`, `pad-optical`, `icon-first-line`, `tab-joined`.
+- Take nested radii, padding and icon offsets from the geometry utilities (§4.5): `rounded-nested` inside a `nest`, `pad-optical`, `icon-first-line`, `tab-joined`; parts of one control as a connected group (§4.6).
 - Give long text `[overflow-wrap:anywhere]` and its grid tracks `minmax(0,1fr)`.
 - Add English and Italian keys together.
 - Check light and dark, at 320 px and on desktop.
@@ -455,6 +480,7 @@ Never:
 - [ ] Compact and comfortable density both look right.
 - [ ] At 320 px: nothing overflows, controls wrap, touch targets are 44 px.
 - [ ] Geometry (§4.5): nested corners concentric (or past the exception), control padding optical, icons on the first line, no hover-only control; `e2e/geometry.test.mjs` passes.
+- [ ] Controls made of parts are a connected group (§4.6): `--group-gap`, full outer and `--radius-inner` inner corners; press feedback animates transform and radius only.
 - [ ] Loading, empty, error and busy states exist and are announced.
 - [ ] Keyboard only: reachable, visible focus, Esc closes, no traps.
 - [ ] English and Italian keys added; `pnpm parity:update` run.
