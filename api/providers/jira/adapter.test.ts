@@ -36,7 +36,29 @@ function simulatedConn(sim: ReturnType<typeof jiraSimulator>) {
 // The real adapter and Jira client, against a Jira Cloud in memory.
 trackerConformance("jira (Cloud, simulated)", async () => {
   const { sim, conn } = simulated();
-  return { provider: jiraProvider, conn, key: "APP-1", writable: true, url: `${sim.site}/browse/APP-1` };
+  // Closed by someone: one today, one when the simulated site began (long before a feed's first read looks).
+  sim.add("APP-4", "Closed today", undefined, "acc-other");
+  sim.outside.transition("APP-4", "31");
+  sim.issues.get("APP-4")!.updated = new Date().toISOString();
+  sim.add("APP-5", "Closed long ago", undefined, "acc-other");
+  sim.outside.transition("APP-5", "31");
+  return { provider: jiraProvider, conn, key: "APP-1", writable: true, url: `${sim.site}/browse/APP-1`, feed: { closedLately: "APP-4", closedLongAgo: "APP-5" } };
+});
+
+describe("jira: following a project", () => {
+  it("reads anyone's issues of the project, then only what changed since, by JQL", async () => {
+    const { sim, conn } = simulated();
+    const b = bindTracker(jiraProvider, conn);
+    const app = { remoteId: "APP", key: "APP" };
+    const first = await b.containerFeed!(meta(), app, { since: null, page: null });
+    expect(first.items.map((i) => i.key)).toEqual(["APP-1", "APP-2"]);
+    if (!first.last) throw new Error("one page");
+    // A teammate opens one: the next pass has it, nothing else.
+    sim.add("APP-9", "Opened by a teammate", undefined, "acc-other");
+    sim.issues.get("APP-9")!.updated = new Date().toISOString();
+    const next = await b.containerFeed!(meta(), app, { since: first.checkpoint, page: null });
+    expect(next.items.map((i) => [i.key, i.assignees[0]?.remoteId])).toEqual([["APP-9", "acc-other"]]);
+  });
 });
 
 const meta = (signal = new AbortController().signal) => ({ signal, correlationId: "t" });

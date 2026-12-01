@@ -97,6 +97,17 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       const key = /^key = (\S+)$/.exec(jql)?.[1];
       const id = /^id = (\d+)$/.exec(jql)?.[1];
       const text = /^text ~ "(.*)"/.exec(jql)?.[1]?.toLowerCase();
+      // A followed project: `project = "X"`, open ones or changed lately, oldest change first.
+      const project = /^project = "([^"]+)"/.exec(jql)?.[1];
+      if (project) {
+        const rel = /updated >= -(\d+)([md])/.exec(jql);
+        const cut = rel ? Date.now() - Number(rel[1]) * (rel[2] === "m" ? 60_000 : 86_400_000) : 0;
+        const open = /statusCategory != Done OR/.test(jql);
+        const list = [...issues.values()]
+          .filter((i) => i.key.split("-")[0] === project && ((open && i.status.category !== "done") || Date.parse(i.updated) >= cut))
+          .sort((a, b) => Date.parse(a.updated) - Date.parse(b.updated) || Number(a.id) - Number(b.id));
+        return json({ isLast: true, issues: list.map(view) });
+      }
       const found = key
         ? [...issues.values()].filter((i) => i.key === key)
         : id

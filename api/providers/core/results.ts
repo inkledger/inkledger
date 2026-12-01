@@ -69,12 +69,19 @@ export function checkFeedPage(c: TrackerCapabilities, container: ContainerHint, 
     if (!ok) fail(`gone "${g.reason}" not declared`);
   }
   if (q.since !== null) return;
-  const oldest = now - (FEED_FIRST_READ_CLOSED_DAYS + 1) * 86_400_000;
-  for (const i of p.items) {
-    if (i.status.category !== "done" && i.status.category !== "cancelled") continue;
-    const at = i.statusChangedAt ?? i.updatedAt;
-    if (at != null && at < oldest) fail(`a first read gave ${i.key}, closed before the last ${FEED_FIRST_READ_CLOSED_DAYS} days`);
-  }
+  // A day of slack: a service's clock and ours may disagree.
+  for (const i of p.items) if (!keptOnFirstRead(i, now - 86_400_000)) fail(`a first read gave ${i.key}, closed before the last ${FEED_FIRST_READ_CLOSED_DAYS} days`);
+}
+
+/**
+ * Whether a container feed's first read takes an issue: open, or closed within FEED_FIRST_READ_CLOSED_DAYS
+ * (by its status change, else its last change; neither known: taken). Adapters filter with it what their
+ * service's query can't say exactly.
+ */
+export function keptOnFirstRead(i: Pick<RemoteIssue, "status" | "statusChangedAt" | "updatedAt">, now = Date.now()): boolean {
+  if (i.status.category !== "done" && i.status.category !== "cancelled") return true;
+  const at = i.statusChangedAt ?? i.updatedAt;
+  return at == null || at >= now - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000;
 }
 
 /** A page of entries: removals only when the feed declares them. */

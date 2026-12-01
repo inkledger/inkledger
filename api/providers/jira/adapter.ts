@@ -42,7 +42,9 @@ import {
   type JiraComment,
   type JiraSearchedIssue,
   type JiraWorklog, fetchCreateFields, type JiraCreateField } from "../../jira/client";
-import { decodeCheckpoint, encodeCheckpoint } from "../core/checkpoint";
+import { decodeCheckpoint, decodeFeedCheckpoint, encodeCheckpoint, encodeFeedCheckpoint } from "../core/checkpoint";
+import { keptOnFirstRead } from "../core/results";
+import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import { secretOf } from "../core/context";
 import { trimTrailingSlash } from "../core/http";
@@ -61,8 +63,8 @@ export const jiraCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["adf", "jira-wiki"], writePreserves: ["paragraph"], idempotency: "local" },
   description: true,
   containers: true,
-  // Following a project: not yet (verify: jira-container-feed)
-  containerFeed: false,
+  // A project's issues by JQL, on a simulator so far (verify: jira-container-feed)
+  containerFeed: true,
   // A new issue has a type, chosen among the project's.
   manage: { assign: false, labels: false, create: true, edit: false, types: true },
   watch: true,
@@ -128,6 +130,8 @@ export type JiraOptions = z.infer<typeof optionsSchema>;
 
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
+/** The most issues one pass of a followed project reads (the follow keeps at most as many per project). */
+const FEED_LIMIT = 2000;
 type Since = { at: number };
 
 /**
@@ -335,6 +339,23 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
         : // A minute of margin: Jira's "updated" has minute precision in JQL.
           await fetchRecentlyAssignedIssues(creds, Math.ceil((startedAt - since) / 60_000) + 1, x.conn.options.mine);
     return { last: true, items: found.map((i) => toRemoteIssue(x.conn.baseUrl, i)), gone: [], checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: startedAt } satisfies Since) };
+  },
+
+  async containerFeed(x, container, q) {
+    const creds = await credsOf(x);
+    const startedAt = Date.now();
+    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
+    const project = `project = "${container.key.replace(/["\\]/g, "")}"`;
+    // First read: open ones and those closed lately (the exact cut on the status change, below); then, as
+    // listChanged, a minute of margin on what changed since.
+    const jql =
+      since === null
+        ? `${project} AND (statusCategory != Done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d) ORDER BY updated ASC`
+        : `${project} AND updated >= -${Math.ceil((startedAt - since) / 60_000) + 1}m ORDER BY updated ASC`;
+    const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
+    // A stale hint (the project renamed its key) never brings another project's issues.
+    const items = found.filter((i) => i.container.remoteId === container.remoteId && (since !== null || keptOnFirstRead(i, startedAt)));
+    return { last: true, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: startedAt } satisfies Since) };
   },
 
   async getIssue(x, ref) {
