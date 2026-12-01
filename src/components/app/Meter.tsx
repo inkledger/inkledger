@@ -1,11 +1,12 @@
 import { cn } from "@/lib/utils";
 import { surface, surfaceFace } from "@/components/app/surface";
 
+// --pill: half the track's height, the round end of its parts.
 const SIZE = {
-  xs: "h-1",
-  sm: "h-1.5",
-  md: "h-2",
-  lg: "h-3",
+  xs: "h-1 [--pill:0.125rem]",
+  sm: "h-1.5 [--pill:0.1875rem]",
+  md: "h-2 [--pill:0.25rem]",
+  lg: "h-3 [--pill:0.375rem]",
 } as const;
 
 const pctOf = (v: number, max: number) =>
@@ -59,33 +60,30 @@ export function Meter({
         "aria-valuenow": Math.round(Math.min(100, valueNow ?? fill)),
       }
     : { "aria-hidden": true };
+  // A track with a gap (docs/design-system.md §4.6): the active part (and the hatched pending part
+  // joined to it), a gap, the inactive rest with a stop dot at its end. The parts' inner ends take the
+  // small radius; empty or full, one part alone, no gap.
+  const done = fill + hatch;
+  const rest = done > 0 && done < 100;
   const track = (
     <div
       {...surfaceFace({ on: lit })}
-      className={cn(
-        "relative flex overflow-hidden rounded-full bg-muted",
-        SIZE[size],
-        className
-      )}
+      data-slot="track"
+      className={cn("relative flex gap-(--track-gap) overflow-hidden rounded-full", SIZE[size], className)}
       {...a11y}
     >
-      <div
-        className={cn(
-          "h-full",
-          hatch === 0 && "rounded-full",
-          animate && "transition-[width] duration-500",
-          tone
-        )}
-        style={{ width: `${fill}%` }}
-      />
-      {hatch > 0 && (
-        <div
-          className={cn(
-            "stripes-pending h-full transition-[width] duration-1000 ease-linear",
-            running && "stripes-live"
+      {done > 0 && (
+        <div className={cn("flex h-full min-w-0 overflow-hidden", rest ? "rounded-s-pill rounded-e-joint" : "rounded-full", animate && "transition-[flex-basis] duration-500")} style={{ flexBasis: `${done}%` }} data-slot="track-active">
+          <div className={cn("h-full", tone)} style={{ width: `${(fill / done) * 100}%` }} />
+          {hatch > 0 && (
+            <div className={cn("stripes-pending h-full flex-1 transition-[width] duration-1000 ease-linear", running && "stripes-live")} />
           )}
-          style={{ width: `${hatch}%` }}
-        />
+        </div>
+      )}
+      {done < 100 && (
+        <div className={cn("relative h-full min-w-0 flex-1 bg-muted", rest ? "rounded-s-joint rounded-e-pill" : "rounded-full")} data-slot="track-rest">
+          {done > 0 && <span aria-hidden data-slot="track-stop" className={cn("absolute inset-y-0 right-0 aspect-square rounded-full", tone)} />}
+        </div>
       )}
       {marker !== undefined && marker > 0 && marker < max && (
         <span

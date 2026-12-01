@@ -439,7 +439,8 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
               ) : (
                 <section aria-label={t("pages.notifications.list")}>
                   <SectionLabel as="h2" className="sr-only">{t("pages.notifications.list")}</SectionLabel>
-                  <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
+                  {/* A segmented list (docs/design-system.md §4.6): each issue a surface, the 2 px gap between. */}
+                  <ul className="segmented grid-cols-[minmax(0,1fr)]">
                     {groups.map(g => (
                       <GroupRow
                         key={g.key}
@@ -540,7 +541,8 @@ function GroupRow({
       data-issue-id={g.key}
       data-selected={selected || undefined}
       {...surface("card", { on: selected })}
-      className={cn("grid min-w-0 rounded-lg border bg-card", selected && "border-primary-strong/60 bg-primary-soft/40 ring-1 ring-primary-strong/40")}
+      // Clips its row button's fill to the segment's corners (the focus ring is inset).
+      className={cn("grid min-w-0 overflow-clip rounded-lg border bg-card", selected && "border-primary-strong/60 bg-primary-soft/40 ring-1 ring-primary-strong/40")}
     >
       <div className="flex min-w-0 items-center gap-1 pr-1.5">
         <button
@@ -548,7 +550,7 @@ function GroupRow({
           data-row-select
           aria-pressed={selected}
           onClick={onSelect}
-          className="flex min-h-target min-w-0 flex-1 items-center gap-3 rounded-lg p-2.5 text-left outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-touch"
+          className="flex min-h-target min-w-0 flex-1 items-center gap-3 rounded-lg p-2.5 text-left outline-clear focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring coarse:min-h-touch"
         >
           <span className="relative shrink-0">
             <span className={cn("flex h-9 w-9 items-center justify-center rounded-lg", style.tone)} aria-hidden {...surface("picture")}>

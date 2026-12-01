@@ -368,6 +368,8 @@ export const pages = {
     unparkHint: ", show in place of the focused pane",
     removeParked: "Remove {key} from the desk",
     tabs: "Issues on the desk",
+    tabsBack: "Show the earlier tabs",
+    tabsForward: "Show the later tabs",
     added: "{key} added to the desk ({count}/{max})",
     addedParked: "{key} added to the desk; {parked} was parked",
     already: "{key} is already on the desk",

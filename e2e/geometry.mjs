@@ -307,6 +307,57 @@ export function scanGeometry() {
       found.push({ kind: wraps ? "icon-line" : "icon-stack", sig: sig(el), path: path(el), text: label(textKid), lines: lines.length, off: +(iconCy - lineCy).toFixed(2), box: box(el.getBoundingClientRect()) });
   }
 
+  // 5. Connected parts, segmented lists and tracks (§4.6): the gap token, outer and inner corners.
+  const INNER = 0.25 * rem; // rounded-inner
+  const LARGE = 0.625 * rem; // rounded-xl, a segmented list's outer corners
+  const near = (a, b, tol = 0.75) => Math.abs(a - b) <= tol;
+  const kids = el => [...el.children].filter(c => shown(c));
+  for (const group of root.querySelectorAll(".connected")) {
+    if (!shown(group)) continue;
+    const parts = kids(group);
+    parts.forEach((p, i) => {
+      const r = p.getBoundingClientRect();
+      const rad = radii(getComputedStyle(p), r);
+      const full = r.height / 2 - 0.5;
+      const chosen = p.matches('[aria-checked="true"], [aria-pressed="true"]');
+      const problems = [];
+      const next = parts[i + 1]?.getBoundingClientRect();
+      if (next && near(next.top, r.top, 2) && !near(next.left - r.right, 2)) problems.push("gap " + (next.left - r.right).toFixed(2));
+      const startRound = i === 0 || chosen, endRound = i === parts.length - 1 || chosen;
+      if (startRound ? Math.min(rad.tl, rad.bl) < full : !near(rad.tl, INNER) || !near(rad.bl, INNER)) problems.push("start corners " + rad.tl.toFixed(2));
+      if (endRound ? Math.min(rad.tr, rad.br) < full : !near(rad.tr, INNER) || !near(rad.br, INNER)) problems.push("end corners " + rad.tr.toFixed(2));
+      if (problems.length) found.push({ kind: "connected", sig: sig(p), path: path(p), text: label(p), detail: problems.join(", "), off: 1, box: box(r) });
+    });
+  }
+  for (const list of root.querySelectorAll(".segmented")) {
+    if (!shown(list)) continue;
+    const items = kids(list);
+    items.forEach((it, i) => {
+      const r = it.getBoundingClientRect();
+      const rad = radii(getComputedStyle(it), r);
+      const top = i === 0 ? LARGE : INNER, bottom = i === items.length - 1 ? LARGE : INNER;
+      const problems = [];
+      if (!near(rad.tl, top) || !near(rad.tr, top)) problems.push("top corners " + rad.tl.toFixed(2) + " want " + top.toFixed(2));
+      if (!near(rad.bl, bottom) || !near(rad.br, bottom)) problems.push("bottom corners " + rad.bl.toFixed(2) + " want " + bottom.toFixed(2));
+      const next = items[i + 1]?.getBoundingClientRect();
+      if (next && !near(next.top - r.bottom, 2)) problems.push("gap " + (next.top - r.bottom).toFixed(2));
+      if (problems.length) found.push({ kind: "segmented", sig: sig(it), path: path(it), text: label(it), detail: problems.join(", "), off: 1, box: box(r) });
+    });
+  }
+  for (const track of root.querySelectorAll('[data-slot="track"]')) {
+    if (!shown(track)) continue;
+    const active = track.querySelector('[data-slot="track-active"]');
+    const rest = track.querySelector('[data-slot="track-rest"]');
+    if (!active || !rest) continue;
+    const a = active.getBoundingClientRect(), b = rest.getBoundingClientRect();
+    const problems = [];
+    if (!near(b.left - a.right, 4)) problems.push("gap " + (b.left - a.right).toFixed(2));
+    if (!rest.querySelector('[data-slot="track-stop"]')) problems.push("no stop indicator");
+    const ar = radii(getComputedStyle(active), a), br = radii(getComputedStyle(rest), b);
+    if (!near(ar.tr, Math.min(INNER, a.height / 2)) || !near(br.tl, Math.min(INNER, b.height / 2))) problems.push("inner ends " + ar.tr.toFixed(2) + "/" + br.tl.toFixed(2));
+    if (problems.length) found.push({ kind: "track", sig: sig(track), path: path(track), text: "", detail: problems.join(", "), off: 1, box: box(track.getBoundingClientRect()) });
+  }
+
   // 4. Controls hidden at rest in a row that shows: on hover only.
   for (const el of root.querySelectorAll('button, a[href], [role="button"]')) {
     if (el.closest(".sr-only, [hidden], [inert], [aria-hidden='true']")) continue;

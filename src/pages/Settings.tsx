@@ -89,7 +89,8 @@ export default function Settings() {
               className="pl-8"
             />
           </div>
-          <ul className="grid min-w-0 grid-cols-1 gap-0.5">
+          {/* A segmented list (docs/design-system.md §4.6): each category a surface of its own. */}
+          <ul className="segmented min-w-0 grid-cols-1">
             {shown.map(c => (
               <li key={c.id} className="min-w-0">
                 <CategoryLink category={c} active={c.id === active.id} />
@@ -136,7 +137,7 @@ function CategoryLink({ category: c, active }: { category: SettingsCategory; act
       aria-current={active ? "page" : undefined}
       {...surface("nav", { current: true, edge: false })}
       className={cn(
-        "group flex min-w-0 items-center gap-3 rounded-md px-3 py-2 outline-clear transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring",
+        "group flex min-w-0 items-center gap-3 rounded-md bg-muted/60 px-3 py-2 outline-clear transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring",
         active && "lg:bg-primary-soft lg:text-foreground"
       )}
     >

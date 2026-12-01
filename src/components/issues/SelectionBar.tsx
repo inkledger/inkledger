@@ -18,18 +18,20 @@ export function SelectionBar({ count, onOpen, onClear }: { count: number; onOpen
         role="region"
         aria-label={t("pages.issues.selection.label")}
         {...surface("menu")}
-        className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border bg-popover py-1.5 pl-4 pr-1.5 text-body-sm shadow-sm"
+        // A floating toolbar (docs/design-system.md §4.6): a pill with its actions as connected parts,
+        // inset concentrically (a pill in a pill).
+        className="pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1.5 rounded-full border bg-popover p-1 pl-5 text-body-sm shadow-sm"
       >
         <span role="status" className="font-medium tabular">
           {t("pages.issues.selection.count", { count })}
         </span>
         {tooMany && <span className="text-caption text-muted-foreground">{t("pages.issues.selection.tooMany", { max: DESK_MAX_PANES })}</span>}
-        <span className="flex items-center gap-1">
+        <span className="connected items-center">
           <Button size="sm" onClick={onOpen} disabled={tooMany} title={tooMany ? t("pages.issues.selection.tooMany", { max: DESK_MAX_PANES }) : undefined}>
             <LayoutPanelLeft className="h-4 w-4" aria-hidden />
             {t("pages.issues.selection.open")}
           </Button>
-          <Button size="sm" variant="ghost" onClick={onClear} title={t("pages.issues.selection.clearTitle")}>
+          <Button size="sm" variant="tonal" onClick={onClear} title={t("pages.issues.selection.clearTitle")}>
             <X className="h-4 w-4" aria-hidden />
             {t("pages.issues.selection.clear")}
           </Button>

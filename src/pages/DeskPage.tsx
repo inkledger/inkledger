@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
-import { Sparkles } from "lucide-react";
+import { ChevronLeft, ChevronRight, Sparkles } from "lucide-react";
 import { addPane, applySnap, deskIssues, dropIssue, edgeTarget, isIssue, maximize, park, paneId, removePane, sameTarget, setPreset, snapTargets, unpark, type DeskLayout, type DeskPane as Pane, type Edge, type SnapTarget } from "@contracts/desk";
 import { trpc } from "@/lib/trpc";
 import { useDesk } from "@/lib/desk/useDesk";
@@ -116,7 +116,9 @@ export default function DeskPage() {
   /** Off the desk (or parked): the focus goes to the pane that takes its place, or the one before. */
   const leave = (id: string, how: (d: DeskLayout) => DeskLayout) => {
     const at = ids.indexOf(id);
-    const next = ids[at + 1] ?? ids[at - 1] ?? null;
+    // On a phone the panes are tabs: the tab before the closed one takes the selection (as tabs do);
+    // on the grid the pane that moves into its place.
+    const next = (showGrid ? ids[at + 1] ?? ids[at - 1] : ids[at - 1] ?? ids[at + 1]) ?? null;
     if (focused === id) setFocusedId(next);
     change(how);
   };
@@ -303,11 +305,44 @@ function PhoneDesk({ ids, keys, focused, onSelect, add, children }: { ids: strin
     setTimeout(() => document.getElementById(`desk-tab-${ids[to]}`)?.focus());
     onSelect(ids[to]);
   };
+  // Tabs that don't fit scroll inside their row (docs/design-system.md §4.5, App shell): a button on
+  // each side that has more, laid over the row's edge (the tabs never move for it); the chosen tab is
+  // brought into view.
+  const strip = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ back: false, forward: false });
+  useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const read = () => setMore({ back: el.scrollLeft > 1, forward: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+    read();
+    el.addEventListener("scroll", read, { passive: true });
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      el.removeEventListener("scroll", read);
+      observer.disconnect();
+    };
+  }, [ids.length]);
+  useEffect(() => {
+    if (focused) document.getElementById(`desk-tab-${focused}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [focused, ids.length]);
+  const page = (direction: 1 | -1) => {
+    const el = strip.current;
+    if (!el) return;
+    const smooth = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollBy({ left: direction * el.clientWidth * 0.8, behavior: smooth ? "smooth" : "auto" });
+  };
   return (
     <>
       <div className="flex items-center gap-1 border-b pl-1 pr-2 md:pl-3">
+        <div className="relative flex min-w-0 flex-1">
+        {more.back && (
+          <Button variant="outline" size="icon-sm" className="absolute left-0 top-1/2 z-10 -translate-y-1/2 rounded-full" aria-label={t("pages.desk.tabsBack")} onClick={() => page(-1)}>
+            <ChevronLeft aria-hidden />
+          </Button>
+        )}
         {/* Six keys may not fit a phone's width: they scroll sideways, the "+" stays. */}
-        <div role="tablist" aria-label={t("pages.desk.tabs")} onKeyDown={onKeyDown} className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
+        <div ref={strip} role="tablist" aria-label={t("pages.desk.tabs")} onKeyDown={onKeyDown} className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
           {ids.map((id, i) => (
             <button
               key={id}
@@ -326,6 +361,12 @@ function PhoneDesk({ ids, keys, focused, onSelect, add, children }: { ids: strin
               {keys[i]}
             </button>
           ))}
+        </div>
+        {more.forward && (
+          <Button variant="outline" size="icon-sm" className="absolute right-0 top-1/2 z-10 -translate-y-1/2 rounded-full" aria-label={t("pages.desk.tabsForward")} onClick={() => page(1)}>
+            <ChevronRight aria-hidden />
+          </Button>
+        )}
         </div>
         {add}
       </div>

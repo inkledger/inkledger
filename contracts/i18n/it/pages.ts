@@ -751,6 +751,8 @@ export const pages: Shape<(typeof en)["pages"]> = {
     unparkHint: ", mostra al posto del riquadro attivo",
     removeParked: "Togli {key} dalla scrivania",
     tabs: "Issue sulla scrivania",
+    tabsBack: "Mostra le tab precedenti",
+    tabsForward: "Mostra le tab successive",
     added: "{key} aggiunta alla scrivania ({count}/{max})",
     addedParked: "{key} aggiunta alla scrivania; {parked} è stata messa da parte",
     already: "{key} è già sulla scrivania",

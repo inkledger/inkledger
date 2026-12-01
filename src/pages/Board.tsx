@@ -536,7 +536,7 @@ export default function Board() {
     body = (
       <div className="flex min-h-0 flex-1 flex-col gap-3">
         {several && (
-          <div role="tablist" aria-label={t("pages.board.lanesLabel")} className="flex shrink-0 flex-wrap items-end gap-1 border-b" onKeyDown={onTabKey}>
+          <div role="tablist" aria-label={t("pages.board.lanesLabel")} className="flex shrink-0 flex-wrap items-end gap-2 border-b" onKeyDown={onTabKey}>
             {lanes.map(lane => {
               const on = lane === laneShown;
               return (
@@ -551,8 +551,10 @@ export default function Board() {
                   tabIndex={on ? 0 : -1}
                   onClick={() => pickLane(lane.connectionId)}
                   className={cn(
+                    // The chosen lane joins the panel under it (docs/design-system.md §4.5, 5): concave corners of the
+                    // same radius where it meets the line; gap-2 holds them clear of the next tab.
                     "-mb-px flex items-center gap-2 rounded-t-lg border border-b-0 px-3 py-1.5 text-body-sm font-medium outline-clear transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                    on ? "bg-card text-foreground" : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
+                    on ? "tab-joined bg-card text-foreground" : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   {/* Its tracker beside a name of its own ("Side projects"); never "Jira Jira". */}

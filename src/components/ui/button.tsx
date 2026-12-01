@@ -32,9 +32,9 @@ const buttonVariants = cva(
         sm: "[--h:calc(var(--spacing)*8)] h-(--h) rounded-md gap-1.5 pad-optical icon-lead relative coarse:after:absolute coarse:after:inset-x-0 coarse:after:top-1/2 coarse:after:h-touch coarse:after:-translate-y-1/2 coarse:after:content-['']",
         lg: "[--h:calc(var(--spacing)*10)] h-(--h) rounded-md pad-optical icon-lead relative coarse:after:absolute coarse:after:inset-x-0 coarse:after:top-1/2 coarse:after:h-touch coarse:after:-translate-y-1/2 coarse:after:content-['']",
         // A 44 px tap on a touch screen around the same icon (no layout change).
-        icon: "size-control relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
-        "icon-sm": "size-8 relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
-        "icon-lg": "size-10 relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
+        icon: "[--h:var(--control-h)] size-control relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
+        "icon-sm": "[--h:calc(var(--spacing)*8)] size-8 relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
+        "icon-lg": "[--h:calc(var(--spacing)*10)] size-10 relative coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
       },
     },
     defaultVariants: {

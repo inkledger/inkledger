@@ -41,7 +41,8 @@ for (const { look, densities } of MATRIX) {
               const detail = f.kind === "radius" ? f.outer + " > " + f.sig + " (" + f.corner + "): radius " + f.actual + ", want " + f.expected + " (outer " + f.outerR + ", border " + f.border + ", gap " + f.gap + ")"
                 : f.kind === "padding" ? f.sig + ": sides " + f.start + "/" + f.end + ", want " + f.wantStart + "/" + f.wantEnd
                 : f.kind === "icon-line" || f.kind === "icon-stack" ? f.sig + ": icon " + f.off + " px off the first line"
-                : f.sig + ": shown on hover only";
+                : f.kind === "hover-only" ? f.sig + ": shown on hover only"
+                : f.sig + ": " + f.detail;
               problems.push(p[0] + " " + density + " " + width + ": " + f.kind + " \"" + f.text + "\" " + detail);
             }
             if (p[2]) await page.keyboard.press("Escape");

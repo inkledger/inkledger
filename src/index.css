@@ -262,6 +262,71 @@
   align-items: center;
   align-self: flex-start;
 }
+/* A track's parts (§4.6, Meter): round outer ends (--pill: half the track's height) and inner ends of
+   the small radius, never more than the round end (a corner larger than half the height is scaled). */
+@utility rounded-s-pill {
+  border-start-start-radius: var(--pill);
+  border-end-start-radius: var(--pill);
+}
+@utility rounded-e-pill {
+  border-start-end-radius: var(--pill);
+  border-end-end-radius: var(--pill);
+}
+@utility rounded-s-joint {
+  border-start-start-radius: min(var(--radius-inner), var(--pill));
+  border-end-start-radius: min(var(--radius-inner), var(--pill));
+}
+@utility rounded-e-joint {
+  border-start-end-radius: min(var(--radius-inner), var(--pill));
+  border-end-end-radius: min(var(--radius-inner), var(--pill));
+}
+/* A segmented list (§4.6): items of one group are separate surfaces split by the 2 px gap; the first
+   has the container's large top corners (--seg-r, rounded-xl), the last its large bottom corners, the
+   middle ones the small inner radius; one item alone keeps all four large. A list item's only child
+   (the row's link or button) follows the item's shape. */
+@utility segmented {
+  display: grid;
+  gap: var(--group-gap);
+  & > :nth-child(n),
+  & > :nth-child(n) > :only-child {
+    border-radius: var(--radius-inner);
+  }
+  & > :first-child:nth-child(n),
+  & > :first-child:nth-child(n) > :only-child {
+    border-start-start-radius: var(--seg-r, var(--radius-xl));
+    border-start-end-radius: var(--seg-r, var(--radius-xl));
+  }
+  & > :last-child:nth-child(n),
+  & > :last-child:nth-child(n) > :only-child {
+    border-end-start-radius: var(--seg-r, var(--radius-xl));
+    border-end-end-radius: var(--seg-r, var(--radius-xl));
+  }
+}
+/* A tab that sits on its panel (§4.5, 5): the panel's fill and border, top corners of the panel's
+   radius, and a concave corner of the same radius each side where it meets the panel's edge. */
+@utility tab-joined {
+  position: relative;
+  border-start-start-radius: var(--radius-lg);
+  border-start-end-radius: var(--radius-lg);
+  &::before,
+  &::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: var(--radius-lg);
+    height: var(--radius-lg);
+    pointer-events: none;
+    background: radial-gradient(circle at var(--joint-x) 0, transparent calc(var(--radius-lg) - 1px), hsl(var(--border)) calc(var(--radius-lg) - 1px), hsl(var(--border)) var(--radius-lg), hsl(var(--card)) calc(var(--radius-lg) + 0.5px));
+  }
+  &::before {
+    --joint-x: 0;
+    right: 100%;
+  }
+  &::after {
+    --joint-x: 100%;
+    left: 100%;
+  }
+}
 /* Press feedback (§4.6): a squish while pressed, transform and radius only, off with reduced motion. */
 @utility press {
   transition-property: color, background-color, border-color, box-shadow, scale, border-radius;
@@ -278,7 +343,8 @@
 }
 /* Connected parts of one control (§4.6): a 2 px gap, full outer ends, small inner corners; a chosen
    part is fully round; a pressed part's inner corners round up. :nth-child(n) lifts these over a
-   part's own rounded-* class. */
+   part's own rounded-* class. "Full" is half the part's height (--h), never 9999px: a browser scales
+   every corner of a side down together when they overflow it, which would square the inner ones. */
 @utility connected {
   display: inline-flex;
   gap: var(--group-gap);
@@ -287,17 +353,17 @@
   }
   & > :first-child:nth-child(n) {
     --curve-s: calc(var(--h) / 2 * 0.2146);
-    border-start-start-radius: 9999px;
-    border-end-start-radius: 9999px;
+    border-start-start-radius: calc(var(--h) / 2);
+    border-end-start-radius: calc(var(--h) / 2);
   }
   & > :last-child:nth-child(n) {
     --curve-e: calc(var(--h) / 2 * 0.2146);
-    border-start-end-radius: 9999px;
-    border-end-end-radius: 9999px;
+    border-start-end-radius: calc(var(--h) / 2);
+    border-end-end-radius: calc(var(--h) / 2);
   }
   /* Chosen: fully round, its padding kept (a choice never moves the parts). */
   & > :is([aria-checked="true"], [aria-pressed="true"]):nth-child(n) {
-    border-radius: 9999px;
+    border-radius: calc(var(--h) / 2);
   }
   & > :not(:first-child):not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
     border-start-start-radius: var(--radius-lg);
