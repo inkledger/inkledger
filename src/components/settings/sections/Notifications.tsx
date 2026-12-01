@@ -7,6 +7,7 @@ import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup"
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useProviderName } from "@/hooks/useConnections";
+import { FollowSettings } from "@/components/follows/FollowSettings";
 import { t } from "@/i18n";
 
 export function NotificationsSection() {
@@ -51,6 +52,7 @@ export function NotificationsSection() {
           </SettingsRow>
         )}
       </SettingsGroup>
+      <FollowSettings />
       <SettingsGroup
         id="notify-test"
         title={t("settings.notifications.testTitle")}

@@ -25,6 +25,7 @@ export function StatusColumnsEditor({
   columns,
   onChange,
   fixed = false,
+  noColumnLabel,
 }: {
   /** The trackers whose statuses are placed, in order, with the name each is shown by. */
   trackers: readonly { id: number; name: string }[];
@@ -34,6 +35,8 @@ export function StatusColumnsEditor({
   onChange: (c: StatusColumn[]) => void;
   /** The columns as given: no renaming, reordering, adding or removing. */
   fixed?: boolean;
+  /** What the place of the statuses in no column is called ("No column"; "To classify" for areas) */
+  noColumnLabel?: string;
 }) {
   const [dragOver, setDragOver] = useState<string | null>(null);
   const set = (i: number, c: StatusColumn) => onChange(columns.map((x, j) => (j === i ? c : x)));
@@ -80,7 +83,7 @@ export function StatusColumnsEditor({
         trackers.map(({ id: conn, name }) => {
           const own = statuses.filter(s => s.connectionId === conn);
           if (own.length === 0) return null;
-          const targets = [{ index: -1, name: t("settings.buckets.noColumn") }, ...columns.map((col, index) => ({ index, name: col.name }))];
+          const targets = [{ index: -1, name: noColumnLabel ?? t("settings.buckets.noColumn") }, ...columns.map((col, index) => ({ index, name: col.name }))];
           return (
             <section key={conn} aria-label={t("settings.buckets.mapOf", { name })} className="region grid gap-1.5">
               <p className="text-caption font-medium text-muted-foreground">{name}</p>

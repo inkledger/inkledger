@@ -3,7 +3,7 @@ import { cardId } from "@/modules/pageSignals";
 import { flowControlProps } from "@/lib/workspace/instrumentation";
 import { makeTodo } from "@/lib/makeTodo";
 import { errorText } from "@/lib/errorText";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ConnectionBadge } from "@/components/app/ConnectionBadge";
 import { trpc } from "@/lib/trpc";
 import { reachable, type BoardColumn } from "@/lib/boardTargets";
@@ -75,8 +75,16 @@ type Movable = {
 /** A card only looked at (a board of areas it is not moved between): no drag, no "Move to". */
 type ReadOnly = { readOnly: true };
 
-export function BoardCard(props: { issue: BoardIssue & { connectionId: number; category: string } } & (Movable | ReadOnly)) {
-  const { issue } = props;
+export function BoardCard(
+  props: {
+    issue: BoardIssue & { connectionId: number; category: string };
+    /** Beside its key: a mark of the caller's ("New") */
+    badge?: ReactNode;
+    /** The caller's own actions, first in its menu */
+    menuItems?: ReactNode;
+  } & (Movable | ReadOnly),
+) {
+  const { issue, badge, menuItems } = props;
   const movable = props.readOnly ? null : props;
   const due = issue.dueDate ? parseDayKey(issue.dueDate.slice(0, 10)) : null;
   // The menu (keyboard, and a long press on touch) lists only where its tracker can take it.
@@ -161,6 +169,12 @@ export function BoardCard(props: { issue: BoardIssue & { connectionId: number; c
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {menuItems && (
+              <>
+                {menuItems}
+                <DropdownMenuSeparator />
+              </>
+            )}
             <DropdownMenuItem onSelect={() => openBeside(issue)}>
               <Columns2 className="h-4 w-4" aria-hidden />
               {t("views.issues.row.openBeside")}
@@ -220,6 +234,7 @@ export function BoardCard(props: { issue: BoardIssue & { connectionId: number; c
         >
           {issue.key}
         </Link>
+        {badge}
         {issue.favorite === 1 && (
           <Star
             className="h-3.5 w-3.5 fill-warning text-warning"

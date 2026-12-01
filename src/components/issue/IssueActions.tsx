@@ -1,6 +1,7 @@
 import { cn } from "@/lib/utils";
 import { useId, type ReactNode } from "react";
 import {
+  Binoculars,
   Bot,
   ClockPlus,
   Copy,
@@ -41,6 +42,8 @@ import { EditIssueButton } from "@/components/issue/ManageIssue";
 import { PinButton, PinMenuItems } from "@/components/issue/PinMenu";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
 import { t } from "@/i18n";
+import { toast } from "sonner";
+import { toastError } from "@/lib/errorText";
 import { safeExternalUrl } from "@contracts/links";
 
 type Act = ReturnType<typeof useIssueActions>;
@@ -218,6 +221,7 @@ export function IssueActions({
                 {i.watching === 1 ? t("views.issues.row.unwatch", { provider }) : t("views.issues.row.watch", { provider })}
               </DropdownMenuItem>
             )}
+            <LocalFollowItem issue={i} />
             <PinMenuItems issueKey={i.key} connectionId={i.connectionId} label={t("pages.issueDetail.pin")} />
             <DropdownMenuItem onSelect={() => makeTodo.ask({ issueKey: i.key, connectionId: i.connectionId ?? undefined })}>
               <ListChecks className="h-4 w-4" aria-hidden />
@@ -260,6 +264,7 @@ export function IssueActions({
           <Eye className={cn("h-4 w-4", i.watching === 1 && "fill-primary/20 text-primary-strong")} aria-hidden />
         </Button>
       )}
+      <LocalFollowButton issue={i} provider={provider} />
       <PinButton issueKey={i.key} connectionId={i.connectionId} />
       <MakeTodoButton iconOnly label={t("views.todos.onIssueLabel")} initial="" link={{ issueKey: i.key, connectionId: i.connectionId ?? undefined }} />
       {i.connectionId && <ChatButton issueKey={i.key} connectionId={i.connectionId} />}
@@ -339,5 +344,48 @@ function CopyForAgent({ issueKey, connectionId, copy }: { issueKey: string; conn
         })}
       </DropdownMenuGroup>
     </>
+  );
+}
+
+/** Watch in inkledger only (never the tracker's watch): its news reaches the notifications. Not for an issue outside the catalogue. */
+function useLocalFollow(i: Issue) {
+  const utils = trpc.useUtils();
+  const on = i.followed === 1;
+  const follow = trpc.issues.follow.useMutation({
+    onSuccess: async r => {
+      toast.success(t(r.followed ? "pages.issueDetail.followed" : "pages.issueDetail.unfollowed", { key: r.key }));
+      await Promise.all([utils.issues.get.invalidate({ key: i.key }), utils.issues.invalidate()]);
+    },
+    onError: e => toastError(e),
+  });
+  return { on, pending: follow.isPending, toggle: () => follow.mutate({ key: i.key, connectionId: i.connectionId ?? undefined, follow: !on }) };
+}
+
+export function LocalFollowButton({ issue: i, provider }: { issue: Issue; provider: string }) {
+  const f = useLocalFollow(i);
+  if (i.remote) return null;
+  return (
+    <Button
+      variant={f.on ? "secondary" : "ghost"}
+      size="icon"
+      aria-pressed={f.on}
+      aria-label={f.on ? t("pages.issueDetail.following") : t("pages.issueDetail.follow")}
+      title={f.on ? t("pages.issueDetail.followingTitle") : t("pages.issueDetail.followTitle", { provider })}
+      disabled={f.pending}
+      onClick={f.toggle}
+    >
+      <Binoculars className={cn("h-4 w-4", f.on && "text-primary-strong")} aria-hidden />
+    </Button>
+  );
+}
+
+function LocalFollowItem({ issue: i }: { issue: Issue }) {
+  const f = useLocalFollow(i);
+  if (i.remote) return null;
+  return (
+    <DropdownMenuItem disabled={f.pending} onSelect={f.toggle}>
+      <Binoculars className="h-4 w-4" aria-hidden />
+      {f.on ? t("pages.issueDetail.following") : t("pages.issueDetail.follow")}
+    </DropdownMenuItem>
   );
 }

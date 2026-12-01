@@ -25,7 +25,9 @@ test("time logged on a GitHub issue stays in inkledger, said as such", () =>
     // Only what GitHub can do: no watching, no attachments, no worklog sync.
     await page.getByRole("heading", { name: "Worklogs" }).waitFor();
     // (shown while the connections load, gone once GitHub's capabilities are known)
-    await page.getByRole("button", { name: "Watch" }).waitFor({ state: "detached" });
+    // The tracker's watch, not inkledger's own (always there).
+    await page.getByRole("button", { name: /^Watch(ing)? on / }).waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Watch in inkledger" }).waitFor();
     await page.getByRole("heading", { name: "Attachments" }).waitFor({ state: "detached" });
     assert.equal(await page.getByRole("button", { name: "Sync", exact: true }).count(), 0);
     await page.getByRole("button", { name: "Log time" }).first().click();

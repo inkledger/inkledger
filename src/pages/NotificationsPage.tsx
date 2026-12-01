@@ -31,7 +31,8 @@ import { KIND_STYLE, ago, reason } from "@/components/notifications/notification
 import { TodoReminders } from "@/components/todo/TodoReminders";
 import { Button } from "@/components/ui/button";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
-import { useChatUnread, useIssuesCount, useTodoCount } from "@/hooks/useNotifications";
+import { useChatUnread, useFollowedCount, useIssuesCount, useTodoCount } from "@/hooks/useNotifications";
+import { FollowedTab } from "@/components/follows/FollowedTab";
 import { useTodoReminders } from "@/hooks/useTodoReminders";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -51,8 +52,8 @@ import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 
 /** inbox: the Issues tab (and the fallback, so older links still land there). */
-type Tab = "inbox" | "chat" | "todos";
-const TABS: readonly Tab[] = ["inbox", "chat", "todos"];
+type Tab = "inbox" | "chat" | "todos" | "followed";
+const TABS: readonly Tab[] = ["inbox", "chat", "todos", "followed"];
 type View = { cat: NotificationCategory; state: InboxState; sel: string; open: Set<string>; detail: boolean };
 
 /**
@@ -90,6 +91,7 @@ export default function NotificationsPage() {
   const chatUnread = useChatUnread();
   const issuesCount = useIssuesCount();
   const todoCount = useTodoCount();
+  const followedCount = useFollowedCount();
   const tabs = (
     <Tabs
       idBase="notifications"
@@ -100,6 +102,7 @@ export default function NotificationsPage() {
         { value: "inbox", label: t("pages.notifications.tabIssues"), count: issuesCount },
         { value: "chat", label: t("pages.chat.tab"), count: chatUnread },
         { value: "todos", label: t("pages.notifications.tabTodos"), count: todoCount },
+        { value: "followed", label: t("pages.notifications.tabFollowed"), count: followedCount },
       ]}
       className="-mx-2 border-b-0"
     />
@@ -112,6 +115,15 @@ export default function NotificationsPage() {
           <Suspense fallback={<div className="p-4" role="status" aria-label={t("pages.chat.messages.loading")} />}>
             <ChatInbox />
           </Suspense>
+        </TabPanel>
+      </>
+    );
+  if (tab === "followed")
+    return (
+      <>
+        <PageHeader sticky title={t("pages.notifications.tabFollowed")} description={followedCount > 0 ? t("pages.notifications.followed.fresh", { count: followedCount }) : undefined} tabs={tabs} />
+        <TabPanel value="followed" current={tab} idBase="notifications" focusable={false}>
+          <FollowedTab />
         </TabPanel>
       </>
     );

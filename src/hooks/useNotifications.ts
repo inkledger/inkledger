@@ -78,15 +78,20 @@ export function useChatUnread(): number {
   return trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll, refetchIntervalInBackground: true }).data?.messages ?? 0;
 }
 
+/** New issues of the followed projects nobody handled yet: the Following tab's count. */
+export function useFollowedCount(): number {
+  return trpc.follows.count.useQuery(undefined, { refetchInterval: 60_000, refetchIntervalInBackground: true }).data?.count ?? 0;
+}
+
 /** Each tab's count, in the order the bell looks for the first one with something in it. */
-export function useNotificationCounts(): { issues: number; todos: number; chats: number } {
-  return { issues: useIssuesCount(), todos: useTodoCount(), chats: useChatUnread() };
+export function useNotificationCounts(): { issues: number; todos: number; followed: number; chats: number } {
+  return { issues: useIssuesCount(), todos: useTodoCount(), followed: useFollowedCount(), chats: useChatUnread() };
 }
 
 /** Everything waiting behind the bell (its badge): the sum of the tabs; shares the polled queries. */
 export function useNotificationCount(): number {
-  const { issues, todos, chats } = useNotificationCounts();
-  return issues + todos + chats;
+  const { issues, todos, followed, chats } = useNotificationCounts();
+  return issues + todos + followed + chats;
 }
 
 /**
@@ -162,6 +167,34 @@ export function useNotificationAlerts(): void {
       }
     });
   }, [latest, navigate, utils, notifyEnabled]);
+
+  // New issues of the followed projects (those whose news is announced): a toast, and a browser notification
+  // when allowed and the app isn't in front.
+  const follows = trpc.follows.count.useQuery(undefined, { refetchInterval: 60_000, refetchIntervalInBackground: true });
+  const latestFollowed = follows.data?.latestId ?? null;
+  const seenFollowed = useRef<number | null>(null);
+  useEffect(() => {
+    if (!follows.isSuccess) return;
+    const before = seenFollowed.current;
+    seenFollowed.current = Math.max(before ?? latestFollowed ?? 0, latestFollowed ?? 0);
+    if (before === null || latestFollowed === null || latestFollowed <= before) return;
+    void utils.follows.list.invalidate();
+    void utils.follows.board.invalidate();
+    void utils.client.follows.news.query({ afterId: before }).then(fresh => {
+      if (fresh.length === 0) return;
+      const first = fresh[0];
+      const title = fresh.length === 1 ? t("pages.notifications.followed.toastOne", { project: first.project, key: first.key }) : t("pages.notifications.followed.toastMany", { count: fresh.length });
+      const to = `/notifications?tab=followed&fproj=${first.followId}`;
+      toast(title, {
+        description: fresh.length === 1 ? first.title : undefined,
+        duration: 10_000,
+        action: { label: fresh.length === 1 ? t("ui.notify.open") : t("ui.notify.view"), onClick: () => void navigate(to) },
+      });
+      if (notifyEnabled && typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState !== "visible") {
+        void showBrowserNotification(title, { body: fresh.length === 1 ? first.title : undefined, tag: `ikl-followed-${latestFollowed}` });
+      }
+    });
+  }, [follows.isSuccess, latestFollowed, navigate, utils, notifyEnabled]);
 
   // A new alert (a connection that stopped working, a failed backup): said once, with the way to fix it.
   const alerts = useAlerts().data;
