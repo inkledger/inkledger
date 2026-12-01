@@ -20,7 +20,7 @@ export type Stretch = {
   others: string[];
   /** Shares the others' logs already took of it, by timer */
   recorded: Record<string, number>;
-  /** What is left, shared equally among those not logged yet (the target among them) */
+  /** The target's share unless changed: all of it (a stop logs the whole time it ran; the user may lower it) */
   defaultBp: number;
 };
 
@@ -71,9 +71,8 @@ export function stretchesOf(target: string, runs: SplitRun[], shares: SplitShare
     for (const x of shares) {
       if (x.timer !== target && s.others.includes(x.timer) && x.start <= s.start && s.end <= x.end) s.recorded[x.timer] = x.bp;
     }
-    const taken = Object.values(s.recorded).reduce((a, b) => a + b, 0);
-    const open = s.others.length + 1 - Object.keys(s.recorded).length;
-    s.defaultBp = Math.max(0, FULL_BP - taken) / Math.max(1, open);
+    // A stop logs the whole time its timer ran: sharing it out is the user's choice, never the default.
+    s.defaultBp = FULL_BP;
   }
   return { alone, stretches, order };
 }
@@ -143,8 +142,10 @@ function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>):
       if (!x.others.includes(timer)) continue;
       offset += ((x.recorded[timer] ?? x.defaultBp) * length) / FULL_BP;
     }
-    const start = x.start + Math.min(length, offset);
-    const end = Math.min(x.end, start + (mine * length) / FULL_BP);
+    // After the earlier timers' slices while they all fit in the stretch; past that (shares above 100 %) it slides back to fit.
+    const own = (mine * length) / FULL_BP;
+    const start = x.start + Math.max(0, Math.min(offset, length - own));
+    const end = Math.min(x.end, start + own);
     if (end > start) parts.push({ start, end });
   }
   parts.sort((a, b) => a.start - b.start);

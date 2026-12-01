@@ -121,7 +121,7 @@ describe("timers side by side", () => {
     expect(await q("SELECT 1 FROM todo_sessions WHERE ended_at IS NULL")).toHaveLength(0);
   });
 
-  it("A logs 60 % of the 40 min it ran with B; B is then offered the 40 % left, after A's part", async () => {
+  it("each is offered all its time; A logs 60 % of the 40 min with B, B still all of its own", async () => {
     await reset();
     await caller.timers.start({ issueKey: "PAR-1" });
     await caller.timers.start({ issueKey: "PAR-2", mode: "alongside" });
@@ -139,8 +139,8 @@ describe("timers side by side", () => {
     const B = timerId(conn, "PAR-2");
     expect((await caller.timers.list()).map((t) => [t.issueKey, t.overlapSeconds, t.defaultSeconds])).toEqual(
       expect.arrayContaining([
-        ["PAR-1", 2400, 6000],
-        ["PAR-2", 2400, 3000],
+        ["PAR-1", 2400, 7200],
+        ["PAR-2", 2400, 4200],
       ]),
     );
 
@@ -162,9 +162,9 @@ describe("timers side by side", () => {
 
     const b = await caller.timers.split({ issueKey: "PAR-2" });
     const theirs = splitOf(B, stretchesOf(B, b.runs, b.shares), {}, b.trackedSeconds);
-    expect(theirs.groups[0].bp).toBe(4000);
-    expect([theirs.toLogSeconds, theirs.pieces]).toEqual([46 * 60, [{ start: at(10, 44), seconds: 46 * 60 }]]);
-    expect((await caller.timers.list())[0].defaultSeconds).toBe(46 * 60);
+    expect(theirs.groups[0].bp).toBe(10000);
+    expect([theirs.toLogSeconds, theirs.pieces]).toEqual([70 * 60, [{ start: at(10, 20), seconds: 70 * 60 }]]);
+    expect((await caller.timers.list())[0].defaultSeconds).toBe(70 * 60);
   });
 
   it("a split only goes with a timer's log", async () => {
