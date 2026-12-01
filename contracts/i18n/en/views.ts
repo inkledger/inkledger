@@ -322,7 +322,7 @@ export const views = {
       mine: "Mine",
       doing: "In progress",
       unread: "Unread",
-      watched: "Watched",
+      watched: "Watched on {provider}",
       high: "High priority",
       week: "Updated this week",
       loggedToday: "Logged today",

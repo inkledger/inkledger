@@ -548,7 +548,7 @@ export const views: Shape<(typeof en)["views"]> = {
       mine: "Mie",
       doing: "In corso",
       unread: "Non lette",
-      watched: "Osservate",
+      watched: "Seguite su {provider}",
       high: "Priorità alta",
       week: "Aggiornate questa settimana",
       loggedToday: "Loggate oggi",

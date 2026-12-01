@@ -56,7 +56,7 @@ export function notificationTitle(n: NotificationLike): string {
   return `${what}: ${n.issueKey}`;
 }
 
-/** Undismissed notifications and alerts: the Issues tab's own count. */
+/** Unread notifications and alerts: the Issues tab's own count. */
 export function useIssuesCount(): number {
   const count = trpc.notifications.count.useQuery(undefined, {
     refetchInterval: 60_000,
