@@ -168,6 +168,16 @@ A sink's `typicalRateLimit` in the matrix is indicative only. Throttling uses th
 
 A webhook such as Jira's `issueRemoved` is a signal to look again, not a reported reason.
 
+### `containerFeed`: following a container
+
+**What it reads.** One container (a project, a repository), every issue in it, whoever it belongs to: it is how inkledger follows a project the user doesn't work in. The first read gives its open issues and those closed in the last 30 days (`FEED_FIRST_READ_CLOSED_DAYS`), never older closed ones. From a checkpoint, every issue of it created or changed since, closed ones included.
+
+**Binding.** Its checkpoints and page tokens are of the `follow` stream, and of that one container: another container's checkpoint is `invalidCheckpoint` (`encodeFeedCheckpoint` in `core/checkpoint.ts`). The binding refuses an issue of another container, a last page without a checkpoint, and an old closed issue on a first read.
+
+**Read only.** The feed never writes to the service: it runs on connections whose writes are off.
+
+Each tracker's feed waits for its spike (`<type>-container-feed` in `docs/dev/spikes.md`); until then `containerFeed` is false and following that tracker says it is not available yet.
+
 ### Workflow: sources, `statuses`, `transitions.list` / `apply`
 
 Statuses stay the service's own. Categories only group them: either native, or by a versioned mapping of the connection.

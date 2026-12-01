@@ -19,6 +19,7 @@ import type { ProviderType } from "@contracts/providers";
 import {
   checkActiveSources,
   checkEntryPage,
+  checkFeedPage,
   checkFind,
   checkIssuePage,
   checkWorklog,
@@ -28,6 +29,8 @@ import { sinkProbeExceeds, trackerProbeExceeds } from "./validate";
 import { publicConversionWarning } from "../types";
 import type {
   CallContext,
+  ContainerHint,
+  RemoteIssue,
   Conn,
   PageQuery,
   Page,
@@ -119,6 +122,14 @@ function checker<T extends TrackerType, O>(
           p.capabilities,
           args[0] as PageQuery,
           r as Page<unknown, ReportedIssueGone>
+        );
+    case "containerFeed":
+      return r =>
+        checkFeedPage(
+          p.capabilities,
+          args[0] as ContainerHint,
+          args[1] as PageQuery,
+          r as Page<RemoteIssue, ReportedIssueGone>
         );
     case "findIssue":
       return r => checkFind(r as FindResult);

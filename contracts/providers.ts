@@ -284,6 +284,11 @@ export const trackerCapabilitiesSchema = z.strictObject({
   description: z.boolean(),
   /** Listing the containers (projects, repositories) the account can see, even with no issue yet */
   containers: z.boolean(),
+  /**
+   * Following a container (a project, a repository): its issues, whoever they belong to, read a page at a
+   * time: first its open ones and those closed lately, then what was created or changed since. Read only.
+   */
+  containerFeed: z.boolean(),
   /** Managing issues from the app: assignees, labels, new issues, title and body */
   manage: z.object({ assign: z.boolean(), labels: z.boolean(), create: z.boolean(), edit: z.boolean(), types: z.boolean() }),
   /** Setting watching on or off (setting it again is a success) */

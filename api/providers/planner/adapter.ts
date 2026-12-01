@@ -60,6 +60,8 @@ export const plannerCapabilities: TrackerCapabilities = {
   comments: { mode: "none" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: planner-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: false,
   inbox: false,

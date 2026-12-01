@@ -6,10 +6,11 @@
 // their issue, filed under a project/task.
 import type { StatusCategory, TimeSinkCapabilities, TimeSinkTraits, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { instant, localDate } from "@contracts/values";
-import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
 import type {
   CallContext,
+  ContainerHint,
   IssueRef,
   PageToken,
   RemoteComment,
@@ -23,6 +24,7 @@ import type {
   TimeSinkProvider,
   TrackerProvider,
 } from "../types";
+import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 
 const status = (id: string, name: string, category: StatusCategory, order: number): RemoteStatus => ({
   id,
@@ -42,7 +44,7 @@ const STATUSES = [
 
 type FakeOptions = { region: string };
 
-export function fakeTrackerCapabilities(o: { entryUpdate?: boolean; comments?: boolean } = {}): TrackerCapabilities {
+export function fakeTrackerCapabilities(o: { entryUpdate?: boolean; comments?: boolean; containerFeed?: boolean } = {}): TrackerCapabilities {
   return {
     workflow: { sources: [{ kind: "itemState", transitions: "direct" }] },
     transitions: { read: true, write: true },
@@ -52,6 +54,7 @@ export function fakeTrackerCapabilities(o: { entryUpdate?: boolean; comments?: b
     comments: o.comments === false ? { mode: "none" } : { mode: "readWrite", formats: ["commonmark"], writePreserves: ["paragraph", "emphasis", "strong", "code", "link", "list"], idempotency: "native" },
     description: true,
     containers: true,
+    containerFeed: o.containerFeed !== false,
     manage: { assign: false, labels: false, create: false, edit: false, types: false },
     watch: false,
     inbox: false,
@@ -92,12 +95,15 @@ const unstamp = <T,>(stamped: Stamped<T>): T => {
 /** Ascending change time, ties broken by id: a pass reads the same way twice. */
 const ordered = <T extends { at: number }>(xs: T[], idOf: (x: T) => string) => [...xs].sort((a, b) => a.at - b.at || idOf(a).localeCompare(idOf(b)));
 
-type Misbehave = "gonePastCapabilities" | "editableWhenLocked" | "probeWidens" | "checkpointMidPass";
+type Misbehave = "gonePastCapabilities" | "editableWhenLocked" | "probeWidens" | "checkpointMidPass" | "feedOtherContainer" | "feedOldClosed";
+
+const DAY = 86_400_000;
+const isClosed = (i: RemoteIssue) => i.status.category === "done" || i.status.category === "cancelled";
 
 /** A fresh fake tracker: its own data, seeded with the given issues. */
 export function fakeTracker(
-  seed: { key: string; title: string; category?: StatusCategory; remoteId?: string }[] = [],
-  o: { pageSize?: number; entryUpdate?: boolean; comments?: boolean; misbehave?: Misbehave } = {},
+  seed: { key: string; title: string; category?: StatusCategory; remoteId?: string; /** Last changed (and moved to its status) this many days ago, on the real clock */ changedDaysAgo?: number }[] = [],
+  o: { pageSize?: number; entryUpdate?: boolean; comments?: boolean; containerFeed?: boolean; misbehave?: Misbehave } = {},
 ) {
   let clock = 1_000;
   let seq = 0;
@@ -123,7 +129,8 @@ export function fakeTracker(
       container: { remoteId: `p-${project}`, key: project, name: "Fake project", kind: "project" },
       labels: [],
       assignees: [],
-      updatedAt: instant(at),
+      updatedAt: instant(s.changedDaysAgo === undefined ? at : Date.now() - s.changedDaysAgo * DAY),
+      ...(s.changedDaysAgo === undefined ? {} : { statusChangedAt: instant(Date.now() - s.changedDaysAgo * DAY) }),
       at,
     });
   }
@@ -202,6 +209,26 @@ export function fakeTracker(
       const projects = new Set([...issues.values()].map((i) => i.key.split("-")[0]));
       return [...projects].sort().map((project) => ({ remoteId: `p-${project}`, key: project, name: "Fake project", kind: "project" as const }));
     },
+    ...(o.containerFeed === false
+      ? {}
+      : {
+          containerFeed: async (x: CallContext<"jira", FakeOptions>, container: ContainerHint, q: { since: Parameters<typeof decodeCheckpoint>[3]; page: PageToken | null }) => {
+            const since = decodeFeedCheckpoint<{ at: number }>(x.conn, container, V, q.since)?.at ?? null;
+            const from = decodeFeedPageToken<{ from: number }>(x.conn, container, V, q.since, q.page)?.from ?? 0;
+            const oldest = Date.now() - FEED_FIRST_READ_CLOSED_DAYS * DAY;
+            // First read: open ones, and those closed lately; then whatever changed since, closed ones too.
+            const inIt = ordered(
+              [...issues.values()].filter((i) => i.container.remoteId === container.remoteId && (since === null ? !isClosed(i) || (i.statusChangedAt ?? i.updatedAt ?? 0) >= oldest : i.at > since)),
+              (i) => i.remoteId,
+            );
+            const items = inIt.slice(from, from + pageSize).map((i) => unstamp<RemoteIssue>(i));
+            const other = [...issues.values()].find((i) => i.container.remoteId !== container.remoteId);
+            if (o.misbehave === "feedOtherContainer" && other) items.push(unstamp<RemoteIssue>(other));
+            if (o.misbehave === "feedOldClosed" && since === null && items[0]) items.push({ ...items[0], remoteId: "r-old", key: `${container.key}-999`, status: STATUSES[3], updatedAt: instant(Date.now() - 400 * DAY), statusChangedAt: instant(Date.now() - 400 * DAY) });
+            if (from + pageSize < inIt.length) return { last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, { from: from + pageSize }) };
+            return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: clock }) };
+          },
+        }),
     description: async (_x, ref) => {
       const i = byRemote(ref.remoteId);
       return i ? { kind: "text", format: "commonmark", text: `What ${i.key} is about.` } : null;
@@ -269,6 +296,16 @@ export function fakeTracker(
 
   /** What happens on the service outside inkledger. */
   const outside = {
+    /** Someone else opens an issue (in its key's project). */
+    add(key: string, title: string, category: StatusCategory = "todo") {
+      const at = ++clock;
+      const project = key.split("-")[0];
+      issues.set(key, { remoteId: `r-${++seq}`, key, url: `https://fake.example/items/${key}`, title, type: { id: "task", name: "Task" }, status: statusOf(category), container: { remoteId: `p-${project}`, key: project, name: "Fake project", kind: "project" }, labels: [], assignees: [], createdAt: instant(Date.now()), updatedAt: instant(Date.now()), at });
+    },
+    /** Someone moves the issue to another status (of that category). */
+    move(key: string, category: StatusCategory) {
+      Object.assign(issues.get(key)!, { status: statusOf(category), updatedAt: instant(Date.now()), statusChangedAt: instant(Date.now()), at: ++clock });
+    },
     /** The issue moves to another project and gets a new id (GitLab's move): gone, with a successor. */
     moveWithNewId(key: string, newKey: string) {
       const old = issues.get(key)!;

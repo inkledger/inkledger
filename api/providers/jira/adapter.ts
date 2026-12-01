@@ -61,6 +61,8 @@ export const jiraCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["adf", "jira-wiki"], writePreserves: ["paragraph"], idempotency: "local" },
   description: true,
   containers: true,
+  // Following a project: not yet (verify: jira-container-feed)
+  containerFeed: false,
   // A new issue has a type, chosen among the project's.
   manage: { assign: false, labels: false, create: true, edit: false, types: true },
   watch: true,

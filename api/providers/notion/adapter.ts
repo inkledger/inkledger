@@ -60,6 +60,8 @@ export const notionCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["rich"], writePreserves: ["paragraph", "emphasis", "strong", "code", "link"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: notion-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: false,
   inbox: false,

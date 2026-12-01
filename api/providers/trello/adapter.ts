@@ -56,6 +56,8 @@ export const trelloCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["commonmark"], writePreserves: ["paragraph", "emphasis", "strong", "code", "codeBlock", "link", "list", "heading", "quote"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: trello-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: true,
   inbox: false,

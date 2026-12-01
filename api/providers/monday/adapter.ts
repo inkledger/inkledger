@@ -45,6 +45,8 @@ export const mondayCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["html"], writePreserves: ["paragraph", "emphasis", "strong", "link", "list"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: monday-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,

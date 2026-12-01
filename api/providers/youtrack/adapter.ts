@@ -70,6 +70,8 @@ export const youtrackCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["commonmark"], writePreserves: [...MD], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: youtrack-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,

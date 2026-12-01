@@ -27,6 +27,8 @@ export const githubCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["gfm"], writePreserves: [...MD], idempotency: "local" },
   description: true,
   containers: true,
+  // Following a project: not yet (verify: github-container-feed)
+  containerFeed: false,
   manage: { assign: true, labels: true, create: true, edit: true, types: false },
   // Subscribing goes through notification threads: not yet.
   watch: false,

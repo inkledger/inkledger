@@ -71,6 +71,8 @@ export const openprojectCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["commonmark"], writePreserves: [...MD], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: openproject-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: true,
   inbox: false,

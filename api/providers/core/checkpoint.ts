@@ -5,7 +5,7 @@
 // an "invalidCheckpoint" error: the engine then reads everything again.
 import type { ProviderType } from "@contracts/providers";
 import { ProviderError } from "./errors";
-import type { Checkpoint, Conn, PageToken, Stream } from "../types";
+import type { Checkpoint, ContainerHint, Conn, PageToken, Stream } from "../types";
 
 type Envelope = { p: ProviderType; c: number; s: Stream; v: number; d: unknown };
 type PageEnvelope = Envelope & { since: string | null };
@@ -53,4 +53,35 @@ export function decodePageToken<T>(conn: Pick<Conn, "type" | "id">, stream: Stre
   check(e, conn, stream, version);
   if (e.since !== since) throw new ProviderError("invalidCheckpoint", "Page token of another pass");
   return e.d as T;
+}
+
+// ---------- A followed container's feed ----------
+
+/** A feed's data, with the container it reads: a checkpoint of one container is never another's. */
+type FeedData = { k: string; d: unknown };
+
+function ofContainer<T>(data: FeedData | null, container: ContainerHint): T | null {
+  if (data === null) return null;
+  if (data.k !== container.remoteId) throw new ProviderError("invalidCheckpoint", "Checkpoint of another container");
+  return data.d as T;
+}
+
+/** A checkpoint of a container's feed ("follow" stream), bound to that container too. */
+export function encodeFeedCheckpoint(conn: Pick<Conn, "type" | "id">, container: ContainerHint, version: number, data: unknown): Checkpoint {
+  return encodeCheckpoint(conn, "follow", version, { k: container.remoteId, d: data } satisfies FeedData);
+}
+
+/** A container feed's checkpoint data, null for none; invalidCheckpoint when it is another stream's or container's. */
+export function decodeFeedCheckpoint<T>(conn: Pick<Conn, "type" | "id">, container: ContainerHint, version: number, cp: Checkpoint | null): T | null {
+  return ofContainer<T>(decodeCheckpoint<FeedData>(conn, "follow", version, cp), container);
+}
+
+/** The next page of a container feed's pass. */
+export function encodeFeedPageToken(conn: Pick<Conn, "type" | "id">, container: ContainerHint, version: number, since: Checkpoint | null, data: unknown): PageToken {
+  return encodePageToken(conn, "follow", version, since, { k: container.remoteId, d: data } satisfies FeedData);
+}
+
+/** A container feed's page token data, null for the first page; invalidCheckpoint when it belongs to another pass or container. */
+export function decodeFeedPageToken<T>(conn: Pick<Conn, "type" | "id">, container: ContainerHint, version: number, since: Checkpoint | null, page: PageToken | null): T | null {
+  return ofContainer<T>(decodePageToken<FeedData>(conn, "follow", version, since, page), container);
 }

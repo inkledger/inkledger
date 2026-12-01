@@ -59,6 +59,8 @@ export const todoistCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["commonmark"], writePreserves: ["paragraph", "emphasis", "strong", "code", "link"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: todoist-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: false,
   inbox: false,

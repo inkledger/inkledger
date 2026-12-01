@@ -66,6 +66,8 @@ export const redmineCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["textile"], writePreserves: ["paragraph"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: redmine-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: true,
   inbox: false,

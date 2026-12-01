@@ -257,8 +257,11 @@ export type RemoteIssue = {
 
 // ---------- Paging ----------
 
-/** Which incremental stream a checkpoint or page token belongs to. */
-export type Stream = "issues" | "worklogs" | "entries" | "inbox";
+/** Which incremental stream a checkpoint or page token belongs to ("follow": a followed container's feed, one container per checkpoint). */
+export type Stream = "issues" | "worklogs" | "entries" | "inbox" | "follow";
+
+/** A container feed's first read: its open issues, and those closed within these many days (older ones never). */
+export const FEED_FIRST_READ_CLOSED_DAYS = 30;
 
 /** Where a pass stopped: opaque outside its adapter, bound to provider, connection, stream and format (core/checkpoint.ts). */
 export type Checkpoint = string & { readonly __checkpoint: unique symbol };
@@ -741,6 +744,20 @@ export interface TrackerProvider<
   /** Present when capabilities.containers: every container the account can see (a bucket can pick one with no issue yet). */
   containers?(x: CallContext<T, O>): Promise<ContainerRef[]>;
 
+  /**
+   * Present when capabilities.containerFeed: one container's issues, whoever they belong to, a page at a
+   * time (a followed project). From no checkpoint: its open issues and those closed within
+   * FEED_FIRST_READ_CLOSED_DAYS days, never older closed ones; from a checkpoint: every issue of it created
+   * or changed since, closed ones included. Its checkpoints and page tokens belong to the "follow" stream
+   * and to this one container (core/checkpoint.ts, encodeFeedCheckpoint): another container's is
+   * invalidCheckpoint. Reads only, never writes to the service (it runs on read-only connections too).
+   */
+  containerFeed?(
+    x: CallContext<T, O>,
+    container: ContainerHint,
+    q: PageQuery
+  ): Promise<Page<RemoteIssue, ReportedIssueGone>>;
+
   /** Present as capabilities.manage says. Each change gives the issue back as it now is (null: read it again). */
   manage?: {
     /** manage.assign: who can be assigned in a container */
@@ -960,6 +977,7 @@ export type TrackerShape = {
   comments?: { list: Op; add?: Op };
   description?: Op;
   containers?: Op;
+  containerFeed?: Op;
   manage?: {
     assignable?: Op;
     assign?: Op;

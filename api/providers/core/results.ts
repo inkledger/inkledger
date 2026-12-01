@@ -4,7 +4,7 @@
 // "incompatible", never as data the engine would store.
 import type { EntryCapabilities, TrackerCapabilities } from "@contracts/providers";
 import { ProviderError } from "./errors";
-import type { ActiveWorkflowSource, FindResult, Page, PageQuery, RemoteWorklog, ReportedEntryGone, ReportedIssueGone, TrackerProbe } from "../types";
+import { FEED_FIRST_READ_CLOSED_DAYS, type ActiveWorkflowSource, type ContainerHint, type FindResult, type Page, type PageQuery, type RemoteIssue, type RemoteWorklog, type ReportedEntryGone, type ReportedIssueGone, type TrackerProbe } from "../types";
 
 export class IncompatibleResultError extends ProviderError {
   constructor(message: string) {
@@ -53,6 +53,27 @@ export function checkIssuePage(c: TrackerCapabilities, q: PageQuery, p: Page<unk
   for (const g of p.gone) {
     const ok = g.reason === "transferred" ? c.sync.gone.transfer === "withSuccessor" : c.sync.gone[g.reason];
     if (!ok) fail(`gone "${g.reason}" not declared`);
+  }
+}
+
+/**
+ * A page of a container's feed: only that container's issues, departures as declared, a checkpoint with the
+ * last page (a feed always has one), and on a first read no issue closed before FEED_FIRST_READ_CLOSED_DAYS
+ * (judged by its status change, else its last change, when the service says either).
+ */
+export function checkFeedPage(c: TrackerCapabilities, container: ContainerHint, q: PageQuery, p: Page<RemoteIssue, ReportedIssueGone>, now = Date.now()): void {
+  for (const i of p.items) if (i.container.remoteId !== container.remoteId) fail(`a feed of ${container.key} gave ${i.key}, of ${i.container.key}`);
+  if (p.last && p.checkpoint === null) fail("the last page of a container feed has no checkpoint");
+  for (const g of p.gone) {
+    const ok = g.reason === "transferred" ? c.sync.gone.transfer === "withSuccessor" : c.sync.gone[g.reason];
+    if (!ok) fail(`gone "${g.reason}" not declared`);
+  }
+  if (q.since !== null) return;
+  const oldest = now - (FEED_FIRST_READ_CLOSED_DAYS + 1) * 86_400_000;
+  for (const i of p.items) {
+    if (i.status.category !== "done" && i.status.category !== "cancelled") continue;
+    const at = i.statusChangedAt ?? i.updatedAt;
+    if (at != null && at < oldest) fail(`a first read gave ${i.key}, closed before the last ${FEED_FIRST_READ_CLOSED_DAYS} days`);
   }
 }
 

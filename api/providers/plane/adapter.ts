@@ -65,6 +65,8 @@ export const planeCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["html"], writePreserves: ["paragraph"], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: plane-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: false,
   inbox: false,

@@ -87,6 +87,7 @@ function trackerProblems(p: TrackerShape): Problems {
   op(out, "comments.add", cm.add, c.comments.mode === "readWrite");
   op(out, "description", p.description, c.description);
   op(out, "containers", p.containers, c.containers);
+  op(out, "containerFeed", p.containerFeed, c.containerFeed);
   if (c.manage.types && !c.manage.create) out.push("manage.types needs manage.create");
   const mg = group(out, "manage", p.manage, c.manage.assign || c.manage.labels || c.manage.create || c.manage.edit);
   op(out, "manage.assignable", mg.assignable, c.manage.assign);
@@ -218,6 +219,7 @@ export function trackerProbeExceeds(d: TrackerCapabilities, probe: TrackerProbe)
   }
   flag(out, "description", d.description, e.description);
   flag(out, "containers", d.containers, e.containers);
+  flag(out, "containerFeed", d.containerFeed, e.containerFeed);
   for (const k of ["assign", "labels", "create", "edit", "types"] as const) flag(out, `manage.${k}`, d.manage[k], e.manage[k]);
   flag(out, "watch", d.watch, e.watch);
   flag(out, "inbox", d.inbox, e.inbox);

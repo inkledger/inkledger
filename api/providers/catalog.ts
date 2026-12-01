@@ -6,6 +6,7 @@
 // still to verify are marked (verify: <id>), each id a row of the spikes
 // table in docs/dev/spikes.md (catalogMatrix.test.ts holds the two together).
 // A marked value is always the conservative one; the spike may promote it.
+// containerFeed (following a project) is marked in each adapter: false until its own spike or wave lands.
 import type { TimeSinkCapabilities, TimeSinkTraits, TimeSinkType, TrackerCapabilities, TrackerTraits, TrackerType } from "@contracts/providers";
 import { jiraCapabilities, jiraTraits } from "./jira/adapter";
 import { githubCapabilities, githubTraits } from "./github/adapter";

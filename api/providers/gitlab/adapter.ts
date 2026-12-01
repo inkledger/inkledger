@@ -71,6 +71,8 @@ export const gitlabCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["glfm"], writePreserves: [...MD], idempotency: "local" },
   description: true,
   containers: false,
+  // Following a project: not yet (verify: gitlab-container-feed)
+  containerFeed: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
