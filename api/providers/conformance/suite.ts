@@ -56,6 +56,8 @@ type TrackerSetup<T extends TrackerType, O> = {
   writable: boolean;
   /** A URL of that issue, as someone would paste it */
   url?: string;
+  /** Issues of that issue's container closed lately and long ago (the feed's first read takes only the first), where the service can show them */
+  feed?: { closedLately?: string; closedLongAgo?: string };
 };
 
 export function trackerConformance<T extends TrackerType, O>(name: string, setup: () => Promise<TrackerSetup<T, O>>) {
@@ -123,6 +125,40 @@ export function trackerConformance<T extends TrackerType, O>(name: string, setup
       if (b.worklogs?.changed) expect(await kindOf(b.worklogs.changed(meta(), { since: mine, page: null })), "an issues checkpoint on the worklogs stream").toBe("invalidCheckpoint");
       const first = await b.listChanged(meta(), { since: null, page: null });
       if (!first.last) expect(await kindOf(b.listChanged(meta(), { since: mine, page: first.next })), "a page of another pass").toBe("invalidCheckpoint");
+    });
+
+    it("follows a container read only: its open issues and those closed lately first, then only what changed; another container's checkpoint refused", async () => {
+      const { b, key, conn, provider, feed } = await bound();
+      if (!b.capabilities.containerFeed) {
+        expect(b.containerFeed).toBeUndefined();
+        return;
+      }
+      const found = await b.findIssue(meta(), { key });
+      if (found.kind !== "found") throw new Error("no issue");
+      const container = { remoteId: found.issue.container.remoteId, key: found.issue.container.key };
+      // Bound without writes: a feed that tried one would fail.
+      const ro = bindTracker(provider, { ...conn, writable: false });
+      const first = await readPass((q) => ro.containerFeed!(meta(), container, q), null);
+      const keys = first.items.map((i) => i.key);
+      expect(keys).toContain(key);
+      expect(new Set(first.items.map((i) => i.remoteId)).size, "no item twice in a pass").toBe(first.items.length);
+      for (const i of first.items) {
+        expect(i.container.remoteId).toBe(container.remoteId);
+        expect(STATUS_CATEGORIES).toContain(i.status.category);
+      }
+      if (feed?.closedLately) expect(keys, "closed lately: on the first read").toContain(feed.closedLately);
+      if (feed?.closedLongAgo) expect(keys, "closed long ago: never on the first read").not.toContain(feed.closedLongAgo);
+      expect(first.checkpoint).not.toBeNull();
+      const since = await readPass((q) => ro.containerFeed!(meta(), container, q), first.checkpoint);
+      expect(since.items.length).toBeLessThanOrEqual(first.items.length);
+      // Another container's checkpoint, the issues stream's, garbage: all refused.
+      const elsewhere = { remoteId: `${container.remoteId}-other`, key: `${container.key}-other` };
+      expect(await kindOf(ro.containerFeed!(meta(), elsewhere, { since: first.checkpoint, page: null }))).toBe("invalidCheckpoint");
+      expect(await kindOf(ro.containerFeed!(meta(), container, { since: "garbage" as Checkpoint, page: null }))).toBe("invalidCheckpoint");
+      if (b.capabilities.sync.issueCheckpoints) {
+        const mine = (await readPass((q) => b.listChanged(meta(), q), null)).checkpoint;
+        expect(await kindOf(ro.containerFeed!(meta(), container, { since: mine, page: null })), "an issues checkpoint on the follow stream").toBe("invalidCheckpoint");
+      }
     });
 
     it("finds an issue by reference, by key and by link; none for an unknown key", async () => {
