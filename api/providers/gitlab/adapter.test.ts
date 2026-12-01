@@ -42,8 +42,34 @@ function simulated(o: { apiBase?: string; options?: unknown; token?: string; ver
 }
 
 trackerConformance("gitlab (simulated)", async () => {
-  const { conn } = simulated();
-  return { provider: gitlabProvider, conn, key: "acme/web#1", writable: true, url: "https://gitlab.com/acme/web/-/issues/1" };
+  const { conn, sim } = simulated();
+  // Closed by someone: one now, one long before a feed's first read looks.
+  const lately = sim.add("acme/web", "Closed today", { assignee: 78 });
+  sim.outside.close(lately);
+  const longAgo = sim.add("acme/web", "Closed long ago", { assignee: 78 });
+  const old = Date.now() - 60 * 86_400_000;
+  Object.assign(longAgo, { state: "closed", closed: old, updated: old });
+  return { provider: gitlabProvider, conn, key: "acme/web#1", writable: true, url: "https://gitlab.com/acme/web/-/issues/1", feed: { closedLately: `acme/web#${lately.iid}`, closedLongAgo: `acme/web#${longAgo.iid}` } };
+});
+
+describe("gitlab: following a project", () => {
+  it("lists the projects the user is a member of, by id, with their path as key", async () => {
+    const { b } = simulated();
+    expect((await b.containers!(meta())).map((c) => [c.key, c.kind])).toEqual([
+      ["acme/web", "project"],
+      ["acme/platform/api", "project"],
+    ]);
+  });
+
+  it("reads anyone's issues of the project by its id, then what changed since", async () => {
+    const { b, sim } = simulated();
+    const [web] = await b.containers!(meta());
+    const first = await readPass((q) => b.containerFeed!(meta(), web, q), null);
+    expect(first.items.map((i) => i.title)).toEqual(["Login fails on Safari", "Export to CSV", "Anna's", "Delegated"]);
+    sim.outside.close(sim.issues[3]);
+    const next = await readPass((q) => b.containerFeed!(meta(), web, q), first.checkpoint);
+    expect(next.items.map((i) => [i.title, i.status.category])).toEqual([["Anna's", "done"]]);
+  });
 });
 
 trackerConformance("gitlab (simulated, scoped label workflow)", async () => {

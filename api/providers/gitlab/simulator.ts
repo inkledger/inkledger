@@ -316,6 +316,29 @@ export function gitlabSimulator(
       return paged(list, shown);
     }
 
+    // The projects the user is a member of (those it can reach), oldest first.
+    if (path === "/projects" && method === "GET") {
+      const mine = [...projects.values()].filter((p) => p.access).sort((a, b) => a.id - b.id);
+      return paged(mine, (p) => ({ id: p.id, path_with_namespace: p.path, name: p.path.slice(p.path.lastIndexOf("/") + 1), avatar_url: null, namespace: { full_path: p.path.slice(0, p.path.lastIndexOf("/")) } }));
+    }
+
+    // One project's issues, anyone's: the same filters as /issues, no scope.
+    const inProject = /^\/projects\/([^/]+)\/issues$/.exec(path);
+    if (inProject && method === "GET") {
+      const p = projectOf(inProject[1]);
+      if (!p) return json({ message: "404 Project Not Found" }, 404);
+      const wanted = url.searchParams.get("state") ?? "all";
+      if (!["opened", "closed", "all"].includes(wanted)) return json({ error: "state does not have a valid value" }, 400);
+      const after = url.searchParams.get("updated_after");
+      const dir = url.searchParams.get("sort") === "desc" ? -1 : 1;
+      const list = issues
+        .filter((i) => i.projectId === p.id)
+        .filter((i) => wanted === "all" || i.state === wanted)
+        .filter((i) => !after || i.updated >= Date.parse(after))
+        .sort((a, b) => dir * (a.updated - b.updated || a.id - b.id));
+      return paged(list, shown);
+    }
+
     const m = /^\/projects\/([^/]+)\/issues\/(\d+)(?:\/(.+))?$/.exec(path);
     if (!m) return json({ message: `unmocked ${method} ${path}` }, 404);
     const p = projectOf(m[1]);

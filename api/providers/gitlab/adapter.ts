@@ -17,7 +17,9 @@ import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { utcDayOf } from "../core/time";
 import { pathUnderSite, FAN_OUT } from "../core/http";
-import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { keptOnFirstRead } from "../core/results";
+import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import {
   type ActiveWorkflowSource,
@@ -70,9 +72,10 @@ export const gitlabCapabilities: TrackerCapabilities = {
   query: null,
   comments: { mode: "readWrite", formats: ["glfm"], writePreserves: [...MD], idempotency: "local" },
   description: true,
-  containers: false,
-  // Following a project: not yet (verify: gitlab-container-feed)
-  containerFeed: false,
+  // The projects the user is a member of
+  containers: true,
+  // A project's issues, on a simulator so far (verify: gitlab-container-feed)
+  containerFeed: true,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
@@ -149,6 +152,10 @@ type Since = { at: number };
  */
 type IssuePage = { page: number; at: number; after?: string; seen?: string[]; per?: number; end?: number; back?: number };
 type TimelogPageAt = { after: string | null; from: string; to: string; username: string; at: number };
+
+/** Where a followed project's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
+type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
+type GitLabProject = { id: number; path_with_namespace: string; name: string; avatar_url?: string | null; namespace?: { full_path?: string } | null };
 
 /** Overlap read again at each pass: updates may land after the clock that stamps them. */
 const OVERLAP_MS = 60_000;
@@ -526,6 +533,29 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
       ...(perMinute > 0 ? { rateLimit: { perHour: Math.round(perMinute * 60), origin: "detected" as const } } : {}),
       verifiedAt: instant(Date.now()),
     };
+  },
+
+  async containers(x) {
+    const c = await credsOf(x);
+    const rows = await glPages<GitLabProject>(c, "/projects?membership=true&simple=true&archived=false&order_by=id&sort=asc", 20);
+    return rows.map((p) => ({ remoteId: String(p.id), key: p.path_with_namespace, name: p.name, kind: "project" as const, avatarUrl: p.avatar_url ?? null, group: p.namespace?.full_path ?? p.path_with_namespace.split("/").slice(0, -1).join("/") }));
+  },
+
+  async containerFeed(x, container, q) {
+    const c = await credsOf(x);
+    const shape = shapeOf(x);
+    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
+    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
+    const p = new URLSearchParams({ state: at.phase === "open" ? "opened" : at.phase === "closed" ? "closed" : "all", order_by: "updated_at", sort: "asc", per_page: "100", page: String(at.page) });
+    if (at.phase === "closed") p.set("updated_after", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
+    if (at.phase === "changed" && since !== null) p.set("updated_after", new Date(since).toISOString());
+    // The project by its id: the hint's path may be stale, the id never.
+    const r = await gl<GitLabIssue[]>(c, `/projects/${encodeURIComponent(container.remoteId)}/issues?${p.toString()}`);
+    const items = (r?.data ?? []).map((i) => toRemoteIssue(shape, i)).filter((i) => at.phase !== "closed" || keptOnFirstRead(i, at.at));
+    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
+    if (r?.next) return next({ ...at, page: at.page + 1 });
+    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
+    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
   },
 
   async listChanged(x, q) {
