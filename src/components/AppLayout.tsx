@@ -189,7 +189,7 @@ function RailTip({
 const ROW =
   "relative flex h-8 w-full shrink-0 items-center gap-3 [@media(max-height:820px)]:h-7 rounded-md pl-[21px] pr-2 text-body-sm font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring";
 const ICON = "h-[18px] w-[18px] shrink-0";
-/** The sidebar's quick actions in its foot, the toggle last. */
+/** The sidebar's quick actions in its foot, the toggle leading the bottom row (it never moves). */
 const SIDEBAR_QUICK: ReadonlySet<string> = new Set(["shell.theme", "shell.screensaver", "shell.sync", "shell.sidebar"]);
 const labelClass = (collapsed: boolean) => cn("min-w-0 truncate", collapsed && "sr-only");
 
@@ -527,16 +527,18 @@ function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
   const actionPlacements = placementsIn("shell.actions");
   const placedRow = (anchorId: string) => actionPlacements.some(placement => placement.anchorId === anchorId);
   /**
-   * Theme, screensaver and sync as quick tiles in the foot, with the sidebar's toggle last: one row open, a
-   * 2×2 block closed. Same order and same place in both states; the toggle is always the last control.
+   * Theme, screensaver and sync as quick tiles in the foot, with the sidebar's toggle at the start of the
+   * bottom row: one row open, a 2×2 block closed, and the toggle on the same pixel in both states (the
+   * pointer that folds the rail unfolds it without moving: docs/design-system.md §4.7).
    */
   const quickPlacements = actionPlacements.filter(placement => SIDEBAR_QUICK.has(placement.anchorId));
   const QUICK = cn(
     "relative flex items-center justify-center rounded-md text-muted-foreground outline-clear transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
     // Open: a finger's 44 px on touch screens, the look unchanged, with room between the tiles so no
-    // tile's area covers its neighbour. Closed (the 2×2 block), the 28 px tiles meet WCAG's 24 px as they are.
+    // tile's area covers its neighbour. Closed (the 2×2 block), the tiles meet WCAG's 24 px as they are.
+    // One size in both states, so the toggle's box is the same open and closed.
     !collapsed && "coarse:after:absolute coarse:after:left-1/2 coarse:after:top-1/2 coarse:after:size-touch coarse:after:-translate-x-1/2 coarse:after:-translate-y-1/2 coarse:after:content-['']",
-    collapsed ? "size-7" : "size-8"
+    "size-7"
   );
   const quick = (anchorId: string) => {
     let content: React.ReactNode = null;
@@ -607,7 +609,7 @@ function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
         <ModuleSlot id="sidebar-footer" />
       )}
       {/* The foot, the same order open and closed: "Now" (the timer, or Start timer when none runs), then
-          under a hairline the account, then the quick tiles with the sidebar's toggle last. */}
+          under a hairline the account, then the quick tiles, the sidebar's toggle leading the bottom row. */}
       <div className="flex shrink-0 flex-col gap-2" data-workspace-area="shell.actions">
         <SidebarNow
           collapsed={collapsed}
@@ -617,11 +619,21 @@ function SidebarContent({ collapsed = false }: { collapsed?: boolean }) {
         <div className="grid gap-1 border-t pt-2">
           {placedRow("shell.account") && renderActionAnchor("shell.account")}
           {(services.length > 0 || toggleTile) && (
-            // Theme, screensaver, sync, then the toggle: one row open; closed a 2×2 block, the toggle last.
-            <div className={cn(collapsed ? "mx-auto grid grid-cols-2 gap-0.5" : "flex items-center gap-0.5 pl-1.5 coarse:gap-3.5")}>
-              {services}
-              {!collapsed && <span className="flex-1" />}
-              {toggleTile}
+            // Open: the toggle, then theme, screensaver, sync on one row. Closed: a 2×2 block with the toggle
+            // at the start of its bottom row. Same left edge and tile size in both, so the toggle never moves.
+            <div className={cn("pl-1.5", collapsed ? "grid w-max grid-cols-2 gap-0.5" : "flex items-center gap-0.5 coarse:gap-3.5")}>
+              {collapsed ? (
+                <>
+                  {services.slice(0, 2)}
+                  {toggleTile}
+                  {services.slice(2)}
+                </>
+              ) : (
+                <>
+                  {toggleTile}
+                  {services}
+                </>
+              )}
             </div>
           )}
         </div>

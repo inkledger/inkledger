@@ -239,7 +239,7 @@ Controls made of parts read as one control when the parts are separated by a sma
 ### 4.7 App shell
 
 Five details decide whether the shell feels made of one piece. They respect §7's sidebar rules (toggle at the bottom, brand always visible, never scrolls, the same open and closed).
-1. **The toggle stays put.** It opens and closes the sidebar from one place, so the pointer never moves between the two states (0 px). Known gap: open, the toggle ends the quick row, closed the 2×2 block, so it moves between them; the fix is a decision on the foot's layout under §7's rules.
+1. **The toggle stays put.** It opens and closes the sidebar from one place, so the pointer never moves between the two states (0 px): it leads the foot's bottom row, one tile size and one left edge open and closed (`e2e/sidebar-toggle.test.mjs`, both densities).
 2. **The brand joins the toggle's layer.** The mark sits in the same place open and closed; open, it is the sidebar's header. It never jumps.
 3. **Corners line up.** A tab, its concave joint and the panel share one radius (`tab-joined`, the panel's `rounded-lg`); where a tab nears the panel's corner the curves shrink until the edges meet, never two arcs that overlap.
 4. **Tabs scroll in their row.** Tabs that do not fit scroll inside the row (never the page), with a button on each side that has more, laid over the row's edge so no tab moves for it (the desk's phone tabs).
@@ -365,7 +365,7 @@ Before writing a component, look in `src/components/app/` and `src/components/ui
   - From top to bottom: brand (always visible), search, notifications, the sections, favorites (the only part that shrinks), then the foot.
   - Sections: where the day is spent (Dashboard, Board, Issues, Desk, Timesheet) are rows; every other entry is a tile, icon over its whole name, 3 columns open and 2 closed, in the same order. Every entry stays inside the navigation block (FlowMap measures a click on the block it is drawn in).
   - Icon-only tiles are 28–32 px with a 44 px touch area (`coarse:after:size-touch`), a tooltip and an accessible name.
-  - Foot: "Now" (the timer card, with Start timer always its last line), a hairline, the account, then the quick tiles (theme, screensaver, sync) with the sidebar's toggle last.
+  - Foot: "Now" (the timer card, with Start timer always its last line), a hairline, the account, then the quick tiles (theme, screensaver, sync) with the sidebar's toggle at the start of the bottom row, on the same pixel open and closed (§4.7, `e2e/sidebar-toggle.test.mjs`).
   - Open, the timer card has every control on two lines (pause and stop by the time; move, discard and focus by the note). Closed, the ring opens a small player beside the rail with the same lines.
   - Open, the quick tiles are one row; closed, a 2×2 block. No feature leaves the sidebar to save room, and no control is shown on hover only.
   - Checked at 700–1000 px high, open and closed.
