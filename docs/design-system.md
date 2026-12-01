@@ -13,7 +13,7 @@ A printable version with live colour swatches and the type scale is in `docs/des
 | You are… | Read | Then |
 | --- | --- | --- |
 | Building a new page | §2, §5, §6, §8 | Copy `src/pages/Dashboard.tsx`'s structure |
-| Adding a component | §3, §4, §6, §7 | Check §12 before you open a PR |
+| Adding a component | §3, §4 (with §4.5), §6, §7 | Check §12 before you open a PR |
 | Changing colours or type | §3 and the token sources | Run `pnpm theme:tokens`, `pnpm lint`, the e2e |
 | An AI agent | All of it, §11 first | Never invent a token, size or colour |
 
@@ -106,7 +106,7 @@ Data marks stay pastel and tone on tone (§2), one rule per kind of chart:
 
 ---
 
-## 4. Type, density and spacing
+## 4. Type, density, spacing and geometry
 
 ### 4.1 Fonts
 
@@ -143,7 +143,60 @@ Every size is in rem, so density scales the root: compact is 14 px (the default)
 - **Radius.** It comes from `--radius` (0.5 rem):
   - `rounded-sm`, `md`, `lg`, `xl` and `2xl` only;
   - `rounded-3xl` and arbitrary radii are refused.
-  - Cards use `rounded-lg`; fields and buttons use `rounded-md`.
+  - The page panel and dialogs use `rounded-2xl`; cards (`ItemCard`, `ListRow` cards) and popovers `rounded-xl`; groups of controls `rounded-lg`; fields and buttons `rounded-md`; chips `rounded-sm`.
+  - What sits inside a rounded box takes its radius from it (§4.5), not from this list.
+
+### 4.5 Geometry
+
+A few measured rules decide whether nested shapes, padded labels and icons look made with care or "slightly off". They are formulas over the tokens above, so they hold in both densities and every look; `e2e/geometry.test.mjs` measures them on the main pages (all looks, both densities, 1440 and 390 px) and fails on a pair out of tolerance. Implement each formula **once**, as the variables and utilities named here in `src/index.css`, and use them in the primitives (`Button`, `Chip`, `ToggleChip`, `SegmentedControl`, `Tabs`, menus, `Dialog`); a page never solves geometry on its own.
+
+**The numbers, per density** (rem tokens on a 14 px or 16 px root; `--radius` is 0.5 rem):
+
+| Token | rem | Compact | Comfortable | Typical use |
+| --- | --- | --- | --- | --- |
+| `rounded-xs` | 0.1875 | 2.6 px | 3 px | The floor for anything nested |
+| `rounded-sm` | 0.25 | 3.5 px | 4 px | Chips, menu items |
+| `rounded-md` | 0.375 | 5.25 px | 6 px | Buttons, fields |
+| `rounded-lg` | 0.5 | 7 px | 8 px | Groups of controls (segmented, ‹ Today ›) |
+| `rounded-xl` | 0.625 | 8.75 px | 10 px | Cards (`ItemCard`, `ListRow` cards), popovers |
+| `rounded-2xl` | 0.75 | 10.5 px | 12 px | The page panel, dialogs |
+| `--control-h` | 2.25, even px | 32 px | 36 px | A control's height in a row |
+| `text-body-sm` line / cap | 1.45 / 0.727 em | 17.8 / 8.9 px | 20.3 / 10.2 px | Most UI text |
+
+**Units.** `1lh` is the element's line height and `1cap` the height of its capital letters (Inter: 0.727 em). Both resolve on the element that uses them, so one formula works at every size. `--cap` is `1cap` where the engine has it and `0.727em` elsewhere (an `@supports (height: 1cap)` guard, as `--control-h`'s `round()` has; WebKit before 17.2 lacks `cap`). Variables that hold a formula are read where they are used, so `em`, `lh` and `cap` follow the element's own font.
+
+**1. Concentric radii.** A rounded box inside a rounded box shares its corner's centre: the inner radius is the outer one minus what lies between the two edges.
+- Inner radius = outer radius − outer border − gap (the padding or inset between the inner edge of the border and the inner box).
+- Never under a floor: half the outer radius, and never under `rounded-xs`.
+- **The exception:** when the gap is as large as the outer radius or larger, the curves no longer face each other and the inner box keeps its own radius (a button in a `p-5` panel stays `rounded-md`). So the curve is: concentric while the gap is small, then the floor, then the element's own radius.
+- In CSS: the outer box declares `nest` (it sets `--nest-r`, its radius, and `--nest-inset`, its border plus padding); the inner box takes `rounded-nested`: `border-radius: max(var(--radius-xs), var(--nest-r) / 2, var(--nest-r) - var(--nest-inset))`. The result falls between the scale's steps on purpose, which is why it is a utility and never a `rounded-[…]` (the lint refuses those).
+- A pill in a pill (`rounded-full` in `rounded-full`) with an even inset is concentric by itself: its used radius is half its height.
+- Here: the segmented control (`rounded-lg`, 1 px border, 2 px inset) gives its chosen option 7 − 3 = 4 px compact, 5 px comfortable, not `rounded-md`. A menu (`rounded-xl`, 1 px border, `p-1`) gives its items 8.75 − 4.5 = 4.25 px. The dialog's close button, 0.75 rem from a `rounded-2xl` corner, is past the floor: half the dialog's radius. A field with a button inside (an adornment) inset by 2 px gives it 5.25 − 3 = 2.25 px, so the floor, `rounded-xs`.
+
+| Do | Don't |
+| --- | --- |
+| `nest` on the group, `rounded-nested` on what sits in its corners | The same radius on the box and on what is inside it (the inner looks fat at the corner) |
+| Its own radius past the exception (gap ≥ outer radius) | An inner radius larger than the outer one |
+| One inset on every side of a nested pill | "The nearest token" picked by eye per page |
+
+**2. A pill with an icon.** On a pill (`rounded-full`), a leading icon sits in a circle concentric with the pill's end: the icon box is `1lh` square and its `margin-inline-start` is `py − px` (negative), so its edge is `py` from the pill's edge on three sides. The text's end needs more room than a straight edge, because the curve takes area away: add `r × (1 − π/4)` (about 0.215 × the radius, `--pill-end`) to the end padding, so the space reads equal on both sides. Tune the gap between icon and text so the two spaces read the same; never a fixed `gap-2` copied from a square button.
+
+**3. Button and chip padding.** The space above a capital letter and the space at the sides look equal only when the side padding is larger than the top one by the line's half-leading: `px = py + (1lh − 1cap) / 2` (`--optical-x` is `(1lh − var(--cap)) / 2`).
+- Our controls have a fixed height (`h-control`, `h-8`…, guarded by `e2e/header-align.test.mjs`), so height is the invariant, not `py`: `px = (h − 2 × border − 1cap) / 2`. The `pad-optical` utility reads `--h` (the size's height token) and `--bw` (its border) and sets `padding-inline` from them.
+- An icon inside: it sits as far from the edge as from the top and bottom, `margin-inline-start = (h − 2 × border − icon) / 2 − px` (for a `1lh` icon this is the `py − px` of a free-height button). The gap to the text is the text's own `px` minus the icon's side bearing, never more than `px`.
+- An icon-only button stays square with its icon centred (`size-control`, `icon`, `icon-sm`).
+- Chips and badges (`h-5`, `text-caption`) follow the same formula at their own height; a count pill with digits only uses the pill rule (2). A key cap (`Kbd`) is a glyph, square and centred, not a padded label.
+
+**4. An icon beside text that may wrap.** Align the icon to the **first line**, never to the block: the row is `items-start` and the icon has `margin-block: (1lh − size) / 2` (`icon-first-line`), so it stays on the first line at every width, size and density. A box holding it (an alert, a toast, a notification row, a callout) pads with `px = py + (1lh − 1cap) / 2` so the space around the text is optically equal on every side. When an icon must look centred on the cap height rather than the line (a small dot, a status mark), `margin-inline: (1cap − size) / 2`. `items-center` is right only for a row whose text never wraps (a button, a tab).
+
+**5. Tabs and their close buttons.**
+- The target that selects is large (the whole tab); the target that closes is small, at the tab's end, and **stable**: drawn at rest (in `muted-foreground`, full strength on hover or focus of the tab), never appearing under the pointer. A × that appears on hover lands under a pointer arriving to select and closes the tab by accident. This is the app's rule for every control: nothing on hover only (§7, §8).
+- The close target is `size-target` (24 px) with `coarse:after:size-touch` (44 px on a touch screen), outside the select target (its own button, not nested in the tab's button), and closing never moves the label of another tab under the pointer before the pointer leaves the strip.
+- Underline tabs (`Tabs`, the desk's tab strip) stay underlines. A tab that sits **on** its panel (the Board's lanes) merges with it: the chosen tab takes the panel's fill and border with no line between them, and the joint is a pair of inverted (concave) corners whose radius is the panel's own radius (`tab-joined`); the tab's top corners use the same radius. The overflow arrows of a scrolling strip use the same radius.
+
+**6. Targets.** Geometry never shrinks a target: a control is at least `size-target` (24 px) on a mouse and 44 px on a touch screen (`coarse:after:size-touch`, no layout change), whatever its padding formula gives (`e2e/touch-targets.test.mjs`).
+
+**What the e2e measures** (`e2e/geometry.test.mjs`, tolerance 1 px, or 1.5 px where a radius is fractional): every rounded box with an edge of its own (a fill or a border) inside a rounded box with one, at a corner where both gaps are smaller than the outer radius; the side padding of buttons, chips, toggle chips, segmented options and tabs with text against `(h − 2 × border − 1cap) / 2`; the distance of a leading icon from the edge against its distance from the top; icons beside wrapping text against the first line's centre; and controls drawn at `opacity: 0` or `visibility: hidden` at rest inside a visible row (hover-only).
 
 ---
 
@@ -376,6 +429,7 @@ Do:
   - If a value is missing, say so; do not invent one.
 - Reuse the components in §6.1.
 - Mark every standing box with `surface()`.
+- Take nested radii, padding and icon offsets from the geometry utilities (§4.5): `rounded-nested` inside a `nest`, `pad-optical`, `icon-first-line`, `tab-joined`.
 - Give long text `[overflow-wrap:anywhere]` and its grid tracks `minmax(0,1fr)`.
 - Add English and Italian keys together.
 - Check light and dark, at 320 px and on desktop.
@@ -387,6 +441,7 @@ Never:
 - Hover animations, gradients, glassmorphism or decorative covers.
 - A global `overflow-x-hidden`, `!important`, or inline `style` for colours or sizes.
 - A page, pane or dialog with its own look.
+- The same radius on a box and on what sits in its corners, a padding picked by eye on a control, an icon centred on text that can wrap, or a close (or any) control shown on hover only.
 - Text that is not an i18n key.
 - Silencing the lint without a `design-ok` comment explaining the reviewed exception.
 
@@ -399,6 +454,7 @@ Never:
 - [ ] Light and dark both look right.
 - [ ] Compact and comfortable density both look right.
 - [ ] At 320 px: nothing overflows, controls wrap, touch targets are 44 px.
+- [ ] Geometry (§4.5): nested corners concentric (or past the exception), control padding optical, icons on the first line, no hover-only control; `e2e/geometry.test.mjs` passes.
 - [ ] Loading, empty, error and busy states exist and are announced.
 - [ ] Keyboard only: reachable, visible focus, Esc closes, no traps.
 - [ ] English and Italian keys added; `pnpm parity:update` run.
