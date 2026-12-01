@@ -62,27 +62,39 @@ export function FollowSettings() {
   );
 }
 
-/** One tracker's projects to pick from (as the tracker lists them), saved together. */
+/** One tracker's projects to pick from (as the tracker lists them): each change saved at once, like the rest of Settings, with Undo. */
 function TrackerProjects({ connectionId, name }: { connectionId: number; name: string }) {
   const utils = trpc.useUtils();
   const options = trpc.follows.options.useQuery({ connectionId });
-  // The user's picks over what is followed now (none made: as followed).
-  const [edited, setPicked] = useState<Set<string> | null>(null);
-  const picked = edited ?? (options.data ? new Set(options.data.containers.filter((c) => c.followed).map((c) => c.remoteId)) : null);
+  // What was just asked for, shown until the server's answer says it (no checkbox jumps back meanwhile).
+  const [asked, setAsked] = useState<Set<string> | null>(null);
+  const followed = new Set((options.data?.containers ?? []).filter((c) => c.followed).map((c) => c.remoteId));
+  const picked = asked ?? followed;
   const save = trpc.follows.set.useMutation({
-    onSuccess: async () => {
-      toast.success(t("pages.notifications.followed.saved", { name }));
-      setPicked(null);
+    onSettled: async () => {
       await Promise.all([utils.follows.list.invalidate(), utils.follows.options.invalidate({ connectionId })]);
+      setAsked(null);
     },
     onError: (e) => toastError(e),
   });
+  const apply = (next: Set<string>, before: Set<string> | null) => {
+    setAsked(next);
+    save.mutate(
+      { connectionId, remoteIds: [...next] },
+      {
+        onSuccess: () =>
+          toast.success(t("pages.notifications.followed.saved", { name }), {
+            id: `follow-saved-${connectionId}`,
+            action: before ? { label: t("pages.notifications.followed.undo"), onClick: () => apply(before, null) } : undefined,
+          }),
+      },
+    );
+  };
   if (options.isPending) return <Skeleton className="h-16" aria-hidden />;
   if (options.error) return <ErrorState message={errorText(options.error)} onRetry={() => void options.refetch()} />;
   const max = FOLLOW_LIMITS.projectsPerConnection;
-  const changed = picked !== null && (picked.size !== options.data.containers.filter((c) => c.followed).length || options.data.containers.some((c) => c.followed !== picked.has(c.remoteId)));
   return (
-    <fieldset className="grid gap-2">
+    <fieldset className="grid gap-2" aria-busy={save.isPending || undefined}>
       <legend className="mb-1 text-body-sm font-medium">{t("pages.notifications.followed.pick", { name })}</legend>
       {!options.data.available ? (
         <p className="text-caption text-muted-foreground">{t("pages.notifications.followed.notAvailable", { provider: options.data.provider })}</p>
@@ -94,13 +106,13 @@ function TrackerProjects({ connectionId, name }: { connectionId: number; name: s
             {options.data.containers.map((c) => (
               <label key={c.remoteId} className="flex min-h-target min-w-0 items-center gap-2 text-body-sm">
                 <Checkbox
-                  checked={picked?.has(c.remoteId) ?? false}
-                  disabled={!picked?.has(c.remoteId) && (picked?.size ?? 0) >= max}
+                  checked={picked.has(c.remoteId)}
+                  disabled={save.isPending || (!picked.has(c.remoteId) && picked.size >= max)}
                   onCheckedChange={(on) => {
                     const next = new Set(picked);
                     if (on === true) next.add(c.remoteId);
                     else next.delete(c.remoteId);
-                    setPicked(next);
+                    apply(next, new Set(picked));
                   }}
                 />
                 <span className="truncate">{c.key}</span>
@@ -108,12 +120,7 @@ function TrackerProjects({ connectionId, name }: { connectionId: number; name: s
               </label>
             ))}
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" disabled={!changed || save.isPending} onClick={() => picked && save.mutate({ connectionId, remoteIds: [...picked] })}>
-              {t("common.save")}
-            </Button>
-            <span className="text-caption text-muted-foreground">{t("pages.notifications.followed.limit", { max })}</span>
-          </div>
+          <p className="text-caption text-muted-foreground">{t("pages.notifications.followed.limit", { max })}</p>
         </>
       )}
     </fieldset>
