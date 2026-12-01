@@ -114,12 +114,38 @@ test("watching an issue in inkledger from its page: local only, pressed once don
     assert.equal((await db.q("SELECT followed FROM issues WHERE key = 'DEMO-101'"))[0].followed, 1);
   }));
 
-test("following on a phone: the areas side by side as the Board's, the lanes on top", { timeout: 180_000 }, () =>
-  withApp({ viewport: { width: 390, height: 844 }, seed: seeded }, async ({ page, base }) => {
-    await page.goto(base + "/notifications?tab=followed");
-    const main = page.getByRole("main");
-    await main.getByRole("region", { name: "Active", exact: true }).waitFor();
-    await atRest(page);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    assert.equal(overflow, 0, "the page itself never scrolls sideways");
+for (const [width, lang] of [[390, "en"], [320, "en"], [320, "it"]]) {
+  test(`following on a phone (${width}px, ${lang}): the four tabs on one row, the areas side by side as the Board's`, { timeout: 180_000 }, () =>
+    withApp({ viewport: { width, height: 844 }, seed: seeded }, async ({ page, base }) => {
+      if (lang === "it") await page.addInitScript(() => localStorage.setItem("ikl-locale", "it"));
+      await page.goto(base + "/notifications?tab=followed");
+      const main = page.getByRole("main");
+      await main.locator("[data-anchor-card]").first().waitFor();
+      await atRest(page);
+      const row = await main.getByRole("tablist").first().evaluate((el) => ({
+        tops: new Set([...el.querySelectorAll("[role=tab]")].map((t) => Math.round(t.getBoundingClientRect().top))).size,
+        cut: el.scrollWidth - el.clientWidth,
+      }));
+      assert.deepEqual(row, { tops: 1, cut: 0 }, "one row, nothing cut");
+      // A zero count isn't drawn on a phone, but still said in the tab's name.
+      await main.getByRole("tab", { name: lang === "it" ? /^Issue\s*0$/ : /^Issues\s*0$/ }).waitFor();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.equal(overflow, 0, "the page itself never scrolls sideways");
+    }));
+}
+
+test("Settings → Followed projects: a project picked is followed at once, no Save; Undo takes it back", { timeout: 180_000 }, () =>
+  withApp({ viewport: { width: 1440, height: 900 }, seed: async (db) => {
+    await seeded(db);
+    await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, 'p-NEW', 'NEW', 'New project', 1)");
+  } }, async ({ page, base, db }) => {
+    await page.goto(base + "/settings/notifications");
+    const group = page.getByRole("group", { name: "Projects of Jira" });
+    await group.getByRole("checkbox", { name: /NEW/ }).click();
+    await page.getByText("Followed projects of Jira saved").waitFor();
+    assert.equal(await group.getByRole("button", { name: "Save" }).count(), 0, "no Save button");
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM followed_projects WHERE container_remote_id = 'p-NEW'"))[0].n === 1, "followed at once");
+    await page.getByRole("button", { name: "Undo" }).click();
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM followed_projects WHERE container_remote_id = 'p-NEW'"))[0].n === 0, "taken back");
+    await group.getByRole("checkbox", { name: /NEW/, checked: false }).waitFor();
   }));

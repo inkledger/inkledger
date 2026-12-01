@@ -25,6 +25,7 @@ export function Tabs<T extends string>({
   label,
   idBase,
   className,
+  oneRow = false,
 }: {
   value: T;
   onChange: (value: T) => void;
@@ -33,13 +34,15 @@ export function Tabs<T extends string>({
   /** Ties each tab to its panel (aria-controls / aria-labelledby). */
   idBase: string;
   className?: string;
+  /** On a phone the tabs keep to one row: tighter, a zero count said but not drawn, and (big counts, a long language) scrolled inside the row, never the page. */
+  oneRow?: boolean;
 }) {
   const current = items.findIndex(item => item.value === value);
   return (
     <div
       role="tablist"
       aria-label={label}
-      className={cn("flex max-w-full flex-wrap items-end gap-1 border-b", className)}
+      className={cn("flex max-w-full items-end gap-1 border-b", oneRow ? "max-sm:flex-nowrap max-sm:gap-0 max-sm:overflow-x-auto max-sm:[scrollbar-width:none] sm:flex-wrap" : "flex-wrap", className)}
       onKeyDown={event => {
         const next = nextIndex(current, items.length, event);
         if (next === null) return;
@@ -64,13 +67,14 @@ export function Tabs<T extends string>({
             {...item.control}
             className={cn(
               "-mb-px inline-flex min-h-target items-center gap-1.5 border-b-2 px-3 py-1.5 text-body-sm font-medium outline-clear transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-              selected ? "border-primary-strong text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
+              selected ? "border-primary-strong text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+              oneRow && "max-sm:shrink-0 max-sm:gap-1 max-sm:px-1.5"
             )}
           >
             {item.label}
             {/* What a tab holds, said on the tab: a closed tab with something in it stands out (a soft badge). */}
             {item.count !== undefined && (
-              <span className={cn("rounded-full px-1.5 text-caption tabular", item.count > 0 ? "bg-primary-soft font-semibold text-primary-strong" : "text-muted-foreground")}>{item.count}</span>
+              <span className={cn("rounded-full px-1.5 text-caption tabular", item.count > 0 ? "bg-primary-soft font-semibold text-primary-strong" : "text-muted-foreground", oneRow && item.count === 0 && "max-sm:sr-only")}>{item.count}</span>
             )}
           </button>
         );

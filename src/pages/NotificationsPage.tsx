@@ -104,6 +104,7 @@ export default function NotificationsPage() {
         { value: "todos", label: t("pages.notifications.tabTodos"), count: todoCount },
         { value: "followed", label: t("pages.notifications.tabFollowed"), count: followedCount },
       ]}
+      oneRow
       className="-mx-2 border-b-0"
     />
   );
