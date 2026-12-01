@@ -638,9 +638,9 @@ export const ui: Shape<(typeof en)["ui"]> = {
     commit: "Messaggio di commit",
     hidden: "{key} nascosta",
     hiddenHint: "Resta sincronizzata: la ritrovi nel filtro Nascoste.",
-    following: "Ora segui {key}",
-    unfollowing: "Non segui più {key}",
-    followingHint: "La trovi nel filtro Seguite e ti arrivano le sue novità.",
+    watching: "Ora segui {key} su {provider}",
+    unwatching: "Non segui più {key} su {provider}",
+    watchingHint: "La trovi nel filtro Seguite su {provider} e ti arrivano le sue novità.",
     visible: "{key} di nuovo visibile",
   },
   pinboardFloat: {

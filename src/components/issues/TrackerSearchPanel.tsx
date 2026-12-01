@@ -57,10 +57,13 @@ export function TrackerSearchPanel({ initialQuery = "" }: { initialQuery?: strin
     },
     onError: e => toastError(e),
   });
+  /** The tracker an answer came from, by name ("Jira"), for "Watch on Jira". */
+  const trackerName = (connectionId: number | undefined) => trackers.find(c => c.id === connectionId)?.name ?? t("common.tracker");
   const watch = trpc.issues.watch.useMutation({
-    onSuccess: async r => {
-      toast.success(r.watching ? t("views.issues.search.nowWatching", { key: r.key }) : t("views.issues.search.noLongerWatching", { key: r.key }), {
-        description: r.watching ? t("views.issues.search.watchingHint") : undefined,
+    onSuccess: async (r, v) => {
+      const provider = trackerName(v.connectionId);
+      toast.success(r.watching ? t("views.issues.search.nowWatching", { key: r.key, provider }) : t("views.issues.search.noLongerWatching", { key: r.key, provider }), {
+        description: r.watching ? t("views.issues.search.watchingHint", { provider }) : undefined,
       });
       await refresh();
     },
@@ -163,12 +166,12 @@ export function TrackerSearchPanel({ initialQuery = "" }: { initialQuery?: strin
                       size="sm"
                       variant={r.watching ? "secondary" : "ghost"}
                       aria-pressed={r.watching}
-                      aria-label={r.watching ? t("views.issues.search.unwatchLabel", { key: r.key }) : t("views.issues.search.watchLabel", { key: r.key })}
+                      aria-label={r.watching ? t("views.issues.search.unwatchLabel", { key: r.key, provider: trackerName(r.connectionId) }) : t("views.issues.search.watchLabel", { key: r.key, provider: trackerName(r.connectionId) })}
                       onClick={() => watch.mutate({ key: r.key, connectionId: r.connectionId, watch: !r.watching })}
                       disabled={watch.isPending}
                     >
                       <Eye className="h-4 w-4" />
-                      {r.watching ? t("views.issues.search.watching") : t("views.issues.search.watch")}
+                      {r.watching ? t("views.issues.search.watching", { provider: trackerName(r.connectionId) }) : t("views.issues.search.watch", { provider: trackerName(r.connectionId) })}
                     </Button>
                   )}
                 </li>

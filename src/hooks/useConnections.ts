@@ -14,7 +14,11 @@ export function useConnections() {
  * preposition ("su {provider}"), which a phrase with an article can't follow.
  */
 export function useProviderName(connectionId?: number | null): string {
-  const list = useConnections().data ?? [];
+  return providerNameIn(useConnections().data ?? [], connectionId);
+}
+
+/** useProviderName's answer from a list already in hand (inside a callback, where no hook can be called). */
+export function providerNameIn(list: readonly { id: number; name: string; role: string | null }[], connectionId?: number | null): string {
   const own = connectionId ? list.find(c => c.id === connectionId) : undefined;
   if (own) return own.name;
   const names = new Set(

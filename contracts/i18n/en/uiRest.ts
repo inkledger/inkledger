@@ -165,9 +165,9 @@ export const uiRest = {
     commit: "Commit message",
     hidden: "{key} hidden",
     hiddenHint: "It stays synced: find it in the Hidden filter.",
-    following: "You now follow {key}",
-    unfollowing: "You no longer follow {key}",
-    followingHint: "Find it in the Following filter and get its updates.",
+    watching: "Now watching {key} on {provider}",
+    unwatching: "No longer watching {key} on {provider}",
+    watchingHint: "Find it in the Watching on {provider} filter and get its news.",
     visible: "{key} visible again",
   },
 } satisfies Tree;

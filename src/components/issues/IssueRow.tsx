@@ -256,11 +256,12 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
 /** Watch / unwatch, only on a tracker that can (as the issue page); mounted while the menu is open. */
 function WatchItem({ issue, act }: { issue: IssueItem; act: ReturnType<typeof useIssueActions> }) {
   const offers = useTrackerOffers(issue.connectionId);
+  const provider = useProviderName(issue.connectionId);
   if (!offers.watch) return null;
   return (
     <DropdownMenuItem onSelect={() => void act.setWatching(issue.key, issue.watching !== 1, issue.connectionId)}>
       <Eye className="h-4 w-4" />
-      {issue.watching === 1 ? t("views.issues.row.unwatch") : t("views.issues.row.watch")}
+      {issue.watching === 1 ? t("views.issues.row.unwatch", { provider }) : t("views.issues.row.watch", { provider })}
     </DropdownMenuItem>
   );
 }

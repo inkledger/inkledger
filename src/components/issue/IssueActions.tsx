@@ -215,7 +215,7 @@ export function IssueActions({
                 onSelect={() => void act.setWatching(i.key, i.watching !== 1, i.connectionId)}
               >
                 <Eye className="h-4 w-4" />
-                {i.watching === 1 ? t("views.issues.row.unwatch") : t("views.issues.row.watch")}
+                {i.watching === 1 ? t("views.issues.row.unwatch", { provider }) : t("views.issues.row.watch", { provider })}
               </DropdownMenuItem>
             )}
             <PinMenuItems issueKey={i.key} connectionId={i.connectionId} label={t("pages.issueDetail.pin")} />
@@ -246,7 +246,7 @@ export function IssueActions({
           variant={i.watching === 1 ? "secondary" : "ghost"}
           size="icon"
           aria-pressed={i.watching === 1}
-          aria-label={i.watching === 1 ? t("pages.issueDetail.watching") : t("pages.issueDetail.watch")}
+          aria-label={i.watching === 1 ? t("pages.issueDetail.watching", { provider }) : t("pages.issueDetail.watch", { provider })}
           disabled={act.pending}
           title={
             i.watching === 1

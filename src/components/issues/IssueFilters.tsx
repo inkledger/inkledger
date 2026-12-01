@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select";
 import { ToggleChip } from "@/components/app/ToggleChip";
 import { t, numberFormat } from "@/i18n";
+import { useProviderName } from "@/hooks/useConnections";
 
 export type SortMode = "activity" | "updated" | "priority" | "key" | "due";
 
@@ -112,6 +113,8 @@ export function IssueFilters({
   unread?: number;
 }) {
   const hv = filters.hiddenView;
+  // "Watching on Jira": the tracker's own watch (several trackers: the plural word).
+  const provider = useProviderName();
   const ref = useRef<HTMLDivElement>(null);
   // Its height joins the scroll padding: a focused row is never left under it.
   usePublishChromeHeight(ref, "toolbar");
@@ -125,7 +128,7 @@ export function IssueFilters({
     ...(select(filters.project, "all") ? [{ key: "project", label: `${t("views.issues.filters.project")}: ${filters.project}`, clear: () => onChange({ project: "all" }) }] : []),
     ...(select(filters.label, "all") ? [{ key: "label", label: `${t("views.issues.filters.label")}: ${filters.label}`, clear: () => onChange({ label: "all" }) }] : []),
     ...(filters.unreadOnly && !hv ? [{ key: "news", label: t("views.issues.filters.news"), clear: () => onChange({ unreadOnly: false }) }] : []),
-    ...(filters.watchingOnly && !hv ? [{ key: "watching", label: t("views.issues.filters.watching"), clear: () => onChange({ watchingOnly: false }) }] : []),
+    ...(filters.watchingOnly && !hv ? [{ key: "watching", label: t("views.issues.filters.watching", { provider }), clear: () => onChange({ watchingOnly: false }) }] : []),
     ...(filters.favOnly && !hv ? [{ key: "fav", label: t("views.issues.filters.favourites"), clear: () => onChange({ favOnly: false }) }] : []),
     ...(filters.includeDone && !hv ? [{ key: "done", label: t("views.issues.filters.showDone"), clear: () => onChange({ includeDone: false }) }] : []),
     ...(filters.includeUnassigned && !hv ? [{ key: "unassigned", label: t("views.issues.filters.showUnassigned"), clear: () => onChange({ includeUnassigned: false }) }] : []),
@@ -176,7 +179,7 @@ export function IssueFilters({
       </div>
       <div role="group" aria-label={t("views.issues.filters.show")} className="flex flex-wrap items-center gap-1.5">
         <Toggle pressed={filters.unreadOnly && !hv} onClick={() => onChange({ unreadOnly: !filters.unreadOnly, hiddenView: false })} icon={Sparkles} label={t("views.issues.filters.news")} count={unread} />
-        <Toggle pressed={filters.watchingOnly && !hv} onClick={() => onChange({ watchingOnly: !filters.watchingOnly, hiddenView: false })} icon={Eye} label={t("views.issues.filters.watching")} count={counts?.watching} />
+        <Toggle pressed={filters.watchingOnly && !hv} onClick={() => onChange({ watchingOnly: !filters.watchingOnly, hiddenView: false })} icon={Eye} label={t("views.issues.filters.watching", { provider })} count={counts?.watching} />
         <Toggle pressed={filters.favOnly && !hv} onClick={() => onChange({ favOnly: !filters.favOnly, hiddenView: false })} icon={Star} label={t("views.issues.filters.favourites")} />
         <Toggle pressed={filters.includeDone && !hv} onClick={() => onChange({ includeDone: !filters.includeDone, hiddenView: false })} icon={CheckCheck} label={t("views.issues.filters.showDone")} count={counts?.done} />
         <Toggle pressed={filters.includeUnassigned && !hv} onClick={() => onChange({ includeUnassigned: !filters.includeUnassigned, hiddenView: false })} icon={UserX} label={t("views.issues.filters.showUnassigned")} count={counts?.unassigned} />

@@ -6,6 +6,7 @@ import { dayAndTime } from "@/lib/dates";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { useInvalidateIssues } from "@/hooks/useInvalidateIssues";
+import { providerNameIn, useConnections } from "@/hooks/useConnections";
 
 /**
  * Favorite / watch / hide / restore an issue, refreshing every list that shows it.
@@ -15,6 +16,7 @@ import { useInvalidateIssues } from "@/hooks/useInvalidateIssues";
 export function useIssueActions() {
   const utils = trpc.useUtils();
   const invalidateIssues = useInvalidateIssues();
+  const connections = useConnections().data;
   const [pending, setPending] = useState(false);
   const refresh = () => Promise.all([invalidateIssues(), utils.issues.get.invalidate(), utils.stats.invalidate()]);
   const run = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
@@ -108,13 +110,14 @@ export function useIssueActions() {
           },
         });
       }),
-    /** Follow / unfollow on Jira (its "Watch"): the issue joins "Following". */
+    /** Watch / stop watching on its tracker (Jira's "Watch"): the issue joins "Watching on {provider}". */
     setWatching: (key: string, watch: boolean, connectionId?: number) =>
       run(async () => {
         await api.watch.mutate({ key, connectionId, watch });
-        toast.success(t(watch ? "ui.issueActions.following" : "ui.issueActions.unfollowing", { key }), {
+        const provider = providerNameIn(connections ?? [], connectionId);
+        toast.success(t(watch ? "ui.issueActions.watching" : "ui.issueActions.unwatching", { key, provider }), {
           description: watch
-            ? t("ui.issueActions.followingHint")
+            ? t("ui.issueActions.watchingHint", { provider })
             : undefined,
         });
       }),
