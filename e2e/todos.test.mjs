@@ -342,7 +342,7 @@ test("notifications: ?tab=todos opens the TODO tab with today's reminders; the I
       const panel = main.getByRole("tabpanel", { name: /^TODO/ });
       await panel.getByRole("region", { name: "To do today" }).getByRole("listitem", { name: "Send the invoice" }).waitFor();
       // The whole list a link away.
-      await panel.getByRole("link", { name: "Open the TODO list" }).waitFor();
+      await panel.getByRole("link", { name: "See all TODOs" }).waitFor();
       // Issues (the old link without a tab lands there): no reminders in it.
       await main.getByRole("tab", { name: /^Issues/ }).click();
       await page.waitForURL(url => new URL(url).searchParams.get("tab") !== "todos");
@@ -360,7 +360,7 @@ test("notifications: with nothing due, the TODO tab says so and links to the lis
     await page.goto(base + "/notifications?tab=todos");
     const panel = page.getByRole("main").getByRole("tabpanel", { name: /^TODO/ });
     await panel.getByText("Nothing due today").waitFor();
-    await panel.getByRole("link", { name: "Open the TODO list" }).click();
+    await panel.getByRole("link", { name: "See all TODOs" }).click();
     await page.waitForURL(/\/todos$/);
   }));
 

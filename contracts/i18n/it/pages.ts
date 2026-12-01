@@ -1206,7 +1206,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
       due: { one: "1 in scadenza oggi o in ritardo", other: "{count} in scadenza oggi o in ritardo" },
       allDone: "Niente in scadenza oggi",
       emptyMessage: "Qui trovi i TODO in scadenza oggi o in ritardo, da chiudere, spostare a domani o mettere da parte.",
-      openList: "Apri la lista dei TODO",
+      openList: "Vedi tutti i TODO",
     },
     toRead: { one: "1 da leggere", other: "{count} da leggere" },
     allRead: "Tutto letto",

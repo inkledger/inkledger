@@ -537,7 +537,7 @@ export const pagesRest = {
       due: { one: "1 due today or late", other: "{count} due today or late" },
       allDone: "Nothing due today",
       emptyMessage: "TODOs due today or late show up here, to tick off, move to tomorrow or put away.",
-      openList: "Open the TODO list",
+      openList: "See all TODOs",
     },
     toRead: { one: "1 to read", other: "{count} to read" },
     allRead: "All caught up",
