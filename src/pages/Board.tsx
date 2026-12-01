@@ -7,7 +7,6 @@ import type { AppRouter } from "../../api/router";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import {
-  ChevronsLeftRight,
   ChevronsRightLeft,
   Columns3,
   Layers,
@@ -19,7 +18,7 @@ import {
 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { byRelevance, visibleIssues, issueId } from "@/lib/issues";
-import { levelKey, statusCategoryDotTone } from "@/lib/jira";
+import { levelKey } from "@/lib/jira";
 import { priorityLevel } from "@contracts/query";
 import { isWorking } from "@contracts/sync";
 import { PriorityFilter } from "@/components/board/PriorityFilter";
@@ -30,12 +29,11 @@ import { surface } from "@/components/app/surface";
 import { PageHeader } from "@/components/app/PageHeader";
 import { PanelSection } from "@/components/app/Panel";
 import { Input } from "@/components/ui/input";
-import { Dot } from "@/components/app/Chip";
 import { EmptyState, ErrorState } from "@/components/app/States";
-import { Illustration } from "@/components/app/Illustration";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BoardCard } from "@/components/board/BoardCard";
+import { BoardColumn } from "@/components/board/BoardColumn";
 import { useUrlFields } from "@/hooks/useUrlState";
 import { int, text, textSet, type Fields } from "@/lib/urlCodecs";
 import { toast } from "sonner";
@@ -54,7 +52,7 @@ import { t } from "@/i18n";
 import { TransitionDialog, type TransitionTarget } from "@/components/issue/TransitionDialog";
 import { CATEGORY_ORDER, categoryRank, isClosed } from "@contracts/categories";
 import { BUCKET_SCOPE, useBuckets } from "@/hooks/useBuckets";
-import { columnOf, dropTargets, reachable, type BoardColumn, type Way } from "@/lib/boardTargets";
+import { columnOf, dropTargets, reachable, type BoardColumn as ColumnModel, type Way } from "@/lib/boardTargets";
 import { cardId, pageSignals } from "@/modules/pageSignals";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -133,7 +131,7 @@ const MODE_KEY = "ikl-board-mode";
 const readMode = (): BoardMode => (readStored(MODE_KEY) === "category" ? "category" : "lanes");
 
 type Row = inferRouterOutputs<AppRouter>["issues"]["all"][number];
-type Lane = { connectionId: number | null; label: string; columns: (BoardColumn & { title: string; category: string })[] };
+type Lane = { connectionId: number | null; label: string; columns: (ColumnModel & { title: string; category: string })[] };
 /** The card being dragged, and the ways on its tracker offers (null while they load). */
 type Dragging = { card: Row; ways: Way[] | null };
 
@@ -411,7 +409,7 @@ export default function Board() {
     }
     return { byColumn, unmapped };
   }, [shownRows, allColumns, mode]);
-  const cardsOf = (col: BoardColumn) => byColumn.get(col.id) ?? [];
+  const cardsOf = (col: ColumnModel) => byColumn.get(col.id) ?? [];
 
   /** The catalogue on this column: its status (a tracker's status column), done ones included from a done column. */
   const catalogOf = (col: Lane["columns"][number], done: boolean) => {
@@ -450,126 +448,66 @@ export default function Board() {
       onDragLeave: () => setDragOver(v => (v === col.id ? null : v)),
       onDrop: (e: React.DragEvent) => onDrop(e, col.id),
     };
-    const dot = col.category ? <Dot tone={statusCategoryDotTone(col.category)} /> : null;
-    if (collapsed.has(col.id)) {
-      return (
-        <section
-          key={col.id}
-          aria-label={t("pages.board.collapsedLabel", { status: col.title })}
-          {...columnAnchor(col)}
-          data-drop={dragging ? (allowed ? "on" : "off") : undefined}
-          className={cn("flex w-11 shrink-0 snap-start flex-col transition-opacity", off && "opacity-40")}
-          {...dropHandlers}
-        >
-          <button
-            type="button"
-            {...surface("control")}
-            onClick={() => toggleCollapsed(col.id)}
-            title={t("pages.board.expandTitle", { status: col.title })}
-            aria-label={t("pages.board.expandLabel", { status: col.title, count: items.length })}
-            aria-expanded={false}
-            className={cn(
-              "flex flex-1 flex-col items-center gap-2 rounded-lg border bg-card py-3 text-body-sm font-medium transition-colors hover:bg-accent/60 focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring",
-              dragOver === col.id && "bg-muted/60"
-            )}
-          >
-            <ChevronsLeftRight className="h-4 w-4 text-muted-foreground" aria-hidden />
-            {dot}
-            <span className="text-muted-foreground tabular">{items.length}</span>
-            <span className="whitespace-nowrap [writing-mode:vertical-rl]">{col.title}</span>
-          </button>
-        </section>
-      );
-    }
     return (
-      <section
+      <BoardColumn
         key={col.id}
-        aria-label={col.title}
-        {...columnAnchor(col)}
-        data-drop={dragging ? (allowed ? "on" : "off") : undefined}
-        className={cn(
-          "flex min-h-0 min-w-[16rem] flex-1 basis-0 snap-start flex-col rounded-xl transition-opacity",
-          dragOver === col.id && "bg-muted/60",
-          allowed && "ring-2 ring-inset ring-primary-strong/30",
-          off && "opacity-40"
-        )}
-        {...dropHandlers}
-      >
-        <div {...surface("card")} className="mb-2 flex shrink-0 items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-body-sm font-medium">
-          {dot}
-          <h2 className="truncate">{col.title}</h2>
-          <span className="text-muted-foreground tabular">{items.length}</span>
+        title={col.title}
+        category={col.category}
+        count={items.length}
+        collapsed={collapsed.has(col.id)}
+        onToggleCollapsed={() => toggleCollapsed(col.id)}
+        anchor={columnAnchor(col)}
+        drop={{ state: dragging ? (allowed ? "on" : "off") : undefined, over: dragOver === col.id, allowed, off, ...dropHandlers }}
+        scrollKey={`board-col-${col.id}`}
+        empty={shown.length === 0}
+        actions={
           <Button asChild variant="ghost" size="icon-sm" className="ml-auto text-muted-foreground">
             <Link to={catalogOf(col, isDone)} aria-label={t("pages.board.openCatalog", { status: col.title })}>
               <Plus className="h-4 w-4" />
             </Link>
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => toggleCollapsed(col.id)}
-            aria-expanded
-            aria-label={t("pages.board.collapseLabel", { status: col.title })}
-            title={t("pages.board.collapseTitle")}
-            className="text-muted-foreground"
-          >
-            <ChevronsRightLeft className="h-4 w-4" />
+        }
+      >
+        {shown.map(i => (
+          <BoardCard
+            key={issueId(i)}
+            issue={i}
+            columns={allColumns}
+            onMove={columnId => void moveTo(i, columnId)}
+            onDragStart={() => startDrag(i)}
+            onDragEnd={() => {
+              setDragging(null);
+              setDragOver(null);
+            }}
+            onPrefetch={() => prefetch(i)}
+          />
+        ))}
+        {more > 0 && (
+          <Button variant="ghost" size="sm" onClick={() => setPages(p => ({ ...p, [col.id]: (p[col.id] ?? COLUMN_PAGE) + COLUMN_PAGE }))}>
+            {t("pages.board.showMore", { count: Math.min(more, COLUMN_PAGE) })}
           </Button>
-        </div>
-        <div
-          data-scroll-key={`board-col-${col.id}`}
-          className="cast-room-x cast-room-y grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-2 overflow-y-auto [--room-x:0.5rem] max-lg:max-h-[70dvh]"
-        >
-          {shown.length === 0 && (
-            <div {...surface("glass")} className="grid justify-items-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center text-caption text-muted-foreground">
-              <span aria-hidden className="block h-10 w-12">
-                <Illustration kind="inbox" className="origin-top-left scale-50" />
-              </span>
-              {t("pages.board.noIssues")}
-            </div>
-          )}
-          {shown.map(i => (
-            <BoardCard
-              key={issueId(i)}
-              issue={i}
-              columns={allColumns}
-              onMove={columnId => void moveTo(i, columnId)}
-              onDragStart={() => startDrag(i)}
-              onDragEnd={() => {
-                setDragging(null);
-                setDragOver(null);
-              }}
-              onPrefetch={() => prefetch(i)}
-            />
-          ))}
-          {more > 0 && (
-            <Button variant="ghost" size="sm" onClick={() => setPages(p => ({ ...p, [col.id]: (p[col.id] ?? COLUMN_PAGE) + COLUMN_PAGE }))}>
-              {t("pages.board.showMore", { count: Math.min(more, COLUMN_PAGE) })}
-            </Button>
-          )}
-          {more === 0 && hidden > 0 && (
-            <Button variant="ghost" size="sm" onClick={() => setShowAllDone(s => new Set(s).add(col.id))}>
-              {t("pages.board.showAll", { hidden })}
-            </Button>
-          )}
-          {isDone && expanded && recentFinished(items, openedAt, DONE_LIMIT).older > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                setShowAllDone(s => {
-                  const n = new Set(s);
-                  n.delete(col.id);
-                  return n;
-                })
-              }
-            >
-              {t("pages.board.showLess")}
-            </Button>
-          )}
-        </div>
-      </section>
+        )}
+        {more === 0 && hidden > 0 && (
+          <Button variant="ghost" size="sm" onClick={() => setShowAllDone(s => new Set(s).add(col.id))}>
+            {t("pages.board.showAll", { hidden })}
+          </Button>
+        )}
+        {isDone && expanded && recentFinished(items, openedAt, DONE_LIMIT).older > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              setShowAllDone(s => {
+                const n = new Set(s);
+                n.delete(col.id);
+                return n;
+              })
+            }
+          >
+            {t("pages.board.showLess")}
+          </Button>
+        )}
+      </BoardColumn>
     );
   };
 
