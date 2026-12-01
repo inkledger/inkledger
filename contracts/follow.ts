@@ -12,6 +12,9 @@ export type AreaRule = { statusKey: string; statusName: string; area: FollowArea
 /** How far following goes: projects per connection, issues followed one by one per user, issues kept per project. */
 export const FOLLOW_LIMITS = { projectsPerConnection: 20, followedIssuesPerUser: 300, issuesPerProject: 2000 } as const;
 
+/** A new issue nobody handled is handled by itself after this many days. */
+export const FOLLOW_HANDLE_AFTER_DAYS = 14;
+
 /** Completed issues are kept this many days after they closed (then pruned). */
 export const FOLLOW_COMPLETED_KEEP_DAYS = 90;
 

@@ -96,7 +96,7 @@ describe("following projects: which ones", () => {
   it("an empty set stops following, its issues going with it", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO)], { silent: true });
+    await storeFeedIssues(id, [remote(1, TODO)], { newSince: null });
     await caller.follows.set({ connectionId, remoteIds: [] });
     expect(await caller.follows.list()).toEqual([]);
     expect(await q("SELECT id FROM project_issues")).toEqual([]);
@@ -107,9 +107,9 @@ describe("following projects: the issues", () => {
   it("a first read is silent; an issue that arrives after it is new until handled", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO), remote(2, DOING)], { silent: true });
+    await storeFeedIssues(id, [remote(1, TODO), remote(2, DOING)], { newSince: null });
     expect((await caller.follows.count()).count).toBe(0);
-    expect(await storeFeedIssues(id, [remote(2, DONE), remote(3, TODO)], { silent: false })).toEqual({ added: 1 });
+    expect(await storeFeedIssues(id, [remote(2, DONE), remote(3, TODO)], { newSince: 0 })).toEqual({ added: 1, fresh: 1 });
     expect((await caller.follows.count()).count).toBe(1);
     const board = await caller.follows.board({ followId: id });
     expect(board.issues.filter((i) => i.isNew).map((i) => i.key)).toEqual(["APP-3"]);
@@ -122,7 +122,7 @@ describe("following projects: the issues", () => {
   it("an archived connection's news isn't counted (its projects aren't listed)", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO)], { silent: false });
+    await storeFeedIssues(id, [remote(1, TODO)], { newSince: 0 });
     expect((await caller.follows.count()).count).toBe(1);
     await q("UPDATE connections SET archived_at = 1 WHERE id = ?", connectionId);
     try {
@@ -136,7 +136,7 @@ describe("following projects: the issues", () => {
   it("handles every new one at once", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO), remote(2, TODO)], { silent: false });
+    await storeFeedIssues(id, [remote(1, TODO), remote(2, TODO)], { newSince: 0 });
     expect((await caller.follows.handleAll({ followId: id })).handled).toBe(2);
     expect((await caller.follows.list())[0]).toMatchObject({ shown: 2, fresh: 0 });
   });
@@ -144,25 +144,25 @@ describe("following projects: the issues", () => {
   it("an issue taken out of the follow comes back once its status changes, and stays when it goes back", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO)], { silent: false });
+    await storeFeedIssues(id, [remote(1, TODO)], { newSince: 0 });
     const [row] = (await caller.follows.board({ followId: id })).issues;
     await caller.follows.unfollowIssue({ id: row.id });
     expect((await caller.follows.board({ followId: id })).issues).toEqual([]);
     expect((await caller.follows.count()).count).toBe(0);
     // Read again in the same status: still out.
-    await storeFeedIssues(id, [remote(1, TODO, { title: "Renamed" })], { silent: false });
+    await storeFeedIssues(id, [remote(1, TODO, { title: "Renamed" })], { newSince: 0 });
     expect((await caller.follows.board({ followId: id })).issues).toEqual([]);
     // Its status changes: back in; back to the status it was taken out in: stays in.
-    await storeFeedIssues(id, [remote(1, DOING)], { silent: false });
+    await storeFeedIssues(id, [remote(1, DOING)], { newSince: 0 });
     expect((await caller.follows.board({ followId: id })).issues.map((i) => i.status)).toEqual(["In corso"]);
-    await storeFeedIssues(id, [remote(1, TODO)], { silent: false });
+    await storeFeedIssues(id, [remote(1, TODO)], { newSince: 0 });
     expect((await caller.follows.board({ followId: id })).issues.map((i) => i.status)).toEqual(["To Do"]);
   });
 
   it("refollow brings one back at once", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, TODO)], { silent: true });
+    await storeFeedIssues(id, [remote(1, TODO)], { newSince: null });
     const [row] = (await caller.follows.board({ followId: id })).issues;
     await caller.follows.unfollowIssue({ id: row.id });
     await caller.follows.refollowIssue({ id: row.id });
@@ -173,7 +173,7 @@ describe("following projects: the issues", () => {
     const id = await follow();
     const { storeFeedIssues, pruneProjectIssues } = await import("../queries/follows");
     const old = Date.now() - 120 * 86_400_000;
-    await storeFeedIssues(id, [remote(1, DONE, { statusChangedAt: old as never }), remote(2, DONE), remote(3, TODO, { updatedAt: old as never })], { silent: true });
+    await storeFeedIssues(id, [remote(1, DONE, { statusChangedAt: old as never }), remote(2, DONE), remote(3, TODO, { updatedAt: old as never })], { newSince: null });
     expect(await pruneProjectIssues(id)).toBe(1);
     expect((await caller.follows.board({ followId: id })).issues.map((i) => i.key).sort()).toEqual(["APP-2", "APP-3"]);
   });
@@ -183,7 +183,7 @@ describe("following projects: the three areas", () => {
   it("proposes by category until the first configuration, without writing; then the user's areas, by id then name", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");
-    await storeFeedIssues(id, [remote(1, BACKLOG), remote(2, DOING), remote(3, DONE)], { silent: true });
+    await storeFeedIssues(id, [remote(1, BACKLOG), remote(2, DOING), remote(3, DONE)], { newSince: null });
     const proposed = await caller.follows.statuses({ followId: id });
     expect(proposed.map((s) => [s.name, s.area, s.proposed, s.seen])).toEqual([
       ["Backlog", "parked", true, true],

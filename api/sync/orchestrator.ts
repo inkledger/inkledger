@@ -4,6 +4,7 @@ import { mapInPool } from "../lib/pool";
 import { pendingReplays } from "../routers/outbox";
 import type { Connection, User } from "@db/schema";
 import { syncConnectionEntries, syncConnectionIssues, syncInbox, withStream } from "./engine";
+import { syncFollows } from "./follow";
 import { replayContract } from "./timeWrites";
 import { t } from "@contracts/i18n";
 import { providerName } from "@contracts/providerNames";
@@ -69,6 +70,8 @@ async function syncConnections(user: User, full: boolean, background: boolean): 
       const run = await withStream(conn, "issues", { full, background }, (cp) => runSync(user, conn, full, cp));
       if (run.ran) result = run.result;
       else if (!background) throw new TRPCError({ code: "CONFLICT", message: t("server.issues.syncBusy") });
+      // The projects and issues followed there: its own stream, never failing the sync.
+      await syncFollows(conn, { background });
     } else {
       try {
         await syncConnectionIssues(conn, { full, background });
@@ -78,6 +81,8 @@ async function syncConnections(user: User, full: boolean, background: boolean): 
         await syncConnectionEntries(conn, { full, background });
         // Its own inbox (mentions, comments, reviews asked).
         await syncInbox(conn, { background });
+        // The projects and issues followed there: its own stream, never failing the sync.
+        await syncFollows(conn, { background });
       } catch (e) {
         console.warn(`[sync] connection ${conn.id} (${conn.type}): ${e instanceof Error ? e.message : String(e)}`);
         // Said in the answer (the user's own Sync shows it), never failing the others.

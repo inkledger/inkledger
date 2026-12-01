@@ -67,7 +67,8 @@ vi.stubGlobal(
  */
 // first: +1 since a first worklog pass that finds nothing still reads the local copies (one may be gone in Jira).
 // +1 since a pass reads the deletes queued for creates whose answer was lost (one statement, any number of issues).
-const MEASURED = { first: { 1: 23, 5: 23, 20: 23 }, changed: { 1: 23, 5: 23, 20: 23 } } as const;
+// +1 since the follow pass asks once whether anything is followed on the connection.
+const MEASURED = { first: { 1: 24, 5: 24, 20: 24 }, changed: { 1: 24, 5: 24, 20: 24 } } as const;
 
 describe("a sync of K issues assigned to the user", () => {
   let caller: ReturnType<typeof import("../router").appRouter.createCaller>;

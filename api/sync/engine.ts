@@ -96,7 +96,7 @@ export async function syncInbox(conn: Connection, opts: { background: boolean; b
 const PROBE_TTL_MS = 24 * 3600_000;
 
 /** The probe saved on the connection (Settings → Connections tests it too), else a fresh one, saved. */
-async function budgetFor(conn: Connection, b: BoundTracker, signal: AbortSignal): Promise<Budget> {
+export async function budgetFor(conn: Connection, b: BoundTracker, signal: AbortSignal): Promise<Budget> {
   const [row] = await getDb().select({ probe: connections.probe, probedAt: connections.probedAt }).from(connections).where(eq(connections.id, conn.id));
   if (row?.probe && row.probedAt && Date.now() - row.probedAt.getTime() < PROBE_TTL_MS) {
     try {

@@ -232,7 +232,8 @@ async function reconcile(b: BoundTracker, t: Target, seen: Set<string>, meta: Ca
     await getDb()
       .select({ remoteId: issues.remoteId, key: issues.key, container: issues.projectKey })
       .from(issues)
-      .where(and(eq(issues.userId, t.userId), eq(issues.connectionId, t.connectionId), isNull(issues.goneAt)))
+      // Followed one by one (not the user's): the follow pass asks for those, a reconciliation never marks them.
+      .where(and(eq(issues.userId, t.userId), eq(issues.connectionId, t.connectionId), isNull(issues.goneAt), eq(issues.followed, 0)))
   ).filter((r) => !seen.has(r.remoteId));
   // Missing marks go together after the loop (before any refresh that would write one of them).
   let missing = 0;

@@ -302,6 +302,13 @@ export function fakeTracker(
       const project = key.split("-")[0];
       issues.set(key, { remoteId: `r-${++seq}`, key, url: `https://fake.example/items/${key}`, title, type: { id: "task", name: "Task" }, status: statusOf(category), container: { remoteId: `p-${project}`, key: project, name: "Fake project", kind: "project" }, labels: [], assignees: [], createdAt: instant(Date.now()), updatedAt: instant(Date.now()), at });
     },
+    /** Someone else comments on the issue. */
+    comment(key: string, author: string, text: string) {
+      const i = issues.get(key)!;
+      const made: RemoteComment = { id: `c-${++seq}`, author: { remoteId: author, name: author }, body: { kind: "text", format: "commonmark", text }, createdAt: instant(Date.now()), updatedAt: null };
+      comments.set(i.remoteId, [...(comments.get(i.remoteId) ?? []), made]);
+      Object.assign(i, { updatedAt: instant(Date.now()), at: ++clock });
+    },
     /** Someone moves the issue to another status (of that category). */
     move(key: string, category: StatusCategory) {
       Object.assign(issues.get(key)!, { status: statusOf(category), updatedAt: instant(Date.now()), statusChangedAt: instant(Date.now()), at: ++clock });

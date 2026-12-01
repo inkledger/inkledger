@@ -3,19 +3,20 @@
 // follow pass calls it; the router only reads and marks.
 import { and, count, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { connections, followedProjects, projectIssues } from "@db/schema";
-import { FOLLOW_COMPLETED_KEEP_DAYS, FOLLOW_LIMITS } from "@contracts/follow";
+import { FOLLOW_COMPLETED_KEEP_DAYS, FOLLOW_HANDLE_AFTER_DAYS, FOLLOW_LIMITS } from "@contracts/follow";
 import type { RemoteIssue } from "../providers/types";
 import { getDb } from "./connection";
 
 const CLOSED = ["done", "cancelled"];
 
 /**
- * Stores what a feed read for one followed project. A first read is silent (nothing marked new); after it, an
- * issue never seen is new. An issue taken out of the follow comes back once its status changes, for good: the
- * mark is cleared here, so going back to that status later leaves it in.
+ * Stores what a feed read for one followed project. An issue never seen is new when it was created since
+ * `newSince` (when the project began to be followed; null: a first read, silent) and isn't one of the user's
+ * own (`notNew`: their catalogue already tells them). An issue taken out of the follow comes back once its
+ * status changes, for good: the mark is cleared here, so going back to that status later leaves it in.
  */
-export async function storeFeedIssues(followId: number, items: readonly RemoteIssue[], o: { silent: boolean; now?: Date }): Promise<{ added: number }> {
-  if (items.length === 0) return { added: 0 };
+export async function storeFeedIssues(followId: number, items: readonly RemoteIssue[], o: { newSince: number | null; notNew?: ReadonlySet<string>; now?: Date; /** An issue with no creation date: new (an incremental read), or not (a full correction can't tell) */ undatedNew?: boolean }): Promise<{ added: number; fresh: number }> {
+  if (items.length === 0) return { added: 0, fresh: 0 };
   const now = o.now ?? new Date();
   const db = getDb();
   const known = new Set(
@@ -23,7 +24,10 @@ export async function storeFeedIssues(followId: number, items: readonly RemoteIs
   );
   // One row per issue (a pass may list one twice): the last word counts.
   const byId = new Map(items.map((i) => [i.remoteId, i]));
+  let fresh = 0;
   for (const i of byId.values()) {
+    const isNew = o.newSince !== null && !known.has(i.remoteId) && !o.notNew?.has(i.remoteId) && (i.createdAt != null ? i.createdAt >= o.newSince : o.undatedNew !== false);
+    if (isNew) fresh++;
     const fields = {
       key: i.key,
       title: i.title,
@@ -42,7 +46,7 @@ export async function storeFeedIssues(followId: number, items: readonly RemoteIs
     };
     await db
       .insert(projectIssues)
-      .values({ followId, remoteId: i.remoteId, ...fields, noticedAt: o.silent ? null : now })
+      .values({ followId, remoteId: i.remoteId, ...fields, noticedAt: isNew ? now : null })
       .onConflictDoUpdate({
         target: [projectIssues.followId, projectIssues.remoteId],
         set: {
@@ -53,7 +57,17 @@ export async function storeFeedIssues(followId: number, items: readonly RemoteIs
         },
       });
   }
-  return { added: [...byId.keys()].filter((id) => !known.has(id)).length };
+  return { added: [...byId.keys()].filter((id) => !known.has(id)).length, fresh };
+}
+
+/** News nobody handled in FOLLOW_HANDLE_AFTER_DAYS days is handled by itself: the list never grows for ever. */
+export async function autoHandleStale(followId: number, now = Date.now()): Promise<number> {
+  const done = await getDb()
+    .update(projectIssues)
+    .set({ handledAt: new Date(now) })
+    .where(and(eq(projectIssues.followId, followId), isNotNull(projectIssues.noticedAt), sql`${projectIssues.handledAt} IS NULL`, lt(projectIssues.noticedAt, new Date(now - FOLLOW_HANDLE_AFTER_DAYS * 86_400_000))))
+    .returning({ id: projectIssues.id });
+  return done.length;
 }
 
 /**
