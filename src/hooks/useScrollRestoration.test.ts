@@ -14,6 +14,13 @@ describe("remembering the scroll of history entries", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keys a page loaded anew by its address: another page loaded in the tab never takes its scroll", async () => {
+    const { entryKey } = await import("./useScrollRestoration");
+    expect(entryKey({ key: "default", pathname: "/", search: "" })).not.toBe(entryKey({ key: "default", pathname: "/issues", search: "" }));
+    expect(entryKey({ key: "default", pathname: "/issues", search: "?q=a" })).toBe(entryKey({ key: "default", pathname: "/issues", search: "?q=a" }));
+    expect(entryKey({ key: "k3x9", pathname: "/issues", search: "" })).toBe("k3x9");
+  });
+
   it("hands the page to the user on a wheel, a touch, a press or a key, not on a lone modifier", async () => {
     const { isScrollIntent } = await import("./useScrollRestoration");
     for (const type of ["wheel", "touchstart", "pointerdown"]) expect(isScrollIntent(type)).toBe(true);

@@ -60,6 +60,14 @@ export const isScrollIntent = (type: string, key?: string) =>
 
 const INTENT = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
+/**
+ * The entry a scroll belongs to. A page loaded anew (typed, reloaded, opened from a link) is the router's
+ * "default" entry whatever its address: keyed by the address too, or opening the Issues page in a tab
+ * would scroll it to where the Dashboard last loaded in that tab was.
+ */
+export const entryKey = (location: { key: string; pathname: string; search: string }) =>
+  location.key === "default" ? `default:${location.pathname}${location.search}` : location.key;
+
 /** Frames with nothing loading and nothing drawn new before the content counts as at rest. */
 export const QUIET_FRAMES = 10;
 /** A backstop for a page that never stops loading (a query polled on and on): the restore ends after this. */
@@ -173,6 +181,7 @@ function restore(panel: HTMLElement | null, target: Snapshot, client: QueryClien
  */
 export function useScrollRestoration(main: RefObject<HTMLElement | null>) {
   const location = useLocation();
+  const entry = entryKey(location);
   const type = useNavigationType();
   const client = useQueryClient();
 
@@ -181,10 +190,10 @@ export function useScrollRestoration(main: RefObject<HTMLElement | null>) {
     let frame = 0;
     const take = () => {
       frame = 0;
-      if (restoring || shown !== location.key) return;
+      if (restoring || shown !== entry) return;
       const els: Snapshot["els"] = {};
       for (const el of marked()) els[el.dataset.scrollKey!] = [el.scrollLeft, el.scrollTop];
-      scrollMemory.remember(location.key, { main: main.current?.scrollTop ?? 0, win: window.scrollY, els });
+      scrollMemory.remember(entry, { main: main.current?.scrollTop ?? 0, win: window.scrollY, els });
     };
     const onScroll = () => {
       if (!frame) frame = requestAnimationFrame(take);
@@ -201,17 +210,17 @@ export function useScrollRestoration(main: RefObject<HTMLElement | null>) {
       if (frame) cancelAnimationFrame(frame);
       scrollMemory.flush();
     };
-  }, [location.key, main, type]);
+  }, [entry, main, type]);
 
   useLayoutEffect(() => {
-    shown = location.key;
+    shown = entry;
     if (type === NavigationType.Replace) return; // filters typed: stay where you are
-    const target = type === NavigationType.Pop ? saved[location.key] : undefined;
+    const target = type === NavigationType.Pop ? saved[entry] : undefined;
     if (!target) {
       main.current?.scrollTo({ top: 0 });
       window.scrollTo({ top: 0 });
       return;
     }
     return restore(main.current, target, client);
-  }, [location.key, type, main, client]);
+  }, [entry, type, main, client]);
 }
