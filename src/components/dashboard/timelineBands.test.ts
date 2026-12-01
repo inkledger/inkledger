@@ -78,10 +78,30 @@ describe("bandsOf", () => {
     assertTiles(bands);
   });
 
+  it("a timer just started beside another is never stretched past it (no block alone in the future)", () => {
+    // Both run until now (minute 30): the young one is 2 minutes old, the minimum is 5.
+    const { e, f } = byId(bandsOf([item("e", 0, 30), item("f", 28, 2)], { minMs: 5 * 60_000 }));
+    expect(shape(e)).toEqual([[0, 28, 0, 1], [28, 30, 0, 0.5]]);
+    expect(shape(f)).toEqual([[28, 30, 0.5, 1]]);
+    // Alone, a short one is stretched, but not into the next entry.
+    const { s } = byId(bandsOf([item("s", 0, 1), item("n", 3, 30)], { minMs: 5 * 60_000 }));
+    expect(shape(s)).toEqual([[0, 3, 0, 1]]);
+  });
+
   it("when equal shares would break a shape in two, each keeps its own lane's cell", () => {
-    // Four at once, then the top two end together while x runs on and y arrives.
-    const bands = bandsOf([item("a", 0, 60), item("b", 0, 60), item("x", 0, 120), item("d", 30, 90), item("y", 60, 60)]);
+    // Four at once, then the top two end together: equal shares would move x from [1/2, 3/4] to [0, 1/2],
+    // touching only at a point. Instead x keeps its lane's cell (the third of four) and d below it.
+    const bands = bandsOf([item("a", 0, 60), item("b", 0, 60), item("x", 0, 120), item("d", 30, 90)]);
+    const { x, d } = byId(bands);
+    expect(shape(x)).toEqual([[0, 30, 0.5, 1], [30, 60, 0.5, 0.75], [60, 120, 0, 0.75]]);
+    expect(shape(d)).toEqual([[30, 120, 0.75, 1]]);
     assertTiles(bands);
+  });
+
+  it("three running and a fourth joining keep equal shares (their steps still join)", () => {
+    const { a, b, c, d } = byId(bandsOf([item("a", 0, 60), item("b", 0, 60), item("c", 0, 60), item("d", 30, 30)]));
+    expect([a, b, c].map(s => shape(s)[1])).toEqual([[30, 60, 0, 0.25], [30, 60, 0.25, 0.5], [30, 60, 0.5, 0.75]]);
+    expect(shape(d)).toEqual([[30, 60, 0.75, 1]]);
   });
 
   it("any mix of items tiles the height and keeps every shape in one piece", () => {

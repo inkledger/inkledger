@@ -8,6 +8,9 @@ export type Band<T> = { item: T; from: number; to: number; lane: number; lanes: 
 
 type Item = { start: Date; seconds: number };
 
+/** How much of the height two parts of one shape share at a step, at least (a few pixels of a 14 rem band). */
+const MIN_JOIN = 0.025;
+
 /**
  * Items done at the same time share the lane's height as one continuous band.
  * An item alone fills the whole height; while others run with it the height is
@@ -18,13 +21,21 @@ type Item = { start: Date; seconds: number };
  *
  * Overlaps within the tolerance (pieces rounded to the minute) are touches,
  * not parallel work: the earlier item ends where the later starts.
- * `minMs` stretches very short items so they stay visible; the layout counts
- * the stretched span, so the band still tiles.
+ * `minMs` stretches very short items so they stay visible, within the time
+ * they share (see below); the layout counts the stretched span, so the band
+ * still tiles.
  */
 export function bandsOf<T extends Item>(items: T[], { minMs = 0 }: { minMs?: number } = {}): Band<T>[] {
+  const real = items.map(item => ({ from: item.start.getTime(), to: item.start.getTime() + item.seconds * 1000 }));
   const spans = items.map((item, i) => {
-    const from = item.start.getTime();
-    return { item, i, from, to: Math.max(from + item.seconds * 1000, from + minMs), lane: 0, group: 0, parts: [] as BandPart[] };
+    const { from, to } = real[i];
+    // Stretched, but never into time it doesn't share: not past what it runs with (it would be alone there, a
+    // block in the future for a timer just started beside another), nor into an entry starting after it.
+    const others = real.filter((_, j) => j !== i);
+    const shared = others.filter(o => o.from < to && o.to > from);
+    const runsWith = shared.length > 0 ? Math.max(to, ...shared.map(o => o.to)) : Infinity;
+    const next = Math.min(...others.filter(o => o.from >= to).map(o => o.from));
+    return { item, i, from, to: Math.max(to, Math.min(from + minMs, runsWith, next)), lane: 0, group: 0, parts: [] as BandPart[] };
   });
   // A touch within the tolerance: the earlier one ends at the later one's start.
   for (const a of spans)
@@ -76,7 +87,7 @@ export function bandsOf<T extends Item>(items: T[], { minMs = 0 }: { minMs?: num
       for (const slice of placed)
         for (const { s, part } of slice) {
           const prev = last.get(s.i);
-          if (prev && Math.min(prev.bottom, part.bottom) - Math.max(prev.top, part.top) < 1 / (3 * lanes)) return false;
+          if (prev && Math.min(prev.bottom, part.bottom) - Math.max(prev.top, part.top) < MIN_JOIN) return false;
           last.set(s.i, part);
         }
       return true;

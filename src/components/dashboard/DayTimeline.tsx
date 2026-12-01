@@ -174,6 +174,17 @@ export function DayTimeline({
     };
   });
 
+  // The stretches where entries share the band (each stepped block overlaps another there).
+  const grounds = blocks
+    .filter(b => !b.whole)
+    .sort((a, b) => a.left - b.left)
+    .reduce<{ left: number; right: number }[]>((acc, b) => {
+      const last = acc[acc.length - 1];
+      return last && b.left <= last.right
+        ? [...acc.slice(0, -1), { left: last.left, right: Math.max(last.right, b.left + b.width) }]
+        : [...acc, { left: b.left, right: b.left + b.width }];
+    }, []);
+
   // A pause is a stretch covered by no entry: compare with the furthest end so
   // far, not just the previous entry (a long block may span several others).
   // With a working day, breaks and holes say it all: no derived pauses.
@@ -328,6 +339,10 @@ export function DayTimeline({
             </button>
           );
         })()}
+        {grounds.map(g => (
+          // surface: none — the solid ground under a shared stretch, never standing out: the 2 px between its parts read as clean lines, not a break's hatch.
+          <div key={g.left} aria-hidden className="absolute bottom-6 top-3 rounded-md bg-card" style={{ left: `${g.left}%`, width: `${g.right - g.left}%` }} />
+        ))}
         {blocks.map(b => {
           // Every block spans the whole band; a stepped one is clipped to its shape (clicks too).
           const style: CSSProperties = { left: `${b.left}%`, width: `${b.width}%`, ...(b.clip ? { clipPath: b.clip } : {}) };
@@ -395,7 +410,8 @@ export function DayTimeline({
                 {...surface("glass")}
                 className={cn(
                   "stripes-pending group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
-                  // A short one still takes a 24 px tap, unless it shares the band (the phone's rows below are its tap).
+                  // A short one still takes a 24 px tap, unless it shares the band: a wider box would cover the parts
+                  // beside it (on a phone the rows under the timeline are its tap).
                   b.whole && "min-w-target"
                 )}
                 style={style}
