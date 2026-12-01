@@ -7,7 +7,20 @@ import { PAGES as SWEEP_PAGES, settle, still } from "./visual-sweep.mjs";
 
 /** The pages the check walks: the main ones and a dialog. */
 const NAMES = ["dashboard", "dialog-log-time", "issues", "issue", "desk", "board", "timesheet", "notifications", "notifications-detail", "settings-appearance", "settings-connections"];
-export const PAGES = NAMES.map(name => SWEEP_PAGES.find(p => p[0] === name)).filter(Boolean);
+/** Opens what `trigger` names and waits for `open`; a page without that trigger (a narrow width) is scanned as it is. */
+const opens = (trigger, open) => async page => {
+  const t = page.locator(trigger).first();
+  if (!(await t.isVisible())) return;
+  await t.click();
+  await page.locator(open).first().waitFor();
+};
+export const PAGES = [
+  ...NAMES.map(name => SWEEP_PAGES.find(p => p[0] === name)).filter(Boolean),
+  SWEEP_PAGES.find(p => p[0] === "dialog-palette"),
+  ["menu-board-view", "/board", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
+  ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]')],
+].filter(Boolean);
 
 /** Visits one page (and its action) and scans it. */
 export async function scanPage(page, base, [, path, action]) {
@@ -91,18 +104,25 @@ export function scanGeometry() {
     const e = edges(st);
     return e.t > 0 && e.r > 0 && e.b > 0 && e.l > 0 && alpha(st.borderTopColor) > 0.02 && st.borderTopStyle !== "none";
   };
+  // An interactive box with a radius counts even with no edge at rest: its hover, focus or chosen
+  // fill is drawn with that radius (a menu item, a ghost button, the dialog's close).
+  const INTERACTIVE = 'button, a[href], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="option"], [role="tab"], [role="radio"]';
   for (const el of all) {
     const st = getComputedStyle(el);
-    if (!boxed(st) || !shown(el)) continue;
+    if (!shown(el)) continue;
     const r = el.getBoundingClientRect();
     if (r.width < 8 || r.height < 8) continue;
-    info.set(el, { st, r, rad: radii(st, r), e: edges(st) });
+    const rad = radii(st, r);
+    const isBoxed = boxed(st);
+    const state = !isBoxed && el.matches(INTERACTIVE) && Math.max(rad.tl, rad.tr, rad.br, rad.bl) > 0.5;
+    if (!isBoxed && !state) continue;
+    info.set(el, { st, r, rad, e: edges(st), boxed: isBoxed, state });
   }
   const CORNERS = [["tl", "l", "t"], ["tr", "r", "t"], ["br", "r", "b"], ["bl", "l", "b"]];
   for (const [el, inner] of info) {
     let outerEl = el.parentElement;
-    while (outerEl && outerEl !== root.parentElement && !info.has(outerEl)) outerEl = outerEl.parentElement;
-    if (!outerEl || !info.has(outerEl)) continue;
+    while (outerEl && outerEl !== root.parentElement && !info.get(outerEl)?.boxed) outerEl = outerEl.parentElement;
+    if (!outerEl || !info.get(outerEl)?.boxed) continue;
     const outer = info.get(outerEl);
     const clips = outer.st.overflowX !== "visible" || outer.st.overflowY !== "visible";
     for (const [c, sx, sy] of CORNERS) {
@@ -119,7 +139,7 @@ export function scanGeometry() {
       const actual = inner.rad[c];
       const tol = TOL + (Number.isInteger(expected * 4) ? 0 : 0.5);
       if (Math.abs(actual - expected) > tol)
-        found.push({ kind: "radius", corner: c, sig: sig(el), outer: sig(outerEl), path: path(el), outerPath: path(outerEl), text: label(el), outerR: +ro.toFixed(2), border: +b.toFixed(2), gap: +g.toFixed(2), gx: +gx.toFixed(2), gy: +gy.toFixed(2), expected: +expected.toFixed(2), actual: +actual.toFixed(2), off: +(actual - expected).toFixed(2), box: box(outer.r) });
+        found.push({ kind: "radius", state: inner.state, corner: c, sig: sig(el), outer: sig(outerEl), path: path(el), outerPath: path(outerEl), text: label(el), outerR: +ro.toFixed(2), border: +b.toFixed(2), gap: +g.toFixed(2), gx: +gx.toFixed(2), gy: +gy.toFixed(2), expected: +expected.toFixed(2), actual: +actual.toFixed(2), off: +(actual - expected).toFixed(2), box: box(outer.r) });
     }
   }
 
@@ -257,8 +277,15 @@ export function scanGeometry() {
     const first = rects.filter(r => r.top - firstTop < 2);
     const lineCy = Math.min(...first.map(r => r.top)) / 2 + Math.max(...first.map(r => r.bottom)) / 2;
     const iconCy = (ir.top + ir.bottom) / 2;
+    // Wrapping text (one text run on two lines or more), or a stack of lines (a title over a subtitle).
+    const wraps = nodes.some(n => {
+      const range = document.createRange();
+      range.selectNodeContents(n);
+      const tops = new Set([...range.getClientRects()].filter(q => q.width > 0.5).map(q => Math.round(q.top)));
+      return tops.size > 1;
+    });
     if (Math.abs(iconCy - lineCy) > TOL + 0.5)
-      found.push({ kind: "icon-line", sig: sig(el), path: path(el), text: label(textKid), lines: lines.length, off: +(iconCy - lineCy).toFixed(2), box: box(el.getBoundingClientRect()) });
+      found.push({ kind: wraps ? "icon-line" : "icon-stack", sig: sig(el), path: path(el), text: label(textKid), lines: lines.length, off: +(iconCy - lineCy).toFixed(2), box: box(el.getBoundingClientRect()) });
   }
 
   // 4. Controls hidden at rest in a row that shows: on hover only.
