@@ -4,7 +4,16 @@ import { OVERLAP_TOLERANCE_MS } from "@contracts/placement";
 export type BandPart = { from: number; to: number; top: number; bottom: number };
 
 /** An item on the day's band: its drawn span, its lane among its group's, and its stepped shape. */
-export type Band<T> = { item: T; from: number; to: number; lane: number; lanes: number; parts: BandPart[] };
+export type Band<T> = {
+  item: T;
+  from: number;
+  to: number;
+  lane: number;
+  lanes: number;
+  parts: BandPart[];
+  /** Two tones, so that neighbours (stacked, or one ending where the other starts) read apart. */
+  tone: 0 | 1;
+};
 
 type Item = { start: Date; seconds: number };
 
@@ -100,7 +109,25 @@ export function bandsOf<T extends Item>(items: T[], { minMs = 0 }: { minMs?: num
         else s.parts.push(part);
       }
   });
-  return spans.map(s => ({ item: s.item, from: s.from, to: s.to, lane: s.lane, lanes: lanesOfGroup[s.group], parts: s.parts }));
+  // Neighbours: parts stacked one on the other in a stretch, or one starting where the other ends.
+  const near = new Map<number, Set<number>>(spans.map(s => [s.i, new Set<number>()]));
+  const link = (a: number, b: number) => {
+    near.get(a)?.add(b);
+    near.get(b)?.add(a);
+  };
+  for (const a of spans)
+    for (const b of spans) {
+      if (a.i >= b.i) continue;
+      if (Math.abs(a.to - b.from) <= OVERLAP_TOLERANCE_MS || Math.abs(b.to - a.from) <= OVERLAP_TOLERANCE_MS) link(a.i, b.i);
+      else if (a.parts.some(p => b.parts.some(q => p.from < q.to && q.from < p.to && (p.bottom === q.top || q.bottom === p.top)))) link(a.i, b.i);
+    }
+  // Greedy two-colouring by start: the other tone than the neighbours already toned, where there is a choice.
+  const tone = new Map<number, 0 | 1>();
+  for (const s of order) {
+    const taken = [...(near.get(s.i) ?? [])].flatMap(j => (tone.has(j) ? [tone.get(j)] : []));
+    tone.set(s.i, taken.includes(0) && !taken.includes(1) ? 1 : 0);
+  }
+  return spans.map(s => ({ item: s.item, from: s.from, to: s.to, lane: s.lane, lanes: lanesOfGroup[s.group], parts: s.parts, tone: tone.get(s.i) ?? 0 }));
 }
 
 /** The band fills the whole lane height all along. */
@@ -112,57 +139,53 @@ const ARC: [number, number][] = [[1, 0], [0.617, 0.076], [0.293, 0.293], [0.076,
 
 /**
  * The CSS clip-path of a band's stepped shape, in its own box (the item's span
- * × the lane height): the corners of its start and end rounded by `radius` (a
- * CSS length, never more than half an edge), the steps square, and `gap` (a
- * CSS length) between it and the parts stacked over or under it.
+ * × the lane height). Every edge but the band's own top and bottom is pulled in
+ * by half a gap (`gapX` on the sides and steps, `gapY` between stacked parts:
+ * CSS lengths), so a gap of the same width parts it from whatever is beside it.
+ * The corners of its start and end are rounded by `radius`, every corner of a
+ * step by `inner` (it narrows or widens as a band would), never more than half
+ * an edge.
  */
-export function bandClip(band: Band<unknown>, { radius, gap }: { radius: string; gap: string }): string {
+export function bandClip(band: Band<unknown>, { radius, inner, gapX, gapY }: { radius: string; inner: string; gapX: string; gapY: string }): string {
   const span = band.to - band.from || 1;
-  type V = { x: number; y: number; inset: -1 | 0 | 1 };
   const xOf = (t: number) => (t - band.from) / span;
-  // Inset half the gap off the neighbours' side: down from a top under another part, up from a bottom over one.
-  const top = (p: BandPart): V["inset"] => (p.top > 0 ? 1 : 0);
-  const bottom = (p: BandPart): V["inset"] => (p.bottom < 1 ? -1 : 0);
-  const along: V[] = band.parts.flatMap(p => [
-    { x: xOf(p.from), y: p.top, inset: top(p) },
-    { x: xOf(p.to), y: p.top, inset: top(p) },
-  ]);
-  const back: V[] = [...band.parts].reverse().flatMap(p => [
-    { x: xOf(p.to), y: p.bottom, inset: bottom(p) },
-    { x: xOf(p.from), y: p.bottom, inset: bottom(p) },
-  ]);
+  const raw = [
+    ...band.parts.flatMap(p => [{ x: xOf(p.from), y: p.top }, { x: xOf(p.to), y: p.top }]),
+    ...[...band.parts].reverse().flatMap(p => [{ x: xOf(p.to), y: p.bottom }, { x: xOf(p.from), y: p.bottom }]),
+  ];
   // Drop repeated and straight-through points: what is left alternates horizontal and vertical edges.
-  const raw = [...along, ...back];
   const pts = raw.filter((v, k) => {
     const p = raw[(k - 1 + raw.length) % raw.length];
     const n = raw[(k + 1) % raw.length];
     if (p.x === v.x && p.y === v.y) return false;
     return !((p.x === v.x && v.x === n.x) || (p.y === v.y && v.y === n.y));
   });
-  const half = `(${gap} / 2)`;
-  const coord = (v: V, dx: string, dy: string) => {
-    const y = v.inset === 0 ? pct(v.y) : `${pct(v.y)} ${v.inset > 0 ? "+" : "-"} ${half}`;
-    return `calc(${pct(v.x)}${dx}) calc(${y}${dy})`;
-  };
-  const term = (k: number, sign: number, r: string) => (k === 0 ? "" : ` ${sign > 0 ? "+" : "-"} ${k} * ${r}`);
+  const sign = (k: number) => (k < 0 ? "-" : "+");
+  const term = (k: number, len: string) => (k === 0 ? "" : ` ${sign(k)} ${Math.abs(k)} * ${len}`);
   const out = pts.flatMap((v, k) => {
     const p = pts[(k - 1 + pts.length) % pts.length];
     const n = pts[(k + 1) % pts.length];
     const din = { x: Math.sign(v.x - p.x), y: Math.sign(v.y - p.y) };
     const dout = { x: Math.sign(n.x - v.x), y: Math.sign(n.y - v.y) };
-    // Clockwise on screen (y down): a right turn is an outer corner. Only the start's and the end's are
-    // rounded: at a step the band runs on, it just narrows or widens.
-    if (din.x * dout.y - din.y * dout.x <= 0 || (v.x !== 0 && v.x !== 1)) return [coord(v, "", "")];
+    // Inward (clockwise on screen, y down: the right-hand side) by half a gap, per edge; not off the band's own edges.
+    const pull = (d: { x: number; y: number }, y: number) =>
+      d.y !== 0 ? { x: -d.y, y: 0 } : y === 0 || y === 1 ? { x: 0, y: 0 } : { x: 0, y: d.x };
+    const a = pull(din, v.y);
+    const b = pull(dout, v.y);
+    const ox = a.x + b.x;
+    const oy = a.y + b.y;
     const hx = din.x !== 0 ? Math.abs(v.x - p.x) : Math.abs(n.x - v.x);
     const hy = din.y !== 0 ? Math.abs(v.y - p.y) : Math.abs(n.y - v.y);
-    const rx = `min(${radius}, ${pct(hx / 2)})`;
-    const ry = `min(${radius}, ${pct(hy / 2)})`;
-    return ARC.map(([back_, on]) => {
-      // Back along the edge in, out along the edge out.
-      const dx = din.x !== 0 ? term(back_, -din.x, rx) : term(on, dout.x, rx);
-      const dy = din.y !== 0 ? term(back_, -din.y, ry) : term(on, dout.y, ry);
-      return coord(v, dx, dy);
-    });
+    const outer = din.x * dout.y - din.y * dout.x > 0;
+    const r = outer && (v.x === 0 || v.x === 1) ? radius : inner;
+    const rx = `min(${r}, ${pct(hx / 2)})`;
+    const ry = `min(${r}, ${pct(hy / 2)})`;
+    const at = (dx: string, dy: string) =>
+      `calc(${pct(v.x)}${term(ox, `(${gapX} / 2)`)}${dx}) calc(${pct(v.y)}${term(oy, `(${gapY} / 2)`)}${dy})`;
+    // Back along the edge in, out along the edge out (an outer corner cut round, an inner one filled round).
+    return ARC.map(([back, on]) =>
+      at(din.x !== 0 ? term(-din.x * back, rx) : term(dout.x * on, rx), din.y !== 0 ? term(-din.y * back, ry) : term(dout.y * on, ry))
+    );
   });
   return `polygon(${out.join(", ")})`;
 }

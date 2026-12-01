@@ -16,7 +16,7 @@ import type { EditAxis } from "./useDayHoursEdit";
 import { projectOf, type ProjectColor } from "@/lib/projectColors";
 import { realSeconds } from "@contracts/placement";
 import { bandClip, bandOutline, bandsOf, isWhole } from "./timelineBands";
-import type { CSSProperties, ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router";
 import { issuePath } from "@/lib/issues";
 import { cn } from "@/lib/utils";
@@ -44,6 +44,10 @@ export type TimelineEntry = {
   /** A stopped timer not logged yet: hatched and still, a tap logs it */
   pending?: boolean;
 };
+
+/** A label is drawn where this much width (px) holds a few letters of the key, and a line's height. */
+const LABEL_MIN_PX = 56;
+const LINE_PX = 20;
 
 /** Gaps shorter than this between two entries are not drawn as pauses. */
 const MIN_PAUSE_MS = 10 * 60_000;
@@ -111,6 +115,16 @@ export function DayTimeline({
    */
   hoursEdit?: { draft: WorkDay; onChange: (d: WorkDay) => void; axis: EditAxis; onSubmit: () => void };
 }) {
+  // The track's size: labels go where the key fits.
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [track, setTrack] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    const seen = new ResizeObserver(([entry]) => setTrack({ w: entry.contentRect.width, h: entry.contentRect.height }));
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
   const dayStart = day.getTime();
   const sorted = [...entries].sort(
     (a, b) => a.start.getTime() - b.start.getTime()
@@ -144,19 +158,25 @@ export function DayTimeline({
     const width = Math.max(0, Math.min(100, pos(band.to)) - left);
     const whole = isWhole(band);
     const length = band.to - band.from || 1;
-    // The label runs along the longest stretch of the shape's top edge (a whole entry: all of it).
-    const runs = band.parts.map((p, i) => {
-      let j = i;
-      while (j + 1 < band.parts.length && band.parts[j + 1].top === p.top) j++;
-      const run = band.parts.slice(i, j + 1);
-      return { from: p.from, to: band.parts[j].to, top: p.top, low: Math.min(...run.map(r => r.bottom - r.top)) };
-    });
-    const longest = runs.filter(r => r.low >= 0.15).sort((a, b) => b.to - b.from - (a.to - a.from))[0];
+    // The label goes in the widest rectangle of the shape (a whole entry: all of it) where the key fits,
+    // truncated: wide enough for a few letters, tall enough for a line. Unmeasured yet: by share.
+    const runs = band.parts.flatMap((p, i) =>
+      band.parts.slice(i).map((q, k) => {
+        const run = band.parts.slice(i, i + k + 1);
+        const top = Math.max(...run.map(r => r.top));
+        return { from: p.from, to: q.to, top, low: Math.min(...run.map(r => r.bottom)) - top };
+      })
+    );
+    const bandPx = track.h - 36;
+    const fits = (r: (typeof runs)[number]) => {
+      const share = width * ((r.to - r.from) / length);
+      return track.w > 0 ? (share / 100) * track.w >= LABEL_MIN_PX && r.low * bandPx >= LINE_PX : share > 7 && r.low >= 0.15;
+    };
+    const longest = runs.filter(fits).sort((a, b) => b.to - b.from - (a.to - a.from))[0];
     const label = longest && {
       x0: ((longest.from - band.from) / length) * 100,
       x1: ((longest.to - band.from) / length) * 100,
       top: longest.top,
-      shown: width * ((longest.to - longest.from) / length) > 7,
     };
     return {
       ...e,
@@ -164,26 +184,16 @@ export function DayTimeline({
       width,
       color: colorOf(projectOf(e.issueKey)),
       whole,
+      tone: band.tone,
       parts: band.parts,
       label,
-      // Stepped: its own shape (2 px of the track between stacked parts, like stacked chart segments).
-      clip: whole ? undefined : bandClip(band, { radius: "var(--radius-md)", gap: "2px" }),
-      // The track under it stacks the same way, square and without gaps (too thin for either).
-      stripClip: whole ? undefined : bandClip(band, { radius: "0px", gap: "0px" }),
+      // Stepped: its own shape, the same 2 px gap on every side next to another, its steps rounded small.
+      clip: whole ? undefined : bandClip(band, { radius: "var(--radius-md)", inner: "var(--radius-sm)", gapX: "2px", gapY: "2px" }),
+      // The track under it stacks the same way, square and only parted sideways (too thin for more).
+      stripClip: whole ? undefined : bandClip(band, { radius: "0px", inner: "0px", gapX: "2px", gapY: "0px" }),
       outline: whole ? undefined : bandOutline(band),
     };
   });
-
-  // The stretches where entries share the band (each stepped block overlaps another there).
-  const grounds = blocks
-    .filter(b => !b.whole)
-    .sort((a, b) => a.left - b.left)
-    .reduce<{ left: number; right: number }[]>((acc, b) => {
-      const last = acc[acc.length - 1];
-      return last && b.left <= last.right
-        ? [...acc.slice(0, -1), { left: last.left, right: Math.max(last.right, b.left + b.width) }]
-        : [...acc, { left: b.left, right: b.left + b.width }];
-    }, []);
 
   // A pause is a stretch covered by no entry: compare with the furthest end so
   // far, not just the previous entry (a long block may span several others).
@@ -226,12 +236,33 @@ export function DayTimeline({
   const clock_ = realSeconds(counted);
   const pendingEntries = sorted.filter(e => e.pending);
 
+  // The running timer's Pause / Stop, just over the band at its end: never over a shape. Unless that end is in the
+  // axis' first stretch (just past midnight): there they open rightwards from its start.
+  const liveBlock = liveControls ? (blocks.find(b => b.live && b.id === liveControlsFor) ?? blocks.find(b => b.live)) : undefined;
+
   return (
     <figure className="m-0">
+      {liveBlock && (
+        <div className="mb-1 flex">
+          <div
+            data-above-modules
+            {...surface("control")}
+            className="rounded-md border bg-card"
+            style={
+              liveBlock.left + liveBlock.width < 8
+                ? { marginLeft: `${liveBlock.left}%` }
+                : { marginLeft: `${liveBlock.left + liveBlock.width}%`, transform: "translateX(-100%)" }
+            }
+          >
+            {liveControls}
+          </div>
+        </div>
+      )}
       <div className="relative">
       {/* isolate: the blocks and a module on the perch stack inside the timeline, so the sticky page header stays over them. */}
       {/* While the hours are edited it is still (inert): only the handles above it move. */}
       <div
+        ref={trackRef}
         {...surface("ground")}
         inert={hoursEdit ? true : undefined}
         className={cn("relative isolate h-56 overflow-hidden rounded-lg bg-muted/30", hoursEdit && "[&_a]:opacity-50 [&_button]:opacity-50")}
@@ -339,29 +370,32 @@ export function DayTimeline({
             </button>
           );
         })()}
-        {grounds.map(g => (
-          // surface: none — the solid ground under a shared stretch, never standing out: the 2 px between its parts read as clean lines, not a break's hatch.
-          <div key={g.left} aria-hidden className="absolute bottom-6 top-3 rounded-md bg-card" style={{ left: `${g.left}%`, width: `${g.right - g.left}%` }} />
-        ))}
         {blocks.map(b => {
           // Every block spans the whole band; a stepped one is clipped to its shape (clicks too).
-          const style: CSSProperties = { left: `${b.left}%`, width: `${b.width}%`, ...(b.clip ? { clipPath: b.clip } : {}) };
+          // A whole one is pulled in a pixel each side, as a stepped one's shape is: 2 px between any two.
+          const style: CSSProperties = b.clip
+            ? { left: `${b.left}%`, width: `${b.width}%`, clipPath: b.clip }
+            : { left: `calc(${b.left}% + 1px)`, width: `calc(${b.width}% - 2px)` };
           const title = `${b.issueKey} · ${formatDurationLong(b.seconds)}${b.summary ? ` · ${b.summary}` : ""}`;
           const edge = cn("shrink-0 rounded-l-md", b.live ? "bg-chart-focus" : b.color.fill);
+          // The second tone of two neighbours: a shade deeper (the stripes of a timer turn the other way instead).
+          const shade = b.tone === 1 && !b.live && !b.pending && <span aria-hidden className="absolute inset-0 rounded-md bg-foreground/5" />;
           const body = b.whole ? (
             <>
-              <span className={cn("h-full w-[18%] min-w-1.5 max-w-6", edge)} />
-              {b.width > 7 && (
-                <span className="min-w-0 truncate px-2 pt-1.5 text-caption font-medium text-foreground/80">
+              {shade}
+              <span className={cn("relative h-full w-[18%] min-w-1.5 max-w-6", edge)} />
+              {b.label && (
+                <span className="relative min-w-0 truncate px-2 pt-1.5 text-caption font-medium text-foreground/80">
                   {b.issueKey}
                 </span>
               )}
             </>
           ) : (
             <>
+              {shade}
               {/* The strong edge on its start, as tall as the shape is there. */}
               <span className={cn("absolute inset-y-0 left-0 w-[18%] min-w-1.5 max-w-6", edge)} />
-              {b.label?.shown && (
+              {b.label && (
                 <span
                   className="absolute truncate px-2 pt-1.5 text-caption font-medium text-foreground/80"
                   // Along the longest stretch of its top edge, clear of the strong edge at its start.
@@ -379,7 +413,7 @@ export function DayTimeline({
           // A stepped shape clips the ring of a focused control away: its outline drawn inside it instead.
           const ring = b.outline && (
             <svg aria-hidden className="pointer-events-none absolute inset-0 hidden size-full group-focus-visible:block" viewBox="0 0 100 100" preserveAspectRatio="none">
-              <polygon points={b.outline} fill="none" className="stroke-ring" strokeWidth={4} vectorEffect="non-scaling-stroke" />
+              <polygon points={b.outline} fill="none" className="stroke-ring" strokeWidth={6} vectorEffect="non-scaling-stroke" />
             </svg>
           );
           // The running one is see-through stripes: glass, no shadow (it would show through).
@@ -389,7 +423,7 @@ export function DayTimeline({
                 key={b.id}
                 title={title}
                 {...surface("glass")}
-                className="stripes-pending stripes-live absolute bottom-6 top-3 flex rounded-md"
+                className={cn("stripes-pending stripes-live absolute bottom-6 top-3 flex rounded-md", b.tone === 1 && "stripes-flip")}
                 style={style}
               >
                 {body}
@@ -409,6 +443,7 @@ export function DayTimeline({
                 onClick={() => onPending?.(b)}
                 {...surface("glass")}
                 className={cn(
+                  b.tone === 1 && "stripes-flip",
                   "stripes-pending group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
                   // A short one still takes a 24 px tap, unless it shares the band: a wider box would cover the parts
                   // beside it (on a phone the rows under the timeline are its tap).
@@ -457,32 +492,6 @@ export function DayTimeline({
             </Link>
           );
         })}
-        {/* The running timer's Pause / Stop: a layer of the track (not inside its block, whose glass is a stacking
-            context of its own), above anything a module draws on the timeline (the tree at its start), and
-            marked so a module's shape under them never takes their clicks (modules/hit.ts). At the block's end,
-            unless that is the axis' first stretch (just past midnight): there they open rightwards from its start. */}
-        {liveControls && (() => {
-          const b = blocks.find(block => block.live && block.id === liveControlsFor) ?? blocks.find(block => block.live);
-          if (!b) return null;
-          const atStart = b.left + b.width < 8;
-          // On the shape's end: the bottom of its last part (the band's, a pixel up when a part stacks under it).
-          const end = b.parts[b.parts.length - 1]?.bottom ?? 1;
-          const bottom = `calc(0.75rem + (100% - 2.25rem) * ${end}${end < 1 ? " - 1px" : ""} - 0.25rem)`;
-          return (
-            <div
-              data-above-modules
-              {...surface("control")}
-              className="absolute z-30 rounded-md border bg-card"
-              style={{
-                top: bottom,
-                left: atStart ? `calc(${b.left}% + 0.25rem)` : `calc(${b.left + b.width}% - 0.25rem)`,
-                transform: atStart ? "translateY(-100%)" : "translate(-100%, -100%)",
-              }}
-            >
-              {liveControls}
-            </div>
-          );
-        })()}
         {todoSpans.length > 0 && (
           <div className="absolute inset-x-0 top-0.5 h-1.5">
             {todoSpans.map(s => {
@@ -515,10 +524,15 @@ export function DayTimeline({
               {...(b.live || b.pending ? surface("glass") : surface("bar"))}
               className={cn(
                 "absolute inset-y-0 rounded-sm",
-                b.live ? "stripes-pending stripes-live" : b.pending ? "stripes-pending" : b.color.fill
+                b.live ? "stripes-pending stripes-live" : b.pending ? "stripes-pending" : b.color.fill,
+                b.tone === 1 && (b.live || b.pending) && "stripes-flip"
               )}
               // Stacked as on the band above it.
-              style={{ left: `${b.left}%`, width: `${b.width}%`, ...(b.stripClip ? { clipPath: b.stripClip } : {}) }}
+              style={
+                b.stripClip
+                  ? { left: `${b.left}%`, width: `${b.width}%`, clipPath: b.stripClip }
+                  : { left: `calc(${b.left}% + 1px)`, width: `calc(${b.width}% - 2px)` }
+              }
             />
           ))}
         </div>

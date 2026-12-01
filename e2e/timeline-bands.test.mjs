@@ -79,9 +79,14 @@ test("concurrent entries tile the band: no empty space, each shape in one piece,
         if (runs.length === 0) continue;
         const keys = runs.map(r => r.key);
         if (new Set(keys).size !== keys.length) problems.push(`x=${x}: an entry in two pieces (${keys.join(", ")})`);
-        // The parts stacked here fill the height but for 2 px between each two (and a pixel of anti-aliasing).
+        // The parts stacked here fill the height but for 2 px between each two (and a pixel of anti-aliasing),
+        // and each two are parted by that gap: never drawn as one.
         const covered = runs.reduce((a, r) => a + r.bottom - r.top, 0);
         if (!nearEnd && covered < height - 2 * (runs.length - 1) - 2) problems.push(`x=${x}: ${height - covered} px empty with ${keys.join(", ")}`);
+        for (let k = 1; k < runs.length; k++) {
+          const gap = runs[k].top - runs[k - 1].bottom;
+          if (!nearEnd && (gap < 1 || gap > 3)) problems.push(`x=${x}: ${gap} px between ${runs[k - 1].key} and ${runs[k].key}`);
+        }
         // Each shape joins from one column to the next.
         for (const r of runs) {
           const prev = lastRun.get(r.key);
@@ -105,11 +110,14 @@ test("concurrent entries tile the band: no empty space, each shape in one piece,
       share(["DEMO-105"], 1);
       share(["DEMO-105", "DEMO-106"], 2);
 
-      // Pause / Stop sit on the shape of the timer they act on (the one started last), at its end.
+      // Pause / Stop of the timer they act on (the one started last): just over the band, ending where it ends,
+      // never over a shape.
       const pause = await page.locator("main").getByRole("button", { name: "Pause timer DEMO-106" }).first().boundingBox();
-      const last = cols.filter(c => c.runs.some(r => r.key === "DEMO-106")).at(-1);
-      const run = last.runs.find(r => r.key === "DEMO-106");
-      assert.ok(pause.y >= run.top - 1 && pause.y + pause.height <= run.bottom + 1, "Pause inside DEMO-106's part");
+      const bar = await page.locator("main").getByRole("button", { name: "Pause timer DEMO-106" }).first().locator("xpath=ancestor::*[@data-above-modules][1]").boundingBox();
+      const end = cols.filter(c => c.runs.some(r => r.key === "DEMO-106")).at(-1).x;
+      assert.ok(bar.y + bar.height <= top, `the controls end above the band (${bar.y + bar.height} > ${top})`);
+      assert.ok(Math.abs(bar.x + bar.width - end) <= 3, `the controls end where DEMO-106 does (${bar.x + bar.width} vs ${end})`);
+      assert.ok(pause.width > 0);
     },
   );
 });

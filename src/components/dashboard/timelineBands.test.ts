@@ -116,23 +116,31 @@ describe("bandsOf", () => {
 });
 
 describe("bandClip", () => {
-  const opts = { radius: "6px", gap: "2px" };
-  it("rounds the four corners of a whole band and insets nothing", () => {
+  const opts = { radius: "6px", inner: "4px", gapX: "2px", gapY: "2px" };
+  const points = (b: Band<unknown>) => bandClip(b, opts).slice(8, -1).split(/, (?=calc)/);
+
+  it("rounds the four corners of a whole band and pulls in its start and end, never its top and bottom", () => {
     const [a] = bandsOf([item("a", 0, 60)]);
-    const clip = bandClip(a, opts);
-    expect(clip.startsWith("polygon(")).toBe(true);
-    // 4 outer corners × 5 arc points.
-    expect(clip.slice(8, -1).split(/, (?=calc)/)).toHaveLength(20);
-    expect(clip).not.toContain("(2px / 2)");
+    const p = points(a);
+    expect(p).toHaveLength(20);
+    // The top-left corner: half a gap in from the start, on the band's top edge.
+    expect(p[0]).toBe("calc(0% + 1 * (2px / 2)) calc(0% + 1 * min(6px, 50%))");
+    expect(p.join()).not.toMatch(/calc\(0% [+-] 1 \* \(2px \/ 2\)\) calc\(0% \+ 1 \* \(2px/);
   });
 
-  it("insets the side shared with a part stacked under it, and keeps the step square", () => {
+  it("pulls every edge beside a neighbour in by half a gap and rounds the step's corners small", () => {
     const { a } = byId(bandsOf([item("a", 0, 60), item("b", 30, 60)]));
-    const points = bandClip(a, opts).slice(8, -1).split(/, (?=calc)/);
-    // Rounded: the start's two corners and the end's two; the step under the full part stays two square corners.
-    expect(points).toHaveLength(4 * 5 + 2);
-    expect(points).toContain("calc(50%) calc(100%)");
-    expect(points).toContain("calc(50%) calc(50% - (2px / 2))");
+    const p = points(a);
+    // Six corners, each a rounded arc: four of the outline's ends, two at the step.
+    expect(p).toHaveLength(6 * 5);
+    // The step's inner corner (50%, 50%): pulled up and left by half a gap, filled round by the inner radius.
+    expect(p).toContain("calc(50% - 1 * (2px / 2) + 1 * min(4px, 25%)) calc(50% - 1 * (2px / 2))");
+    expect(p).toContain("calc(50% - 1 * (2px / 2)) calc(50% - 1 * (2px / 2) + 1 * min(4px, 25%))");
+  });
+
+  it("gives neighbours two tones: stacked ones, and one starting where the other ends", () => {
+    const { a, b, c } = byId(bandsOf([item("a", 0, 60), item("b", 30, 60), item("c", 90, 30)]));
+    expect([a.tone, b.tone, c.tone]).toEqual([0, 1, 0]);
   });
 
   it("draws the outline the focus ring follows", () => {

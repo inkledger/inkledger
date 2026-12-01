@@ -937,6 +937,14 @@
     );
     background-size: 11.31px 11.31px;
   }
+  /* The second of two timers side by side: the same stripes the other way (told apart without colour). */
+  .stripes-pending.stripes-flip {
+    background-image: repeating-linear-gradient(
+      45deg,
+      hsl(var(--chart-focus)) 0 4px,
+      hsl(var(--chart-focus) / 0.4) 4px 8px
+    );
+  }
   .stripes-live {
     animation: stripes-flow 1.2s linear infinite;
   }
