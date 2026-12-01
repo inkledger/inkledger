@@ -42,7 +42,7 @@ import {
   type JiraComment,
   type JiraSearchedIssue,
   type JiraWorklog, fetchCreateFields, type JiraCreateField } from "../../jira/client";
-import { decodeCheckpoint, decodeFeedCheckpoint, encodeCheckpoint, encodeFeedCheckpoint } from "../core/checkpoint";
+import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
@@ -132,6 +132,8 @@ export type JiraOptions = z.infer<typeof optionsSchema>;
 const V = 1;
 /** The most issues one pass of a followed project reads (the follow keeps at most as many per project). */
 export const FEED_LIMIT = 2000;
+/** A followed project's pass past FEED_LIMIT: the last change read, and when the pass began. */
+type FeedPage = { after: number; at: number };
 type Since = { at: number };
 
 /**
@@ -343,22 +345,24 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
 
   async containerFeed(x, container, q) {
     const creds = await credsOf(x);
-    const startedAt = Date.now();
     const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
+    // A pass cut at the limit goes on from the last change read, with the filter it began with.
+    const page = decodeFeedPageToken<FeedPage>(x.conn, container, V, q.since, q.page);
+    const startedAt = page?.at ?? Date.now();
+    // Minutes back from now, a minute of margin: Jira's "updated" has minute precision in JQL.
+    const back = (from: number) => `-${Math.ceil((Date.now() - from) / 60_000) + 1}m`;
     const project = `project = "${container.key.replace(/["\\]/g, "")}"`;
-    // First read: open ones and those closed lately (the exact cut on the status change, below); then, as
-    // listChanged, a minute of margin on what changed since.
-    const jql =
-      since === null
-        ? `${project} AND (statusCategory != Done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d) ORDER BY updated ASC`
-        : `${project} AND updated >= -${Math.ceil((startedAt - since) / 60_000) + 1}m ORDER BY updated ASC`;
+    // First read: open ones and those closed lately (the exact cut on the status change, below); then what changed since.
+    const pass = since === null ? `${project} AND (statusCategory != Done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d)` : `${project} AND updated >= ${back(since)}`;
+    const jql = `${pass}${page ? ` AND updated >= ${back(page.after)}` : ""} ORDER BY updated ASC`;
     const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
     // A stale hint (the project renamed its key) never brings another project's issues.
     const items = found.filter((i) => i.container.remoteId === container.remoteId && (since !== null || keptOnFirstRead(i, startedAt)));
-    // Cut at the limit (oldest change first): the next pass starts from the last one read, never past the rest.
     const lastRead = found.length >= FEED_LIMIT ? found[found.length - 1]?.updatedAt : null;
-    const at = lastRead != null ? Math.max(lastRead, since ?? 0) : startedAt;
-    return { last: true, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at } satisfies Since) };
+    // Cut at the limit (oldest change first): the next page starts at the last change read. A page all in one
+    // minute can't move on: the pass ends there.
+    if (lastRead != null && lastRead > (page?.after ?? -Infinity)) return { last: false, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, { after: lastRead, at: startedAt } satisfies FeedPage) };
+    return { last: true, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: startedAt } satisfies Since) };
   },
 
   async getIssue(x, ref) {

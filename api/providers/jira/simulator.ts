@@ -100,11 +100,13 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       // A followed project: `project = "X"`, open ones or changed lately, oldest change first.
       const project = /^project = "([^"]+)"/.exec(jql)?.[1];
       if (project) {
-        const rel = /updated >= -(\d+)([md])/.exec(jql);
-        const cut = rel ? Date.now() - Number(rel[1]) * (rel[2] === "m" ? 60_000 : 86_400_000) : 0;
-        const open = /statusCategory != Done OR/.test(jql);
+        const ago = (n: string, unit: string) => Date.now() - Number(n) * (unit === "m" ? 60_000 : 86_400_000);
+        // "(statusCategory != Done OR updated >= -Nd)": open, or changed lately; every other "updated >= -N" is a bound.
+        const group = /\(statusCategory != Done OR updated >= -(\d+)([md])\)/.exec(jql);
+        const lately = group ? ago(group[1], group[2]) : null;
+        const bounds = [...jql.replace(group?.[0] ?? "", "").matchAll(/updated >= -(\d+)([md])/g)].map((m) => ago(m[1], m[2]));
         const list = [...issues.values()]
-          .filter((i) => i.key.split("-")[0] === project && ((open && i.status.category !== "done") || Date.parse(i.updated) >= cut))
+          .filter((i) => i.key.split("-")[0] === project && (lately === null || i.status.category !== "done" || Date.parse(i.updated) >= lately) && bounds.every((b) => Date.parse(i.updated) >= b))
           .sort((a, b) => Date.parse(a.updated) - Date.parse(b.updated) || Number(a.id) - Number(b.id));
         return json({ isLast: true, issues: list.map(view) });
       }

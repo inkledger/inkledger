@@ -3,7 +3,7 @@ import { timeZone } from "@contracts/values";
 import { bindTracker } from "../core/bind";
 import { decodeCheckpoint } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
-import { trackerConformance } from "../conformance/suite";
+import { readPass, trackerConformance } from "../conformance/suite";
 import { jiraSimulator } from "./simulator";
 import { jiraProvider } from "./adapter";
 
@@ -54,10 +54,13 @@ describe("jira: following a project", () => {
     const app = { remoteId: "APP", key: "APP" };
     const first = await b.containerFeed!(meta(), app, { since: null, page: null });
     expect(first.items).toHaveLength(FEED_LIMIT);
-    if (!first.last) throw new Error("one page");
-    const next = await b.containerFeed!(meta(), app, { since: first.checkpoint, page: null });
-    // The newest ones the first pass couldn't take come now (with a minute read again).
-    expect(next.items.map((i) => i.key)).toContain(`APP-${FEED_LIMIT + 9}`);
+    expect(first.last, "a pass cut at the limit goes on").toBe(false);
+    // Read to its end: every open issue, the newest ones the first page couldn't take too (a minute read again).
+    const pass = await readPass((q) => b.containerFeed!(meta(), app, q), null);
+    const keys = new Set(pass.items.map((i) => i.key));
+    expect(keys.size).toBe(FEED_LIMIT + 2);
+    expect(keys).toContain(`APP-${FEED_LIMIT + 9}`);
+    expect(pass.checkpoint).not.toBeNull();
   });
 
   it("reads anyone's issues of the project, then only what changed since, by JQL", async () => {
