@@ -2,7 +2,53 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## Unreleased
+## 0.2.0 — 2026-12-02
+
+### Added
+- Issue chat: threads about an issue with files, rich text, permalinks and live updates; the issue
+  reads beside the chat (a side pane on wide screens, full screen on a phone); a message's files
+  can go to the tracker.
+- Notifications: a triage page with grouped items and a preview, in four tabs — Issues, Chat, TODO
+  and Following.
+- Following: follow every issue of a project on any tracker (read only, nothing is written to it).
+  Each project is split into Parked, Active and Completed by its statuses (an editor maps them);
+  new issues are marked and announced; an issue can be watched in inkledger or taken out of the
+  follow until its status changes. Jira, GitHub, GitLab and Gitea first (a new `containerFeed`
+  in the provider contract).
+- Store: per-person licences and offers, assignment to any e-mail (a shared company address too),
+  self-managed modules.
+- Single sign-on (OIDC, SAML, JIT, SCIM), roles and teams, an append-only audit log, GDPR export
+  and erasure, off-site encrypted backups with a weekly restore drill, readiness and metrics.
+- Feedback with its own inbox; reports by issue type; soft and high-contrast looks with a
+  categorical data palette.
+
+### Changed
+- Design system: geometry rules (concentric radii, optical padding, icons on the first line,
+  joined tabs) and connected controls (2 px group gaps, segmented lists, tracks with gaps,
+  concentric menus, a floating selection toolbar, press feedback), enforced by a geometry test.
+- The day timeline draws concurrent entries as one band with no empty space.
+- The sidebar toggle keeps its place open or closed; no control is shown only on hover.
+- "Follow" on a tracker now reads "Watch on Jira" (the tracker's name).
+- A chosen option shows its colour in every look, high contrast included (with part edges there);
+  filter chips that are on show a check; a choice of one (the bucket scope too) is a segmented
+  control.
+
+### Fixed
+- A stop offers all the timer's time, also when it ran beside another (sharing is a choice).
+- The question to log a timer opens at once after a switch, even when the live stream is late.
+- Board columns: cards no longer scroll under the header, and header and cards line up.
+- Every running timer is a click away: the sidebar card lists them all past the first three, and
+  the mini player shows each one with its controls.
+- Notifications keep one header across their tabs: no layout shift while switching.
+- An issue's status field always names the current status, also on the desk.
+- Scroll restoration on a fresh page load; many interaction fixes found by new regressions.
+
+### Tests and tooling
+- Tests never wait on time (enforced by lint); unit tests never reach the network or DNS.
+- `pnpm ci:local` runs the whole CI on a clean copy, browser tests in Playwright's Linux image,
+  and refuses to start on a nearly full disk; the pre-push hook needs its pass for main.
+
+## 0.1.0 — 2026-11-24
 
 ### Added
 - The Docker stack serves HTTPS itself on `:3443`, from a certificate made with `pnpm https cert`
