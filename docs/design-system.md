@@ -324,7 +324,9 @@ Before writing a component, look in `src/components/app/` and `src/components/ui
 | Sections of a page shown one at a time | `Tabs` + `TabPanel` (`components/ui/tabs.tsx`: one Tab stop, arrows without modifiers, value kept by the caller in the URL) | A long stack of sections |
 | A secondary part folded under its title | `Disclosure` (title and count; content drawn only while open) | Always-open blocks of detail |
 | Text with actions on a row | `ActionRow` (content `minmax(0,1fr)`, actions `shrink-0`) | Ad-hoc flex rows |
-| A button | `Button`: variants `default` (the one main action), `outline`, `ghost`, `secondary`, `link`, `destructive`; sizes `sm`, `default`, `lg`, `icon`, `icon-sm`, `icon-lg` | Raw `<button>` with its own styling |
+| A button | `Button`: variants `default` (the one main action), `outline`, `ghost`, `secondary`, `link`, `destructive`; `tonal` (a part of a connected group, §4.6); sizes `sm`, `default`, `lg`, `icon`, `icon-sm`, `icon-lg`; optical padding and press feedback built in (§4.5, §4.6) | Raw `<button>` with its own styling |
+| Parts of one control (a choice, ‹ Today ›, previous / next, presets) | `connected` on the group (`SegmentedControl` and `PeriodNav` already are) | Buttons sharing one border with dividers |
+| A list of like items (categories, an inbox) | `segmented` on the list, items with a fill or border of their own (§4.6) | Cards with gaps of their own, or a stack of shadows |
 | A small label | `Chip`: tone `neutral`, `info`, `success`, `warning` or `danger`; variant `soft` for alerts, `dot` for status in lists; `wrap` for a status sentence that may be longer than its box (it wraps inside it instead of running past it) | Coloured spans |
 | Two to five exclusive choices | `SegmentedControl` (one radio group, arrows move) | A row of toggled buttons |
 | Text typed in a field | `Input` / `Textarea` (their type is `text-field`: never under 16 px on a phone, where iOS would zoom in) | A field's own smaller text size |

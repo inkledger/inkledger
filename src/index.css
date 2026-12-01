@@ -147,7 +147,7 @@
   --color-popover-foreground: hsl(var(--popover-foreground));
   --color-card: hsl(var(--card));
   --color-card-foreground: hsl(var(--card-foreground));
-  /* Radius scale tied to --radius (0.75rem): panel 2xl, card xl, control lg/md, chip sm. Restrained
+  /* Radius scale tied to --radius (0.5rem): panel 2xl, card xl, control lg/md, chip sm. Restrained
      (Linear / Geist): chip 4, control 6, group 8, card 10, panel & dialog 12 at a 16px root; scales
      with density. */
   --radius-2xl: calc(var(--radius) + 0.25rem);

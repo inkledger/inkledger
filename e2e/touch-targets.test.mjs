@@ -34,6 +34,13 @@ async function probe(page, min) {
         cut = rect.top < box.top || rect.bottom > box.bottom || rect.left < box.left || rect.right > box.right;
       }
       if (cut) continue;
+      // Not under the bars that stay put (the phone's tab bar, a sticky header: data-chrome): a control
+      // half under them is reached by scrolling, as the focus rules have it, not a small target.
+      const under = [...document.querySelectorAll("[data-chrome]")].some(bar => {
+        const b = bar.getBoundingClientRect();
+        return b.width > 0 && rect.left < b.right && rect.right > b.left && rect.top < b.bottom && rect.bottom > b.top && !bar.contains(element);
+      });
+      if (under) continue;
       const atCentre = document.elementFromPoint(cx, cy);
       if (!atCentre || !(element === atCentre || element.contains(atCentre))) continue;
       const key = `${id}@${Math.round(cx)},${Math.round(cy)}`;
