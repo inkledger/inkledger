@@ -176,7 +176,9 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     }
     if (list && method === "GET") {
       if (!repos.has(`${list[1]}/${list[2]}`)) return json({ message: "Not Found" }, 404);
-      return paged(byUpdate(issues.filter((i) => i.owner === list[1] && i.repo === list[2])));
+      // state: open (GitHub's default), closed or all.
+      const state = url.searchParams.get("state") ?? "open";
+      return paged(byUpdate(issues.filter((i) => i.owner === list[1] && i.repo === list[2] && (state === "all" || i.state === state))));
     }
     if (path === "/search/issues") {
       // GitHub's qualifiers the adapter writes (repo, user, label, is/state, assignee, author, involves, -negation); the rest are words of the title.

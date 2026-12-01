@@ -10,7 +10,9 @@ import { toGitHubQuery } from "./translate";
 import { z } from "zod";
 import type { TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { instant, instantFrom } from "@contracts/values";
-import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken, encodePageToken } from "../core/checkpoint";
+import { keptOnFirstRead } from "../core/results";
+import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import type { CallContext, RemoteComment, RemoteIssue, RemoteStatus, TrackerProvider } from "../types";
 import { gh, ghOk, webBaseOf, type GitHubComment, type GitHubCreds, type GitHubIssue, type GitHubUser } from "./client";
@@ -27,8 +29,8 @@ export const githubCapabilities: TrackerCapabilities = {
   comments: { mode: "readWrite", formats: ["gfm"], writePreserves: [...MD], idempotency: "local" },
   description: true,
   containers: true,
-  // Following a project: not yet (verify: github-container-feed)
-  containerFeed: false,
+  // A repository's issues, on a simulator so far (verify: github-container-feed)
+  containerFeed: true,
   manage: { assign: true, labels: true, create: true, edit: true, types: false },
   // Subscribing goes through notification threads: not yet.
   watch: false,
@@ -80,6 +82,12 @@ type Since = { at: number };
  * repository outside it, one by one ("watched", `repos` fixed at the pass's start).
  */
 type PageAt = { phase: "feed"; page: number; at: number } | { phase: "watched"; repos: string[]; repo: number; page: number; at: number };
+
+/**
+ * Where a followed repository's pass is: a first read takes its open issues, then those closed lately
+ * ("open", "closed"); later passes everything changed since ("changed"). `at`: when the pass began.
+ */
+type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
 
 /** Overlap read again at each pass: GitHub's `since` is to the second, updates may land late. */
 const OVERLAP_MS = 60_000;
@@ -281,6 +289,26 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
     if (r?.next) return { ...next({ ...at, page: at.page + 1 }), items };
     if (at.repo + 1 < at.repos.length) return { ...next({ ...at, repo: at.repo + 1, page: 1 }), items };
     return { ...done, items };
+  },
+
+  async containerFeed(x, container, q) {
+    const creds = await tokenCreds(x);
+    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
+    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
+    const p = new URLSearchParams({ state: at.phase === "open" ? "open" : at.phase === "closed" ? "closed" : "all", sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(at.page) });
+    if (at.phase === "closed") p.set("since", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
+    if (at.phase === "changed" && since !== null) p.set("since", new Date(since).toISOString());
+    const { owner, repo } = parts(`${container.key}#1`);
+    const r = await gh<GitHubIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${p.toString()}`);
+    // Pull requests come in the same list; `since` is the last change, the exact cut the closing.
+    const items = (r?.data ?? [])
+      .filter((i) => !i.pull_request)
+      .map(toRemoteIssue)
+      .filter((i) => i.container.remoteId === container.remoteId && (at.phase !== "closed" || keptOnFirstRead(i, at.at)));
+    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
+    if (r?.next) return next({ ...at, page: at.page + 1 });
+    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
+    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
   },
 
   async inbox(x, cursor) {

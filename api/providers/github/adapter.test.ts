@@ -46,14 +46,45 @@ function simulated() {
 }
 
 trackerConformance("github (simulated)", async () => {
-  const { conn } = simulated();
+  const { sim, conn } = simulated();
+  // Closed by someone: one today, one long before a feed's first read looks.
+  const lately = sim.add("acme/web", "Closed today", { assignee: null });
+  Object.assign(lately, { state: "closed", state_reason: "completed", closed_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+  const longAgo = sim.add("acme/web", "Closed long ago", { assignee: null });
+  Object.assign(longAgo, { state: "closed", state_reason: "completed", closed_at: "2026-01-10T10:00:00Z", updated_at: "2026-01-10T10:00:00Z" });
   return {
     provider: githubProvider,
     conn,
     key: "acme/web#1",
     writable: true,
     url: "https://github.com/acme/web/issues/1",
+    feed: { closedLately: `acme/web#${lately.number}`, closedLongAgo: `acme/web#${longAgo.number}` },
   };
+});
+
+describe("github: following a repository", () => {
+  it("reads anyone's issues of the repository, pull requests left out, then what changed since", async () => {
+    const { sim, conn } = simulated();
+    sim.add("acme/web", "A pull request", { pr: true, assignee: null });
+    const b = bindTracker(githubProvider, conn);
+    const web = { remoteId: "acme/web", key: "acme/web" };
+    const read = async (since: Parameters<NonNullable<typeof b.containerFeed>>[2]["since"]) => {
+      const out: string[] = [];
+      let page: Parameters<NonNullable<typeof b.containerFeed>>[2]["page"] = null;
+      for (;;) {
+        const p = await b.containerFeed!(meta(), web, { since, page });
+        out.push(...p.items.map((i) => i.title));
+        if (p.last) return { titles: out, checkpoint: p.checkpoint };
+        page = p.next;
+      }
+    };
+    const first = await read(null);
+    expect(first.titles).not.toContain("A pull request");
+    expect(first.titles.length).toBeGreaterThan(0);
+    const fresh = sim.add("acme/web", "Opened by a teammate", { assignee: null });
+    fresh.updated_at = new Date(Date.now() + 120_000).toISOString();
+    expect((await read(first.checkpoint)).titles).toEqual(["Opened by a teammate"]);
+  });
 });
 
 const meta = () => ({
