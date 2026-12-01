@@ -142,9 +142,10 @@ export async function startTimer(page, key, { mode = "switch" } = {}) {
  * default: page.route never sees a request the worker answers, and on a slow machine the worker takes
  * over before the test's first click (a route set to fail a save let it through). "allow" for the
  * tests of the worker itself.
- * `browserArgs`: Chromium switches for this test's browser only.
+ * `browserArgs`: Chromium switches for this test's browser only. `classicScrollbars`: Chromium draws its
+ * scrollbars in the layout as a desktop with a mouse does (Playwright hides them in headless by default).
  */
-export async function start({ seed, viewport, env: extraEnv, userAgent, bare = false, devBuild = false, viteDev = false, serviceWorkers = "block", browserArgs = [] } = {}) {
+export async function start({ seed, viewport, env: extraEnv, userAgent, bare = false, devBuild = false, viteDev = false, serviceWorkers = "block", browserArgs = [], classicScrollbars = false } = {}) {
   // A port nothing listens on, out of the outgoing-connection range (see freePort.mjs): a
   // random one could be another app's (the Docker stacks'), whose health check would
   // answer for a server still starting.
@@ -270,7 +271,7 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
     await seed?.(db);
     await syncSequences(client);
 
-    browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ executablePath: chromiumPath(), args: browserArgs });
+    browser = ENGINE === "webkit" ? await webkit.launch() : await chromium.launch({ executablePath: chromiumPath(), args: browserArgs, ...(classicScrollbars ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {}) });
     const context = await browser.newContext({
       viewport: viewport ?? { width: 1400, height: 900 },
       timezoneId: "Europe/Rome",

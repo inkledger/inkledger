@@ -103,27 +103,35 @@ export function BoardColumn({
       )}
       {...handlers}
     >
-      <div {...surface("card")} className="mb-2 flex shrink-0 items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-body-sm font-medium">
-        {dot}
-        <h2 className="truncate">{title}</h2>
-        <span className="text-muted-foreground tabular">{count}</span>
-        {actions}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onToggleCollapsed}
-          aria-expanded
-          aria-label={t("pages.board.collapseLabel", { status: title })}
-          title={t("pages.board.collapseTitle")}
-          className={cn("text-muted-foreground", !actions && "ml-auto")}
-        >
-          <ChevronsRightLeft className="h-4 w-4" />
-        </Button>
+      {/* The head and the list share one box: the same side room and the same reserved scrollbar gutter (none
+          for overlay scrollbars), so the head's edges line up with the cards' whether a scrollbar shows or not,
+          and nothing moves when the list starts to scroll. The head's own box clips (scrollbar-gutter needs a
+          non-visible overflow), with room for its shadow. */}
+      <div className="cast-room-x cast-room-y shrink-0 overflow-hidden [--room-x:0.5rem] [scrollbar-gutter:stable]">
+        <div {...surface("card")} className="flex items-center gap-2 rounded-lg border bg-card px-2.5 py-1.5 text-body-sm font-medium">
+          {dot}
+          <h2 className="truncate">{title}</h2>
+          <span className="text-muted-foreground tabular">{count}</span>
+          {actions}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onToggleCollapsed}
+            aria-expanded
+            aria-label={t("pages.board.collapseLabel", { status: title })}
+            title={t("pages.board.collapseTitle")}
+            className={cn("text-muted-foreground", !actions && "ml-auto")}
+          >
+            <ChevronsRightLeft className="h-4 w-4" />
+          </Button>
+        </div>
       </div>
+      {/* The list starts at the head's bottom (its top room is all padding, never taken back under the head):
+          scrolled cards are cut there, never drawn under the head or around its rounded corners. */}
       <div
         data-scroll-key={scrollKey}
-        className="cast-room-x cast-room-y grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-2 overflow-y-auto [--room-x:0.5rem] max-lg:max-h-[70dvh]"
+        className="cast-room-x cast-room-y grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-2 overflow-y-auto [--room-t:var(--surface-room)] [--room-x:0.5rem] [scrollbar-gutter:stable] max-lg:max-h-[70dvh]"
       >
         {empty && (
           <div {...surface("glass")} className="grid justify-items-center gap-2 rounded-xl border border-dashed px-4 py-6 text-center text-caption text-muted-foreground">
