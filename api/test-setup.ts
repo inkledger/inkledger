@@ -15,3 +15,10 @@ if (!process.env.MODULES_DIR) {
 // Safety net: a test that forgets to stub fetch must never reach a real Jira.
 // Files override this with vi.stubGlobal("fetch", …).
 globalThis.fetch = () => Promise.reject(new Error("Network disabled in tests: stub fetch"));
+
+// Same for DNS: the outbound-address checks resolve a host before each call, and a real lookup hangs
+// a test for as long as the network is slow. Files that sign in mock node:dns/promises themselves.
+const { vi } = await import("vitest");
+vi.mock("node:dns/promises", () => ({
+  lookup: () => Promise.reject(new Error("DNS disabled in tests: mock node:dns/promises")),
+}));

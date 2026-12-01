@@ -2,6 +2,11 @@
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { jiraSignIn } from "../testing/signIn";
 
+// The site is checked with a DNS lookup: no real DNS in tests.
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]),
+}));
+
 process.env.DATABASE_URL = ":memory:";
 
 const q: typeof import("../queries/connection").q = async (text, ...params) => (await import("../queries/connection")).q(text, ...params);
