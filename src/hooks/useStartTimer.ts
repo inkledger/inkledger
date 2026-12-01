@@ -61,6 +61,9 @@ export function useStartTimer(opts: { announce?: boolean; ask?: boolean } = {}) 
   const m = trpc.timers.start.useMutation({
     onSuccess: (r, { issueKey }) => {
       void utils.timers.list.invalidate();
+      // The timers it switched off ask to be logged (a resumed one's question ends): asked here at once,
+      // from this answer, not only when the live stream (late after a sleep, reconnecting) says so.
+      void utils.decisions.list.invalidate();
       if (r.tookOver) toast.success(t("ui.timer.tookOver", { key: issueKey }));
       else if (opts.announce) toast.success(t("ui.startTimer.started", { key: issueKey }));
       announceSwitched(r.switchedFromAll);

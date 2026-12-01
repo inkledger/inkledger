@@ -19,7 +19,8 @@ type Working = NonNullable<ReturnType<typeof useTodoWorking>["data"]>;
  */
 export function useTodoWork() {
   const utils = trpc.useUtils();
-  const refresh = () => Promise.all([utils.timers.list.invalidate(), utils.todos.invalidate()]);
+  // A switch or a stop asks to log the timer it stopped: the question here at once, stream or not.
+  const refresh = () => Promise.all([utils.timers.list.invalidate(), utils.todos.invalidate(), utils.decisions.list.invalidate()]);
   const start = (x: { id: number; text: string }, force = false): Promise<void> =>
     utils.client.todos.startWork.mutate({ id: x.id, force, opId: newOpId(), device: thisDevice() }).then(
       r => {

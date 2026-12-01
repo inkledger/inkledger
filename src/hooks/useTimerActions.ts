@@ -56,8 +56,8 @@ export function useTimerActions(issueKey: string, connectionId?: number | null) 
     onError,
   });
   const stop = trpc.timers.stop.useMutation({
-    // The question to log it comes from the server, on every page (DecisionHost).
-    onSuccess: () => void invalidate(),
+    // The question to log it comes from the server, on every page (DecisionHost): here at once, stream or not.
+    onSuccess: () => void Promise.all([invalidate(), utils.decisions.list.invalidate()]),
     onError,
   });
 

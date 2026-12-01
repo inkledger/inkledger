@@ -81,8 +81,8 @@ export function useNativeBridge() {
     onError: e => toastError(e),
   });
   const stop = trpc.timers.stop.useMutation({
-    // Asked to be logged by the server, on every page (DecisionHost).
-    onSuccess: () => void invalidate(),
+    // Asked to be logged by the server, on every page (DecisionHost): here at once, stream or not.
+    onSuccess: () => void Promise.all([invalidate(), utils.decisions.list.invalidate()]),
     onError: e => toastError(e),
   });
 
