@@ -44,8 +44,35 @@ function simulated(options: GiteaSimOptions = {}, token = "gt_test") {
 }
 
 trackerConformance("gitea (simulated)", async () => {
-  const { conn } = simulated();
-  return { provider: giteaProvider, conn, key: "acme/web#1", writable: true, url: "https://git.example.com/acme/web/issues/1" };
+  const { conn, sim } = simulated();
+  // Closed by someone: one now, one long before a feed's first read looks.
+  const lately = sim.add("acme/web", "Closed today", { assignee: null, state: "closed" });
+  const longAgo = sim.add("acme/web", "Closed long ago", { assignee: null, state: "closed" });
+  Object.assign(longAgo, { closed: NOW - 60 * DAY, updated: NOW - 60 * DAY });
+  return { provider: giteaProvider, conn, key: "acme/web#1", writable: true, url: "https://git.example.com/acme/web/issues/1", feed: { closedLately: `acme/web#${lately.number}`, closedLongAgo: `acme/web#${longAgo.number}` } };
+});
+
+describe("gitea: following a repository", () => {
+  it("lists the repositories the user can see, by id", async () => {
+    const { b } = simulated();
+    expect((await b.containers!(meta())).map((c) => [c.key, c.kind])).toEqual([
+      ["acme/web", "repository"],
+      ["acme/api", "repository"],
+    ]);
+  });
+
+  it("reads anyone's issues of the repository, pull requests left out, then what changed since", async () => {
+    const { b, sim } = simulated();
+    const api = (await b.containers!(meta()))[1];
+    vi.setSystemTime(NOW + 10 * MIN);
+    const first = await readPass((q) => b.containerFeed!(meta(), api, q), null);
+    // "Already shipped" closed a moment ago: on the first read too.
+    expect(first.items.map((i) => i.title)).toEqual(["Someone else's", "Already shipped"]);
+    vi.setSystemTime(NOW + 20 * MIN);
+    sim.add("acme/api", "Opened by a teammate", { assignee: null });
+    const next = await readPass((q) => b.containerFeed!(meta(), api, q), first.checkpoint);
+    expect(next.items.map((i) => i.title)).toEqual(["Opened by a teammate"]);
+  });
 });
 
 const meta = () => ({ signal: new AbortController().signal, correlationId: "t" });

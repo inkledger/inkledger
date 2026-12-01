@@ -244,6 +244,28 @@ export function giteaSimulator(
       return paged(mine.map(timeJson));
     }
 
+    // The repositories the user can see, oldest first.
+    if (path === "/user/repos" && method === "GET") {
+      const mine = [...repos.values()].filter((r) => r.access).sort((a, b) => a.id - b.id);
+      return paged(mine.map((r) => ({ id: r.id, full_name: fullOf(r), name: r.name, owner: { login: r.owner }, has_issues: true, archived: r.archived })));
+    }
+
+    // One repository's issues, anyone's: state (open by default), type, since; oldest change first.
+    const list = /^\/repos\/([^/]+)\/([^/]+)\/issues$/.exec(path);
+    if (list && method === "GET") {
+      const repo = repos.get(repoKey(`${list[1]}/${list[2]}`));
+      if (!repo?.access) return problem(404, "The target couldn't be found.");
+      const type = url.searchParams.get("type");
+      const state = url.searchParams.get("state") ?? "open";
+      const hits = issues
+        .filter((i) => i.repoId === repo.id)
+        .filter((i) => (type === "issues" ? !i.pr : type === "pulls" ? i.pr : true))
+        .filter((i) => state === "all" || i.state === state)
+        .filter((i) => i.updated >= sinceMs)
+        .sort((a, b) => a.updated - b.updated || a.id - b.id);
+      return paged(hits.map(shown));
+    }
+
     const m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)(\/.*)?$/.exec(path);
     if (!m) return problem(404, `unmocked ${method} ${path}`);
     const [, owner, name, num, rest = ""] = m;

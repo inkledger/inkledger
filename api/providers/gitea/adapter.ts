@@ -14,7 +14,9 @@ import { instant, instantFrom } from "@contracts/values";
 import { secretOf } from "../core/context";
 import { optionsParser } from "../core/options";
 import { pathUnderSite } from "../core/http";
-import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { keptOnFirstRead } from "../core/results";
+import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import type { CallContext, ChangeValue, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, RemoteWorklog, TrackerProvider } from "../types";
 import { allPages, apiRootOf, gt, gtOk, webBaseOf, type GiteaComment, type GiteaCreds, type GiteaIssue, type GiteaTimelineEntry, type GiteaTrackedTime, type GiteaUser } from "./client";
@@ -30,9 +32,10 @@ export const giteaCapabilities: TrackerCapabilities = {
   query: null,
   comments: { mode: "readWrite", formats: ["gfm"], writePreserves: [...MD], idempotency: "local" },
   description: true,
-  containers: false,
-  // Following a project: not yet (verify: gitea-container-feed)
-  containerFeed: false,
+  // The repositories the user can see
+  containers: true,
+  // A repository's issues, on a simulator so far (verify: gitea-container-feed)
+  containerFeed: true,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
@@ -92,6 +95,9 @@ type X = CallContext<"gitea", GiteaOptions>;
 const V = 1;
 type Since = { at: number };
 type PageAt = { page: number; at: number };
+/** Where a followed repository's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
+type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
+type GiteaRepo = { id: number; full_name: string; name: string; owner?: { login?: string; avatar_url?: string } | null; has_issues?: boolean; archived?: boolean };
 
 /** Overlap read again at each pass: `since` is to the second, updates may land late. */
 const OVERLAP_MS = 60_000;
@@ -287,6 +293,42 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
       activeSources: [{ kind: "boolean", transitions: "direct", reasons: false, ref: { kind: "boolean" }, name: "Open / closed" }],
       verifiedAt: instant(Date.now()),
     };
+  },
+
+  async containers(x) {
+    const creds = await credsOf(x);
+    const excluded = new Set(x.conn.options.excludeRepos.map((full) => full.toLowerCase()));
+    const out: GiteaRepo[] = [];
+    let next: string | null = `/user/repos?limit=${PER_PAGE}`;
+    // Pages by the Link header, bounded.
+    for (let n = 0; next && n < 20; n++) {
+      const r: Awaited<ReturnType<typeof gt<GiteaRepo[]>>> = await gt<GiteaRepo[]>(creds, next);
+      out.push(...(r?.data ?? []));
+      next = r?.next ?? null;
+    }
+    return out
+      .filter((r) => r.has_issues !== false && !excluded.has(r.full_name.toLowerCase()))
+      .map((r) => ({ remoteId: String(r.id), key: r.full_name, name: r.name, kind: "repository" as const, avatarUrl: r.owner?.avatar_url ?? null, group: r.full_name.split("/")[0] }));
+  },
+
+  async containerFeed(x, container, q) {
+    const creds = await credsOf(x);
+    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
+    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
+    // type=issues leaves pull requests out; `since` is the last change, the exact cut the closing.
+    const p = new URLSearchParams({ type: "issues", state: at.phase === "open" ? "open" : at.phase === "closed" ? "closed" : "all", limit: String(PER_PAGE), page: String(at.page) });
+    if (at.phase === "closed") p.set("since", rfc3339(at.at - FEED_FIRST_READ_CLOSED_DAYS * DAY_MS));
+    if (at.phase === "changed" && since !== null) p.set("since", rfc3339(since));
+    const [owner, repo] = container.key.split("/");
+    const r = await gt<GiteaIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/issues?${p.toString()}`);
+    const items = (r?.data ?? [])
+      .filter((i) => !i.pull_request)
+      .map(toRemoteIssue)
+      .filter((i) => i.container.remoteId === container.remoteId && (at.phase !== "closed" || keptOnFirstRead(i, at.at)));
+    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
+    if (r?.next) return next({ ...at, page: at.page + 1 });
+    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
+    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
   },
 
   async listChanged(x, q) {
