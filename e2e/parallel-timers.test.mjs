@@ -56,7 +56,7 @@ test("Play while a timer runs: Run both keeps it running, the two are rows in th
     assert.deepEqual(await runningKeys(db), ["DEMO-104"]);
   }));
 
-test("A logs 60 % of the 40 min it ran with B, placed where it ran; B is offered the 40 % left, after A's part", () => {
+test("each stop offers all its time; A lowers its share of the 40 min with B to 60 %, B still logs all of its own", () => {
   const day = lastWorkday();
   const at = (h, m = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
   return withApp(
@@ -95,7 +95,7 @@ test("A logs 60 % of the 40 min it ran with B, placed where it ran; B is offered
       await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
       const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
       const share = a.getByLabel(/^Your share of the 40 min with acme\/web#2/);
-      assert.equal(await share.inputValue(), "50");
+      assert.equal(await share.inputValue(), "100");
       await a.getByText("1 h 20 min").waitFor();
       await share.fill("60");
       await a.getByText("→ 24 min").waitFor();
@@ -107,13 +107,13 @@ test("A logs 60 % of the 40 min it ran with B, placed where it ran; B is offered
 
       await page.getByRole("button", { name: /^acme\/web#2, .* tracked and not logged yet: log it$/ }).first().click();
       const b = page.getByRole("dialog", { name: "Log time on acme/web#2" });
-      assert.equal(await b.getByLabel(/^Your share of the 40 min with acme\/web#1/).inputValue(), "40");
-      assert.equal(await b.getByLabel(/^Time spent/).inputValue(), "46m");
+      assert.equal(await b.getByLabel(/^Your share of the 40 min with acme\/web#1/).inputValue(), "100");
+      assert.equal(await b.getByLabel(/^Time spent/).inputValue(), "1h 10m");
       await b.getByRole("button", { name: "Log", exact: true }).click();
       await b.waitFor({ state: "detached" });
       const [logB] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#2'");
-      // Tiled: the two worklogs fill 9:00–11:30 once, never over each other.
-      assert.deepEqual([Number(logB.started), logB.time_spent_seconds], [at(10, 44), 46 * 60]);
+      // All of B's time, where it ran (over A's 24 min shared with it: the dialog said it counts twice).
+      assert.deepEqual([Number(logB.started), logB.time_spent_seconds], [at(10, 20), 70 * 60]);
       assert.equal((await db.q("SELECT count(*)::int AS n FROM timers"))[0].n, 0);
     },
   );
