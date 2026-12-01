@@ -819,6 +819,7 @@ function DashboardContent() {
                   todoSpans={todoSpans}
                   liveControls={running ? LIVE_CONTROLS : undefined}
                   liveControlsFor="live"
+                  liveRow={range.isCurrent}
                   onPending={logPending}
                   plannedEntries={plannedEntries}
                   onEditPlanned={editPlanned}

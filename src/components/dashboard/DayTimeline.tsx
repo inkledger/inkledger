@@ -75,6 +75,7 @@ export function DayTimeline({
   todoSpans = [],
   liveControls,
   liveControlsFor,
+  liveRow = false,
   plannedEntries = [],
   onEditPlanned,
   onPending,
@@ -102,6 +103,8 @@ export function DayTimeline({
   liveControls?: ReactNode;
   /** The entry (id) the Pause / Stop act on: they sit on its end. Else the first running one. */
   liveControlsFor?: string;
+  /** Keeps the Pause / Stop row's room over the band while no timer runs: the band never moves as one starts or stops. */
+  liveRow?: boolean;
   /** Future intentions: drawn beside logged entries, never counted with them. */
   plannedEntries?: PlannedEntry[];
   onEditPlanned?: (entry: PlannedEntry) => void;
@@ -242,8 +245,10 @@ export function DayTimeline({
 
   return (
     <figure className="m-0">
-      {liveBlock && (
-        <div className="mb-1 flex">
+      {(liveBlock || liveRow) && (
+        // As tall as the controls (compact: 1.75 rem and their border), with or without them.
+        <div className="mb-1 flex h-8 items-end">
+          {liveBlock && (
           <div
             data-above-modules
             {...surface("control")}
@@ -256,6 +261,7 @@ export function DayTimeline({
           >
             {liveControls}
           </div>
+          )}
         </div>
       )}
       <div className="relative">

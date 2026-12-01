@@ -121,3 +121,32 @@ test("concurrent entries tile the band: no empty space, each shape in one piece,
     },
   );
 });
+
+test("the band holds still as a timer starts: the controls' row is kept while none runs", { skip: nearMidnight(5 * 60_000, 90 * 60_000), timeout: 300_000 }, () => {
+  const now = Math.floor(Date.now() / 60_000) * 60_000;
+  return withApp(
+    {
+      viewport: { width: 1440, height: 1000 },
+      seed: db =>
+        db.q(
+          "INSERT INTO worklogs (user_id, issue_key, jira_worklog_id, time_spent_seconds, started, comment, author_account_id, synced_at) VALUES (1, 'DEMO-101', 'w-1', 3600, ?, '', 'mrossi', ?)",
+          now - 80 * 60_000, now,
+        ),
+    },
+    async ({ page, base, db }) => {
+      const block = page.locator('main [title^="DEMO-101 ·"]');
+      await page.goto(base + "/?period=day");
+      await block.waitFor();
+      await atRest(page);
+      const before = (await block.boundingBox()).y;
+      await db.q(
+        "INSERT INTO timers (user_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, 'DEMO-102', 'running', ?, 0, NULL, '', ?, ?)",
+        now - 10 * 60_000, now, now,
+      );
+      await page.reload();
+      await page.locator("main").getByRole("button", { name: "Pause timer DEMO-102" }).first().waitFor();
+      await atRest(page);
+      assert.equal((await block.boundingBox()).y, before, "the band's top is where it was without a timer");
+    },
+  );
+});
