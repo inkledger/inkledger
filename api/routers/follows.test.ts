@@ -117,6 +117,20 @@ describe("following projects: the issues", () => {
     expect((await caller.follows.count()).count).toBe(0);
   });
 
+  it("an archived connection's news isn't counted (its projects aren't listed)", async () => {
+    const id = await follow();
+    const { storeFeedIssues } = await import("../queries/follows");
+    await storeFeedIssues(id, [remote(1, TODO)], { silent: false });
+    expect((await caller.follows.count()).count).toBe(1);
+    await q("UPDATE connections SET archived_at = 1 WHERE id = ?", connectionId);
+    try {
+      expect((await caller.follows.count()).count).toBe(0);
+      expect(await caller.follows.list()).toEqual([]);
+    } finally {
+      await q("UPDATE connections SET archived_at = NULL WHERE id = ?", connectionId);
+    }
+  });
+
   it("handles every new one at once", async () => {
     const id = await follow();
     const { storeFeedIssues } = await import("../queries/follows");

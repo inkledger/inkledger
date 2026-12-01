@@ -2,7 +2,7 @@
 // kept apart from the issues catalogue (project_issues). The one place feed issues are written: the
 // follow pass calls it; the router only reads and marks.
 import { and, count, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import { followedProjects, projectIssues } from "@db/schema";
+import { connections, followedProjects, projectIssues } from "@db/schema";
 import { FOLLOW_COMPLETED_KEEP_DAYS, FOLLOW_LIMITS } from "@contracts/follow";
 import type { RemoteIssue } from "../providers/types";
 import { getDb } from "./connection";
@@ -87,6 +87,8 @@ export async function newFollowedCount(userId: number): Promise<number> {
     .select({ n: count() })
     .from(projectIssues)
     .innerJoin(followedProjects, eq(followedProjects.id, projectIssues.followId))
-    .where(and(eq(followedProjects.userId, userId), isNotNull(projectIssues.noticedAt), sql`${projectIssues.handledAt} IS NULL`, sql`${projectIssues.hiddenStatus} IS NULL`));
+    // An archived connection's projects are not listed: their news isn't counted either.
+    .innerJoin(connections, eq(connections.id, followedProjects.connectionId))
+    .where(and(eq(followedProjects.userId, userId), sql`${connections.archivedAt} IS NULL`, isNotNull(projectIssues.noticedAt), sql`${projectIssues.handledAt} IS NULL`, sql`${projectIssues.hiddenStatus} IS NULL`));
   return n;
 }
