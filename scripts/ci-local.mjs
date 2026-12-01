@@ -11,7 +11,7 @@
 //   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
 //   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
 import { spawn, execFileSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./freePort.mjs";
@@ -29,6 +29,16 @@ const logs = join(stampDir, `logs-${short}`);
 // Under the repo (gitignored), not the system temp: Docker on a Mac shares only the home folder.
 const work = join(REPO, ".claude/worktrees", `ci-local-${short}`);
 mkdirSync(logs, { recursive: true });
+
+// A full run needs room for a clean install, the Rust build and the Docker image: a disk that fills
+// half way breaks Docker's VM (and the stack on it), so refuse to start short of it.
+const MIN_FREE_GB = 10;
+const { bavail, bsize } = statfsSync(REPO);
+const freeGb = (bavail * bsize) / 1024 ** 3;
+if (freeGb < MIN_FREE_GB) {
+  console.error(`Only ${freeGb.toFixed(1)} GB free on this disk; ci:local needs ${MIN_FREE_GB} GB. Free some space first.`);
+  process.exit(1);
+}
 
 if (ref === "HEAD" && execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: REPO, encoding: "utf8" }).trim()) {
   console.log("Note: uncommitted changes are not tested (only the commit is) and the stamp is for the commit.");
