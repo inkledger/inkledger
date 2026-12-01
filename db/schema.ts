@@ -1711,6 +1711,8 @@ export const followedProjects = pgTable(
     firstReadAt: ms("first_read_at"),
     /** When the issues were last read in full (the weekly correction) */
     correctedAt: ms("corrected_at"),
+    /** A pass cut short (pages per pass): where it goes on, as JSON {page, full}; null when none is under way */
+    resume: text("resume"),
     createdAt: ms("created_at")
       .notNull()
       .$defaultFn(() => new Date()),

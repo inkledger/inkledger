@@ -1,0 +1,1 @@
+ALTER TABLE "followed_projects" ADD COLUMN "resume" text;
