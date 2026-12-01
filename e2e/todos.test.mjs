@@ -295,10 +295,12 @@ test("reminders: today's and late TODOs in the bell and beside the menu link; To
       assert.equal(await page.getByRole("list", { name: "To do today" }).count(), 0);
       const nav = page.getByRole("link", { name: /^TODO\s*2 for today$/ });
       await nav.waitFor();
-      // The bell counts them (its name: the visible text, the count said after it) and leads to the notifications page.
+      // The bell counts them (its name: the visible text, the count said after it) and leads to the notifications
+      // page, on its TODO tab: nothing else waits.
       const bell = page.getByRole("button", { name: /^Notifications\s*, 2 to review$/ }).first();
       await bell.click();
-      await page.waitForURL(/\/notifications$/);
+      await page.waitForURL(/\/notifications\?tab=todos$/);
+      await page.getByRole("tab", { name: /^TODO\s*2$/, selected: true }).waitFor();
       const reminders = page.getByRole("main").getByRole("region", { name: "To do today" });
       await reminders.getByRole("listitem", { name: "Send the invoice" }).waitFor();
       await reminders.getByRole("listitem", { name: "Review PR" }).getByRole("button", { name: "Tomorrow", exact: true }).click();
@@ -321,6 +323,65 @@ test("reminders: today's and late TODOs in the bell and beside the menu link; To
       await reminded;
       await painted(page);
       assert.equal(await page.getByText(/TODOs? for today/).count(), 0);
+    },
+  ));
+
+test("notifications: ?tab=todos opens the TODO tab with today's reminders; the Issues tab no longer holds them", () =>
+  withApp(
+    {
+      seed: async db => {
+        const now = Date.now();
+        await db.q("INSERT INTO todos (user_id, text, due_on, position, created_at, updated_at) VALUES (1, 'Send the invoice', ?, 0, ?, ?)", inDays(-1), now, now);
+      },
+    },
+    async ({ page, base }) => {
+      await page.goto(base + "/notifications?tab=todos");
+      const main = page.getByRole("main");
+      // The tab says how many, in its name too.
+      await main.getByRole("tab", { name: /^TODO\s*1$/, selected: true }).waitFor();
+      const panel = main.getByRole("tabpanel", { name: /^TODO/ });
+      await panel.getByRole("region", { name: "To do today" }).getByRole("listitem", { name: "Send the invoice" }).waitFor();
+      // The whole list a link away.
+      await panel.getByRole("link", { name: "Open the TODO list" }).waitFor();
+      // Issues (the old link without a tab lands there): no reminders in it.
+      await main.getByRole("tab", { name: /^Issues/ }).click();
+      await page.waitForURL(url => new URL(url).searchParams.get("tab") !== "todos");
+      await main.getByRole("tab", { name: /^Issues/, selected: true }).waitFor();
+      await main.getByRole("tabpanel", { name: /^Issues/ }).waitFor();
+      assert.equal(await main.getByRole("region", { name: "To do today" }).count(), 0);
+      // An older link with tab=inbox is Issues too.
+      await page.goto(base + "/notifications?tab=inbox");
+      await main.getByRole("tab", { name: /^Issues/, selected: true }).waitFor();
+    },
+  ));
+
+test("notifications: with nothing due, the TODO tab says so and links to the list", () =>
+  withApp({}, async ({ page, base }) => {
+    await page.goto(base + "/notifications?tab=todos");
+    const panel = page.getByRole("main").getByRole("tabpanel", { name: /^TODO/ });
+    await panel.getByText("Nothing due today").waitFor();
+    await panel.getByRole("link", { name: "Open the TODO list" }).click();
+    await page.waitForURL(/\/todos$/);
+  }));
+
+test("notifications: a notification waiting beside TODOs: the bell lands on Issues first", () =>
+  withApp(
+    {
+      seed: async db => {
+        const now = Date.now();
+        await db.q("INSERT INTO todos (user_id, text, due_on, position, created_at, updated_at) VALUES (1, 'Review PR', ?, 0, ?, ?)", inDays(0), now, now);
+        await db.q("INSERT INTO notifications (user_id, connection_id, kind, issue_key, detail, dedupe, created_at) VALUES (1, 1, 'assigned', 'DEMO-101', '', 'assigned:tabs', ?)", now - 60_000);
+      },
+    },
+    async ({ page, base }) => {
+      await page.goto(base + "/");
+      // Both counted by the bell, once they are in.
+      const bell = page.getByRole("button", { name: /^Notifications\s*, 2 to review$/ }).first();
+      await bell.click();
+      await page.waitForURL(/\/notifications$/);
+      const main = page.getByRole("main");
+      await main.getByRole("tab", { name: /^Issues\s*1$/, selected: true }).waitFor();
+      await main.getByRole("tab", { name: /^TODO\s*1$/ }).waitFor();
     },
   ));
 

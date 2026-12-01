@@ -531,6 +531,14 @@ export const pagesRest = {
   },
   notifications: {
     title: "Notifications",
+    tabIssues: "Issues",
+    tabTodos: "TODO",
+    todos: {
+      due: { one: "1 due today or late", other: "{count} due today or late" },
+      allDone: "Nothing due today",
+      emptyMessage: "TODOs due today or late show up here, to tick off, move to tomorrow or put away.",
+      openList: "Open the TODO list",
+    },
     toRead: { one: "1 to read", other: "{count} to read" },
     allRead: "All caught up",
     filters: "Filters",
@@ -720,7 +728,7 @@ export const pagesRest = {
   },
   chat: {
     tab: "Chat",
-    tabsLabel: "Notifications or chats",
+    tabsLabel: "Notification sections",
     title: "Chat",
     list: "Chats",
     filtersLabel: "Which chats",

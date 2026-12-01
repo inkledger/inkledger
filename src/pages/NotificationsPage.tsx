@@ -1,7 +1,6 @@
 import { Suspense, lazy, useDeferredValue, useEffect, useRef, useState, type CSSProperties } from "react";
-import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router";
-import { ArrowUpRight, BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, Mail, MailOpen, Play, RotateCcw } from "lucide-react";
-import {
+import { Link, NavigationType, useLocation, useNavigate, useNavigationType } from "react-router";
+import { ArrowUpRight, BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, ListChecks, Mail, MailOpen, Play, RotateCcw } from "lucide-react";import {
   INBOX_STATES,
   NOTIFICATION_CATEGORIES,
   categoryCounts,
@@ -32,7 +31,8 @@ import { KIND_STYLE, ago, reason } from "@/components/notifications/notification
 import { TodoReminders } from "@/components/todo/TodoReminders";
 import { Button } from "@/components/ui/button";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
-import { useChatUnread, useInboxCount } from "@/hooks/useNotifications";
+import { useChatUnread, useIssuesCount, useTodoCount } from "@/hooks/useNotifications";
+import { useTodoReminders } from "@/hooks/useTodoReminders";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useInbox, type InboxRow } from "@/hooks/useInbox";
@@ -50,8 +50,9 @@ import { createStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 
-type Tab = "inbox" | "chat";
-const TABS: readonly Tab[] = ["inbox", "chat"];
+/** inbox: the Issues tab (and the fallback, so older links still land there). */
+type Tab = "inbox" | "chat" | "todos";
+const TABS: readonly Tab[] = ["inbox", "chat", "todos"];
 type View = { cat: NotificationCategory; state: InboxState; sel: string; open: Set<string>; detail: boolean };
 
 /**
@@ -87,7 +88,8 @@ const ChatInbox = lazy(() => import("@/components/chat/ChatInbox").then((m) => (
 export default function NotificationsPage() {
   const [{ tab }, setTab] = useUrlFields(TAB_FIELDS);
   const chatUnread = useChatUnread();
-  const inboxCount = useInboxCount();
+  const issuesCount = useIssuesCount();
+  const todoCount = useTodoCount();
   const tabs = (
     <Tabs
       idBase="notifications"
@@ -95,8 +97,9 @@ export default function NotificationsPage() {
       value={tab}
       onChange={(next) => setTab({ tab: next })}
       items={[
-        { value: "inbox", label: t("pages.notifications.title"), count: inboxCount },
+        { value: "inbox", label: t("pages.notifications.tabIssues"), count: issuesCount },
         { value: "chat", label: t("pages.chat.tab"), count: chatUnread },
+        { value: "todos", label: t("pages.notifications.tabTodos"), count: todoCount },
       ]}
       className="-mx-2 border-b-0"
     />
@@ -112,8 +115,49 @@ export default function NotificationsPage() {
         </TabPanel>
       </>
     );
+  if (tab === "todos")
+    return (
+      <>
+        <PageHeader sticky title={t("pages.notifications.tabTodos")} description={todoCount > 0 ? t("pages.notifications.todos.due", { count: todoCount }) : undefined} tabs={tabs} />
+        <TabPanel value="todos" current={tab} idBase="notifications" focusable={false}>
+          <TodosTab />
+        </TabPanel>
+      </>
+    );
   return (
     <InboxPage tabs={tabs} />
+  );
+}
+
+/** The TODO tab: today's and late TODOs, done, moved or put away from here; the whole list a link away. */
+function TodosTab() {
+  const { query, items } = useTodoReminders();
+  const toList = (
+    <Button asChild variant="outline" size="sm">
+      <Link to="/todos">
+        <ListChecks className="h-4 w-4" aria-hidden />
+        {t("pages.notifications.todos.openList")}
+      </Link>
+    </Button>
+  );
+  return (
+    <div className="region grid grid-cols-[minmax(0,1fr)] gap-4 p-3 md:p-4">
+      {query.isPending ? (
+        <div className="grid gap-2" role="status" aria-label={t("common.loading")}>
+          <Skeleton className="h-20" aria-hidden />
+          <Skeleton className="h-20" aria-hidden />
+        </div>
+      ) : query.error ? (
+        <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />
+      ) : items.length === 0 ? (
+        <EmptyState icon={ListChecks} title={t("pages.notifications.todos.allDone")} message={t("pages.notifications.todos.emptyMessage")} action={toList} />
+      ) : (
+        <>
+          <TodoReminders onOpen={() => {}} />
+          <div>{toList}</div>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -367,7 +411,6 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
               {state === "unread" && (
                 <div className="mb-4 grid grid-cols-[minmax(0,1fr)] gap-4 empty:hidden">
                   <AlertList />
-                  <TodoReminders onOpen={() => {}} />
                 </div>
               )}
               {inbox.query.isPending ? (

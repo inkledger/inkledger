@@ -56,15 +56,19 @@ export function notificationTitle(n: NotificationLike): string {
   return `${what}: ${n.issueKey}`;
 }
 
-/** Undismissed notifications, today's TODO reminders and alerts: the Notifications tab's own count. */
-export function useInboxCount(): number {
+/** Undismissed notifications and alerts: the Issues tab's own count. */
+export function useIssuesCount(): number {
   const count = trpc.notifications.count.useQuery(undefined, {
     refetchInterval: 60_000,
     refetchIntervalInBackground: true,
   });
-  const reminders = useTodoReminders().items.length;
   const alerts = useAlerts().data?.length ?? 0;
-  return (count.data?.count ?? 0) + reminders + alerts;
+  return (count.data?.count ?? 0) + alerts;
+}
+
+/** Today's TODO reminders (due today or late, not put away): the TODO tab's count. */
+export function useTodoCount(): number {
+  return useTodoReminders().items.length;
 }
 
 /** Unread chat messages (muted and archived chats aside): the Chat tab's count. */
@@ -74,9 +78,15 @@ export function useChatUnread(): number {
   return trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll, refetchIntervalInBackground: true }).data?.messages ?? 0;
 }
 
-/** Everything waiting behind the bell (its badge): the inbox and unread chats; shares the polled queries. */
+/** Each tab's count, in the order the bell looks for the first one with something in it. */
+export function useNotificationCounts(): { issues: number; todos: number; chats: number } {
+  return { issues: useIssuesCount(), todos: useTodoCount(), chats: useChatUnread() };
+}
+
+/** Everything waiting behind the bell (its badge): the sum of the tabs; shares the polled queries. */
 export function useNotificationCount(): number {
-  return useInboxCount() + useChatUnread();
+  const { issues, todos, chats } = useNotificationCounts();
+  return issues + todos + chats;
 }
 
 /**

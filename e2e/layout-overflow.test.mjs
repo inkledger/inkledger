@@ -106,14 +106,19 @@ for (const width of VIEWPORTS) {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(base + "/issues");
       await page.locator("[data-surface-stage]").waitFor();
-      // The notifications page: today's TODOs, then the notifications (the bell leads there).
+      // The notifications page (the bell leads there): the notifications, then today's TODOs on their tab.
       await page.getByRole("button", { name: /^Notifications/ }).first().click();
       await page.waitForURL(/\/notifications/);
       const center = page.locator("main");
-      await center.getByText(`Finish ${TOKEN}`).waitFor();
+      await center.getByRole("list").getByText(TOKEN).first().waitFor();
       await atRest(page);
       await settled(page);
       assert.deepEqual(await overlayOverflow(center), [], "notifications page");
+      await center.getByRole("tab", { name: /^TODO/ }).click();
+      await center.getByText(`Finish ${TOKEN}`).waitFor();
+      await atRest(page);
+      await settled(page);
+      assert.deepEqual(await overlayOverflow(center), [], "notifications page, TODO tab");
       await page.goBack();
       await page.waitForURL(/\/issues/);
       await page.locator("[data-surface-stage]").waitFor();
