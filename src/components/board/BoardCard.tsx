@@ -61,15 +61,9 @@ const full = () =>
     minute: "2-digit",
   });
 
-export function BoardCard({
-  issue,
-  columns,
-  onMove,
-  onDragStart,
-  onDragEnd,
-  onPrefetch,
-}: {
-  issue: BoardIssue & { connectionId: number; category: string };
+/** A card the board moves: dragged to a column, or sent there from its menu. */
+type Movable = {
+  readOnly?: false;
   /** The board's columns: the menu offers those its tracker can take it to */
   columns: readonly (BoardColumn & { title: string })[];
   onMove: (columnId: string) => void;
@@ -77,17 +71,23 @@ export function BoardCard({
   onDragEnd: () => void;
   /** About to be moved (hover, focus, a touch): its ways on, loaded ahead */
   onPrefetch: () => void;
-}) {
+};
+/** A card only looked at (a board of areas it is not moved between): no drag, no "Move to". */
+type ReadOnly = { readOnly: true };
+
+export function BoardCard(props: { issue: BoardIssue & { connectionId: number; category: string } } & (Movable | ReadOnly)) {
+  const { issue } = props;
+  const movable = props.readOnly ? null : props;
   const due = issue.dueDate ? parseDayKey(issue.dueDate.slice(0, 10)) : null;
   // The menu (keyboard, and a long press on touch) lists only where its tracker can take it.
   const [menu, setMenu] = useState(false);
   const ways = trpc.issues.transitions.useQuery(
     { key: issue.key, connectionId: issue.connectionId },
-    { enabled: menu, staleTime: 60_000 }
+    { enabled: menu && movable !== null, staleTime: 60_000 }
   );
   const card = { connectionId: issue.connectionId, status: issue.status };
-  const places = ways.data
-    ? columns.filter(
+  const places = ways.data && movable
+    ? movable.columns.filter(
         c =>
           reachable(
             card,
@@ -106,36 +106,43 @@ export function BoardCard({
     if (press.current !== null) window.clearTimeout(press.current);
     press.current = null;
   };
+  const moves = movable && {
+    draggable: true,
+    onPointerEnter: movable.onPrefetch,
+    onFocus: movable.onPrefetch,
+    onDragStart: (e: React.DragEvent) => {
+      e.dataTransfer.setData("text/plain", issue.key);
+      e.dataTransfer.setData("application/x-from-status", issue.status);
+      e.dataTransfer.setData(
+        "application/x-connection",
+        String(issue.connectionId)
+      );
+      // …and to the Desk (its empty slots, its sidebar entry).
+      setIssueDragData(e.dataTransfer, issue);
+      // move = change status (columns), copy = pin it (lavagna)
+      e.dataTransfer.effectAllowed = "copyMove";
+      movable.onDragStart();
+    },
+    onDragEnd: movable.onDragEnd,
+  };
   return (
     <div
-      draggable
+      {...moves}
       {...surface("card")}
       data-anchor-card={cardId(issue.connectionId, issue.key)}
-      onPointerEnter={onPrefetch}
-      onFocus={onPrefetch}
       onTouchStart={() => {
-        onPrefetch();
+        movable?.onPrefetch();
         press.current = window.setTimeout(() => setMenu(true), 500);
       }}
       onTouchEnd={endPress}
       onTouchMove={endPress}
-      onDragStart={e => {
-        e.dataTransfer.setData("text/plain", issue.key);
-        e.dataTransfer.setData("application/x-from-status", issue.status);
-        e.dataTransfer.setData(
-          "application/x-connection",
-          String(issue.connectionId)
-        );
-        // …and to the Desk (its empty slots, its sidebar entry).
-        setIssueDragData(e.dataTransfer, issue);
-        // move = change status (columns), copy = pin it (lavagna)
-        e.dataTransfer.effectAllowed = "copyMove";
-        onDragStart();
-      }}
-      onDragEnd={onDragEnd}
       // The card is the target: its key's link stretches over the whole card (a 15 px key was the only
       // way in on a touch screen); the menu and ▶ sit above it.
-      className="relative cursor-grab rounded-xl border bg-card p-2.5 text-body-sm shadow-sm transition-[border-color] hover:border-foreground/15 hover:shadow-sm active:cursor-grabbing"
+      className={
+        movable
+          ? "relative cursor-grab rounded-xl border bg-card p-2.5 text-body-sm shadow-sm transition-[border-color] hover:border-foreground/15 hover:shadow-sm active:cursor-grabbing"
+          : "relative rounded-xl border bg-card p-2.5 text-body-sm shadow-sm transition-[border-color] hover:border-foreground/15 hover:shadow-sm"
+      }
     >
       <div className="flex items-start gap-1.5">
         <p className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere] text-body-sm font-semibold leading-snug">
@@ -175,26 +182,30 @@ export function BoardCard({
               <ListChecks className="h-4 w-4" aria-hidden />
               {t("views.todos.menuAdd")}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel>
-              {t("views.board.card.moveTo")}
-            </DropdownMenuLabel>
-            {places === null ? (
-              <DropdownMenuItem disabled>
-                {ways.error
-                  ? errorText(ways.error)
-                  : t("views.board.card.loadingMoves")}
-              </DropdownMenuItem>
-            ) : places.length === 0 ? (
-              <DropdownMenuItem disabled>
-                {t("views.board.card.noMoves")}
-              </DropdownMenuItem>
-            ) : (
-              places.map(c => (
-                <DropdownMenuItem key={c.id} onSelect={() => onMove(c.id)}>
-                  {c.title}
-                </DropdownMenuItem>
-              ))
+            {movable && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>
+                  {t("views.board.card.moveTo")}
+                </DropdownMenuLabel>
+                {places === null ? (
+                  <DropdownMenuItem disabled>
+                    {ways.error
+                      ? errorText(ways.error)
+                      : t("views.board.card.loadingMoves")}
+                  </DropdownMenuItem>
+                ) : places.length === 0 ? (
+                  <DropdownMenuItem disabled>
+                    {t("views.board.card.noMoves")}
+                  </DropdownMenuItem>
+                ) : (
+                  places.map(c => (
+                    <DropdownMenuItem key={c.id} onSelect={() => movable.onMove(c.id)}>
+                      {c.title}
+                    </DropdownMenuItem>
+                  ))
+                )}
+              </>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
