@@ -14,7 +14,8 @@ import {
 import { DayHoursHandles } from "./DayHoursEditor";
 import type { EditAxis } from "./useDayHoursEdit";
 import { projectOf, type ProjectColor } from "@/lib/projectColors";
-import { lanesOf, realSeconds } from "@contracts/placement";
+import { realSeconds } from "@contracts/placement";
+import { bandClip, bandOutline, bandsOf, isWhole } from "./timelineBands";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router";
 import { issuePath } from "@/lib/issues";
@@ -69,6 +70,7 @@ export function DayTimeline({
   floor,
   todoSpans = [],
   liveControls,
+  liveControlsFor,
   plannedEntries = [],
   onEditPlanned,
   onPending,
@@ -94,6 +96,8 @@ export function DayTimeline({
   todoSpans?: { start: Date; end: Date; linked: boolean; label: string }[];
   /** Pause and stop, on the running block's end (where "now" is). */
   liveControls?: ReactNode;
+  /** The entry (id) the Pause / Stop act on: they sit on its end. Else the first running one. */
+  liveControlsFor?: string;
   /** Future intentions: drawn beside logged entries, never counted with them. */
   plannedEntries?: PlannedEntry[];
   onEditPlanned?: (entry: PlannedEntry) => void;
@@ -132,18 +136,41 @@ export function DayTimeline({
   const ticks = Array.from({ length: span + 1 }, (_, i) => first + i);
   const pos = (ms: number) => ((wallHours(ms, dayStart) - first) / span) * 100;
 
-  // Time logged in parallel shares the height in lanes.
-  const blocks = lanesOf(sorted).map(({ item: e, lane, lanes }) => {
-    const start = e.start.getTime();
-    const left = Math.max(0, pos(start));
-    const right = Math.min(100, pos(start + e.seconds * 1000));
+  // Time done in parallel is one band: an entry alone fills the height, entries at the same time share it
+  // for just that stretch (a stepped shape each, timelineBands). A very short one is widened to stay visible.
+  const blocks = bandsOf(sorted, { minMs: 0.008 * span * 3_600_000 }).map(band => {
+    const e = band.item;
+    const left = Math.max(0, pos(band.from));
+    const width = Math.max(0, Math.min(100, pos(band.to)) - left);
+    const whole = isWhole(band);
+    const length = band.to - band.from || 1;
+    // The label runs along the longest stretch of the shape's top edge (a whole entry: all of it).
+    const runs = band.parts.map((p, i) => {
+      let j = i;
+      while (j + 1 < band.parts.length && band.parts[j + 1].top === p.top) j++;
+      const run = band.parts.slice(i, j + 1);
+      return { from: p.from, to: band.parts[j].to, top: p.top, low: Math.min(...run.map(r => r.bottom - r.top)) };
+    });
+    const longest = runs.filter(r => r.low >= 0.15).sort((a, b) => b.to - b.from - (a.to - a.from))[0];
+    const label = longest && {
+      x0: ((longest.from - band.from) / length) * 100,
+      x1: ((longest.to - band.from) / length) * 100,
+      top: longest.top,
+      shown: width * ((longest.to - longest.from) / length) > 7,
+    };
     return {
       ...e,
       left,
-      width: Math.max(0.8, right - left),
+      width,
       color: colorOf(projectOf(e.issueKey)),
-      lane,
-      lanes,
+      whole,
+      parts: band.parts,
+      label,
+      // Stepped: its own shape (2 px of the track between stacked parts, like stacked chart segments).
+      clip: whole ? undefined : bandClip(band, { radius: "var(--radius-md)", gap: "2px" }),
+      // The track under it stacks the same way, square and without gaps (too thin for either).
+      stripClip: whole ? undefined : bandClip(band, { radius: "0px", gap: "0px" }),
+      outline: whole ? undefined : bandOutline(band),
     };
   });
 
@@ -302,32 +329,43 @@ export function DayTimeline({
           );
         })()}
         {blocks.map(b => {
-          const style: CSSProperties = {
-            left: `${b.left}%`,
-            width: `${b.width}%`,
-            // Lanes split the band between top-3 (0.75rem) and bottom-6 (1.5rem).
-            ...(b.lanes > 1
-              ? {
-                  top: `calc(0.75rem + (100% - 2.25rem) * ${b.lane / b.lanes})`,
-                  height: `calc((100% - 2.25rem) / ${b.lanes} - 2px)`,
-                }
-              : {}),
-          };
+          // Every block spans the whole band; a stepped one is clipped to its shape (clicks too).
+          const style: CSSProperties = { left: `${b.left}%`, width: `${b.width}%`, ...(b.clip ? { clipPath: b.clip } : {}) };
           const title = `${b.issueKey} · ${formatDurationLong(b.seconds)}${b.summary ? ` · ${b.summary}` : ""}`;
-          const body = (
+          const edge = cn("shrink-0 rounded-l-md", b.live ? "bg-chart-focus" : b.color.fill);
+          const body = b.whole ? (
             <>
-              <span
-                className={cn(
-                  "h-full w-[18%] min-w-1.5 max-w-6 shrink-0 rounded-l-md",
-                  b.live ? "bg-chart-focus" : b.color.fill
-                )}
-              />
+              <span className={cn("h-full w-[18%] min-w-1.5 max-w-6", edge)} />
               {b.width > 7 && (
                 <span className="min-w-0 truncate px-2 pt-1.5 text-caption font-medium text-foreground/80">
                   {b.issueKey}
                 </span>
               )}
             </>
+          ) : (
+            <>
+              {/* The strong edge on its start, as tall as the shape is there. */}
+              <span className={cn("absolute inset-y-0 left-0 w-[18%] min-w-1.5 max-w-6", edge)} />
+              {b.label?.shown && (
+                <span
+                  className="absolute truncate px-2 pt-1.5 text-caption font-medium text-foreground/80"
+                  // Along the longest stretch of its top edge, clear of the strong edge at its start.
+                  style={{
+                    left: `max(${b.label.x0}%, clamp(0.375rem, 18%, 1.5rem))`,
+                    right: `${100 - b.label.x1}%`,
+                    top: b.label.top > 0 ? `calc(${b.label.top * 100}% + 1px)` : 0,
+                  }}
+                >
+                  {b.issueKey}
+                </span>
+              )}
+            </>
+          );
+          // A stepped shape clips the ring of a focused control away: its outline drawn inside it instead.
+          const ring = b.outline && (
+            <svg aria-hidden className="pointer-events-none absolute inset-0 hidden size-full group-focus-visible:block" viewBox="0 0 100 100" preserveAspectRatio="none">
+              <polygon points={b.outline} fill="none" className="stroke-ring" strokeWidth={4} vectorEffect="non-scaling-stroke" />
+            </svg>
           );
           // The running one is see-through stripes: glass, no shadow (it would show through).
           if (b.live)
@@ -336,7 +374,7 @@ export function DayTimeline({
                 key={b.id}
                 title={title}
                 {...surface("glass")}
-                className={cn("stripes-pending stripes-live absolute flex rounded-md", b.lanes === 1 && "bottom-6 top-3")}
+                className="stripes-pending stripes-live absolute bottom-6 top-3 flex rounded-md"
                 style={style}
               >
                 {body}
@@ -356,15 +394,19 @@ export function DayTimeline({
                 onClick={() => onPending?.(b)}
                 {...surface("glass")}
                 className={cn(
-                  "stripes-pending absolute z-10 flex min-w-target rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
-                  b.lanes === 1 && "bottom-6 top-3"
+                  "stripes-pending group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
+                  // A short one still takes a 24 px tap, unless it shares the band (the phone's rows below are its tap).
+                  b.whole && "min-w-target"
                 )}
                 style={style}
               >
                 {body}
+                {ring}
               </button>
             );
           }
+          // A stepped block casts no box shadow (it would be its box's, not its shape's).
+          const blockSurface = b.whole ? surface("bar") : surface("glass");
           if (readOnly)
             return (
               <div
@@ -372,8 +414,8 @@ export function DayTimeline({
                 role="img"
                 title={title}
                 aria-label={`${t("views.dashboard.timeline.entry", { key: b.issueKey, time: timeOfDay(b.start), duration: formatDurationLong(b.seconds) })}${b.summary ? ` · ${b.summary}` : ""}`}
-                {...surface("bar")}
-                className={cn("absolute z-10 flex rounded-md", b.lanes === 1 && "bottom-6 top-3", b.color.solid)}
+                {...blockSurface}
+                className={cn("absolute bottom-6 top-3 z-10 flex rounded-md", b.color.solid)}
                 style={style}
               >
                 {body}
@@ -386,16 +428,16 @@ export function DayTimeline({
               to={issuePath({ key: b.issueKey, connectionId: b.connectionId, remoteId: b.remoteId })}
               title={title}
               aria-label={`${t("views.dashboard.timeline.entry", { key: b.issueKey, time: timeOfDay(b.start), duration: formatDurationLong(b.seconds) })}${b.summary ? ` · ${b.summary}` : ""}`}
-              {...surface("bar")}
+              {...blockSurface}
               {...flowControlProps("dashboard.timeline.issueOpen")}
               className={cn(
-                "absolute z-10 flex rounded-md outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
-                b.lanes === 1 && "bottom-6 top-3",
+                "group absolute bottom-6 top-3 z-10 flex rounded-md outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
                 b.color.solid
               )}
               style={style}
             >
               {body}
+              {ring}
             </Link>
           );
         })}
@@ -404,10 +446,12 @@ export function DayTimeline({
             marked so a module's shape under them never takes their clicks (modules/hit.ts). At the block's end,
             unless that is the axis' first stretch (just past midnight): there they open rightwards from its start. */}
         {liveControls && (() => {
-          const b = blocks.find(block => block.live);
+          const b = blocks.find(block => block.live && block.id === liveControlsFor) ?? blocks.find(block => block.live);
           if (!b) return null;
           const atStart = b.left + b.width < 8;
-          const bottom = b.lanes > 1 ? `calc(0.75rem + (100% - 2.25rem) * ${(b.lane + 1) / b.lanes} - 2px - 0.25rem)` : "calc(100% - 1.75rem)";
+          // On the shape's end: the bottom of its last part (the band's, a pixel up when a part stacks under it).
+          const end = b.parts[b.parts.length - 1]?.bottom ?? 1;
+          const bottom = `calc(0.75rem + (100% - 2.25rem) * ${end}${end < 1 ? " - 1px" : ""} - 0.25rem)`;
           return (
             <div
               data-above-modules
@@ -457,7 +501,8 @@ export function DayTimeline({
                 "absolute inset-y-0 rounded-sm",
                 b.live ? "stripes-pending stripes-live" : b.pending ? "stripes-pending" : b.color.fill
               )}
-              style={{ left: `${b.left}%`, width: `${b.width}%` }}
+              // Stacked as on the band above it.
+              style={{ left: `${b.left}%`, width: `${b.width}%`, ...(b.stripClip ? { clipPath: b.stripClip } : {}) }}
             />
           ))}
         </div>

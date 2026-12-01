@@ -818,6 +818,7 @@ function DashboardContent() {
                   floor={<ModuleSlot id="dashboard-perch" />}
                   todoSpans={todoSpans}
                   liveControls={running ? LIVE_CONTROLS : undefined}
+                  liveControlsFor="live"
                   onPending={logPending}
                   plannedEntries={plannedEntries}
                   onEditPlanned={editPlanned}
