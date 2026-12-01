@@ -79,8 +79,10 @@ async function followProject(b: BoundTracker, f: typeof followedProjects.$inferS
 }
 
 /**
- * The issues followed one by one on this connection, not the user's own (their own sync tells them), asked for:
- * a status change or a comment by someone else becomes the notification the Issues tab already knows.
+ * The issues followed one by one on this connection, asked for (the longest unread first; a reconciliation
+ * leaves them to this pass): a status change or a comment by someone else becomes the notification the Issues
+ * tab already knows, unless the issue is the user's own (their sync tells them). One the tracker no longer
+ * has is marked missing, as a reconciliation would.
  */
 async function followIssues(conn: Connection, b: BoundTracker, budget: Budget, o: { signal: AbortSignal; now: number }): Promise<number> {
   const db = getDb();
@@ -93,10 +95,17 @@ async function followIssues(conn: Connection, b: BoundTracker, budget: Budget, o
   const news: Parameters<typeof insertNotifications>[1] = [];
   const meta = { signal: o.signal, correlationId: `follow-issues-${conn.id}-${o.now}` };
   for (const row of rows) {
-    if (row.assigneeId && row.assigneeId === conn.remoteAccountId) continue;
     await budget.take(o.signal);
     const remote = await b.getIssue(meta, { remoteId: row.remoteId, key: row.key });
-    if (!remote) continue;
+    if (!remote) {
+      await db.update(issues).set({ goneAt: new Date(o.now), goneReason: "missing" }).where(eq(issues.id, row.id));
+      continue;
+    }
+    const mine = remote.assignees.some((a) => a.remoteId === conn.remoteAccountId);
+    if (mine) {
+      await upsertRemote({ userId: conn.userId, connectionId: conn.id }, remote);
+      continue;
+    }
     if ((row.statusId ?? row.status) !== remote.status.id && row.status !== remote.status.name) {
       news.push({ connectionId: conn.id, kind: "status", issueKey: remote.key, detail: `${row.status} → ${remote.status.name}`, dedupe: `follow:status:${remote.remoteId}:${remote.status.id}:${remote.statusChangedAt ?? remote.updatedAt ?? o.now}` });
     }
@@ -144,12 +153,22 @@ export async function syncFollows(conn: Connection, opts: { background: boolean;
       // The user's own issues: in their catalogue already, never "new" here.
       const mine = new Set((await db.select({ remoteId: issues.remoteId }).from(issues).where(and(eq(issues.userId, conn.userId), eq(issues.connectionId, conn.id)))).map((r) => r.remoteId));
       let fresh = 0;
+      // One project out of reach (deleted, access lost) never holds back the others: each on its own, the
+      // pass failing (its backoff) only once all were tried.
+      const failures: unknown[] = [];
       for (const f of follows) {
-        fresh += await followProject(b, f, mine, budget, { signal, now, maxPages: opts.maxPages ?? FOLLOW_PAGES_PER_PASS });
+        try {
+          fresh += await followProject(b, f, mine, budget, { signal, now, maxPages: opts.maxPages ?? FOLLOW_PAGES_PER_PASS });
+        } catch (e) {
+          if (signal.aborted) throw e;
+          console.warn(`[sync] followed project ${f.key} of connection ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
+          failures.push(e);
+        }
         await autoHandleStale(f.id, now);
         await pruneProjectIssues(f.id, now);
       }
       const news = followed.length ? await followIssues(conn, b, budget, { signal, now }) : 0;
+      if (failures.length > 0) throw failures[0];
       return { result: { projects: follows.length, fresh, news }, checkpoint: null };
     });
     return run.ran ? run.result : null;

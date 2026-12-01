@@ -353,7 +353,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     const back = (from: number) => `-${Math.ceil((Date.now() - from) / 60_000) + 1}m`;
     const project = `project = "${container.key.replace(/["\\]/g, "")}"`;
     // First read: open ones and those closed lately (the exact cut on the status change, below); then what changed since.
-    const pass = since === null ? `${project} AND (statusCategory != Done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d)` : `${project} AND updated >= ${back(since)}`;
+    const pass = since === null ? `${project} AND (statusCategory != done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d)` : `${project} AND updated >= ${back(since)}`;
     const jql = `${pass}${page ? ` AND updated >= ${back(page.after)}` : ""} ORDER BY updated ASC`;
     const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
     // A stale hint (the project renamed its key) never brings another project's issues.

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AXE, holdRoute, painted, settled, start, trpcProcs, atRest } from "./harness.mjs";
 
-const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/board", "/reports", "/settings", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard", "/notifications", "/notifications?sel=1:DEMO-101&open=1:DEMO-101", "/info", "/feedback", "/feedback/1"];
+const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/board", "/reports", "/settings", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard", "/notifications", "/notifications?sel=1:DEMO-101&open=1:DEMO-101", "/notifications?tab=followed", "/info", "/feedback", "/feedback/1"];
 
 test("key routes have no serious or critical accessibility violation", async () => {
   // A desk with two issues and one parked: its panes, dividers and tray are checked too.

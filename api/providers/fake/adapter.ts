@@ -302,6 +302,10 @@ export function fakeTracker(
       const project = key.split("-")[0];
       issues.set(key, { remoteId: `r-${++seq}`, key, url: `https://fake.example/items/${key}`, title, type: { id: "task", name: "Task" }, status: statusOf(category), container: { remoteId: `p-${project}`, key: project, name: "Fake project", kind: "project" }, labels: [], assignees: [], createdAt: instant(Date.now()), updatedAt: instant(Date.now()), at });
     },
+    /** The issue is assigned to someone (by their id on the service). */
+    assign(key: string, who: string) {
+      Object.assign(issues.get(key)!, { assignees: [{ remoteId: who, name: who }], updatedAt: instant(Date.now()), at: ++clock });
+    },
     /** Someone else comments on the issue. */
     comment(key: string, author: string, text: string) {
       const i = issues.get(key)!;

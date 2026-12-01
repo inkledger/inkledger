@@ -102,7 +102,7 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       if (project) {
         const ago = (n: string, unit: string) => Date.now() - Number(n) * (unit === "m" ? 60_000 : 86_400_000);
         // "(statusCategory != Done OR updated >= -Nd)": open, or changed lately; every other "updated >= -N" is a bound.
-        const group = /\(statusCategory != Done OR updated >= -(\d+)([md])\)/.exec(jql);
+        const group = /\(statusCategory != done OR updated >= -(\d+)([md])\)/i.exec(jql);
         const lately = group ? ago(group[1], group[2]) : null;
         const bounds = [...jql.replace(group?.[0] ?? "", "").matchAll(/updated >= -(\d+)([md])/g)].map((m) => ago(m[1], m[2]));
         const list = [...issues.values()]

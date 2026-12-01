@@ -98,6 +98,20 @@ describe("the follow pass: followed projects", () => {
     expect((await rows(follow)).find((r) => r.key === "OPS-5")?.handled_at).not.toBeNull();
   });
 
+  it("one project out of reach never holds back the others", async () => {
+    const { b, follow, pass } = await setup([{ key: "OPS-1", title: "One" }, { key: "WEB-1", title: "Web" }]);
+    const [{ id: web }] = await q<{ id: number }>("INSERT INTO followed_projects (user_id, connection_id, container_remote_id, key, name, created_at) VALUES (?, ?, 'p-WEB', 'WEB', 'Web', 1) RETURNING id", userId, connRow.id);
+    const real = b.containerFeed!;
+    b.containerFeed = (m, hint, q2) => (hint.key === "OPS" ? Promise.reject(new Error("project gone")) : real(m, hint, q2));
+    try {
+      expect(await pass()).toBeNull();
+      expect(await rows(follow)).toEqual([]);
+      expect((await rows(web)).map((r) => r.key)).toEqual(["WEB-1"]);
+    } finally {
+      b.containerFeed = real;
+    }
+  });
+
   it("a tracker that fails never fails the sync: the pass says nothing and backs off", async () => {
     const { b, pass } = await setup([{ key: "OPS-1", title: "One" }]);
     const real = b.containerFeed;
@@ -139,12 +153,33 @@ describe("the follow pass: issues followed one by one", () => {
     expect((await q<{ followed: number }>("SELECT followed FROM issues WHERE key = 'APP-1'"))[0].followed).toBe(1);
   });
 
-  it("an issue of the user's own is left to their sync", async () => {
+  it("an issue of the user's own: refreshed, its news left to their sync", async () => {
     const { p, pass } = await setup([{ key: "APP-1", title: "Mine" }]);
     await q("DELETE FROM followed_projects");
     await followed(p, "APP-1", { assignee: "me" });
+    p.outside.assign("APP-1", "me");
     p.outside.move("APP-1", "doing");
     expect((await pass())?.news).toBe(0);
+    expect((await q<{ status: string }>("SELECT status FROM issues WHERE key = 'APP-1'"))[0].status).toBe("Doing");
+    // Reassigned away: from then on its news is the follow's.
+    p.outside.assign("APP-1", "anna");
+    p.outside.move("APP-1", "done");
+    expect((await pass())?.news).toBe(1);
+  });
+
+  it("one the tracker no longer has is marked missing; past the per-pass limit the rest come next time", async () => {
+    const { FOLLOWED_ISSUES_PER_PASS } = await import("./follow");
+    const seed = Array.from({ length: FOLLOWED_ISSUES_PER_PASS + 1 }, (_, n) => ({ key: `APP-${n + 1}`, title: `Theirs ${n + 1}` }));
+    const { p, pass } = await setup(seed);
+    await q("DELETE FROM followed_projects");
+    for (const s of seed) await followed(p, s.key);
+    await q("INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, project_key, project_name, url, followed, synced_at) VALUES (?, ?, 'nope', 'APP-999', 'x', 'To do', 'APP', 'App', 'u', 1, 0)", userId, connRow.id);
+    await pass();
+    expect((await q<{ gone_reason: string }>("SELECT gone_reason FROM issues WHERE key = 'APP-999'"))[0].gone_reason).toBe("missing");
+    const last = `APP-${FOLLOWED_ISSUES_PER_PASS + 1}`;
+    const before = (await q<{ synced_at: number }>("SELECT synced_at FROM issues WHERE key = ?", last))[0].synced_at;
+    await pass();
+    expect(Number((await q<{ synced_at: number }>("SELECT synced_at FROM issues WHERE key = ?", last))[0].synced_at)).toBeGreaterThan(Number(before));
   });
 });
 
