@@ -136,7 +136,8 @@ function PickBox({ issue, pick, className }: { issue: IssueItem; pick: PickProps
       onCheckedChange={() => pick.onPick(issueId(issue))}
       aria-label={t("pages.issues.pick", { key: issue.key })}
       title={t("pages.issues.pickTitle")}
-      className={className}
+      // Drawn at rest (no hover-only control): 5 px clear around it keeps the 24 px target (WCAG 2.5.8).
+      className={cn("m-[5px]", className)}
     />
   );
 }

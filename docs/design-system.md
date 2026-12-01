@@ -171,7 +171,7 @@ A few measured rules decide whether nested shapes, padded labels and icons look 
 - **The exception:** when the gap is as large as the outer radius or larger, the curves no longer face each other and the inner box keeps its own radius (a button in a `p-5` panel stays `rounded-md`). So the curve is: concentric while the gap is small, then the floor, then the element's own radius.
 - In CSS: the outer box declares `nest` (it sets `--nest-r`, its radius, and `--nest-inset`, its border plus padding); the inner box takes `rounded-nested`: `border-radius: max(var(--radius-xs), var(--nest-r) / 2, var(--nest-r) - var(--nest-inset))`. The result falls between the scale's steps on purpose, which is why it is a utility and never a `rounded-[…]` (the lint refuses those).
 - A pill in a pill (`rounded-full` in `rounded-full`) with an even inset is concentric by itself: its used radius is half its height.
-- Here: the segmented control (`rounded-lg`, 1 px border, 2 px inset) gives its chosen option 7 − 3 = 4 px compact, 5 px comfortable, not `rounded-md`. A menu (`rounded-md` today, 1 px border, `p-1`) leaves its items no room (5.25 − 4.5 < the floor): the floor, half the menu's radius; a menu on `rounded-xl` like a popover gives them 8.75 − 4.5 = 4.25 px. The dialog's close button, 0.75 rem from a `rounded-2xl` corner, is past the floor: half the dialog's radius. A field with a button inside (an adornment) inset by 2 px gives it 5.25 − 3 = 2.25 px, so the floor, `rounded-xs`.
+- Here: the segmented control (`rounded-lg`, 1 px border, 2 px inset) gives its chosen option 7 − 3 = 4 px compact, 5 px comfortable, not `rounded-md`. A menu (`rounded-md` today, 1 px border, `p-1`) leaves its items no room (5.25 − 4.5 < the floor): the floor, half the menu's radius; a menu on `rounded-xl` like a popover gives them 8.75 − 4.5 = 4.25 px. The dialog's close button sits 0.75 rem from a `rounded-2xl` corner: a gap equal to the radius, right at the exception's edge, so it takes `rounded-md`, half the dialog's radius, which reads right on either side of that edge. A field with a button inside (an adornment) inset by 2 px gives it 5.25 − 3 = 2.25 px, so the floor, `rounded-xs`.
 
 | Do | Don't |
 | --- | --- |
@@ -187,12 +187,13 @@ A few measured rules decide whether nested shapes, padded labels and icons look 
 - An icon-only button stays square with its icon centred (`size-control`, `icon`, `icon-sm`).
 - Chips and badges (`h-5`, `text-caption`) follow the same formula at their own height; a count pill with digits only uses the pill rule (2). A key cap (`Kbd`) is a glyph, square and centred, not a padded label.
 
-**4. An icon beside text that may wrap.** Align the icon to the **first line**, never to the block: the row is `items-start` and the icon has `margin-block: (1lh − size) / 2` (`icon-first-line`), so it stays on the first line at every width, size and density. A box holding it (an alert, a toast, a notification row, a callout) pads with `px = py + (1lh − 1cap) / 2` so the space around the text is optically equal on every side. When an icon must look centred on the cap height rather than the line (a small dot, a status mark), `margin-inline: (1cap − size) / 2`. `items-center` is right only for a row whose text never wraps (a button, a tab).
+**4. An icon beside text that may wrap.** Align the icon to the **first line**, never to the block: the row is `items-start` and the icon has `margin-block: (1lh − size) / 2` (`icon-first-line`), so it stays on the first line at every width, size and density. A box holding it (an alert, a toast, a notification row, a callout) pads with `px = py + (1lh − 1cap) / 2` so the space around the text is optically equal on every side. When an icon must look centred on the cap height rather than the line (a small dot, a status mark), `margin-inline: (1cap − size) / 2`. `items-center` is right only for a row whose text never wraps (a button, a tab). A picture taller than a line (an avatar, a category tile, the brand mark) and a control at a row's end follow the list canon instead: centred beside a title and its subtitle, at the top from three lines.
+- A row of the sidebar keeps the rail's icon column (an icon never moves when the rail folds), so the search row's padding follows the rail, not the formula.
 
 **5. Tabs and their close buttons.**
 - The target that selects is large (the whole tab); the target that closes is small, at the tab's end, and **stable**: drawn at rest (in `muted-foreground`, full strength on hover or focus of the tab), never appearing under the pointer. A × that appears on hover lands under a pointer arriving to select and closes the tab by accident. This is the app's rule for every control: nothing on hover only (§7, §8).
 - The close target is `size-target` (24 px) with `coarse:after:size-touch` (44 px on a touch screen), outside the select target (its own button, not nested in the tab's button), and closing never moves the label of another tab under the pointer before the pointer leaves the strip.
-- Underline tabs (`Tabs`, the desk's tab strip) stay underlines. A tab that sits **on** its panel (the Board's lanes) merges with it: the chosen tab takes the panel's fill and border with no line between them, and the joint is a pair of inverted (concave) corners whose radius is the panel's own radius (`tab-joined`); the tab's top corners use the same radius. The overflow arrows of a scrolling strip use the same radius.
+- Underline tabs (`Tabs`, the desk's phone tab strip) stay underlines. A tab that sits **on** its panel (the Board's lanes) merges with it: the chosen tab takes the panel's fill and border with no line between them, and the joint is a pair of inverted (concave) corners whose radius is the panel's own radius (`tab-joined`); the tab's top corners use the same radius. The overflow arrows of a scrolling strip use the same radius.
 
 **6. Targets.** Geometry never shrinks a target: a control is at least `size-target` (24 px) on a mouse and 44 px on a touch screen (`coarse:after:size-touch`, no layout change), whatever its padding formula gives (`e2e/touch-targets.test.mjs`).
 
@@ -222,6 +223,29 @@ Controls made of parts read as one control when the parts are separated by a sma
 | Parts separated by `--group-gap`, outer corners full, inner `--radius-inner` | Parts sharing one border with a divider line |
 | The chosen part fully rounded, its fill and `aria-checked` too | A choice shown by colour only |
 | Press: transform and radius, `fast`, spring ease | Animating width, padding or margin of the group; motion under reduced motion |
+
+**"Full" is half the height.** A round end is `calc(var(--h) / 2)` (the part's height token), never `9999px`: when the corners of one side add up to more than the side, a browser scales all of them down together, and a huge outer corner squares the small inner one. A chosen part's round shape keeps its padding, so a choice never moves the parts.
+
+**Segmented lists** (`segmented`): the items of one group are separate surfaces split by `--group-gap`; the first has the container's large top corners (`--seg-r`, `rounded-xl` by default), the last its large bottom corners, the middle ones `rounded-inner`; one item alone keeps all four large. A list item's only child (the row's link or button) follows its shape. Items carry a fill or a border of their own, so the gap shows the ground in every look (in high contrast the canvas between borders). Used for the Settings categories and the notifications inbox. Data tables (Issues, Timesheet) stay tables, and a panel's sections stay divided by hairlines (§2): segments are for lists of like items.
+
+**Tracks with a gap** (`Meter`): the active part (with the hatched pending part joined to it), `--track-gap` (4 px, twice the group gap), then the inactive part with a stop dot at its end. The parts' outer ends are round (`rounded-s-pill`, `rounded-e-pill`, `--pill` half the track's height) and their inner ends `rounded-s-joint`/`rounded-e-joint` (the small radius, never more than the round end). Empty or full, one part alone, no gap and no dot. Chart bars are data, not tracks: they keep §3.5.
+
+**Menus**: the content is `rounded-xl` with `p-1`; items are `rounded-nested` (concentric: half the menu's radius at our sizes), the checked item keeps that shape with a soft fill (a pill would break the concentric rule); a separator is a seam of the canvas, `--track-gap` high, so a menu's groups read as segments.
+
+**Floating toolbar**: actions on a selection float in a pill (`rounded-full`, `p-1`) with their buttons as connected parts, concentric by construction (a pill in a pill), above the phone's tab bar (`--bottom-nav-h`), sticky to the list so it never covers the focused row (`SelectionBar`).
+
+**Split button**: documented above; not used yet, because no main action has a menu of its variants today. A split button is never a reason to add a menu.
+
+### 4.7 App shell
+
+Five details decide whether the shell feels made of one piece. They respect §7's sidebar rules (toggle at the bottom, brand always visible, never scrolls, the same open and closed).
+1. **The toggle stays put.** It opens and closes the sidebar from one place, so the pointer never moves between the two states (0 px). Known gap: open, the toggle ends the quick row, closed the 2×2 block, so it moves between them; the fix is a decision on the foot's layout under §7's rules.
+2. **The brand joins the toggle's layer.** The mark sits in the same place open and closed; open, it is the sidebar's header. It never jumps.
+3. **Corners line up.** A tab, its concave joint and the panel share one radius (`tab-joined`, the panel's `rounded-lg`); where a tab nears the panel's corner the curves shrink until the edges meet, never two arcs that overlap.
+4. **Tabs scroll in their row.** Tabs that do not fit scroll inside the row (never the page), with a button on each side that has more, laid over the row's edge so no tab moves for it (the desk's phone tabs).
+5. **Tabs open and close predictably.** A new or chosen tab is scrolled into view; when the chosen tab closes, the tab before it takes the selection (`e2e/desk-tabs.test.mjs`).
+
+Any motion here is short, cheap (transform, opacity) and off under reduced motion.
 
 ---
 

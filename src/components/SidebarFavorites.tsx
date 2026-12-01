@@ -44,14 +44,14 @@ export function SidebarFavorites({ onNavigate }: { onNavigate?: () => void }) {
       {favorites.map(i => {
         const running = runningKeys.has(i.key);
         return (
-          <div key={issueId(i)} className="group relative">
+          <div key={issueId(i)} className="group flex min-w-0 items-center gap-0.5">
             <NavLink
               to={issuePath(i)}
               onClick={onNavigate}
               title={`${i.key} · ${i.summary}`}
               {...surface("nav", { current: true, edge: false })}
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-md py-1 pl-3 pr-8 text-caption text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground",
+                "flex min-h-target min-w-0 flex-1 items-center gap-2 rounded-md py-1 pl-3 pr-2 text-caption text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground",
                 "aria-[current=page]:bg-primary-soft aria-[current=page]:text-primary-strong"
               )}
             >
@@ -77,7 +77,8 @@ export function SidebarFavorites({ onNavigate }: { onNavigate?: () => void }) {
                 title={t("ui.sidebar.startTimer")}
                 disabled={start.isPending}
                 onClick={() => start.mutate({ issueKey: i.key, connectionId: i.connectionId })}
-                className="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                // Drawn at rest beside its row (no hover-only control), a target of its own (24 px).
+                className="flex size-target shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <Play className="h-3.5 w-3.5" />
               </button>
