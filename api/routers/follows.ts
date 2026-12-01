@@ -14,6 +14,7 @@ import { getDb } from "../queries/connection";
 import { newFollowedCount } from "../queries/follows";
 import { ownConnection } from "../providers/connections";
 import { boundTracker } from "../sync/engine";
+import type { TrackerProbe } from "../providers/types";
 import { callMeta } from "../lib/callMeta";
 
 const id = z.number().int().positive();
@@ -59,6 +60,32 @@ async function followable(conn: Connection): Promise<{ available: boolean; conta
       // One known only by its key (never read through the provider) can't be asked for by id.
       .where(and(eq(containers.connectionId, conn.id), sql`${containers.remoteId} NOT LIKE 'key:%'`)));
   return { available, containers: [...list].sort((a, b) => a.key.localeCompare(b.key)) };
+}
+
+/**
+ * The tracker's own statuses that may apply to the project (its workflow sources, those of another container
+ * left out), from the connection's probe as saved, else a fresh one. Read only; a tracker that can't say, or
+ * doesn't answer, gives none.
+ */
+async function trackerStatuses(userId: number, f: { connectionId: number; containerRemoteId: string }): Promise<{ id: string; name: string; category: string }[]> {
+  const [conn] = await getDb()
+    .select()
+    .from(connections)
+    .where(and(eq(connections.id, f.connectionId), eq(connections.userId, userId), isNull(connections.archivedAt)))
+    .limit(1);
+  const b = conn ? boundTracker(conn) : null;
+  if (!conn || !b?.statuses) return [];
+  try {
+    const meta = callMeta("follows-statuses");
+    const probe: TrackerProbe = conn.probe ? (JSON.parse(conn.probe) as TrackerProbe) : await b.probe(meta);
+    const sources = probe.activeSources.filter((s) => !("containerRemoteId" in s.ref) || !s.ref.containerRemoteId || s.ref.containerRemoteId === f.containerRemoteId);
+    const out: { id: string; name: string; category: string }[] = [];
+    for (const s of sources) for (const st of await b.statuses(meta, s)) out.push({ id: st.id, name: st.name, category: st.category });
+    return out;
+  } catch (e) {
+    console.warn(`[follows] statuses of connection ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
+    return [];
+  }
 }
 
 const ruleOf = (r: { statusKey: string; statusName: string; area: string }): AreaRule => ({ statusKey: r.statusKey, statusName: r.statusName, area: (FOLLOW_AREAS as readonly string[]).includes(r.area) ? (r.area as FollowArea) : "active" });
@@ -177,30 +204,36 @@ export const followsRouter = createRouter({
   }),
 
   /**
-   * The project's statuses (those its issues have, and those already placed), each with its area: the user's,
-   * or until the first configuration the proposal by category. A query: nothing is written.
+   * The project's statuses (those its issues have, those already placed, and the tracker's own that may apply,
+   * marked not yet seen in this project), each with its area: the user's, or until the first configuration the
+   * proposal by category. A query: nothing is written.
    */
   statuses: protectedProcedure.input(followInput).query(async ({ ctx, input }) => {
     const f = await ownFollow(ctx.user.id, input.followId);
     const db = getDb();
-    const [rules, seen] = await Promise.all([
+    const [rules, seen, tracker] = await Promise.all([
       db.select().from(projectStatusAreas).where(and(eq(projectStatusAreas.followId, f.id), inArray(projectStatusAreas.followId, ownFollows(ctx.user.id)))),
       db
         .selectDistinct({ id: projectIssues.statusId, name: projectIssues.statusName, category: projectIssues.category })
         .from(projectIssues)
         .where(and(eq(projectIssues.followId, f.id), inArray(projectIssues.followId, ownFollows(ctx.user.id)))),
+      trackerStatuses(ctx.user.id, f),
     ]);
     const mapping = rules.map(ruleOf);
-    const out = new Map<string, { key: string; name: string; category: string | null; area: FollowArea; proposed: boolean; unclassified: boolean }>();
-    for (const s of seen) {
-      if (out.has(s.id)) continue;
+    type Listed = { key: string; name: string; category: string | null; area: FollowArea; proposed: boolean; unclassified: boolean; seen: boolean };
+    const out = new Map<string, Listed>();
+    const add = (s: { id: string; name: string; category: string }, seenHere: boolean) => {
+      if (out.has(s.id)) return;
       const known = areaOf(s, mapping);
-      if (!known.unclassified) out.set(s.id, { key: s.id, name: s.name, category: s.category, area: known.area, proposed: false, unclassified: false });
-      else if (f.areasSet === 1) out.set(s.id, { key: s.id, name: s.name, category: s.category, area: "active", proposed: false, unclassified: true });
-      else out.set(s.id, { key: s.id, name: s.name, category: s.category, area: proposedArea(s.category), proposed: true, unclassified: false });
-    }
+      if (!known.unclassified) out.set(s.id, { key: s.id, name: s.name, category: s.category, area: known.area, proposed: false, unclassified: false, seen: seenHere });
+      else if (f.areasSet === 1) out.set(s.id, { key: s.id, name: s.name, category: s.category, area: "active", proposed: false, unclassified: seenHere, seen: seenHere });
+      else out.set(s.id, { key: s.id, name: s.name, category: s.category, area: proposedArea(s.category), proposed: true, unclassified: false, seen: seenHere });
+    };
+    for (const s of seen) add(s, true);
+    // The tracker's own, not yet on any issue of the project (a status seen by name already is the same one).
+    for (const s of tracker) if (![...out.values()].some((o) => o.name.toLowerCase() === s.name.toLowerCase())) add(s, false);
     // Placed before, no issue in it now: still listed, as placed.
-    for (const r of mapping) if (![...out.values()].some((s) => s.key === r.statusKey || s.name.toLowerCase() === r.statusName.toLowerCase())) out.set(r.statusKey, { key: r.statusKey, name: r.statusName, category: null, area: r.area, proposed: false, unclassified: false });
+    for (const r of mapping) if (![...out.values()].some((s) => s.key === r.statusKey || s.name.toLowerCase() === r.statusName.toLowerCase())) out.set(r.statusKey, { key: r.statusKey, name: r.statusName, category: null, area: r.area, proposed: false, unclassified: false, seen: false });
     return [...out.values()].sort((a, b) => FOLLOW_AREAS.indexOf(a.area) - FOLLOW_AREAS.indexOf(b.area) || a.name.localeCompare(b.name));
   }),
 

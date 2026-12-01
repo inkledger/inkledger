@@ -19,6 +19,8 @@ vi.stubGlobal(
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.pathname.endsWith("/myself")) return json({ accountId: "acc-1", displayName: "Mario", avatarUrls: {} });
     calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+    // The site's statuses: one the followed project hasn't used yet.
+    if (url.pathname.endsWith("/status")) return json([{ id: "31", name: "Risolta", statusCategory: { key: "done" } }, { id: "40", name: "In revisione", statusCategory: { key: "indeterminate" } }]);
     // The tracker out of reach: what can be followed comes from the catalogue.
     return json({ errorMessages: ["down"] }, 503);
   }),
@@ -183,10 +185,11 @@ describe("following projects: the three areas", () => {
     const { storeFeedIssues } = await import("../queries/follows");
     await storeFeedIssues(id, [remote(1, BACKLOG), remote(2, DOING), remote(3, DONE)], { silent: true });
     const proposed = await caller.follows.statuses({ followId: id });
-    expect(proposed.map((s) => [s.name, s.area, s.proposed])).toEqual([
-      ["Backlog", "parked", true],
-      ["In corso", "active", true],
-      ["Risolta", "completed", true],
+    expect(proposed.map((s) => [s.name, s.area, s.proposed, s.seen])).toEqual([
+      ["Backlog", "parked", true, true],
+      ["In corso", "active", true, true],
+      ["In revisione", "active", true, false],
+      ["Risolta", "completed", true, true],
     ]);
     expect(await q("SELECT * FROM project_status_areas")).toEqual([]);
     expect((await caller.follows.board({ followId: id })).issues.map((i) => [i.key, i.area])).toEqual(expect.arrayContaining([["APP-1", "parked"], ["APP-3", "completed"]]));

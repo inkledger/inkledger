@@ -578,7 +578,7 @@ export interface FrozenOut {
   "follows.set": { following: number };
   "follows.setAreas": { ok: boolean };
   "follows.setNotify": { ok: boolean };
-  "follows.statuses": { area: "active" | "completed" | "parked"; category: null | string; key: string; name: string; proposed: boolean; unclassified: boolean }[];
+  "follows.statuses": { area: "active" | "completed" | "parked"; category: null | string; key: string; name: string; proposed: boolean; seen: boolean; unclassified: boolean }[];
   "follows.unfollowIssue": { ok: boolean };
   "forecast.available": { available: boolean; model: null; reason: string } | { available: boolean; model: string; reason: null };
   "forecast.capacity": { days: ({ day: string; p10: number; p50: number; p90: number } & { off: boolean })[] };
