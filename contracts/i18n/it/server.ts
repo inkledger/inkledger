@@ -62,6 +62,14 @@ export const server: Shape<typeof en> = {
     badSource: "Un bucket può contenere solo i tuoi tracker e i loro progetti.",
     noDevice: "Questo dispositivo non può ricordare una scelta (manca l'id del dispositivo).",
   },
+  follows: {
+    notAvailable: "Seguire un progetto non è ancora disponibile per {provider}.",
+    tooManyProjects: "Puoi seguire al massimo {max} progetti su un tracker.",
+    unknownProject: "{key} non è tra i progetti che questo tracker ti mostra.",
+    tooManyIssues: "Puoi seguire al massimo {max} issue: smetti di seguirne una prima.",
+    notFound: "Quel progetto seguito non c'è più.",
+    issueNotFound: "Quella issue non è nel tuo catalogo: importala prima.",
+  },
   connections: {
     notConnectable: "{provider} non si può ancora collegare da inkledger.",
     noStandIn: "{provider} non può stare al posto di questa connessione.",

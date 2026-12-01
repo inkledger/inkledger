@@ -76,6 +76,8 @@ const NOT_OWNED: Record<string, string> = {
   targetId: "a filter on the audit log, which is server-wide (viewAudit), not anyone's own",
   "target.remoteId": "the sink's target, on a sink checked first",
   "target.path[].remoteId": "the sink's target, on a sink checked first",
+  remoteIds: "the tracker's projects, on a connection checked first",
+  "areas[].statusKey": "the tracker's status, in a followed project checked first",
 };
 
 /** Procedures (or a field of one) not covered here, with why. */
@@ -301,7 +303,19 @@ async function seedFor(userId: number, who: "ann" | "bob") {
   const feedback = (await one<{ id: number }>("INSERT INTO feedback (user_id, type, title, body, created_at, updated_at) VALUES (?, 'idea', ?, ?, 1, 1) RETURNING id", userId, mark, mark)).id;
   await q("INSERT INTO feedback_comments (feedback_id, author_id, origin, body, created_at) VALUES (?, ?, 'user', ?, 1)", feedback, userId, mark);
   const chat = await chatSeed(userId, "https://" + host, remoteId, key, mark);
-  return { ...chat, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
+  const follow = (await one<{ id: number }>("INSERT INTO followed_projects (user_id, connection_id, container_remote_id, key, name, created_at) VALUES (?, ?, ?, ?, ?, 1) RETURNING id", userId, conn, "c" + n, P, mark)).id;
+  const projectIssue = (
+    await one<{ id: number }>(
+      "INSERT INTO project_issues (follow_id, remote_id, key, title, url, status_id, status_name, category, noticed_at, synced_at) VALUES (?, ?, ?, ?, 'u', '1', ?, 'todo', 1, 1) RETURNING id",
+      follow,
+      "p" + n,
+      P + "-2",
+      mark,
+      mark,
+    )
+  ).id;
+  await q("INSERT INTO project_status_areas (follow_id, status_key, status_name, area) VALUES (?, '1', ?, 'active')", follow, mark);
+  return { ...chat, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
 }
 type Ann = Awaited<ReturnType<typeof seedFor>>;
 
@@ -334,6 +348,7 @@ const scopeAll = "all" as const;
 const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number }) => Promise<unknown>][] = [
   ["issues.history", (c, r) => c.issues.history(r)],
   ["issues.watch", (c, r) => c.issues.watch({ ...r, watch: true })],
+  ["issues.follow", (c, r) => c.issues.follow({ ...r, follow: true })],
   ["issues.import", (c, r) => c.issues.import(r)],
   ["issues.toggleFavorite", (c, r) => c.issues.toggleFavorite(r)],
   ["issues.setHidden", (c, r) => c.issues.setHidden({ ...r, hidden: true })],
@@ -389,6 +404,19 @@ const CASES: Case[] = [
     { proc, fields: ["connectionId", "issueKey"], call: (c, a) => call(c, { issueKey: a.key, connectionId: a.conn }) },
     { proc, fields: ["issueKey"], call: (c, a) => call(c, { issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   ]),
+
+  // Followed projects
+  { proc: "follows.options", fields: ["connectionId"], call: (c, a) => c.follows.options({ connectionId: a.conn }) },
+  { proc: "follows.set", fields: ["connectionId"], call: (c, a) => c.follows.set({ connectionId: a.conn, remoteIds: ["c" + a.n] }) },
+  { proc: "follows.setNotify", fields: ["followId"], call: (c, a) => c.follows.setNotify({ followId: a.follow, notify: false }) },
+  { proc: "follows.board", fields: ["followId"], call: (c, a) => c.follows.board({ followId: a.follow }) },
+  { proc: "follows.statuses", fields: ["followId"], call: (c, a) => c.follows.statuses({ followId: a.follow }) },
+  { proc: "follows.setAreas", fields: ["followId"], call: (c, a) => c.follows.setAreas({ followId: a.follow, areas: [{ statusKey: "1", statusName: "x", area: "completed" }] }) },
+  { proc: "follows.markRead", fields: ["followId", "ids"], call: (c, a) => c.follows.markRead({ followId: a.follow, ids: [a.projectIssue] }), expect: "noLeak" },
+  { proc: "follows.handle", fields: ["ids"], call: (c, a) => c.follows.handle({ ids: [a.projectIssue] }), expect: "noLeak" },
+  { proc: "follows.handleAll", fields: ["followId"], call: (c, a) => c.follows.handleAll({ followId: a.follow }), expect: "noLeak" },
+  { proc: "follows.unfollowIssue", fields: ["id"], call: (c, a) => c.follows.unfollowIssue({ id: a.projectIssue }) },
+  { proc: "follows.refollowIssue", fields: ["id"], call: (c, a) => c.follows.refollowIssue({ id: a.projectIssue }) },
 
   // Connections
   { proc: "connections.reconnectJira", fields: ["id"], call: (c, a) => c.connections.reconnectJira({ id: a.conn, siteUrl: "https://" + ANN_HOST, deployment: "cloud", authType: "basic", username: "ann@example.com", secret: "t" }) },

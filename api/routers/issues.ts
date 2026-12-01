@@ -35,6 +35,7 @@ import {
 } from "../jira/client";
 import { t } from "@contracts/i18n";
 import { contextFor, issueConnection, ownConnection, jiraContextFor, myRemoteIds } from "../providers/connections";
+import { FOLLOW_LIMITS } from "@contracts/follow";
 import { runSync, toRow, upsertIssue } from "../sync/jiraIssues";
 import { syncUser } from "../sync/orchestrator";
 import { searchConnection } from "../issues/search";
@@ -198,6 +199,8 @@ const GHOST = {
   favoriteRank: 0,
   hidden: 0,
   watching: 0,
+  followed: 0,
+  followedAt: null,
   lastCommentAt: null,
   activityAt: null,
   othersActivityAt: null,
@@ -400,6 +403,32 @@ export const issuesRouter = createRouter({
    * An issue not in the catalog yet is imported first, so it shows up in
    * the "Watching" view and its changes come as notifications.
    */
+  /**
+   * Follow an issue in inkledger only (never its tracker's watch: nothing is written there): its news
+   * reaches the Issues tab. Only an issue of the catalogue; at most FOLLOW_LIMITS.followedIssuesPerUser.
+   */
+  follow: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, follow: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const conn = await issueConnection(ctx.user.id, input.key, input.connectionId);
+      const db = getDb();
+      if (input.follow) {
+        const max = FOLLOW_LIMITS.followedIssuesPerUser;
+        const [{ n }] = await db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(issues)
+          .where(and(eq(issues.userId, ctx.user.id), eq(issues.followed, 1), sql`NOT (${issueAt(ctx.user.id, conn.id, input.key)})`));
+        if (n >= max) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.follows.tooManyIssues", { max }) });
+      }
+      const [row] = await db
+        .update(issues)
+        .set(input.follow ? { followed: 1, followedAt: new Date() } : { followed: 0, followedAt: null })
+        .where(issueAt(ctx.user.id, conn.id, input.key))
+        .returning({ id: issues.id });
+      if (!row) throw new TRPCError({ code: "NOT_FOUND", message: t("server.follows.issueNotFound") });
+      return { key: input.key, followed: input.follow };
+    }),
+
   watch: protectedProcedure
     .input(z.object({ ...onConnection, key: issueKeyInput, watch: z.boolean() }))
     .mutation(async ({ ctx, input }) => {

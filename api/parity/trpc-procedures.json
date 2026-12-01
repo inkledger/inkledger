@@ -456,6 +456,58 @@
     "type": "query"
   },
   {
+    "path": "follows.board",
+    "type": "query"
+  },
+  {
+    "path": "follows.count",
+    "type": "query"
+  },
+  {
+    "path": "follows.handle",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.handleAll",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.list",
+    "type": "query"
+  },
+  {
+    "path": "follows.markRead",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.options",
+    "type": "query"
+  },
+  {
+    "path": "follows.refollowIssue",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.set",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.setAreas",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.setNotify",
+    "type": "mutation"
+  },
+  {
+    "path": "follows.statuses",
+    "type": "query"
+  },
+  {
+    "path": "follows.unfollowIssue",
+    "type": "mutation"
+  },
+  {
     "path": "forecast.available",
     "type": "query"
   },
@@ -638,6 +690,10 @@
   {
     "path": "issues.favorites",
     "type": "query"
+  },
+  {
+    "path": "issues.follow",
+    "type": "mutation"
   },
   {
     "path": "issues.get",

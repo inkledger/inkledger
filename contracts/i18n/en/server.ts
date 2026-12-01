@@ -62,6 +62,14 @@ export const server = {
     badSource: "A bucket can only hold your own trackers and their projects.",
     noDevice: "This device can't remember a choice (no device id).",
   },
+  follows: {
+    notAvailable: "Following a project isn't available for {provider} yet.",
+    tooManyProjects: "You can follow at most {max} projects on one tracker.",
+    unknownProject: "{key} isn't among the projects this tracker lists for you.",
+    tooManyIssues: "You can follow at most {max} issues: stop following one first.",
+    notFound: "That followed project isn't there any more.",
+    issueNotFound: "That issue isn't in your catalogue: import it first.",
+  },
   connections: {
     notConnectable: "{provider} can’t be connected from inkledger yet.",
     noStandIn: "{provider} can’t stand in for this connection.",

@@ -44,6 +44,7 @@ import { teamsRouter } from "./routers/teams";
 import { ssoRouter } from "./routers/sso";
 import { feedbackRouter } from "./routers/feedback";
 import { chatRouter } from "./routers/chat";
+import { followsRouter } from "./routers/follows";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -92,6 +93,7 @@ export const appRouter = createRouter({
   sso: ssoRouter,
   feedback: feedbackRouter,
   chat: chatRouter,
+  follows: followsRouter,
 });
 
 export type AppRouter = typeof appRouter;
