@@ -46,6 +46,20 @@ trackerConformance("jira (Cloud, simulated)", async () => {
 });
 
 describe("jira: following a project", () => {
+  it("a project past the limit: the pass stops at the last one read, the next goes on from there", async () => {
+    const { FEED_LIMIT } = await import("./adapter");
+    const { sim, conn } = simulated();
+    for (let n = 10; n < FEED_LIMIT + 10; n++) sim.add(`APP-${n}`, "One of many", undefined, "acc-other");
+    const b = bindTracker(jiraProvider, conn);
+    const app = { remoteId: "APP", key: "APP" };
+    const first = await b.containerFeed!(meta(), app, { since: null, page: null });
+    expect(first.items).toHaveLength(FEED_LIMIT);
+    if (!first.last) throw new Error("one page");
+    const next = await b.containerFeed!(meta(), app, { since: first.checkpoint, page: null });
+    // The newest ones the first pass couldn't take come now (with a minute read again).
+    expect(next.items.map((i) => i.key)).toContain(`APP-${FEED_LIMIT + 9}`);
+  });
+
   it("reads anyone's issues of the project, then only what changed since, by JQL", async () => {
     const { sim, conn } = simulated();
     const b = bindTracker(jiraProvider, conn);

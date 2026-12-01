@@ -131,7 +131,7 @@ export type JiraOptions = z.infer<typeof optionsSchema>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 /** The most issues one pass of a followed project reads (the follow keeps at most as many per project). */
-const FEED_LIMIT = 2000;
+export const FEED_LIMIT = 2000;
 type Since = { at: number };
 
 /**
@@ -355,7 +355,10 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
     // A stale hint (the project renamed its key) never brings another project's issues.
     const items = found.filter((i) => i.container.remoteId === container.remoteId && (since !== null || keptOnFirstRead(i, startedAt)));
-    return { last: true, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: startedAt } satisfies Since) };
+    // Cut at the limit (oldest change first): the next pass starts from the last one read, never past the rest.
+    const lastRead = found.length >= FEED_LIMIT ? found[found.length - 1]?.updatedAt : null;
+    const at = lastRead != null ? Math.max(lastRead, since ?? 0) : startedAt;
+    return { last: true, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at } satisfies Since) };
   },
 
   async getIssue(x, ref) {
