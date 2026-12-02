@@ -19,7 +19,7 @@ A value still to verify on a real account is marked `(verify: <id>)` in `catalog
 ## How to read it
 
 - **Capabilities** are what the layer can do with a service. Each one is an operation; `core/validate.ts` checks both directions (no capability without its operation, no operation without its capability).
-- **Traits** say what the service has that the layer doesn't operate yet: creating issues, relations, attachments, timeboxes, fields. They enable nothing.
+- **Traits** say what the service has that the layer doesn't operate yet: creating issues, relations, attachments, timeboxes, fields. They enable nothing. Relations are read (not written) where a tracker declares the `relations` capability (Jira so far): the trait still says the service has them everywhere else.
 - **Adapter status** is the build state of inkledger's adapter (`registry.ts`): planned, experimental, built, disabled. It is not an issue status.
 - **Time sinks** (Tempo, Harvest, Clockify, Toggl, Everhour) handle no issues and no workflow, only time. Each exposes a subset of the time operations (Everhour has day totals; Clockify has no feed; a connection may be read-only); the matrix says which. Each is attached to a tracker connection, and some fit only certain trackers: Tempo references issues by Jira issue id, so it attaches only to a Jira connection. The sink checks that fit when it is attached, in addition to the reference strategy it picks.
 

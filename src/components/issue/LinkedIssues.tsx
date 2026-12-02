@@ -9,7 +9,8 @@ import { ListRow } from "@/components/app/ListRow";
 import { Collection } from "@/components/app/Collection";
 import { Disclosure } from "@/components/app/Disclosure";
 import { ExternalLink } from "@/components/app/ExternalLink";
-import { StatusBadge } from "@/components/StatusBadge";
+import { Chip } from "@/components/app/Chip";
+import { statusCategoryTone } from "@/lib/jira";
 import { PersonAvatar } from "@/components/chat/People";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../api/router";
@@ -63,7 +64,7 @@ export function LinkedIssues({ issueKey, connectionId, trackerUrl }: { issueKey:
         )}
         {r.subtasks.length > 0 && <Group label={t("views.issue.related.subtasks")} rows={r.subtasks} on={on} />}
         {r.links.map(g => (
-          <Group key={`${g.typeId}:${g.direction}`} label={g.label} rows={g.issues} on={on} />
+          <Group key={`${g.typeId}:${g.label}`} label={g.label} rows={g.issues} on={on} />
         ))}
       </div>
     </PanelSection>
@@ -78,7 +79,8 @@ function Group({ label, rows, on, more = false, children }: { label: string; row
   const done = rows.filter(r => isClosed(r.category));
   return (
     // Rows a little tighter than a page list's: the gap between them is the Collection's own, in every list here.
-    <section className="grid min-w-0 gap-1.5 [--row-pad:0.25rem]" aria-label={label}>
+    // A region: its rows' status gives way by the group's own width (a phone), never the window's.
+    <section className="region grid min-w-0 gap-1.5 [--row-pad:0.25rem]" aria-label={label}>
       <SectionLabel as="h3" className="px-0">
         {label} <span className="tabular-nums">{more ? `${rows.length}+` : rows.length}</span>
       </SectionLabel>
@@ -137,7 +139,11 @@ function RelatedRow({ row, on }: { row: Row; on: number }) {
         meta={[row.key, row.type].filter(Boolean).join(" · ")}
         trail={
           <>
-            <StatusBadge status={row.status} category={row.category} />
+            {/* A long status ("In attesa di approvazione del cliente") is cut in a narrow group, whole on hover,
+                so the title keeps its room; wider, it shows whole. */}
+            <Chip variant="dot" tone={statusCategoryTone(row.category)} title={row.status} className="max-w-36 @m:max-w-none">
+              <span className="min-w-0 truncate">{row.status}</span>
+            </Chip>
             {row.assignee && (
               <span title={row.assignee} className="flex">
                 <span className="sr-only">{t("views.issue.related.assignee", { name: row.assignee })}</span>

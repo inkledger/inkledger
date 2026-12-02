@@ -19,6 +19,8 @@ const STATUS = {
 const CHILDREN = [
   ...[1, 2, 3, 4, 5, 6].map(n => ({ key: `GEO-${200 + n}`, summary: `Spain: open task ${n}`, status: STATUS.open })),
   ...[7, 8].map(n => ({ key: `GEO-${200 + n}`, summary: `Spain: task under way ${n}`, status: STATUS.doing })),
+  // A long title in a long status: neither may push the other out of a phone's row.
+  { key: "GEO-212", summary: "Spain: reconcile the regional VAT exemptions with the catalogue's price lists before launch", status: { id: "4", name: "In attesa di approvazione del cliente", statusCategory: { key: "indeterminate" } } },
   ...[9, 10, 11].map(n => ({ key: `GEO-${200 + n}`, summary: `Spain: closed task ${n}`, status: STATUS.done })),
 ];
 const embedded = (key, summary, status) => ({ id: key, key, fields: { summary, status, issuetype: { name: "Task" }, priority: { name: "Media" } } });
@@ -80,16 +82,16 @@ test("an epic lists its issues by status category, done folded, its links in the
       await read;
       const section = page.getByRole("region", { name: /^Linked issues/ });
       await section.waitFor();
-      assert.match(await section.getByRole("heading", { level: 2 }).innerText(), /Linked issues\s*12/);
+      assert.match(await section.getByRole("heading", { level: 2 }).innerText(), /Linked issues\s*13/);
       const children = section.getByRole("region", { name: "Child issues" });
-      assert.match(await children.getByRole("heading", { level: 3, name: /^Child issues/ }).innerText(), /11/);
+      assert.match(await children.getByRole("heading", { level: 3, name: /^Child issues/ }).innerText(), /12/);
       // Open ones: four shown, then all six on request (focus on the first one that was hidden).
       const todo = children.getByRole("list", { name: "To do" });
       assert.equal(await shownLinks(todo), 4);
       await children.getByRole("button", { name: "Show all (6)" }).click();
       await page.waitForFunction(() => document.activeElement?.textContent?.includes("open task 5"));
       assert.equal(await shownLinks(todo), 6);
-      assert.equal(await shownLinks(children.getByRole("list", { name: "In progress" })), 2);
+      assert.equal(await shownLinks(children.getByRole("list", { name: "In progress" })), 3);
       // Done ones folded under their count, drawn once opened.
       const doneToggle = children.getByRole("button", { name: /^Done\s*3$/ });
       assert.equal(await doneToggle.getAttribute("aria-expanded"), "false");
@@ -124,7 +126,7 @@ const LOOKS = [
 // LINKED_ISSUES_SHOTS=1: the section's screenshots in studio/linked-issues (gitignored), for review.
 const SHOTS = process.env.LINKED_ISSUES_SHOTS ? join(APP, "studio", "linked-issues") : null;
 
-test("the linked issues' geometry holds in both looks, both densities, at 1440 and 390", { timeout: 600_000 }, async () => {
+test("the linked issues' geometry holds in both looks, both densities, at 1440, 900 and 390", { timeout: 600_000 }, async () => {
   const jira = await fakeJira();
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   try {
@@ -137,7 +139,7 @@ test("the linked issues' geometry holds in both looks, both densities, at 1440 a
             localStorage.setItem("ikl-density", d);
             localStorage.setItem("ikl-appearance", JSON.stringify({ variant: "standard", contrast: c }));
           }, [density, look.contrast]);
-          for (const width of [1440, 390]) {
+          for (const width of [1440, 900, 390]) {
             await resized(page, width, width < 600 ? 844 : 900);
             const read = answered(page, "issues.relations");
             await page.goto(base + "/issues/DEMO-101");
@@ -151,8 +153,8 @@ test("the linked issues' geometry holds in both looks, both densities, at 1440 a
             for (const f of await page.evaluate(scanGeometry)) problems.push(`${look.name} ${density} ${width}: ${f.kind} "${f.text}" ${f.sig ?? ""} ${JSON.stringify(f)}`);
             if (SHOTS && density === "compact") {
               const path = join(SHOTS, `${look.name}-${width}.png`);
-              // A phone scrolls the page, under its sticky bars: the section clipped from the whole page instead.
-              if (width < 600) {
+              // Below lg the page scrolls, under its sticky bars: the section clipped from the whole page instead.
+              if (width < 1024) {
                 const box = await section.evaluate(el => {
                   // From the top: the sticky bars stay over the page's start, not over the section.
                   scrollTo(0, 0);
