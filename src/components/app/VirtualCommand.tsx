@@ -30,6 +30,7 @@ export function VirtualCommand({
   footer,
   inputRef,
   autoFocus = false,
+  renderHeading,
 }: {
   sections: readonly CommandSection[];
   query: string;
@@ -47,6 +48,8 @@ export function VirtualCommand({
   inputRef?: Ref<HTMLInputElement>;
   /** Focus the search at once (a popover; a dialog focuses its first field itself). */
   autoFocus?: boolean;
+  /** A section's heading drawn by the caller (its text stays what options are described by) */
+  renderHeading?: (section: CommandSection) => ReactNode;
 }) {
   const id = useId();
   const listId = `${id}-list`;
@@ -94,6 +97,8 @@ export function VirtualCommand({
 
   const choose = (n: number, alt: boolean) => {
     const row = n >= 0 ? filtered.rows[filtered.rowOf[n]] : undefined;
+    // An option shown as not available is never chosen.
+    if (row?.kind === "option" && row.option.disabled) return;
     onSelect(row?.kind === "option" ? row.option.id : null, { alt });
   };
 
@@ -182,7 +187,7 @@ export function VirtualCommand({
                   style={place}
                   className={cn("absolute inset-x-0 px-2 py-1.5 text-overline uppercase text-muted-foreground", dialog && "px-4 font-medium")}
                 >
-                  {row.section.heading}
+                  {renderHeading ? renderHeading(row.section) : row.section.heading}
                 </div>
               );
             const selected = row.n === current;
@@ -199,6 +204,7 @@ export function VirtualCommand({
                   id={optionId(row.n)}
                   role="option"
                   aria-selected={selected}
+                  aria-disabled={row.option.disabled || undefined}
                   aria-setsize={filtered.options}
                   aria-posinset={row.n + 1}
                   aria-describedby={row.section.heading ? sectionLabelId(row.section.id) : undefined}
@@ -207,7 +213,8 @@ export function VirtualCommand({
                   onClick={() => choose(row.n, false)}
                   className={cn(
                     "relative flex cursor-default items-center gap-2 rounded-sm px-2 text-body-sm outline-clear select-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='text-'])]:text-muted-foreground",
-                    dialog ? "py-3 [&_svg]:h-5 [&_svg]:w-5" : "py-1.5 [&_svg:not([class*='size-'])]:size-4"
+                    // A touch screen's row is a touch target high (§7, phones), whatever the density makes its line.
+                    dialog ? "py-3 coarse:min-h-touch [&_svg]:h-5 [&_svg]:w-5" : "py-1.5 [&_svg:not([class*='size-'])]:size-4"
                   )}
                 >
                   {renderOption(row.option)}

@@ -24,6 +24,7 @@ import { projectOf } from "@/lib/projectColors";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
 import { surface } from "@/components/app/surface";
 import { Chip } from "@/components/app/Chip";
+import { PersonFace } from "@/components/board/PeopleFilter";
 import { Button } from "@/components/ui/button";
 import { t, dateFormat } from "@/i18n";
 import {
@@ -82,15 +83,22 @@ export function BoardCard(
     badge?: ReactNode;
     /** The caller's own actions, first in its menu */
     menuItems?: ReactNode;
+    /** Whose it is, said on the card (the People filter with more than one person picked) */
+    assignee?: { name: string; nobody: boolean };
+    /**
+     * Someone else's issue read live from its tracker (the People filter): not in the catalogue, so no
+     * timer, pin or TODO from here; its ways out are read by its id there.
+     */
+    foreign?: { remoteId: string };
   } & (Movable | ReadOnly),
 ) {
-  const { issue, badge, menuItems } = props;
+  const { issue, badge, menuItems, assignee, foreign } = props;
   const movable = props.readOnly ? null : props;
   const due = issue.dueDate ? parseDayKey(issue.dueDate.slice(0, 10)) : null;
   // The menu (keyboard, and a long press on touch) lists only where its tracker can take it.
   const [menu, setMenu] = useState(false);
   const ways = trpc.issues.transitions.useQuery(
-    { key: issue.key, connectionId: issue.connectionId },
+    { key: issue.key, connectionId: issue.connectionId, ...(foreign ? { remoteId: foreign.remoteId } : {}) },
     { enabled: menu && movable !== null, staleTime: 60_000 }
   );
   const card = { connectionId: issue.connectionId, status: issue.status };
@@ -180,22 +188,26 @@ export function BoardCard(
               {t("views.issues.row.openBeside")}
               <DropdownMenuShortcut>{t("ui.keys.shiftClick")}</DropdownMenuShortcut>
             </DropdownMenuItem>
-            <PinMenuItems
-              issueKey={issue.key}
-              connectionId={issue.connectionId}
-              label={t("views.board.card.pin")}
-            />
-            <DropdownMenuItem
-              onSelect={() =>
-                makeTodo.ask({
-                  issueKey: issue.key,
-                  connectionId: issue.connectionId ?? undefined,
-                })
-              }
-            >
-              <ListChecks className="h-4 w-4" aria-hidden />
-              {t("views.todos.menuAdd")}
-            </DropdownMenuItem>
+            {!foreign && (
+              <>
+                <PinMenuItems
+                  issueKey={issue.key}
+                  connectionId={issue.connectionId}
+                  label={t("views.board.card.pin")}
+                />
+                <DropdownMenuItem
+                  onSelect={() =>
+                    makeTodo.ask({
+                      issueKey: issue.key,
+                      connectionId: issue.connectionId ?? undefined,
+                    })
+                  }
+                >
+                  <ListChecks className="h-4 w-4" aria-hidden />
+                  {t("views.todos.menuAdd")}
+                </DropdownMenuItem>
+              </>
+            )}
             {movable && (
               <>
                 <DropdownMenuSeparator />
@@ -267,6 +279,13 @@ export function BoardCard(
           )}
         </p>
       )}
+      {assignee && (
+        <p className="mt-1.5 flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
+          <PersonFace name={assignee.name} nobody={assignee.nobody} className="size-5" />
+          <span className="truncate">{assignee.nobody ? t("pages.board.people.nobody") : t("pages.board.people.assignedTo", { name: assignee.name })}</span>
+        </p>
+      )}
+      {foreign && <span className="sr-only">{t("pages.board.people.others")}</span>}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5">
           <ProjectAvatar
@@ -282,7 +301,8 @@ export function BoardCard(
               {priorityLabel(issue.priority)}
             </Chip>
           )}
-          <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />
+          {/* Someone else's issue: no timer from here (it isn't in the catalogue, nor the viewer's work). */}
+          {!foreign && <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />}
         </span>
       </div>
     </div>

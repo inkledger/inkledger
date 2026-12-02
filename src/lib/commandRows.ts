@@ -10,7 +10,14 @@ import { defaultFilter } from "cmdk";
  *   order); sections stay in their order (cmdk 1.1.1 never reorders its groups).
  * - `forceShow` (cmdk's forceMount): always shown, not counted for "No results".
  */
-export type CommandOption = { id: string; search: string; keywords?: readonly string[]; forceShow?: boolean };
+export type CommandOption = {
+  id: string;
+  search: string;
+  keywords?: readonly string[];
+  forceShow?: boolean;
+  /** Shown but not chosen (aria-disabled): a choice that isn't available, said with its reason */
+  disabled?: boolean;
+};
 export type CommandSection = { id: string; heading?: string; options: readonly CommandOption[] };
 
 export type CommandRow =

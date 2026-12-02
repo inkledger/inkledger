@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { day, flag, int, oneOf, readFields, text, textSet, writeFields, type Fields } from "./urlCodecs";
+import { day, flag, int, oneOf, people, readFields, text, textSet, writeFields, type Fields, type PersonPick } from "./urlCodecs";
 
 type S = { q: string; fav: boolean; page: number; sort: "a" | "b"; from: Date; done: Set<string> };
 const FIELDS: Fields<S> = {
@@ -29,5 +29,32 @@ describe("url fields", () => {
     const fav = writeFields(new URLSearchParams(), FIELDS, { fav: true, page: 2 });
     expect(fav.toString()).toBe("favorites=&p=2");
     expect(readFields(fav, FIELDS).fav).toBe(true);
+  });
+});
+
+describe("people picked (the Board's who)", () => {
+  const WHO: Fields<{ who: readonly PersonPick[] }> = { who: { key: "who", fallback: [], codec: people } };
+  it("round-trips ids with colons, commas, percent signs and spaces, and nobody, through a real URL", () => {
+    const who: PersonPick[] = [
+      { connectionId: 3, remoteId: "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077" },
+      { connectionId: 12, remoteId: "Rossi, Mario 100%" },
+      { connectionId: 3, remoteId: null },
+      { connectionId: 3, remoteId: "~" },
+    ];
+    const written = writeFields(new URLSearchParams("q=x"), WHO, { who });
+    const url = new URL(`https://app.example/board?${written.toString()}`);
+    const back = readFields(url.searchParams, WHO).who;
+    expect([...back].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))).toEqual([...who].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
+    expect(url.searchParams.get("q")).toBe("x");
+  });
+
+  it("writes each pick once, in a stable order; none leaves the URL clean", () => {
+    const a = { connectionId: 2, remoteId: "bob" };
+    expect(people.format([a, { connectionId: 1, remoteId: null }, a])).toBe("1~,2:bob");
+    expect(writeFields(new URLSearchParams("who=1~"), WHO, { who: [] }).toString()).toBe("");
+  });
+
+  it("leaves out what isn't a pick (hand-typed or cut URLs)", () => {
+    expect(people.parse("abc,0:x,7,,5:%E0,9~")).toEqual([{ connectionId: 5, remoteId: "%E0" }, { connectionId: 9, remoteId: null }]);
   });
 });

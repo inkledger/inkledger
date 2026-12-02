@@ -55,6 +55,17 @@ const timerOn = key => async page => {
 export const PAGES = [
   ...SWEEP_PAGES,
   ["menu-board-view", "/board", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  // The Board's People filter (oversight): its popover, the board with someone picked (Me: no tracker call),
+  // and on a phone the sheet it opens from the header's ⋯.
+  ["popover-board-people", "/board", opens('main button[aria-label^="Mostra le issue"]', '[data-slot="popover-content"]')],
+  ["board-people", "/board?who=1:mrossi"],
+  ["sheet-board-people", "/board", async page => {
+    const more = page.locator('main button[aria-label="Altro"]').first();
+    if (!(await more.isVisible())) return;
+    await more.click();
+    await page.getByRole("menuitem", { name: /^Persone/ }).click();
+    await page.locator('[role="dialog"]').first().waitFor();
+  }],
   ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
   ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]', /^(Filtri|Filters)/)],
   ["menu-account", "/", opens('aside [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],

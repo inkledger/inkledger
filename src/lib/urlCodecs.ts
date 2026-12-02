@@ -50,6 +50,31 @@ export const textSet: Codec<Set<string>> = {
   format: v => [...v].sort().join(","),
 };
 
+/** A person picked on one connection (the Board's People filter): their id there, or nobody (null). */
+export type PersonPick = { connectionId: number; remoteId: string | null };
+
+/**
+ * People picked, each "<connectionId>:<id>" with the id percent-encoded (a Jira Cloud accountId holds
+ * ":", a name may hold "," or spaces), or "<connectionId>~" for nobody; sorted, comma separated, once
+ * each. Anything malformed is left out.
+ */
+export const people: Codec<readonly PersonPick[]> = {
+  parse: s => {
+    const out = new Map<string, PersonPick>();
+    for (const part of s.split(",")) {
+      const nobody = /^(\d+)~$/.exec(part);
+      const person = /^(\d+):(.+)$/.exec(part);
+      const pick = nobody ? { connectionId: Number(nobody[1]), remoteId: null } : person ? { connectionId: Number(person[1]), remoteId: decodeOr(person[2]) } : null;
+      if (pick && pick.connectionId > 0) out.set(personKey(pick), pick);
+    }
+    return [...out.values()];
+  },
+  format: v => [...new Set(v.map(personKey))].sort().join(","),
+};
+
+/** One person picked as the URL writes them (also their identity: connection and id). */
+export const personKey = (p: PersonPick) => (p.remoteId === null ? `${p.connectionId}~` : `${p.connectionId}:${encodeURIComponent(p.remoteId)}`);
+
 export type FieldSpec<T> = { key: string; fallback: T; codec: Codec<T> };
 export type Fields<T> = { [K in keyof T]: FieldSpec<T[K]> };
 

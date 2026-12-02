@@ -9,6 +9,8 @@ import { Link } from "react-router";
 import {
   ChevronsRightLeft,
   Columns3,
+  RefreshCw,
+  Users,
   Layers,
   LayoutGrid,
   Pin,
@@ -35,7 +37,11 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BoardCard } from "@/components/board/BoardCard";
 import { BoardColumn } from "@/components/board/BoardColumn";
 import { useUrlFields } from "@/hooks/useUrlState";
-import { int, text, textSet, type Fields } from "@/lib/urlCodecs";
+import { int, people, personKey, text, textSet, type Fields, type PersonPick } from "@/lib/urlCodecs";
+import { PeopleFilter, PeopleSheet, type PersonInfo } from "@/components/board/PeopleFilter";
+import { useMayOversee } from "@/hooks/useMayOversee";
+import { ToggleChip } from "@/components/app/ToggleChip";
+import { Toolbar } from "@/components/app/Toolbar";
 import { toast } from "sonner";
 import { useCollapsedColumns } from "@/hooks/useCollapsedColumns";
 import {
@@ -55,15 +61,17 @@ import { BUCKET_SCOPE, useBuckets } from "@/hooks/useBuckets";
 import { columnOf, dropTargets, reachable, type BoardColumn as ColumnModel, type Way } from "@/lib/boardTargets";
 import { cardId, pageSignals } from "@/modules/pageSignals";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useInvalidateIssues } from "@/hooks/useInvalidateIssues";
 
 const DONE_LIMIT = 20;
 /** Cards a column draws at first, and how many more each "Show more" adds (500 cards made 11k nodes). */
 const COLUMN_PAGE = 50;
 
-const BOARD_FIELDS: Fields<{ term: string; expanded: Set<string>; connection: number; prio: Set<string> }> = {
+const BOARD_FIELDS: Fields<{ term: string; expanded: Set<string>; connection: number; prio: Set<string>; who: readonly PersonPick[] }> = {
+  // People whose issues the board shows (oversight); none: my own, as always.
+  who: { key: "who", fallback: [], codec: people },
   term: { key: "q", fallback: "", codec: text },
   // Priority levels shown ("0"…"4", "none"); none chosen: every one.
   prio: { key: "prio", fallback: new Set(), codec: textSet },
@@ -130,7 +138,36 @@ const categoryTitle = (c: string) =>
 const MODE_KEY = "ikl-board-mode";
 const readMode = (): BoardMode => (readStored(MODE_KEY) === "category" ? "category" : "lanes");
 
-type Row = inferRouterOutputs<AppRouter>["issues"]["all"][number];
+type Outputs = inferRouterOutputs<AppRouter>;
+/** A card of the board: one of my catalogue's, or someone else's read live (foreign: never in the catalogue). */
+type Row = Outputs["issues"]["all"][number] & { foreign?: { remoteId: string; assignee: OversightCard["assignee"]; picked: (string | null)[] } };
+type OversightCard = Outputs["people"]["issues"]["groups"][number]["cards"][number];
+
+/** Someone else's issue as a card of the board: no favourite, note or timer of mine. */
+const foreignRow = (c: OversightCard): Row => ({
+  key: c.key,
+  connectionId: c.connectionId,
+  remoteId: c.remoteId,
+  summary: c.summary,
+  status: c.status,
+  statusCategory: "",
+  category: c.category,
+  projectKey: c.projectKey,
+  issueType: c.issueType,
+  priority: c.priority,
+  priorityRank: c.priorityRank,
+  favorite: 0,
+  favoriteRank: 0,
+  hidden: 0,
+  watching: 0,
+  dueDate: c.dueDate,
+  remoteUpdated: c.updatedAt === null ? null : new Date(c.updatedAt).toISOString(),
+  seenAt: null,
+  unread: false,
+  isMine: c.isMine,
+  relevantAt: Math.max(c.updatedAt ?? 0, c.createdAt ?? 0, c.statusChangedAt ?? 0) || null,
+  foreign: { remoteId: c.remoteId, assignee: c.assignee, picked: c.picked },
+});
 type Lane = { connectionId: number | null; label: string; columns: (ColumnModel & { title: string; category: string })[] };
 /** The card being dragged, and the ways on its tracker offers (null while they load). */
 type Dragging = { card: Row; ways: Way[] | null };
@@ -174,12 +211,68 @@ export default function Board() {
     const c = connections.find(x => x.id === id);
     return c ? c.label || c.name : String(id);
   };
+  // Other people's issues (oversight): the people picked, by connection. "Me" is my own catalogue (timers and
+  // all); everyone else is read live from their tracker and never kept in it.
+  const mayOversee = useMayOversee();
+  // A pick on a connection that is gone (archived since the link was saved) is left out, never sent.
+  const picks = useMemo(
+    () => (!mayOversee ? [] : connectionsData ? view.who.filter(p => connectionsData.some(c => c.id === p.connectionId && c.role === "tracker")) : view.who),
+    [mayOversee, view.who, connectionsData]
+  );
+  const oversight = picks.length > 0;
+  const isMePick = (p: PersonPick) => p.remoteId !== null && p.remoteId === connections.find(c => c.id === p.connectionId)?.remoteAccountId;
+  const mineOn = new Set(picks.filter(isMePick).map(p => p.connectionId));
+  const others = picks.filter(p => !isMePick(p)).map(p => ({ connectionId: p.connectionId, remoteId: p.remoteId }));
+  const peopleInput = { who: others };
+  const remote = trpc.people.issues.useQuery(peopleInput, { enabled: others.length > 0 && connectionsData !== undefined, staleTime: 90_000, placeholderData: prev => prev, retry: false });
+  const known = trpc.people.known.useQuery(undefined, { enabled: oversight, staleTime: 60_000 }).data;
+  const [learnt, setLearnt] = useState<ReadonlyMap<string, PersonInfo>>(new Map());
+  const learn = (p: PersonPick, info: PersonInfo) => setLearnt(m => (m.get(personKey(p))?.name === info.name ? m : new Map(m).set(personKey(p), info)));
+  // Each person's name: what the picker learnt, the catalogue's, their issues' assignee.
+  const names = useMemo(() => {
+    const m = new Map<string, PersonInfo>();
+    for (const k of known ?? []) m.set(personKey(k), { name: k.name, handle: null });
+    for (const g of remote.data?.groups ?? [])
+      for (const c of g.cards) for (const who of c.picked) if (who !== null && c.assignee?.remoteId === who) m.set(personKey({ connectionId: g.connectionId, remoteId: who }), { name: c.assignee.name, handle: null });
+    for (const [k, v] of learnt) m.set(k, v);
+    for (const p of picks) {
+      if (p.remoteId === null) m.set(personKey(p), { name: t("pages.board.people.noAssignee"), handle: null });
+      else if (isMePick(p)) m.set(personKey(p), { name: t("pages.board.people.me"), handle: null });
+    }
+    return m;
+    // isMePick reads connections, listed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [known, remote.data, learnt, picks, connections]);
+  const nameOfPick = (p: PersonPick) => names.get(personKey(p))?.name ?? p.remoteId ?? t("pages.board.people.noAssignee");
+  const togglePick = (p: PersonPick) => {
+    const k = personKey(p);
+    setView({ who: picks.some(x => personKey(x) === k) ? picks.filter(x => personKey(x) !== k) : [...picks, p] });
+  };
+  const [peopleSheet, setPeopleSheet] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  /** Read their issues again now (the server's kept lists too). */
+  const refreshPeople = async () => {
+    if (others.length === 0) return;
+    setRefreshing(true);
+    try {
+      utils.people.issues.setData(peopleInput, await utils.client.people.issues.query({ ...peopleInput, fresh: true }));
+    } catch (e) {
+      toastError(e);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  // With people picked the board starts by category (their trackers' statuses side by side), never the bucket's own layout changed.
+  const [peopleMode, setPeopleMode] = useState<BoardMode>("category");
+  const [confirming, setConfirming] = useState<{ card: Row; toStatus: string } | null>(null);
   const [localMode, setLocalMode] = useState<BoardMode>(readMode);
   const setBucketMode = trpc.buckets.setBoardMode.useMutation({ onSuccess: () => void utils.buckets.list.invalidate(), onError: e => toastError(e) });
   const customColumns = active?.columns ?? [];
-  const mode: BoardMode = active ? (active.boardMode === "custom" && customColumns.length === 0 ? "lanes" : active.boardMode) : localMode;
+  const ownMode: BoardMode = active ? (active.boardMode === "custom" && customColumns.length === 0 ? "lanes" : active.boardMode) : localMode;
+  const mode: BoardMode = oversight ? (peopleMode === "custom" && customColumns.length === 0 ? "category" : peopleMode) : ownMode;
   const setMode = (m: BoardMode) => {
-    if (active) setBucketMode.mutate({ id: active.id, mode: m });
+    if (oversight) setPeopleMode(m);
+    else if (active) setBucketMode.mutate({ id: active.id, mode: m });
     else {
       setLocalMode(m);
       // A per-device convenience only.
@@ -197,6 +290,16 @@ export default function Board() {
       const card = utils.issues.all.getData(BUCKET_SCOPE)?.find(i => i.key === key && i.connectionId === connectionId);
       const previous = card ? { status: card.status, category: card.category } : null;
       const category = statuses.find(s => s.connectionId === connectionId && s.status === toStatus)?.category;
+      // Someone else's card: its kept list moves it at once too (the server patches its own on success).
+      await utils.people.issues.cancel();
+      const people = utils.people.issues.getData(peopleInput);
+      const typed = CATEGORY_ORDER.find(c => c === category);
+      utils.people.issues.setData(peopleInput, old =>
+        old && {
+          ...old,
+          groups: old.groups.map(g => (g.connectionId !== connectionId ? g : { ...g, cards: g.cards.map(c => (c.key === key ? { ...c, status: toStatus ?? c.status, category: typed ?? c.category } : c)) })),
+        }
+      );
       utils.issues.all.setData(BUCKET_SCOPE, old =>
         old?.map(i =>
           i.key === key && i.connectionId === connectionId
@@ -207,11 +310,12 @@ export default function Board() {
               }
             : i
         )
-      );      return { previous };
+      );      return { previous, people };
     },
     onSuccess: r => toast.success(`${r.moved} → ${r.to}`),
     onError: (e, v, ctx) => {
       // Refused by the tracker: the card goes back, with its reason.
+      if (ctx?.people) utils.people.issues.setData(peopleInput, ctx.people);
       const before = ctx?.previous;
       if (before)
         utils.issues.all.setData(BUCKET_SCOPE, old => old?.map(i => (i.key === v.key && i.connectionId === v.connectionId ? { ...i, ...before } : i)));
@@ -225,20 +329,24 @@ export default function Board() {
       void utils.issues.transitions.reset({ key: v.key });
       void utils.issues.get.invalidate({ key: v.key });
       void utils.issues.list.invalidate();
-      return Promise.all([utils.issues.all.invalidate(), utils.issues.favorites.invalidate()]);
+      return Promise.all([utils.issues.all.invalidate(), utils.issues.favorites.invalidate(), utils.people.issues.invalidate()]);
     },
   });
 
-  // My work only: issues assigned to me, most relevant first in each column.
-  const rows = useMemo(
-    () =>
-      query.data
-        ? visibleIssues(query.data)
-            .filter(i => i.isMine && (view.connection === 0 || i.connectionId === view.connection))
-            .sort(byRelevance)
-        : undefined,
-    [query.data, view.connection]
-  );
+  // My work only: issues assigned to me, most relevant first in each column. With people picked: theirs
+  // (read live), mine where "Me" is picked, each issue once (by connection and id, my catalogue's first).
+  const rows = useMemo((): Row[] | undefined => {
+    if (!query.data) return undefined;
+    const onScope = (i: { connectionId: number }) => view.connection === 0 || i.connectionId === view.connection;
+    const mine = visibleIssues(query.data).filter(i => i.isMine && onScope(i));
+    if (!oversight) return mine.sort(byRelevance);
+    const own: Row[] = mine.filter(i => mineOn.has(i.connectionId));
+    const seen = new Set(own.map(i => `${i.connectionId}|${i.remoteId}`));
+    const theirs = (remote.data?.groups ?? []).flatMap(g => g.cards).filter(c => onScope(c) && !seen.has(`${c.connectionId}|${c.remoteId}`)).map(foreignRow);
+    return [...own, ...theirs].sort(byRelevance);
+    // mineOn follows picks and connections, listed
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query.data, view.connection, oversight, remote.data, picks, connections]);
   const needle = term.trim().toLowerCase();
   const searched = useMemo(
     () => (rows ?? []).filter(i => !needle || i.key.toLowerCase().includes(needle) || i.summary.toLowerCase().includes(needle)),
@@ -264,11 +372,13 @@ export default function Board() {
   // with no bucket, every tracker that answers, with or without issues.
   const sourceIds = useMemo(() => {
     const ids = new Set<number>((rows ?? []).map(r => r.connectionId));
+    // People picked: the trackers they were picked on, nothing else.
+    if (oversight) return [...new Set(picks.map(p => p.connectionId))].filter(id => (view.connection === 0 || id === view.connection) && connections.some(c => c.id === id)).sort((a, b) => a - b);
     for (const s of active?.sources ?? []) ids.add(s.connectionId);
     if (!active) for (const c of connections) if (c.role === "tracker" && isWorking(c.status)) ids.add(c.id);
     if (view.connection) return [view.connection];
     return [...ids].filter(id => connections.some(c => c.id === id)).sort((a, b) => a - b);
-  }, [rows, active, view.connection, connections]);
+  }, [rows, active, view.connection, connections, oversight, picks]);
 
   const lanes: Lane[] = useMemo(() => {
     const seen = (connectionId: number) => {
@@ -331,13 +441,15 @@ export default function Board() {
 
   // Dragging: only the columns its own tracker can take it to accept the drop.
   const [dragging, setDragging] = useState<Dragging | null>(null);
+  /** Its ways out are read by its id when it is someone else's (the catalogue doesn't hold it). */
+  const waysInput = (card: Row) => ({ key: card.key, connectionId: card.connectionId, ...(card.foreign ? { remoteId: card.foreign.remoteId } : {}) });
   const waysOf = async (card: Row): Promise<Way[]> => {
-    const list = await utils.issues.transitions.fetch({ key: card.key, connectionId: card.connectionId }, { staleTime: 60_000 });
+    const list = await utils.issues.transitions.fetch(waysInput(card), { staleTime: 60_000 });
     return list.map(w => ({ toStatus: w.toStatus, toCategory: w.toCategory, executable: w.executable }));
   };
-  const prefetch = (card: Row) => void utils.issues.transitions.prefetch({ key: card.key, connectionId: card.connectionId }, { staleTime: 60_000 });
+  const prefetch = (card: Row) => void utils.issues.transitions.prefetch(waysInput(card), { staleTime: 60_000 });
   const startDrag = (card: Row) => {
-    const cached = utils.issues.transitions.getData({ key: card.key, connectionId: card.connectionId });
+    const cached = utils.issues.transitions.getData(waysInput(card));
     setDragging({ card, ways: cached ? cached.map(w => ({ toStatus: w.toStatus, toCategory: w.toCategory, executable: w.executable })) : null });
     if (!cached) {
       void waysOf(card)
@@ -351,7 +463,12 @@ export default function Board() {
   );
   /** Moves a card to a status; a framed module watching hears from which column to which (rects only). */
   const move = (card: Row, toStatus: string) => {
-    transition.mutate({ key: card.key, connectionId: card.connectionId, toStatus });
+    // Someone else's issue moves for everyone who works on it: asked first.
+    if (card.foreign) setConfirming({ card, toStatus });
+    else moveNow(card, toStatus);
+  };
+  const moveNow = (card: Row, toStatus: string) => {
+    transition.mutate({ key: card.key, connectionId: card.connectionId, toStatus, ...(card.foreign ? { remoteId: card.foreign.remoteId } : {}) });
     const category = statuses.find(s => s.connectionId === card.connectionId && s.status === toStatus)?.category ?? card.category;
     const from = columnOf(card, allColumns);
     const to = columnOf({ connectionId: card.connectionId, status: toStatus, category }, allColumns);
@@ -377,6 +494,14 @@ export default function Board() {
     if (to.length === 0) toast.error(t("pages.board.cantGo", { key: card.key, column: col.title }));
     else go(card, to);
   };
+
+  /** Whose a card is, on it when more than one person is picked; someone else's is marked (no timer, read by its id). */
+  const cardPeople = (i: Row) => ({
+    ...(i.foreign ? { foreign: { remoteId: i.foreign.remoteId } } : {}),
+    ...(picks.length > 1
+      ? { assignee: i.foreign ? (i.foreign.assignee ? { name: i.foreign.assignee.name, nobody: false } : { name: "", nobody: true }) : { name: t("pages.board.people.me"), nobody: false } }
+      : {}),
+  });
 
   const onDrop = (e: React.DragEvent, columnId: string) => {
     e.preventDefault();
@@ -472,6 +597,7 @@ export default function Board() {
           <BoardCard
             key={issueId(i)}
             issue={i}
+            {...cardPeople(i)}
             columns={allColumns}
             onMove={columnId => void moveTo(i, columnId)}
             onDragStart={() => startDrag(i)}
@@ -512,7 +638,7 @@ export default function Board() {
   };
 
   let body: React.ReactNode;
-  if (query.isPending) {
+  if (query.isPending || (others.length > 0 && remote.isPending)) {
     body = (
       <div className="flex gap-3 overflow-hidden">
         {[0, 1, 2].map(i => (
@@ -526,6 +652,8 @@ export default function Board() {
     );
   } else if (query.error) {
     body = <ErrorState message={errorText(query.error)} onRetry={() => query.refetch()} />;
+  } else if (oversight && (rows ?? []).length === 0) {
+    body = <EmptyState art="inbox" title={t("pages.board.people.emptyTitle")} message={t("pages.board.people.emptyMessage")} />;
   } else if ((rows ?? []).length === 0 && (mode !== "lanes" || lanes.length < 2)) {
     body = <EmptyState art="inbox" title={t("pages.board.noIssues")} message={t("pages.board.emptyMessage", { provider })} />;
   } else {
@@ -638,6 +766,7 @@ export default function Board() {
                             <BoardCard
                               key={issueId(i)}
                               issue={i}
+                              {...cardPeople(i)}
                               columns={allColumns}
                               onMove={columnId => void moveTo(i, columnId)}
                               onDragStart={() => startDrag(i)}
@@ -695,6 +824,32 @@ export default function Board() {
           </div>
         </DialogContent>
       </Dialog>
+      {/* Someone else's card moves for everyone on its tracker: said first, then moved. */}
+      <Dialog open={confirming !== null} onOpenChange={o => !o && setConfirming(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("pages.board.people.confirmTitle", { key: confirming?.card.key ?? "", status: confirming?.toStatus ?? "" })}</DialogTitle>
+            <DialogDescription>
+              {confirming?.card.foreign?.assignee
+                ? t("pages.board.people.confirmBody", { key: confirming.card.key, name: confirming.card.foreign.assignee.name, provider: connections.find(c => c.id === confirming.card.connectionId)?.name ?? provider })
+                : t("pages.board.people.confirmNobody", { key: confirming?.card.key ?? "", provider: connections.find(c => c.id === confirming?.card.connectionId)?.name ?? provider })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setConfirming(null)}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              onClick={() => {
+                if (confirming) moveNow(confirming.card, confirming.toStatus);
+                setConfirming(null);
+              }}
+            >
+              {t("pages.board.people.confirmMove")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <PageHeader
         className="shrink-0"
         title={t("pages.board.title")}
@@ -707,6 +862,27 @@ export default function Board() {
           <>
             <BoardScope connection={view.connection} onConnection={c => setView({ connection: c })} />
             <PriorityFilter chosen={prio} counts={levelCounts} onChange={next => setView({ prio: next })} />
+            {mayOversee && (
+              // On a phone it folds behind ⋯ and opens as a sheet.
+              <Toolbar
+                label={t("pages.board.people.button")}
+                foldBelow="m"
+                groups={[
+                  [
+                    {
+                      key: "people",
+                      node: <PeopleFilter picked={picks} names={names} onToggle={p => togglePick(p)} onLearn={learn} />,
+                      menu: (
+                        <DropdownMenuItem onSelect={() => setPeopleSheet(true)}>
+                          <Users className="h-4 w-4" aria-hidden />
+                          {picks.length ? t("pages.board.people.buttonActive", { count: picks.length }) : t("pages.board.people.menu")}
+                        </DropdownMenuItem>
+                      ),
+                    },
+                  ],
+                ]}
+              />
+            )}
             <SegmentedControl<BoardMode>
               label={t("pages.board.mode")}
               value={mode}
@@ -767,6 +943,59 @@ export default function Board() {
       <PanelSection className="flex min-h-0 flex-1 flex-col" anchorId="board.columns">
         <div className="flex min-h-0 flex-1 gap-4">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            {oversight && (
+              <div className="mb-3 flex shrink-0 flex-col gap-1.5">
+                <div role="group" aria-label={t("pages.board.people.chips")} className="flex flex-wrap items-center gap-2">
+                  {/* Each person shown is a pressed filter chip: pressed again, they leave the board. */}
+                  {picks.map(p => {
+                    const label = connections.filter(c => c.role === "tracker").length > 1 ? `${nameOfPick(p)} · ${nameOf(p.connectionId)}` : nameOfPick(p);
+                    return (
+                      <ToggleChip key={personKey(p)} size="sm" pressed onClick={() => togglePick(p)} title={t("pages.board.people.remove", { name: nameOfPick(p) })}>
+                        <span className="max-w-60 truncate">{label}</span>
+                      </ToggleChip>
+                    );
+                  })}
+                  <span className="text-caption tabular text-muted-foreground">{t("pages.board.people.total", { count: rows?.length ?? 0 })}</span>
+                  {others.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={() => void refreshPeople()} disabled={refreshing} aria-busy={refreshing}>
+                      <RefreshCw className="h-4 w-4" aria-hidden />
+                      {t("pages.board.people.refresh")}
+                    </Button>
+                  )}
+                  <Button variant="ghost" size="sm" onClick={() => setView({ who: [] })}>
+                    {t("pages.board.people.clear")}
+                  </Button>
+                  <span role="status" className="sr-only">
+                    {refreshing ? t("pages.board.people.refreshing") : remote.isFetching ? t("pages.board.people.loading") : ""}
+                  </span>
+                </div>
+                {(remote.data?.groups ?? []).flatMap(g => [
+                  ...(g.failed
+                    ? [
+                        <p key={`f${g.connectionId}`} role="alert" className="text-body-sm text-danger [overflow-wrap:anywhere]">
+                          {t("pages.board.people.failed", { connection: nameOf(g.connectionId), message: g.failed })} ·{" "}
+                          <button type="button" className="underline underline-offset-4 hover:text-foreground" onClick={() => void refreshPeople()}>
+                            {t("pages.board.people.retry")}
+                          </button>
+                        </p>,
+                      ]
+                    : []),
+                  ...g.people
+                    .filter(p => !p.complete)
+                    .map(p => {
+                      const name = nameOfPick({ connectionId: g.connectionId, remoteId: p.remoteId });
+                      return (
+                        <p key={`c${g.connectionId}|${p.remoteId ?? "~"}`} className="text-caption text-muted-foreground">
+                          {p.total === null ? t("pages.board.people.cutUnknown", { name, shown: p.count }) : t("pages.board.people.cut", { name, shown: p.count, total: p.total })}
+                        </p>
+                      );
+                    }),
+                ])}
+                {remote.error && (
+                  <ErrorState message={errorText(remote.error)} onRetry={() => void remote.refetch()} />
+                )}
+              </div>
+            )}
             {/* The priority filter hides every card here: said, with the way back. */}
             {prio.size > 0 && searched.length > 0 && shownRows.length === 0 && (
               <p role="status" className="mb-3 text-body-sm text-muted-foreground">
@@ -809,6 +1038,7 @@ export default function Board() {
           )}
         </div>
       </PanelSection>
+      {mayOversee && <PeopleSheet open={peopleSheet} onOpenChange={setPeopleSheet} picked={picks} names={names} onToggle={p => togglePick(p)} onLearn={learn} />}
       {/* Small screens: the lavagna slides in from the right. */}
       <Sheet open={onBoard && mobileBoard} onOpenChange={pinboardSheet.set}>
         <SheetContent
