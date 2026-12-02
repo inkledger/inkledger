@@ -220,6 +220,18 @@ export const viewsRest = {
       stale: "As last read: the tracker can't be reached now.",
     },
     links: { title: "Links" },
+    related: {
+      title: "Linked issues",
+      parent: "Parent",
+      children: "Child issues",
+      subtasks: "Sub-tasks",
+      todo: "To do",
+      doing: "In progress",
+      done: "Done",
+      assignee: "Assigned to {name}",
+      more: "The first {count} are shown here.",
+      openAll: "See them all on {provider}",
+    },
   },
   reports: {
     period: { preset: "Preset period", from: "From", to: "To" },

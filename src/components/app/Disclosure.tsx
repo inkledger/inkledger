@@ -17,9 +17,12 @@ export function Disclosure({
   control,
   children,
   className,
+  level = 3,
 }: {
   title: string;
   count?: number;
+  /** Its title's heading level: 4 under a part that already has an h3 (a group of a section). */
+  level?: 3 | 4;
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -31,6 +34,7 @@ export function Disclosure({
   const [own, setOwn] = useState(defaultOpen);
   const open = controlled ?? own;
   const id = useId();
+  const Heading = level === 4 ? "h4" : "h3";
   const toggle = () => {
     const next = !open;
     if (controlled === undefined) setOwn(next);
@@ -38,7 +42,7 @@ export function Disclosure({
   };
   return (
     <div className={cn("border-b", className)}>
-      <h3>
+      <Heading>
         <button
           type="button"
           aria-expanded={open}
@@ -51,7 +55,7 @@ export function Disclosure({
           <span className="min-w-0 truncate">{title}</span>
           {count !== undefined && <span className="tabular text-caption text-muted-foreground">{count}</span>}
         </button>
-      </h3>
+      </Heading>
       {open && (
         <div id={id} role="region" aria-label={title} className="px-5 pb-4 md:px-6">
           {children}

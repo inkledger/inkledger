@@ -9,6 +9,7 @@ import { DescriptionSection } from "@/components/issue/DescriptionSection";
 import { AttachmentsSection } from "@/components/issue/AttachmentsSection";
 import { OtherFields } from "@/components/issue/OtherFields";
 import { RemoteLinks } from "@/components/issue/RemoteLinks";
+import { LinkedIssues } from "@/components/issue/LinkedIssues";
 import { IssueMails } from "@/components/mail/IssueMails";
 import { TodoList } from "@/components/todo/TodoList";
 import { LazySection } from "@/components/issue/LazySection";
@@ -17,7 +18,7 @@ import type { Issue, IssueData } from "@/components/issue/useIssueData";
 import { t } from "@/i18n";
 
 /**
- * The issue's text: description, comments, then TODOs, private and linked notes and mails.
+ * The issue's text: description, the issues it is tied to, comments, then TODOs, private and linked notes and mails.
  * `lazy` (a pane) mounts the mails and comments once they near the screen; `idScope`
  * keeps the composers' ids unique where the same key could be shown twice; `chat` off leaves the
  * Chat section out (the issue shown beside its own chat).
@@ -46,6 +47,10 @@ export function IssueTextSections({
             connectionId={i.connectionId}
           />
         </PanelSection>
+        {/* What it groups or is tied to (an epic's issues, its links) reads with its words. */}
+        <LazySection lazy={lazy}>
+          <LinkedIssues issueKey={i.key} connectionId={i.connectionId} trackerUrl={i.url} />
+        </LazySection>
         {/* The conversation first, then the user's own parts. */}
         <LazySection lazy={lazy}>
           <PanelSection title={t("pages.issueDetail.comments")} className="border-b">

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach } from "node:test";
 import { createHash, createCipheriv, randomBytes } from "node:crypto";
@@ -695,6 +695,15 @@ export function lastWorkday() {
   do d.setDate(d.getDate() - 1);
   while (d.getDay() === 0 || d.getDay() === 6);
   return d;
+}
+
+/** This machine's private address, for a fake tracker: the app never lets a tracker resolve to loopback (api/lib/security.ts). */
+export function privateAddress() {
+  const found = Object.values(networkInterfaces())
+    .flat()
+    .find(a => a && a.family === "IPv4" && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address));
+  assert.ok(found, "a private IPv4 address on this machine");
+  return found.address;
 }
 
 /** axe-core's source, to evaluate in a page before `axe.run`. */

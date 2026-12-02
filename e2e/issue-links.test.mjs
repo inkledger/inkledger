@@ -2,8 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { networkInterfaces } from "node:os";
-import { dayKey, lastWorkday, settled, start, withApp } from "./harness.mjs";
+import { dayKey, lastWorkday, privateAddress, settled, start, withApp } from "./harness.mjs";
 
 test("an old link by key, or by a key the issue had before, lands on the issue's own link", () =>
   withApp(
@@ -24,15 +23,6 @@ test("an old link by key, or by a key the issue had before, lands on the issue's
       assert.equal(href, `/issues/${conn}/DEMO-102?k=DEMO-102`);
     },
   ));
-
-/** This machine's private address: the app never lets a tracker resolve to loopback (api/lib/security.ts). */
-function privateAddress() {
-  const found = Object.values(networkInterfaces())
-    .flat()
-    .find(a => a && a.family === "IPv4" && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address));
-  assert.ok(found, "a private IPv4 address on this machine");
-  return found.address;
-}
 
 /** A Jira Server with one issue the catalogue doesn't have (a tracker search hit). */
 async function fakeJira() {

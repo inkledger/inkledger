@@ -529,6 +529,18 @@ export const views: Shape<(typeof en)["views"]> = {
       stale: "Come letti l'ultima volta: ora il tracker non risponde.",
     },
     links: { title: "Link" },
+    related: {
+      title: "Issue collegate",
+      parent: "Elemento padre",
+      children: "Issue figlie",
+      subtasks: "Sotto-attività",
+      todo: "Da fare",
+      doing: "In corso",
+      done: "Completate",
+      assignee: "Assegnata a {name}",
+      more: "Qui sono mostrate le prime {count}.",
+      openAll: "Vedile tutte su {provider}",
+    },
   },
   worklogSink: {
     locked: "Bloccato su {provider}",
