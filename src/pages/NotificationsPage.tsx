@@ -88,10 +88,26 @@ const ChatInbox = lazy(() => import("@/components/chat/ChatInbox").then((m) => (
 
 export default function NotificationsPage() {
   const [{ tab }, setTab] = useUrlFields(TAB_FIELDS);
+  // The Chat tab's chunk on its way as soon as the page opens: switching to it never shows an empty panel first.
+  useEffect(() => {
+    void import("@/components/chat/ChatInbox");
+  }, []);
   const chatUnread = useChatUnread();
   const issuesCount = useIssuesCount();
   const todoCount = useTodoCount();
   const followedCount = useFollowedCount();
+  // One header for every tab (no layout shift switching tabs): the page's title and one summary of what
+  // waits in all of them; what is particular to a tab (its filters, its bulk actions) lives under the tabs.
+  const waiting = issuesCount + chatUnread + todoCount + followedCount;
+  const header = (shownTabs: React.ReactNode, actions?: React.ReactNode) => (
+    <PageHeader
+      sticky
+      title={t("pages.notifications.title")}
+      description={waiting === 0 ? t("pages.notifications.allRead") : t("pages.notifications.toRead", { count: waiting })}
+      actions={actions}
+      tabs={shownTabs}
+    />
+  );
   const tabs = (
     <Tabs
       idBase="notifications"
@@ -111,7 +127,7 @@ export default function NotificationsPage() {
   if (tab === "chat")
     return (
       <>
-        <PageHeader sticky title={t("pages.chat.title")} description={chatUnread > 0 ? t("pages.chat.unread", { count: chatUnread }) : undefined} tabs={tabs} />
+        {header(tabs)}
         <TabPanel value="chat" current={tab} idBase="notifications">
           <Suspense fallback={<div className="p-4" role="status" aria-label={t("pages.chat.messages.loading")} />}>
             <ChatInbox />
@@ -122,7 +138,7 @@ export default function NotificationsPage() {
   if (tab === "followed")
     return (
       <>
-        <PageHeader sticky title={t("pages.notifications.tabFollowed")} description={followedCount > 0 ? t("pages.notifications.followed.fresh", { count: followedCount }) : undefined} tabs={tabs} />
+        {header(tabs)}
         <TabPanel value="followed" current={tab} idBase="notifications" focusable={false}>
           <FollowedTab />
         </TabPanel>
@@ -131,14 +147,14 @@ export default function NotificationsPage() {
   if (tab === "todos")
     return (
       <>
-        <PageHeader sticky title={t("pages.notifications.tabTodos")} description={todoCount > 0 ? t("pages.notifications.todos.due", { count: todoCount }) : undefined} tabs={tabs} />
+        {header(tabs)}
         <TabPanel value="todos" current={tab} idBase="notifications" focusable={false}>
           <TodosTab />
         </TabPanel>
       </>
     );
   return (
-    <InboxPage tabs={tabs} />
+    <InboxPage tabs={tabs} header={header} />
   );
 }
 
@@ -177,7 +193,7 @@ function TodosTab() {
 /** The tab alone (each tab keeps its own fields). */
 const TAB_FIELDS: Fields<{ tab: Tab }> = { tab: { key: "tab", fallback: "inbox", codec: oneOf(TABS) } };
 
-function InboxPage({ tabs }: { tabs: React.ReactNode }) {
+function InboxPage({ tabs, header }: { tabs: React.ReactNode; header: (tabs: React.ReactNode) => React.ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [view, setView] = useUrlFields(FIELDS);
@@ -387,13 +403,7 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
 
   return (
     <>
-      <PageHeader
-        sticky
-        title={t("pages.notifications.title")}
-        description={unreadTotal === 0 ? t("pages.notifications.allRead") : t("pages.notifications.toRead", { count: unreadTotal })}
-        actions={reading ? undefined : <Toolbar label={t("pages.notifications.title")} foldBelow="m" groups={[bulk]} />}
-        tabs={reading ? undefined : tabs}
-      />
+      {header(reading ? undefined : tabs)}
       <TabPanel value="inbox" current="inbox" idBase="notifications" focusable={false} className="contents">
         {!reading && (
           <PageToolbar label={t("pages.notifications.filters")}>
@@ -412,6 +422,8 @@ function InboxPage({ tabs }: { tabs: React.ReactNode }) {
                 label: s === "unread" ? `${t("pages.notifications.states.unread")} ${unreadTotal}` : s === "read" ? `${t("pages.notifications.states.read")} ${readTotal}` : t("pages.notifications.states.done"),
               }))}
             />
+            {/* The tab's bulk actions, with its filters: the header above stays the same on every tab. */}
+            <Toolbar label={t("pages.notifications.bulkLabel")} foldBelow="m" groups={[bulk]} className="ms-auto" />
           </PageToolbar>
         )}
         <div ref={regionRef} className="region">

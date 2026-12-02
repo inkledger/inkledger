@@ -1300,6 +1300,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
     doneGroup: "Fatto: tutte le {count} su {issueKey}",
     doneOne: "Fatto: questa su {issueKey}",
     restoreGroup: "Riporta tra le aperte: {issueKey}",
+    bulkLabel: "Azioni sulle notifiche mostrate",
     bulkRead: "Segna tutte lette",
     bulkDone: { one: "Fatto per 1", other: "Fatto per tutte le {count}" },
     bulkRestore: { one: "Riporta tra le aperte: 1", other: "Riporta tra le aperte: tutte le {count}" },

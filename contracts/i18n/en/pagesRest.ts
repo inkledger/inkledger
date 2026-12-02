@@ -629,6 +629,7 @@ export const pagesRest = {
     doneGroup: "Done: all {count} on {issueKey}",
     doneOne: "Done: this one on {issueKey}",
     restoreGroup: "Back to open: {issueKey}",
+    bulkLabel: "Actions on the notifications shown",
     bulkRead: "Mark all read",
     bulkDone: { one: "Done for 1", other: "Done for all {count}" },
     bulkRestore: { one: "Back to open: 1", other: "Back to open: all {count}" },
