@@ -419,7 +419,8 @@ export function scanGeometry() {
     const a = active.getBoundingClientRect(), b = rest.getBoundingClientRect();
     const problems = [];
     if (!near(b.left - a.right, 4)) problems.push("gap " + (b.left - a.right).toFixed(2));
-    if (!rest.querySelector('[data-slot="track-stop"]')) problems.push("no stop indicator");
+    // No stop dot (§4.6): at the end of a goal it read as the goal reached.
+    if (rest.querySelector('[data-slot="track-stop"]')) problems.push("stop dot at the end");
     const ar = radii(getComputedStyle(active), a), br = radii(getComputedStyle(rest), b);
     if (!near(ar.tr, Math.min(INNER, a.height / 2)) || !near(br.tl, Math.min(INNER, b.height / 2))) problems.push("inner ends " + ar.tr.toFixed(2) + "/" + br.tl.toFixed(2));
     if (problems.length) found.push({ kind: "track", sig: sig(track), path: path(track), text: "", detail: problems.join(", "), off: 1, box: box(track.getBoundingClientRect()) });
