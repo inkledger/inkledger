@@ -63,7 +63,8 @@ export function Meter({
   // A track with a gap (docs/design-system.md §4.6): the active part (and the hatched pending part
   // joined to it), a gap, the inactive rest with a stop dot at its end. The parts' inner ends take the
   // small radius; empty or full, one part alone, no gap. The active part is never narrower than its
-  // round end (a dot): a few seconds of a long day still read as a start, with both its corners.
+  // round end (a dot): a few seconds of a long day still read as a start, with both its corners. The rest
+  // likewise: a few minutes short of the goal still show the gap and the stop dot, never a sliver.
   const done = fill + hatch;
   const rest = done > 0 && done < 100;
   const track = (
@@ -82,7 +83,7 @@ export function Meter({
         </div>
       )}
       {done < 100 && (
-        <div className={cn("relative h-full min-w-0 flex-1 bg-muted", rest ? "rounded-s-joint rounded-e-pill" : "rounded-full")} data-slot="track-rest">
+        <div className={cn("relative h-full flex-1 bg-muted", rest ? "min-w-[calc(var(--pill)*2)]" : "min-w-0", rest ? "rounded-s-joint rounded-e-pill" : "rounded-full")} data-slot="track-rest">
           {done > 0 && <span aria-hidden data-slot="track-stop" className={cn("absolute inset-y-0 right-0 aspect-square rounded-full", tone)} />}
         </div>
       )}
