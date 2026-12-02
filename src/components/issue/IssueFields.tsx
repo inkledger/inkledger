@@ -114,8 +114,6 @@ export function IssueFields({
                 placeholder={
                   transition.isPending
                     ? t("pages.issueDetail.changing")
-                    : headless
-                    ? t("pages.issueDetail.changeStatus")
                     : t("pages.issueDetail.changeTo", { status: i.status })
                 }
               />
