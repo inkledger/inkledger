@@ -80,7 +80,7 @@ test("D9: Timesheet and Report follow the bucket, All shows everything; the day'
     await page.goto(`${base}/timesheet?day=${day}`);
     await page.getByText("CLB-1").first().waitFor();
     assert.equal(await page.getByText("DEMO-101").count(), 0);
-    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("radio", { name: "All", exact: true }).click();
     await page.getByText("DEMO-101").first().waitFor();
     // The search: only what it names.
     await page.getByRole("searchbox", { name: "Search the time shown" }).fill("onboarding");
@@ -90,7 +90,7 @@ test("D9: Timesheet and Report follow the bucket, All shows everything; the day'
     await page.goto(`${base}/reports?from=${day}&to=${day}&group=issue`);
     await page.getByText("CLB-1").first().waitFor();
     assert.equal(await page.getByText("DEMO-101").count(), 0);
-    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("radio", { name: "All", exact: true }).click();
     await page.getByText("DEMO-101").first().waitFor();
 
     // The Dashboard's day, with the bucket still on: 10–12 is logged, never a hole.

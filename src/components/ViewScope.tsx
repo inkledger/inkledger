@@ -1,6 +1,6 @@
 import { Layers, Search } from "lucide-react";
 import { useBuckets } from "@/hooks/useBuckets";
-import { ToggleChip } from "@/components/app/ToggleChip";
+import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { Input } from "@/components/ui/input";
 import { PageToolbar } from "@/components/app/PageToolbar";
 import { t } from "@/i18n";
@@ -29,15 +29,16 @@ export function ViewScope({
     <PageToolbar label={t("ui.viewScope.searchLabel")}>
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         {active && (
-          <div role="group" aria-label={t("ui.viewScope.label")} className="flex min-w-0 gap-1">
-            <ToggleChip size="sm" pressed={!all} onClick={() => onAll(false)} className="min-w-0">
-              <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span className="max-w-40 truncate">{active.name}</span>
-            </ToggleChip>
-            <ToggleChip size="sm" pressed={all} onClick={() => onAll(true)}>
-              {t("ui.viewScope.all")}
-            </ToggleChip>
-          </div>
+          // A choice of one (this bucket or all): a toggle group of connected parts (§4.6), not loose chips.
+          <SegmentedControl
+            label={t("ui.viewScope.label")}
+            value={all ? "all" : "bucket"}
+            onChange={v => onAll(v === "all")}
+            options={[
+              { value: "bucket", label: active.name, icon: Layers },
+              { value: "all", label: t("ui.viewScope.all") },
+            ]}
+          />
         )}
         <div className="relative min-w-48 flex-1 sm:max-w-80">
           <Search className="absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" aria-hidden />

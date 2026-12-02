@@ -68,8 +68,11 @@ export function SegmentedControl<T extends string>({
             onClick={() => onChange(v)}
             className={cn(
               "inline-flex h-(--h) items-center gap-1.5 text-body-sm font-medium [--h:var(--control-h)] pad-optical icon-lead press focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring",
+              // The chosen part says so by shape (round) and by the app's colour of a choice (primary-soft, as the
+              // sidebar's current page and a pressed chip): M3's selected container. High contrast keeps its own
+              // look (the card with a ring), approved as it is.
               active
-                ? "bg-card text-foreground shadow-xs ring-1 ring-inset ring-border"
+                ? "bg-card text-foreground shadow-xs ring-1 ring-inset ring-border [html:not([data-contrast=high])_&]:bg-primary-soft [html:not([data-contrast=high])_&]:text-primary-strong [html:not([data-contrast=high])_&]:shadow-none [html:not([data-contrast=high])_&]:ring-primary-strong/40"
                 : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
             )}
           >
