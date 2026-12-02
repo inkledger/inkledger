@@ -237,26 +237,32 @@ export function WorkScheduleEditor() {
                       <span
                         key={k}
                         {...surface("chip")}
-                        className="flex flex-wrap items-center gap-1 rounded-md bg-muted px-1.5 py-0.5"
+                        // A group of fields (§4.5): its fields concentric in its corners, its label padded like a
+                        // button's in a box of the fields' height plus the inset. On a phone, two rows:
+                        // the label and its × above, the two times below (never a × alone on a line).
+                        className="flex flex-wrap items-center gap-1 rounded-lg bg-muted p-0.5 nest-lg nest-inset-0.5"
                       >
-                        <span className="text-caption text-muted-foreground">
+                        <span className="ps-[calc((2rem-var(--cap))/2)] text-caption text-muted-foreground max-sm:order-1 max-sm:basis-[calc(100%-2rem-0.25rem)]">
                           {t("settings.schedule.break")}
                         </span>
                         <TimeInput
                           value={b.start}
                           label={t("settings.schedule.breakStart", { day: days[i], n: k + 1 })}
                           onChange={start => editBreak(i, k, { start })}
+                          className="rounded-nested max-sm:order-3"
                         />
-                        <span aria-hidden>–</span>
+                        <span aria-hidden className="max-sm:order-3">–</span>
                         <TimeInput
                           value={b.end}
                           label={t("settings.schedule.breakEnd", { day: days[i], n: k + 1 })}
                           onChange={end => editBreak(i, k, { end })}
+                          className="rounded-nested max-sm:order-3"
                         />
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon-sm"
+                          className="rounded-nested max-sm:order-2"
                           aria-label={t("settings.schedule.removeBreak", { n: k + 1, day: days[i] })}
                           onClick={() =>
                             edit(i, {

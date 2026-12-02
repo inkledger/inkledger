@@ -293,7 +293,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
       onKeyDown={movable ? onHandleKeyDown : undefined}
       title={rules.locked ?? undefined}
       className={cn(
-        "flex size-target shrink-0 items-center justify-center rounded-sm text-muted-foreground outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:size-touch",
+        "flex size-target shrink-0 items-center justify-center rounded-nested text-muted-foreground outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:size-touch",
         movable ? "cursor-grab touch-none hover:text-foreground active:cursor-grabbing" : "cursor-not-allowed",
       )}
     >
@@ -311,7 +311,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
         aria-describedby={about.length > 0 ? aboutId : undefined}
         onClick={onSelect}
         title={usage ? undefined : block}
-        className={cn("flex min-h-target min-w-0 flex-1 basis-20 items-center self-stretch rounded-sm text-left outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-touch", !edit && "px-1.5")}
+        className={cn("flex min-h-target min-w-0 flex-1 basis-20 items-center self-stretch rounded-nested text-left outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-touch", !edit && "px-1.5")}
       >
         <span id={labelId} className="min-w-0 flex-1 truncate text-body-sm">{block}</span>
       </button>
@@ -329,6 +329,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
         aria-label={t(key("showBlock"), { block })}
         aria-pressed={placement.visible}
         title={placement.visible ? t(key("visible")) : t(key("hidden"))}
+        className="rounded-nested"
         disabled={busy || !rules.canHide}
         onClick={() => actions.visible(placement.anchorId, !placement.visible)}
       >
@@ -341,7 +342,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
         aria-pressed={placement.pinned}
         title={t(key("pinnedHint"))}
         disabled={busy || !rules.canPin}
-        className={placement.pinned ? "text-primary-strong" : "text-muted-foreground"}
+        className={cn("rounded-nested", placement.pinned ? "text-primary-strong" : "text-muted-foreground")}
         onClick={() => actions.pinned(placement.anchorId, !placement.pinned)}
       >
         <Pin className={cn("h-4 w-4", placement.pinned && "fill-current")} />
@@ -351,7 +352,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
   const menu = edit && (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label={t(key("moreFor"), { block })} disabled={busy}>
+        <Button variant="ghost" size="icon-sm" className="rounded-nested" aria-label={t(key("moreFor"), { block })} disabled={busy}>
           <MoreHorizontal className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
@@ -402,7 +403,8 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
         onSelect();
       }}
       className={cn(
-        "relative isolate min-w-0 cursor-pointer rounded-md border bg-card p-0.5",
+        // A group of controls (§4.5): rounded-lg, its buttons concentric in its corners.
+        "relative isolate min-w-0 cursor-pointer rounded-lg border bg-card p-0.5 nest-lg nest-inset-[calc(0.125rem+1px)]",
         stacked && edit ? "grid content-between gap-0.5" : "flex flex-wrap items-center gap-x-1 pr-1",
         axis === "row" ? cn("flex-1", WIDTH[placement.variant]) : HEIGHT[placement.variant],
         ghost && "border-dashed bg-transparent text-muted-foreground",

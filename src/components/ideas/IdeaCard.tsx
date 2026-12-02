@@ -57,7 +57,7 @@ export function IdeaCard({ idea, onOpen, onMove, onDelete, as = "li" }: { idea: 
         </button>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label={t("pages.ideas.more", { title: idea.title })}>
+            <Button variant="ghost" size="icon-sm" className="-my-[calc((var(--h)-1lh)/2)]" aria-label={t("pages.ideas.more", { title: idea.title })}>
               <MoreHorizontal className="h-4 w-4" aria-hidden />
             </Button>
           </DropdownMenuTrigger>

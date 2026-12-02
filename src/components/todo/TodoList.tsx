@@ -607,7 +607,6 @@ function TodoRow({
           className="items-start"
           leading={
             <Checkbox
-              className="mt-0.5"
               checked={done}
               aria-label={t(done ? "views.todos.untick" : "views.todos.tick", {
                 text: x.text,

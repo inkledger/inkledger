@@ -5,7 +5,7 @@ import { extendTailwindMerge } from "tailwind-merge";
 const twMerge = extendTailwindMerge({
   extend: {
     // Named spacings (index.css's @theme): `h-control` and `h-full` are the same property.
-    theme: { spacing: ["control", "touch", "target"] },
+    theme: { spacing: ["control", "touch", "target"], radius: ["nested", "inner"] },
     classGroups: {
       "font-size": [
         {

@@ -22,7 +22,8 @@ const buttonVariants = cva(
         tonal: "bg-muted/70 text-foreground hover:bg-accent hover:text-accent-foreground disabled:text-muted-foreground disabled:opacity-100",
         ghost:
           "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-        link: "text-primary-strong underline-offset-4 hover:underline",
+        // A text link has no box: no side padding (pad-optical is for labels in a box).
+        link: "text-primary-strong underline-offset-4 hover:underline px-0!",
       },
       size: {
         // Text buttons too: a 44 px tall tap on a touch screen, the look unchanged.

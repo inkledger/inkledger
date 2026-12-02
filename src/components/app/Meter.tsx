@@ -62,7 +62,8 @@ export function Meter({
     : { "aria-hidden": true };
   // A track with a gap (docs/design-system.md §4.6): the active part (and the hatched pending part
   // joined to it), a gap, the inactive rest with a stop dot at its end. The parts' inner ends take the
-  // small radius; empty or full, one part alone, no gap.
+  // small radius; empty or full, one part alone, no gap. The active part is never narrower than its
+  // round end (a dot): a few seconds of a long day still read as a start, with both its corners.
   const done = fill + hatch;
   const rest = done > 0 && done < 100;
   const track = (
@@ -73,7 +74,7 @@ export function Meter({
       {...a11y}
     >
       {done > 0 && (
-        <div className={cn("flex h-full min-w-0 overflow-hidden", rest ? "rounded-s-pill rounded-e-joint" : "rounded-full", animate && "transition-[flex-basis] duration-500")} style={{ flexBasis: `${done}%` }} data-slot="track-active">
+        <div className={cn("flex h-full min-w-[calc(var(--pill)*2)] overflow-hidden", rest ? "rounded-s-pill rounded-e-joint" : "rounded-full", animate && "transition-[flex-basis] duration-500")} style={{ flexBasis: `${done}%` }} data-slot="track-active">
           <div className={cn("h-full", tone)} style={{ width: `${(fill / done) * 100}%` }} />
           {hatch > 0 && (
             <div className={cn("stripes-pending h-full flex-1 transition-[width] duration-1000 ease-linear", running && "stripes-live")} />

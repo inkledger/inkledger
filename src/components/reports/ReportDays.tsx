@@ -27,6 +27,7 @@ function IssueLine({ row }: { row: ReportRow }) {
   return (
     <li className="py-2">
       <ActionRow
+        leadingAlign="center"
         leading={<ProjectAvatar project={projectOf(row.key)} />}
         actions={
           <span className="shrink-0 text-body-sm tabular">

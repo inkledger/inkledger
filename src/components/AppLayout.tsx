@@ -204,7 +204,8 @@ function CountChip({ count, collapsed, title, sr, quiet = false }: { count: numb
       className={cn(
         "rounded-full text-2xs font-semibold tabular",
         quiet ? "bg-muted text-muted-foreground" : "bg-primary-soft text-primary-strong",
-        collapsed ? "absolute left-[34px] top-1 h-2 w-2 bg-primary-strong" : "ml-auto px-1.5 py-px"
+        // Open: a count pill (§4.5, 2), padded by its cap height plus the round end's share.
+        collapsed ? "absolute left-[34px] top-1 h-2 w-2 bg-primary-strong" : "ml-auto py-px [--h:calc(1lh+2px)] pad-optical pill-ends"
       )}
     >
       <span className={cn(collapsed && "sr-only")}>
@@ -333,13 +334,13 @@ function SidebarNow({ collapsed, timerPlaced, start }: { collapsed: boolean; tim
       </div>
     );
   return (
-    <div {...surface("card")} data-anchor="timer" className="grid grid-cols-[minmax(0,1fr)] gap-0.5 rounded-xl border bg-card p-1">
+    <div {...surface("card")} data-anchor="timer" className="grid grid-cols-[minmax(0,1fr)] gap-0.5 rounded-xl border bg-card p-1 nest-xl nest-inset-[calc(0.25rem+1px)]">
       {shown ? (
         <FlowControlHost.Provider value="shell.timer.active">
           <div data-workspace-area="shell.timer" data-workspace-anchor="shell.timer.active" className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
             {/* Pause and stop by the time; move, discard and focus by the note. */}
             <div className="flex min-w-0 items-center gap-0.5">
-              <ActiveTimerChip className="min-w-0 flex-1 border-0 bg-transparent px-2" />
+              <ActiveTimerChip className="min-w-0 flex-1 rounded-nested border-0 bg-transparent px-2" />
               <ActiveTimerQuickControls compact part="main" />
             </div>
             {/* Timers side by side: the others below the one started last, each with its pause and stop. */}
@@ -353,7 +354,7 @@ function SidebarNow({ collapsed, timerPlaced, start }: { collapsed: boolean; tim
         </FlowControlHost.Provider>
       ) : (
         // A TODO being worked on with no timer: its chip, above the way to start one.
-        <ActiveTimerChip className="min-w-0 border-0 bg-transparent px-2" />
+        <ActiveTimerChip className="min-w-0 rounded-nested border-0 bg-transparent px-2" />
       )}
       {start && <div className={cn(shown && "border-t pt-0.5")}>{start}</div>}
     </div>

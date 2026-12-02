@@ -158,11 +158,15 @@ export function MobileMoreSheet({
               disabled={sync.isPending}
               className="flex min-h-12 items-center gap-3 px-3 text-left text-body-sm font-medium disabled:opacity-70"
             >
-              <RefreshCw
-                className={cn("h-[18px] w-[18px] text-muted-foreground", sync.isPending && "motion-safe:animate-spin")}
-                aria-hidden
-              />
-              <span className="flex min-w-0 flex-col leading-tight">
+              {/* The icon on the first line of the stack (§4.5, 4): a line of the stack's own height. */}
+              <span className="flex min-w-0 items-start gap-3 leading-tight">
+              <span className="icon-first-line">
+                <RefreshCw
+                  className={cn("h-[18px] w-[18px] text-muted-foreground", sync.isPending && "motion-safe:animate-spin")}
+                  aria-hidden
+                />
+              </span>
+              <span className="flex min-w-0 flex-col">
                 {sync.isPending ? t("ui.layout.syncing") : t("ui.layout.syncJira", { provider })}
                 {hint && !sync.isPending && (
                   <span
@@ -172,6 +176,7 @@ export function MobileMoreSheet({
                     {hint}
                   </span>
                 )}
+              </span>
               </span>
             </button>
             <label className="flex min-h-12 cursor-pointer items-center gap-3 px-3 text-body-sm font-medium">
