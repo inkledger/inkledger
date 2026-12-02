@@ -176,3 +176,114 @@ describe("jira, worklog feeds", () => {
     expect(decodeCheckpoint<{ at: number }>(conn, "worklogs", 1, out.checkpoint)?.at).toBe(1_000_000);
   });
 });
+
+
+/** Jira's own link types, with the words for each end as the site shows them. */
+const BLOCKS = { id: "10000", name: "Blocks", inward: "is blocked by", outward: "blocks" };
+const RELATES = { id: "10003", name: "Relates", inward: "relates to", outward: "relates to" };
+
+describe("jira: what an issue is tied to", () => {
+  it("Cloud: an epic's issues by parent (its sub-tasks apart), its links from its own side, its status by category", async () => {
+    const { sim, conn } = simulated();
+    sim.add("APP-10", "Spain rollout");
+    sim.relate.epic("APP-10");
+    sim.add("APP-11", "Translate the catalogue", undefined, "acc-other");
+    sim.add("APP-12", "Local payment methods");
+    sim.outside.transition("APP-12", "31");
+    sim.add("APP-13", "A sub-task of the epic itself");
+    sim.relate.child("APP-11", "APP-10");
+    sim.relate.child("APP-12", "APP-10");
+    sim.relate.child("APP-13", "APP-10", -1);
+    sim.relate.link("APP-10", "APP-1", BLOCKS);
+    sim.relate.link("APP-2", "APP-10", RELATES);
+    const b = bindTracker(jiraProvider, conn);
+    const r = await b.relations!(meta(), { remoteId: sim.issues.get("APP-10")!.id, key: "APP-10" }, 50);
+    expect(r.parent).toBeNull();
+    expect(r.children.complete).toBe(true);
+    expect(r.children.items.map((c) => [c.key, c.status.category, c.assignee?.name ?? null])).toEqual([
+      ["APP-11", "todo", "acc-other"],
+      ["APP-12", "done", "acc-sim"],
+    ]);
+    expect(r.children.items[0]).toMatchObject({ remoteId: sim.issues.get("APP-11")!.id, title: "Translate the catalogue", url: `${sim.site}/browse/APP-11` });
+    expect(r.subtasks.map((s) => s.key), "Cloud's parent = KEY finds sub-tasks too: listed once, as sub-tasks").toEqual(["APP-13"]);
+    expect(r.links.map((l) => [l.typeId, l.direction, l.label, l.issue.key])).toEqual([
+      ["10000", "outward", "blocks", "APP-1"],
+      ["10003", "inward", "relates to", "APP-2"],
+    ]);
+    // From a child: its epic as parent, nothing grouped.
+    const child = await b.relations!(meta(), { remoteId: sim.issues.get("APP-11")!.id, key: "APP-11" }, 50);
+    expect(child.parent).toMatchObject({ key: "APP-10", title: "Spain rollout" });
+    expect(child.children).toEqual({ items: [], complete: true });
+  });
+
+  it("Cloud: a large epic is cut at the limit, said incomplete; a plain issue costs one call", async () => {
+    const { sim, conn } = simulated();
+    sim.add("APP-20", "Big epic");
+    sim.relate.epic("APP-20");
+    for (let n = 21; n <= 26; n++) {
+      sim.add(`APP-${n}`, `Child ${n}`);
+      sim.relate.child(`APP-${n}`, "APP-20");
+    }
+    const b = bindTracker(jiraProvider, conn);
+    const r = await b.relations!(meta(), { remoteId: sim.issues.get("APP-20")!.id, key: "APP-20" }, 4);
+    expect(r.children.items).toHaveLength(4);
+    expect(r.children.complete).toBe(false);
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      calls.push(String(input instanceof Request ? input.url : input));
+      return sim.fetch(input, init);
+    });
+    const plain = await b.relations!(meta(), { remoteId: sim.issues.get("APP-1")!.id, key: "APP-1" }, 4);
+    expect(plain).toEqual({ parent: null, children: { items: [], complete: true }, subtasks: [], links: [] });
+    expect(calls, "no search for an issue that groups nothing").toHaveLength(1);
+  });
+
+  it("Server, Italian: an epic known by its Epic Name, its issues by the Epic Link's id, statuses by category key", async () => {
+    const { forgetEpicFields } = await import("../../jira/client");
+    forgetEpicFields();
+    const sim = jiraSimulator("https://jira.acme-sim.it", "mrossi", { deployment: "server", statusNames: { "11": "Aperto", "21": "In corso", "31": "Chiuso" } });
+    sim.add("GEO-1", "SPAGNA");
+    sim.relate.epic("GEO-1");
+    sim.add("GEO-2", "Traduzioni");
+    sim.add("GEO-3", "Pagamenti locali");
+    sim.outside.transition("GEO-3", "21");
+    sim.add("GEO-4", "Una sotto-attività");
+    sim.add("GEO-5", "Bloccata dalla Spagna");
+    sim.relate.child("GEO-2", "GEO-1");
+    sim.relate.child("GEO-3", "GEO-1");
+    sim.relate.child("GEO-4", "GEO-2", -1);
+    sim.relate.link("GEO-1", "GEO-5", { id: "10000", name: "Blocks", inward: "è bloccato da", outward: "blocca" });
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      calls.push(new URL(String(input instanceof Request ? input.url : input)).pathname + new URL(String(input instanceof Request ? input.url : input)).search);
+      return sim.fetch(input, init);
+    });
+    const conn = { ...simulatedConn(sim), options: { deployment: "server", authType: "basic", username: "mrossi" } };
+    const b = bindTracker(jiraProvider, conn);
+    const epic = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-1")!.id, key: "GEO-1" }, 50);
+    expect(epic.children.items.map((c) => [c.key, c.status.name, c.status.category])).toEqual([
+      ["GEO-2", "Aperto", "todo"],
+      ["GEO-3", "In corso", "doing"],
+    ]);
+    expect(epic.links.map((l) => [l.direction, l.label, l.issue.key])).toEqual([["outward", "blocca", "GEO-5"]]);
+    const jqls = calls.filter((c) => c.startsWith("/rest/api/2/search?")).map((c) => new URLSearchParams(c.split("?")[1]).get("jql") ?? "");
+    expect(jqls, "found by the field's id, never by its (translated) name").toEqual(["cf[10008] = GEO-1 ORDER BY created ASC"]);
+    // A child: its epic by the Epic Link's key, read once more; its sub-task.
+    const child = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-2")!.id, key: "GEO-2" }, 50);
+    expect(child.parent).toMatchObject({ key: "GEO-1", title: "SPAGNA", status: { name: "Aperto", category: "todo" } });
+    expect(child.subtasks.map((s) => s.key)).toEqual(["GEO-4"]);
+    // The other end of the link reads it from its side; a sub-task's parent is its issue.
+    const blocked = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-5")!.id, key: "GEO-5" }, 50);
+    expect(blocked.links.map((l) => [l.direction, l.label, l.issue.key])).toEqual([["inward", "è bloccato da", "GEO-1"]]);
+    const sub = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-4")!.id, key: "GEO-4" }, 50);
+    expect(sub.parent?.key).toBe("GEO-2");
+    // The site's field ids are read once, then kept.
+    expect(calls.filter((c) => c === "/rest/api/2/field")).toHaveLength(1);
+  });
+
+  it("an issue Jira can't find is notFound", async () => {
+    const { conn } = simulated();
+    const b = bindTracker(jiraProvider, conn);
+    await expect(b.relations!(meta(), { remoteId: "999", key: "APP-999" }, 10)).rejects.toMatchObject({ kind: "notFound" });
+  });
+});

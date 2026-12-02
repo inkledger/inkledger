@@ -12,6 +12,7 @@ import {
   createIssue,
   fetchCreateIssueTypes,
   fetchOtherFields,
+  fetchIssueRelations,
   fetchIssueDescriptionRaw,
   fetchProjects,
   ISSUE_KEY_RE,
@@ -40,6 +41,7 @@ import {
   textFromAdf,
   updateWorklog,
   type JiraComment,
+  type JiraLinkedIssue,
   type JiraSearchedIssue,
   type JiraWorklog, fetchCreateFields, type JiraCreateField } from "../../jira/client";
 import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken } from "../core/checkpoint";
@@ -49,7 +51,7 @@ import { ProviderError } from "../core/errors";
 import { secretOf } from "../core/context";
 import { trimTrailingSlash } from "../core/http";
 import { markdownWarnings } from "../core/richtext/toHtml";
-import type { CallContext, FieldReq, FieldValue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
+import type { CallContext, FieldReq, FieldValue, IssueLink, RelatedIssue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
 import type { JiraTransitionField } from "../../jira/client";
 
 export const jiraCapabilities: TrackerCapabilities = {
@@ -72,7 +74,8 @@ export const jiraCapabilities: TrackerCapabilities = {
   inbox: false,
   // Custom fields by their names on the site.
   otherFields: true,
-  relations: false,
+  // Parent, an epic's issues (Epic Link on Server, parent on Cloud), sub-tasks and issue links.
+  relations: true,
   history: true,
   statusHistory: true,
   time: {
@@ -197,6 +200,22 @@ export function toRemoteIssue(siteUrl: string, i: JiraSearchedIssue): RemoteIssu
     createdAt: instantFrom(f.created),
     updatedAt: instantFrom(f.updated),
     statusChangedAt: instantFrom(f.statuscategorychangedate),
+  };
+}
+
+/** An issue Jira embeds (parent, sub-task, link) or finds (an epic's), as a related one: no assignee where Jira embeds none. */
+function relatedOf(site: string, i: JiraLinkedIssue | JiraSearchedIssue): RelatedIssue {
+  const f = i.fields;
+  const a = f?.assignee;
+  return {
+    remoteId: i.id,
+    key: i.key,
+    url: browse(site, i.key),
+    title: f?.summary ?? i.key,
+    // By the category's key: a localized site translates the names.
+    status: { name: f?.status?.name ?? "", category: jiraCategory(f?.status?.statusCategory?.key) },
+    type: f?.issuetype?.name ?? null,
+    assignee: a ? { remoteId: a.accountId ?? a.name ?? "", name: a.displayName ?? "" } : null,
   };
 }
 
@@ -417,6 +436,26 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
 
   async otherFields(x, ref) {
     return fetchOtherFields(await credsOf(x), ref.key);
+  },
+
+  async relations(x, ref, limit) {
+    const r = await fetchIssueRelations(await credsOf(x), ref.key, limit);
+    if (!r) throw new ProviderError("notFound", `${ref.key} can't be read on Jira`);
+    const site = x.conn.baseUrl;
+    // A link is listed from this issue's side: the other end, and the type's words for this one.
+    const links = r.links.flatMap((l): IssueLink[] => {
+      const other = l.outwardIssue ?? l.inwardIssue;
+      if (!other) return [];
+      const direction = l.outwardIssue ? "outward" : "inward";
+      const label = (direction === "outward" ? l.type?.outward : l.type?.inward) || l.type?.name || "";
+      return [{ typeId: l.type?.id ?? l.type?.name ?? "", direction, label, issue: relatedOf(site, other) }];
+    });
+    return {
+      parent: r.parent ? relatedOf(site, r.parent) : null,
+      children: { items: r.children.map((c) => relatedOf(site, c)), complete: r.childrenComplete },
+      subtasks: r.subtasks.map((s) => relatedOf(site, s)),
+      links,
+    };
   },
 
   manage: {

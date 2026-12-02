@@ -1,6 +1,8 @@
 // Tests only: a small Jira Cloud (REST v3) in memory, answering the calls the
 // Jira client makes, so the provider contract runs against the real adapter
-// and client code end to end. Install it as `fetch`.
+// and client code end to end. Install it as `fetch`. With deployment "server"
+// it answers as Jira Server/Data Center does where they differ (REST v2,
+// /search by startAt, epics through Jira Software's Epic Link field).
 import { simRequest } from "../core/simulator";
 type Issue = {
   id: string;
@@ -18,7 +20,23 @@ type Issue = {
   updated: string;
   watchers: Set<string>;
   comments: { id: string; body: unknown; created: string; author: string }[];
+  /** Its level: an epic (1), a standard issue (0, the default) or a sub-task (-1) */
+  level?: 1 | 0 | -1;
+  /** The key of the issue holding it: its epic, or a sub-task's parent */
+  parent?: string;
+  /** Its links to others, from this issue's side (outward) */
+  links?: { id: string; type: LinkType; to: string }[];
 };
+type LinkType = { id: string; name: string; inward: string; outward: string };
+
+/** Jira Software's Epic Link and Epic Name on a Server site (their ids differ per site; their schema types don't). */
+const EPIC_LINK = "customfield_10008";
+const EPIC_NAME = "customfield_10011";
+const FIELDS = [
+  { id: "summary", name: "Summary", custom: false, schema: { type: "string", system: "summary" } },
+  { id: EPIC_LINK, name: "Epic Link", custom: true, schema: { type: "any", custom: "com.pyxis.greenhopper.jira:gh-epic-link", customId: 10008 } },
+  { id: EPIC_NAME, name: "Epic Name", custom: true, schema: { type: "string", custom: "com.pyxis.greenhopper.jira:gh-epic-label", customId: 10011 } },
+];
 type Worklog = { id: string; issueId: string; timeSpentSeconds: number; started: string; comment: unknown; author: string; updated: number };
 
 const STATUSES = [
@@ -27,7 +45,8 @@ const STATUSES = [
   { id: "31", name: "Done", category: "done" as const },
 ];
 
-export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim", o: { statusNames?: Record<string, string>; moreStatuses?: { id: string; name: string; category: "new" | "indeterminate" | "done" }[] } = {}) {
+export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim", o: { statusNames?: Record<string, string>; moreStatuses?: { id: string; name: string; category: "new" | "indeterminate" | "done" }[]; deployment?: "cloud" | "server" } = {}) {
+  const server = o.deployment === "server";
   /** Status names as the site shows them (a localized site renames them; ids stay) */
   const named = (s: { id: string; name: string; category: "new" | "indeterminate" | "done" }) => ({ ...s, name: o.statusNames?.[s.id] ?? s.name });
   let statuses = [...STATUSES, ...(o.moreStatuses ?? [])].map(named);
@@ -60,8 +79,41 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       assignee: i.assignee ? { accountId: i.assignee, displayName: i.assignee } : null,
       updated: i.updated,
       created: "2026-09-01T10:00:00.000+0000",
+      ...relationFields(i),
     },
   });
+  /** An issue as Jira embeds it in another's fields: no assignee. */
+  const embedded = (i: Issue) => ({
+    id: i.id,
+    key: i.key,
+    fields: { summary: i.summary, status: { id: i.status.id, name: i.status.name, statusCategory: { key: i.status.category } }, priority: { name: i.priority }, issuetype: typeOf(i) },
+  });
+  /** Its type: named as an English site names it (tests never rely on the name), with Cloud's hierarchy level. */
+  const typeOf = (i: Issue) => ({
+    name: i.level === 1 ? "Epic" : i.level === -1 ? "Sub-task" : "Task",
+    subtask: i.level === -1,
+    ...(server ? {} : { hierarchyLevel: i.level ?? 0 }),
+  });
+  /** Parent, epic, sub-tasks and links, as each deployment keeps them (only on issues that have any). */
+  function relationFields(i: Issue): Record<string, unknown> {
+    const kids = [...issues.values()].filter((c) => c.parent === i.key);
+    const inward = [...issues.values()].flatMap((o) => (o.links ?? []).filter((l) => l.to === i.key).map((l) => ({ ...l, from: o.key })));
+    const holder = i.parent ? issues.get(i.parent) : undefined;
+    if (!holder && kids.length === 0 && !i.links?.length && inward.length === 0 && i.level === undefined) return {};
+    const out: Record<string, unknown> = {
+      issuetype: typeOf(i),
+      subtasks: kids.filter((c) => c.level === -1).map(embedded),
+      issuelinks: [
+        ...(i.links ?? []).flatMap((l) => (issues.get(l.to) ? [{ id: l.id, type: l.type, outwardIssue: embedded(issues.get(l.to)!) }] : [])),
+        ...inward.map((l) => ({ id: l.id, type: l.type, inwardIssue: embedded(issues.get(l.from)!) })),
+      ],
+    };
+    // Server: an issue's epic is the Epic Link's value (a key), an epic has an Epic Name; Cloud: both are "parent".
+    if (holder && server && holder.level === 1) out[EPIC_LINK] = holder.key;
+    else if (holder) out.parent = embedded(holder);
+    if (server && i.level === 1) out[EPIC_NAME] = i.summary;
+    return out;
+  }
   const worklogView = (w: Worklog) => ({ id: w.id, issueId: w.issueId, timeSpentSeconds: w.timeSpentSeconds, started: w.started, comment: w.comment, author: { accountId: w.author }, updated: new Date(w.updated).toISOString() });
   const byId = (id: string) => [...issues.values()].find((i) => i.id === id);
 
@@ -88,12 +140,26 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
     const { url, method } = simRequest(input, init);
     if (url.origin !== site) return json({ errorMessages: ["unknown site"] }, 404);
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-    const path = url.pathname.replace(/^\/rest\/api\/3/, "");
+    const path = url.pathname.replace(server ? /^\/rest\/api\/2/ : /^\/rest\/api\/3/, "");
     let m: RegExpExecArray | null;
 
     if (path === "/myself") return json({ accountId: me, displayName: "Sim User", emailAddress: "sim@example.com" });
-    if (path === "/search/jql") {
+    if (path === "/field" && method === "GET") return json(server ? FIELDS : FIELDS.slice(0, 1));
+    // Server pages a search by startAt and says the total; Cloud by a token.
+    const answer = (list: Issue[]) => {
+      if (!server) return json({ isLast: true, issues: list.map(view) });
+      const startAt = Number(url.searchParams.get("startAt") ?? 0);
+      const max = Number(url.searchParams.get("maxResults") ?? 50);
+      return json({ startAt, maxResults: max, total: list.length, issues: list.slice(startAt, startAt + max).map(view) });
+    };
+    if (path === (server ? "/search" : "/search/jql")) {
       const jql = url.searchParams.get("jql") ?? "";
+      // An epic's issues: Cloud by parent (sub-tasks too), Server by the Epic Link field's id.
+      const under = /^parent = (\S+)/.exec(jql)?.[1];
+      const inEpic = /^cf\[(\d+)\] = (\S+)/.exec(jql);
+      if (under !== undefined && !server) return answer([...issues.values()].filter((i) => i.parent === under));
+      if (inEpic && server && `customfield_${inEpic[1]}` === EPIC_LINK) return answer([...issues.values()].filter((i) => i.parent === inEpic[2] && (i.level ?? 0) === 0 && issues.get(inEpic[2])?.level === 1));
+      if (under !== undefined || inEpic) return json({ errorMessages: [`simulator: ${jql} is not valid here`] }, 400);
       const key = /^key = (\S+)$/.exec(jql)?.[1];
       const id = /^id = (\d+)$/.exec(jql)?.[1];
       const text = /^text ~ "(.*)"/.exec(jql)?.[1]?.toLowerCase();
@@ -108,7 +174,7 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
         const list = [...issues.values()]
           .filter((i) => i.key.split("-")[0] === project && (lately === null || i.status.category !== "done" || Date.parse(i.updated) >= lately) && bounds.every((b) => Date.parse(i.updated) >= b))
           .sort((a, b) => Date.parse(a.updated) - Date.parse(b.updated) || Number(a.id) - Number(b.id));
-        return json({ isLast: true, issues: list.map(view) });
+        return answer(list);
       }
       const found = key
         ? [...issues.values()].filter((i) => i.key === key)
@@ -117,7 +183,7 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
           : text !== undefined
             ? [...issues.values()].filter((i) => i.summary.toLowerCase().includes(text))
             : [...issues.values()].filter((i) => !/assignee/.test(jql) || i.assignee === me);
-      return json({ isLast: true, issues: found.map(view) });
+      return answer(found);
     }
     if ((m = /^\/issue\/([^/]+)$/.exec(path))) {
       const i = issues.get(decodeURIComponent(m[1]));
@@ -218,5 +284,19 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
     issues.set(newKey, i);
   };
 
-  return { site, me, add, move, outside, issues, worklogs, fetch: handle, byId, failNext, slow };
+  /** Ties between issues, as someone sets them on the site. */
+  let linkSeq = 20_000;
+  const relate = {
+    /** The issue becomes an epic */
+    epic: (key: string) => void (issues.get(key)!.level = 1),
+    /** A child of an epic, or (sub-task) of any issue */
+    child: (key: string, parent: string, level: 0 | -1 = 0) => void Object.assign(issues.get(key)!, { parent, level }),
+    /** A link from one issue to another (from's side: outward) */
+    link: (from: string, to: string, type: LinkType) => {
+      const i = issues.get(from)!;
+      i.links = [...(i.links ?? []), { id: String(++linkSeq), type, to }];
+    },
+  };
+
+  return { site, me, add, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow };
 }

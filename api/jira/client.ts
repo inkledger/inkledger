@@ -567,6 +567,100 @@ export async function fetchOtherFields(creds: JiraCredentials, key: string): Pro
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** An issue as Jira embeds it in another's fields (parent, subtasks, issuelinks): no assignee there. */
+export type JiraLinkedIssue = {
+  id: string;
+  key: string;
+  fields?: {
+    summary?: string;
+    status?: { id?: string; name?: string; statusCategory?: { key?: string } };
+    issuetype?: { name?: string; subtask?: boolean; hierarchyLevel?: number };
+    assignee?: { accountId?: string; name?: string; displayName?: string } | null;
+  };
+};
+
+/** One of an issue's links: its type (with the words for each end) and the issue at the other end. */
+export type JiraIssueLink = {
+  id?: string;
+  type?: { id?: string; name?: string; inward?: string; outward?: string };
+  inwardIssue?: JiraLinkedIssue;
+  outwardIssue?: JiraLinkedIssue;
+};
+
+/** What an issue is tied to, as Jira keeps it. */
+export type JiraRelations = {
+  parent: JiraLinkedIssue | null;
+  /** An epic's issues (sub-tasks left out), at most the limit asked for */
+  children: JiraSearchedIssue[];
+  childrenComplete: boolean;
+  subtasks: JiraLinkedIssue[];
+  links: JiraIssueLink[];
+};
+
+/** Jira Software's Epic Link and Epic Name fields, by what they are (their names are translated, their ids differ per site). */
+const EPIC_LINK_TYPE = "com.pyxis.greenhopper.jira:gh-epic-link";
+const EPIC_NAME_TYPE = "com.pyxis.greenhopper.jira:gh-epic-label";
+/** How long a site's field ids are kept: they change only when an admin adds or removes Jira Software. */
+const EPIC_FIELDS_TTL_MS = 60 * 60_000;
+const epicFieldCache = new Map<string, { at: number; link: string | null; name: string | null }>();
+
+/** The ids of the site's Epic Link and Epic Name fields (null where Jira Software isn't there), from its field metadata, kept an hour. */
+async function epicFields(creds: JiraCredentials): Promise<{ link: string | null; name: string | null }> {
+  const id = `${normalizeSiteUrl(creds.siteUrl)}|${creds.username}`;
+  const kept = epicFieldCache.get(id);
+  if (kept && Date.now() - kept.at < EPIC_FIELDS_TTL_MS) return kept;
+  const fields = await jiraFetch<{ id: string; schema?: { custom?: string } }[]>(creds, `${apiBase(creds)}/field`);
+  const of = (type: string) => fields.find((f) => f.schema?.custom === type)?.id ?? null;
+  const found = { at: Date.now(), link: of(EPIC_LINK_TYPE), name: of(EPIC_NAME_TYPE) };
+  epicFieldCache.set(id, found);
+  return found;
+}
+
+/** Forgets the field ids kept for every site (tests). */
+export const forgetEpicFields = () => epicFieldCache.clear();
+
+/**
+ * What an issue is tied to, read only and on demand: its parent, an epic's issues, its sub-tasks and its
+ * links. A bounded number of calls: the issue, then an epic's issues by one search (at most `limit`);
+ * on Server the site's field ids too (kept an hour) and, for an issue in an epic, the epic. An epic is
+ * known without its type's name (translated on a localized site): on Cloud by its hierarchy level, on
+ * Server by its Epic Name. Its issues are found by the field's id (cf[N]), never by "Epic Link", a name.
+ * Null when the issue can't be read.
+ */
+export async function fetchIssueRelations(creds: JiraCredentials, key: string, limit: number): Promise<JiraRelations | null> {
+  if (!ISSUE_KEY_RE.test(key)) return null;
+  const server = creds.deployment === "server";
+  const epic = server ? await epicFields(creds) : { link: null, name: null };
+  const fields = ["issuetype", "parent", "subtasks", "issuelinks", epic.link, epic.name].filter((f): f is string => !!f).join(",");
+  let issue: { fields?: Record<string, unknown> };
+  try {
+    issue = await jiraFetch<{ fields?: Record<string, unknown> }>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(key)}?fields=${fields}`);
+  } catch (e) {
+    if (e instanceof JiraApiError && (e.status === 404 || e.status === 400)) return null;
+    throw e;
+  }
+  const f = issue.fields ?? {};
+  const subtasks = (f.subtasks as JiraLinkedIssue[] | undefined) ?? [];
+  const links = (f.issuelinks as JiraIssueLink[] | undefined) ?? [];
+  const level = (f.issuetype as { hierarchyLevel?: number } | undefined)?.hierarchyLevel ?? 0;
+  const isEpic = server ? !!(epic.name && f[epic.name]) : level >= 1;
+  // Server: a sub-task's parent is "parent"; an issue's epic is the Epic Link's value, a key read once more.
+  const epicKey = server && epic.link && typeof f[epic.link] === "string" ? (f[epic.link] as string) : null;
+  const parent = (f.parent as JiraLinkedIssue | undefined) ?? (epicKey ? await fetchIssueByKey(creds, epicKey) : null);
+  let children: JiraSearchedIssue[] = [];
+  let childrenComplete = true;
+  const by = server ? (epic.link ? `cf[${epic.link.replace(/^customfield_/, "")}]` : null) : "parent";
+  if (isEpic && by) {
+    const found = await searchIssues(creds, `${by} = ${key} ORDER BY created ASC`, limit + 1);
+    // Cloud's parent = KEY finds sub-tasks too: they are listed as sub-tasks only.
+    const own = new Set(subtasks.map((s) => s.key));
+    children = found.filter((c) => !own.has(c.key)).slice(0, limit);
+    // One more than asked for was looked for: finding it means there are more.
+    childrenComplete = found.length <= limit;
+  }
+  return { parent, children, childrenComplete, subtasks, links };
+}
+
 /** A field a transition's screen shows (expand=transitions.fields). */
 export type JiraTransitionField = {
   required: boolean;
