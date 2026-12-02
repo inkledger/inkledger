@@ -5,7 +5,7 @@ import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { activity, containers, issues, itemAliases, type Connection, syncState, timers, worklogs, type User, type Issue } from "@db/schema";
-import { boundTracker, freshError, syncConnectionEntries, syncConnectionIssues, withStream } from "../sync/engine";
+import { boundTracker, budgetFor, freshError, syncConnectionEntries, syncConnectionIssues, withStream } from "../sync/engine";
 import { toRichDoc } from "../providers/core/richtext";
 import { replayContract } from "../sync/timeWrites";
 import { fieldsOf, upsertRemote } from "../sync/issues";
@@ -26,6 +26,7 @@ import { parseStringList } from "../lib/json";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { buildTimeline } from "../lib/history";
 import { agentCopy } from "../issues/agentCopy";
+import { keptRelations, noRelations, relationsView, RELATIONS_LIMIT } from "../issues/relations";
 import {
   fetchIssueByKey,
   setWatching,
@@ -649,6 +650,25 @@ export const issuesRouter = createRouter({
         if (!row?.raw) throw e;
         return { fields: JSON.parse(row.raw) as { name: string; value: string }[], stale: true };
       }
+    }),
+
+  /**
+   * What the issue is tied to (its parent, the issues it groups, its sub-tasks, its links), read live
+   * when its page opens, never stored; kept a few seconds (api/issues/relations.ts). Nothing when its
+   * tracker can't read them. The call waits its turn in the connection's budget like a sync call.
+   */
+  relations: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput }))
+    .query(async ({ ctx, input }) => {
+      const found = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!found.b.relations) return noRelations(found.conn.id);
+      return keptRelations({ userId: ctx.user.id, connectionId: found.conn.id, key: input.key }, async () => {
+        const meta = callMeta();
+        const budget = await budgetFor(found.conn, found.b, meta.signal);
+        await budget.take(meta.signal);
+        const r = await providerCall(() => found.b.relations!(meta, found.ref, RELATIONS_LIMIT));
+        return relationsView(found.conn.id, r);
+      });
     }),
 
   /** The issue's description on its tracker (fetched on demand, not stored): its text and its rich-text tree. */

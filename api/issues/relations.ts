@@ -1,0 +1,93 @@
+// What an issue is tied to (its parent, the issues it groups, its sub-tasks, its links), read live from
+// its tracker when its page opens, never by the sync: the provider's optional relations read
+// (api/providers/types.ts), shaped for the issue page and kept a few seconds so two tabs or a desk
+// pane showing the same issue read the tracker once.
+import type { IssueRelations, RelatedIssue } from "../providers/types";
+import type { StatusCategory } from "@contracts/providers";
+
+/** The most issues one group lists (an epic of hundreds: the first ones, said incomplete). */
+export const RELATIONS_LIMIT = 200;
+/** How long a read is kept. Short: what the user just changed on the tracker shows on the next open. */
+export const RELATIONS_TTL_MS = 30_000;
+/** At most this many reads kept (oldest dropped first). */
+const MAX_KEPT = 500;
+
+/** A related issue as the page lists it: enough to show it and open it (its own page, live when not imported). */
+export type RelatedRow = {
+  remoteId: string;
+  key: string;
+  title: string;
+  url: string;
+  status: string;
+  category: StatusCategory;
+  type: string | null;
+  assignee: string | null;
+};
+
+/** Issue links of one type and end, as the tracker words that end ("blocks", "is blocked by"). */
+export type LinkGroup = { typeId: string; direction: "outward" | "inward"; label: string; issues: RelatedRow[] };
+
+export type RelationsView = {
+  /** The connection the rows are on (their links open there) */
+  connectionId: number;
+  parent: RelatedRow | null;
+  children: RelatedRow[];
+  /** false: the tracker has more children than were read (RELATIONS_LIMIT) */
+  childrenComplete: boolean;
+  subtasks: RelatedRow[];
+  links: LinkGroup[];
+};
+
+const rowOf = (i: RelatedIssue): RelatedRow => ({
+  remoteId: i.remoteId,
+  key: i.key,
+  title: i.title,
+  url: i.url,
+  status: i.status.name,
+  category: i.status.category,
+  type: i.type ?? null,
+  assignee: i.assignee?.name || null,
+});
+
+/** A provider's relations as the page shows them: links grouped by type and end, in the tracker's order. */
+export function relationsView(connectionId: number, r: IssueRelations): RelationsView {
+  const groups = new Map<string, LinkGroup>();
+  for (const l of r.links) {
+    const id = `${l.typeId}:${l.direction}`;
+    const group = groups.get(id) ?? { typeId: l.typeId, direction: l.direction, label: l.label, issues: [] };
+    group.issues.push(rowOf(l.issue));
+    groups.set(id, group);
+  }
+  return {
+    connectionId,
+    parent: r.parent ? rowOf(r.parent) : null,
+    children: r.children.items.map(rowOf),
+    childrenComplete: r.children.complete,
+    subtasks: r.subtasks.map(rowOf),
+    links: [...groups.values()],
+  };
+}
+
+/** Nothing tied: a tracker without the read, or an issue alone. */
+export const noRelations = (connectionId: number): RelationsView => ({ connectionId, parent: null, children: [], childrenComplete: true, subtasks: [], links: [] });
+
+const kept = new Map<string, { at: number; view: RelationsView }>();
+
+/** The read kept for this user, connection and issue, or a new one (a failed read is never kept). */
+export async function keptRelations(at: { userId: number; connectionId: number; key: string }, read: () => Promise<RelationsView>, now = Date.now()): Promise<RelationsView> {
+  const id = `${at.userId}:${at.connectionId}:${at.key}`;
+  const hit = kept.get(id);
+  if (hit && now - hit.at < RELATIONS_TTL_MS) return hit.view;
+  const view = await read();
+  kept.delete(id);
+  kept.set(id, { at: now, view });
+  // A Map keeps insertion order: the first ones are the oldest.
+  for (const old of kept.keys()) {
+    if (kept.size <= MAX_KEPT) break;
+    kept.delete(old);
+  }
+  return view;
+}
+
+/** Forgets every kept read (tests). */
+export const forgetRelations = () => kept.clear();

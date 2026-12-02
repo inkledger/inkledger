@@ -740,6 +740,10 @@
     "type": "query"
   },
   {
+    "path": "issues.relations",
+    "type": "query"
+  },
+  {
     "path": "issues.remoteLinks",
     "type": "query"
   },

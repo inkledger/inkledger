@@ -354,6 +354,7 @@ const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number
   ["issues.toggleFavorite", (c, r) => c.issues.toggleFavorite(r)],
   ["issues.setHidden", (c, r) => c.issues.setHidden({ ...r, hidden: true })],
   ["issues.otherFields", (c, r) => c.issues.otherFields(r)],
+  ["issues.relations", (c, r) => c.issues.relations(r)],
   ["issues.description", (c, r) => c.issues.description(r)],
   ["issues.comments", (c, r) => c.issues.comments(r)],
   ["issues.addComment", (c, r) => c.issues.addComment({ ...r, text: "hi" })],

@@ -190,6 +190,7 @@ export interface FrozenIn {
   "issues.markSeen": { connectionId?: number | undefined; key: string };
   "issues.open": { text: string };
   "issues.otherFields": { connectionId?: number | undefined; key: string };
+  "issues.relations": { connectionId?: number | undefined; key: string };
   "issues.remoteLinks": { connectionId?: number | undefined; key: string };
   "issues.reorderFavorites": { items?: undefined | { connectionId?: number | undefined; key: string }[]; keys?: string[] | undefined };
   "issues.search": { query: string };
@@ -639,6 +640,7 @@ export interface FrozenOut {
   "issues.markSeen": { ok: boolean };
   "issues.open": { connectionId: number; inCatalogue: boolean; key: string; remoteId: string }[];
   "issues.otherFields": { fields: { name: string; value: string }[]; stale: boolean };
+  "issues.relations": { children: { assignee: null | string; category: "backlog" | "cancelled" | "doing" | "done" | "todo" | "triage"; key: string; remoteId: string; status: string; title: string; type: null | string; url: string }[]; childrenComplete: boolean; connectionId: number; links: { direction: "inward" | "outward"; issues: { assignee: null | string; category: "backlog" | "cancelled" | "doing" | "done" | "todo" | "triage"; key: string; remoteId: string; status: string; title: string; type: null | string; url: string }[]; label: string; typeId: string }[]; parent: null | { assignee: null | string; category: "backlog" | "cancelled" | "doing" | "done" | "todo" | "triage"; key: string; remoteId: string; status: string; title: string; type: null | string; url: string }; subtasks: { assignee: null | string; category: "backlog" | "cancelled" | "doing" | "done" | "todo" | "triage"; key: string; remoteId: string; status: string; title: string; type: null | string; url: string }[] };
   "issues.remoteLinks": { app: null | string; id: number; summary: null | string; title: string; url: string }[];
   "issues.reorderFavorites": { ok: boolean };
   "issues.search": { failed: { connectionId: number; label: string; message: string }[]; results: { assignee: null | string; canWatch: boolean; category: string; client: null | string; connectionId: number; connectionLabel: string; imported: boolean; isMine: boolean; key: string; projectKey: string; remoteId: string; status: string; summary: string; updatedAt: null | number; url: string; watching: boolean }[]; unsupported: string[] };
