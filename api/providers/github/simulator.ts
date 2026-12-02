@@ -20,6 +20,7 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     const org = o.org ?? known?.org ?? false;
     repos.set(full, { member: o.member ?? known?.member ?? true, watched: o.watched ?? known?.watched ?? false, org, push: o.push ?? known?.push ?? !org });
   };
+  let searchReach = 1000;
   let clock = Date.UTC(2026, 9, 1);
   // Ids unique across simulators, as GitHub's are across accounts (the default one starts at 1000).
   let seq = me.id === 4242 ? 1000 : me.id * 1000;
@@ -28,7 +29,7 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
-  const add = (full: string, title: string, o: { assignee?: number | null; pr?: boolean; body?: string; author?: GitHubUser } = {}) => {
+  const add = (full: string, title: string, o: { assignee?: number | null; assignees?: GitHubUser[]; pr?: boolean; body?: string; author?: GitHubUser; state?: "open" | "closed" } = {}) => {
     if (!repos.has(full)) addRepo(full);
     const [owner, repo] = full.split("/");
     const number = issues.filter((i) => i.owner === owner && i.repo === repo).length + 1;
@@ -39,21 +40,21 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
       number,
       title,
       body: o.body ?? null,
-      state: "open" as const,
-      state_reason: null,
+      state: o.state ?? "open",
+      state_reason: o.state === "closed" ? ("completed" as const) : null,
       html_url: `${web}/${full}/issues/${number}`,
       repository_url: `${apiBase}/repos/${full}`,
       repository: { id: 1, node_id: `R_${full}`, full_name: full, name: repo },
       labels: [] as GitHubIssue["labels"],
-      assignees: o.assignee === null ? [] : [me],
+      assignees: o.assignee === null ? [] : (o.assignees ?? [me]),
       user: o.author ?? me,
       created_at: at,
       updated_at: at,
-      closed_at: null,
+      closed_at: o.state === "closed" ? at : null,
       ...(o.pr ? { pull_request: { url: "x" } } : {}),
       owner,
       repo,
-      assignee: o.assignee === undefined ? me.id : o.assignee,
+      assignee: o.assignees ? (o.assignees[0]?.id ?? null) : o.assignee === undefined ? me.id : o.assignee,
       comments: [] as GitHubComment[],
     };
     issues.push(i);
@@ -121,6 +122,24 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const path = url.pathname.replace(new URL(apiBase).pathname.replace(/\/$/, ""), "");
     if (path === "/user") return json(me);
+    // A user by their numeric id, as the API gives it.
+    const byId = /^\/user\/(\d+)$/.exec(path);
+    if (byId) {
+      const u = people.find((p) => p.id === Number(byId[1]));
+      return u ? json(u) : json({ message: "Not Found" }, 404);
+    }
+    if (path === "/search/users") {
+      // Words match a login or a name; type:user is the only qualifier taken (organizations are not people here).
+      const tokens = (url.searchParams.get("q") ?? "").split(/\s+/).filter(Boolean);
+      const unknown = tokens.find((t) => /^-?[a-z]+:/i.test(t) && !/^type:user$/i.test(t));
+      if (tokens.length === 0 || unknown) return json({ message: "Validation Failed", errors: [{ message: unknown ? `unsupported qualifier ${unknown}` : "q is required" }] }, 422);
+      const per = Math.min(100, Math.max(1, Number(url.searchParams.get("per_page") ?? 30)));
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+      const words = tokens.filter((t) => !/^type:user$/i.test(t)).map((t) => t.toLowerCase());
+      const found = people.filter((u) => words.every((w) => u.login.toLowerCase().includes(w) || (u.name ?? "").toLowerCase().includes(w)));
+      // Search results carry no profile name, as GitHub's (a login, an id, an avatar).
+      return json({ total_count: found.length, incomplete_results: false, items: found.slice((page - 1) * per, page * per).map((u) => ({ id: u.id, login: u.login, avatar_url: u.avatar_url ?? null })) });
+    }
     if (path === "/notifications" && method === "GET") {
       const since = url.searchParams.get("since");
       return json(threads.filter((t) => t.unread && (!since || t.updated_at > since)));
@@ -183,6 +202,14 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     if (path === "/search/issues") {
       // GitHub's qualifiers the adapter writes (repo, user, label, is/state, assignee, author, involves, -negation); the rest are words of the title.
       const tokens = (url.searchParams.get("q") ?? "").match(/-?[a-z]+:"[^"]*"|-?[a-z]+:\S+|"[^"]*"|\S+/gi) ?? [];
+      const words = tokens.filter((t) => !/^-?[a-z]+:/i.test(t)).join(" ");
+      if (tokens.length === 0) return json({ message: "Validation Failed", errors: [{ message: "q is required" }] }, 422);
+      if (words.length > 256) return json({ message: "Validation Failed", errors: [{ message: "The search is longer than 256 characters." }] }, 422);
+      const sort = url.searchParams.get("sort");
+      if (sort !== null && sort !== "updated" && sort !== "created") return json({ message: "Validation Failed", errors: [{ message: `unsupported sort ${sort}` }] }, 422);
+      const per = Math.min(100, Math.max(1, Number(url.searchParams.get("per_page") ?? 30)));
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+      if (page * per - per >= searchReach) return json({ message: "Validation Failed", errors: [{ message: `Only the first ${searchReach} search results are available` }] }, 422);
       const test = (i: (typeof issues)[number], tok: string): boolean => {
         const [k, ...rest] = tok.split(":");
         const v = rest.join(":").replace(/^"|"$/g, "").toLowerCase();
@@ -195,7 +222,10 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
           case "repo":
             return `${i.owner}/${i.repo}`.toLowerCase() === v;
           case "user":
+          case "org":
             return i.owner.toLowerCase() === v;
+          case "no":
+            return v === "assignee" ? (i.assignees ?? []).length === 0 : true;
           case "label":
             return i.labels.some((l) => (typeof l === "string" ? l : l.name ?? "").toLowerCase() === v);
           case "assignee":
@@ -209,10 +239,14 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
             return true;
         }
       };
+      // Repeated repo:/user: qualifiers add up (OR), as GitHub's; the others all hold.
+      const places = tokens.filter((t) => /^(repo|user|org):/i.test(t));
+      const rest = tokens.filter((t) => !/^(repo|user|org):/i.test(t));
       const hits = issues
-        .filter((i) => !i.pull_request && tokens.every((tok) => (tok.startsWith("-") ? !test(i, tok.slice(1)) : test(i, tok))))
-        .map(shown);
-      return json({ total_count: hits.length, incomplete_results: false, items: hits });
+        .filter((i) => !i.pull_request && (places.length === 0 || places.some((t) => test(i, t))) && rest.every((tok) => (tok.startsWith("-") ? !test(i, tok.slice(1)) : test(i, tok))))
+        .sort((a, b) => (sort === null ? 0 : (sort === "updated" ? a.updated_at.localeCompare(b.updated_at) : a.created_at.localeCompare(b.created_at)) * (url.searchParams.get("order") === "asc" ? 1 : -1) || b.id - a.id));
+      // Every match is counted, only the first searchReach can be read.
+      return json({ total_count: hits.length, incomplete_results: false, items: hits.slice(0, searchReach).slice((page - 1) * per, page * per).map(shown) });
     }
     let m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
     if (m) {
@@ -267,6 +301,13 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     threads,
     notify,
     fetch: handle,
+    /** A person who can be assigned and found (besides me) */
+    user: (u: GitHubUser) => {
+      if (!people.some((p) => p.id === u.id)) people.push(u);
+      return u;
+    },
+    /** The search API's ceiling: how many results of a query can be read (GitHub's is 1000) */
+    settings: { get searchReach() { return searchReach; }, set searchReach(n: number) { searchReach = n; } },
     notModified: () => notModified,
     /** An image pasted into an issue: its github.com link to write in a body. */
     upload: (asset: string, bytes: Uint8Array) => {

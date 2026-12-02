@@ -14,7 +14,7 @@ describe("operation names (compile-time)", () => {
   it("name every operation of the provider interfaces, and nothing else", () => {
     expectTypeOf<TrackerMethodsCovered>().toEqualTypeOf<true>();
     expectTypeOf<TrackerGroupsCovered>().toEqualTypeOf<true>();
-    expectTypeOf<TrackerGroupMembersCovered>().toEqualTypeOf<Readonly<{ transitions: true; worklogs: true; timeCounter: true; comments: true; manage: true }>>();
+    expectTypeOf<TrackerGroupMembersCovered>().toEqualTypeOf<Readonly<{ transitions: true; worklogs: true; timeCounter: true; comments: true; manage: true; people: true }>>();
     expectTypeOf<SinkMethodsCovered>().toEqualTypeOf<true>();
     expectTypeOf<SinkGroupsCovered>().toEqualTypeOf<true>();
     expectTypeOf<SinkGroupMembersCovered>().toEqualTypeOf<true>();

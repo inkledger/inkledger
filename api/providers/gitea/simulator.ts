@@ -105,7 +105,7 @@ export function giteaSimulator(
   const fullOf = (r: SimRepo) => `${r.owner}/${r.name}`;
   const repoById = (id: number) => [...repos.values()].find((r) => r.id === id) as SimRepo;
 
-  const add = (full: string, title: string, o: { assignee?: number | null; pr?: boolean; body?: string; state?: "open" | "closed"; author?: number } = {}) => {
+  const add = (full: string, title: string, o: { assignee?: number | null; assignees?: number[]; pr?: boolean; body?: string; state?: "open" | "closed"; author?: number } = {}) => {
     const repo = repos.get(repoKey(full)) ?? addRepo(full);
     const number = issues.filter((i) => i.repoId === repo.id).length + 1;
     const at = stamp();
@@ -119,7 +119,7 @@ export function giteaSimulator(
       body: o.body ?? null,
       state: o.state ?? "open",
       userId: o.author ?? me.id,
-      assignees: assignee === null ? [] : [assignee],
+      assignees: o.assignees ?? (assignee === null ? [] : [assignee]),
       labels: [],
       created: at,
       updated: at,
@@ -244,6 +244,20 @@ export function giteaSimulator(
       return paged(mine.map(timeJson));
     }
 
+    // Users by a part of the login or full name (or by id): { ok, data } and not a bare list, active ones only.
+    if (path === "/users/search" && method === "GET") {
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      const uid = url.searchParams.get("uid");
+      if (uid !== null && !/^\d+$/.test(uid)) return problem(422, `invalid uid "${uid}"`);
+      const found = [...users.values()]
+        .filter((u) => !deletedUsers.has(u.id))
+        .filter((u) => uid === null || u.id === Number(uid))
+        .filter((u) => !q || u.login.toLowerCase().includes(q) || (u.full_name ?? "").toLowerCase().includes(q))
+        .sort((a, b) => a.id - b.id);
+      const res = paged(found);
+      return json({ ok: true, data: (await res.json()) as GiteaUser[] }, 200, Object.fromEntries(res.headers.entries()));
+    }
+
     // The repositories the user can see, oldest first.
     if (path === "/user/repos" && method === "GET") {
       const mine = [...repos.values()].filter((r) => r.access).sort((a, b) => a.id - b.id);
@@ -257,8 +271,15 @@ export function giteaSimulator(
       if (!repo?.access) return problem(404, "The target couldn't be found.");
       const type = url.searchParams.get("type");
       const state = url.searchParams.get("state") ?? "open";
+      if (!["open", "closed", "all"].includes(state)) return problem(422, `invalid state "${state}"`);
+      if (type !== null && !["issues", "pulls"].includes(type)) return problem(422, `invalid type "${type}"`);
+      // assigned_by: a login; one the server doesn't know is refused.
+      const assignedBy = url.searchParams.get("assigned_by");
+      const assignee = assignedBy === null ? null : [...users.values()].find((u) => u.login === assignedBy);
+      if (assignedBy !== null && !assignee) return problem(404, `user does not exist [name: ${assignedBy}]`);
       const hits = issues
         .filter((i) => i.repoId === repo.id)
+        .filter((i) => !assignee || i.assignees.includes(assignee.id))
         .filter((i) => (type === "issues" ? !i.pr : type === "pulls" ? i.pr : true))
         .filter((i) => state === "all" || i.state === state)
         .filter((i) => i.updated >= sinceMs)

@@ -37,6 +37,8 @@ import {
   componentNames,
   getMyself,
   searchIssues,
+  searchIssuesPage,
+  searchUsers,
   setWatching,
   textFromAdf,
   updateWorklog,
@@ -46,12 +48,13 @@ import {
   type JiraWorklog, fetchCreateFields, type JiraCreateField } from "../../jira/client";
 import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
+import { assigneePage, assigneeToken } from "../core/people";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import { secretOf } from "../core/context";
 import { trimTrailingSlash } from "../core/http";
 import { markdownWarnings } from "../core/richtext/toHtml";
-import type { CallContext, FieldReq, FieldValue, IssueLink, RelatedIssue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
+import type { Assignee, CallContext, FieldReq, FieldValue, IssueLink, RelatedIssue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
 import type { JiraTransitionField } from "../../jira/client";
 
 export const jiraCapabilities: TrackerCapabilities = {
@@ -67,6 +70,8 @@ export const jiraCapabilities: TrackerCapabilities = {
   containers: true,
   // A project's issues by JQL, on a simulator so far (verify: jira-container-feed)
   containerFeed: true,
+  // Someone's issues by JQL (Cloud: accountId, Server/DC: username), on a simulator so far (verify: jira-people)
+  people: true,
   // A new issue has a type, chosen among the project's.
   manage: { assign: false, labels: false, create: true, edit: false, types: true },
   watch: true,
@@ -132,6 +137,12 @@ const optionsSchema = z.strictObject({
 });
 export type JiraOptions = z.infer<typeof optionsSchema>;
 
+/** A JQL string literal: quoted, its quotes and backslashes escaped (a Cloud accountId holds a colon). */
+const jqlString = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
+
+/** Whose issues, in JQL: the person by their id (Cloud accountId, Server/DC username), or none; every one, newest change first. */
+const assigneeJql = (who: Assignee) => `${who.kind === "nobody" ? "assignee is EMPTY" : `assignee = ${jqlString(who.remoteId)}`} ORDER BY updated DESC`;
+
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 /** The most issues one pass of a followed project reads (the follow keeps at most as many per project). */
@@ -192,7 +203,7 @@ export function toRemoteIssue(siteUrl: string, i: JiraSearchedIssue): RemoteIssu
     priority: f.priority?.name ? { id: f.priority.name, name: f.priority.name, rank: null } : null,
     labels: f.labels ?? [],
     components: componentNames(f.components),
-    assignees: f.assignee ? [{ remoteId: f.assignee.accountId ?? f.assignee.name ?? "", name: f.assignee.displayName ?? "" }] : [],
+    assignees: f.assignee ? [{ remoteId: f.assignee.accountId ?? f.assignee.name ?? "", name: f.assignee.displayName ?? "", avatarUrl: f.assignee.avatarUrls?.["48x48"] ?? null }] : [],
     reporter: f.reporter?.displayName ? { remoteId: "", name: f.reporter.displayName } : null,
     due: null,
     estimateSeconds: f.timeestimate ?? null,
@@ -428,6 +439,21 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
   async query(x, jql, limit) {
     const found = await searchIssues(await credsOf(x), jql, limit + 1);
     return { items: found.slice(0, limit).map((i) => toRemoteIssue(x.conn.baseUrl, i)), complete: found.length <= limit };
+  },
+
+  people: {
+    async search(x, text, limit) {
+      const found = await searchUsers(await credsOf(x), text, limit + 1);
+      const server = x.conn.options.deployment === "server";
+      const items = found
+        .map((u) => ({ remoteId: (server ? u.name : u.accountId) ?? "", name: u.displayName ?? u.name ?? "", avatarUrl: u.avatarUrls?.["48x48"] ?? null, ...(server && u.name ? { handle: u.name } : {}) }))
+        .filter((p) => p.remoteId !== "");
+      return { items: items.slice(0, limit), complete: found.length <= limit };
+    },
+    async issuesOf(x, who, page) {
+      const got = await searchIssuesPage(await credsOf(x), assigneeJql(who), assigneePage(who, page));
+      return { items: got.issues.map((i) => toRemoteIssue(x.conn.baseUrl, i)), next: got.next === null ? null : assigneeToken(who, got.next), total: got.total };
+    },
   },
 
   async containers(x) {

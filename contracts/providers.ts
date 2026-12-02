@@ -289,6 +289,12 @@ export const trackerCapabilitiesSchema = z.strictObject({
    * time: first its open ones and those closed lately, then what was created or changed since. Read only.
    */
   containerFeed: z.boolean(),
+  /**
+   * Oversight (the Board's People filter): finding people on the service, and every issue assigned
+   * to one of them, or to nobody, whoever they are, read a page at a time with the connection's own
+   * account (only what it may see). Read only, never kept in the catalogue.
+   */
+  people: z.boolean(),
   /** Managing issues from the app: assignees, labels, new issues, title and body */
   manage: z.object({ assign: z.boolean(), labels: z.boolean(), create: z.boolean(), edit: z.boolean(), types: z.boolean() }),
   /** Setting watching on or off (setting it again is a success) */

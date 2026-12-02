@@ -179,7 +179,7 @@ export type JiraSearchedIssue = {
     priority?: { name?: string };
     labels?: string[];
     components?: { name?: string }[];
-    assignee?: { accountId?: string; name?: string; displayName?: string } | null;
+    assignee?: { accountId?: string; name?: string; displayName?: string; avatarUrls?: Record<string, string> } | null;
     reporter?: { displayName?: string } | null;
     timeestimate?: number | null;
     timespent?: number | null;
@@ -310,6 +310,44 @@ export const componentNames = (c: { name?: string }[] | undefined) => (c ?? []).
 
 const ISSUE_FIELDS =
   "summary,status,project,issuetype,priority,labels,components,assignee,reporter,timeestimate,timespent,duedate,updated,created,statuscategorychangedate";
+
+/** One page of a JQL search, and where the next starts (null: none). Server/DC pages by startAt and says the total; Cloud by token, no total. */
+export async function searchIssuesPage(
+  creds: JiraCredentials,
+  jql: string,
+  page: string | null,
+  pageSize = 100,
+): Promise<{ issues: JiraSearchedIssue[]; next: string | null; total: number | null }> {
+  if (creds.deployment === "server") {
+    const startAt = page === null ? 0 : Number(page);
+    const params = new URLSearchParams({ jql, fields: ISSUE_FIELDS, maxResults: String(pageSize), startAt: String(startAt) });
+    const res = await jiraFetch<{ issues?: JiraSearchedIssue[]; total?: number }>(creds, `${apiBase(creds)}/search?${params.toString()}`);
+    const issues = res.issues ?? [];
+    // Jira may cap maxResults below pageSize: the next page starts after what came back.
+    const after = startAt + issues.length;
+    const total = res.total ?? null;
+    return { issues, next: issues.length > 0 && (total === null || after < total) ? String(after) : null, total };
+  }
+  const params = new URLSearchParams({ jql, fields: ISSUE_FIELDS, maxResults: String(pageSize) });
+  if (page) params.set("nextPageToken", page);
+  const res = await jiraFetch<{ issues?: JiraSearchedIssue[]; nextPageToken?: string; isLast?: boolean }>(creds, `${apiBase(creds)}/search/jql?${params.toString()}`);
+  return { issues: res.issues ?? [], next: res.isLast === false && res.nextPageToken ? res.nextPageToken : null, total: null };
+}
+
+/** A person found on the site: Cloud names them by accountId, Server/DC by username (name). */
+export type JiraUser = { accountId?: string; name?: string; key?: string; displayName?: string; emailAddress?: string; active?: boolean; accountType?: string; avatarUrls?: Record<string, string> };
+
+/**
+ * People whose name, username or e-mail matches the text: Cloud's `/user/search?query=`, Server/DC's
+ * `/user/search?username=` (the same match on the older API). Only active people; on Cloud only
+ * human accounts (apps and customers left out).
+ */
+export async function searchUsers(creds: JiraCredentials, text: string, limit: number): Promise<JiraUser[]> {
+  const params = new URLSearchParams({ maxResults: String(limit) });
+  params.set(creds.deployment === "server" ? "username" : "query", text);
+  const users = await jiraFetch<JiraUser[]>(creds, `${apiBase(creds)}/user/search?${params.toString()}`);
+  return users.filter((u) => u.active !== false && (creds.deployment === "server" || u.accountType === undefined || u.accountType === "atlassian"));
+}
 
 /** Generic JQL search with automatic pagination. */
 export async function searchIssues(

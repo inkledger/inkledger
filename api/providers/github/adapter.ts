@@ -12,6 +12,8 @@ import type { TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { instant, instantFrom } from "@contracts/values";
 import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken, encodePageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
+import { assigneePage, assigneeToken } from "../core/people";
+import { randomUUID } from "node:crypto";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import type { CallContext, RemoteComment, RemoteIssue, RemoteStatus, TrackerProvider } from "../types";
@@ -31,6 +33,8 @@ export const githubCapabilities: TrackerCapabilities = {
   containers: true,
   // A repository's issues, on a simulator so far (verify: github-container-feed)
   containerFeed: true,
+  // Someone's issues by the search API, people by user search; on a simulator so far (verify: github-people)
+  people: true,
   manage: { assign: true, labels: true, create: true, edit: true, types: false },
   // Subscribing goes through notification threads: not yet.
   watch: false,
@@ -213,6 +217,57 @@ async function watchedOutsideFeed(creds: GitHubCreds): Promise<string[]> {
   return [...new Set(watched.filter((r) => r.has_issues !== false && !covered.has(r.full_name)).map((r) => r.full_name))].sort();
 }
 
+/** The search API reads at most this many results of a query, 100 a page (docs: "Search issues and pull requests"). */
+const SEARCH_REACH = 1000;
+const SEARCH_PAGE = 100;
+/** More owner and repository qualifiers than this make a query too long to send: the scope is then applied to the answers. */
+const MAX_SCOPE_TERMS = 150;
+
+/** Where a person's pass is: the login the id was resolved to (once per pass; "" for nobody) and the search page. */
+type PeoplePage = { login: string; page: number; pass: string };
+
+function peoplePageAt(raw: string | null): PeoplePage | null {
+  if (raw === null) return null;
+  try {
+    const t = JSON.parse(raw) as { login?: unknown; page?: unknown; pass?: unknown };
+    if (typeof t.login === "string" && typeof t.pass === "string" && typeof t.page === "number" && Number.isInteger(t.page) && t.page >= 1 && t.page <= SEARCH_REACH / SEARCH_PAGE) return { login: t.login, page: t.page, pass: t.pass };
+  } catch {
+    // refused below
+  }
+  throw new ProviderError("invalidCheckpoint", "GitHub: a page token that is not this adapter's");
+}
+
+/**
+ * What oversight may look into, kept for the pages of one person's pass (its token names the pass): read
+ * once per pass, not once a page. A pass whose reach is gone (a restart, past a few minutes) reads it again.
+ */
+const reachKept = new Map<string, { at: number; value: Promise<{ owners: string[]; repos: string[] }> }>();
+const REACH_TTL_MS = 5 * 60_000;
+function reachOfPass(pass: string, creds: GitHubCreds): Promise<{ owners: string[]; repos: string[] }> {
+  const now = Date.now();
+  for (const [k, v] of reachKept) if (now - v.at >= REACH_TTL_MS) reachKept.delete(k);
+  const hit = reachKept.get(pass);
+  if (hit) return hit.value;
+  const value = reachOf(creds);
+  reachKept.set(pass, { at: now, value });
+  // A failed read is never kept.
+  value.catch(() => reachKept.delete(pass));
+  return value;
+}
+
+/** What oversight may look into: the owners of the repositories the user follows (the feed's), and the watched repositories outside them. Lowercase. */
+async function reachOf(creds: GitHubCreds): Promise<{ owners: string[]; repos: string[] }> {
+  const [me, mine, watched] = await Promise.all([
+    ghOk<GitHubUser>(creds, "/user"),
+    allPages<GitHubRepo>(creds, "/user/repos?affiliation=owner,collaborator,organization_member&per_page=100"),
+    allPages<GitHubRepo>(creds, "/user/subscriptions?per_page=100"),
+  ]);
+  const ownerOf = (full: string) => full.split("/")[0].toLowerCase();
+  const owners = new Set([me.login.toLowerCase(), ...mine.map((r) => ownerOf(r.full_name))]);
+  const repos = new Set(watched.filter((r) => r.has_issues !== false && !owners.has(ownerOf(r.full_name))).map((r) => r.full_name.toLowerCase()));
+  return { owners: [...owners].sort(), repos: [...repos].sort() };
+}
+
 async function patchIssue(x: X, ref: { key: string }, body: Record<string, unknown>) {
   return toRemoteIssue(await ghOk<GitHubIssue>(await tokenCreds(x), issuePath(ref.key), { method: "PATCH", body: JSON.stringify(body) }));
 }
@@ -290,6 +345,50 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
     if (r?.next) return { ...next({ ...at, page: at.page + 1 }), items };
     if (at.repo + 1 < at.repos.length) return { ...next({ ...at, repo: at.repo + 1, page: 1 }), items };
     return { ...done, items };
+  },
+
+  people: {
+    async search(x, text, limit) {
+      // Words only: a qualifier typed in the box (type:org, repos:>5) would change what is asked.
+      const words = text.replace(/[^\p{L}\p{N}\s.@_-]/gu, " ").replace(/\s+/g, " ").trim();
+      if (words === "") return { items: [], complete: true };
+      // type:user leaves organizations out (they can't be assigned). The endpoint finds publicly visible users only.
+      const params = new URLSearchParams({ q: `${words} type:user`, per_page: String(Math.min(100, limit + 1)) });
+      const r = await ghOk<{ items: GitHubUser[]; total_count: number; incomplete_results: boolean }>(await tokenCreds(x), `/search/users?${params.toString()}`);
+      return { items: r.items.slice(0, limit).map(person), complete: !r.incomplete_results && r.items.length <= limit && r.total_count <= limit };
+    },
+
+    async issuesOf(x, who, token) {
+      const creds = await tokenCreds(x);
+      const at = peoplePageAt(assigneePage(who, token));
+      // The id is what an assignee is here; the search says the login.
+      let login = at?.login ?? "";
+      if (who.kind === "person" && !at) {
+        if (!/^\d{1,12}$/.test(who.remoteId)) throw new ProviderError("invalid", `GitHub: not a user id: ${who.remoteId}`);
+        login = (await ghOk<GitHubUser>(creds, `/user/${who.remoteId}`)).login;
+      }
+      const page = at?.page ?? 1;
+      const pass = at?.pass ?? randomUUID();
+      const reach = await reachOfPass(pass, creds);
+      const excluded = new Set(x.conn.options.excludeRepos.map((r) => r.toLowerCase()));
+      const terms = [...reach.owners.map((o) => `user:${o}`), ...reach.repos.map((r) => `repo:${r}`)];
+      // Repeated user: and repo: qualifiers add up (they are OR-ed). Too many to send: the answers are cut to the scope instead.
+      const sent = terms.length <= MAX_SCOPE_TERMS;
+      if (who.kind === "nobody" && !sent) throw new ProviderError("invalid", "GitHub: too many owners to look for unassigned issues in one search");
+      const q = [who.kind === "nobody" ? "no:assignee" : `assignee:${login}`, "is:issue", ...(sent ? terms : [])].join(" ");
+      const params = new URLSearchParams({ q, sort: "updated", order: "desc", per_page: String(SEARCH_PAGE), page: String(page) });
+      const r = await ghOk<{ items: GitHubIssue[]; total_count: number }>(creds, `/search/issues?${params.toString()}`);
+      const owners = new Set(reach.owners);
+      const inReach = (i: GitHubIssue) => {
+        const full = repoOf(i).full.toLowerCase();
+        return !excluded.has(full) && (sent || owners.has(full.split("/")[0]) || reach.repos.includes(full));
+      };
+      const items = r.items.filter((i) => !i.pull_request && inReach(i)).map(toRemoteIssue);
+      // The search reads 1000 results at most, however many there are: total says how many, so a cut shows.
+      const more = r.items.length === SEARCH_PAGE && page * SEARCH_PAGE < Math.min(r.total_count, SEARCH_REACH);
+      const exact = sent && excluded.size === 0;
+      return { items, next: more ? assigneeToken(who, JSON.stringify({ login, page: page + 1, pass } satisfies PeoplePage)) : null, total: exact ? r.total_count : null };
+    },
   },
 
   async containerFeed(x, container, q) {

@@ -45,12 +45,29 @@ const STATUSES = [
   { id: "31", name: "Done", category: "done" as const },
 ];
 
-export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim", o: { statusNames?: Record<string, string>; moreStatuses?: { id: string; name: string; category: "new" | "indeterminate" | "done" }[]; deployment?: "cloud" | "server" } = {}) {
-  const server = o.deployment === "server";
+export function jiraSimulator(
+  site = "https://sim.atlassian.net",
+  me = "acc-sim",
+  o: {
+    statusNames?: Record<string, string>;
+    moreStatuses?: { id: string; name: string; category: "new" | "indeterminate" | "done" }[];
+    /** Server/Data Center (REST v2): people by username (`name`), searches by startAt with a total */
+    deployment?: "cloud" | "server";
+    /** The same as deployment "server" */
+    server?: boolean;
+    /** The most issues a search page gives (Jira caps maxResults on its own too) */
+    pageSize?: number;
+  } = {},
+) {
+  const server = o.deployment === "server" || o.server === true;
   /** Status names as the site shows them (a localized site renames them; ids stay) */
   const named = (s: { id: string; name: string; category: "new" | "indeterminate" | "done" }) => ({ ...s, name: o.statusNames?.[s.id] ?? s.name });
   let statuses = [...STATUSES, ...(o.moreStatuses ?? [])].map(named);
   const issues = new Map<string, Issue>();
+  /** People on the site: id (Cloud accountId, Server username) → display name */
+  const users = new Map<string, string>([[me, "Sim User"]]);
+  const addUser = (id: string, displayName: string) => void users.set(id, displayName);
+  const person = (id: string) => (server ? { name: id, key: id, displayName: users.get(id) ?? id } : { accountId: id, displayName: users.get(id) ?? id, accountType: "atlassian" });
   const worklogs = new Map<string, Worklog>();
   const deleted: { id: string; at: number }[] = [];
   let seq = 100;
@@ -76,7 +93,7 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       priority: { name: i.priority },
       labels: i.labels ?? [],
       components: (i.components ?? []).map((name) => ({ name })),
-      assignee: i.assignee ? { accountId: i.assignee, displayName: i.assignee } : null,
+      assignee: i.assignee ? (server ? { name: i.assignee, displayName: users.get(i.assignee) ?? i.assignee } : { accountId: i.assignee, displayName: users.get(i.assignee) ?? i.assignee }) : null,
       updated: i.updated,
       created: "2026-09-01T10:00:00.000+0000",
       ...relationFields(i),
@@ -143,7 +160,7 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
     const path = url.pathname.replace(server ? /^\/rest\/api\/2/ : /^\/rest\/api\/3/, "");
     let m: RegExpExecArray | null;
 
-    if (path === "/myself") return json({ accountId: me, displayName: "Sim User", emailAddress: "sim@example.com" });
+    if (path === "/myself") return json({ ...person(me), emailAddress: "sim@example.com" });
     if (path === "/field" && method === "GET") return json(server ? FIELDS : FIELDS.slice(0, 1));
     // Server pages a search by startAt and says the total; Cloud by a token.
     const answer = (list: Issue[]) => {
@@ -152,6 +169,30 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
       const max = Number(url.searchParams.get("maxResults") ?? 50);
       return json({ startAt, maxResults: max, total: list.length, issues: list.slice(startAt, startAt + max).map(view) });
     };
+    if (path === "/user/search" && method === "GET") {
+      // Cloud asks with `query`, Server/DC with `username` (required there); name or id, any part.
+      const text = url.searchParams.get(server ? "username" : "query");
+      if (text === null) return json({ errorMessages: [`The parameter '${server ? "username" : "query"}' is required`] }, 400);
+      const max = Number(url.searchParams.get("maxResults") ?? 50);
+      const t = text.toLowerCase();
+      return json([...users].filter(([id, name]) => id.toLowerCase().includes(t) || name.toLowerCase().includes(t)).slice(0, max).map(([id]) => ({ ...person(id), active: true })));
+    }
+    // Someone's issues, or nobody's: `assignee = "<id>"` (quotes escaped) or `assignee is EMPTY`, newest change first, by pages.
+    const jqlOf = url.searchParams.get("jql") ?? "";
+    const whose = /^assignee = "((?:[^"\\]|\\.)*)" ORDER BY updated DESC$/.exec(jqlOf);
+    const nobody = /^assignee is EMPTY ORDER BY updated DESC$/.test(jqlOf);
+    if ((whose || nobody) && path === (server ? "/search" : "/search/jql")) {
+      const id = whose?.[1].replace(/\\(.)/g, "$1");
+      const list = [...issues.values()].filter((i) => (nobody ? i.assignee === null : i.assignee === id)).sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated) || Number(b.id) - Number(a.id));
+      const size = Math.min(Number(url.searchParams.get("maxResults") ?? 50), o.pageSize ?? 100);
+      if (server) {
+        const startAt = Number(url.searchParams.get("startAt") ?? 0);
+        return json({ startAt, maxResults: size, total: list.length, issues: list.slice(startAt, startAt + size).map(view) });
+      }
+      const from = Number(url.searchParams.get("nextPageToken") ?? 0);
+      const more = from + size < list.length;
+      return json({ issues: list.slice(from, from + size).map(view), isLast: !more, ...(more ? { nextPageToken: String(from + size) } : {}) });
+    }
     if (path === (server ? "/search" : "/search/jql")) {
       const jql = url.searchParams.get("jql") ?? "";
       // An epic's issues: Cloud by parent (sub-tasks too), Server by the Epic Link field's id.
@@ -298,5 +339,5 @@ export function jiraSimulator(site = "https://sim.atlassian.net", me = "acc-sim"
     },
   };
 
-  return { site, me, add, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow };
+  return { site, me, add, addUser, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow };
 }

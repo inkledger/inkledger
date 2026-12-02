@@ -52,6 +52,8 @@ export function gitlabSimulator(
   const selfHosted = new URL(apiBase).hostname !== "gitlab.com";
   const users = new Map<number, GitLabUser>([[me.id, me]]);
   users.set(78, { id: 78, username: "anna.b", name: "Anna Bianchi", avatar_url: selfHosted ? "/uploads/-/system/user/avatar/78/avatar.png" : "https://secure.gravatar.com/avatar/78" });
+  /** Users whose account is blocked: left out of a search for active ones. */
+  const blocked = new Set<number>();
   const projects = new Map<number, SimProject>();
   const issues: SimIssue[] = [];
   const timelogs: SimTimelog[] = [];
@@ -316,6 +318,16 @@ export function gitlabSimulator(
       return paged(list, shown);
     }
 
+    // Users by a part of their username or name; only the active ones when asked (active=true).
+    if (path === "/users" && method === "GET") {
+      const search = (url.searchParams.get("search") ?? "").toLowerCase();
+      const found = [...users.values()]
+        .filter((u) => !search || u.username.toLowerCase().includes(search) || (u.name ?? "").toLowerCase().includes(search))
+        .filter((u) => !blocked.has(u.id) || url.searchParams.get("active") !== "true")
+        .sort((a, b) => a.id - b.id);
+      return paged(found, (u) => ({ id: u.id, username: u.username, name: u.name, state: blocked.has(u.id) ? "blocked" : "active", avatar_url: u.avatar_url ?? null }));
+    }
+
     // The projects the user is a member of (those it can reach), oldest first.
     if (path === "/projects" && method === "GET") {
       const mine = [...projects.values()].filter((p) => p.access).sort((a, b) => a.id - b.id);
@@ -331,8 +343,12 @@ export function gitlabSimulator(
       if (!["opened", "closed", "all"].includes(wanted)) return json({ error: "state does not have a valid value" }, 400);
       const after = url.searchParams.get("updated_after");
       const dir = url.searchParams.get("sort") === "desc" ? -1 : 1;
+      // assignee_id: a user's id, None (nobody) or Any; anything else is refused.
+      const assignee = url.searchParams.get("assignee_id");
+      if (assignee !== null && !/^(\d+|None|Any)$/.test(assignee)) return json({ error: "assignee_id is invalid" }, 400);
       const list = issues
         .filter((i) => i.projectId === p.id)
+        .filter((i) => (assignee === null ? true : assignee === "None" ? i.assignees.length === 0 : assignee === "Any" ? i.assignees.length > 0 : i.assignees.includes(Number(assignee))))
         .filter((i) => wanted === "all" || i.state === wanted)
         .filter((i) => !after || i.updated >= Date.parse(after))
         .sort((a, b) => dir * (a.updated - b.updated || a.id - b.id));
@@ -491,6 +507,7 @@ export function gitlabSimulator(
     token,
     me,
     users,
+    blocked,
     projects,
     issues,
     timelogs,

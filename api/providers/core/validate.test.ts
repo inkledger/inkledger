@@ -38,4 +38,18 @@ describe("provider contract", () => {
     const probe = await base.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
     expect(trackerProbeExceeds(base.capabilities, { ...probe, capabilities: { ...probe.capabilities, relations: true } })).toContain("relations");
   });
+
+  it("people (oversight) is declared with both its reads, and a probe never claims it when its provider lacks it", async () => {
+    const base = fakeTracker();
+    expect(base.capabilities.people).toBe(false);
+    const declaredOnly = { ...base, capabilities: { ...base.capabilities, people: true } };
+    expect(providerProblems(declaredOnly)).toContain("people is declared but not implemented");
+    const half = { ...declaredOnly, people: { search: async () => ({ items: [], complete: true }) } };
+    expect(providerProblems(half)).toContain("people.issuesOf is declared but not implemented");
+    const undeclared = { ...base, people: { search: async () => ({ items: [], complete: true }), issuesOf: async () => ({ items: [], next: null, total: 0 }) } };
+    expect(providerProblems(undeclared)).toContain("people is implemented but not declared");
+    const { trackerProbeExceeds } = await import("./validate");
+    const probe = await base.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
+    expect(trackerProbeExceeds(base.capabilities, { ...probe, capabilities: { ...probe.capabilities, people: true } })).toContain("people");
+  });
 });

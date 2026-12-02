@@ -19,6 +19,7 @@ import { utcDayOf } from "../core/time";
 import { pathUnderSite, FAN_OUT } from "../core/http";
 import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
+import { assigneePage, assigneeToken } from "../core/people";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import {
@@ -76,6 +77,8 @@ export const gitlabCapabilities: TrackerCapabilities = {
   containers: true,
   // A project's issues, on a simulator so far (verify: gitlab-container-feed)
   containerFeed: true,
+  // Someone's issues project by project (the instance-wide list is refused on GitLab.com), people by user search; on a simulator so far (verify: gitlab-people)
+  people: true,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
@@ -156,6 +159,24 @@ type TimelogPageAt = { after: string | null; from: string; to: string; username:
 
 /** Where a followed project's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
 type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
+/** Where a person's walk is: the page of the user's projects, the project in it, the page of its issues. */
+type PeopleAt = { rp: number; ri: number; ip: number };
+/** Projects asked for at a time, and the most calls one page of someone's issues makes while looking for one that has some. */
+const PEOPLE_PROJECTS = 50;
+const PEOPLE_READS = 20;
+
+function peopleAt(raw: string | null): PeopleAt | null {
+  if (raw === null) return null;
+  try {
+    const t = JSON.parse(raw) as Partial<PeopleAt>;
+    const ok = (n: unknown, min: number): n is number => typeof n === "number" && Number.isInteger(n) && n >= min && n < 1_000_000;
+    if (ok(t.rp, 1) && ok(t.ri, 0) && ok(t.ip, 1)) return { rp: t.rp, ri: t.ri, ip: t.ip };
+  } catch {
+    // refused below
+  }
+  throw new ProviderError("invalidCheckpoint", "GitLab: a page token that is not this adapter's");
+}
+
 type GitLabProject = { id: number; path_with_namespace: string; name: string; avatar_url?: string | null; namespace?: { full_path?: string } | null };
 
 /** Overlap read again at each pass: updates may land after the clock that stamps them. */
@@ -540,6 +561,53 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
     const c = await credsOf(x);
     const rows = await glPages<GitLabProject>(c, "/projects?membership=true&simple=true&archived=false&order_by=id&sort=asc", 20);
     return rows.map((p) => ({ remoteId: String(p.id), key: p.path_with_namespace, name: p.name, kind: "project" as const, avatarUrl: p.avatar_url ?? null, group: p.namespace?.full_path ?? p.path_with_namespace.split("/").slice(0, -1).join("/") }));
+  },
+
+  people: {
+    async search(x, text, limit) {
+      const words = text.trim();
+      if (words === "") return { items: [], complete: true };
+      const params = new URLSearchParams({ search: words, active: "true", per_page: String(Math.min(100, limit + 1)) });
+      const found = await glOk<GitLabUser[]>(await credsOf(x), `/users?${params.toString()}`);
+      const web = webBaseOf(x.conn.baseUrl);
+      return { items: found.slice(0, limit).map((u) => person(web, u)), complete: found.length <= limit };
+    },
+
+    async issuesOf(x, who, token) {
+      const c = await credsOf(x);
+      const shape = shapeOf(x);
+      // GitLab.com refuses the instance-wide list of someone else's issues (scope=all, 400): the projects the user is a member
+      // of are read one after the other, the position in them carried by the token.
+      if (who.kind === "person" && !/^\d{1,12}$/.test(who.remoteId)) throw new ProviderError("invalid", `GitLab: not a user id: ${who.remoteId}`);
+      const assignee = who.kind === "nobody" ? "None" : who.remoteId;
+      let at = peopleAt(assigneePage(who, token)) ?? { rp: 1, ri: 0, ip: 1 };
+      let projects = null as { page: number; rows: GitLabProject[]; more: boolean } | null;
+      for (let reads = 0; reads < PEOPLE_READS; reads++) {
+        if (projects?.page !== at.rp) {
+          const r: Awaited<ReturnType<typeof gl<GitLabProject[]>>> = await gl<GitLabProject[]>(c, `/projects?${new URLSearchParams({ membership: "true", simple: "true", archived: "false", order_by: "id", sort: "asc", per_page: String(PEOPLE_PROJECTS), page: String(at.rp) }).toString()}`);
+          projects = { page: at.rp, rows: r?.data ?? [], more: !!r?.next };
+        }
+        const project = projects.rows[at.ri];
+        if (!project) {
+          if (!projects.more) return { items: [], next: null, total: null };
+          at = { rp: at.rp + 1, ri: 0, ip: 1 };
+          continue;
+        }
+        const params = new URLSearchParams({ assignee_id: assignee, state: "all", order_by: "updated_at", sort: "desc", per_page: "100", page: String(at.ip) });
+        // Issues switched off in a project answer 403: nothing to list there.
+        const r: Awaited<ReturnType<typeof gl<GitLabIssue[]>>> = await gl<GitLabIssue[]>(c, `/projects/${project.id}/issues?${params.toString()}`, { missingIsNull: true }).catch((e: unknown) => {
+          if (e instanceof ProviderError && e.kind === "forbidden") return null;
+          throw e;
+        });
+        const items = (r?.data ?? []).map((i) => toRemoteIssue(shape, i));
+        const after: PeopleAt = r?.next ? { ...at, ip: at.ip + 1 } : { rp: at.rp, ri: at.ri + 1, ip: 1 };
+        const finished = !r?.next && at.ri + 1 >= projects.rows.length && !projects.more;
+        if (items.length > 0 || finished) return { items, next: finished ? null : assigneeToken(who, JSON.stringify(after)), total: null };
+        at = after;
+      }
+      // A long run of projects with nothing of theirs: an empty page, the walk goes on from here.
+      return { items: [], next: assigneeToken(who, JSON.stringify(at)), total: null };
+    },
   },
 
   async containerFeed(x, container, q) {

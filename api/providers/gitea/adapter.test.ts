@@ -43,13 +43,25 @@ function simulated(options: GiteaSimOptions = {}, token = "gt_test") {
   return { sim, conn, b: bindTracker(giteaProvider, conn) };
 }
 
+const ANNA = { id: 21, login: "anna.b", full_name: "Anna Bianchi" };
+
 trackerConformance("gitea (simulated)", async () => {
   const { conn, sim } = simulated();
+  sim.user(ANNA);
+  const open = sim.add("acme/web", "Anna's open one", { assignees: [ANNA.id] });
+  const shut = sim.add("acme/api", "Anna's closed one", { assignees: [ANNA.id], state: "closed" });
   // Closed by someone: one now, one long before a feed's first read looks.
   const lately = sim.add("acme/web", "Closed today", { assignee: null, state: "closed" });
   const longAgo = sim.add("acme/web", "Closed long ago", { assignee: null, state: "closed" });
   Object.assign(longAgo, { closed: NOW - 60 * DAY, updated: NOW - 60 * DAY });
-  return { provider: giteaProvider, conn, key: "acme/web#1", writable: true, url: "https://git.example.com/acme/web/issues/1", feed: { closedLately: `acme/web#${lately.number}`, closedLongAgo: `acme/web#${longAgo.number}` } };
+  return {
+    provider: giteaProvider,
+    conn,
+    key: "acme/web#1",
+    writable: true,
+    url: "https://git.example.com/acme/web/issues/1", feed: { closedLately: `acme/web#${lately.number}`, closedLongAgo: `acme/web#${longAgo.number}` },
+    people: { other: { remoteId: String(ANNA.id), search: "bianchi", keys: [sim.key(open), sim.key(shut)] } },
+  };
 });
 
 describe("gitea: following a repository", () => {
@@ -456,4 +468,131 @@ statusHistoryConformance("gitea (simulated)", async () => {
   const { sim, b } = simulated();
   const i = sim.issues[0];
   return { b, ref: ref("acme/web#1"), moveTwice: () => (sim.outside.close(i), sim.outside.reopen(i)), alsoStatuses: ["open", "closed"] };
+});
+
+describe("gitea: people (oversight)", () => {
+  const anna = { kind: "person" as const, remoteId: String(ANNA.id) };
+  const world = (options: GiteaSimOptions = {}) => {
+    const s = simulated(options);
+    s.sim.user(ANNA);
+    return { ...s, ro: bindTracker(giteaProvider, { ...s.conn, writable: false }) };
+  };
+  type Ro = ReturnType<typeof world>["ro"];
+  type Page = Awaited<ReturnType<NonNullable<Ro["people"]>["issuesOf"]>>;
+  async function readAll(ro: Ro, who: Parameters<NonNullable<Ro["people"]>["issuesOf"]>[1]) {
+    const items: Page["items"] = [];
+    let pages = 0;
+    for (let page: string | null = null; ; ) {
+      const got: Page = await ro.people!.issuesOf(meta(), who, page);
+      items.push(...got.items);
+      pages++;
+      expect(got.total).toBeNull();
+      if (got.next === null) return { items, pages };
+      page = got.next;
+    }
+  }
+
+  it("finds someone's issues by their id: open and closed, in every repository, no pull requests, never mine", async () => {
+    const { sim, ro } = world();
+    sim.add("acme/web", "Anna's", { assignees: [ANNA.id] });
+    sim.add("acme/web", "Anna's pull request", { assignees: [ANNA.id], pr: true });
+    sim.add("acme/api", "Anna's shipped", { assignees: [ANNA.id], state: "closed" });
+    sim.add("acme/api", "Shared", { assignees: [ANNA.id, sim.me.id] });
+    const { items } = await readAll(ro, anna);
+    expect(items.map((i) => i.title).sort()).toEqual(["Anna's", "Anna's shipped", "Shared"]);
+    expect(items.find((i) => i.title === "Anna's shipped")?.status.category).toBe("done");
+    expect(items.every((i) => i.assignees.some((a) => a.remoteId === anna.remoteId))).toBe(true);
+  });
+
+  it("asks the server by login, one repository at a time, and only reads", async () => {
+    const { sim, ro } = world();
+    sim.add("acme/web", "Anna's", { assignees: [ANNA.id] });
+    await readAll(ro, anna);
+    const asked = sim.requests.filter((r) => r.path.endsWith("/issues") && r.search.includes("assigned_by"));
+    expect(asked.length).toBeGreaterThan(0);
+    for (const r of asked) {
+      const p = new URLSearchParams(r.search);
+      expect([p.get("assigned_by"), p.get("state"), p.get("type")]).toEqual(["anna.b", "all", "issues"]);
+    }
+    expect(sim.requests.every((r) => r.method === "GET")).toBe(true);
+  });
+
+  it("leaves out the repositories the connection excludes, and the ones the user can't see", async () => {
+    const { sim, conn } = world();
+    sim.add("acme/web", "Kept", { assignees: [ANNA.id] });
+    sim.add("acme/api", "Left out", { assignees: [ANNA.id] });
+    sim.add("private/x", "Out of sight", { assignees: [ANNA.id] });
+    sim.outside.revokeAccess("private/x");
+    const ro = bindTracker(giteaProvider, { ...conn, writable: false, options: { excludeRepos: ["acme/api"] } });
+    expect((await readAll(ro, anna)).items.map((i) => i.title)).toEqual(["Kept"]);
+  });
+
+  it("reads every page of more than a page of issues and more than a page of repositories, once each", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 130; n++) sim.add("acme/big", `Anna ${n}`, { assignees: [ANNA.id], state: n % 4 === 0 ? "closed" : "open" });
+    for (let n = 0; n < 120; n++) sim.add(`teams/p${n}`, `Elsewhere ${n}`, { assignees: n % 6 === 0 ? [ANNA.id] : [] });
+    const { items, pages } = await readAll(ro, anna);
+    const expected = 130 + 20;
+    expect(items).toHaveLength(expected);
+    expect(new Set(items.map((i) => i.remoteId)).size).toBe(expected);
+    expect(pages).toBeGreaterThan(3);
+  });
+
+  it("follows a smaller page ceiling of the server", async () => {
+    const { sim, ro } = world({ maxLimit: 10 });
+    for (let n = 0; n < 35; n++) sim.add("acme/big", `Anna ${n}`, { assignees: [ANNA.id] });
+    const { items } = await readAll(ro, anna);
+    expect(items).toHaveLength(35);
+    expect(new Set(items.map((i) => i.remoteId)).size).toBe(35);
+  });
+
+  it("finds the issues of nobody by reading the repositories and keeping the unassigned, open and closed", async () => {
+    const { sim, ro } = world();
+    sim.add("acme/web", "Nobody's closed", { assignee: null, state: "closed" });
+    for (let n = 0; n < 60; n++) sim.add("acme/big", `Nobody's ${n}`, { assignee: null });
+    sim.add("acme/big", "Nobody's pull request", { assignee: null, pr: true });
+    const { items } = await readAll(ro, { kind: "nobody" });
+    expect(items.every((i) => i.assignees.length === 0)).toBe(true);
+    const titles = items.map((i) => i.title);
+    expect(titles).toContain("Nobody's closed");
+    expect(titles).toContain("Someone else's");
+    expect(titles).not.toContain("Nobody's pull request");
+    expect(titles.filter((t) => t.startsWith("Nobody's ") && /\d$/.test(t))).toHaveLength(60);
+    expect(new Set(items.map((i) => i.remoteId)).size).toBe(items.length);
+  });
+
+  it("refuses a page token of another assignee, or a made-up one", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 60; n++) sim.add("acme/big", `Anna ${n}`, { assignees: [ANNA.id] });
+    const first = await ro.people!.issuesOf(meta(), anna, null);
+    expect(first.next).not.toBeNull();
+    for (const other of [{ kind: "nobody" as const }, { kind: "person" as const, remoteId: String(sim.me.id) }]) {
+      expect(await kindOf(ro.people!.issuesOf(meta(), other, first.next))).toBe("invalidCheckpoint");
+    }
+    expect(await kindOf(ro.people!.issuesOf(meta(), anna, "garbage"))).toBe("invalidCheckpoint");
+  });
+
+  it("refuses what is not a user id, and a user that isn't there", async () => {
+    const { ro } = world();
+    expect(await kindOf(ro.people!.issuesOf(meta(), { kind: "person", remoteId: "anna.b" }, null))).toBe("invalid");
+    expect(await kindOf(ro.people!.issuesOf(meta(), { kind: "person", remoteId: "999" }, null))).toBe("notFound");
+  });
+
+  it("finds people by a part of their login or name, as ids", async () => {
+    const { ro } = world();
+    for (const text of ["anna", "ANNA.B", "bianc", "Anna Bianchi"]) {
+      const found = await ro.people!.search(meta(), text.split(" ")[0], 10);
+      expect(found.items.map((p) => [p.remoteId, p.handle]), text).toEqual([[String(ANNA.id), "anna.b"]]);
+    }
+    expect((await ro.people!.search(meta(), "nobody-here", 10)).items).toEqual([]);
+    expect((await ro.people!.search(meta(), " ", 10)).items).toEqual([]);
+  });
+
+  it("says when a search has more people than asked for", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 5; n++) sim.user({ id: 300 + n, login: `team${n}`, full_name: `Team ${n}` });
+    const found = await ro.people!.search(meta(), "team", 3);
+    expect(found.items).toHaveLength(3);
+    expect(found.complete).toBe(false);
+  });
 });

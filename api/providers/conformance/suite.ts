@@ -58,6 +58,11 @@ type TrackerSetup<T extends TrackerType, O> = {
   url?: string;
   /** Issues of that issue's container closed lately and long ago (the feed's first read takes only the first), where the service can show them */
   feed?: { closedLately?: string; closedLongAgo?: string };
+  /**
+   * Someone else on the service with issues of their own (oversight, where capabilities.people): their
+   * id, a word of their name or login to search them by, and keys of theirs, one closed where it can be.
+   */
+  people?: { other: { remoteId: string; search: string; keys: string[] } };
 };
 
 export function trackerConformance<T extends TrackerType, O>(name: string, setup: () => Promise<TrackerSetup<T, O>>) {
@@ -159,6 +164,41 @@ export function trackerConformance<T extends TrackerType, O>(name: string, setup
         const mine = (await readPass((q) => b.listChanged(meta(), q), null)).checkpoint;
         expect(await kindOf(ro.containerFeed!(meta(), container, { since: mine, page: null })), "an issues checkpoint on the follow stream").toBe("invalidCheckpoint");
       }
+    });
+
+    it("finds people, and every issue of someone else, read only: theirs only, open and closed, never mine", async () => {
+      const { b, key, conn, provider, people } = await bound();
+      if (!b.capabilities.people) {
+        expect(b.people).toBeUndefined();
+        return;
+      }
+      if (!people) throw new Error("a provider with people needs someone else to look for (setup.people)");
+      // Bound without writes: a read that tried one would fail.
+      const ro = bindTracker(provider, { ...conn, writable: false });
+      const found = await ro.people!.search(meta(), people.other.search, 20);
+      expect(found.items.map((p) => p.remoteId)).toContain(people.other.remoteId);
+      const who = { kind: "person" as const, remoteId: people.other.remoteId };
+      const all: RemoteIssue[] = [];
+      const tokens = new Set<string>();
+      for (let page: string | null = null; ; ) {
+        const got = await ro.people!.issuesOf(meta(), who, page);
+        all.push(...got.items);
+        if (got.next === null) break;
+        expect(tokens.has(got.next), "a page token twice").toBe(false);
+        tokens.add(got.next);
+        page = got.next;
+      }
+      const keys = all.map((i) => i.key);
+      for (const k of people.other.keys) expect(keys).toContain(k);
+      expect(keys, "mine not among theirs").not.toContain(key);
+      expect(new Set(all.map((i) => i.remoteId)).size, "no issue twice").toBe(all.length);
+      for (const i of all) {
+        expect(i.assignees.map((a) => a.remoteId)).toContain(people.other.remoteId);
+        expect(STATUS_CATEGORIES).toContain(i.status.category);
+      }
+      // Nobody's: answered too (maybe none), never an assigned one.
+      const nobody = await ro.people!.issuesOf(meta(), { kind: "nobody" }, null);
+      for (const i of nobody.items) expect(i.assignees).toEqual([]);
     });
 
     it("finds an issue by reference, by key and by link; none for an unknown key", async () => {

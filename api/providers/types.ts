@@ -492,6 +492,15 @@ export function publicConversionWarning(
 /** Something listed up to a limit: complete false when the service had more (enough for pickers, not for syncing catalogues). */
 export type Limited<T> = { items: T[]; complete: boolean };
 
+/** Whose issues (oversight): a person, by their id on the service (Jira Server's username, Cloud's accountId, a GitHub login…), or nobody. */
+export type Assignee = { kind: "person"; remoteId: string } | { kind: "nobody" };
+
+/**
+ * One page of the issues of an assignee, open and closed, most recently changed first. `next`: the
+ * token of the page after (null on the last); `total`: how many there are in all, when the service says.
+ */
+export type AssigneePage = { items: RemoteIssue[]; next: string | null; total: number | null };
+
 /** An entry of a small catalogue (activities). */
 export type CatalogItem = { id: string; name: string };
 
@@ -757,6 +766,29 @@ export interface TrackerProvider<
     container: ContainerHint,
     q: PageQuery
   ): Promise<Page<RemoteIssue, ReportedIssueGone>>;
+
+  /**
+   * Present when capabilities.people (oversight). Reads only, never writes to the service (it runs on
+   * read-only connections too), and only what the connection's own account may see.
+   */
+  people?: {
+    /** People on the service whose name, login or e-mail matches the text (at most `limit`) */
+    search(
+      x: CallContext<T, O>,
+      text: string,
+      limit: number
+    ): Promise<Limited<RemotePerson>>;
+    /**
+     * Every issue assigned to `who` (open and closed: never only open ones), a page at a time from
+     * `page` (null: the first). Each item's assignees include the person (nobody: has none); a
+     * page token belongs to this assignee only.
+     */
+    issuesOf(
+      x: CallContext<T, O>,
+      who: Assignee,
+      page: string | null
+    ): Promise<AssigneePage>;
+  };
 
   /** Present as capabilities.manage says. Each change gives the issue back as it now is (null: read it again). */
   manage?: {
@@ -1027,6 +1059,7 @@ export type TrackerShape = {
   description?: Op;
   containers?: Op;
   containerFeed?: Op;
+  people?: { search?: Op; issuesOf?: Op };
   manage?: {
     assignable?: Op;
     assign?: Op;

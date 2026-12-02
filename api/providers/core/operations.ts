@@ -19,6 +19,7 @@ export const TRACKER_GROUPS = {
   timeCounter: ["read", "increment", "decrement"],
   comments: ["list", "add"],
   manage: ["assignable", "assign", "labelOptions", "setLabels", "create", "edit", "createTypes", "createFields"],
+  people: ["search", "issuesOf"],
 } as const;
 
 export const SINK_REQUIRED = ["parseOptions", "verify", "probe"] as const;

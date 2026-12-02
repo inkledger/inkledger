@@ -44,6 +44,7 @@ export const shortcutCapabilities: TrackerCapabilities = {
   containers: false,
   // Following a project: not yet (verify: shortcut-container-feed)
   containerFeed: false,
+  people: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: true,
   inbox: false,

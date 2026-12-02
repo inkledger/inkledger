@@ -18,6 +18,7 @@ import { PROVIDER_NAMES } from "@contracts/providerNames";
 import type { ProviderType } from "@contracts/providers";
 import {
   checkActiveSources,
+  checkAssigneePage,
   checkEntryPage,
   checkFeedPage,
   checkFind,
@@ -28,6 +29,8 @@ import {
 import { sinkProbeExceeds, trackerProbeExceeds } from "./validate";
 import { publicConversionWarning } from "../types";
 import type {
+  Assignee,
+  AssigneePage,
   CallContext,
   ContainerHint,
   RemoteIssue,
@@ -131,6 +134,8 @@ function checker<T extends TrackerType, O>(
           args[1] as PageQuery,
           r as Page<RemoteIssue, ReportedIssueGone>
         );
+    case "people.issuesOf":
+      return r => checkAssigneePage(args[0] as Assignee, r as AssigneePage);
     case "findIssue":
       return r => checkFind(r as FindResult);
     case "probe":

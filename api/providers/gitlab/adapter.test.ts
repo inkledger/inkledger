@@ -49,7 +49,15 @@ trackerConformance("gitlab (simulated)", async () => {
   const longAgo = sim.add("acme/web", "Closed long ago", { assignee: 78 });
   const old = Date.now() - 60 * 86_400_000;
   Object.assign(longAgo, { state: "closed", closed: old, updated: old });
-  return { provider: gitlabProvider, conn, key: "acme/web#1", writable: true, url: "https://gitlab.com/acme/web/-/issues/1", feed: { closedLately: `acme/web#${lately.iid}`, closedLongAgo: `acme/web#${longAgo.iid}` } };
+  return {
+    provider: gitlabProvider,
+    conn,
+    key: "acme/web#1",
+    writable: true,
+    url: "https://gitlab.com/acme/web/-/issues/1",
+    feed: { closedLately: `acme/web#${lately.iid}`, closedLongAgo: `acme/web#${longAgo.iid}` },
+    people: { other: { remoteId: "78", search: "anna", keys: [sim.keyOf(sim.issues[3]), sim.keyOf(lately), sim.keyOf(longAgo)] } },
+  };
 });
 
 describe("gitlab: following a project", () => {
@@ -75,7 +83,14 @@ describe("gitlab: following a project", () => {
 trackerConformance("gitlab (simulated, scoped label workflow)", async () => {
   const { conn, sim } = simulated({ options: WORKFLOW });
   sim.outside.label(sim.issues[0], "workflow::todo");
-  return { provider: gitlabProvider, conn, key: "acme/web#1", writable: true, url: "https://gitlab.com/acme/web/-/issues/1" };
+  return {
+    provider: gitlabProvider,
+    conn,
+    key: "acme/web#1",
+    writable: true,
+    url: "https://gitlab.com/acme/web/-/issues/1",
+    people: { other: { remoteId: "78", search: "bianchi", keys: [sim.keyOf(sim.issues[3])] } },
+  };
 });
 
 const meta = () => ({ signal: new AbortController().signal, correlationId: "t" });
@@ -806,5 +821,107 @@ describe("gitlab, pages", () => {
     page = 0;
     fetchMock.mockImplementation(async () => new Response("[1]", { headers: { "Content-Type": "application/json", link: '<https://evil.example/elsewhere?page=2>; rel="next"' } }));
     await expect(glPages({ apiBase: "https://gitlab.example.com/api/v4", token: "glpat" }, "/issues")).rejects.toMatchObject({ name: "ProviderError", kind: "incompatible" });
+  });
+});
+
+describe("gitlab: people (oversight)", () => {
+  const anna = { kind: "person" as const, remoteId: "78" };
+  type Page = Awaited<ReturnType<NonNullable<ReturnType<typeof simulated>["b"]["people"]>["issuesOf"]>>;
+  const world = () => {
+    const s = simulated();
+    return { ...s, ro: bindTracker(gitlabProvider, { ...s.conn, writable: false }) };
+  };
+  async function readAll(ro: ReturnType<typeof world>["ro"], who: Parameters<NonNullable<typeof ro.people>["issuesOf"]>[1]) {
+    const items: Page["items"] = [];
+    let pages = 0;
+    for (let page: string | null = null; ; ) {
+      const got: Page = await ro.people!.issuesOf(meta(), who, page);
+      items.push(...got.items);
+      pages++;
+      if (got.next === null) return { items, pages };
+      page = got.next;
+    }
+  }
+
+  it("finds someone's issues by their id: open and closed, in every project of the user, never mine", async () => {
+    const { sim, ro } = world();
+    const done = sim.add("acme/platform/api", "Anna's finished", { assignee: 78 });
+    sim.outside.close(done);
+    const { items } = await readAll(ro, anna);
+    expect(items.map((i) => i.title).sort()).toEqual(["Anna's", "Anna's finished", "Delegated"]);
+    expect(items.find((i) => i.title === "Anna's finished")?.status.category).toBe("done");
+    expect(items.every((i) => i.assignees.some((a) => a.remoteId === "78"))).toBe(true);
+  });
+
+  it("newest change first within a project, every project read, each call a read", async () => {
+    const { sim, ro } = world();
+    const old = sim.issues.find((i) => i.title === "Anna's")!;
+    sim.outside.comment(old, "bump");
+    const { items } = await readAll(ro, anna);
+    expect(items.map((i) => i.title)).toEqual(["Anna's", "Delegated"]);
+  });
+
+  it("does not look into projects the user can't see", async () => {
+    const { sim, ro } = world();
+    sim.add("secret/stuff", "Anna's secret", { assignee: 78 });
+    sim.outside.access("secret/stuff", false);
+    expect((await readAll(ro, anna)).items.map((i) => i.title)).not.toContain("Anna's secret");
+  });
+
+  it("reads every page of more than a hundred issues and more than a page of projects, once each", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 230; n++) sim.add("acme/big", `Anna ${n}`, { assignee: 78 });
+    // Projects past the first page of 50, one issue each, and many with none.
+    for (let n = 0; n < 120; n++) sim.add(`teams/p${n}`, `Elsewhere ${n}`, { assignee: n % 7 === 0 ? 78 : null });
+    const { items } = await readAll(ro, anna);
+    const expected = 2 + 230 + Math.ceil(120 / 7);
+    expect(items).toHaveLength(expected);
+    expect(new Set(items.map((i) => i.remoteId)).size).toBe(expected);
+  });
+
+  it("finds the issues of nobody, open and closed, and only those", async () => {
+    const { sim, ro } = world();
+    const shut = sim.add("acme/web", "Nobody's closed", { assignee: null });
+    sim.outside.close(shut);
+    sim.add("acme/web", "Nobody's open", { assignee: null });
+    const { items } = await readAll(ro, { kind: "nobody" });
+    expect(items.map((i) => i.title).sort()).toEqual(["Nobody's closed", "Nobody's open"]);
+  });
+
+  it("refuses a page token of another assignee, or a made-up one", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 120; n++) sim.add("acme/big", `Anna ${n}`, { assignee: 78 });
+    const first = await ro.people!.issuesOf(meta(), anna, null);
+    expect(first.next).not.toBeNull();
+    for (const other of [{ kind: "nobody" as const }, { kind: "person" as const, remoteId: String(sim.me.id) }]) {
+      await expect(ro.people!.issuesOf(meta(), other, first.next)).rejects.toMatchObject({ kind: "invalidCheckpoint" });
+    }
+    await expect(ro.people!.issuesOf(meta(), anna, "garbage")).rejects.toMatchObject({ kind: "invalidCheckpoint" });
+  });
+
+  it("refuses what is not a user id", async () => {
+    const { ro } = world();
+    await expect(ro.people!.issuesOf(meta(), { kind: "person", remoteId: "anna.b" }, null)).rejects.toMatchObject({ kind: "invalid" });
+  });
+
+  it("finds people by a part of their username or name, as ids; blocked accounts are left out", async () => {
+    const { sim, ro } = world();
+    for (const text of ["anna", "ANNA.B", "bianc", "Anna Bianchi"]) {
+      const found = await ro.people!.search(meta(), text, 10);
+      expect(found.items.map((p) => [p.remoteId, p.handle]), text).toEqual([["78", "anna.b"]]);
+    }
+    sim.users.set(90, { id: 90, username: "anna.gone", name: "Anna Gone" });
+    sim.blocked.add(90);
+    expect((await ro.people!.search(meta(), "anna", 10)).items.map((p) => p.remoteId)).toEqual(["78"]);
+    expect((await ro.people!.search(meta(), "nobody-here", 10)).items).toEqual([]);
+    expect((await ro.people!.search(meta(), " ", 10)).items).toEqual([]);
+  });
+
+  it("says when a search has more people than asked for", async () => {
+    const { sim, ro } = world();
+    for (let n = 0; n < 5; n++) sim.users.set(200 + n, { id: 200 + n, username: `team${n}`, name: `Team ${n}` });
+    const found = await ro.people!.search(meta(), "team", 3);
+    expect(found.items).toHaveLength(3);
+    expect(found.complete).toBe(false);
   });
 });

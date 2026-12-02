@@ -16,6 +16,7 @@ function simulated() {
   sim.add("APP-1", "Login fails on Safari");
   sim.add("APP-2", "Export to CSV");
   sim.add("OPS-3", "Someone else's", undefined, "acc-other");
+  sim.addUser("acc-other", "Giulia Bianchi");
   vi.stubGlobal("fetch", sim.fetch);
   return { sim, conn: simulatedConn(sim) };
 }
@@ -42,7 +43,83 @@ trackerConformance("jira (Cloud, simulated)", async () => {
   sim.issues.get("APP-4")!.updated = new Date().toISOString();
   sim.add("APP-5", "Closed long ago", undefined, "acc-other");
   sim.outside.transition("APP-5", "31");
-  return { provider: jiraProvider, conn, key: "APP-1", writable: true, url: `${sim.site}/browse/APP-1`, feed: { closedLately: "APP-4", closedLongAgo: "APP-5" } };
+  return { provider: jiraProvider, conn, key: "APP-1", writable: true, url: `${sim.site}/browse/APP-1`, feed: { closedLately: "APP-4", closedLongAgo: "APP-5" }, people: { other: { remoteId: "acc-other", search: "giulia", keys: ["OPS-3", "APP-4", "APP-5"] } } };
+});
+
+describe("jira: someone else's issues (oversight)", () => {
+  /** Every page of issuesOf, read through the binding (each item held to its assignee). */
+  const all = async (b: ReturnType<typeof bindTracker>, who: Parameters<NonNullable<typeof b.people>["issuesOf"]>[1]) => {
+    const out: { key: string; status: string; category: string }[] = [];
+    for (let page: string | null = null; ; ) {
+      const got = await b.people!.issuesOf(meta(), who, page);
+      out.push(...got.items.map((i) => ({ key: i.key, status: i.status.name, category: i.status.category })));
+      if (got.next === null) return { out, total: got.total };
+      page = got.next;
+    }
+  };
+
+  it("Cloud: by accountId (a colon in it, quoted in JQL), every page, closed ones too, never mine; no total", async () => {
+    const sim = jiraSimulator(undefined, undefined, { pageSize: 2 });
+    sim.addUser("557058:9f1e-other", "Giulia Bianchi");
+    sim.add("APP-1", "Mine");
+    for (let n = 2; n <= 6; n++) sim.add(`APP-${n}`, "Theirs", undefined, "557058:9f1e-other");
+    sim.outside.transition("APP-6", "31");
+    vi.stubGlobal("fetch", sim.fetch);
+    const b = bindTracker(jiraProvider, { ...simulatedConn(sim), writable: false });
+    const { out, total } = await all(b, { kind: "person", remoteId: "557058:9f1e-other" });
+    expect(out.map((i) => i.key).sort()).toEqual(["APP-2", "APP-3", "APP-4", "APP-5", "APP-6"]);
+    expect(out.find((i) => i.key === "APP-6")?.category).toBe("done");
+    expect(total).toBeNull();
+    const found = await b.people!.search(meta(), "bianchi", 10);
+    expect(found.items).toEqual([{ remoteId: "557058:9f1e-other", name: "Giulia Bianchi", avatarUrl: null }]);
+  });
+
+  it("Server/DC in Italian: by username, pages by startAt with the total, categories by key whatever the names", async () => {
+    const sim = jiraSimulator("https://jira.example.it", "mrossi", { server: true, pageSize: 2, statusNames: { "11": "Da fare", "21": "In corso", "31": "Completato" } });
+    sim.addUser("gbianchi", "Giulia Bianchi");
+    sim.add("DEMO-1", "Mia");
+    sim.add("DEMO-2", "Da fare", undefined, "gbianchi");
+    sim.add("DEMO-3", "In corso", undefined, "gbianchi");
+    sim.outside.transition("DEMO-3", "21");
+    sim.add("DEMO-4", "Chiusa", undefined, "gbianchi");
+    sim.outside.transition("DEMO-4", "31");
+    sim.add("DEMO-5", "Di nessuno", undefined, null);
+    vi.stubGlobal("fetch", sim.fetch);
+    const conn = { ...simulatedConn(sim), remoteAccountId: "mrossi", options: { deployment: "server", authType: "basic", username: "mrossi" }, writable: false };
+    const b = bindTracker(jiraProvider, conn);
+    const { out, total } = await all(b, { kind: "person", remoteId: "gbianchi" });
+    expect(total).toBe(3);
+    expect(Object.fromEntries(out.map((i) => [i.key, [i.status, i.category]]))).toEqual({ "DEMO-2": ["Da fare", "todo"], "DEMO-3": ["In corso", "doing"], "DEMO-4": ["Completato", "done"] });
+    const found = await b.people!.search(meta(), "gbian", 10);
+    expect(found.items).toEqual([{ remoteId: "gbianchi", name: "Giulia Bianchi", avatarUrl: null, handle: "gbianchi" }]);
+    expect((await all(b, { kind: "nobody" })).out.map((i) => i.key)).toEqual(["DEMO-5"]);
+  });
+
+  it("a page token is the assignee's own: another person's, or garbage, is refused", async () => {
+    const sim = jiraSimulator(undefined, undefined, { pageSize: 1 });
+    sim.add("APP-1", "Theirs", undefined, "acc-other");
+    sim.add("APP-2", "Theirs too", undefined, "acc-other");
+    vi.stubGlobal("fetch", sim.fetch);
+    const b = bindTracker(jiraProvider, simulatedConn(sim));
+    const first = await b.people!.issuesOf(meta(), { kind: "person", remoteId: "acc-other" }, null);
+    expect(first.next).not.toBeNull();
+    await expect(b.people!.issuesOf(meta(), { kind: "person", remoteId: "acc-third" }, first.next)).rejects.toMatchObject({ kind: "invalidCheckpoint" });
+    await expect(b.people!.issuesOf(meta(), { kind: "nobody" }, "garbage")).rejects.toMatchObject({ kind: "invalidCheckpoint" });
+  });
+
+  it("an issue of someone else among a person's is refused by the binding (never shown as theirs)", async () => {
+    const sim = jiraSimulator();
+    sim.add("APP-1", "Theirs", undefined, "acc-other");
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await sim.fetch(input, init);
+      if (!String(input).includes("assignee")) return res;
+      const body = (await res.json()) as { issues: { fields: { assignee: unknown } }[] };
+      for (const i of body.issues) i.fields.assignee = { accountId: "acc-third", displayName: "Third" };
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const b = bindTracker(jiraProvider, simulatedConn(sim));
+    await expect(b.people!.issuesOf(meta(), { kind: "person", remoteId: "acc-other" }, null)).rejects.toMatchObject({ kind: "incompatible" });
+  });
 });
 
 describe("jira: following a project", () => {

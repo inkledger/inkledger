@@ -4,7 +4,7 @@
 // "incompatible", never as data the engine would store.
 import type { EntryCapabilities, TrackerCapabilities } from "@contracts/providers";
 import { ProviderError } from "./errors";
-import { FEED_FIRST_READ_CLOSED_DAYS, type ActiveWorkflowSource, type ContainerHint, type FindResult, type Page, type PageQuery, type RemoteIssue, type RemoteWorklog, type ReportedEntryGone, type ReportedIssueGone, type TrackerProbe } from "../types";
+import { FEED_FIRST_READ_CLOSED_DAYS, type ActiveWorkflowSource, type Assignee, type AssigneePage, type ContainerHint, type FindResult, type Page, type PageQuery, type RemoteIssue, type RemoteWorklog, type ReportedEntryGone, type ReportedIssueGone, type TrackerProbe } from "../types";
 
 export class IncompatibleResultError extends ProviderError {
   constructor(message: string) {
@@ -40,6 +40,14 @@ export function checkActiveSources(probe: TrackerProbe): void {
   if (new Set(keys).size !== keys.length) fail("an active workflow source appears twice");
   for (const a of probe.activeSources) {
     if (!probe.capabilities.workflow.sources.some((s) => s.kind === a.kind && s.transitions === a.transitions)) fail(`active source ${a.kind} not among the capabilities`);
+  }
+}
+
+/** A page of an assignee's issues (oversight): each one theirs (nobody's: no assignee), never someone else's. */
+export function checkAssigneePage(who: Assignee, p: AssigneePage): void {
+  for (const i of p.items) {
+    const theirs = who.kind === "nobody" ? i.assignees.length === 0 : i.assignees.some((a) => a.remoteId === who.remoteId);
+    if (!theirs) fail(`issues of ${who.kind === "nobody" ? "nobody" : who.remoteId} gave ${i.key}, assigned to ${i.assignees.map((a) => a.remoteId).join(", ") || "nobody"}`);
   }
 }
 

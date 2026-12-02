@@ -55,6 +55,7 @@ export function fakeTrackerCapabilities(o: { entryUpdate?: boolean; comments?: b
     description: true,
     containers: true,
     containerFeed: o.containerFeed !== false,
+    people: false,
     manage: { assign: false, labels: false, create: false, edit: false, types: false },
     watch: false,
     inbox: false,

@@ -72,6 +72,7 @@ export const asanaCapabilities: TrackerCapabilities = {
   containers: false,
   // Following a project: not yet (verify: asana-container-feed)
   containerFeed: false,
+  people: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
