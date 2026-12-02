@@ -66,6 +66,7 @@ export const notionCapabilities: TrackerCapabilities = {
   watch: false,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: false,
   statusHistory: false,
   workflow: { sources: [{ kind: "projectField", transitions: "direct" }] },

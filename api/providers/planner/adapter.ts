@@ -66,6 +66,7 @@ export const plannerCapabilities: TrackerCapabilities = {
   watch: false,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: false,
   statusHistory: false,
   time: { mode: "local", remoteTotals: false },

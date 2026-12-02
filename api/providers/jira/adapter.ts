@@ -72,6 +72,7 @@ export const jiraCapabilities: TrackerCapabilities = {
   inbox: false,
   // Custom fields by their names on the site.
   otherFields: true,
+  relations: false,
   history: true,
   statusHistory: true,
   time: {

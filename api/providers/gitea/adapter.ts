@@ -39,6 +39,7 @@ export const giteaCapabilities: TrackerCapabilities = {
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
+  relations: false,
   watch: true,
   history: true,
   statusHistory: true,

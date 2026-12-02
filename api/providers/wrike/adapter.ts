@@ -70,6 +70,7 @@ export const wrikeCapabilities: TrackerCapabilities = {
   watch: true,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: false,
   statusHistory: false,
   time: {

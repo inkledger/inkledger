@@ -110,6 +110,7 @@ function trackerProblems(p: TrackerShape): Problems {
   op(out, "inbox", p.inbox, c.inbox);
   op(out, "markRead", p.markRead, c.inbox);
   op(out, "otherFields", p.otherFields, c.otherFields);
+  op(out, "relations", p.relations, c.relations);
   return out;
 }
 
@@ -224,6 +225,7 @@ export function trackerProbeExceeds(d: TrackerCapabilities, probe: TrackerProbe)
   flag(out, "watch", d.watch, e.watch);
   flag(out, "inbox", d.inbox, e.inbox);
   flag(out, "otherFields", d.otherFields, e.otherFields);
+  flag(out, "relations", d.relations, e.relations);
   flag(out, "history", d.history, e.history);
   flag(out, "statusHistory", d.statusHistory, e.statusHistory);
   if (d.time.mode !== e.time.mode) out.push("time.mode");

@@ -50,6 +50,7 @@ export const mondayCapabilities: TrackerCapabilities = {
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   inbox: false,
   otherFields: false,
+  relations: false,
   watch: false,
   history: true,
   statusHistory: true,

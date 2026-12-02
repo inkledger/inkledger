@@ -77,6 +77,7 @@ export const openprojectCapabilities: TrackerCapabilities = {
   watch: true,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: false,
   workflow: { sources: [{ kind: "itemState", transitions: "allowedList" }] },

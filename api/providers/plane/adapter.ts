@@ -71,6 +71,7 @@ export const planeCapabilities: TrackerCapabilities = {
   watch: false,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: true,
   // The project's states, set directly.

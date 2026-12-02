@@ -72,6 +72,7 @@ export const redmineCapabilities: TrackerCapabilities = {
   watch: true,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: true,
   // The issue's status, and (Redmine 5.0+) the statuses its workflow allows next.

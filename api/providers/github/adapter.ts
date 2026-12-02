@@ -38,6 +38,7 @@ export const githubCapabilities: TrackerCapabilities = {
   inbox: true,
   // Milestone, author, lock: what an issue has besides the mapped fields.
   otherFields: true,
+  relations: false,
   history: false,
   statusHistory: false,
   time: { mode: "local", remoteTotals: false },

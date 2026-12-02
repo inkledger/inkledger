@@ -65,6 +65,7 @@ export const todoistCapabilities: TrackerCapabilities = {
   watch: false,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: true,
   // Completed or not; and the section an open task sits in, which it moves between.

@@ -59,6 +59,7 @@ export function fakeTrackerCapabilities(o: { entryUpdate?: boolean; comments?: b
     watch: false,
     inbox: false,
     otherFields: false,
+    relations: false,
     history: false,
     statusHistory: false,
     time: {

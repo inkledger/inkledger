@@ -297,6 +297,12 @@ export const trackerCapabilitiesSchema = z.strictObject({
   inbox: z.boolean(),
   /** The fields inkledger doesn't map (custom fields, milestone…), readable as name and value */
   otherFields: z.boolean(),
+  /**
+   * Reading what an issue is tied to, live: its parent, the issues it groups (an epic's children),
+   * its sub-tasks and its links. Unlike traits.relations (the service has them), this is the layer
+   * reading them. Read only.
+   */
+  relations: z.boolean(),
   /** History from the service (otherwise inkledger keeps what it saw change: not the provider's doing) */
   history: z.boolean(),
   /** The issue's status changes from that history, in the ids of its statuses (estimates read work time from them) */

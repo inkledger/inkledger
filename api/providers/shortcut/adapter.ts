@@ -48,6 +48,7 @@ export const shortcutCapabilities: TrackerCapabilities = {
   watch: true,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: true,
   time: { mode: "local", remoteTotals: false },

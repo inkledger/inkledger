@@ -836,7 +836,56 @@ export interface TrackerProvider<
     x: CallContext<T, O>,
     ref: IssueRef
   ): Promise<{ name: string; value: string }[]>;
+
+  /**
+   * Present when capabilities.relations: the issues this one is tied to, read live (never stored):
+   * its parent, the issues it groups (at most `limit`, complete false when cut short), its sub-tasks
+   * and its links. A bounded number of calls, whatever the size of the group. Reads only.
+   */
+  relations?(
+    x: CallContext<T, O>,
+    ref: IssueRef,
+    limit: number
+  ): Promise<IssueRelations>;
 }
+
+/** An issue another one is tied to: what its tracker's relation read gives, enough to list and open it. */
+export type RelatedIssue = {
+  remoteId: string;
+  key: string;
+  url: string;
+  title: string;
+  /** Its status as the tracker names it, with its canonical category */
+  status: { name: string; category: StatusCategory };
+  /** Its type's name (Story, Bug…), when the read says it */
+  type?: string | null;
+  /** Its assignee, when the read says it without another call */
+  assignee?: RemotePerson | null;
+};
+
+/**
+ * A link between two issues, from this issue's side: the link type, which end this issue is, and
+ * the tracker's own words for that end (localized as the service shows them: "blocks", "blocca").
+ */
+export type IssueLink = {
+  /** The link type's id on the service: the same for both ends */
+  typeId: string;
+  /** outward: this issue does it to the other ("blocks"); inward: the other does it to this one ("is blocked by") */
+  direction: "outward" | "inward";
+  label: string;
+  issue: RelatedIssue;
+};
+
+/** What an issue is tied to (relations). */
+export type IssueRelations = {
+  /** The issue that holds it (an epic, a sub-task's parent, a parent issue) */
+  parent: RelatedIssue | null;
+  /** The issues it groups (an epic's children, a parent's sub-issues), sub-tasks apart */
+  children: Limited<RelatedIssue>;
+  /** Its sub-tasks, where the tracker keeps them apart from other children */
+  subtasks: RelatedIssue[];
+  links: IssueLink[];
+};
 
 /** One item of a service's own inbox, about one issue. */
 export type InboxItem = {
@@ -994,6 +1043,7 @@ export type TrackerShape = {
   inbox?: Op;
   markRead?: Op;
   otherFields?: Op;
+  relations?: Op;
 };
 export type TimeSinkShape = {
   role: "timeSink";

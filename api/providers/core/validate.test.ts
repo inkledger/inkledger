@@ -24,4 +24,18 @@ describe("provider contract", () => {
     const probe = await without.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
     expect(trackerProbeExceeds(without.capabilities, { ...probe, capabilities: { ...probe.capabilities, containerFeed: true } })).toContain("containerFeed");
   });
+
+  it("relations are optional: declared with their method, never claimed by a probe beyond its provider", async () => {
+    const base = fakeTracker();
+    expect(base.capabilities.relations, "a tracker without them keeps working").toBe(false);
+    expect(providerProblems(base)).toEqual([]);
+    const declaredOnly = { ...base, capabilities: { ...base.capabilities, relations: true } };
+    expect(providerProblems(declaredOnly)).toContain("relations is declared but not implemented");
+    const implementedOnly = { ...base, relations: async () => ({ parent: null, children: { items: [], complete: true }, subtasks: [], links: [] }) };
+    expect(providerProblems(implementedOnly)).toContain("relations is implemented but not declared");
+    expect(providerProblems({ ...implementedOnly, capabilities: declaredOnly.capabilities })).toEqual([]);
+    const { trackerProbeExceeds } = await import("./validate");
+    const probe = await base.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
+    expect(trackerProbeExceeds(base.capabilities, { ...probe, capabilities: { ...probe.capabilities, relations: true } })).toContain("relations");
+  });
 });

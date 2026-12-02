@@ -62,6 +62,7 @@ export const trelloCapabilities: TrackerCapabilities = {
   watch: true,
   inbox: false,
   otherFields: false,
+  relations: false,
   history: true,
   statusHistory: true,
   // The list a card sits in; it moves to another list of its board.
