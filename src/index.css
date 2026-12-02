@@ -375,6 +375,14 @@
   }
 }
 
+/* High contrast: every control has an edge, so connected parts (§4.6) keep a border of their own; the
+   group gap still shows the canvas between them. Inside the part's height (border-box), its padding
+   formula reads the border (--bw). */
+html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
+  --bw: 1px;
+  border: 1px solid hsl(var(--border));
+}
+
 /*
  * Tailwind 3's preflight where Tailwind 4's differs, so the page draws as it always did: the upgrade
  * guide's compatibility rules (border colour, placeholder, button cursor, ring colour) and the rest of
