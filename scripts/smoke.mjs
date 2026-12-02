@@ -50,17 +50,33 @@ function check(cond, msg) {
   console.log(`ok - ${msg}`);
 }
 
+/**
+ * The server says when it listens ("Server running", api/boot.ts): waited for, not a guessed window (a
+ * loaded machine took past the old 10 s to migrate its fresh database). A server that exits, or says
+ * nothing for two minutes, fails the check.
+ */
+function listening() {
+  return new Promise((resolve, reject) => {
+    const done = (fn, v) => {
+      clearTimeout(timer);
+      server.stdout.off("data", onData);
+      server.off("exit", onExit);
+      fn(v);
+    };
+    const onData = () => /Server running/.test(out) && done(resolve);
+    const onExit = (code) => done(reject, new Error(`smoke: server exited (${code}) before listening`));
+    const timer = setTimeout(() => done(reject, new Error("smoke: server did not start within 2 minutes")), 120_000);
+    server.stdout.on("data", onData);
+    server.on("exit", onExit);
+    onData();
+  });
+}
+
 async function waitForHealth() {
-  for (let i = 0; i < 50; i++) {
-    try {
-      const r = await fetch(`${base}/api/health`);
-      if (r.ok) return r;
-    } catch {
-      /* not up yet */
-    }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error("smoke: server did not become healthy");
+  await listening();
+  const r = await fetch(`${base}/api/health`);
+  if (!r.ok) throw new Error(`smoke: /api/health answered ${r.status}`);
+  return r;
 }
 
 try {
