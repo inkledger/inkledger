@@ -198,8 +198,10 @@ export function jiraSimulator(
       // An epic's issues: Cloud by parent (sub-tasks too), Server by the Epic Link field's id.
       const under = /^parent = (\S+)/.exec(jql)?.[1];
       const inEpic = /^cf\[(\d+)\] = (\S+)/.exec(jql);
-      if (under !== undefined && !server) return answer([...issues.values()].filter((i) => i.parent === under));
-      if (inEpic && server && `customfield_${inEpic[1]}` === EPIC_LINK) return answer([...issues.values()].filter((i) => i.parent === inEpic[2] && (i.level ?? 0) === 0 && issues.get(inEpic[2])?.level === 1));
+      // "ORDER BY created DESC", as the relations read asks: the newest made first (ids grow as issues are made).
+      const shaped = (list: Issue[]) => (/ORDER BY created DESC/.test(jql) ? [...list].sort((a, b) => Number(b.id) - Number(a.id)) : list);
+      if (under !== undefined && !server) return answer(shaped([...issues.values()].filter((i) => i.parent === under)));
+      if (inEpic && server && `customfield_${inEpic[1]}` === EPIC_LINK) return answer(shaped([...issues.values()].filter((i) => i.parent === inEpic[2] && (i.level ?? 0) === 0 && issues.get(inEpic[2])?.level === 1)));
       if (under !== undefined || inEpic) return json({ errorMessages: [`simulator: ${jql} is not valid here`] }, 400);
       const key = /^key = (\S+)$/.exec(jql)?.[1];
       const id = /^id = (\d+)$/.exec(jql)?.[1];

@@ -64,9 +64,9 @@ describe("issues.relations", () => {
     const r = await caller.issues.relations({ key: "APP-1", connectionId: conn });
     expect(r.connectionId).toBe(conn);
     expect(r.parent).toBeNull();
-    expect(r.children.map((c) => c.key)).toEqual(["APP-2", "APP-3"]);
+    expect(r.children.map((c) => c.key).sort()).toEqual(["APP-2", "APP-3"]);
     expect(r.childrenComplete).toBe(true);
-    expect(r.children[0]).toEqual({
+    expect(r.children.find((c) => c.key === "APP-2")).toEqual({
       remoteId: sim.issues.get("APP-2")!.id,
       key: "APP-2",
       title: "Translate the catalogue",

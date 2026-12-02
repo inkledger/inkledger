@@ -538,7 +538,7 @@ export const views: Shape<(typeof en)["views"]> = {
       doing: "In corso",
       done: "Completate",
       assignee: "Assegnata a {name}",
-      more: "Qui sono mostrate le prime {count}.",
+      more: "Qui sono mostrate le {count} più recenti.",
       openAll: "Vedile tutte su {provider}",
     },
   },

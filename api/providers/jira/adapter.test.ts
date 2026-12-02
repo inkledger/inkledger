@@ -278,10 +278,10 @@ describe("jira: what an issue is tied to", () => {
     expect(r.parent).toBeNull();
     expect(r.children.complete).toBe(true);
     expect(r.children.items.map((c) => [c.key, c.status.category, c.assignee?.name ?? null])).toEqual([
-      ["APP-11", "todo", "Giulia Bianchi"],
       ["APP-12", "done", "Sim User"],
+      ["APP-11", "todo", "Giulia Bianchi"],
     ]);
-    expect(r.children.items[0]).toMatchObject({ remoteId: sim.issues.get("APP-11")!.id, title: "Translate the catalogue", url: `${sim.site}/browse/APP-11` });
+    expect(r.children.items.find((c) => c.key === "APP-11")).toMatchObject({ remoteId: sim.issues.get("APP-11")!.id, title: "Translate the catalogue", url: `${sim.site}/browse/APP-11` });
     expect(r.subtasks.map((s) => s.key), "Cloud's parent = KEY finds sub-tasks too: listed once, as sub-tasks").toEqual(["APP-13"]);
     expect(r.links.map((l) => [l.typeId, l.direction, l.label, l.issue.key])).toEqual([
       ["10000", "outward", "blocks", "APP-1"],
@@ -315,6 +315,24 @@ describe("jira: what an issue is tied to", () => {
     expect(calls, "no search for an issue that groups nothing").toHaveLength(1);
   });
 
+  it("an old epic: its issues newest first, so a cut keeps the latest (oldest first showed only done ones)", async () => {
+    const { sim, conn } = simulated();
+    sim.add("OLD-1", "Spain since 2018");
+    sim.relate.epic("OLD-1");
+    for (let n = 2; n <= 6; n++) {
+      sim.add(`OLD-${n}`, `Done long ago ${n}`);
+      sim.relate.child(`OLD-${n}`, "OLD-1");
+      sim.outside.transition(`OLD-${n}`, "31");
+    }
+    // Made last: oldest first, the cap (3) held only done ones and this one was never shown.
+    sim.add("OLD-7", "Still open");
+    sim.relate.child("OLD-7", "OLD-1");
+    const b = bindTracker(jiraProvider, conn);
+    const r = await b.relations!(meta(), { remoteId: sim.issues.get("OLD-1")!.id, key: "OLD-1" }, 3);
+    expect(r.children.items.map((c) => c.key)).toEqual(["OLD-7", "OLD-6", "OLD-5"]);
+    expect(r.children.complete, "more than shown: said").toBe(false);
+  });
+
   it("Server, Italian: an epic known by its Epic Name, its issues by the Epic Link's id, statuses by category key", async () => {
     const { forgetEpicFields } = await import("../../jira/client");
     forgetEpicFields();
@@ -338,13 +356,14 @@ describe("jira: what an issue is tied to", () => {
     const conn = { ...simulatedConn(sim), options: { deployment: "server", authType: "basic", username: "mrossi" } };
     const b = bindTracker(jiraProvider, conn);
     const epic = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-1")!.id, key: "GEO-1" }, 50);
+    // The newest made first.
     expect(epic.children.items.map((c) => [c.key, c.status.name, c.status.category])).toEqual([
-      ["GEO-2", "Aperto", "todo"],
       ["GEO-3", "In corso", "doing"],
+      ["GEO-2", "Aperto", "todo"],
     ]);
     expect(epic.links.map((l) => [l.direction, l.label, l.issue.key])).toEqual([["outward", "blocca", "GEO-5"]]);
     const jqls = calls.filter((c) => c.startsWith("/rest/api/2/search?")).map((c) => new URLSearchParams(c.split("?")[1]).get("jql") ?? "");
-    expect(jqls, "found by the field's id, never by its (translated) name").toEqual(["cf[10008] = GEO-1 ORDER BY created ASC"]);
+    expect(jqls, "found by the field's id, never by its (translated) name; all of them, newest first").toEqual(["cf[10008] = GEO-1 ORDER BY created DESC"]);
     // A child: its epic by the Epic Link's key, read once more; its sub-task.
     const child = await b.relations!(meta(), { remoteId: sim.issues.get("GEO-2")!.id, key: "GEO-2" }, 50);
     expect(child.parent).toMatchObject({ key: "GEO-1", title: "SPAGNA", status: { name: "Aperto", category: "todo" } });

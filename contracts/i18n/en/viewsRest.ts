@@ -229,7 +229,7 @@ export const viewsRest = {
       doing: "In progress",
       done: "Done",
       assignee: "Assigned to {name}",
-      more: "The first {count} are shown here.",
+      more: "The latest {count} are shown here.",
       openAll: "See them all on {provider}",
     },
   },

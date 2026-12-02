@@ -662,7 +662,8 @@ export const forgetEpicFields = () => epicFieldCache.clear();
  * links. A bounded number of calls: the issue, then an epic's issues by one search (at most `limit`);
  * on Server the site's field ids too (kept an hour) and, for an issue in an epic, the epic. An epic is
  * known without its type's name (translated on a localized site): on Cloud by its hierarchy level, on
- * Server by its Epic Name. Its issues are found by the field's id (cf[N]), never by "Epic Link", a name.
+ * Server by its Epic Name. Its issues are found by the field's id (cf[N]), never by "Epic Link", a name:
+ * all of them, read page by page, the newest first (oldest first, an old epic's cut showed only done ones).
  * Null when the issue can't be read.
  */
 export async function fetchIssueRelations(creds: JiraCredentials, key: string, limit: number): Promise<JiraRelations | null> {
@@ -689,7 +690,7 @@ export async function fetchIssueRelations(creds: JiraCredentials, key: string, l
   let childrenComplete = true;
   const by = server ? (epic.link ? `cf[${epic.link.replace(/^customfield_/, "")}]` : null) : "parent";
   if (isEpic && by) {
-    const found = await searchIssues(creds, `${by} = ${key} ORDER BY created ASC`, limit + 1);
+    const found = await searchIssues(creds, `${by} = ${key} ORDER BY created DESC`, limit + 1);
     // Cloud's parent = KEY finds sub-tasks too: they are listed as sub-tasks only.
     const own = new Set(subtasks.map((s) => s.key));
     children = found.filter((c) => !own.has(c.key)).slice(0, limit);

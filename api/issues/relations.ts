@@ -5,8 +5,8 @@
 import type { IssueRelations, RelatedIssue } from "../providers/types";
 import type { StatusCategory } from "@contracts/providers";
 
-/** The most issues one group lists (an epic of hundreds: the first ones, said incomplete). */
-export const RELATIONS_LIMIT = 200;
+/** A safety bound only: an epic's issues are read whole (newest first); past this many, the page says so. */
+export const RELATIONS_LIMIT = 5000;
 /** How long a read is kept. Short: what the user just changed on the tracker shows on the next open. */
 export const RELATIONS_TTL_MS = 30_000;
 /** At most this many reads kept (oldest dropped first). */
