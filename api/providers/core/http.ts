@@ -4,7 +4,7 @@
 // the read-only switch for test servers on a copied database.
 import { lookup, type LookupAddress } from "node:dns";
 import { isIP } from "node:net";
-import { Agent } from "undici";
+import { Agent, Dispatcher1Wrapper, type Dispatcher } from "undici";
 import { env } from "../../lib/env";
 import { assertSafeUrl, isForbiddenAddress, isReservedHost, type Network } from "../../lib/security";
 import { t } from "@contracts/i18n";
@@ -61,11 +61,17 @@ export const AGENT_TIMEOUTS = {
  * Connections made only to addresses the network allows, checked when the
  * socket opens: a name that resolved to a public address for the check and
  * to an internal one for the call (DNS rebinding) never connects.
+ *
+ * Wrapped for Node's built-in fetch, which still drives a dispatcher with the
+ * v1 handler callbacks (onConnect, onHeaders…): undici 8's Agent takes only the
+ * v2 ones and fails every request ("invalid onRequestStart method") without it.
  */
 function guardedAgent(network: Network): Agent {
   return new Agent({
     // Idle limits, not a total one: a server that sends no headers, or stops sending the body, is cut; a large body that keeps coming is not.
     ...AGENT_TIMEOUTS[network],
+    // HTTP/1.1 as before undici 8 turned HTTP/2 on: an h2 answer has no status text, which the Jira client reports.
+    allowH2: false,
     connect: {
       lookup: (host, options, done) => {
         lookup(host, { ...options, all: true }, (err, found: LookupAddress[]) => {
@@ -80,6 +86,8 @@ function guardedAgent(network: Network): Agent {
   });
 }
 export const agents: Record<Network, Agent> = { public: guardedAgent("public"), private: guardedAgent("private") };
+/** The guarded agents as the built-in fetch's dispatcher (see guardedAgent). */
+export const dispatchers: Record<Network, Dispatcher> = { public: new Dispatcher1Wrapper(agents.public), private: new Dispatcher1Wrapper(agents.private) };
 
 type SafeFetch = {
   /** The tracker's site: same-origin redirects keep the credential headers. */
@@ -120,7 +128,7 @@ export async function safeFetch({ site, url, init, intent, allowCrossOrigin = fa
   // Never the server's own neighbours. A name's address is checked by the agent when it connects; an address written out, here.
   const first = new URL(target).hostname.replace(/^\[|\]$/g, "");
   if (isReservedHost(first) || (isIP(first) !== 0 && isForbiddenAddress(first, network))) throw fail(400, t("server.url.hostNotAllowed", { host: first }));
-  let req: RequestInit = { ...init, headers, redirect: "manual", ...(signal ? { signal } : {}), ...({ dispatcher: agents[network] } as object) };
+  let req: RequestInit = { ...init, headers, redirect: "manual", ...(signal ? { signal } : {}), ...({ dispatcher: dispatchers[network] } as object) };
   for (let hop = 0; ; hop++) {
     let res: Response;
     try {
@@ -153,7 +161,7 @@ export async function safeFetch({ site, url, init, intent, allowCrossOrigin = fa
     if (!sameOrigin) for (const h of CREDENTIAL_HEADERS) hopHeaders.delete(h);
     if (toGet) hopHeaders.delete("Content-Type");
     // Another origin was checked as public: it connects as public too (its name may resolve elsewhere by then).
-    req = { ...req, headers: hopHeaders, ...(toGet ? { method: "GET", body: undefined } : {}), ...({ dispatcher: agents[sameOrigin ? network : "public"] } as object) };
+    req = { ...req, headers: hopHeaders, ...(toGet ? { method: "GET", body: undefined } : {}), ...({ dispatcher: dispatchers[sameOrigin ? network : "public"] } as object) };
     target = next.toString();
   }
 }

@@ -63,10 +63,10 @@ describe("read-only trackers (PROVIDERS_READ_ONLY)", () => {
         return url.startsWith("https://t.example/") ? new Response(null, { status: 302, headers: { location: "https://cdn.example/file" } }) : new Response("ok");
       }),
     );
-    const { safeFetch, agents } = await import("./http");
+    const { safeFetch, dispatchers } = await import("./http");
     await safeFetch({ site: "https://t.example", url: "https://t.example/file", init: {}, allowCrossOrigin: true, network: "private" });
-    expect(used[0]).toBe(agents.private);
-    expect(used[1]).toBe(agents.public);
+    expect(used[0]).toBe(dispatchers.private);
+    expect(used[1]).toBe(dispatchers.public);
   });
 
   it("a next page behind a proxy that strips the API's path prefix is put back under the API base", async () => {
