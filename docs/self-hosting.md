@@ -227,7 +227,7 @@ api/modules/, src/modules/   Add-on module loader: signed packages, licences, sl
 e2e/          Browser regressions, one per interaction that ever broke
 ```
 
-**Stack:** React 19, Vite 7, Tailwind CSS, Radix UI, TanStack Query, tRPC 11, Hono, Drizzle ORM, Postgres 17, Tauri 2, Node 24.
+**Stack:** React 19, Vite 8, Tailwind CSS, Radix UI, TanStack Query, tRPC 11, Hono, Drizzle ORM, Postgres 17, Tauri 2, Node 24.
 
 ## Development
 

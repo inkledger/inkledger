@@ -98,7 +98,7 @@ export default defineConfig({
     emptyOutDir: true,
     // Public source (the repo is open): stack traces and devtools read the real code.
     sourcemap: true,
-    rollupOptions: {
+    rolldownOptions: {
       // The app (its entry keeps the name index-*.js), and the Outlook add-in's pane (docs/outlook.md).
       input: { index: path.resolve(__dirname, "index.html"), outlook: path.resolve(__dirname, "outlook.html") },
     },

@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import base from "./vite.config";
+import base from "./vite.config.ts";
 
 export default defineConfig({
   ...base,
