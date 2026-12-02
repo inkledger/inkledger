@@ -25,6 +25,9 @@ beforeEach(async () => {
   await q("DELETE FROM issues");
   await q("DELETE FROM notifications");
   await q("DELETE FROM connection_sync");
+  // A probe that names no rate limit: the pass spaces no calls (the fake's 10 a second made the
+  // 51-issue case wait 15 s of real time); spacing has its own tests (engine.test.ts).
+  await q("UPDATE connections SET probe = '{}', probed_at = ? WHERE id = ?", Date.now(), connRow.id);
 });
 
 async function setup(seed: Parameters<typeof import("../providers/fake/adapter").fakeTracker>[0], o: Parameters<typeof import("../providers/fake/adapter").fakeTracker>[1] = {}) {
