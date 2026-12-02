@@ -33,7 +33,6 @@ import { issuePath, issueId } from "@/lib/issues";
 import { surface } from "@/components/app/surface";
 import { useFlowControlProps } from "@/lib/workspace/instrumentation";
 import { focusTimer, runningTimers } from "@/lib/timerFocus";
-import { quickStart } from "@/lib/quickStart";
 
 /** Live ticking elapsed time, "h:mm:ss". */
 export function TickingElapsed({
@@ -323,20 +322,53 @@ export function ActiveTimerChip({ className }: { className?: string }) {
  * away, in Quick start's timers). Nothing when it runs alone.
  */
 export function OtherRunningTimers({ max = 2, className }: { max?: number; className?: string }) {
-  const { timers, fetchedAt } = useTimers();
+  const { timers } = useTimers();
   const focus = focusTimer(timers);
-  const others = runningTimers(timers).filter(tm => tm !== focus);
+  const running = runningTimers(timers);
+  const others = running.filter(tm => tm !== focus);
   if (others.length === 0) return null;
   return (
     <ul aria-label={t("ui.timer.alsoRunning")} className={cn("grid grid-cols-[minmax(0,1fr)] border-t pt-0.5", className)}>
-      {others.slice(0, max).map(tm => (
+      <RunningTimerRows timers={others.slice(0, max)} />
+      {others.length > max && (
+        // Every running timer within a click (its issue, its pause and stop), in a list of its own beside the
+        // card: the sidebar never grows past the screen for it.
+        <li>
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button variant="ghost" size="sm" className="w-full justify-start">
+                {t("ui.timer.showAllRunning", { count: running.length })}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent side="right" align="end" className="w-72 p-1 nest-xl nest-inset-[calc(0.25rem+1px)]">
+              <ul aria-label={t("ui.timer.allRunning")} className="grid max-h-[min(24rem,70dvh)] grid-cols-[minmax(0,1fr)] overflow-y-auto">
+                <RunningTimerRows timers={running} nested />
+              </ul>
+            </PopoverContent>
+          </Popover>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/**
+ * Running timers as rows: each one's issue (a link to its page), its ticking time, its pause and stop. The
+ * sidebar's card, the list of all of them and the mini player share it. `nested`: in a popover's corners.
+ */
+export function RunningTimerRows({ timers: rows, nested = false, onOpen }: { timers: readonly ReturnType<typeof useTimers>["timers"][number][]; nested?: boolean; onOpen?: () => void }) {
+  const { fetchedAt } = useTimers();
+  return (
+    <>
+      {rows.map(tm => (
         <li key={issueId(tm)} className="flex min-w-0 items-center gap-0.5">
           <Link
             to={issuePath({ key: tm.issueKey, connectionId: tm.connectionId })}
+            onClick={onOpen}
             {...surface("control")}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-body-sm font-medium transition-colors hover:bg-accent"
+            className={cn("flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-body-sm font-medium transition-colors hover:bg-accent", nested ? "rounded-nested" : "rounded-lg")}
           >
-            <TimerRing running />
+            <TimerRing running={tm.state === "running"} />
             <span className="sr-only">{t("ui.timer.activeOn")}</span>
             <span className="truncate text-muted-foreground">{tm.issueKey}</span>
             <TickingElapsed state={tm.state} elapsedSeconds={tm.elapsedSeconds} fetchedAt={fetchedAt} />
@@ -344,14 +376,7 @@ export function OtherRunningTimers({ max = 2, className }: { max?: number; class
           <QuickControls issueKey={tm.issueKey} connectionId={tm.connectionId} compact part="main" />
         </li>
       ))}
-      {others.length > max && (
-        <li>
-          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => quickStart.set(true)}>
-            {t("ui.timer.showAllRunning", { count: others.length + 1 })}
-          </Button>
-        </li>
-      )}
-    </ul>
+    </>
   );
 }
 

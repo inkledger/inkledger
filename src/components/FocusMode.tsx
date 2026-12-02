@@ -19,7 +19,8 @@ import { issueId } from "@/lib/issues";
 import { useWorkSchedule } from "@/hooks/useWorkSchedule";
 import { t } from "@/i18n";
 import { workedSeconds } from "@/lib/worked";
-import { focusTimer } from "@/lib/timerFocus";
+import { focusTimer, runningTimers } from "@/lib/timerFocus";
+import { RunningTimerRows } from "@/components/TimerControls";
 
 type PipApi = {
   requestWindow(opts: { width: number; height: number }): Promise<Window>;
@@ -41,6 +42,7 @@ function useFocusTimer() {
 export function FocusMode() {
   const open = focusMode.useValue();
   const [pip, setPip] = useState<Window | null>(null);
+  const { timers } = useTimers();
 
   // The PiP window follows theme changes and closes with the app (logout).
   useEffect(() => {
@@ -66,7 +68,9 @@ export function FocusMode() {
     const api = pipApi();
     if (!api || pip) return;
     try {
-      const win = await api.requestWindow({ width: 340, height: 132 });
+      // Tall enough for every running timer (the focused one big, the others a row each), up to a point.
+      const others = Math.max(0, runningTimers(timers).length - 1);
+      const win = await api.requestWindow({ width: 340, height: Math.min(132 + others * 40, 360) });
       copyStyles(document, win.document);
       win.addEventListener("pagehide", () => setPip(null));
       setPip(win);
@@ -344,7 +348,9 @@ function GoalRing({ timerId }: { timerId: string }) {
 /** Always-on-top window (Document Picture-in-Picture). */
 function MiniPlayer({ onClose }: { onClose: () => void }) {
   const timer = useFocusTimer();
-  const { fetchedAt } = useTimers();
+  const { timers, fetchedAt } = useTimers();
+  // Timers side by side: every one reachable from here, its issue a click away in the app's window.
+  const others = runningTimers(timers).filter(tm => tm !== timer);
   const elapsed = useElapsed(
     timer?.state ?? "paused",
     timer?.elapsedSeconds ?? 0,
@@ -363,7 +369,7 @@ function MiniPlayer({ onClose }: { onClose: () => void }) {
     );
   }
   return (
-    <div className="flex h-screen flex-col justify-center gap-2 bg-card px-4 text-foreground">
+    <div className={cn("flex h-screen flex-col gap-2 bg-card px-4 text-foreground", others.length > 0 ? "py-3" : "justify-center")}>
       <div className="flex items-baseline justify-between gap-3">
         <span className="font-display text-title tabular">
           {formatHMS(elapsed)}
@@ -373,6 +379,11 @@ function MiniPlayer({ onClose }: { onClose: () => void }) {
         </span>
       </div>
       <FocusActions issueKey={timer.issueKey} connectionId={timer.connectionId} compact />
+      {others.length > 0 && (
+        <ul aria-label={t("ui.timer.alsoRunning")} className="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto border-t pt-1">
+          <RunningTimerRows timers={others} onOpen={() => window.focus()} />
+        </ul>
+      )}
     </div>
   );
 }
