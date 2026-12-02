@@ -278,8 +278,8 @@ describe("jira: what an issue is tied to", () => {
     expect(r.parent).toBeNull();
     expect(r.children.complete).toBe(true);
     expect(r.children.items.map((c) => [c.key, c.status.category, c.assignee?.name ?? null])).toEqual([
-      ["APP-11", "todo", "acc-other"],
-      ["APP-12", "done", "acc-sim"],
+      ["APP-11", "todo", "Giulia Bianchi"],
+      ["APP-12", "done", "Sim User"],
     ]);
     expect(r.children.items[0]).toMatchObject({ remoteId: sim.issues.get("APP-11")!.id, title: "Translate the catalogue", url: `${sim.site}/browse/APP-11` });
     expect(r.subtasks.map((s) => s.key), "Cloud's parent = KEY finds sub-tasks too: listed once, as sub-tasks").toEqual(["APP-13"]);

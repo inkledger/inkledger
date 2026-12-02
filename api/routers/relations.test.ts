@@ -74,7 +74,7 @@ describe("issues.relations", () => {
       status: "To Do",
       category: "todo",
       type: "Task",
-      assignee: "acc-1",
+      assignee: "Sim User",
     });
     expect(r.links.map((g) => [g.label, g.direction, g.issues.map((i) => i.key)])).toEqual([
       ["blocks", "outward", ["APP-4"]],
