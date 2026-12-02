@@ -5,6 +5,9 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## 0.2.0 — 2026-12-02
 
 ### Added
+- An issue's page lists the issues it is tied to, read live from its tracker: an epic's issues, its
+  parent and sub-tasks, and its links by type in the tracker's own words ("blocca", "è bloccato da").
+  A long group is split into to do, in progress and done (folded). Jira Server and Cloud for now.
 - Issue chat: threads about an issue with files, rich text, permalinks and live updates; the issue
   reads beside the chat (a side pane on wide screens, full screen on a phone); a message's files
   can go to the tracker.
@@ -51,9 +54,6 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## 0.1.0 — 2026-11-24
 
 ### Added
-- An issue's page lists the issues it is tied to, read live from its tracker: an epic's issues, its
-  parent and sub-tasks, and its links by type in the tracker's own words ("blocca", "è bloccato da").
-  A long group is split into to do, in progress and done (folded). Jira Server and Cloud for now.
 - The Docker stack serves HTTPS itself on `:3443`, from a certificate made with `pnpm https cert`
   (`TLS_DIR`; README, "HTTPS and the certificate"). Without a certificate it stays on HTTP.
 
