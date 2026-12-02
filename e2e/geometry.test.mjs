@@ -2,10 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { start } from "./harness.mjs";
 import { seedDense } from "./fixtures/dense.mjs";
+import { storeFixture } from "./fixtures/store.mjs";
 import { LOOKS, lookName } from "./visual-sweep.mjs";
 import { PAGES, scanPage } from "./geometry.mjs";
 
-// Geometry (docs/design-system.md §4.5) on the main pages and a dialog, in every look (high contrast
+// Geometry (docs/design-system.md §4.5) on every page, menu and dialog of e2e/geometry.mjs (the login page
+// too, with no session), in every look (high contrast
 // included), both densities, at 1440 and 390 px: nested rounded boxes concentric (or past the exception),
 // controls padded by the cap height, icons on the first line of text that wraps, no control shown on
 // hover only. Primitives carry the formulas, so a violation here is fixed in the component, never per page.
@@ -21,7 +23,19 @@ const WIDTHS = [1440, 390];
 
 for (const { look, densities } of MATRIX) {
   test("geometry: " + lookName(look), { timeout: 900_000 }, async () => {
-    const app = await start({ seed: seedDense, viewport: { width: 1440, height: 900 }, env: { RATE_LIMIT: "off" } });
+    // The Store's pages need its catalog; the desk a parked issue (its tray's connected chips).
+    const store = await storeFixture();
+    const pane = key => ({ connectionId: 1, key, remoteId: key });
+    const desk = { v: 1, preset: "cols-2", tracks: {}, panes: [pane("LONG-1000"), pane("LONG-1001")], parked: [pane("LONG-1002")], maximized: null, compare: false, onlyDifferences: false, noteId: null };
+    const app = await start({
+      seed: async db => {
+        await seedDense(db);
+        await store.seed(db);
+        await db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(desk));
+      },
+      viewport: { width: 1440, height: 900 },
+      env: { RATE_LIMIT: "off", ...store.env },
+    });
     try {
       const { page, base, db } = app;
       const [variant, contrast, scheme] = look;
@@ -47,12 +61,21 @@ for (const { look, densities } of MATRIX) {
             }
             if (p[2]) await page.keyboard.press("Escape");
           }
+          // The login page, in a context with no session.
+          const guest = await page.context().browser().newPage({ viewport: { width, height: width < 600 ? 844 : 900 }, colorScheme: scheme, reducedMotion: "reduce" });
+          try {
+            await guest.addInitScript(d => { localStorage.setItem("ikl-density", d); localStorage.setItem("ikl-locale", "it"); }, density);
+            for (const f of await scanPage(guest, base, ["login", "/login"])) problems.push("login " + density + " " + width + ": " + f.kind + " \"" + f.text + "\" " + f.sig);
+          } finally {
+            await guest.close();
+          }
         }
       }
       const unique = [...new Set(problems)];
       assert.deepEqual(unique, [], unique.join("\n"));
     } finally {
       await app.stop();
+      store.close();
     }
   });
 }

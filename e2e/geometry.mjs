@@ -5,8 +5,6 @@
 
 import { PAGES as SWEEP_PAGES, settle, still } from "./visual-sweep.mjs";
 
-/** The pages the check walks: the main ones and a dialog. */
-const NAMES = ["dashboard", "dialog-log-time", "issues", "issue", "desk", "board", "timesheet", "notifications", "notifications-detail", "settings-appearance", "settings-connections"];
 /** Opens what `trigger` names and waits for `open`; a page without that trigger (a narrow width) is scanned as it is. */
 const opens = (trigger, open, hasText) => async page => {
   const t = page.locator(trigger, hasText ? { hasText } : {}).first();
@@ -14,14 +12,62 @@ const opens = (trigger, open, hasText) => async page => {
   await t.click();
   await page.locator(open).first().waitFor();
 };
+const MOD = process.platform === "darwin" ? "Meta" : "Control";
+/** Runs a command of the palette by its (Italian) name and waits for what it opens. */
+const command = name => async page => {
+  await page.keyboard.press(`${MOD}+k`);
+  await page.locator('[role="dialog"]').first().waitFor();
+  await page.keyboard.type(name);
+  await page.getByRole("option", { name: new RegExp("^" + name) }).first().click();
+  // The palette ("Cerca") gives way to what the command opens.
+  await page.getByRole("dialog", { name: "Cerca", exact: true }).waitFor({ state: "hidden" });
+  await page.locator('[role="dialog"], [role="alertdialog"]').first().waitFor();
+};
+/** A timer running on `key` (started from its button once; the pages after it show it running). */
+const timerOn = key => async page => {
+  const pause = page.getByRole("button", { name: "Metti in pausa timer " + key }).first();
+  if (await pause.isVisible()) return;
+  await page.getByRole("button", { name: "Avvia timer " + key }).first().click();
+  const ask = page.locator('[role="alertdialog"]').first();
+  if ((await Promise.race([ask.waitFor().then(() => "ask"), pause.waitFor().then(() => "on")])) === "ask")
+    await ask.getByRole("button", { name: /^(Da adesso|Cambia)$/ }).first().click();
+  await pause.waitFor();
+};
+/**
+ * The surfaces the check walks: every page of the visual sweep (Settings and the Store included), the
+ * menus, popovers and dialogs they open, the notification tabs, and last the states a timer brings (the
+ * sidebar's timer card, the tab bar's timer, the dialog of a second timer). The login page is scanned
+ * apart, in a context with no session (geometry.test.mjs).
+ */
 export const PAGES = [
-  ...NAMES.map(name => SWEEP_PAGES.find(p => p[0] === name)).filter(Boolean),
-  SWEEP_PAGES.find(p => p[0] === "dialog-palette"),
+  ...SWEEP_PAGES,
   ["menu-board-view", "/board", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
   ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
   ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]', /^(Filtri|Filters)/)],
+  ["menu-account", "/", opens('aside [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  ["menu-issue-row", "/issues", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  ["menu-timesheet", "/timesheet", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  ["menu-todos", "/todos", opens('main [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],
+  ["popover-dashboard", "/", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]')],
+  ["mobile-more", "/", opens('nav button:has-text("Altro")', '[role="dialog"]')],
+  ["dialog-close-day", "/", command("Chiudi la giornata")],
+  ["focus-mode", "/", command("Modalità focus")],
+  ["dialog-new-idea", "/", command("Nuova idea")],
+  ["dialog-quick-start", "/", command("Avvia timer…")],
+  ["notes-new", "/notes/new"],
+  ["notes-trash", "/notes/trash"],
+  ["not-found", "/nope-404"],
   ["notifications-following", "/notifications?tab=followed"],
-].filter(Boolean);
+  ["notifications-chats", "/notifications?tab=chats"],
+  ["notifications-todos", "/notifications?tab=todos"],
+  ["timer-running", "/", timerOn("LONG-1000")],
+  ["timer-running-issues", "/issues"],
+  ["dialog-parallel", "/issues", async page => {
+    await timerOn("LONG-1000")(page);
+    await page.getByRole("button", { name: "Avvia timer LONG-1001" }).first().click();
+    await page.locator('[role="alertdialog"]').first().waitFor();
+  }],
+];
 
 /** Visits one page (and its action) and scans it. */
 export async function scanPage(page, base, [, path, action]) {
@@ -200,13 +246,17 @@ export function scanGeometry() {
   for (const el of root.querySelectorAll(CONTROLS)) {
     // A key cap (Kbd) is a glyph, square and centred, not a padded label. The sidebar's search row keeps
     // the rail's icon column (an icon never moves when the rail folds), like the rows under it.
-    if (!shown(el) || el.matches("kbd, [data-anchor='search']") || el.closest('[role="menu"], [role="listbox"], table')) continue;
+    // A text link (Button's link variant) has no box: no side padding to judge.
+    if (!shown(el) || el.matches("kbd, [data-anchor='search'], [data-variant='link']") || el.closest('[role="menu"], [role="listbox"], table')) continue;
     const st = getComputedStyle(el);
     const ghost = el.getAttribute("data-slot") === "button";
     if (!painted(st) && !ghost) continue;
     const r = el.getBoundingClientRect();
     const e = edges(st);
     const inner = { left: r.left + e.l, right: r.right - e.r, top: r.top + e.t, bottom: r.bottom - e.b };
+    // A square (or round) control with its content centred is a glyph, like an icon button (the tab
+    // bar's timer with its time inside): centred, not padded.
+    if (Math.abs(r.width - r.height) < 1 && (st.justifyContent === "center" || st.textAlign === "center")) continue;
     // Only a control of one line in its own box: a big row button (a card, a list row) is not a control.
     if (inner.bottom - inner.top > 3 * px(st.fontSize) + 4) continue;
     const items = [];
@@ -237,7 +287,11 @@ export function scanGeometry() {
     const capTop = m.baseline - m.cap;
     const above = capTop - inner.top;
     const below = inner.bottom - m.baseline;
-    const vertical = (above + below) / 2;
+    // Text anchored at the box's top (a calendar day's number over its content: its line box far nearer
+    // the top than the bottom): the start matches the space above it; the end is the content's.
+    const lineBottom = Math.max(...texts.map(q => q.bottom));
+    const anchored = inner.bottom - lineBottom - (top - inner.top) > 8;
+    const vertical = anchored ? above : (above + below) / 2;
     const first = items.reduce((a, b) => (b.left < a.left ? b : a));
     const last = items.reduce((a, b) => (b.right > a.right ? b : a));
     const startSide = first.left - inner.left;
@@ -258,7 +312,7 @@ export function scanGeometry() {
     if (centred && startSide > wantStart + 2 && endSide > wantEnd + 2 && Math.abs(startSide - endSide) < 2) continue;
     const startAligned = !centred && st.justifyContent !== "space-between" && endSide > wantEnd + 2 && r.width > 160;
     const offStart = startSide - wantStart;
-    const offEnd = truncated || startAligned ? 0 : endSide - wantEnd;
+    const offEnd = truncated || startAligned || anchored ? 0 : endSide - wantEnd;
     const tol = TOL + 0.5;
     if (Math.abs(offStart) > tol || Math.abs(offEnd) > tol)
       found.push({ kind: "padding", sig: sig(el), path: path(el), text: label(el), h: +r.height.toFixed(2), border: e.l, cap: +m.cap.toFixed(2), lh: +m.lh.toFixed(2), above: +above.toFixed(2), below: +below.toFixed(2), start: +startSide.toFixed(2), end: +endSide.toFixed(2), wantStart: +wantStart.toFixed(2), wantEnd: +wantEnd.toFixed(2), lead: !first.text, trail: !last.text, pill, off: +(Math.abs(offStart) > Math.abs(offEnd) ? offStart : offEnd).toFixed(2), box: box(r) });
