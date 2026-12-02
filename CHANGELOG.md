@@ -5,6 +5,10 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## 0.2.0 — 2026-12-02
 
 ### Added
+- Board: a People filter for oversight — pick assignees per connection and see all their issues,
+  read live with your own tracker account and never stored in your catalogue; moving someone else's
+  card asks first. Behind a new "view others' issues" permission (team leads and auditors by default),
+  every read in the audit log. Jira Server and Cloud, GitHub, GitLab and Gitea.
 - An issue's page lists the issues it is tied to, read live from its tracker: an epic's issues, its
   parent and sub-tasks, and its links by type in the tracker's own words ("blocca", "è bloccato da").
   A long group is split into to do, in progress and done (folded). Jira Server and Cloud for now.
