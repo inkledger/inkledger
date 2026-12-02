@@ -48,8 +48,14 @@ const pendingBlock = page => page.getByRole("button", { name: new RegExp(`^${KEY
 test("logged shorter, the rest is dropped by default: nothing left on the timeline", { skip: nearMidnight(5 * MINUTE, 45 * MINUTE), timeout: 600_000 }, async () => {
   await withApp({ seed }, async ({ page, base, db }) => {
     const dialog = await stopAndOpen(page, base);
-    await dialog.getByLabel("Time spent", { exact: true }).fill("25m");
-    await dialog.getByText(/^1[45] min left on the timer$/).waitFor();
+    // What is left follows what the timer tracked when stopped (40 min seeded, plus however long a slow
+    // runner took to get here): read from the field it prefills, give or take its rounding to the minute.
+    const field = dialog.getByLabel("Time spent", { exact: true });
+    const tracked = Number(/^(\d+)m$/.exec(await field.inputValue())?.[1]);
+    assert.ok(tracked >= 40, `the stopped timer's time is prefilled (${await field.inputValue()})`);
+    await field.fill("25m");
+    const left = [tracked - 26, tracked - 25, tracked - 24].join("|");
+    await dialog.getByText(new RegExp(`^(${left}) min left on the timer$`)).waitFor();
     const rest = dialog.getByRole("radiogroup", { name: "What to do with the rest" });
     assert.equal(await rest.getByRole("radio", { name: "Discard" }).getAttribute("aria-checked"), "true", "dropped unless asked");
     await dialog.getByRole("button", { name: "Log", exact: true }).click();
