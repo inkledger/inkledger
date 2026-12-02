@@ -368,9 +368,10 @@ export function DayTimeline({
               // Above a module drawn on the track (the tree), and its clicks never the module's (modules/hit.ts).
               data-above-modules
               className="absolute bottom-7 z-30 flex size-target items-center justify-center rounded-full border bg-card text-primary-strong outline-clear transition-colors hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring"
-              // At the hole's right end (its size, 24 px, inside it), but never left of the track: a narrow hole at
-              // the start of the day put it past the edge, where the track's clip cut it in half (3 Nov).
-              style={{ left: `max(2px, calc(${h.left + h.width}% - 26px))` }}
+              // At the hole's right end (its size, 24 px, inside it), but never so near either edge of the track
+              // that its clip cuts the button (a narrow hole at the start of the day, 3 Nov) or its shadow (a hole
+              // running to the end of the day): the reserved shadow room stays free on both sides.
+              style={{ left: `clamp(var(--surface-room), calc(${h.left + h.width}% - 26px), calc(100% - var(--spacing-target) - var(--surface-room)))` }}
             >
               <Play className="h-3 w-3 fill-current" aria-hidden />
             </button>
