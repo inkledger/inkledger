@@ -24,7 +24,7 @@ export type RelatedRow = {
   assignee: string | null;
 };
 
-/** Issue links of one type and end, as the tracker words that end ("blocks", "is blocked by"). */
+/** Issue links of one type and end, as the tracker words that end ("blocks", "is blocked by"); `direction` is the first link's. */
 export type LinkGroup = { typeId: string; direction: "outward" | "inward"; label: string; issues: RelatedRow[] };
 
 export type RelationsView = {
@@ -49,11 +49,14 @@ const rowOf = (i: RelatedIssue): RelatedRow => ({
   assignee: i.assignee?.name || null,
 });
 
-/** A provider's relations as the page shows them: links grouped by type and end, in the tracker's order. */
+/**
+ * A provider's relations as the page shows them: links grouped by type and by the words for their end, in
+ * the tracker's order. Both ends of a symmetric type ("relates to") read the same: one group, as on Jira.
+ */
 export function relationsView(connectionId: number, r: IssueRelations): RelationsView {
   const groups = new Map<string, LinkGroup>();
   for (const l of r.links) {
-    const id = `${l.typeId}:${l.direction}`;
+    const id = `${l.typeId}:${l.label}`;
     const group = groups.get(id) ?? { typeId: l.typeId, direction: l.direction, label: l.label, issues: [] };
     group.issues.push(rowOf(l.issue));
     groups.set(id, group);

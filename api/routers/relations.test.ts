@@ -19,10 +19,14 @@ sim.relate.child("APP-3", "APP-1");
 sim.add("APP-4", "Shop launch");
 sim.add("APP-5", "Legal review");
 sim.add("APP-6", "Alone");
+sim.add("APP-7", "Shop design");
 const BLOCKS = { id: "10000", name: "Blocks", inward: "is blocked by", outward: "blocks" };
 sim.relate.link("APP-1", "APP-4", BLOCKS);
 sim.relate.link("APP-5", "APP-1", BLOCKS);
-sim.relate.link("APP-1", "APP-6", { id: "10003", name: "Relates", inward: "relates to", outward: "relates to" });
+const RELATES = { id: "10003", name: "Relates", inward: "relates to", outward: "relates to" };
+sim.relate.link("APP-1", "APP-6", RELATES);
+// Linked from the other side: the same words, so the same group.
+sim.relate.link("APP-7", "APP-1", RELATES);
 let calls = 0;
 vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
   calls++;
@@ -74,7 +78,7 @@ describe("issues.relations", () => {
     });
     expect(r.links.map((g) => [g.label, g.direction, g.issues.map((i) => i.key)])).toEqual([
       ["blocks", "outward", ["APP-4"]],
-      ["relates to", "outward", ["APP-6"]],
+      ["relates to", "outward", ["APP-6", "APP-7"]],
       ["is blocked by", "inward", ["APP-5"]],
     ]);
   });
