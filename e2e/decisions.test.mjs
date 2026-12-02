@@ -9,8 +9,16 @@ let github = 0;
 const KEY = "acme/web#1";
 // A day worked around the clock: the hour logged ends now, in one piece at any hour (with the
 // default 9:00–18:00 it was split around lunch from 14:00 to 15:00: two worklogs).
+// The hour must also fit in today before now: stopped at 00:13, an hour that began yesterday has no
+// room in today and the dialog asks for a start by hand (no silent fallback), so near midnight the
+// timer holds what fits since it.
+const sinceMidnight = now => {
+  const [h, m, s] = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Rome", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(now).split(":").map(Number);
+  return h * 3600 + m * 60 + s;
+};
 const seed = async db => {
   const now = Date.now();
+  const tracked = Math.max(60, Math.min(3600, sinceMidnight(now) - 180));
   await allDaySchedule(db);
   [{ id: github }] = await db.q(
     "INSERT INTO connections (user_id, type, label, base_url, remote_account_id, display_name, options, encrypted_secret, created_at) VALUES (1, 'github', 'Side projects', 'https://api.github.com', '4242', 'Mario Rossi', '{}', 'x', ?) RETURNING id",
@@ -22,8 +30,8 @@ const seed = async db => {
     github, KEY, now,
   );
   await db.q(
-    "INSERT INTO timers (user_id, connection_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, ?, ?, 'running', ?, 3600, NULL, '', ?, ?)",
-    github, KEY, now, now, now,
+    "INSERT INTO timers (user_id, connection_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, ?, ?, 'running', ?, ?, NULL, '', ?, ?)",
+    github, KEY, now, tracked, now, now,
   );
 };
 
