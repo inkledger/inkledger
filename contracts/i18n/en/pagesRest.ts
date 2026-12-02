@@ -589,6 +589,8 @@ export const pagesRest = {
     },
     toRead: { one: "1 to read", other: "{count} to read" },
     allRead: "All caught up",
+    waiting: { one: "1 waiting across the tabs", other: "{count} waiting across the tabs" },
+    nothingWaiting: "Nothing waiting",
     filters: "Filters",
     categoriesLabel: "Category",
     statesLabel: "Show",

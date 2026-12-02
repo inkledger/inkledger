@@ -1260,6 +1260,8 @@ export const pages: Shape<(typeof en)["pages"]> = {
     },
     toRead: { one: "1 da leggere", other: "{count} da leggere" },
     allRead: "Tutto letto",
+    waiting: { one: "1 in attesa nelle schede", other: "{count} in attesa nelle schede" },
+    nothingWaiting: "Niente in attesa",
     filters: "Filtri",
     categoriesLabel: "Categoria",
     statesLabel: "Mostra",

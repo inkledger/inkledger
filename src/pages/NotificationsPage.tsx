@@ -31,7 +31,7 @@ import { KIND_STYLE, ago, reason } from "@/components/notifications/notification
 import { TodoReminders } from "@/components/todo/TodoReminders";
 import { Button } from "@/components/ui/button";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
-import { useChatUnread, useFollowedCount, useIssuesCount, useTodoCount } from "@/hooks/useNotifications";
+import { useChatUnread, useFollowedCount, useIssuesCount, useNotificationCount, useTodoCount } from "@/hooks/useNotifications";
 import { FollowedTab } from "@/components/follows/FollowedTab";
 import { useTodoReminders } from "@/hooks/useTodoReminders";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -98,12 +98,13 @@ export default function NotificationsPage() {
   const followedCount = useFollowedCount();
   // One header for every tab (no layout shift switching tabs): the page's title and one summary of what
   // waits in all of them; what is particular to a tab (its filters, its bulk actions) lives under the tabs.
-  const waiting = issuesCount + chatUnread + todoCount + followedCount;
+  // The bell's own number (the sum of the tabs), so the header and the badge always agree.
+  const waiting = useNotificationCount();
   const header = (shownTabs: React.ReactNode, actions?: React.ReactNode) => (
     <PageHeader
       sticky
       title={t("pages.notifications.title")}
-      description={waiting === 0 ? t("pages.notifications.allRead") : t("pages.notifications.toRead", { count: waiting })}
+      description={waiting === 0 ? t("pages.notifications.nothingWaiting") : t("pages.notifications.waiting", { count: waiting })}
       actions={actions}
       tabs={shownTabs}
     />

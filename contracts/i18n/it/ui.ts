@@ -142,6 +142,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
     alsoRunning: "In corso anche",
     moreRunning: "+{count}",
     showAllRunning: "Mostra tutti i {count} timer",
+    allRunning: "Tutti i timer in corso",
     pausedOnLabel: "Timer in pausa su {key} · {time}",
     discarded: "Timer scartato",
   },

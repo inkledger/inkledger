@@ -142,6 +142,7 @@ export const ui = {
     alsoRunning: "Also running",
     moreRunning: "+{count}",
     showAllRunning: "Show all {count} timers",
+    allRunning: "All running timers",
     pausedOnLabel: "Timer paused on {key} · {time}",
     discarded: "Timer discarded",
   },
