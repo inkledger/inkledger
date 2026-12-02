@@ -841,6 +841,7 @@ export const settings: Shape<typeof en> = {
       eraseUserData: "Cancellare i dati di una persona",
       readFeedback: "Feedback: leggere quelli di tutti",
       manageFeedback: "Feedback: rispondere, cambiare stato, condividere",
+      viewOthersIssues: "Board: issue di altre persone (supervisione)",
     },
   },
   teams: {
@@ -1089,6 +1090,9 @@ export const settings: Shape<typeof en> = {
         overview: "Ha letto il report del team",
         person: "Ha letto il periodo di una persona",
         day: "Ha letto la giornata di una persona",
+      },
+      people: {
+        issues: "Ha letto le issue di una persona sulla Board",
       },
       worklog: {
         create: "Ha registrato ore",

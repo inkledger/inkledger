@@ -354,6 +354,14 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "people.issues": {
+    "kept": [
+      "connectionId",
+      "nobody",
+      "remoteId",
+    ],
+    "redacted": 17,
+  },
   "restore.completed": {
     "kept": [
       "name",

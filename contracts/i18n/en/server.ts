@@ -236,6 +236,9 @@ export const server = {
   team: {
     notFound: "This account is not on the team report",
   },
+  people: {
+    notSupported: "{provider} can't show other people's issues yet",
+  },
   roles: {
     notFound: "That role doesn't exist, or can't be an account's own role.",
     system: "The roles every server starts with can't be changed.",

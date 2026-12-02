@@ -149,6 +149,8 @@ export const AUDIT_ACTIONS = {
   // Reading other people's time
   "team.overview": ["from", "to"],
   "team.person": ["userId", "from", "to"],
+  // Other people's issues read on the Board (oversight): who, never what (once per person and session)
+  "people.issues": ["connectionId", "remoteId", "nobody"],
   "team.day": ["userId", "date"],
   // Worklogs: by the user, or by sync (one event per pass)
   "worklog.create": ["issueKey", "connectionId", "seconds", "started"],

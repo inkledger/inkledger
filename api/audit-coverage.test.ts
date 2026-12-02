@@ -186,7 +186,7 @@ describe("every mutation behind a permission writes exactly one event", () => {
     const [e] = await since(before);
     expect([e.action, e.outcome]).toEqual(["users.setAccess", "ok"]);
     expect(JSON.parse(e.before ?? "{}")).toMatchObject({ role: "member", permissions: [], teams: [] });
-    expect(JSON.parse(e.after ?? "{}")).toMatchObject({ role: "auditor", permissions: ["viewAudit", "exportAudit"], teams: [team.name] });
+    expect(JSON.parse(e.after ?? "{}")).toMatchObject({ role: "auditor", permissions: ["viewAudit", "exportAudit", "viewOthersIssues"], teams: [team.name] });
     before = await lastId();
     await admin.caller.teams.setMember({ teamId: team.id, userId: member.id, role: "lead" });
     const [lead] = await since(before);
@@ -259,6 +259,15 @@ describe("other people's time read", () => {
     await lead.caller.team.overview({ from: "2026-11-01", to: "2026-11-30" });
     await lead.caller.team.overview({ from: "2026-11-01", to: "2026-11-30" });
     expect((await since(before)).map((e) => [e.action, e.actor_user_id])).toEqual([["team.overview", lead.id]]);
+  });
+});
+
+describe("other people's issues read (oversight)", () => {
+  it("is refused without viewOthersIssues, and writes no event for a refused read", async () => {
+    const member = await account("member");
+    const before = await lastId();
+    expect(await run(() => member.caller.people.known())).toBe("FORBIDDEN");
+    expect(await since(before)).toEqual([]);
   });
 });
 

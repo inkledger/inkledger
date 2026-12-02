@@ -80,6 +80,11 @@ describe("0052 keeps every server's access as it was", () => {
       .filter((r) => ["readFeedback", "manageFeedback"].every((p) => (JSON.parse(r.permissions) as string[]).includes(p)))
       .map((r) => r.key);
     expect(feedback).toEqual(["owner", "it-admin"]);
+    // 0065: other people's issues on the Board (oversight) go to team leads and auditors, never to members.
+    const oversight = (await client.query<{ key: string; permissions: string }>("SELECT key, permissions FROM roles ORDER BY id")).rows
+      .filter((r) => (JSON.parse(r.permissions) as string[]).includes("viewOthersIssues"))
+      .map((r) => r.key);
+    expect(oversight).toEqual(["team-lead", "auditor"]);
     await client.close();
   });
 });

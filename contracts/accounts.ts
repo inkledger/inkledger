@@ -20,6 +20,9 @@
  * Feedback (the Feedback page): everyone sends and follows their own; readFeedback reads
  * everyone's and exports them; manageFeedback moves them through their states, answers in
  * their threads and decides whether they may be shared with inkledger's developers.
+ * viewOthersIssues (oversight): the Board's People filter, other people's issues read live
+ * from a tracker with the viewer's own connection (never kept in the catalogue), every read
+ * audited; only what the viewer's own account on that tracker may see.
  */
 export const PERMISSIONS = [
   "manageUsers",
@@ -40,6 +43,7 @@ export const PERMISSIONS = [
   "eraseUserData",
   "readFeedback",
   "manageFeedback",
+  "viewOthersIssues",
 ] as const;
 
 /** What a new account may do unless the admin says otherwise: nothing beyond its own work, no modules. */

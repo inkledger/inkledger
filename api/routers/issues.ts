@@ -40,6 +40,8 @@ import { FOLLOW_LIMITS } from "@contracts/follow";
 import { runSync, toRow, upsertIssue } from "../sync/jiraIssues";
 import { syncUser } from "../sync/orchestrator";
 import { searchConnection } from "../issues/search";
+import { patchKept } from "../issues/oversight";
+import { toRemoteIssue } from "../providers/jira/adapter";
 import { callMeta } from "../lib/callMeta";
 import { analyzeCommand, analyzePrompt } from "@contracts/analyze";
 import { pathsOf } from "./projectPaths";
@@ -133,8 +135,11 @@ const fieldValueInput = z.union([
   z.object({ user: z.string().min(1).max(200) }),
 ]);
 
-/** The issue's tracker, bound to its connection, the issue's reference on it, and its container as the catalogue knows it. */
-async function boundOn(user: User, key: string, conn: Connection) {
+/**
+ * The issue's tracker, bound to its connection, the issue's reference on it, and its container as the catalogue knows it.
+ * `remoteId`: the issue's id when the caller knows it and the catalogue doesn't hold it (someone else's card on the Board).
+ */
+async function boundOn(user: User, key: string, conn: Connection, remoteId?: string) {
   const b = boundTracker(conn);
   if (!b) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.auth.noConnection") });
   const [row] = await getDb()
@@ -142,12 +147,12 @@ async function boundOn(user: User, key: string, conn: Connection) {
     .from(issues)
     .where(issueAt(user.id, conn.id, key))
     .limit(1);
-  return { conn, b, ref: { remoteId: row?.remoteId ?? key, key }, projectKey: row?.projectKey ?? null };
+  return { conn, b, ref: { remoteId: row?.remoteId ?? remoteId ?? key, key }, projectKey: row?.projectKey ?? null, inCatalogue: row !== undefined };
 }
 
 /** The issue's tracker (see issueConnection), as boundOn. */
-async function boundFor(user: User, key: string, connectionId?: number) {
-  return boundOn(user, key, await issueConnection(user.id, key, connectionId));
+async function boundFor(user: User, key: string, connectionId?: number, remoteId?: string) {
+  return boundOn(user, key, await issueConnection(user.id, key, connectionId), remoteId);
 }
 
 /**
@@ -162,8 +167,8 @@ export async function addIssueComment(user: User, key: string, text: string, con
   return { id: added.comment?.id ?? "" };
 }
 
-async function trackerFor(user: User, key: string, connectionId?: number) {
-  const found = await boundFor(user, key, connectionId);
+async function trackerFor(user: User, key: string, connectionId?: number, remoteId?: string) {
+  const found = await boundFor(user, key, connectionId, remoteId);
   if (!found.b.transitions?.list || !found.b.transitions.apply) {
     throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.auth.noConnection") });
   }
@@ -230,6 +235,9 @@ async function importRemote(userId: number, found: Awaited<ReturnType<typeof bou
 
 /** A body as plain text (structured ones by their preview), until RichText renders them. */
 const textOf = (b: RemoteBody | null) => (b === null ? "" : b.kind === "text" ? b.text : b.preview).trim();
+
+/** An issue's id on its tracker, when the caller has it and the catalogue may not (someone else's card on the Board). */
+const remoteIdInput = z.string().min(1).max(200).optional();
 
 /** Which connection an issue is on, when the caller knows (its link says it): needed only when a key is on two. */
 const onConnection = { connectionId: z.number().int().positive().optional() };
@@ -928,9 +936,9 @@ export const issuesRouter = createRouter({
     }),
 
   transitions: protectedProcedure
-    .input(z.object({ ...onConnection, key: issueKeyInput }))
+    .input(z.object({ ...onConnection, key: issueKeyInput, remoteId: remoteIdInput }))
     .query(async ({ ctx, input }) => {
-      const { b, ref } = await trackerFor(ctx.user, input.key, input.connectionId);
+      const { b, ref } = await trackerFor(ctx.user, input.key, input.connectionId, input.remoteId);
       const list = await providerCall(() => b.transitions!.list!(callMeta(), ref));
       return list.map((tr) => ({
         id: tr.id,
@@ -958,10 +966,11 @@ export const issuesRouter = createRouter({
         toStatus: z.string().optional(),
         transitionId: z.string().min(1).max(64).optional(),
         fields: z.record(z.string(), fieldValueInput).optional(),
+        remoteId: remoteIdInput,
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const { conn, b, ref } = await trackerFor(ctx.user, input.key, input.connectionId);
+      const { conn, b, ref, inCatalogue } = await trackerFor(ctx.user, input.key, input.connectionId, input.remoteId);
       // Always the latest list: a transition id from an older one may be gone.
       const transitions = await providerCall(() => b.transitions!.list!(callMeta(), ref));
       const wanted = input.toStatus?.toLowerCase();
@@ -980,16 +989,30 @@ export const issuesRouter = createRouter({
         assertTransitionFields(target, fields);
         return b.transitions!.apply!(callMeta(), ref, target.id, fields);
       });
+      if (!inCatalogue) {
+        // Not in the catalogue (someone else's card on the Board): never written there, only the
+        // oversight's kept lists learn the new status.
+        const now = after ?? (await providerCall(() => b.getIssue(callMeta(), ref)));
+        if (now) patchKept(ctx.user.id, conn.id, now);
+        return { moved: input.key, to: now?.status.name ?? target.to.name, category: now?.status.category ?? target.to.category };
+      }
       if (conn.type === "jira") {
         // Jira keeps its own refresh (with the fields the generic path doesn't carry yet).
         const { user, creds } = contextFor(ctx.user, conn);
         const refreshed = await fetchIssueByKey(creds, input.key);
-        if (refreshed) await upsertIssue(user.id, user.siteUrl, user.connectionId, refreshed);
+        if (refreshed) {
+          await upsertIssue(user.id, user.siteUrl, user.connectionId, refreshed);
+          // Someone else's issue the catalogue also holds (a followed project): the People filter's kept lists learn it too.
+          patchKept(ctx.user.id, conn.id, toRemoteIssue(conn.baseUrl, refreshed));
+        }
         await markSeen(ctx.user.id, input.key, conn.id);
         return { moved: input.key, to: refreshed?.fields.status?.name ?? target.to.name };
       }
       const now = after ?? (await providerCall(() => b.getIssue(callMeta(), ref)));
-      if (now) await upsertRemote({ userId: ctx.user.id, connectionId: conn.id }, now);
+      if (now) {
+        await upsertRemote({ userId: ctx.user.id, connectionId: conn.id }, now);
+        patchKept(ctx.user.id, conn.id, now);
+      }
       await markSeen(ctx.user.id, input.key, conn.id);
       return { moved: input.key, to: now?.status.name ?? target.to.name };
     }),

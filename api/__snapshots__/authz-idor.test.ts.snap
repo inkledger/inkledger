@@ -338,6 +338,27 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "people.issues": {
+    "auditor": "allow",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
+  "people.known": {
+    "auditor": "allow",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
+  "people.search": {
+    "auditor": "allow",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
   "roles.create": {
     "auditor": "deny",
     "it-admin": "allow",

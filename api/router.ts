@@ -38,6 +38,7 @@ import { workspaceRouter } from "./routers/workspace";
 import { flowMapRouter } from "./routers/flowMap";
 import { plannerRouter } from "./routers/planner";
 import { teamRouter } from "./routers/team";
+import { peopleRouter } from "./routers/people";
 import { auditRouter } from "./routers/audit";
 import { rolesRouter } from "./routers/roles";
 import { teamsRouter } from "./routers/teams";
@@ -87,6 +88,7 @@ export const appRouter = createRouter({
   flowMap: flowMapRouter,
   planner: plannerRouter,
   team: teamRouter,
+  people: peopleRouter,
   audit: auditRouter,
   roles: rolesRouter,
   teams: teamsRouter,

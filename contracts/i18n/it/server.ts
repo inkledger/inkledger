@@ -236,6 +236,9 @@ export const server: Shape<typeof en> = {
   team: {
     notFound: "Questo account non è nel resoconto del team",
   },
+  people: {
+    notSupported: "{provider} non può ancora mostrare le issue di altre persone",
+  },
   roles: {
     notFound: "Questo ruolo non esiste, o non può essere il ruolo di un account.",
     system: "I ruoli con cui nasce ogni server non si possono modificare.",

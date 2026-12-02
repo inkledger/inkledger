@@ -123,6 +123,9 @@ const SKIPS: Record<string, string> = {
   "teams.setMember": "teams are the server's, manageTeams (the permission tests below)",
   "teams.removeMember": "teams are the server's, manageTeams (the permission tests below)",
   "team.person": "reads another user by design, viewTeamTime (the permission tests below)",
+  "people.issues who[].remoteId": "a person on the tracker, by their id there: no row of anyone's (the connection is checked)",
+  "issues.transition remoteId": "the issue's id on its tracker, used only on the caller's own connection (the connectionId case)",
+  "issues.transitions remoteId": "the issue's id on its tracker, used only on the caller's own connection (the connectionId case)",
   "team.day": "reads another user by design, viewTeamTime (the permission tests below)",
   "notifications.createTest issueKey": "a test notification for the caller, about any key typed",
   "mails.save internetMessageId": "covered with exchangeId by the mails.save case",
@@ -409,6 +412,9 @@ const CASES: Case[] = [
 
   // Followed projects
   { proc: "follows.options", fields: ["connectionId"], call: (c, a) => c.follows.options({ connectionId: a.conn }) },
+  // Other people's issues (oversight): behind viewOthersIssues, and only on the viewer's own connections
+  { proc: "people.issues", fields: ["who[].connectionId"], call: (c, a) => c.people.issues({ who: [{ connectionId: a.conn, remoteId: "someone" }] }), noOwner: "needs viewOthersIssues: a viewer's own connections answer in api/routers/people.test.ts" },
+  { proc: "people.search", fields: ["connectionId"], call: (c, a) => c.people.search({ connectionId: a.conn, text: "someone" }), noOwner: "needs viewOthersIssues: a viewer's own connections answer in api/routers/people.test.ts" },
   { proc: "follows.set", fields: ["connectionId"], call: (c, a) => c.follows.set({ connectionId: a.conn, remoteIds: ["c" + a.n] }) },
   { proc: "follows.setNotify", fields: ["followId"], call: (c, a) => c.follows.setNotify({ followId: a.follow, notify: false }) },
   { proc: "follows.board", fields: ["followId"], call: (c, a) => c.follows.board({ followId: a.follow }) },
@@ -940,6 +946,9 @@ const PERMISSION_OF: Record<string, Permission> = {
   "team.overview": "viewTeamTime",
   "team.person": "viewTeamTime",
   "team.day": "viewTeamTime",
+  "people.issues": "viewOthersIssues",
+  "people.search": "viewOthersIssues",
+  "people.known": "viewOthersIssues",
   "audit.list": "viewAudit",
   "audit.verify": "viewAudit",
   "audit.settings": "viewAudit",

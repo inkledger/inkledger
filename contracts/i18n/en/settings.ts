@@ -841,6 +841,7 @@ export const settings = {
       eraseUserData: "Erase a person's data",
       readFeedback: "Feedback: read everyone's",
       manageFeedback: "Feedback: answer, change state, share",
+      viewOthersIssues: "Board: other people's issues (oversight)",
     },
   },
   teams: {
@@ -1089,6 +1090,9 @@ export const settings = {
         overview: "Read the team report",
         person: "Read a person's period",
         day: "Read a person's day",
+      },
+      people: {
+        issues: "Read someone's issues on the Board",
       },
       worklog: {
         create: "Logged time",

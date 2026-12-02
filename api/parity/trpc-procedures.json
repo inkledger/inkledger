@@ -1164,6 +1164,18 @@
     "type": "mutation"
   },
   {
+    "path": "people.issues",
+    "type": "query"
+  },
+  {
+    "path": "people.known",
+    "type": "query"
+  },
+  {
+    "path": "people.search",
+    "type": "query"
+  },
+  {
     "path": "pinboard.add",
     "type": "mutation"
   },
