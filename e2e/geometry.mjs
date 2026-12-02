@@ -23,15 +23,28 @@ const command = name => async page => {
   await page.getByRole("dialog", { name: "Cerca", exact: true }).waitFor({ state: "hidden" });
   await page.locator('[role="dialog"], [role="alertdialog"]').first().waitFor();
 };
-/** A timer running on `key` (started from its button once; the pages after it show it running). */
+/**
+ * A timer running on `key` (started from its button once; the pages after it show it running). Started from
+ * the catalogue, which always lists it (what the dashboard shows depends on the hour), then back where it was.
+ */
 const timerOn = key => async page => {
   const pause = page.getByRole("button", { name: "Metti in pausa timer " + key }).first();
   if (await pause.isVisible()) return;
+  const back = page.url();
+  const away = new URL(back).pathname !== "/issues";
+  if (away) {
+    await page.goto(new URL("/issues", back).href);
+    await settle(page);
+  }
   await page.getByRole("button", { name: "Avvia timer " + key }).first().click();
   const ask = page.locator('[role="alertdialog"]').first();
   if ((await Promise.race([ask.waitFor().then(() => "ask"), pause.waitFor().then(() => "on")])) === "ask")
     await ask.getByRole("button", { name: /^(Da adesso|Cambia)$/ }).first().click();
   await pause.waitFor();
+  if (away) {
+    await page.goto(back);
+    await settle(page);
+  }
 };
 /**
  * The surfaces the check walks: every page of the visual sweep (Settings and the Store included), the
