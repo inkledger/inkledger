@@ -12,7 +12,7 @@ describe("randomUUID", () => {
 
   it("still makes a v4 UUID on a plain http page, where crypto.randomUUID is missing", () => {
     const real = globalThis.crypto;
-    vi.stubGlobal("crypto", { getRandomValues: <T extends Uint8Array>(a: T) => real.getRandomValues(a) });
+    vi.stubGlobal("crypto", { getRandomValues: <T extends Uint8Array<ArrayBuffer>>(a: T) => real.getRandomValues(a) });
     const ids = new Set(Array.from({ length: 50 }, () => randomUUID()));
     expect(ids.size).toBe(50);
     for (const id of ids) expect(id).toMatch(UUID_V4);
