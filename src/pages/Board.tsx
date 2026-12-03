@@ -9,7 +9,6 @@ import { Link } from "react-router";
 import {
   ChevronsRightLeft,
   Columns3,
-  RefreshCw,
   Users,
   Layers,
   LayoutGrid,
@@ -37,10 +36,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BoardCard } from "@/components/board/BoardCard";
 import { BoardColumn } from "@/components/board/BoardColumn";
 import { useUrlFields } from "@/hooks/useUrlState";
-import { int, people, personKey, text, textSet, type Fields, type PersonPick } from "@/lib/urlCodecs";
-import { PeopleFilter, PeopleSheet, type PersonInfo } from "@/components/board/PeopleFilter";
-import { useMayOversee } from "@/hooks/useMayOversee";
-import { ToggleChip } from "@/components/app/ToggleChip";
+import { int, people, text, textSet, type Fields, type PersonPick } from "@/lib/urlCodecs";
+import { PeopleFilter, PeopleSheet } from "@/components/people/PeopleFilter";
+import { PeopleBar } from "@/components/people/PeopleBar";
+import { usePeoplePicks } from "@/hooks/usePeoplePicks";
 import { Toolbar } from "@/components/app/Toolbar";
 import { toast } from "sonner";
 import { useCollapsedColumns } from "@/hooks/useCollapsedColumns";
@@ -212,56 +211,13 @@ export default function Board() {
     return c ? c.label || c.name : String(id);
   };
   // Other people's issues (oversight): the people picked, by connection. "Me" is my own catalogue (timers and
-  // all); everyone else is read live from their tracker and never kept in it.
-  const mayOversee = useMayOversee();
-  // A pick on a connection that is gone (archived since the link was saved) is left out, never sent.
-  const picks = useMemo(
-    () => (!mayOversee ? [] : connectionsData ? view.who.filter(p => connectionsData.some(c => c.id === p.connectionId && c.role === "tracker")) : view.who),
-    [mayOversee, view.who, connectionsData]
-  );
-  const oversight = picks.length > 0;
-  const isMePick = (p: PersonPick) => p.remoteId !== null && p.remoteId === connections.find(c => c.id === p.connectionId)?.remoteAccountId;
-  const mineOn = new Set(picks.filter(isMePick).map(p => p.connectionId));
-  const others = picks.filter(p => !isMePick(p)).map(p => ({ connectionId: p.connectionId, remoteId: p.remoteId }));
-  const peopleInput = { who: others };
-  const remote = trpc.people.issues.useQuery(peopleInput, { enabled: others.length > 0 && connectionsData !== undefined, staleTime: 90_000, placeholderData: prev => prev, retry: false });
-  const known = trpc.people.known.useQuery(undefined, { enabled: oversight, staleTime: 60_000 }).data;
-  const [learnt, setLearnt] = useState<ReadonlyMap<string, PersonInfo>>(new Map());
-  const learn = (p: PersonPick, info: PersonInfo) => setLearnt(m => (m.get(personKey(p))?.name === info.name ? m : new Map(m).set(personKey(p), info)));
-  // Each person's name: what the picker learnt, the catalogue's, their issues' assignee.
-  const names = useMemo(() => {
-    const m = new Map<string, PersonInfo>();
-    for (const k of known ?? []) m.set(personKey(k), { name: k.name, handle: null });
-    for (const g of remote.data?.groups ?? [])
-      for (const c of g.cards) for (const who of c.picked) if (who !== null && c.assignee?.remoteId === who) m.set(personKey({ connectionId: g.connectionId, remoteId: who }), { name: c.assignee.name, handle: null });
-    for (const [k, v] of learnt) m.set(k, v);
-    for (const p of picks) {
-      if (p.remoteId === null) m.set(personKey(p), { name: t("pages.board.people.noAssignee"), handle: null });
-      else if (isMePick(p)) m.set(personKey(p), { name: t("pages.board.people.me"), handle: null });
-    }
-    return m;
-    // isMePick reads connections, listed
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [known, remote.data, learnt, picks, connections]);
-  const nameOfPick = (p: PersonPick) => names.get(personKey(p))?.name ?? p.remoteId ?? t("pages.board.people.noAssignee");
-  const togglePick = (p: PersonPick) => {
-    const k = personKey(p);
-    setView({ who: picks.some(x => personKey(x) === k) ? picks.filter(x => personKey(x) !== k) : [...picks, p] });
-  };
+  // all); everyone else is read live from their tracker and never kept in it. The selection follows the user
+  // to the Issues list (and back) for the tab's session.
+  const who = usePeoplePicks(view.who, next => setView({ who: next }));
+  const { mayOversee, picks, mineOn, others, remote, names } = who;
+  const oversight = who.on;
+  const peopleInput = who.input;
   const [peopleSheet, setPeopleSheet] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  /** Read their issues again now (the server's kept lists too). */
-  const refreshPeople = async () => {
-    if (others.length === 0) return;
-    setRefreshing(true);
-    try {
-      utils.people.issues.setData(peopleInput, await utils.client.people.issues.query({ ...peopleInput, fresh: true }));
-    } catch (e) {
-      toastError(e);
-    } finally {
-      setRefreshing(false);
-    }
-  };
   // With people picked the board starts by category (their trackers' statuses side by side), never the bucket's own layout changed.
   const [peopleMode, setPeopleMode] = useState<BoardMode>("category");
   const [confirming, setConfirming] = useState<{ card: Row; toStatus: string } | null>(null);
@@ -871,7 +827,7 @@ export default function Board() {
                   [
                     {
                       key: "people",
-                      node: <PeopleFilter picked={picks} names={names} onToggle={p => togglePick(p)} onLearn={learn} />,
+                      node: <PeopleFilter picked={picks} names={names} onToggle={p => who.toggle(p)} onLearn={who.learn} onClear={who.clear} />,
                       menu: (
                         <DropdownMenuItem onSelect={() => setPeopleSheet(true)}>
                           <Users className="h-4 w-4" aria-hidden />
@@ -943,59 +899,7 @@ export default function Board() {
       <PanelSection className="flex min-h-0 flex-1 flex-col" anchorId="board.columns">
         <div className="flex min-h-0 flex-1 gap-4">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {oversight && (
-              <div className="mb-3 flex shrink-0 flex-col gap-1.5">
-                <div role="group" aria-label={t("pages.board.people.chips")} className="flex flex-wrap items-center gap-2">
-                  {/* Each person shown is a pressed filter chip: pressed again, they leave the board. */}
-                  {picks.map(p => {
-                    const label = connections.filter(c => c.role === "tracker").length > 1 ? `${nameOfPick(p)} · ${nameOf(p.connectionId)}` : nameOfPick(p);
-                    return (
-                      <ToggleChip key={personKey(p)} size="sm" pressed onClick={() => togglePick(p)} title={t("pages.board.people.remove", { name: nameOfPick(p) })}>
-                        <span className="max-w-60 truncate">{label}</span>
-                      </ToggleChip>
-                    );
-                  })}
-                  <span className="text-caption tabular text-muted-foreground">{t("pages.board.people.total", { count: rows?.length ?? 0 })}</span>
-                  {others.length > 0 && (
-                    <Button variant="ghost" size="sm" onClick={() => void refreshPeople()} disabled={refreshing} aria-busy={refreshing}>
-                      <RefreshCw className="h-4 w-4" aria-hidden />
-                      {t("pages.board.people.refresh")}
-                    </Button>
-                  )}
-                  <Button variant="ghost" size="sm" onClick={() => setView({ who: [] })}>
-                    {t("pages.board.people.clear")}
-                  </Button>
-                  <span role="status" className="sr-only">
-                    {refreshing ? t("pages.board.people.refreshing") : remote.isFetching ? t("pages.board.people.loading") : ""}
-                  </span>
-                </div>
-                {(remote.data?.groups ?? []).flatMap(g => [
-                  ...(g.failed
-                    ? [
-                        <p key={`f${g.connectionId}`} role="alert" className="text-body-sm text-danger [overflow-wrap:anywhere]">
-                          {t("pages.board.people.failed", { connection: nameOf(g.connectionId), message: g.failed })} ·{" "}
-                          <button type="button" className="underline underline-offset-4 hover:text-foreground" onClick={() => void refreshPeople()}>
-                            {t("pages.board.people.retry")}
-                          </button>
-                        </p>,
-                      ]
-                    : []),
-                  ...g.people
-                    .filter(p => !p.complete)
-                    .map(p => {
-                      const name = nameOfPick({ connectionId: g.connectionId, remoteId: p.remoteId });
-                      return (
-                        <p key={`c${g.connectionId}|${p.remoteId ?? "~"}`} className="text-caption text-muted-foreground">
-                          {p.total === null ? t("pages.board.people.cutUnknown", { name, shown: p.count }) : t("pages.board.people.cut", { name, shown: p.count, total: p.total })}
-                        </p>
-                      );
-                    }),
-                ])}
-                {remote.error && (
-                  <ErrorState message={errorText(remote.error)} onRetry={() => void remote.refetch()} />
-                )}
-              </div>
-            )}
+            {oversight && <PeopleBar people={who} label={t("pages.board.people.chips")} count={rows?.length ?? 0} className="mb-3" />}
             {/* The priority filter hides every card here: said, with the way back. */}
             {prio.size > 0 && searched.length > 0 && shownRows.length === 0 && (
               <p role="status" className="mb-3 text-body-sm text-muted-foreground">
@@ -1038,7 +942,7 @@ export default function Board() {
           )}
         </div>
       </PanelSection>
-      {mayOversee && <PeopleSheet open={peopleSheet} onOpenChange={setPeopleSheet} picked={picks} names={names} onToggle={p => togglePick(p)} onLearn={learn} />}
+      {mayOversee && <PeopleSheet open={peopleSheet} onOpenChange={setPeopleSheet} picked={picks} names={names} onToggle={p => who.toggle(p)} onLearn={who.learn} onClear={who.clear} />}
       {/* Small screens: the lavagna slides in from the right. */}
       <Sheet open={onBoard && mobileBoard} onOpenChange={pinboardSheet.set}>
         <SheetContent

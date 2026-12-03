@@ -24,7 +24,7 @@ import { projectOf } from "@/lib/projectColors";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
 import { surface } from "@/components/app/surface";
 import { Chip } from "@/components/app/Chip";
-import { PersonFace } from "@/components/board/PeopleFilter";
+import { PersonFace } from "@/components/people/PeopleFilter";
 import { Button } from "@/components/ui/button";
 import { t, dateFormat } from "@/i18n";
 import {

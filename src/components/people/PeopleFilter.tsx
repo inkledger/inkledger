@@ -12,12 +12,12 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import type { CommandOption, CommandSection } from "@/lib/commandRows";
 import { trpc } from "@/lib/trpc";
 import { personKey, type PersonPick } from "@/lib/urlCodecs";
+import type { PersonInfo } from "@/lib/peopleSelection";
 import { cn } from "@/lib/utils";
 import { isWorking } from "@contracts/sync";
 import { t } from "@/i18n";
 
-/** How a person picked is shown (learnt from the catalogue, a search, or their issues). */
-export type PersonInfo = { name: string; handle: string | null };
+export type { PersonInfo };
 
 /** Two letters of a name, for its round picture (trackers' own pictures are other sites': not loaded). */
 const initials = (name: string) =>
@@ -66,11 +66,13 @@ function PeopleList({
   onToggle,
   onLearn,
   size,
+  listLabel,
 }: {
   picked: readonly PersonPick[];
   onToggle: (p: PersonPick, info: PersonInfo) => void;
   onLearn: (p: PersonPick, info: PersonInfo) => void;
   size: "popover" | "dialog";
+  listLabel?: string;
 }) {
   const [query, setQuery] = useState("");
   const text = useDebouncedValue(query.trim(), 300);
@@ -127,7 +129,7 @@ function PeopleList({
       query={query}
       onQueryChange={setQuery}
       placeholder={t("pages.board.people.search")}
-      label={t("pages.board.people.listLabel")}
+      label={listLabel ?? t("pages.board.people.listLabel")}
       renderHeading={s => <Chip className="normal-case">{s.heading}</Chip>}
       onSelect={id => {
         const e = id ? entries.get(id) : undefined;
@@ -178,26 +180,58 @@ type FilterProps = {
   names: ReadonlyMap<string, PersonInfo>;
   onToggle: (p: PersonPick, info: PersonInfo) => void;
   onLearn: (p: PersonPick, info: PersonInfo) => void;
+  /** The list's accessible name on this page (the Board's by default) */
+  listLabel?: string;
+  /** Everyone taken off at once: back to my own issues (shown only while someone is picked) */
+  onClear: () => void;
 };
 
+/** "Show only mine" inside the picker: empties the selection and closes it. */
+function ClearAll({ onClear, className }: { onClear: () => void; className?: string }) {
+  return (
+    <Button variant="ghost" size="sm" className={cn("coarse:min-h-touch", className)} onClick={onClear}>
+      <UserX className="h-4 w-4" aria-hidden />
+      {t("pages.board.people.clear")}
+    </Button>
+  );
+}
+
 /**
- * The Board's People control (oversight): an outline button, "People · N" while some are picked,
- * opening the list in a popover.
+ * The People control (oversight) of the Board and the Issues list: an outline button, "People · N"
+ * while some are picked, opening the list in a popover, or in a sheet (`sheet`: a phone).
  */
-export function PeopleFilter(props: FilterProps) {
+export function PeopleFilter({ sheet = false, ...props }: FilterProps & { sheet?: boolean }) {
   const [open, setOpen] = useState(false);
   const { text, label } = triggerText(props.picked, props.names);
   const on = props.picked.length > 0;
+  const trigger = (
+    <Button variant="outline" aria-label={label} aria-expanded={open} className={cn(on && "border-primary-strong/40 bg-primary-soft text-primary-strong")} onClick={sheet ? () => setOpen(true) : undefined}>
+      <Users className="h-4 w-4" />
+      {text}
+    </Button>
+  );
+  if (sheet)
+    return (
+      <>
+        {trigger}
+        <PeopleSheet open={open} onOpenChange={setOpen} {...props} />
+      </>
+    );
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="outline" aria-label={label} className={cn(on && "border-primary-strong/40 bg-primary-soft text-primary-strong")}>
-          <Users className="h-4 w-4" />
-          {text}
-        </Button>
-      </PopoverTrigger>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-0">
-        {open && <PeopleList size="popover" picked={props.picked} onToggle={props.onToggle} onLearn={props.onLearn} />}
+        {open && <PeopleList size="popover" picked={props.picked} onToggle={props.onToggle} onLearn={props.onLearn} listLabel={props.listLabel} />}
+        {on && (
+          <div className="flex justify-end border-t p-2">
+            <ClearAll
+              onClear={() => {
+                props.onClear();
+                setOpen(false);
+              }}
+            />
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -212,8 +246,17 @@ export function PeopleSheet({ open, onOpenChange, ...props }: FilterProps & { op
           <SheetTitle>{t("pages.board.people.sheetTitle")}</SheetTitle>
           <SheetDescription>{t("pages.board.people.sheetDescription")}</SheetDescription>
         </div>
-        {open && <PeopleList size="dialog" picked={props.picked} onToggle={props.onToggle} onLearn={props.onLearn} />}
-        <div className="flex justify-end border-t p-3">
+        {open && <PeopleList size="dialog" picked={props.picked} onToggle={props.onToggle} onLearn={props.onLearn} listLabel={props.listLabel} />}
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t p-3">
+          {props.picked.length > 0 && (
+            <ClearAll
+              className="mr-auto"
+              onClear={() => {
+                props.onClear();
+                onOpenChange(false);
+              }}
+            />
+          )}
           <Button onClick={() => onOpenChange(false)}>{t("pages.board.people.done")}</Button>
         </div>
       </SheetContent>
