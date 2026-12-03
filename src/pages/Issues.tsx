@@ -265,15 +265,18 @@ export default function Issues() {
 
   // The people picked: their catalogue rows and those read live, each issue once, filtered and sorted here.
   const all = trpc.issues.all.useQuery();
-  const inCatalogue = useMemo(() => new Set((all.data ?? []).map(catalogueIdentity)), [all.data]);
+  // Hidden in the catalogue: out of the list live too.
+  const hiddenIds = useMemo(() => new Set((all.data ?? []).filter(i => i.hidden === 1).map(catalogueIdentity)), [all.data]);
   const liveCards = useMemo(() => (people.remote.data?.groups ?? []).flatMap(g => g.cards), [people.remote.data]);
   // Until both have answered for these people, nothing is shown as theirs (the rows before were someone else's).
-  const peopleReady = peopleMode && !!data && !query.isPlaceholderData && (people.others.length === 0 || !!people.remote.data) && !all.isPending;
+  const peopleReady = peopleMode && !!data && !query.isPlaceholderData && (people.others.length === 0 || !people.remote.isPending) && !all.isPending;
+  // The search as the catalogue got it (debounced), for the rows read live too.
+  const peopleFilters = useMemo(() => ({ ...filters, search }), [filters, search]);
   const merged = useMemo(
-    () => (peopleReady && data ? peopleRows(data.issues, liveCards, inCatalogue, filters) : null),
-    [peopleReady, data, liveCards, inCatalogue, filters]
+    () => (peopleReady && data ? peopleRows(data.issues, liveCards, hiddenIds, peopleFilters) : null),
+    [peopleReady, data, liveCards, hiddenIds, peopleFilters]
   );
-  const exclusions: LiveExclusion[] = peopleMode && people.others.length > 0 ? liveExclusions(filters) : [];
+  const exclusions: LiveExclusion[] = peopleMode && people.others.length > 0 ? liveExclusions(peopleFilters) : [];
   const facets = peopleMode ? peopleFacets(data?.statuses ?? [], data?.projects ?? [], liveCards) : { statuses: data?.statuses ?? [], projects: data?.projects ?? [] };
   const pages = peopleMode ? Math.max(1, Math.ceil((merged?.length ?? 0) / PAGE_SIZE)) : (data?.totalPages ?? 0);
 

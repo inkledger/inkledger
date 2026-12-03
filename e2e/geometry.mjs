@@ -12,6 +12,8 @@ const opens = (trigger, open, hasText) => async page => {
   await t.click();
   await page.locator(open).first().waitFor();
 };
+/** The page as it is, the People selection it remembered for the tab forgotten (the next page loads without it). */
+const forgetPeople = page => page.evaluate(() => sessionStorage.removeItem("ikl-people"));
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 /** Runs a command of the palette by its (Italian) name and waits for what it opens. */
 const command = name => async page => {
@@ -58,7 +60,8 @@ export const PAGES = [
   // The Board's People filter (oversight): its popover, the board with someone picked (Me: no tracker call),
   // and on a phone the sheet it opens from the header's ⋯.
   ["popover-board-people", "/board", opens('main button[aria-label^="Mostra le issue"]', '[data-slot="popover-content"]')],
-  ["board-people", "/board?who=1:mrossi"],
+  // The people picked follow the tab (sessionStorage): forgotten again, or every later page shows them.
+  ["board-people", "/board?who=1:mrossi", forgetPeople],
   ["sheet-board-people", "/board", async page => {
     const more = page.locator('main button[aria-label="Altro"]').first();
     if (!(await more.isVisible())) return;
@@ -74,7 +77,7 @@ export const PAGES = [
     await t.click();
     await page.locator('[data-slot="popover-content"], [role="dialog"]').first().waitFor();
   }],
-  ["issues-people", "/issues?who=1:mrossi"],
+  ["issues-people", "/issues?who=1:mrossi", forgetPeople],
   ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
   ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]', /^(Filtri|Filters)/)],
   ["menu-account", "/", opens('aside [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],

@@ -42,7 +42,7 @@ test("pick a person on two connections: the board shows their issues by category
     // A chip pressed again: that person leaves; Show only mine: my board as always.
     await chips.getByRole("button", { name: /Luca Verdi/ }).click();
     await page.getByText("Dark mode flickers").waitFor({ state: "detached" });
-    await chips.getByRole("button", { name: "Show only mine" }).click();
+    await page.getByRole("button", { name: "Show only mine" }).click();
     await page.getByText("Test task number 1", { exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("who"), null);
   }));

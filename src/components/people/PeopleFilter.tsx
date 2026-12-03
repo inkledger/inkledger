@@ -222,7 +222,7 @@ export function PeopleFilter({ sheet = false, ...props }: FilterProps & { sheet?
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-0">
         {open && <PeopleList size="popover" picked={props.picked} onToggle={props.onToggle} onLearn={props.onLearn} listLabel={props.listLabel} />}
-        {on && (
+        {open && on && (
           <div className="flex justify-end border-t p-2">
             <ClearAll
               onClear={() => {

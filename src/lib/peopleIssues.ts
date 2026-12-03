@@ -1,7 +1,7 @@
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../api/router";
 import { isClosed } from "@contracts/categories";
-import { onlyWords, parseQuery, priorityLevel, queryText } from "@contracts/query";
+import { onlyWords, parseQuery, priorityLevel, queryText, type QueryExpr } from "@contracts/query";
 
 type Outputs = inferRouterOutputs<AppRouter>;
 type CatalogueItem = Outputs["issues"]["list"]["issues"][number];
@@ -108,13 +108,12 @@ export function liveExclusions(f: PeopleFilters): LiveExclusion[] {
   return out;
 }
 
-/** Whether a row read live passes the filters it can answer: status, project, done, and the search's words or key. */
-export function liveMatches(row: RowIssue, f: PeopleFilters): boolean {
+/** Whether a row read live passes the filters it can answer: status, project, done, and the search's words or key (`expr`: the search parsed). */
+export function liveMatches(row: RowIssue, f: PeopleFilters, expr: QueryExpr | null = parseQuery(f.search.trim()).expr): boolean {
   if (f.status !== "all" && row.status !== f.status) return false;
   if (f.project !== "all" && row.projectKey !== f.project) return false;
   // An explicit status wins over "done", as in the catalogue.
   if (!f.includeDone && f.status === "all" && isClosed(row.category)) return false;
-  const expr = parseQuery(f.search.trim()).expr;
   if (!expr) return true;
   if (expr.kind === "ref") return row.key.toLowerCase() === expr.ref.toLowerCase() || row.url === expr.ref;
   const hay = `${row.key} ${row.summary}`.toLowerCase();
@@ -157,16 +156,18 @@ const identity = (r: { connectionId: number; remoteId: string }) => `${r.connect
 
 /**
  * The rows of the people picked: the catalogue's (already filtered by the server) and those read live,
- * each issue once. An issue the catalogue holds is never shown live (`inCatalogue`: every identity it
- * holds, so one it filtered out, a hidden one say, stays out). Live rows pass the filters they can
- * answer, none while a filter they can't is on. Sorted as the catalogue sorts.
+ * each issue once, the catalogue's row first. An issue the user hid in the catalogue stays out live too
+ * (`hidden`: their identities); any other the server left out (another bucket, an assignee the
+ * catalogue hasn't caught up with) is listed live, as on the Board. Live rows pass the filters they
+ * can answer, none while a filter they can't is on. Sorted as the catalogue sorts.
  */
-export function peopleRows(catalogue: readonly RowIssue[], live: readonly OversightCard[], inCatalogue: ReadonlySet<string>, f: PeopleFilters): RowIssue[] {
+export function peopleRows(catalogue: readonly RowIssue[], live: readonly OversightCard[], hidden: ReadonlySet<string>, f: PeopleFilters): RowIssue[] {
   const seen = new Set(catalogue.map(identity));
   const blocked = liveExclusions(f).length > 0;
+  const expr = parseQuery(f.search.trim()).expr;
   const theirs = blocked
     ? []
-    : live.filter(c => !seen.has(identity(c)) && !inCatalogue.has(identity(c))).map(liveRow).filter(r => liveMatches(r, f));
+    : live.filter(c => !seen.has(identity(c)) && !hidden.has(identity(c))).map(liveRow).filter(r => liveMatches(r, f, expr));
   // Two people picked may share one issue: once.
   const once = [...new Map(theirs.map(r => [identity(r), r])).values()];
   return [...catalogue, ...once].sort(compareRows(f.sort));

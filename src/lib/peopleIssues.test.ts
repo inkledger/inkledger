@@ -35,8 +35,10 @@ describe("peopleRows", () => {
     ]);
   });
 
-  it("never shows live an issue the catalogue holds but filtered out (a hidden one)", () => {
+  it("never shows live an issue hidden in the catalogue; one the server left out otherwise is listed live", () => {
     expect(peopleRows([], [card("OPS-9")], new Set(["1|r-OPS-9"]), F)).toEqual([]);
+    // In the catalogue under another bucket, or with an assignee it hasn't caught up with: read live.
+    expect(peopleRows([], [card("OPS-9")], new Set(), F).map(r => [r.key, !!r.foreign])).toEqual([["OPS-9", true]]);
   });
 
   it("applies status, project, done and the search's words or key to live rows", () => {
