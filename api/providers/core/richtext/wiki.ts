@@ -52,6 +52,11 @@ function urlEnd(s: string, from: number): number {
   return j;
 }
 
+/** A link's label as text and marks only: a link inside a link (a smart link's label is its address) is no link. */
+function unlinked(xs: Inline[]): Inline[] {
+  return xs.flatMap((x): Inline[] => (x.t === "link" ? unlinked(x.c) : x.t === "strong" || x.t === "em" || x.t === "strike" ? [{ ...x, c: unlinked(x.c) }] : [x]));
+}
+
 const isUrl = (s: string): boolean => /^(https?:\/\/|mailto:)\S+$/i.test(s);
 
 function image(inner: string): Image | null {
@@ -128,7 +133,7 @@ function parseInline(s: string): Seg[] {
         if (parts.length > 1 && url !== "" && !/\s/.test(url)) {
           flush();
           const label = parts[0].trim();
-          out.push({ t: "link", url, c: label ? segsToInlines(parseInline(label)) : [{ t: "text", v: url }] });
+          out.push({ t: "link", url, c: label ? unlinked(segsToInlines(parseInline(label), true)) : [{ t: "text", v: url }] });
           i = e + 1;
           continue;
         }

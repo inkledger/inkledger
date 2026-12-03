@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { plainText, type Block, type Inline } from "@contracts/richtext";
+import { plainText, toMarkdown, type Block, type Inline } from "@contracts/richtext";
 import { fromAdf, fromHtml, fromJiraWiki, fromMarkdown, toRichDoc } from "./index";
 
 const t = (v: string): Inline => ({ t: "text", v });
@@ -193,6 +193,14 @@ describe("fromJiraWiki", () => {
       p({ t: "link", url: "https://x.test/d", c: [t("docs")] }, t(" "), { t: "link", url: "https://y.test", c: [t("https://y.test")] }, t(" "), { t: "mention", name: "jdoe", id: "jdoe" }),
     ]);
     expect(fromJiraWiki("see https://z.test/a, now").blocks).toEqual([p(t("see "), { t: "link", url: "https://z.test/a", c: [t("https://z.test/a")] }, t(", now"))]);
+  });
+
+  it("a smart link is one link, never a link inside its own label", () => {
+    const d = fromJiraWiki("[https://x.test/a|https://x.test/a|smart-link] and [*see https://y.test/b*|https://y.test/b]");
+    expect(d.blocks).toEqual([
+      p({ t: "link", url: "https://x.test/a", c: [t("https://x.test/a")] }, t(" and "), { t: "link", url: "https://y.test/b", c: [{ t: "strong", c: [t("see "), t("https://y.test/b")] }] }),
+    ]);
+    expect(toMarkdown(d, () => null)).toBe("[https://x.test/a](https://x.test/a) and [**see https://y.test/b**](https://y.test/b)");
   });
 
   it("reads image and file attachments", () => {

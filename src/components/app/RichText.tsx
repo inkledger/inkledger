@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { CheckSquare, Image as ImageIcon, Paperclip, Square } from "lucide-react";
 import { plainText, type Block, type Inline, type RichDoc } from "@contracts/richtext";
@@ -7,6 +7,7 @@ import { attachmentUrl } from "@/lib/attachments";
 import { ExternalLink } from "@/components/app/ExternalLink";
 import { Chip } from "@/components/app/Chip";
 import { cn } from "@/lib/utils";
+import { copiedSelection } from "@/lib/richCopy";
 import { t } from "@/i18n";
 
 type Ctx = {
@@ -253,9 +254,25 @@ export function RichText({
       }
     }
   }, [collapsed, doc]);
+  // A copy keeps every link's address, allowed or not (a link that asks first is a button).
+  const onCopy = (e: ClipboardEvent<HTMLDivElement>) => {
+    const el = box.current;
+    const sel = window.getSelection();
+    if (!el || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const ranges = Array.from({ length: sel.rangeCount }, (_, k) => sel.getRangeAt(k));
+    // A selection reaching outside the text is the browser's to copy.
+    if (!ranges.every(r => el.contains(r.commonAncestorContainer))) return;
+    const nodes = ranges.flatMap(r => Array.from(r.cloneContents().childNodes));
+    const start = ranges[0].commonAncestorContainer;
+    const within = ranges.length === 1 ? (start instanceof Element ? start : start.parentElement)?.closest("a[href], [data-href]") : null;
+    const { html, text } = copiedSelection(nodes, window.location.href, within && el.contains(within) ? within : null);
+    e.clipboardData.setData("text/html", html);
+    e.clipboardData.setData("text/plain", text);
+    e.preventDefault();
+  };
   return (
     <div className="mt-1">
-      <div ref={box} className={cn("relative grid gap-2 text-body-sm", collapsed && "max-h-56 overflow-hidden")}>
+      <div ref={box} onCopy={onCopy} className={cn("relative grid gap-2 text-body-sm", collapsed && "max-h-56 overflow-hidden")}>
         {doc.blocks.length === 0 ? <p className="text-muted-foreground">—</p> : doc.blocks.map((b, i) => block(b, i, ctx))}
         {collapsed && <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-linear-to-t/srgb from-background" />}
       </div>

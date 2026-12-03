@@ -53,6 +53,8 @@ export function ExternalLink({
         <button
           type="button"
           title={t("ui.link.title", { host })}
+          // Where it leads, for a copy of the text around it (RichText): the button itself has no href.
+          data-href={url}
           className={cn(
             "inline-flex max-w-full items-center gap-1 rounded-sm text-left text-muted-foreground underline decoration-dotted underline-offset-2 [overflow-wrap:anywhere] hover:text-foreground",
             className
