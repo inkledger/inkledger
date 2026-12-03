@@ -396,10 +396,10 @@ export default function Issues() {
         if (pane && pane.offsetParent !== null) pane.querySelector<HTMLElement>("h1, h2, [tabindex]")?.focus();
         else setPeekId(id);
       },
-      // Someone else's issue read live: no star, hiding or timer (they would write it into the catalogue).
+      // Someone else's issue read live: no star or hiding (they would write it into the catalogue); its timer as on mine.
       s: id => onRow(id, i => void (!i.foreign && act.toggleFavorite(i.key, i.connectionId))),
       h: id => onRow(id, i => void (!i.foreign && (i.hidden === 1 ? act.restore(i.key, i.connectionId) : act.hide(i.key, i.connectionId)))),
-      t: id => onRow(id, i => void (!i.foreign && start.mutate({ issueKey: i.key, connectionId: i.connectionId }))),
+      t: id => onRow(id, i => void start.mutate({ issueKey: i.key, connectionId: i.connectionId })),
       c: id => onRow(id, i => void act.copyKey(i.key)),
       b: id => onRow(id, i => void act.copyBranch(i)),
       m: id => onRow(id, i => void act.copyCommit(i)),

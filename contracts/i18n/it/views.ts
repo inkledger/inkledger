@@ -659,7 +659,7 @@ export const views: Shape<(typeof en)["views"]> = {
     row: {
       hiddenLabel: "Nascosta",
       unassigned: "non assegnata",
-      others: "Issue di un'altra persona, letta dal vivo: niente timer né stella da qui",
+      others: "Issue di un'altra persona, letta dal vivo: niente stella da qui",
       history: "Vedi lo storico",
       logTimeOn: "Registra tempo su {key}",
       logTime: "Registra tempo",

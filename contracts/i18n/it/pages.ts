@@ -736,7 +736,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
       confirmMove: "Sposta",
       assignedTo: "Assegnata a {name}",
       nobody: "Nessun assegnatario",
-      others: "Issue di un'altra persona: nessun timer da qui",
+      others: "Issue di un'altra persona",
     },
   },
   desk: {
@@ -927,7 +927,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
       "Non è nel catalogo locale. Sincronizza {provider} o importala dalla ricerca su {provider}.",
     backToIssues: "Torna alle issue",
     remoteTitle:
-      "Vista da {provider} in sola lettura: non è nel catalogo locale",
+      "Letta dal vivo da {provider}: non è nel catalogo locale",
     notInCatalog: "Non nel catalogo",
     import: "Importa",
     hidden: "Nascosta",

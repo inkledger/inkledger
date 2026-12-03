@@ -301,8 +301,7 @@ export function BoardCard(
               {priorityLabel(issue.priority)}
             </Chip>
           )}
-          {/* Someone else's issue: no timer from here (it isn't in the catalogue, nor the viewer's work). */}
-          {!foreign && <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />}
+          <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />
         </span>
       </div>
     </div>

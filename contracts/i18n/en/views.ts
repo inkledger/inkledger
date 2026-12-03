@@ -421,7 +421,7 @@ export const views = {
     row: {
       hiddenLabel: "Hidden",
       unassigned: "unassigned",
-      others: "Someone else's issue, read live: no timer or star from here",
+      others: "Someone else's issue, read live: no star from here",
       history: "View history",
       logTimeOn: "Log time on {key}",
       logTime: "Log time",

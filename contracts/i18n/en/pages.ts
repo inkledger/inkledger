@@ -353,7 +353,7 @@ export const pages = {
       confirmMove: "Move",
       assignedTo: "Assigned to {name}",
       nobody: "No assignee",
-      others: "Someone else's issue: no timer from here",
+      others: "Someone else's issue",
     },
   },
   desk: {

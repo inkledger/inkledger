@@ -116,7 +116,7 @@ type PickProps = {
 };
 
 type RowProps = {
-  /** A catalogue issue, or someone else's read live (`foreign`: read-only, no timer, star or log). */
+  /** A catalogue issue, or someone else's read live (`foreign`: timer and log as on mine; no star, hiding or pin). */
   issue: RowIssue;
   /** Whose it is, in place of the "unassigned" mark (the People filter) */
   whose?: Whose;
@@ -165,11 +165,11 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
   const openBeside = useOpenBesideAction();
   const favorite = issue.favorite === 1;
   const hidden = issue.hidden === 1;
-  // Someone else's issue read live: nothing that writes to the catalogue or logs on it from here.
+  // Someone else's issue read live: logged on as any other (its tracker keeps it); nothing that writes to the catalogue.
   const foreign = !!issue.foreign;
   return (
     <>
-      {!foreign && <Button
+      <Button
         variant="ghost"
         size="icon-sm"
         aria-label={t("views.issues.row.logTimeOn", { key: issue.key })}
@@ -177,7 +177,7 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
         onClick={() => onLog(issue.key, issue.connectionId)}
       >
         <Clock className="h-4 w-4" />
-      </Button>}
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -624,8 +624,7 @@ export const IssueRow = memo(function IssueRow({
       </td>
       <td data-stick="r2" data-stick-edge="end" className="py-3 pl-3">
         <div data-col className="w-max">
-          {/* Someone else's issue read live: no timer from here (it isn't in the catalogue, nor my work). */}
-          {!issue.foreign && <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />}
+          <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />
         </div>
       </td>
       <td data-stick="r1" className="py-3 pr-1">
@@ -706,7 +705,7 @@ export const IssueCard = memo(function IssueCard({
           <TeamTotal issue={issue} className="ml-1" />
         </span>
       </div>
-      {!issue.foreign && <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />}
+      <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />
     </li>
   );
 });

@@ -256,7 +256,7 @@ export const pagesRest = {
     notFoundMessage:
       "It isn't in the local catalog. Sync {provider} or import it from the {provider} search.",
     backToIssues: "Back to issues",
-    remoteTitle: "Read-only view from {provider}: not in the local catalog",
+    remoteTitle: "Read live from {provider}: not in the local catalog",
     notInCatalog: "Not in catalog",
     import: "Import",
     hidden: "Hidden",

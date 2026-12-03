@@ -1,12 +1,12 @@
 // The Board's People filter (oversight): someone in charge picks people on each connection and the
 // board shows the issues assigned to them, read live from their trackers (faked here: tests never
-// reach one), never kept in the catalogue. Someone else's card has no ▶, and moving it asks first.
+// reach one), never kept in the catalogue. Someone else's card has its ▶ as mine do, and moving it asks first.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answered, inLook, withApp } from "./harness.mjs";
+import { answered, inLook, startTimer, withApp } from "./harness.mjs";
 import { PHONE, fakeOversight, github, pick, seed } from "./fixtures/people.mjs";
 
-test("pick a person on two connections: the board shows their issues by category, the URL and Back keep them, no ▶ on their cards", () =>
+test("pick a person on two connections: the board shows their issues by category, the URL and Back keep them, a ▶ on their cards", () =>
   withApp({ seed }, async ({ page, base }) => {
     await fakeOversight(page, []);
     await page.goto(base + "/board");
@@ -30,11 +30,11 @@ test("pick a person on two connections: the board shows their issues by category
     await doing.getByText("Migrare i report").waitFor();
     await page.getByRole("region", { name: "To do" }).getByText("Dark mode flickers").waitFor();
     await page.getByText("Assigned to Luca Verdi").waitFor();
-    // Not mine: no timer from here.
-    assert.equal(await page.getByRole("button", { name: "Start timer DEMO-201" }).count(), 0);
+    // Not mine, worked on all the same: its timer starts from here.
+    await startTimer(page, "DEMO-201");
     assert.equal(await page.getByRole("button", { name: /^Start timer DEMO-1\d\d$/ }).count(), 0, "my own issues are not on the board unless Me is picked");
     // Into an issue and Back: the same people.
-    await page.getByRole("link", { name: "DEMO-201" }).click();
+    await page.getByRole("link", { name: "DEMO-201", exact: true }).click();
     await page.waitForURL(/\/issues\//);
     await page.goBack();
     await chips.getByRole("button", { name: /Giulia Bianchi · Jira/ }).waitFor();

@@ -37,8 +37,14 @@ test("picked on the Board, the same people on Issues via the sidebar; Back keeps
     // OPS-9 is in the catalogue and read live too: listed once, the catalogue's (its timer kept).
     assert.equal(await page.locator('tr[data-issue-id="1:OPS-9"]').count(), 1);
     await page.getByRole("button", { name: "Start timer OPS-9" }).first().waitFor();
-    // Hers read live: no timer, no star, said whose it is.
-    assert.equal(await page.getByRole("button", { name: "Start timer DEMO-201" }).count(), 0);
+    // Hers read live: its timer and Log time as on mine, no star, said whose it is.
+    await page.getByRole("button", { name: "Start timer DEMO-201" }).waitFor();
+    await page.getByRole("button", { name: "Log time on DEMO-201" }).click();
+    const logDialog = page.getByRole("dialog").filter({ hasText: "DEMO-201" });
+    await logDialog.waitFor();
+    await page.keyboard.press("Escape");
+    await logDialog.waitFor({ state: "detached" });
+    assert.equal(await page.locator('tr[data-issue-id="1:DEMO-201"]').getByRole("button", { name: /favorite/i }).count(), 0);
     await page.locator('tr[data-issue-id="1:DEMO-201"]').getByText("Assigned to Giulia Bianchi").waitFor();
     await page.getByText(/issues? of the people picked/).first().waitFor();
 
@@ -104,7 +110,7 @@ test("on a phone (high contrast): the picker opens as a sheet beside Filters, th
     await sheet.waitFor({ state: "detached" });
     const cards = page.locator("ul li[data-issue-id]");
     await cards.filter({ hasText: "Rivedere il contratto" }).first().waitFor();
-    assert.equal(await page.getByRole("button", { name: "Start timer DEMO-201" }).count(), 0);
+    await page.getByRole("button", { name: "Start timer DEMO-201" }).waitFor();
     // The tab bar to the Board: the same person.
     await page.locator("nav").getByRole("link", { name: "Board", exact: true }).last().click();
     await page.waitForURL(/\/board/);
