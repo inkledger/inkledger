@@ -215,7 +215,7 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect(await grantsOf(bob)).toEqual([]);
     // Assigned: they run and set it up, the licence is the buyer side's (no file for them).
     const a = await as(ann);
-    await expect(a.modules.setEnabled({ id: "hello", enabled: false })).resolves.toEqual({ enabled: false });
+    await expect(a.modules.setEnabled({ id: "hello", enabled: false })).resolves.toEqual({ enabled: false, switchedOff: [] });
     await a.modules.storageSet({ moduleId: "hello", key: "city", value: "Rome", from: "settings" });
     // Audited: the switch and the setting; what the module writes as it runs is no event.
     await a.modules.storageSet({ moduleId: "hello", key: "progress", value: 1 });

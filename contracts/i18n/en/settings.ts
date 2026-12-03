@@ -1676,6 +1676,7 @@ export const settings = {
       off: "{name} is off. Its progress is kept.",
       hintOn: "Turn it off for you, on every device",
       hintOff: "Turn it back on",
+      backdropOn: "{name} is on. One scene behind the Dashboard at a time: {others} is off now, its progress kept.",
     },
     layout: {
       label: "Card size",

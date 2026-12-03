@@ -1465,6 +1465,21 @@ html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
       0 0 7px hsl(var(--card) / 0.95),
       0 0 14px hsl(var(--card) / 0.8);
   }
+  /* Accent text straight on the scene (links such as "Show all", coloured figures): the muted
+     labels' halo, and the theme's own primary-strong drawn a quarter of the way to the foreground
+     (mixed from the user's derived tokens, never a fixed hue), so it keeps AA over any scene. */
+  .group\/panel:has([data-module-slot="dashboard-backdrop"]) > main .text-primary-strong {
+    color: color-mix(in oklab, hsl(var(--primary-strong)) 75%, hsl(var(--foreground)));
+    text-shadow:
+      0 0 2px hsl(var(--card)),
+      0 0 5px hsl(var(--card) / 0.7);
+  }
+  .dark .group\/panel:has([data-module-slot="dashboard-backdrop"]) > main .text-primary-strong {
+    text-shadow:
+      0 0 2px hsl(var(--card)),
+      0 0 7px hsl(var(--card) / 0.95),
+      0 0 14px hsl(var(--card) / 0.8);
+  }
 
   /*
    * High contrast (Settings → Appearance, or the system's "more contrast"; html[data-contrast]):

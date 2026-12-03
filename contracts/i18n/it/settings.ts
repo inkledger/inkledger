@@ -1806,6 +1806,7 @@ export const settings: Shape<typeof en> = {
       off: "{name} spenta. I progressi restano.",
       hintOn: "Spegnila per te, su tutti i dispositivi",
       hintOff: "Riaccendila",
+      backdropOn: "{name} attivata. Una scena alla volta dietro la Dashboard: {others} ora è spenta, i progressi restano.",
     },
     layout: {
       label: "Dimensione schede",

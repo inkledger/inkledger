@@ -2,7 +2,7 @@ import { toastError } from "@/lib/errorText";
 import { toast } from "sonner";
 import type { ModuleStatus } from "@contracts/modules";
 import { trpc } from "@/lib/trpc";
-import { t } from "@/i18n";
+import { currentLocale, t } from "@/i18n";
 import { Switch } from "@/components/ui/switch";
 import { useRef } from "react";
 import { tellEnabled } from "@/modules/enabledSignals";
@@ -19,7 +19,9 @@ export function ModuleSwitch({ moduleId, name, installed }: { moduleId: string; 
   const mine = manage || (list?.granted.includes(moduleId) ?? false);
   const set = trpc.modules.setEnabled.useMutation({
     onSuccess: r => {
-      toast.success(t(r.enabled ? "settings.store.switch.on" : "settings.store.switch.off", { name }));
+      // One backdrop at a time: the ones it replaced are named.
+      const others = r.switchedOff.map(id => list?.modules.find(m => m.id === id)?.name[currentLocale() === "it" ? "it" : "en"] ?? id).join(", ");
+      toast.success(others ? t("settings.store.switch.backdropOn", { name, others }) : t(r.enabled ? "settings.store.switch.on" : "settings.store.switch.off", { name }));
       // On from its card: the module may come out of it.
       if (r.enabled) tellEnabled(moduleId, self.current);
       void utils.modules.list.invalidate();

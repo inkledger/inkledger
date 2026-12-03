@@ -1,4 +1,4 @@
-// The six real modules, as built (unsigned) by inkledger-modules' `pnpm build:unsigned`, loaded by
+// The real modules, as built (unsigned) by inkledger-modules' `pnpm build:unsigned`, loaded by
 // the real loader: signed here with a throwaway key and fixture licences (never a real key), no
 // store, no weather. Skipped when the build folder is not there (the modules repo is private).
 //   MODS_BUILD=../inkledger-modules/build-unsigned PROVIDERS_READ_ONLY=1 node --test e2e/mods-real.test.mjs
@@ -72,12 +72,16 @@ const axe = async page => {
   }, AXE);
 };
 
-test("all six modules load with the real loader, the dashboard and the Store stay clean (axe, no errors)", { skip, timeout: 600_000 }, () =>
+test("every real module loads with the real loader, one backdrop at a time, the dashboard and the Store stay clean (axe, no errors)", { skip, timeout: 600_000 }, () =>
   withAll({}, async ({ page, base }) => {
     await page.goto(base + "/");
     await page.waitForFunction(ids => ids.every(id => document.querySelector(`[data-module="${id}"]`)), IDS, { timeout: 30_000 }).catch(() => undefined);
     const mounted = await page.evaluate(() => [...new Set([...document.querySelectorAll("[data-module]")].map(e => e.getAttribute("data-module")))].sort());
-    assert.ok(mounted.length >= IDS.length - 1, `modules mounted: ${mounted.join(", ")}`);
+    // One scene behind the Dashboard: of the backdrop modules (City Window, Driftglyph) one draws; a backdrop-only one is then left out.
+    const backdrops = IDS.filter(id => id === "citywindow" || id === "driftglyph");
+    const behind = await page.evaluate(() => document.querySelectorAll('[data-module-slot="dashboard-backdrop"] [data-module]').length);
+    if (backdrops.length) assert.equal(behind, 1, "one backdrop mounted");
+    assert.ok(mounted.length >= IDS.length - 1 - Math.max(0, backdrops.length - 1), `modules mounted: ${mounted.join(", ")}`);
     // Every module's frames up (or failed), what they asked answered, the page's transitions over and drawn.
     await page.waitForFunction(() => [...document.querySelectorAll("iframe[data-module-frame]")].every(f => f.dataset.state === "live" || f.dataset.state === "failed"), null, { timeout: 30_000 });
     await apiIdle(page);

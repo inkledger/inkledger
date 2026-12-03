@@ -701,7 +701,7 @@ export interface FrozenOut {
   "modules.list": { canUse: boolean; extraKey: boolean; granted: string[]; licenses: { id: string; issued: number; issuer: "dev" | "inbox" | "publisher" | "store" | null; label: string; product: string }[]; mine: string[]; modules: { build: null | string; capabilities: ("backdrop.preblurred" | "cache" | "dock" | "download" | "download.large" | "drag" | "geo" | "layout" | "open-image" | "page.anchors" | "page.events" | "page.importance" | "page.info" | "page.ledges" | "page.overlay" | "pointer" | "pointer.page" | "runtime" | "share" | "sheet" | "surfaces.light")[]; commands: { id: string; keys: string; label: { en: string; it: string } }[]; entryUrl: null | string; frameUrl: null | string; id: string; integrity: null | string; name: { en: string; it: string }; product: string; runtime: "frame" | "inpage"; slots: ("app-stage" | "dashboard-action" | "dashboard-backdrop" | "dashboard-overlay" | "dashboard-perch" | "dashboard-widget" | "mobile-dock" | "mobile-more" | "panel-edge" | "screensaver" | "settings" | "sidebar-footer" | "sidebar-rail")[]; status: { reason: string; state: "invalid" } | { state: "active" } | { state: "needs-activation" } | { state: "needs-license" } | { state: "unsupported-host-api" }; token: null | string; version: string }[]; off: string[]; offers: string[] };
   "modules.offlineCode": { code: string; page: string };
   "modules.removeLicense": void;
-  "modules.setEnabled": { enabled: boolean };
+  "modules.setEnabled": { enabled: boolean; switchedOff: string[] };
   "modules.storageDelete": void;
   "modules.storageGet": { revision: number; value: unknown };
   "modules.storageSet": void;

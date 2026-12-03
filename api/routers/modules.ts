@@ -10,6 +10,7 @@ import { getDb } from "../queries/connection";
 import { moduleStorage, worklogs } from "@db/schema";
 import { FILE_MAX_BYTES, FILE_TYPES, PROGRESS_FILE_FORMAT, STORAGE_MAX_BYTES, STORAGE_MAX_KEYS } from "@contracts/modules";
 import { moduleIdSchema } from "@contracts/modulesSchema";
+import { backdropRivals } from "@contracts/backdrop";
 import { deleteModuleFile, getModuleFile, putModuleFile, removeModuleFiles } from "../modules/files";
 import { env } from "../lib/env";
 import { startOfWeek } from "@contracts/time";
@@ -307,13 +308,20 @@ export const modulesRouter = createRouter({
       }
       const db = getDb();
       const row = and(eq(moduleStorage.userId, ctx.user.id), eq(moduleStorage.moduleId, input.id), eq(moduleStorage.key, OFF));
+      // One backdrop at a time: switching one on switches this user's other backdrops off.
+      const rivals = input.enabled ? backdropRivals(await listModules(), input.id) : [];
       if (input.enabled) await db.delete(moduleStorage).where(row);
-      else
+      if (rivals.length)
+        await db
+          .insert(moduleStorage)
+          .values(rivals.map((moduleId) => ({ userId: ctx.user.id, moduleId, key: OFF, value: "true", updatedAt: new Date() })))
+          .onConflictDoNothing();
+      if (!input.enabled)
         await db
           .insert(moduleStorage)
           .values({ userId: ctx.user.id, moduleId: input.id, key: OFF, value: "true", updatedAt: new Date() })
           .onConflictDoNothing();
-      return { enabled: input.enabled };
+      return { enabled: input.enabled, switchedOff: rivals };
     }),
 
   /** This user's progress in a module as a signed file. */

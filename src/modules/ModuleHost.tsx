@@ -20,6 +20,7 @@ import { APPLE } from "@/lib/dom";
 import type { SlotId } from "./types";
 import { ModulesContext } from "./context";
 import type { BackdropVisibility } from "@contracts/modules";
+import { EXCLUSIVE_SLOT, backdropHolder } from "@contracts/backdrop";
 
 
 /**
@@ -125,7 +126,10 @@ export function ModuleSlot({
   only?: string;
 }) {
   const ctx = useContext(ModulesContext);
-  const mine = ctx?.modules.filter(m => m.module.mount[id] && (!only || m.entry.id === only)) ?? [];
+  const offering = ctx?.modules.filter(m => m.module.mount[id] && (!only || m.entry.id === only)) ?? [];
+  // One scene behind the Dashboard: two would stack (and one preblurred picture would take the blur off both).
+  const holder = id === EXCLUSIVE_SLOT ? backdropHolder(offering.map(m => m.entry)) : undefined;
+  const mine = holder ? offering.filter(m => m.entry.id === holder.id) : offering;
   if (!ctx || mine.length === 0) return null;
   const boxes = (
     <div className={cn("contents", className)} data-module-slot={id}>
