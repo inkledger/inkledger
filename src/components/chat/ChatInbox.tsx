@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router";
 import { BellOff, MessageCircle, Pin, Search } from "lucide-react";
-import { CHAT_FILTERS, CHAT_SEARCH_MIN, type ChatFilter, type ChatThreadView } from "@contracts/chat";
+import { CHAT_FILTERS, CHAT_KEEP_MAX, CHAT_SEARCH_MIN, type ChatFilter, type ChatThreadView } from "@contracts/chat";
 import { PageToolbar } from "@/components/app/PageToolbar";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { Splitter } from "@/components/app/Splitter";
@@ -53,6 +53,12 @@ const previewBounds = (container: number, paneMin: number) => splitBounds({ cont
 const issueOpen = deviceSetting("ikl-chat-issue-open", (raw) => raw === "1", (open: boolean) => (open ? "1" : null));
 /** The chat the detail showed when its Back was pressed: the list selects it again. */
 const selectAfterBack = createStore<number | null>(null);
+/**
+ * Chats opened under "Unread" stay in that list until the filter changes (opening one reads it, and it
+ * would leave from under the reader, its conversation closing with it), across a visit to the issue and
+ * Back too: kept for the page's session, oldest first, as the Issues tab keeps its groups read there.
+ */
+const keptRead = createStore<readonly number[]>([]);
 
 /**
  * The Chat tab of Notifications: the reader's chats (pinned first, then the latest), filtered
@@ -74,7 +80,19 @@ export function ChatInbox() {
   }, [typed, view.q, setView]);
   // Told live while the stream is up: polled only while it is down.
   const poll = useLiveState() === "live" ? false : 60_000;
-  const threads = trpc.chat.threads.useQuery({ filter: view.filter, q: view.q || undefined }, { placeholderData: (prev) => prev, refetchInterval: poll });
+  // A visit that is not Back / Forward starts afresh: chats read last time are no longer held under Unread.
+  useEffect(() => {
+    if (navigationType !== NavigationType.Pop) keptRead.set([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the tab is opened
+  }, []);
+  const held = keptRead.use();
+  // The chat being opened is kept from the first ask on: the one after its read must still hold it.
+  const opening = view.filter === "unread" && view.thread > 0 && !held.includes(view.thread) ? [view.thread] : [];
+  useEffect(() => {
+    if (opening.length > 0) keptRead.set([...keptRead.get().filter((id) => id !== opening[0]), opening[0]].slice(-CHAT_KEEP_MAX));
+  });
+  const keep = view.filter === "unread" ? [...held, ...opening].slice(-CHAT_KEEP_MAX).sort((a, b) => a - b) : [];
+  const threads = trpc.chat.threads.useQuery({ filter: view.filter, q: view.q || undefined, keep: keep.length > 0 ? keep : undefined }, { placeholderData: (prev) => prev, refetchInterval: poll });
   const found = trpc.chat.search.useQuery({ q: view.q }, { enabled: view.q.trim().length >= CHAT_SEARCH_MIN });
   const unread = trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll });
   const list = threads.data?.threads ?? [];
@@ -205,7 +223,10 @@ export function ChatInbox() {
           <SegmentedControl
             label={t("pages.chat.filtersLabel")}
             value={view.filter}
-            onChange={(f) => setView({ filter: f, thread: 0, msg: 0 })}
+            onChange={(f) => {
+              keptRead.set([]);
+              setView({ filter: f, thread: 0, msg: 0 });
+            }}
             options={CHAT_FILTERS.map((f) => ({ value: f, label: f === "unread" ? `${t("pages.chat.filters.unread")} ${unreadThreads}` : t(`pages.chat.filters.${f}`) }))}
           />
           <label className="relative min-w-0 flex-1 basis-56">

@@ -26,6 +26,8 @@ export const CHAT_BODY_MAX = 10_000;
 export const CHAT_PAGE = 50;
 /** Threads per page of the list. */
 export const CHAT_THREADS_PAGE = 50;
+/** Chats read while looked at under "Unread" that the list still holds (the latest ones, past this many). */
+export const CHAT_KEEP_MAX = 100;
 /** People in one thread. */
 export const CHAT_MEMBERS_MAX = 20;
 /** One file, at most this many bytes. */

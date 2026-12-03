@@ -274,6 +274,36 @@ describe("messages", () => {
     expect((await (await as(ann)).chat.thread({ threadId: thread })).unread).toBe(0);
   });
 
+  it("a chat read under \"Unread\" stays in that list while kept (the bell lands there; opening it must not take it away)", async () => {
+    const c = await as(bob);
+    remote.set("APP-6", { remoteId: "10006", key: "APP-6", title: "Kept", status: "Da fare", category: "todo" });
+    const kept = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-6", userIds: [bob] })).threadId;
+    const m = await (await as(ann)).chat.send({ threadId: kept, body: "Can you look?", clientNonce: nonce() });
+    // The invitee lands on the Chat tab under "Unread" and sees it.
+    expect((await c.chat.threads({ filter: "unread" })).threads.map((t) => t.id)).toContain(kept);
+    // Opening it reads it: the list asked again, with the chat kept, still holds it.
+    await c.chat.markRead({ threadId: kept, messageId: m.id });
+    expect((await c.chat.threads({ filter: "unread", keep: [kept] })).threads.find((t) => t.id === kept)).toMatchObject({ unread: 0 });
+    // Not kept (a fresh visit), a read chat is no longer unread.
+    expect((await c.chat.threads({ filter: "unread" })).threads.some((t) => t.id === kept)).toBe(false);
+    // Kept only bends "Unread": a chat under another filter still follows it.
+    expect((await c.chat.threads({ filter: "resolved", keep: [kept] })).threads.some((t) => t.id === kept)).toBe(false);
+  });
+
+  it("keeping a chat never shows one the reader is not in, or has left", async () => {
+    remote.set("APP-7", { remoteId: "10007", key: "APP-7", title: "Not Bob's", status: "Da fare", category: "todo" });
+    reach.set(cyConn, "ok");
+    const notBobs = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-7", userIds: [cy] })).threadId;
+    reach.set(cyConn, "noAccess");
+    await (await as(ann)).chat.send({ threadId: notBobs, body: "secret", clientNonce: nonce() });
+    const left = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-7", userIds: [bob] })).threadId;
+    await (await as(ann)).chat.send({ threadId: left, body: "bye", clientNonce: nonce() });
+    await (await as(bob)).chat.leave({ threadId: left });
+    const ids = (await (await as(bob)).chat.threads({ filter: "unread", keep: [notBobs, left] })).threads.map((t) => t.id);
+    expect(ids).not.toContain(notBobs);
+    expect(ids).not.toContain(left);
+  });
+
   it("a read of a message of another thread is refused", async () => {
     const other = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-1", userIds: [bob] })).threadId;
     const m = await (await as(ann)).chat.send({ threadId: other, body: "elsewhere", clientNonce: nonce() });

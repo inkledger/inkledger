@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES } from "@contracts/chat";
+import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_KEEP_MAX, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES } from "@contracts/chat";
 import { chatRefs } from "@contracts/chatSchemas";
 import { createRouter, protectedProcedure } from "../middleware";
 import { issueKeyInput } from "../lib/inputs";
@@ -54,9 +54,16 @@ export const chatRouter = createRouter({
   /** The caller's chats about one issue. */
   forIssue: protectedProcedure.input(z.object(onIssue)).query(({ ctx, input }) => threadsForIssue(ctx.user.id, input.connectionId, input.key)),
 
-  /** The caller's chats, pinned first then the latest. */
+  /** The caller's chats, pinned first then the latest; `keep`: ones read under "Unread" that stay there. */
   threads: protectedProcedure
-    .input(z.object({ filter: z.enum(CHAT_FILTERS).default("all"), q: z.string().max(200).optional(), before: z.number().int().positive().optional() }))
+    .input(
+      z.object({
+        filter: z.enum(CHAT_FILTERS).default("all"),
+        q: z.string().max(200).optional(),
+        before: z.number().int().positive().optional(),
+        keep: z.array(id).max(CHAT_KEEP_MAX).optional(),
+      }),
+    )
     .query(({ ctx, input }) => listThreads(ctx.user.id, input)),
 
   /** One chat: its issue, members and where each has read to. */

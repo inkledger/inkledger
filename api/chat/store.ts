@@ -408,11 +408,13 @@ const unreadSql = (userId: number) => sql<number>`(
     AND m.kind = 'text' AND m.deleted_at IS NULL AND m.author_id IS DISTINCT FROM ${userId}
 )`;
 
-export type ThreadsQuery = { filter: ChatFilter; q?: string; before?: number };
+export type ThreadsQuery = { filter: ChatFilter; q?: string; before?: number; keep?: number[] };
 
 /**
  * The user's threads, pinned first then the latest; `before` (a lastMessageAt) pages on.
- * Archived ones only under "archived"; "resolved" shows resolved ones; "unread" those with news.
+ * Archived ones only under "archived"; "resolved" shows resolved ones; "unread" those with news, and
+ * those in `keep` (read while looked at there: opening a chat reads it, and it must not leave the
+ * list from under the reader). `keep` only bends that filter: membership is asked as for any other.
  */
 export async function listThreads(userId: number, query: ThreadsQuery): Promise<{ threads: ChatThreadView[]; more: boolean }> {
   const unread = unreadSql(userId);
@@ -420,7 +422,7 @@ export async function listThreads(userId: number, query: ThreadsQuery): Promise<
   if (query.filter === "archived") where.push(sql`${chatMembers.archivedAt} IS NOT NULL`);
   else where.push(isNull(chatMembers.archivedAt));
   if (query.filter === "resolved") where.push(eq(chatThreads.state, "resolved"));
-  if (query.filter === "unread") where.push(sql`${unread} > 0`);
+  if (query.filter === "unread") where.push(query.keep?.length ? sql`(${unread} > 0 OR ${inArray(chatThreads.id, query.keep)})` : sql`${unread} > 0`);
   if (query.before !== undefined) where.push(lt(chatThreads.lastMessageAt, new Date(query.before)));
   const text = query.q?.trim();
   if (text) {

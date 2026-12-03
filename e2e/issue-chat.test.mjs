@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { AXE, atRest, inLook, painted, resized, settled, until, withApp, scrollStill } from "./harness.mjs";
+import { AXE, answered, atRest, inLook, painted, resized, settled, until, withApp, scrollStill } from "./harness.mjs";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000f478d4fa0000000d49444154789c63f8cfc0f01f0005fe02fea7d6a2bf0000000049454e44ae426082", "hex");
 
@@ -216,6 +216,77 @@ test("a teammate is asked about an issue, reads and answers live; nobody else re
   } finally {
     await jira.close();
   }
+});
+
+test("a chat opened under \"Unread\" (where the bell leads) stays in the list and open once read", async () => {
+  const giuliaCookie = randomBytes(32).toString("base64url");
+  await withApp(
+    {
+      seed: async db => {
+        const now = Date.now();
+        await db.q("INSERT INTO users (id, username, role, email, display_name, created_at) VALUES (2, 'gverdi', 'member', 'gverdi', 'Giulia Verdi', ?)", now);
+        await db.q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, 2, ?, ?)", hash(giuliaCookie), now + 86_400_000, now);
+        await db.q("INSERT INTO sync_state (user_id, last_sync_at, last_full_sync_at) VALUES (2, ?, ?)", now, now);
+        await db.q("INSERT INTO teams (id, name, created_at) VALUES (1, 'Analysis', ?)", now);
+        await db.q("INSERT INTO team_members (team_id, user_id, role) VALUES (1, 1, 'member'), (1, 2, 'member')");
+        // Mario asked Giulia into two chats, each with a message she hasn't read.
+        for (const [id, key] of [
+          [1, "DEMO-201"],
+          [2, "DEMO-202"],
+        ]) {
+          await db.q(
+            "INSERT INTO chat_threads (id, created_by, tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, created_at, last_message_at) VALUES (?, 1, 'jira', 'https://jira.example', ?, ?, ?, ?, ?)",
+            id,
+            String(id),
+            key,
+            "About " + key,
+            now - id,
+            now - id,
+          );
+          await db.q("INSERT INTO chat_members (thread_id, user_id, role, joined_at) VALUES (?, 1, 'owner', ?), (?, 2, 'member', ?)", id, now, id, now);
+          await db.q("INSERT INTO chat_messages (thread_id, author_id, kind, body, created_at) VALUES (?, 1, 'text', ?, ?)", id, "Question on " + key, now - id);
+        }
+        await db.q("SELECT setval(pg_get_serial_sequence('chat_threads', 'id'), 2)");
+      },
+    },
+    async ({ context, base, errors }) => {
+      const port = new URL(base).port;
+      const ctx = await context.browser().newContext({ locale: "en-US", timezoneId: "Europe/Rome", viewport: { width: 1400, height: 900 } });
+      await ctx.addCookies([{ name: `ikl_session_${port}`, value: giuliaCookie, url: base }]);
+      const giulia = await ctx.newPage();
+      giulia.on("pageerror", e => errors.push(String(e)));
+      try {
+        // Where the bell leads when only chats wait (NotificationCenter): the Chat tab under "Unread".
+        await giulia.goto(base + "/notifications?tab=chat&chats=unread");
+        const first = giulia.locator('[data-thread-id="1"]');
+        const second = giulia.locator('[data-thread-id="2"]');
+        await first.waitFor();
+        await second.waitFor();
+        for (const [row, key] of [
+          [first, "DEMO-201"],
+          [second, "DEMO-202"],
+        ]) {
+          // Opened, the chat is read; the list asked again after that read still holds it, and it stays open.
+          const read = answered(giulia, "chat.markRead");
+          await row.getByRole("button").first().click();
+          await giulia.locator("[data-chat-thread]").getByText("Question on " + key).waitFor();
+          await read;
+          await answered(giulia, "chat.threads");
+          await painted(giulia);
+          assert.equal(await row.count(), 1, `${key} still listed under Unread once read`);
+          assert.equal(await row.getByRole("button").first().getAttribute("aria-pressed"), "true");
+          assert.equal(await giulia.locator("[data-chat-thread]").getByText("Question on " + key).count(), 1, `${key} still open`);
+        }
+        // Both read, both still there until the filter changes; "All" and back starts afresh.
+        assert.equal(await first.count(), 1);
+        await giulia.getByRole("radio", { name: /^All/ }).click();
+        await giulia.getByRole("radio", { name: /^Unread/ }).click();
+        await giulia.getByText("No unread chats").waitFor();
+      } finally {
+        await ctx.close();
+      }
+    },
+  );
 });
 
 test("a tracker comment is discussed in a chat that quotes it", async () => {
