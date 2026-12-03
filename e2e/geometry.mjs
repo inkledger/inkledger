@@ -66,6 +66,15 @@ export const PAGES = [
     await page.getByRole("menuitem", { name: /^Persone/ }).click();
     await page.locator('[role="dialog"]').first().waitFor();
   }],
+  // The same People filter on the Issues list: its popover (a sheet on a phone) beside Filters, and the list
+  // with someone picked (Me: no tracker call), its chips under the filters.
+  ["popover-issues-people", "/issues", async page => {
+    const t = page.locator('main button[aria-label^="Mostra le issue"]').first();
+    if (!(await t.isVisible())) return;
+    await t.click();
+    await page.locator('[data-slot="popover-content"], [role="dialog"]').first().waitFor();
+  }],
+  ["issues-people", "/issues?who=1:mrossi"],
   ["select-sort", "/issues", opens('main [data-slot="select-trigger"]', '[role="listbox"]')],
   ["popover-filters", "/issues", opens('main [data-slot="popover-trigger"]', '[data-slot="popover-content"]', /^(Filtri|Filters)/)],
   ["menu-account", "/", opens('aside [data-slot="dropdown-menu-trigger"]', '[role="menu"]')],

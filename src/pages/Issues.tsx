@@ -41,14 +41,18 @@ import {
   type IssueFilterState,
   type SortMode,
 } from "@/components/issues/IssueFilters";
-import { IssueCard, IssueRow, IssueTable, type IssueItem } from "@/components/issues/IssueRow";
+import { IssueCard, IssueRow, IssueTable } from "@/components/issues/IssueRow";
 import { SelectionBar } from "@/components/issues/SelectionBar";
 import { openTogether, type DeskPane } from "@contracts/desk";
 import { usePinnedOrder } from "@/hooks/usePinnedOrder";
 import { visibleIssues, issuePath, issueId } from "@/lib/issues";
 import { TrackerSearchPanel } from "@/components/issues/TrackerSearchPanel";
 import { useUrlFields } from "@/hooks/useUrlState";
-import { bool, flag, int, oneOf, text, type Fields } from "@/lib/urlCodecs";
+import { bool, flag, int, oneOf, people as peopleCodec, personKey, text, type Fields, type PersonPick } from "@/lib/urlCodecs";
+import { usePeoplePicks } from "@/hooks/usePeoplePicks";
+import { PeopleFilter } from "@/components/people/PeopleFilter";
+import { PeopleBar } from "@/components/people/PeopleBar";
+import { catalogueIdentity, liveExclusions, peopleFacets, peopleRows, type LiveExclusion, type RowIssue } from "@/lib/peopleIssues";
 import { toast } from "sonner";
 import { parseQuery } from "@contracts/query";
 import { useProviderName } from "@/hooks/useConnections";
@@ -62,6 +66,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { PINNED_FIRST, inViewCount, keyboardRows, pinnedDrawn } from "@/lib/issuesPage";
 
 const PAGE_SIZE = 25;
+/** The catalogue's rows of the people picked, read at once (the list is merged with their live ones in memory). */
+const PEOPLE_MAX = 200;
 
 const INITIAL_FILTERS: IssueFilterState = {
   search: "",
@@ -109,8 +115,10 @@ function saveFilters(f: IssueFilterState) {
 const SORTS = ["activity", "updated", "priority", "key", "due"] as const satisfies readonly SortMode[];
 
 /** Where each filter lives in the URL (fallbacks: the saved preferences). */
-function issueFields(prefs: IssueFilterState): Fields<IssueFilterState & { page: number }> {
+function issueFields(prefs: IssueFilterState): Fields<IssueFilterState & { page: number; who: readonly PersonPick[] }> {
   return {
+    // People whose issues are listed (oversight, as on the Board); none: my own.
+    who: { key: "who", fallback: [], codec: peopleCodec },
     search: { key: "q", fallback: "", codec: text },
     status: { key: "status", fallback: "all", codec: text },
     project: { key: "project", fallback: "all", codec: text },
@@ -147,6 +155,17 @@ const listMin = () => Math.max(LIST_MIN, parseFloat(document.querySelector<HTMLE
 const previewBounds = (container: number) =>
   splitBounds({ container, viewport: window.innerWidth, paneMin: PREVIEW_MIN, mainMin: listMin(), viewportShare: 0.6 });
 
+/** A filter rows read live can't answer, by its name in the panel. */
+const exclusionName = (e: LiveExclusion) =>
+  ({
+    label: t("views.issues.filters.label"),
+    favourites: t("views.issues.filters.favourites"),
+    news: t("views.issues.filters.news"),
+    watching: t("pages.issues.people.watching"),
+    hidden: t("views.issues.filters.hidden"),
+    search: t("pages.issues.people.searchFields"),
+  })[e];
+
 export default function Issues() {
   const provider = useProviderName();
   const utils = trpc.useUtils();
@@ -155,7 +174,10 @@ export default function Issues() {
   // from the last choice; "/issues?favorites" is the sidebar's "All".
   const fields = useMemo(() => issueFields(loadFilters()), []);
   const [url, setUrl] = useUrlFields(fields);
-  const { page, ...filters } = url;
+  const { page, who: urlWho, ...filters } = url;
+  // The People filter (oversight): the same people as on the Board, following the user between the two.
+  const people = usePeoplePicks(urlWho, who => setUrl({ who, page: 1 }));
+  const peopleMode = people.on;
   // A new search, filter or page: its list from the top (these replace the URL entry, which
   // keeps the scroll as it was: right for what is typed elsewhere, not for new results here).
   const toTop = () => {
@@ -198,6 +220,7 @@ export default function Issues() {
   // Favorites live in their own pinned group, except while searching or
   // browsing the hidden issues.
   const pinnedMode =
+    !peopleMode &&
     !filters.hiddenView &&
     !search &&
     !filters.unreadOnly &&
@@ -218,10 +241,10 @@ export default function Issues() {
       hidden: filters.hiddenView ? ("only" as const) : ("exclude" as const),
       excludeFavorites: pinnedMode,
       sort: filters.sort,
-      page: p,
-      pageSize: PAGE_SIZE,
+      // People picked: all of their catalogue rows at once (merged with those read live, paged here).
+      ...(peopleMode ? { who: [...people.picks], page: 1, pageSize: PEOPLE_MAX } : { page: p, pageSize: PAGE_SIZE }),
     }),
-    [search, filters, pinnedMode]
+    [search, filters, pinnedMode, peopleMode, people.picks]
   );
 
   const query = trpc.issues.list.useQuery(listInput(page), {
@@ -240,15 +263,29 @@ export default function Issues() {
   const pinned = usePinnedOrder(pinnedQuery.data?.issues ?? []);
   const data = query.data;
 
+  // The people picked: their catalogue rows and those read live, each issue once, filtered and sorted here.
+  const all = trpc.issues.all.useQuery();
+  const inCatalogue = useMemo(() => new Set((all.data ?? []).map(catalogueIdentity)), [all.data]);
+  const liveCards = useMemo(() => (people.remote.data?.groups ?? []).flatMap(g => g.cards), [people.remote.data]);
+  // Until both have answered for these people, nothing is shown as theirs (the rows before were someone else's).
+  const peopleReady = peopleMode && !!data && !query.isPlaceholderData && (people.others.length === 0 || !!people.remote.data) && !all.isPending;
+  const merged = useMemo(
+    () => (peopleReady && data ? peopleRows(data.issues, liveCards, inCatalogue, filters) : null),
+    [peopleReady, data, liveCards, inCatalogue, filters]
+  );
+  const exclusions: LiveExclusion[] = peopleMode && people.others.length > 0 ? liveExclusions(filters) : [];
+  const facets = peopleMode ? peopleFacets(data?.statuses ?? [], data?.projects ?? [], liveCards) : { statuses: data?.statuses ?? [], projects: data?.projects ?? [] };
+  const pages = peopleMode ? Math.max(1, Math.ceil((merged?.length ?? 0) / PAGE_SIZE)) : (data?.totalPages ?? 0);
+
   // Past the last page (the last issue on it was hidden, or a link to an old
   // page): back to the last one, or the list is empty with no way back.
-  const lastPage = data && !query.isPlaceholderData ? Math.max(1, data.totalPages) : null;
+  const lastPage = peopleMode ? (merged ? pages : null) : data && !query.isPlaceholderData ? Math.max(1, data.totalPages) : null;
   useEffect(() => {
     if (lastPage !== null && page > lastPage) setUrl({ page: lastPage });
   }, [lastPage, page, setUrl]);
 
-  // Prefetch next page for instant navigation.
-  const totalPages = data?.totalPages ?? 0;
+  // Prefetch next page for instant navigation (people picked: every row is here already).
+  const totalPages = peopleMode ? 0 : (data?.totalPages ?? 0);
   useEffect(() => {
     if (page < totalPages) {
       void utils.issues.list.prefetch(listInput(page + 1));
@@ -265,10 +302,10 @@ export default function Issues() {
     onError: e => toastError(e),
   });
 
-  const all = trpc.issues.all.useQuery();
   const today = useToday();
+  // The figures: my catalogue as always; with people picked, the rows listed (theirs, every page, filters on).
   const summary = useMemo(() => {
-    const rows = visibleIssues(all.data ?? []);
+    const rows: { category: string; dueDate: string | null; favorite: number }[] = merged ?? visibleIssues(all.data ?? []);
     const open = rows.filter(i => !isClosed(i.category));
     return {
       total: rows.length,
@@ -281,7 +318,7 @@ export default function Issues() {
       }).length,
       favorites: rows.filter(i => i.favorite === 1).length,
     };
-  }, [all.data, today]);
+  }, [all.data, merged, today]);
 
   const logTime = useLogTime();
   const openLog = useCallback(
@@ -291,7 +328,14 @@ export default function Issues() {
     [logTime, setLogging]
   );
   const unreadCount = useUnreadCount();
-  const issues = useMemo(() => data?.issues ?? [], [data]);
+  const issues = useMemo((): RowIssue[] => (peopleMode ? (merged ?? []).slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE) : (data?.issues ?? [])), [peopleMode, merged, page, data]);
+  /** Whose a row is, said on it with people picked (in place of "unassigned"): mine only when several are picked. */
+  const whoseOf = (i: RowIssue) => {
+    if (!peopleMode || (i.isMine && people.picks.length < 2)) return undefined;
+    if (i.assigneeId === "") return { name: "", nobody: true };
+    if (i.isMine) return { name: t("pages.board.people.me"), nobody: false };
+    return { name: i.assigneeName ?? people.names.get(personKey({ connectionId: i.connectionId, remoteId: i.assigneeId }))?.name ?? i.assigneeId, nobody: false };
+  };
 
   // j / k over everything on screen: pinned favorites first, then the list.
   const navigate = useNavigate();
@@ -300,7 +344,7 @@ export default function Issues() {
   const act = useIssueActions();
   const start = useStartTimer({ announce: true });
   const onScreen = useMemo(
-    () => keyboardRows({ pinnedMode, showMain, page, pinned: pinned.ordered, allPinned, issues }),
+    () => keyboardRows<RowIssue>({ pinnedMode, showMain, page, pinned: pinned.ordered, allPinned, issues }),
     [pinnedMode, page, pinned.ordered, allPinned, showMain, issues]
   );
   // Rows by identity: two trackers' APP-1 are two rows.
@@ -311,7 +355,7 @@ export default function Issues() {
   };
   // Issues picked (x, the checkboxes) to open on the desk together, in the order picked.
   const [picked, setPicked] = useState<[string, DeskPane][]>([]);
-  const togglePick = useCallback((issue: IssueItem) => {
+  const togglePick = useCallback((issue: RowIssue) => {
     const id = issueId(issue);
     setPicked(list => (list.some(([at]) => at === id) ? list.filter(([at]) => at !== id) : [...list, [id, { connectionId: issue.connectionId, key: issue.key, remoteId: issue.remoteId }]]));
   }, []);
@@ -320,7 +364,7 @@ export default function Issues() {
     if (i) togglePick(i);
   }, [onScreen, togglePick]);
   const pickedIds = useMemo(() => new Set(picked.map(([id]) => id)), [picked]);
-  const pickFor = (i: IssueItem) => ({ picked: pickedIds.has(issueId(i)), picking: picked.length > 0, onPick });
+  const pickFor = (i: RowIssue) => ({ picked: pickedIds.has(issueId(i)), picking: picked.length > 0, onPick });
   const openPicked = () => {
     const panes = picked.map(([, pane]) => pane);
     void import("@/lib/desk/send").then(m => m.sendToDesk({ utils, navigate }, d => openTogether(d, panes)));
@@ -349,9 +393,10 @@ export default function Issues() {
         if (pane && pane.offsetParent !== null) pane.querySelector<HTMLElement>("h1, h2, [tabindex]")?.focus();
         else setPeekId(id);
       },
-      s: id => onRow(id, i => void act.toggleFavorite(i.key, i.connectionId)),
-      h: id => onRow(id, i => void (i.hidden === 1 ? act.restore(i.key, i.connectionId) : act.hide(i.key, i.connectionId))),
-      t: id => onRow(id, i => start.mutate({ issueKey: i.key, connectionId: i.connectionId })),
+      // Someone else's issue read live: no star, hiding or timer (they would write it into the catalogue).
+      s: id => onRow(id, i => void (!i.foreign && act.toggleFavorite(i.key, i.connectionId))),
+      h: id => onRow(id, i => void (!i.foreign && (i.hidden === 1 ? act.restore(i.key, i.connectionId) : act.hide(i.key, i.connectionId)))),
+      t: id => onRow(id, i => void (!i.foreign && start.mutate({ issueKey: i.key, connectionId: i.connectionId }))),
       c: id => onRow(id, i => void act.copyKey(i.key)),
       b: id => onRow(id, i => void act.copyBranch(i)),
       m: id => onRow(id, i => void act.copyCommit(i)),
@@ -372,7 +417,11 @@ export default function Issues() {
         sticky
         title={t("pages.issues.title")}
         description={
-          data
+          peopleMode
+            ? merged
+              ? t("pages.issues.people.inView", { count: merged.length })
+              : undefined
+            : data
             ? t("pages.issues.inView", {
                 shown: numberFormat().format(
                   inViewCount({ pinnedMode, showMain, total: data.total, pinned: pinned.ordered.length })
@@ -442,7 +491,7 @@ export default function Issues() {
       {trackerSearchOpen && <TrackerSearchPanel initialQuery={searchNow.trim()} />}
 
       {/* The catalogue's figures in one row (its total is in the header): the table keeps the page's width. */}
-      {all.isPending ? (
+      {all.isPending || (peopleMode && !merged) ? (
         <div className="border-b px-5 py-2 md:px-6"><Skeleton className="h-9 rounded-lg" /></div>
       ) : all.error ? (
         <ErrorState message={errorText(all.error)} onRetry={() => all.refetch()} />
@@ -475,13 +524,38 @@ export default function Issues() {
           <IssueFilters
             filters={filters}
             onChange={updateFilters}
-            statuses={data?.statuses ?? []}
-            projects={data?.projects ?? []}
+            statuses={facets.statuses}
+            projects={facets.projects}
             labels={data?.labels ?? []}
-            counts={data?.counts}
-            unread={unreadCount}
+            // With people picked the toggles' counts (my catalogue's) would describe another list: left out.
+            counts={peopleMode ? undefined : data?.counts}
+            unread={peopleMode ? undefined : unreadCount}
             onSearchSubmit={q => void submitSearch(q)}
+            peopleOn={peopleMode}
+            people={
+              people.mayOversee
+                ? phone => (
+                    <PeopleFilter
+                      sheet={phone}
+                      picked={people.picks}
+                      names={people.names}
+                      onToggle={p => people.toggle(p)}
+                      onLearn={people.learn}
+                      onClear={people.clear}
+                      listLabel={t("pages.issues.people.listLabel")}
+                    />
+                  )
+                : undefined
+            }
           />
+          {peopleMode && <PeopleBar people={people} label={t("pages.issues.people.chips")} count={merged?.length ?? 0} className="mb-3" />}
+          {peopleMode && (exclusions.length > 0 || (data && !query.isPlaceholderData && data.total > PEOPLE_MAX)) && (
+            <p className="-mt-1 mb-3 text-caption text-muted-foreground" role="status">
+              {exclusions.length > 0 && t("pages.issues.people.liveLeftOut", { filters: exclusions.map(exclusionName).join(", ") })}
+              {exclusions.length > 0 && data && data.total > PEOPLE_MAX && " · "}
+              {data && data.total > PEOPLE_MAX && t("pages.issues.people.cut", { shown: PEOPLE_MAX, total: data.total })}
+            </p>
+          )}
           {data && (data.query.unsupported.length > 0 || data.query.warnings.length > 0) && (
             <p className="-mt-2 mb-3 text-caption text-muted-foreground" role="status">
               {data.query.unsupported.length > 0 && t("views.issues.filters.queryUnsupported", { terms: data.query.unsupported.join(" ") })}
@@ -563,8 +637,8 @@ export default function Issues() {
           )}
 
           {showMain && (
-            <div aria-busy={query.isFetching}>
-              {query.isPending ? (
+            <div aria-busy={query.isFetching || (peopleMode && people.remote.isFetching)}>
+              {query.isPending || (peopleMode && !merged && !query.error) ? (
                 <div className="grid gap-2 py-3">
                   {Array.from({ length: 8 }).map((_, i) => (
                     <Skeleton key={i} className="h-12" />
@@ -575,6 +649,8 @@ export default function Issues() {
                   message={errorText(query.error)}
                   onRetry={() => query.refetch()}
                 />
+              ) : peopleMode && issues.length === 0 ? (
+                <EmptyState art="inbox" title={t("pages.board.people.emptyTitle")} message={t("pages.board.people.emptyMessage")} />
               ) : issues.length === 0 ? (
                 <EmptyState
                   art="search"
@@ -600,6 +676,7 @@ export default function Issues() {
                       <IssueRow
                         key={issueId(i)}
                         issue={i}
+                        whose={whoseOf(i)}
                         onLog={openLog}
                         selected={selected === issueId(i)}
                         onSelect={select}
@@ -609,7 +686,7 @@ export default function Issues() {
                   </IssueTable>
                   <ul className="hairlines-y border-t md:hidden">
                     {issues.map(i => (
-                      <IssueCard key={issueId(i)} issue={i} onLog={openLog} selected={selected === issueId(i)} {...pickFor(i)} />
+                      <IssueCard key={issueId(i)} issue={i} whose={whoseOf(i)} onLog={openLog} selected={selected === issueId(i)} {...pickFor(i)} />
                     ))}
                   </ul>
                 </>
@@ -619,16 +696,16 @@ export default function Issues() {
 
           </div>
 
-          {showMain && data && data.totalPages > 1 && (
+          {showMain && data && pages > 1 && (
             <nav
               aria-label={t("pages.issues.pagination")}
               className="mt-2 flex items-center justify-between gap-2 border-t pt-4 text-body-sm"
             >
               <span className="text-muted-foreground">
-                {t("pages.issues.pageOf", { page: data.page, total: data.totalPages })}
+                {t("pages.issues.pageOf", { page, total: pages })}
               </span>
               {/* Previous and next: connected parts of one control (docs/design-system.md §4.6). */}
-              <div role="group" aria-label={t("pages.issues.pageOf", { page: data.page, total: data.totalPages })} className="connected items-center">
+              <div role="group" aria-label={t("pages.issues.pageOf", { page, total: pages })} className="connected items-center">
                 <Button
                   variant="tonal"
                   size="sm"
@@ -641,7 +718,7 @@ export default function Issues() {
                 <Button
                   variant="tonal"
                   size="sm"
-                  disabled={page >= data.totalPages}
+                  disabled={page >= pages}
                   onClick={() => setPage(page + 1)}
                 >
                   {t("pages.issues.next")}

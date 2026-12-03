@@ -57,9 +57,14 @@ import { useProviderName, useTrackerOffers } from "@/hooks/useConnections";
 import { t } from "@/i18n";
 import { ActionRow } from "@/components/app/ActionRow";
 import { safeExternalUrl } from "@contracts/links";
+import type { RowIssue } from "@/lib/peopleIssues";
 
 export type IssueItem =
   inferRouterOutputs<AppRouter>["issues"]["list"]["issues"][number];
+export type { RowIssue };
+
+/** Whose a row is, said on it (the People filter): a person's name, or nobody. */
+export type Whose = { name: string; nobody: boolean };
 
 /** Pinned favorites: manual order by drag & drop or the menu. */
 export type PinProps = {
@@ -111,7 +116,10 @@ type PickProps = {
 };
 
 type RowProps = {
-  issue: IssueItem;
+  /** A catalogue issue, or someone else's read live (`foreign`: read-only, no timer, star or log). */
+  issue: RowIssue;
+  /** Whose it is, in place of the "unassigned" mark (the People filter) */
+  whose?: Whose;
   /** With the issue's connection: its key may be on two trackers. */
   onLog: (key: string, connectionId?: number) => void;
   pin?: PinProps;
@@ -129,7 +137,7 @@ const pickOf = ({ picked = false, picking = false, onPick }: Pick<RowProps, "pic
   onPick ? { picked, picking, onPick } : undefined;
 
 /** The box that picks the row (or card) for the desk. */
-function PickBox({ issue, pick, className }: { issue: IssueItem; pick: PickProps; className?: string }) {
+function PickBox({ issue, pick, className }: { issue: RowIssue; pick: PickProps; className?: string }) {
   return (
     <Checkbox
       checked={pick.picked}
@@ -142,24 +150,26 @@ function PickBox({ issue, pick, className }: { issue: IssueItem; pick: PickProps
   );
 }
 
-function dueText(issue: IssueItem): string | null {
+function dueText(issue: RowIssue): string | null {
   const due = issue.dueDate ? parseDayKey(issue.dueDate.slice(0, 10)) : null;
   return due ? formatDate(due, "short") : null;
 }
 
-function updatedText(issue: IssueItem): string | null {
+function updatedText(issue: RowIssue): string | null {
   return issue.remoteUpdated ? formatDate(new Date(issue.remoteUpdated), "short") : null;
 }
 
-function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" | "picking" | "onPick"> & { pick?: PickProps }) {
+function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" | "picking" | "onPick" | "whose"> & { pick?: PickProps }) {
   const provider = useProviderName(issue.connectionId);
   const act = useIssueActions();
   const openBeside = useOpenBesideAction();
   const favorite = issue.favorite === 1;
   const hidden = issue.hidden === 1;
+  // Someone else's issue read live: nothing that writes to the catalogue or logs on it from here.
+  const foreign = !!issue.foreign;
   return (
     <>
-      <Button
+      {!foreign && <Button
         variant="ghost"
         size="icon-sm"
         aria-label={t("views.issues.row.logTimeOn", { key: issue.key })}
@@ -167,7 +177,7 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
         onClick={() => onLog(issue.key, issue.connectionId)}
       >
         <Clock className="h-4 w-4" />
-      </Button>
+      </Button>}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
@@ -193,6 +203,8 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
+          {!foreign && (
+          <>
           {!hidden && (
             <DropdownMenuItem onSelect={() => act.toggleFavorite(issue.key, issue.connectionId)}>
               <Star className="h-4 w-4" />
@@ -231,6 +243,8 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
+          </>
+          )}
           <DropdownMenuItem onSelect={() => act.copyKey(issue.key)}>
             <Copy className="h-4 w-4" /> {t("views.issues.row.copyKey")}
           </DropdownMenuItem>
@@ -255,7 +269,7 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
 
 /** Everyone's time on its tracker, only where it is more than mine. */
 /** Watch / unwatch, only on a tracker that can (as the issue page); mounted while the menu is open. */
-function WatchItem({ issue, act }: { issue: IssueItem; act: ReturnType<typeof useIssueActions> }) {
+function WatchItem({ issue, act }: { issue: RowIssue; act: ReturnType<typeof useIssueActions> }) {
   const offers = useTrackerOffers(issue.connectionId);
   const provider = useProviderName(issue.connectionId);
   if (!offers.watch) return null;
@@ -267,7 +281,12 @@ function WatchItem({ issue, act }: { issue: IssueItem; act: ReturnType<typeof us
   );
 }
 
-function TeamTotal({ issue, className }: { issue: IssueItem; className?: string }) {
+/** Whose a row is: "Assigned to Giulia Bianchi", or nobody's. */
+function WhoseText({ whose }: { whose: Whose }) {
+  return <span>{whose.nobody ? t("pages.board.people.nobody") : t("pages.board.people.assignedTo", { name: whose.name })}</span>;
+}
+
+function TeamTotal({ issue, className }: { issue: RowIssue; className?: string }) {
   const team = issue.timeSpentSeconds ?? 0;
   if (team <= issue.mySpentSeconds) return null;
   const label = t("views.issues.row.teamTotal", { time: formatDuration(team) });
@@ -278,7 +297,7 @@ function TeamTotal({ issue, className }: { issue: IssueItem; className?: string 
   );
 }
 
-function KeyLink({ issue }: { issue: IssueItem }) {
+function KeyLink({ issue }: { issue: RowIssue }) {
   return (
     <Link
       to={issuePath(issue)}
@@ -480,6 +499,7 @@ export const IssueRow = memo(function IssueRow({
   pin,
   selected = false,
   onSelect,
+  whose,
   ...picks
 }: RowProps) {
   const due = dueText(issue);
@@ -530,7 +550,10 @@ export const IssueRow = memo(function IssueRow({
               className="absolute -left-3.5 h-3.5 w-3.5 cursor-grab text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
             />
           )}
-          {issue.hidden === 1 ? (
+          {issue.foreign ? (
+            // Someone else's issue read live: no star (it would import it into the catalogue).
+            <span className="sr-only">{t("views.issues.row.others")}</span>
+          ) : issue.hidden === 1 ? (
             <EyeOff
               className="mx-2 h-4 w-4 text-muted-foreground"
               aria-label={t("views.issues.row.hiddenLabel")}
@@ -556,10 +579,10 @@ export const IssueRow = memo(function IssueRow({
         >
           {issue.summary}
         </span>
-        {(activity || !issue.isMine) && (
+        {(activity || whose || !issue.isMine) && (
           // One line, cut short: the row keeps its height whatever the activity says.
           <span className="mt-0.5 flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-caption text-muted-foreground [&>*]:truncate">
-            {!issue.isMine && <Chip tone="warning">{t("views.issues.row.unassigned")}</Chip>}
+            {whose ? <WhoseText whose={whose} /> : !issue.isMine && <Chip tone="warning">{t("views.issues.row.unassigned")}</Chip>}
             {activity && <HistoryLink issueKey={issue.key} connectionId={issue.connectionId}>{activity}</HistoryLink>}
           </span>
         )}
@@ -582,10 +605,10 @@ export const IssueRow = memo(function IssueRow({
       </td>
       <td data-opt className="whitespace-nowrap py-3 pr-3 text-muted-foreground">
         <div data-col className="w-max">
-          {updated ? (
+          {updated && !issue.foreign ? (
             <HistoryLink issueKey={issue.key} connectionId={issue.connectionId}>{updated}</HistoryLink>
           ) : (
-            "—"
+            (updated ?? "—")
           )}
         </div>
       </td>
@@ -601,7 +624,8 @@ export const IssueRow = memo(function IssueRow({
       </td>
       <td data-stick="r2" data-stick-edge="end" className="py-3 pl-3">
         <div data-col className="w-max">
-          <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />
+          {/* Someone else's issue read live: no timer from here (it isn't in the catalogue, nor my work). */}
+          {!issue.foreign && <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />}
         </div>
       </td>
       <td data-stick="r1" className="py-3 pr-1">
@@ -619,6 +643,7 @@ export const IssueCard = memo(function IssueCard({
   onLog,
   pin,
   selected = false,
+  whose,
   ...picks
 }: RowProps) {
   const due = dueText(issue);
@@ -634,6 +659,8 @@ export const IssueCard = memo(function IssueCard({
           <span className="flex size-touch items-center justify-center">
             <PickBox issue={issue} pick={pick} />
           </span>
+        ) : issue.foreign ? (
+          <span className="sr-only">{t("views.issues.row.others")}</span>
         ) : issue.hidden === 1 ? (
           <EyeOff
             className="mx-2 h-4 w-4 text-muted-foreground"
@@ -646,9 +673,14 @@ export const IssueCard = memo(function IssueCard({
       >
         <span className="flex min-w-0 items-center gap-1">
           <KeyLink issue={issue} />
-          {!issue.isMine && <Chip tone="warning">{t("views.issues.row.unassigned")}</Chip>}
+          {!whose && !issue.isMine && <Chip tone="warning">{t("views.issues.row.unassigned")}</Chip>}
         </span>
       </ActionRow>
+      {whose && (
+        <p className="-mt-1 truncate text-caption text-muted-foreground">
+          <WhoseText whose={whose} />
+        </p>
+      )}
       <p className="[overflow-wrap:anywhere] text-body-sm">{issue.summary}</p>
       {activity && (
         <p className="-mt-1 text-caption text-muted-foreground">
@@ -674,7 +706,7 @@ export const IssueCard = memo(function IssueCard({
           <TeamTotal issue={issue} className="ml-1" />
         </span>
       </div>
-      <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />
+      {!issue.foreign && <TimerControls issueKey={issue.key} connectionId={issue.connectionId} />}
     </li>
   );
 });

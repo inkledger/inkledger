@@ -653,11 +653,13 @@ export const views: Shape<(typeof en)["views"]> = {
       favourites: "Solo preferite",
       showDone: "Mostra fatte",
       showUnassigned: "Mostra non assegnate",
+      peopleDecide: "Ci sono persone scelte: sono loro a decidere di chi sono le issue elencate.",
       hidden: "Nascoste",
     },
     row: {
       hiddenLabel: "Nascosta",
       unassigned: "non assegnata",
+      others: "Issue di un'altra persona, letta dal vivo: niente timer né stella da qui",
       history: "Vedi lo storico",
       logTimeOn: "Registra tempo su {key}",
       logTime: "Registra tempo",

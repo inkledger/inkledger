@@ -415,11 +415,13 @@ export const views = {
       favourites: "Favourites only",
       showDone: "Show done",
       showUnassigned: "Show unassigned",
+      peopleDecide: "People are picked: they decide whose issues are listed.",
       hidden: "Hidden",
     },
     row: {
       hiddenLabel: "Hidden",
       unassigned: "unassigned",
+      others: "Someone else's issue, read live: no timer or star from here",
       history: "View history",
       logTimeOn: "Log time on {key}",
       logTime: "Log time",

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { usePublishChromeHeight } from "@/lib/layout/chrome";
 import {
   CheckCheck,
@@ -65,15 +65,17 @@ function Toggle({
   icon: Icon,
   label,
   count,
+  disabled,
 }: {
   pressed: boolean;
   onClick: () => void;
   icon: typeof Star;
   label: string;
   count?: number;
+  disabled?: boolean;
 }) {
   return (
-    <ToggleChip size="sm" pressed={pressed} onClick={onClick}>
+    <ToggleChip size="sm" pressed={pressed} onClick={onClick} disabled={disabled}>
       <Icon className="h-3.5 w-3.5" />
       {label}
       {count !== undefined && (
@@ -100,7 +102,13 @@ export function IssueFilters({
   counts,
   unread,
   onSearchSubmit,
+  people,
+  peopleOn = false,
 }: {
+  /** The People filter's control beside Filters (oversight), as a phone or a wider screen takes it */
+  people?: (phone: boolean) => ReactNode;
+  /** People are picked: they decide whose issues are listed (the unassigned toggle has no say) */
+  peopleOn?: boolean;
   filters: IssueFilterState;
   onChange: (patch: Partial<IssueFilterState>) => void;
   /** Enter in the search box (kept among the recent ones; a key or link opens its issue) */
@@ -131,7 +139,7 @@ export function IssueFilters({
     ...(filters.watchingOnly && !hv ? [{ key: "watching", label: t("views.issues.filters.watching", { provider }), clear: () => onChange({ watchingOnly: false }) }] : []),
     ...(filters.favOnly && !hv ? [{ key: "fav", label: t("views.issues.filters.favourites"), clear: () => onChange({ favOnly: false }) }] : []),
     ...(filters.includeDone && !hv ? [{ key: "done", label: t("views.issues.filters.showDone"), clear: () => onChange({ includeDone: false }) }] : []),
-    ...(filters.includeUnassigned && !hv ? [{ key: "unassigned", label: t("views.issues.filters.showUnassigned"), clear: () => onChange({ includeUnassigned: false }) }] : []),
+    ...(filters.includeUnassigned && !hv && !peopleOn ? [{ key: "unassigned", label: t("views.issues.filters.showUnassigned"), clear: () => onChange({ includeUnassigned: false }) }] : []),
     ...(hv ? [{ key: "hidden", label: t("views.issues.filters.hidden"), clear: () => onChange({ hiddenView: false }) }] : []),
   ];
   const panel = (
@@ -182,10 +190,11 @@ export function IssueFilters({
         <Toggle pressed={filters.watchingOnly && !hv} onClick={() => onChange({ watchingOnly: !filters.watchingOnly, hiddenView: false })} icon={Eye} label={t("views.issues.filters.watching", { provider })} count={counts?.watching} />
         <Toggle pressed={filters.favOnly && !hv} onClick={() => onChange({ favOnly: !filters.favOnly, hiddenView: false })} icon={Star} label={t("views.issues.filters.favourites")} />
         <Toggle pressed={filters.includeDone && !hv} onClick={() => onChange({ includeDone: !filters.includeDone, hiddenView: false })} icon={CheckCheck} label={t("views.issues.filters.showDone")} count={counts?.done} />
-        <Toggle pressed={filters.includeUnassigned && !hv} onClick={() => onChange({ includeUnassigned: !filters.includeUnassigned, hiddenView: false })} icon={UserX} label={t("views.issues.filters.showUnassigned")} count={counts?.unassigned} />
+        <Toggle pressed={filters.includeUnassigned && !hv && !peopleOn} disabled={peopleOn} onClick={() => onChange({ includeUnassigned: !filters.includeUnassigned, hiddenView: false })} icon={UserX} label={t("views.issues.filters.showUnassigned")} count={counts?.unassigned} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
         <Toggle pressed={hv} onClick={() => onChange({ hiddenView: !hv })} icon={EyeOff} label={t("views.issues.filters.hidden")} count={counts?.hidden} />
       </div>
+      {peopleOn && <p className="text-caption text-muted-foreground">{t("views.issues.filters.peopleDecide")}</p>}
     </div>
   );
   const trigger = (
@@ -240,6 +249,7 @@ export function IssueFilters({
             </PopoverContent>
           </Popover>
         )}
+        {people?.(phone)}
         <Select value={filters.sort} onValueChange={v => onChange({ sort: v as SortMode })}>
           <SelectTrigger className="w-auto min-w-32" aria-label={t("views.issues.filters.sortLabel")}>
             <SelectValue placeholder={t("views.issues.filters.sort")} />
