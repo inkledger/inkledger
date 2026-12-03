@@ -6,12 +6,14 @@
   <a href="../../README.md#add-on-modules">Back to inkledger</a>
 </p>
 
-Driftglyph is an [add-on module](../../README.md#add-on-modules) for inkledger. Behind your Dashboard, small living scenes are drawn in plain text glyphs, in the inks of your own theme, quiet enough that your work reads over them. Your work day plays in them: a closed ticket throws a glint, a moved card sends a gust, the hours you log grow a reef, your daily goal lights the scene up.
+Driftglyph is an [add-on module](../../README.md#add-on-modules) for inkledger. Behind your Dashboard, shapes of light are drawn with letters, in the inks of your own theme, quiet enough that your work reads over them. Your work day plays in them: the hours you log fill them, a closed ticket sends a wave of colour through them, the timer quickens them, and they lean toward your pointer.
 
 ## What it does
 
-- **Six scenes.** Medusa (a jellyfish breathing in the deep), Meadow (grass under the wind), Pond (rain on still water), Aurora (curtains of light over a ridge), Stars (the night sky turning) and Reef (coral that grows through the day). Pick one, or let them take turns: each stays twelve minutes, then dissolves into the next, cell by cell.
-- **Your day in the scene.** Every ticket you close today leaves a flower in the Meadow and a star in today's constellation; the Reef grows and the Aurora burns brighter as your hours add up; it rains a little more on the Pond while the timer runs. A high-priority ticket and the daily goal take your theme's primary colour. You can turn this off for a calm, neutral day.
+- **Sculptures.** A jellyfish, a knot, a ribbon and a shell, each a cloud of thousands of points turning slowly in perspective, drawn as letters whose density follows the light, with their ribs and rims traced in strokes. Every seventeen seconds one flows into the next, point by point.
+- **Currents.** Streams of letters carried by a slow current, their tails tracing their paths. A closed ticket opens a whirl of colour; the more of your day you log, the more streams.
+- **Your day in the scene.** At the start of the day a sculpture is a faint dust of points; as your hours add up it fills in. A closed ticket sends a wave of colour down it (three at your daily goal), the timer quickens its turn and its breath. You can keep work out of it for a calm, neutral day.
+- **Also as a screensaver.** Pick Driftglyph among the screensaver's scenes and the same sculptures fill the screen.
 - **Your theme.** The glyphs are drawn with your theme's own colours, light or dark, standard or soft, and follow you the moment you switch. In high contrast they keep fewer, firmer strengths and no faint haze. Their strength is solved against the page's body and muted text over them, so that text keeps the contrast your theme promises (AA, or AAA in high contrast) at every backdrop visibility.
 - **Settings in the Store.** Scene, speed, glyph size, motion and "follow my work day" are in its sheet in **Settings → Store**, with a live preview.
 
