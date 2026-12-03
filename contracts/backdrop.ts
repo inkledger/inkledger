@@ -1,5 +1,14 @@
 import type { SlotId } from "./modules";
 
+/**
+ * The pages a backdrop scene shows behind: the Dashboard, and the calm pages where it does not pull the
+ * eye from the work (TODO, Team time). Elsewhere (tables, the Board, editors) the panel keeps its card.
+ */
+export const BACKDROP_PAGES: readonly string[] = ["/", "/todos", "/team"];
+
+/** Whether a backdrop shows behind the page at `pathname`. */
+export const showsBackdrop = (pathname: string) => BACKDROP_PAGES.includes(pathname.replace(/\/+$/, "") || "/");
+
 /** The slot only one module may hold at a time: two scenes behind the Dashboard would stack. */
 export const EXCLUSIVE_SLOT: SlotId = "dashboard-backdrop";
 

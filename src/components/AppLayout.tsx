@@ -55,6 +55,7 @@ import { HotCorner } from "@/components/todo/HotCorner";
 import { togglePinboard, usePinboardPanel, usePinboardTarget, usePinboardWiring } from "@/hooks/usePinboardPanel";
 import { PinboardWidget } from "@/components/board/PinboardWidget";
 import { DashboardBackdrop, ModuleSlot, ModulesProvider } from "@/modules/ModuleHost";
+import { showsBackdrop } from "@contracts/backdrop";
 import { WorkspaceScopeProvider } from "@/lib/workspace/provider";
 import { WorkspaceInteractionBoundary } from "@/lib/workspace/interaction";
 import { useWorkspace } from "@/lib/workspace/context";
@@ -821,7 +822,7 @@ export function AppLayout() {
           {/* On the Dashboard an add-on may paint a scene behind the page: the panel turns see-through. */}
           {/* Under a light (Shadow module) the panel stands out of the page. */}
           <div {...surface("panel", { elevation: 3, role: "wrap" })} data-surface-panel className="group/panel relative rounded-2xl">
-            {location.pathname === "/" && <DashboardBackdrop />}
+            {showsBackdrop(location.pathname) && <DashboardBackdrop />}
             <main
               id="main"
               ref={mainRef}
