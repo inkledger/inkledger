@@ -7,6 +7,7 @@ describe("issues.list speaks the query language", () => {
   const q: typeof import("../queries/connection").q = async (text, ...params) => (await import("../queries/connection")).q(text, ...params);
   let caller: Caller;
   const DAY = 86_400_000;
+  const ids = { jira: 0, gh: 0 };
 
   beforeAll(async () => {
     await (await import("../queries/connection")).resetDbForTests();
@@ -15,6 +16,7 @@ describe("issues.list speaks the query language", () => {
       (await q<{ id: number }>("INSERT INTO connections (user_id, type, base_url, remote_account_id, label, encrypted_secret, created_at) VALUES (?, ?, ?, ?, ?, 'x', ?) RETURNING id", u.id, type, `https://${host}`, me, label, Date.now()))[0].id;
     const jira = await conn("jira", "acme.atlassian.net", "Acme", "me-jira");
     const gh = await conn("github", "api.github.com", "", "me-gh");
+    Object.assign(ids, { jira, gh });
     const now = Date.now();
     const issue = (c: number, key: string, o: { summary: string; project: string; status?: string; category?: string; rank?: number | null; labels?: string[]; assignee?: string; assigneeName?: string; reporter?: string; updatedDaysAgo?: number; watching?: number; due?: string }) =>
       q(
@@ -96,6 +98,26 @@ describe("issues.list speaks the query language", () => {
     expect((await find("due:<today")).keys).toEqual(["APP-2"]);
     expect((await find("logged:today")).keys).toEqual(["APP-2"]);
     expect((await find("project:APP (label:bug OR cat:doing)")).keys).toEqual(["APP-1", "APP-2"]);
+  });
+
+  it("the People filter: the issues of the people picked on their connection, or nobody's, in place of mine", async () => {
+    const keys = async (input: Parameters<Caller["issues"]["list"]>[0]) => (await caller.issues.list({ sort: "key", ...input })).issues.map((i) => i.key);
+    expect(await keys({ who: [{ connectionId: ids.jira, remoteId: "anna" }] })).toEqual(["OPS-1"]);
+    // Their id on another connection is someone else.
+    expect(await keys({ who: [{ connectionId: ids.gh, remoteId: "anna" }] })).toEqual([]);
+    // Me picked too: my own on that connection; open ones unless done is asked for.
+    expect(await keys({ who: [{ connectionId: ids.jira, remoteId: "anna" }, { connectionId: ids.jira, remoteId: "me-jira" }] })).toEqual(["APP-1", "APP-2", "OPS-1"]);
+    expect(await keys({ who: [{ connectionId: ids.jira, remoteId: "me-jira" }], includeDone: true })).toEqual(["APP-1", "APP-2", "APP-3"]);
+    // The unassigned toggle has no say: the people picked decide whose.
+    expect(await keys({ who: [{ connectionId: ids.jira, remoteId: "anna" }], includeUnassigned: true })).toEqual(["OPS-1"]);
+    // The other filters still apply.
+    expect(await keys({ who: [{ connectionId: ids.jira, remoteId: "me-jira" }], label: "bug" })).toEqual(["APP-1"]);
+    await q("INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, category, project_key, project_name, labels, assignee_id, url, synced_at) SELECT user_id, connection_id, 'id-NOB-1', 'NOB-1', 'Nobody has it', 'To Do', 'todo', 'NOB', 'NOB', '[]', '', 'https://x/NOB-1', 1 FROM issues WHERE key = 'APP-1'");
+    try {
+      expect(await keys({ who: [{ connectionId: ids.jira, remoteId: null }] })).toEqual(["NOB-1"]);
+    } finally {
+      await q("DELETE FROM issues WHERE key = 'NOB-1'");
+    }
   });
 
   it("says what it couldn't apply, instead of dropping it", async () => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, getTableColumns, inArray, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
@@ -1073,6 +1073,15 @@ export const issuesRouter = createRouter({
           hidden: z.enum(["exclude", "only"]).default("exclude"),
           /** Favorites are shown in their own pinned group. */
           excludeFavorites: z.boolean().default(false),
+          /**
+           * Whose issues (the People filter): assigned to one of these people on their connection, or to
+           * nobody there (remoteId null), in place of "assigned to me". The catalogue's own rows only: other
+           * people's issues it doesn't hold are read live by people.issues.
+           */
+          who: z
+            .array(z.object({ connectionId: z.number().int().positive(), remoteId: z.string().min(1).max(200).nullable() }))
+            .max(40)
+            .optional(),
           /** Sort applied after favorites (which always come first) */
           sort: z
             .enum(["activity", "updated", "priority", "key", "due"])
@@ -1091,7 +1100,11 @@ export const issuesRouter = createRouter({
       const [inBucket, myIds] = await Promise.all([issuesInBucket(ctx.user.id, ctx.deviceId), myRemoteIds(ctx.user.id)]);
       const mine = and(eq(issues.userId, ctx.user.id), onLiveConnection, inBucket)!;
       const notDone = notInArray(issues.category, CLOSED);
-      const assignedToMe = inArray(issues.assigneeId, myIds);
+      const who = input?.who?.length ? input.who : null;
+      // The people picked replace "mine": each on their own connection ("" is nobody's).
+      const assignedToMe = who
+        ? or(...who.map((w) => and(eq(issues.connectionId, w.connectionId), eq(issues.assigneeId, w.remoteId ?? ""))))!
+        : inArray(issues.assigneeId, myIds);
       // The search box speaks the query language (contracts/query.ts).
       const parsed = parseQuery(input?.search?.trim() ?? "");
       const compiled = compileIssueQuery(parsed.expr, { myRemoteIds: myIds, now: new Date() });
@@ -1124,7 +1137,9 @@ export const issuesRouter = createRouter({
         // The hidden view lists everything that was hidden; an explicit status wins over "done".
         if (!v.hidden && !v.includeDone && !input?.status && !queryStates) conds.push(notDone);
         // Watched issues are followed whoever works on them.
-        if (!v.hidden && !v.includeUnassigned && !input?.watchingOnly && !queryPeople) conds.push(assignedToMe);
+        // People picked: always theirs (the toggle of unassigned ones has no say then).
+        if (who) conds.push(assignedToMe);
+        else if (!v.hidden && !v.includeUnassigned && !input?.watchingOnly && !queryPeople) conds.push(assignedToMe);
         return and(...conds, ...filters);
       };
       const view = {

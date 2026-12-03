@@ -184,7 +184,7 @@ export interface FrozenIn {
   "issues.history": { connectionId?: number | undefined; key: string };
   "issues.import": { connectionId?: number | undefined; key: string };
   "issues.labelOptions": { connectionId?: number | undefined; key: string };
-  "issues.list": undefined | void | { excludeFavorites?: false | true | undefined; favoriteOnly?: false | true | undefined; hidden?: "exclude" | "only" | undefined; includeDone?: false | true | undefined; includeUnassigned?: false | true | undefined; label?: string | undefined; page?: number | undefined; pageSize?: number | undefined; projectKey?: string | undefined; search?: string | undefined; sort?: "activity" | "due" | "key" | "priority" | "updated" | undefined; status?: string | undefined; unreadOnly?: false | true | undefined; watchingOnly?: false | true | undefined };
+  "issues.list": undefined | void | { excludeFavorites?: false | true | undefined; favoriteOnly?: false | true | undefined; hidden?: "exclude" | "only" | undefined; includeDone?: false | true | undefined; includeUnassigned?: false | true | undefined; label?: string | undefined; page?: number | undefined; pageSize?: number | undefined; projectKey?: string | undefined; search?: string | undefined; sort?: "activity" | "due" | "key" | "priority" | "updated" | undefined; status?: string | undefined; unreadOnly?: false | true | undefined; watchingOnly?: false | true | undefined; who?: undefined | { connectionId: number; remoteId: null | string }[] };
   "issues.locate": { connectionId: number; remoteId: string } | { connectionId?: number | undefined; key: string };
   "issues.manageable": { connectionId?: number | undefined; key: string };
   "issues.markSeen": { connectionId?: number | undefined; key: string };
