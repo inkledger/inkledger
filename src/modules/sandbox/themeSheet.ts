@@ -98,6 +98,7 @@ export const THEME_TOKENS = [
   "--tape-4",
   "--tape-5",
   "--string",
+  "--backdrop-halo",
 ] as const;
 
 /** Only a value the app itself would write: nothing that could end the rule. */
