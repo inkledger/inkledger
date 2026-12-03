@@ -5,7 +5,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## 0.2.0 — 2026-12-02
 
 ### Added
-- Board: a People filter for oversight — pick assignees per connection and see all their issues,
+- Board and Issues: a People filter for oversight — pick assignees per connection and see all their issues
+  (the choice follows you between the two pages, "Show only mine" clears it),
   read live with your own tracker account and never stored in your catalogue; moving someone else's
   card asks first. Behind a new "view others' issues" permission (team leads and auditors by default),
   every read in the audit log. Jira Server and Cloud, GitHub, GitLab and Gitea.
