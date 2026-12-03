@@ -200,14 +200,22 @@ function ClearAll({ onClear, className }: { onClear: () => void; className?: str
  * The People control (oversight) of the Board and the Issues list: an outline button, "People · N"
  * while some are picked, opening the list in a popover, or in a sheet (`sheet`: a phone).
  */
-export function PeopleFilter({ sheet = false, ...props }: FilterProps & { sheet?: boolean }) {
+export function PeopleFilter({ sheet = false, narrow, ...props }: FilterProps & {
+  sheet?: boolean;
+  /**
+   * In a full bar, the words give way to the icon and the count, so the button never adds a row to it: the
+   * classes (container variants of that bar, written out whole for Tailwind) that hide the words and show the count.
+   */
+  narrow?: { text: string; count: string };
+}) {
   const [open, setOpen] = useState(false);
   const { text, label } = triggerText(props.picked, props.names);
   const on = props.picked.length > 0;
   const trigger = (
     <Button variant="outline" aria-label={label} aria-expanded={open} className={cn(on && "border-primary-strong/40 bg-primary-soft text-primary-strong")} onClick={sheet ? () => setOpen(true) : undefined}>
-      <Users className="h-4 w-4" />
-      {text}
+      <Users className="h-4 w-4" aria-hidden />
+      <span className={narrow?.text}>{text}</span>
+      {narrow && on && <span aria-hidden className={cn("hidden tabular", narrow.count)}>{props.picked.length}</span>}
     </Button>
   );
   if (sheet)

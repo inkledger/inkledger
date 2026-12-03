@@ -208,9 +208,10 @@ export function IssueFilters({
     // One line on a laptop: search, saved queries, Filters, sort (Linear's bar). What narrows the list
     // shows as chips that take themselves off; the quick filters below, always in sight.
     // Sticks under the page header while the list scrolls (desktop).
-    <div ref={ref} {...surface("ground")} className="group/filters mb-4 grid gap-2 lg:sticky lg:top-[var(--page-header-h,0px)] lg:z-10 lg:-mt-2 lg:mb-1 lg:bg-card lg:pb-3 lg:pt-2">
+    <div ref={ref} {...surface("ground")} className="group/filters @container/filters mb-4 grid gap-2 lg:sticky lg:top-[var(--page-header-h,0px)] lg:z-10 lg:-mt-2 lg:mb-1 lg:bg-card lg:pb-3 lg:pt-2">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1 basis-56">
+        {/* Narrow (the preview wide), a shorter start for the search, so Filters, People and the sort stay on its row; it still grows into the room. */}
+        <div className="relative min-w-0 flex-1 basis-56 @max-[40rem]/filters:basis-40">
           <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" aria-hidden />
           <Input
             type="search"

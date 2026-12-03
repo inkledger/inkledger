@@ -546,6 +546,8 @@ export default function Issues() {
                       onLearn={people.learn}
                       onClear={people.clear}
                       listLabel={t("pages.issues.people.listLabel")}
+                      // Beside a narrow list (the preview wide) the filter bar would wrap a row more for it.
+                      narrow={{ text: "@max-[40rem]/filters:sr-only", count: "@max-[40rem]/filters:inline" }}
                     />
                   )
                 : undefined
