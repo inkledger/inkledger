@@ -8,7 +8,7 @@ import { isSafeDenyGlob } from "@contracts/aiLocal";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
-import { ACTIVE_STATUSES, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
+import { ACTIVE_STATUSES, type AiRepoProblem, type AiRepositoryView, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
@@ -23,6 +23,10 @@ import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyV
 import { monthUsageOf, orgMonthUnits } from "../ai/usage";
 import { openFor } from "../lib/crypto";
 import { scopeView } from "../ai/planning/scopes";
+import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../ai/repos/sshKey";
+import { assertSafeSshHost, parseSshAddress, SshAddressError, type SshAddress } from "../ai/repos/sshAddress";
+import { createRepo, deleteRepo, reposByScope, repoById, repoNameTaken, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../ai/repos/store";
+import { env } from "../lib/env";
 import { finish } from "../ai/planning/store";
 import { kickPlanning } from "../ai/planning/worker";
 import { AI_BUDGETS_KEY, AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiBudgets, aiBudgetsSchema, aiEnabled, claudeConfig, claudeSettingsSchema, effectiveClaude, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
@@ -100,7 +104,48 @@ const scopeInput = z.strictObject({
   denyGlobs: z.array(denyGlob).max(100),
   addendum: z.string().max(4_000),
   linkedProjects: z.array(projectKey).max(20),
+  /** The repositories its server runs read (batch 6); left as they are when not given */
+  repositoryIds: z.array(z.number().int().positive()).max(20).optional(),
 });
+
+const repoName = z.string().trim().min(1).max(80);
+/** A git branch name (git check-ref-format, the safe subset), or null for the remote's default. */
+const branchName = z
+  .string()
+  .trim()
+  .max(200)
+  .nullable()
+  .transform((b) => (b ? b : null))
+  .refine((b) => b === null || (/^[A-Za-z0-9._/-]+$/.test(b) && !b.startsWith("-") && !b.startsWith("/") && !b.endsWith("/") && !b.endsWith(".lock") && !b.includes("..") && !b.includes("//")), {
+    message: tr("server.ai.branchInvalid"),
+  });
+const keyInput = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("generate") }), z.strictObject({ kind: z.literal("paste"), privateKey: z.string().min(1).max(10_000) })]);
+
+type RepoAnswer = { ok: true; id: number; publicKey: string; stoppedRuns?: number } | { ok: false; problem: AiRepoProblem };
+
+/** A deploy key made here, or the pasted one checked (OpenSSH, Ed25519, no passphrase). */
+function deployKeyOf(input: z.infer<typeof keyInput>, name: string): { ok: true; key: DeployKey } | { ok: false; problem: AiRepoProblem } {
+  const comment = `inkledger ${name}`;
+  if (input.kind === "generate") return { ok: true, key: generateDeployKey(comment) };
+  try {
+    return { ok: true, key: parseDeployKey(input.privateKey, comment) };
+  } catch (e) {
+    if (e instanceof DeployKeyError) return { ok: false, problem: e.problem };
+    throw e;
+  }
+}
+
+/** The address parsed, and its host one the server may reach. */
+async function checkedAddress(url: string): Promise<{ ok: true; address: SshAddress } | { ok: false; problem: AiRepoProblem }> {
+  try {
+    const address = parseSshAddress(url);
+    await assertSafeSshHost(address.host, { databaseUrl: env.databaseUrl });
+    return { ok: true, address };
+  } catch (e) {
+    if (e instanceof SshAddressError) return { ok: false, problem: e.problem === "format" ? "address" : "host" };
+    throw e;
+  }
+}
 
 /** Tries the local model's address: refused (not set, public, unresolved) or unreachable, said by kind. */
 async function testOllama(url: string | null, allowPublic: boolean): Promise<{ ok: true } | { ok: false; kind: OllamaProblem }> {
@@ -248,8 +293,8 @@ export const aiRouter = createRouter({
   /** Where issue planning may run: one tracker project each, its paths never read, its house rules, the projects read with it. */
   scopes: createRouter({
     list: permProcedure("manageServer").query(async (): Promise<AiScopeView[]> => {
-      const rows = await getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey));
-      return rows.map(scopeView);
+      const [rows, repos] = await Promise.all([getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey)), reposByScope()]);
+      return rows.map((s) => scopeView(s, repos.get(s.id) ?? []));
     }),
 
     /** The projects the server's catalogues hold (nothing asked of a tracker): what a scope may be set for. */
@@ -282,8 +327,9 @@ export const aiRouter = createRouter({
           .values({ trackerType: input.trackerType, trackerBase: input.trackerBase, projectKey: input.projectKey, createdBy: ctx.user.id, createdAt: now, ...values })
           .onConflictDoUpdate({ target: [aiProjectScopes.trackerType, aiProjectScopes.trackerBase, aiProjectScopes.projectKey], set: values })
           .returning();
-        ctx.audit.set({ target: { type: "aiScope", id: row.id }, after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects } });
-        return scopeView(row);
+        const repositoryIds = input.repositoryIds === undefined ? ((await reposByScope()).get(row.id) ?? []) : await setScopeRepos(row.id, input.repositoryIds);
+        ctx.audit.set({ target: { type: "aiScope", id: row.id }, after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds } });
+        return scopeView(row, repositoryIds);
       }),
 
     /** A scope gone: its project's runs under way stop (nothing new starts there). */
@@ -297,6 +343,83 @@ export const aiRouter = createRouter({
         await getDb().delete(aiProjectScopes).where(eq(aiProjectScopes.id, row.id));
         ctx.audit.set({ target: { type: "aiScope", id: row.id }, before: { tracker: originOf(row.trackerBase), projectKey: row.projectKey }, after: { cancelledRuns: active.length } });
         return { deleted: true };
+      }),
+  }),
+
+  /**
+   * Repositories issue planning reads on the server (batch 6): an SSH address, a branch, and a
+   * deploy key made here (Ed25519) or pasted (no passphrase); only the public half is ever shown,
+   * nothing of the key is audited but its fingerprint. A changed or removed repository stops the
+   * server runs reading it. The host key is pinned and the repository tried by the runner.
+   */
+  repos: createRouter({
+    list: permProcedure("manageServer").query((): Promise<AiRepositoryView[]> => repoViews()),
+
+    create: permProcedure("manageServer")
+      .input(z.strictObject({ name: repoName, url: z.string().max(500), branch: branchName, key: keyInput }))
+      .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
+        ctx.audit.set({ target: { type: "aiRepository", id: input.name }, after: { name: input.name, keySource: input.key.kind } });
+        if (await repoNameTaken(input.name)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.repoNameTaken") });
+        const checked = await checkedAddress(input.url);
+        const key = checked.ok ? deployKeyOf(input.key, input.name) : checked;
+        if (!checked.ok || !key.ok) {
+          const problem = !checked.ok ? checked.problem : !key.ok ? key.problem : "address";
+          ctx.audit.set({ outcome: "failed", after: { name: input.name, keySource: input.key.kind, problem } });
+          return { ok: false, problem };
+        }
+        const row = await createRepo({ name: input.name, address: checked.address, branch: input.branch, key: key.key, createdBy: ctx.user.id });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name, host: row.host, port: row.port, branch: row.branch, keySource: input.key.kind, keyFingerprint: row.keyFingerprint } });
+        return { ok: true, id: row.id, publicKey: row.publicKey };
+      }),
+
+    /** Name, address and branch; a new host must have its key confirmed again, and runs reading it stop. */
+    update: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName }))
+      .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch } });
+        if (await repoNameTaken(input.name, row.id)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.repoNameTaken") });
+        const checked = await checkedAddress(input.url);
+        if (!checked.ok) {
+          ctx.audit.set({ outcome: "failed", after: { problem: checked.problem } });
+          return checked;
+        }
+        const reread = checked.address.url !== row.url || input.branch !== row.branch;
+        const stoppedRuns = reread ? await stopRunsReading(row.id, "repoChanged") : 0;
+        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: input.branch });
+        ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch, stoppedRuns } });
+        return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
+      }),
+
+    /** A new deploy key (made here or pasted): the old one no longer works for us, runs reading it stop. */
+    rotateKey: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), key: keyInput }))
+      .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, keyFingerprint: row.keyFingerprint }, after: { keySource: input.key.kind } });
+        const key = deployKeyOf(input.key, row.name);
+        if (!key.ok) {
+          ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: key.problem } });
+          return key;
+        }
+        const stoppedRuns = await stopRunsReading(row.id, "repoChanged");
+        const updated = await rotateRepoKey(row.id, key.key);
+        ctx.audit.set({ after: { keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
+        return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
+      }),
+
+    /** A repository gone: the scopes no longer read it, runs reading it stop. */
+    delete: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const stoppedRuns = await stopRunsReading(row.id, "repoGone");
+        await deleteRepo(row.id);
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint }, after: { stoppedRuns } });
+        return { deleted: true, stoppedRuns };
       }),
   }),
 

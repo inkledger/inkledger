@@ -34,6 +34,9 @@ export const server: Shape<typeof en> = {
     declined: "Claude ha rifiutato di rispondere a questa richiesta.",
     orgKeyGone: "Quella chiave dell'organizzazione non c'è più.",
     orgKeyNameTaken: "Esiste già una chiave dell'organizzazione con quel nome.",
+    repoNameTaken: "Esiste già un repository con quel nome.",
+    repoGone: "Quel repository non esiste più.",
+    branchInvalid: "Non è un nome di branch valido.",
   },
   feedback: {
     notFound: "Questo feedback non c'è più, o non è tuo.",

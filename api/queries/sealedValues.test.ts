@@ -11,6 +11,8 @@ process.env.CREDENTIALS_KEY = NEW;
 process.env.CREDENTIALS_KEY_OLD = OLD;
 process.env.SESSION_SECRET = SESSION;
 
+// A deploy key's armour, spelt in parts (no whole private-key header in the repository).
+const REPO_KEY = ["-----BEGIN OPENSSH", "PRIVATE KEY-----repo-50"].join(" ");
 const keys = { NEW: fromHex(NEW), OLD: fromHex(OLD), SESSION: fromSecret(SESSION), LOST: fromHex(hexKey()) };
 
 async function seed() {
@@ -49,6 +51,9 @@ async function seed() {
     sealedText(keys.OLD, "sk-ant-user-1", "ai:user:1"), sealedText(keys.NEW, "sk-ant-user-2", "ai:user:1"));
   await q("INSERT INTO ai_org_keys (id, name, sealed_key, key_last4, created_at, updated_at) VALUES (40, 'Team', ?, 'kokk', 0, 0)",
     sealedText(keys.SESSION, "sk-ant-org-40", "ai:org:40"));
+  // A repository's deploy key, sealed with the old key.
+  await q("INSERT INTO ai_repositories (id, name, url, host, sealed_private_key, public_key, key_fingerprint, created_at, updated_at) VALUES (50, 'shop', 'ssh://git@git.example.it:22/shop.git', 'git.example.it', ?, 'ssh-ed25519 AAAA', 'SHA256:x', 0, 0)",
+    sealedText(keys.OLD, REPO_KEY, "ai:repo:50"));
 }
 
 describe("keys-status and reseal on values sealed with older keys", () => {
@@ -69,9 +74,10 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       "server_settings.backup.offsite": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
       "ai_user_settings.sealed_key": { total: 2, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 1 },
       "ai_org_keys.sealed_key": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 0, SESSION_SECRET: 1, unreadable: 0 },
+      "ai_repositories.sealed_private_key": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
     });
     expect(s.warnings.join("\n")).toMatch(/5 value\(s\) still open only with the key derived from SESSION_SECRET/);
-    expect(s.warnings.join("\n")).toMatch(/7 value\(s\) still need CREDENTIALS_KEY_OLD/);
+    expect(s.warnings.join("\n")).toMatch(/8 value\(s\) still need CREDENTIALS_KEY_OLD/);
     expect(s.warnings.join("\n")).toMatch(/4 value\(s\) open with no configured key/);
   });
 
@@ -91,6 +97,7 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       { column: "server_settings.backup.offsite", current: 0, resealed: 1, changed: 0, unreadable: [] },
       { column: "ai_user_settings.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [2] },
       { column: "ai_org_keys.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [] },
+      { column: "ai_repositories.sealed_private_key", current: 0, resealed: 1, changed: 0, unreadable: [] },
     ]);
     expect(await q("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id")).toEqual(before);
   });
@@ -111,6 +118,7 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       ["server_settings.backup.offsite", 1, []],
       ["ai_user_settings.sealed_key", 1, [2]],
       ["ai_org_keys.sealed_key", 1, []],
+      ["ai_repositories.sealed_private_key", 1, []],
     ]);
     const conns = await q<{ id: number; encrypted_secret: string; webhook_secret: string | null; status: string }>("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id");
     for (const c of conns.filter((c) => [1, 2, 3, 4, 7].includes(c.id))) expect(openSecret(c.encrypted_secret, c.id)).toEqual({ plain: `t${c.id}`, fresh: true });
@@ -134,6 +142,8 @@ describe("keys-status and reseal on values sealed with older keys", () => {
     expect(openFor(own.sealed_key, "ai:user:1")).toBe("sk-ant-user-1");
     const [org] = await q<{ sealed_key: string }>("SELECT sealed_key FROM ai_org_keys WHERE id = 40");
     expect(openFor(org.sealed_key, "ai:org:40")).toBe("sk-ant-org-40");
+    const [repo] = await q<{ sealed_private_key: string }>("SELECT sealed_private_key FROM ai_repositories WHERE id = 50");
+    expect(openFor(repo.sealed_private_key, "ai:repo:50")).toBe(REPO_KEY);
 
     const s = await keysStatus(getDb());
     expect(s.columns.reduce((n, c) => n + c.CREDENTIALS_KEY_OLD + c.SESSION_SECRET, 0)).toBe(0);

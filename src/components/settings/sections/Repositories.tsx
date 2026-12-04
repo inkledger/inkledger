@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
 import { LocalPlanning } from "@/components/settings/sections/LocalPlanning";
+import { PlanningRepositories } from "@/components/settings/sections/AiRepos";
+import { useAuth } from "@/hooks/useAuth";
 import { errorText, toastError } from "@/lib/errorText";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
@@ -20,6 +22,7 @@ type Repo = { label: string; path: string };
  * Claude Code) reads these folders where the user allows it (LocalPlanning).
  */
 export function RepositoriesSection() {
+  const { user } = useAuth();
   const projects = trpc.projectPaths.list.useQuery();
   const paths = [...new Set((projects.data ?? []).flatMap(p => p.paths.map(x => x.path)))];
   return (
@@ -43,6 +46,8 @@ export function RepositoriesSection() {
           </ul>
         )}
       </SettingsGroup>
+      {/* The server's own copies, for issue planning paid by a key (manageServer): beside the folders on this computer. */}
+      {user?.permissions.includes("manageServer") && <PlanningRepositories />}
     </>
   );
 }

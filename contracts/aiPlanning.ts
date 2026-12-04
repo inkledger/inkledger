@@ -34,6 +34,8 @@ export const PLANNING_ERRORS = [
   "noLogin",
   "cliOutdated",
   "unassigned",
+  "repoGone",
+  "repoChanged",
 ] as const;
 export type PlanningError = (typeof PLANNING_ERRORS)[number];
 
@@ -109,6 +111,37 @@ export type AiScopeView = {
   denyGlobs: string[];
   addendum: string;
   linkedProjects: string[];
+  /** The repositories its runs read on the server (batch 6) */
+  repositoryIds: number[];
+  updatedAt: number;
+};
+
+/** A repository's state: added (deploy key not tried yet), fetched, failing, or its host's key changed (runs blocked). */
+export const REPO_STATUSES = ["new", "ok", "failed", "hostKeyChanged"] as const;
+export type AiRepoStatus = (typeof REPO_STATUSES)[number];
+
+/** Why a pasted deploy key or an address is refused. */
+export type AiRepoProblem = "address" | "host" | "format" | "encrypted" | "type" | "count";
+
+/** A repository as Settings › AI lists it: never its private key. */
+export type AiRepositoryView = {
+  id: number;
+  name: string;
+  url: string;
+  host: string;
+  port: number;
+  branch: string | null;
+  /** What to add to the git host as a read-only deploy key */
+  publicKey: string;
+  keyFingerprint: string;
+  hostKeyFingerprint: string | null;
+  hostKeyConfirmedAt: number | null;
+  status: AiRepoStatus;
+  lastCommit: string | null;
+  lastFetchAt: number | null;
+  errorCode: string | null;
+  /** The scopes that read it */
+  scopeIds: number[];
   updatedAt: number;
 };
 

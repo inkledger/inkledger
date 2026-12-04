@@ -2955,6 +2955,69 @@ export const aiProjectScopes = pgTable(
 );
 
 /**
+ * A repository issue planning reads on the server (docs/work/ai-layer.md §4, batch 6): an SSH
+ * address, a branch (null: the remote's default), its own deploy key (Ed25519, sealed, scope
+ * ai:repo:<id>; only its public half is shown) and the host key pinned once an admin confirmed it.
+ * Fetched by the runner only; the server holds no checkout.
+ */
+export const aiRepositories = pgTable(
+  "ai_repositories",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    /** ssh://user@host:port/path, as parsed (api/ai/repos/sshAddress.ts) */
+    url: text("url").notNull(),
+    host: text("host").notNull(),
+    port: integer("port").notNull().default(22),
+    /** null: the remote's default branch */
+    branch: text("branch"),
+    /** The deploy key's private half, OpenSSH format, sealed */
+    sealedPrivateKey: text("sealed_private_key").notNull(),
+    /** "ssh-ed25519 AAAA… comment": what the admin adds to the git host, read-only */
+    publicKey: text("public_key").notNull(),
+    keyFingerprint: text("key_fingerprint").notNull(),
+    /** The host's key as known_hosts holds it, pinned once confirmed; null: not yet */
+    hostKey: text("host_key"),
+    hostKeyFingerprint: text("host_key_fingerprint"),
+    hostKeyConfirmedAt: ms("host_key_confirmed_at"),
+    hostKeyConfirmedBy: integer("host_key_confirmed_by").references(() => users.id, { onDelete: "set null" }),
+    /** "new" | "ok" | "failed" | "hostKeyChanged" */
+    status: text("status").notNull().default("new"),
+    lastCommit: text("last_commit"),
+    lastFetchAt: ms("last_fetch_at"),
+    /** Why the last check or fetch failed, as a code (never a message from the host) */
+    errorCode: text("error_code"),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_ai_repositories_name").on(t.name),
+    index("idx_ai_repositories_created_by").on(t.createdBy),
+    index("idx_ai_repositories_confirmed_by").on(t.hostKeyConfirmedBy),
+    check("ai_repositories_status", sql`${t.status} IN ('new','ok','failed','hostKeyChanged')`),
+  ],
+);
+
+/** The repositories a scope's runs read (docs/work/ai-layer.md §4). */
+export const aiScopeRepositories = pgTable(
+  "ai_scope_repositories",
+  {
+    scopeId: integer("scope_id")
+      .notNull()
+      .references(() => aiProjectScopes.id, { onDelete: "cascade" }),
+    repositoryId: integer("repository_id")
+      .notNull()
+      .references(() => aiRepositories.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.scopeId, t.repositoryId] }), index("idx_ai_scope_repositories_repo").on(t.repositoryId)],
+);
+
+/**
  * An issue's AI planning runs and their results (docs/work/ai-layer.md §7), shared by everyone
  * enabled who sees the issue. Anchored like a chat thread (the tracker and the issue's id there),
  * so a moved issue keeps them. One active run per issue (queued or running); done ones are kept
@@ -3000,6 +3063,9 @@ export const aiAnalyses = pgTable(
     denyHash: text("deny_hash"),
     inputUnits: bigint("input_units", { mode: "number" }).notNull().default(0),
     outputUnits: bigint("output_units", { mode: "number" }).notNull().default(0),
+    /** Units held against the caps while an organisation-paid run is under way (batch 6), and the day they were held on */
+    reservedUnits: bigint("reserved_units", { mode: "number" }).notNull().default(0),
+    reservedDay: text("reserved_day"),
     /** JSON PlanningResult (status done) */
     result: text("result"),
     /** contracts/aiPlanning.ts error codes, or a refusal */
@@ -3039,4 +3105,5 @@ export const aiAnalyses = pgTable(
 );
 
 export type AiProjectScope = typeof aiProjectScopes.$inferSelect;
+export type AiRepository = typeof aiRepositories.$inferSelect;
 export type AiAnalysis = typeof aiAnalyses.$inferSelect;

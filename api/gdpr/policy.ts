@@ -155,6 +155,8 @@ export const USER_DATA: Record<string, TablePolicy> = {
   ai_usage_daily: { kind: "user", export: csv },
   ai_org_key_users: { kind: "user", export: all },
   ai_org_keys: { kind: "global", reason: "the organisation's Claude API keys (sealed; their creator set null with the account)" },
+  ai_repositories: { kind: "global", reason: "the repositories issue planning reads (deploy keys sealed; their creator and the host-key confirmer set null with the account)" },
+  ai_scope_repositories: { kind: "global", reason: "which repositories each issue-planning scope reads" },
 };
 
 /** Columns whose name says they may hold a secret: an exported table must omit each one. */

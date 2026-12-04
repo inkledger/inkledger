@@ -80,6 +80,26 @@
     "type": "mutation"
   },
   {
+    "path": "ai.repos.create",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.delete",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.list",
+    "type": "query"
+  },
+  {
+    "path": "ai.repos.rotateKey",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.update",
+    "type": "mutation"
+  },
+  {
     "path": "ai.scopes.candidates",
     "type": "query"
   },

@@ -14,7 +14,7 @@ export const DENY_DEFAULTS: readonly string[] = [".env", ".env.*", "**/*.pem", "
 /** A tracker, as a scope and an analysis name it. */
 export type Tracker = { trackerType: string; trackerBase: string };
 
-export const scopeView = (s: AiProjectScope): AiScopeView => ({
+export const scopeView = (s: AiProjectScope, repositoryIds: number[] = []): AiScopeView => ({
   id: s.id,
   trackerType: s.trackerType,
   trackerBase: s.trackerBase,
@@ -22,6 +22,7 @@ export const scopeView = (s: AiProjectScope): AiScopeView => ({
   denyGlobs: parseStringList(s.denyGlobs),
   addendum: s.addendum,
   linkedProjects: parseStringList(s.linkedProjects),
+  repositoryIds,
   updatedAt: s.updatedAt.getTime(),
 });
 

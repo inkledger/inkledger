@@ -34,6 +34,9 @@ export const server = {
     declined: "Claude declined to answer this.",
     orgKeyGone: "That organisation key is gone.",
     orgKeyNameTaken: "An organisation key with that name already exists.",
+    repoNameTaken: "A repository with that name already exists.",
+    repoGone: "That repository no longer exists.",
+    branchInvalid: "That is not a valid branch name.",
   },
   sinks: {
     notASink: "That connection isn’t a time sink.",

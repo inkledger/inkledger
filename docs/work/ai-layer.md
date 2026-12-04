@@ -9,7 +9,7 @@
 - [x] 3. Planning core (3a server 4f08d443, 3b client)
 - [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
 - [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
-- [ ] 6. Runner
+- [ ] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository) done; 6b runner, 6c deploy next
 - [ ] 7. Data sources
 - [ ] 8. Publish to Jira + docs
 - [ ] 9. AI in the issue chat
@@ -53,6 +53,11 @@
 | visual sweep SWEEP=full (6 looks × 2 densities × 4 widths; new pages: org keys, budgets, new-key and assign dialogs) | batch 5 | 6/6 ok |
 | layout-overflow (now with /settings/ai) | batch 5 | found 3 px at 320 px (Claude's model select widened its grid's auto track); fixed with `minmax(0,1fr)` tracks across AiKeys.tsx; 10/10 ok, reduced sweep re-run ok |
 | e2e ai-gate, ai-planning, ai-local, ai-claude, desk-chat, notes-diary, notes, ideas, a11y | batch 5 | all ok |
+| `PROVIDERS_READ_ONLY=1 node --test e2e/*.test.mjs` (full, batch-5 build) | batch 5 | 607 pass, 0 fail, 5 skipped |
+| `pnpm lint`, `pnpm check`, `pnpm test` (421 files), `pnpm build`, `pnpm test:smoke` | batch 6a | ok (after splitting the private-key armour in sources: modules.test forbids a whole header in the repo; `parity:update` additive) |
+| e2e ai-repos, layout-overflow (+ /settings/repositories) | batch 6a | ok |
+| sweep + geometry of the repositories group and its two dialogs, 6 looks × 2 densities × 4 widths (scratch run with the e2e fixture) | batch 6a | ok |
+| full e2e on the 6a build | batch 6a | not run separately: the next full run (6b build) covers it |
 | `~/.claude` before/after listing of a real run | batch 4 | not repeated after the smoke (runs use `--no-session-persistence`); to check again in the pilot |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
@@ -99,6 +104,15 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Usage: `ai_usage_daily` (per day, user, feature, provider, paid_by, org key) recorded for personal and desktop runs; caps (runs/user/day, units/user/month, units/org key/month, org total/month; policy overrides) enforced for org runs only (reserve under `pg_advisory_xact_lock`, settle, refund) — personal and local spend never count against org caps. Org runs start in batch 6.
 - Metrics (`aiRuns`, `aiUnits`, queue gauge) and the `ai_key_auth` / `ai_runner_down` alerts move to batch 6, where org runs start: before it nothing runs on an org key.
 - Keys: personal key sealed in `ai_user_settings.sealed_key` (scope `ai:user:<id>`), org keys in `ai_org_keys` (`ai:org:<id>`) assigned one per user (`ai_org_key_users`); tested with the Models API before sealing; audit holds last4 only.
+
+## Batch 6 plan and design notes (2026-12-04)
+- Split as 6a server + UI (repositories, deploy keys, scope links; migration 0069), 6b runner (entry, git/worktrees, Agent SDK run behind an interface with a fake, real runner health in place of `runner: false`, org-run reserve/settle/refund, metrics + alerts deferred from batch 5), 6c deploy (Dockerfile target, compose/staging, docker-update, CI). No live key: 6b is "implemented, not verified live".
+- User decision (2026-12-04): the server's repositories live in **Settings › Repository** (admin-only group "On the server, for issue planning") beside the folders on this computer, not in Settings › AI; Settings › AI keeps only, per project scope, which repositories its runs read.
+- Deploy keys: Ed25519 only, made with Node crypto and written in OpenSSH's own format, or pasted (no passphrase, one key; RSA refused); cross-checked with the real `ssh-keygen` in tests (reads ours, we read its). Sealed in `ai_repositories.sealed_private_key` (scope `ai:repo:<id>`); only the public half and the fingerprint are shown or audited.
+- Addresses: `ssh://user@host[:port]/path` or `user@host:path` only, stored as ssh:// with an explicit port; no option-like parts, no `..`. Hosts: private networks allowed; loopback, link-local/metadata, multicast, the compose neighbours and inkledger's own database host (by name or resolved address) refused. The runner resolves again and connects to the checked address (HostName=<ip>, HostKeyAlias=<host>).
+- A new address/branch or key stops the server runs (org/personal) of scopes reading the repository (`repoChanged`); removal: `repoGone`. A new host forgets the pinned host key. Desktop runs are untouched (they read their own folders).
+- `ai_analyses.reserved_units` + `reserved_day` (0069) hold an org run's reservation so it can be settled or refunded exactly.
+- Agent SDK facts (claude-code-guide from code.claude.com, 2026-12-04): package `@anthropic-ai/claude-agent-sdk`; `query({ prompt, options })`; `cwd`, `additionalDirectories`, `tools: ["Read","Grep","Glob"]` (restricts; `allowedTools` only pre-approves), `disallowedTools`, `permissionMode: "dontAsk"`, `settingSources: []`, `env` (replaces, does not merge), `maxTurns`, `maxBudgetUsd` (client estimate), `abortController`, `systemPrompt: { type: "preset", preset: "claude_code", append }`, `outputFormat: { type: "json_schema", schema }` → `structured_output` on the success result; result subtypes success / error_max_turns / error_during_execution / error_max_budget_usd / error_max_structured_output_retries; `modelUsage`, `permission_denials`, `total_cost_usd`. Binary via optional deps (musl listed for Claude Code itself; to verify on Alpine), needs bash. State under CLAUDE_CONFIG_DIR; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. API-key auth only (claude.ai login not allowed for third-party products).
 
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.

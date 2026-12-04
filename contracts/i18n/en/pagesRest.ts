@@ -1025,6 +1025,8 @@ export const pagesRest = {
       expired: "no desktop app picked it up in time",
       requesterGone: "the person who asked for it can't run it any more",
       scopeGone: "issue planning was removed from the project",
+      repoGone: "a repository it reads was removed",
+      repoChanged: "a repository it reads was changed",
       cancelled: "it was stopped",
       unknown: "something went wrong",
     },

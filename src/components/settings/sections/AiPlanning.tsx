@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import type { AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
+import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
 import { dateFormat, t } from "@/i18n";
@@ -59,10 +59,11 @@ const when = (ms: number) => dateFormat({ day: "numeric", month: "short", hour: 
 export function PlanningScopes() {
   const list = trpc.ai.scopes.list.useQuery();
   const candidates = trpc.ai.scopes.candidates.useQuery(undefined, { staleTime: 60_000 });
+  const repos = trpc.ai.repos.list.useQuery();
   const utils = trpc.useUtils();
   const [editing, setEditing] = useState<{ scope: AiScopeView | null } | null>(null);
   const [removing, setRemoving] = useState<{ scope: AiScopeView; name: string } | null>(null);
-  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.aiPlanning.get.invalidate(), utils.aiPlanning.runs.invalidate()]);
+  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.ai.repos.list.invalidate(), utils.aiPlanning.get.invalidate(), utils.aiPlanning.runs.invalidate()]);
   const remove = trpc.ai.scopes.delete.useMutation({
     onSuccess: () => {
       toast.success(t("settings.ai.scopes.removed"));
@@ -98,6 +99,7 @@ export function PlanningScopes() {
               hostOf(s.trackerBase),
               t("settings.ai.scopes.globs", { count: s.denyGlobs.length }),
               s.linkedProjects.length ? t("settings.ai.scopes.linkedList", { keys: s.linkedProjects.join(", ") }) : null,
+              s.repositoryIds.length ? t("settings.ai.scopes.repoCount", { count: s.repositoryIds.length }) : null,
               s.addendum ? t("settings.ai.scopes.hasRules") : null,
             ].filter(Boolean);
             return (
@@ -122,7 +124,7 @@ export function PlanningScopes() {
         </ul>
       )}
       {editing && candidates.data && (
-        <ScopeEditor scope={editing.scope} candidates={editing.scope ? candidates.data : free} allCandidates={candidates.data} onClose={() => setEditing(null)} onSaved={changed} />
+        <ScopeEditor scope={editing.scope} candidates={editing.scope ? candidates.data : free} allCandidates={candidates.data} repos={repos.data ?? null} onClose={() => setEditing(null)} onSaved={changed} />
       )}
       <AlertDialog open={removing !== null} onOpenChange={open => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -155,10 +157,13 @@ function ScopeEditor({
   scope,
   candidates,
   allCandidates,
+  repos,
   onClose,
   onSaved,
 }: {
   scope: AiScopeView | null;
+  /** The server's repositories; null while they load (the scope's own are then left as they are) */
+  repos: readonly AiRepositoryView[] | null;
   /** The projects it may be set for (new: those without a scope yet). */
   candidates: readonly AiScopeCandidate[];
   allCandidates: readonly AiScopeCandidate[];
@@ -169,6 +174,7 @@ function ScopeEditor({
   const [globs, setGlobs] = useState(scope ? scope.denyGlobs.join("\n") : "");
   const [addendum, setAddendum] = useState(scope?.addendum ?? "");
   const [linked, setLinked] = useState<string[]>(scope?.linkedProjects ?? []);
+  const [reading, setReading] = useState<number[]>(scope?.repositoryIds ?? []);
   const [error, setError] = useState<string | null>(null);
   const [badLines, setBadLines] = useState<number[]>([]);
   const guard = useDirtyClose(onClose);
@@ -199,7 +205,7 @@ function ScopeEditor({
   });
   const save = () => {
     if (!target) return;
-    upsert.mutate({ trackerType: target.trackerType, trackerBase: target.trackerBase, projectKey: target.projectKey, denyGlobs: linesOf(globs).map(l => l.text), addendum, linkedProjects: linked.filter(k => linkable.includes(k)) });
+    upsert.mutate({ trackerType: target.trackerType, trackerBase: target.trackerBase, projectKey: target.projectKey, denyGlobs: linesOf(globs).map(l => l.text), addendum, linkedProjects: linked.filter(k => linkable.includes(k)), ...(repos ? { repositoryIds: reading.filter(id => repos.some(r => r.id === id)) } : {}) });
   };
   const globsError = badLines.length === 0 ? null : badLines.includes(0) ? t("settings.ai.scopes.globsTooMany") : t("settings.ai.scopes.globsBad", { lines: badLines.join(", ") });
   return (
@@ -303,6 +309,32 @@ function ScopeEditor({
                   ))
                 )}
                 <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.linkedHint")}</p>
+              </fieldset>
+            )}
+            {repos && (
+              <fieldset className="grid gap-1.5">
+                <legend className="mb-1 text-body-sm font-medium">{t("settings.ai.scopes.reposLabel")}</legend>
+                {repos.length === 0 ? (
+                  <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.reposNone")}</p>
+                ) : (
+                  repos.map(r => (
+                    <label key={r.id} className="flex items-start gap-2 text-body-sm">
+                      <Checkbox
+                        className="icon-first-line"
+                        checked={reading.includes(r.id)}
+                        onCheckedChange={on => {
+                          dirty();
+                          setReading(l => (on === true ? [...l.filter(x => x !== r.id), r.id] : l.filter(x => x !== r.id)));
+                        }}
+                      />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {r.name}
+                        <span className="text-muted-foreground"> · {r.url.replace(/^ssh:\/\//, "")}</span>
+                      </span>
+                    </label>
+                  ))
+                )}
+                <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.reposHint")}</p>
               </fieldset>
             )}
           </div>

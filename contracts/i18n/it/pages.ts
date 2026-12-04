@@ -1720,6 +1720,8 @@ export const pages: Shape<(typeof en)["pages"]> = {
       expired: "nessuna app desktop l'ha presa in carico in tempo",
       requesterGone: "chi l'ha chiesta non può più eseguirla",
       scopeGone: "la pianificazione è stata tolta dal progetto",
+      repoGone: "è stato tolto un repository che legge",
+      repoChanged: "è stato cambiato un repository che legge",
       cancelled: "è stata fermata",
       unknown: "qualcosa è andato storto",
     },

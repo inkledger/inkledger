@@ -4,6 +4,7 @@
 // scopes and runs are drawn with dense content. No run under way: it would keep the page busy.
 // Batch 5 too: Claude on, Mario's own key and policy, two organisation keys with long names (one
 // turned off) and people on them, this month's use by every payer, and the organisation's caps.
+// Batch 6: three repositories read on the server, two of them by the LONG project's planning.
 const BASE = "https://jira.example.it";
 
 const PLAN = {
@@ -47,6 +48,28 @@ export async function seedAiPlanning(db) {
   await run("LONG-1000", title, "done", 2, now - 86_400_000, { model: "claude-opus", trigger: "assigned", result: JSON.stringify(PLAN) });
   await run("LONG-1001", "REST righe multiple per lotto", "failed", 1, now - 3_600_000, { error: "rootsUnavailable" });
   await seedAiKeys(db, now);
+  await seedAiRepos(db, scope.id, now);
+}
+
+/** Repositories read on the server (Settings › Repository): one fetched with a long name and branch, one that failed, one whose host key changed. Stand-in sealed keys. */
+async function seedAiRepos(db, scopeId, now) {
+  const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL inkledger";
+  const repo = (name, url, host, branch, status, extra = {}) =>
+    db.q(
+      "INSERT INTO ai_repositories (name, url, host, port, branch, sealed_private_key, public_key, key_fingerprint, status, last_commit, last_fetch_at, error_code, created_by, created_at, updated_at) VALUES (?, ?, ?, 22, ?, 'stand-in', ?, 'SHA256:q0Xv3n7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhLq0dXk', ?, ?, ?, ?, 1, ?, ?) RETURNING id",
+      name, url, host, branch, `${KEY} ${name}`, status, extra.commit ?? null, extra.fetchedAt ?? null, extra.error ?? null, now, now,
+    );
+  const [shop] = await repo(
+    "Servizio di magazzino e integrazione con la contabilità generale",
+    "ssh://git@git.magazzino-interno.example.it:22/piattaforma/servizi/magazzino-e-contabilita-generale.git",
+    "git.magazzino-interno.example.it",
+    "release/2026-12-riconciliazione-notturna-dei-lotti",
+    "ok",
+    { commit: "9f2c4e1b7a3d5f60812c9e4b7d1a3f5e6c8b0d2a", fetchedAt: now - 3_600_000 },
+  );
+  const [jobs] = await repo("Jobs", "ssh://git@10.0.0.7:22/team/jobs.git", "10.0.0.7", null, "failed", { error: "auth" });
+  await repo("Mobile", "ssh://git@github.com:22/acme/mobile.git", "github.com", "main", "hostKeyChanged");
+  await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?), (?, ?)", scopeId, shop.id, scopeId, jobs.id);
 }
 
 const NOT = { allowed: false, modes: [] };

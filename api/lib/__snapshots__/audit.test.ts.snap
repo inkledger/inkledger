@@ -133,6 +133,48 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.repos.create": {
+    "kept": [
+      "branch",
+      "host",
+      "keyFingerprint",
+      "keySource",
+      "name",
+      "port",
+      "problem",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.delete": {
+    "kept": [
+      "host",
+      "keyFingerprint",
+      "name",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.rotateKey": {
+    "kept": [
+      "keyFingerprint",
+      "keySource",
+      "name",
+      "problem",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.update": {
+    "kept": [
+      "branch",
+      "host",
+      "name",
+      "port",
+      "problem",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
   "ai.scopes.delete": {
     "kept": [
       "cancelledRuns",
@@ -147,6 +189,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "denyGlobs",
       "linkedProjects",
       "projectKey",
+      "repositoryIds",
       "tracker",
     ],
     "redacted": 17,
