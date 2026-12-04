@@ -9,6 +9,53 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.admin.setProviders": {
+    "kept": [
+      "ollamaChatModel",
+      "ollamaEnabled",
+      "ollamaModel",
+      "ollamaUrl",
+    ],
+    "redacted": 17,
+  },
+  "ai.admin.setSwitch": {
+    "kept": [
+      "enabled",
+    ],
+    "redacted": 17,
+  },
+  "ai.admin.testOllama": {
+    "kept": [
+      "kind",
+      "ok",
+      "ollamaUrl",
+    ],
+    "redacted": 17,
+  },
+  "ai.me.setPrefs": {
+    "kept": [
+      "autoPlanOptOut",
+    ],
+    "redacted": 17,
+  },
+  "ai.policies.delete": {
+    "kept": [
+      "roleId",
+      "userId",
+    ],
+    "redacted": 17,
+  },
+  "ai.policies.upsert": {
+    "kept": [
+      "budgets",
+      "features",
+      "modes",
+      "planningTrigger",
+      "roleId",
+      "userId",
+    ],
+    "redacted": 17,
+  },
   "alerts.setWebhook": {
     "kept": [
       "format",

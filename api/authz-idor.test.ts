@@ -101,6 +101,8 @@ const SKIPS: Record<string, string> = {
   "store.assign people[].userId": "who a licence is bought for: the server's people, manageStore (api/store/store-permissions.test.ts)",
   "store.reassign userId": "who a licence moves to: the server's people, manageStore (api/store/store-permissions.test.ts)",
   "users.reinvite": "accounts, manageUsers (the permission tests below)",
+  "ai.policies.upsert": "a role's or a person's AI policy is the server's, manageUsers (the permission tests below; api/routers/ai.test.ts)",
+  "ai.policies.delete": "AI policies are the server's, manageUsers (the permission tests below; api/routers/ai.test.ts)",
   "users.setAccess": "accounts, manageUsers (the permission tests below)",
   "users.rename": "accounts, manageUsers (the permission tests below)",
   "users.resetPassword": "accounts, manageUsers (the permission tests below)",
@@ -588,7 +590,8 @@ const CASES: Case[] = [
   { proc: "ideas.linkPromoted", fields: ["id"], call: (c, a) => c.ideas.linkPromoted({ id: a.idea, issueKey: a.key, connectionId: a.conn }) },
   { proc: "ideas.linkPromoted", fields: ["issueKey", "connectionId"], call: (c, a, b) => c.ideas.linkPromoted({ id: b.idea, issueKey: a.key, connectionId: a.conn }) },
   { proc: "ideas.handoff", fields: ["id"], call: (c, a) => c.ideas.handoff({ id: a.idea }) },
-  { proc: "ideas.suggest", fields: ["id"], call: (c, a) => c.ideas.suggest({ id: a.idea }) },
+  // Bob holds useAi and a policy: the refusal is about the owner, never the gate.
+  { proc: "ideas.suggest", fields: ["id"], call: (c, a) => c.ideas.suggest({ id: a.idea }), codes: ["NOT_FOUND"] },
   { proc: "ideas.askMail", fields: ["id"], call: (c, a) => c.ideas.askMail({ id: a.idea, to: "someone@example.com" }) },
   { proc: "ideas.remove", fields: ["id"], call: (c, a) => c.ideas.remove({ id: a.idea }) },
   { proc: "ideas.restore", fields: ["id"], call: (c, a) => c.ideas.restore({ id: a.deletedIdea }) },
@@ -644,7 +647,7 @@ const CASES: Case[] = [
   { proc: "notes.setDate", fields: ["id"], call: (c, a) => c.notes.setDate({ id: a.note, notedOn: today }) },
   { proc: "notes.diaryPrompt", fields: ["folderId"], call: (c, a) => c.notes.diaryPrompt({ fromDay: today, toDay: today, from: "2026-10-23T00:00:00+02:00", to: "2026-10-24T00:00:00+02:00", mode: "summary", folderId: a.folder }), expect: "noLeak" },
   { proc: "notes.summarize", fields: ["folderId"], call: (c, a) => c.notes.summarize({ fromDay: today, toDay: today, from: "2026-10-23T00:00:00+02:00", to: "2026-10-24T00:00:00+02:00", mode: "summary", folderId: a.folder }), expect: "noLeak", noOwner: "needs the local model; reads the folder as diaryPrompt does" },
-  { proc: "notes.tidy", fields: ["id"], call: (c, a) => c.notes.tidy({ id: a.note }) },
+  { proc: "notes.tidy", fields: ["id"], call: (c, a) => c.notes.tidy({ id: a.note }), codes: ["NOT_FOUND"] },
   { proc: "notes.setAi", fields: ["id"], call: (c, a) => c.notes.setAi({ id: a.note, markdown: "mine" }) },
   { proc: "notes.keepAi", fields: ["id"], call: (c, a) => c.notes.keepAi({ id: a.note, expectedRevision: 1 }) },
   { proc: "notes.discardAi", fields: ["id"], call: (c, a) => c.notes.discardAi({ id: a.note }) },
@@ -786,9 +789,11 @@ const label = (c: Case) => c.proc + " [" + (c.fields.join(", ") || "-") + "]" + 
 
 beforeAll(async () => {
   await (await import("./queries/connection")).resetDbForTests();
-  const grants = { permissions: JSON.stringify(["useModules"]), modules: JSON.stringify(["m1"]) };
+  // useAi and a policy for the local features: the AI cases are refused for the owner, not for the gate.
+  const grants = { permissions: JSON.stringify(["useModules", "useAi"]), modules: JSON.stringify(["m1"]) };
   annId = (await one<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, module_grants, created_at) VALUES ('ann', 'Ann', 'member', ?, ?, 1) RETURNING id", grants.permissions, grants.modules)).id;
   bobId = (await one<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, module_grants, created_at) VALUES ('bob', 'Bob', 'member', ?, ?, 1) RETURNING id", grants.permissions, grants.modules)).id;
+  for (const id of [annId, bobId]) await aiPolicy(id);
   const { appRouter } = await import("./router");
   const { getDb } = await import("./queries/connection");
   const { users } = await import("@db/schema");
@@ -849,7 +854,8 @@ describe("the owner reaches his own (the refusals above are about the owner)", (
   // every check. Where Bob was only to find nothing of Ann's (noLeak), the
   // owner must find his own (in the answer, a changed row, or a call to his tracker).
   it.each(CASES.filter((c) => !c.noOwner).map((c) => [label(c), c] as const))("%s", async (_name, c) => {
-    const owner = await account("member", ["useModules"], { modules: ["m1"] });
+    const owner = await account("member", ["useModules", "useAi"], { modules: ["m1"] });
+    await aiPolicy(owner.id);
     const mine = await seedBob(owner.id, "owner" + owner.id);
     const own = await seedFor(owner.id, "bob");
     const before = await snapshot();
@@ -874,6 +880,20 @@ type Permission = import("@contracts/accounts").Permission;
 
 /** Every procedure behind a permission, with it (contracts/accounts.ts: an admin has them all). */
 const PERMISSION_OF: Record<string, Permission> = {
+  "notes.summarize": "useAi",
+  "notes.tidy": "useAi",
+  "ideas.suggest": "useAi",
+  "planner.interpret": "useAi",
+  "ai.admin.get": "manageServer",
+  "ai.admin.setSwitch": "manageServer",
+  "ai.admin.setProviders": "manageServer",
+  "ai.admin.testOllama": "manageServer",
+  "ai.policies.list": "manageUsers",
+  "ai.policies.upsert": "manageUsers",
+  "ai.policies.delete": "manageUsers",
+  "ai.me.get": "useAi",
+  "ai.me.setPrefs": "useAi",
+  "ai.me.reportDesktop": "useAi",
   "info.addHosts": "manageServer",
   "info.setAccess": "manageServer",
   "egress.list": "manageServer",
@@ -996,6 +1016,12 @@ function layers(builder: unknown): number {
   const mw: unknown = def && typeof def === "object" ? Reflect.get(def, "middlewares") : undefined;
   if (!Array.isArray(mw)) throw new Error("not a procedure builder");
   return mw.length;
+}
+
+/** A policy of the account's own for the local features (useAi alone allows nothing). */
+async function aiPolicy(userId: number) {
+  const features = Object.fromEntries(["tidy", "summary", "idea", "planner", "deskChat"].map((f) => [f, { allowed: true, modes: ["localModel"] }]));
+  await q("INSERT INTO ai_user_policies (user_id, modes, features, updated_at) VALUES (?, '[\"localModel\"]', ?, 1)", userId, JSON.stringify(features));
 }
 
 let users = 0;

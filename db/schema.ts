@@ -2795,3 +2795,50 @@ export const auditEvents = pgTable(
 );
 
 export type AuditEvent = typeof auditEvents.$inferSelect;
+
+
+/**
+ * What a person may use of the AI layer and how it is paid (docs/work/ai-layer.md §2): one
+ * row for a role or one for a person (exactly one of the two). A person's own row wins over
+ * their roles' rows, which are joined; an owner without either gets the owner's default.
+ */
+export const aiUserPolicies = pgTable(
+  "ai_user_policies",
+  {
+    id: serial("id").primaryKey(),
+    roleId: integer("role_id").references(() => roles.id, { onDelete: "cascade" }),
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
+    /** JSON array of PayMode the policy allows (contracts/ai.ts) */
+    modes: text("modes").notNull().default("[]"),
+    /** JSON object, per AiFeature: { allowed, modes } (modes within the combination table) */
+    features: text("features").notNull().default("{}"),
+    /** "auto" | "manual": issue planning on assignment, or by hand */
+    planningTrigger: text("planning_trigger").notNull().default("manual"),
+    /** JSON object of caps over the server's, or null (batch 5) */
+    budgets: text("budgets"),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    check("ai_user_policies_one", sql`(${t.roleId} IS NULL) <> (${t.userId} IS NULL)`),
+    check("ai_user_policies_trigger", sql`${t.planningTrigger} IN ('auto','manual')`),
+    uniqueIndex("uq_ai_user_policies_role").on(t.roleId),
+    uniqueIndex("uq_ai_user_policies_user").on(t.userId),
+    index("idx_ai_user_policies_updated_by").on(t.updatedBy),
+  ],
+);
+
+/** A person's own AI settings: automatic planning declined, and their desktop's Claude Code last seen. */
+export const aiUserSettings = pgTable("ai_user_settings", {
+  userId: integer("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  autoPlanOptOut: boolean("auto_plan_opt_out").notNull().default(false),
+  localSeenAt: ms("local_seen_at"),
+  localVersion: text("local_version"),
+  updatedAt: ms("updated_at")
+    .notNull()
+    .$defaultFn(() => new Date()),
+});

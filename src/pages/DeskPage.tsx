@@ -13,6 +13,7 @@ import { hotkeySequence } from "@/lib/hotkeySequence";
 import { errorText, toastError } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useAiAllowed } from "@/hooks/useAi";
 import { PageHeader } from "@/components/app/PageHeader";
 import { ErrorState, PageSpinner } from "@/components/app/States";
 import { Desk } from "@/components/desk/Desk";
@@ -67,8 +68,15 @@ export default function DeskPage() {
   const announce = (text: string) => {
     if (liveRef.current) liveRef.current.textContent = text;
   };
+  // The chat calls the model: no button, no "a" and no panel for an account whose AI policy hasn't it.
+  const chatAllowed = useAiAllowed("deskChat");
   const [chatOpen, setChatOpen] = useState(false);
   const chatButton = useRef<HTMLButtonElement>(null);
+  // Read by the key handler below, registered once: never a stale answer.
+  const chatAllowedRef = useRef(chatAllowed);
+  useEffect(() => {
+    chatAllowedRef.current = chatAllowed;
+  });
   const closeChat = () => {
     setChatOpen(false);
     requestAnimationFrame(() => chatButton.current?.focus());
@@ -76,7 +84,7 @@ export default function DeskPage() {
   // "a" opens the chat (or goes back to its question when open).
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== "a" || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || somethingOpen() || hotkeySequence.pending()) return;
+      if (e.key !== "a" || !chatAllowedRef.current || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || somethingOpen() || hotkeySequence.pending()) return;
       if (!document.querySelector("[data-desk-pane]")) return;
       e.preventDefault();
       setChatOpen(true);
@@ -236,10 +244,12 @@ export default function DeskPage() {
             <>
               {wide && <LayoutPicker count={issues.length} value={desk.preset} drawn={drawn} onChange={id => change(d => setPreset(d, id), { saveNow: true })} />}
               {wide && add("default")}
-              <Button ref={chatButton} variant="outline" aria-expanded={chatOpen} title={t("pages.deskChat.openTitle")} onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}>
-                <Sparkles aria-hidden />
-                {t("pages.deskChat.open")}
-              </Button>
+              {chatAllowed && (
+                <Button ref={chatButton} variant="outline" aria-expanded={chatOpen} title={t("pages.deskChat.openTitle")} onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}>
+                  <Sparkles aria-hidden />
+                  {t("pages.deskChat.open")}
+                </Button>
+              )}
             </>
           )
         }
@@ -271,7 +281,7 @@ export default function DeskPage() {
               }}
             />
           </div>
-          {chatOpen && <DeskChat docked panes={panes} focused={chatFocus} onClose={closeChat} />}
+          {chatOpen && chatAllowed && <DeskChat docked panes={panes} focused={chatFocus} onClose={closeChat} />}
         </div>
       ) : (
         // A phone shows the issues alone: an empty slot is a place on a wide desk.
@@ -281,7 +291,7 @@ export default function DeskPage() {
           )}
         </PhoneDesk>
       )}
-      {chatOpen && !showGrid && panes.length > 0 && <DeskChat docked={false} panes={panes} focused={chatFocus} onClose={closeChat} />}
+      {chatOpen && chatAllowed && !showGrid && panes.length > 0 && <DeskChat docked={false} panes={panes} focused={chatFocus} onClose={closeChat} />}
       <ParkedTray
         parked={desk.parked}
         onUnpark={id => {

@@ -127,6 +127,12 @@
       "permission": null
     },
     {
+      "id": "ai",
+      "nativeOnly": false,
+      "desktopOnly": false,
+      "permission": "manageServer | manageUsers | useAi"
+    },
+    {
       "id": "network",
       "nativeOnly": false,
       "desktopOnly": false,

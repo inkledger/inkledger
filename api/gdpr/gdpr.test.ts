@@ -29,6 +29,8 @@ const sentinel = (uid: number, t: string, c: string) => {
 /** Column values a table's constraints need (the generic values break a CHECK). */
 const desktop = { device_class: "desktop" };
 const OVERRIDES: Record<string, Row> = {
+  // A person's own AI policy: for them, not for a role (exactly one of the two).
+  ai_user_policies: { role_id: null },
   decisions: { state: "open" },
   feedback: { type: "idea", status: "new", share_state: null },
   feedback_comments: { origin: "user" },

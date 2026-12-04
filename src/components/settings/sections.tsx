@@ -25,6 +25,7 @@ import {
   PanelsTopLeft,
   ScrollText,
   KeyRound,
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import { CalendarClock } from "@/components/app/icons";
@@ -76,6 +77,8 @@ import { BucketsSection } from "@/components/settings/sections/Buckets";
 import { ClientsSection } from "@/components/settings/sections/Clients";
 import { useBuckets } from "@/hooks/useBuckets";
 import { useConnections } from "@/hooks/useConnections";
+import { useAiStatus } from "@/hooks/useAi";
+import { AiSectionLazy } from "@/components/settings/sections/AiLazy";
 import type { Permission } from "@contracts/accounts";
 
 export type SettingsCategory = {
@@ -374,6 +377,24 @@ export const CATEGORIES: SettingsCategory[] = [
     Summary: function ServersSummary() {
       const n = useNativeProfiles().profiles?.list.length;
       return n === undefined ? null : t("settings.categories.server.count", { count: n });
+    },
+  },
+  {
+    id: "ai",
+    get label() { return t("settings.categories.ai.label"); },
+    get description() { return t("settings.categories.ai.description"); },
+    icon: Sparkles,
+    get keywords() { return t("settings.categories.ai.keywords"); },
+    // One's own AI (useAi) or the server's switch and policies (manageServer; policies also need manageUsers).
+    anyPermission: ["manageServer", "manageUsers", "useAi"],
+    Content: AiSectionLazy,
+    Summary: function AiSummary() {
+      const features = useAiStatus().data?.features;
+      if (!features) return null;
+      const states = Object.values(features);
+      if (states.some(s => "refusal" in s && s.refusal === "off")) return t("settings.categories.ai.off");
+      const ready = states.filter(s => "payMode" in s).length;
+      return ready ? t("settings.categories.ai.ready", { count: ready }) : t("settings.categories.ai.none");
     },
   },
   {

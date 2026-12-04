@@ -175,6 +175,13 @@ export const AUDIT_ACTIONS = {
   "chat.leave": [],
   "chat.message.remove": [],
   "chat.publish": ["issueKey", "connectionId"],
+  // The AI layer (docs/work/ai-layer.md): switches, providers (an address's origin only), policies, a person's own settings
+  "ai.admin.setSwitch": ["enabled"],
+  "ai.admin.setProviders": ["ollamaEnabled", "ollamaUrl", "ollamaModel", "ollamaChatModel"],
+  "ai.admin.testOllama": ["ollamaUrl", "ok", "kind"],
+  "ai.policies.upsert": ["roleId", "userId", "modes", "features", "planningTrigger", "budgets"],
+  "ai.policies.delete": ["roleId", "userId"],
+  "ai.me.setPrefs": ["autoPlanOptOut"],
   // The log itself
   "audit.export": ["format", "rows", "filters"],
   "audit.purge": ["deleted", "before", "retentionDays", "lastPurgedHash"],

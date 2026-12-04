@@ -22,6 +22,7 @@ import {
 import { trpc } from "@/lib/trpc";
 import { copyLater, issuePath } from "@/lib/issues";
 import { errorText, toastError } from "@/lib/errorText";
+import { useAi } from "@/hooks/useAi";
 import { dateFormat, t } from "@/i18n";
 import { PageHeader } from "@/components/app/PageHeader";
 import { PeriodNav } from "@/components/app/PeriodNav";
@@ -82,7 +83,8 @@ export function NoteDiary() {
   const logs = trpc.worklogs.list.useQuery(range);
   const planned = trpc.planned.list.useQuery(range);
   const mails = trpc.mails.pinnedBetween.useQuery(range);
-  const llm = trpc.notes.llm.useQuery();
+  // Summary and Timeline call the model: drawn only for an account whose AI policy has them, with a model on.
+  const summaryAi = useAi("summary");
   const queries = [tree, logs, planned, mails];
   const failed = queries.find(q => q.error);
 
@@ -219,7 +221,7 @@ export function NoteDiary() {
       />
       {/* What a model writes from these days: a report or a timeline, saved as a note. */}
       <div className="flex flex-wrap items-center gap-2 border-b px-5 py-3 md:px-6">
-        {llm.data?.available && (
+        {summaryAi.allowed && summaryAi.available && (
           <>
             <Button
               size="sm"

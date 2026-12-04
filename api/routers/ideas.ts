@@ -8,7 +8,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { connections, containers, ideas, issues } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { askMailUrl, canMove, CAPTURE_MAX, handoffPrompt, IDEA_ROUTES, IDEA_STATES, splitIdeas, ideaSuggestionSchema, type Criterion, type IdeaRoute, type IdeaState, type Question } from "@contracts/ideas";
-import { createRouter, protectedProcedure } from "../middleware";
+import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb, uniqueViolation } from "../queries/connection";
 
 /** A write that would leave an issue two open ideas (the partial unique index): said as such. */
@@ -25,7 +25,7 @@ import { issueAt } from "../queries/issueAt";
 import { TRASH_DAYS } from "../queries/trash";
 import { issueKeyInput } from "../lib/inputs";
 import { agentCopy } from "../issues/agentCopy";
-import { aiRefusal, askAi, providerFor, requireAi } from "../ai/registry";
+import { aiFor, askAi, requireAi } from "../ai/registry";
 import { ideaPrompt } from "../ai/prompts/idea";
 import { currentLocale } from "@contracts/i18n/core";
 import { withSharedIdeaFiles } from "../ideaFiles";
@@ -368,16 +368,16 @@ export const ideasRouter = createRouter({
     return handoffPrompt({ ...idea, body }, idea.promoted?.url ? { key: idea.promoted.key, url: idea.promoted.url } : null, issueText);
   }),
 
-  /** Whether "Suggest" is offered (R-2.8): a local model configured, on a local address unless allowed. */
-  llm: protectedProcedure.query(async () => {
-    const available = (await aiRefusal("idea")) === null;
-    return { available, model: available ? providerFor("idea").model : null };
+  /** Whether "Suggest" is offered (R-2.8): the account's permission and policy, a local model configured, on a local address unless allowed. */
+  llm: protectedProcedure.query(async ({ ctx }) => {
+    const ai = await aiFor(ctx.user, "idea");
+    return { available: ai.ok, model: ai.ok ? ai.provider.model : null };
   }),
 
   /** What the local model suggests for the idea (R-2.8): nothing is saved here, each field is used by hand. */
-  suggest: protectedProcedure.input(z.object({ id })).query(async ({ ctx, input, signal }) => {
+  suggest: permProcedure("useAi").input(z.object({ id })).query(async ({ ctx, input, signal }) => {
     const idea = await ownIdea(ctx.user.id, input.id);
-    const ai = await requireAi("idea");
+    const ai = await requireAi(ctx.user, "idea");
     return askAi(() => ai.chat(ideaSuggestionSchema, ideaPrompt(idea, currentLocale()), { timeoutMs: 90_000, signal }));
   }),
 

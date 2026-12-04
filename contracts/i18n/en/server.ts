@@ -10,6 +10,12 @@ export const server = {
   internal: {
     error: "Internal server error",
   },
+  ai: {
+    off: "AI is turned off on this server by the administrator.",
+    notAllowed: "Your AI settings don't include this: ask an administrator.",
+    policyInvalid: "That AI policy isn't valid: each feature may only use the ways it allows, among the policy's own.",
+    policyGone: "That role, person or AI policy is gone.",
+  },
   sinks: {
     notASink: "That connection isn’t a time sink.",
   },

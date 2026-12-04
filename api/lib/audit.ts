@@ -124,6 +124,11 @@ export const UNAUDITED_PROCEDURES: Record<string, string> = {
   "modules.filePut": "a module's own per-user files, written as it runs",
   "modules.fileDelete": "a module's own per-user files, written as it runs",
   "modules.claimClosures": "a module marking closures it has shown, per user",
+  // Calls to a model (docs/work/ai-layer.md §2): their inputs hold note bodies and answers; runs are counted in ai_usage_daily (batch 5).
+  "notes.summarize": "a call to the model on the user's own notes (no change of access; inputs hold note bodies)",
+  "notes.tidy": "a call to the model on the user's own note (no change of access; inputs hold note bodies)",
+  "planner.interpret": "a call to the model on the user's own layout request (no change of access; inputs hold the request's text)",
+  "ai.me.reportDesktop": "the desktop app saying its Claude Code is there, on each start (no change of access)",
 };
 
 /** The rows written so far are awaited by flushAudit (tests, shutdown). */

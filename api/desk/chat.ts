@@ -24,7 +24,7 @@ import { ownConnection } from "../providers/connections";
 import { fromMarkdown } from "../providers/core/richtext";
 import { agentCopy } from "../issues/agentCopy";
 import { toolCallsInText, withoutThinking } from "../ai/providers/ollama";
-import { aiRefusal, providerFor } from "../ai/registry";
+import { aiFor, type AiChoice } from "../ai/registry";
 import { AiError, type AiToolCall, type AiWireMessage } from "../ai/types";
 import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, type DeskChatCode } from "../ai/prompts/deskChat";
 import { pathsOf } from "../routers/projectPaths";
@@ -289,10 +289,9 @@ async function roundContext(user: User, desk: { panes: readonly DeskSlot[] }, or
 }
 
 /** What the chat can reach for the issues shown: their projects' repository paths, and the model. */
-async function deskChatReach(user: User, panes: readonly DeskSlot[]): Promise<DeskChatReach> {
+async function deskChatReach(user: User, ai: AiChoice, panes: readonly DeskSlot[]): Promise<DeskChatReach> {
   const shown = deskIssues({ panes }).slice(0, DESK_MAX_PANES);
-  const on = (await aiRefusal("deskChat")) === null;
-  const model = { on, tools: on && (await providerFor("deskChat").tools()) };
+  const model = { on: ai.ok, tools: ai.ok && (await ai.provider.tools()) };
   if (!shown.length) return { model, projects: [], issues: [] };
   const rows = await getDb()
     .select({ connectionId: issues.connectionId, key: issues.key, summary: issues.summary, containerId: issues.containerId })
@@ -332,8 +331,11 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     if (!("user" in who)) return c.json({ error: who.error }, who.status);
     const parsed = z.object({ panes: z.array(z.union([deskPaneSchema, emptySlotSchema])).max(20) }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: t("server.deskChat.invalid") }, 400);
+    // Without useAi the chat isn't the account's: refused (the page shows no chat). Any other refusal: the model off.
+    const ai = await aiFor(who.user, "deskChat");
+    if (!ai.ok && ai.refusal === "forbidden") return c.json({ error: t("server.auth.notAllowed") }, 403);
     c.header("Cache-Control", "no-store");
-    return c.json(await deskChatReach(who.user, parsed.data.panes));
+    return c.json(await deskChatReach(who.user, ai, parsed.data.panes));
   });
 
   app.post(DESK_CHAT_PATH, async c => {
@@ -352,7 +354,10 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     if (wait > 0) return c.json({ error: t("server.deskChat.tooMany", { count: wait }) }, 429);
     c.header("Cache-Control", "no-store");
     c.header("X-Accel-Buffering", "no");
-    if ((await aiRefusal("deskChat")) !== null) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: t("server.ideas.llmOff") }) }));
+    const ai = await aiFor(user, "deskChat");
+    if (!ai.ok && ai.refusal === "forbidden") return c.json({ error: t("server.auth.notAllowed") }, 403);
+    if (!ai.ok) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: t("server.ideas.llmOff") }) }));
+    const provider = ai.provider;
     let context: Awaited<ReturnType<typeof deskChatContext>>;
     try {
       context = await roundContext(user, body, new URL(c.req.url).origin, !isRound);
@@ -397,7 +402,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
       let drawnAt = 0;
       const calls: DeskChatToolCall[] = [];
       try {
-        const pieces = providerFor("deskChat").streamChat(prompt, {
+        const pieces = provider.streamChat(prompt, {
           signal: upstream.signal,
           numCtx: code.mode === "none" ? NUM_CTX : NUM_CTX_CODE,
           numPredict: 2_000,

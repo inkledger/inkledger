@@ -5,7 +5,7 @@
 ## Batches and progress
 - [x] 0. Progress file (this document)
 - [x] 1. Provider layer (branch `feat/ai-layer`)
-- [ ] 2. Gate (useAi, policies, kill switch, client gating)
+- [x] 2. Gate (useAi, policies, kill switch, client gating)
 - [ ] 3. Planning core
 - [ ] 4. Local mode (first real use)
 - [ ] 5. Claude API, keys, budgets
@@ -22,6 +22,24 @@
 | `vitest run api/ai api/desk api/routers/notes-ai.test.ts api/routers/ideas-llm.test.ts api/workspace api/lib/env.test.ts` | batch 1 | 16 files, 144 tests ok (a first run under heavy parallel load timed out in notes-ai and cascaded; rerun alone green) |
 | `pnpm lint && pnpm test && pnpm build && pnpm test:smoke` | batch 1 | ok (first load 856.8 / 266.2 KiB) |
 | `PROVIDERS_READ_ONLY=1 node --test` desk-chat, ideas, ideas-list, notes-diary, notes, flowmap, issue-copy | batch 1 | 52/52 ok |
+| `pnpm check`, `pnpm lint` | batch 2 client | ok |
+| `pnpm test` | batch 2 client | 5069/5070; the one failure (api/store/client-limits.test.ts, a 15 s timeout under full-suite load, untouched) passes alone |
+| `pnpm build && pnpm test:smoke` | batch 2 client | ok (first load 856.8 / 266.3 KiB) |
+| `PROVIDERS_READ_ONLY=1 node --test` ai-gate, desk-chat, ideas, ideas-list, notes-diary, notes, flowmap, issue-copy, a11y, accounts | batch 2 client | 60/60 ok (pre-existing AI files unmodified) |
+| visual sweep + geometry scan of /settings/ai and its policy dialog (6 looks, 2 densities, 1440/390; scratch run) | batch 2 client | no findings |
+| `pnpm check` → `pnpm parity:update` (Settings › AI also for manageUsers-only admins) | batch 2 final | ok |
+| `pnpm lint && pnpm test && pnpm build && pnpm test:smoke` | batch 2 final | ok, 410 files / 5070 tests; first load 856.8 / 266.3 KiB |
+| `PROVIDERS_READ_ONLY=1 node --test` ai-gate, desk-chat, visual-sweep | batch 2 final | 11/11 ok |
+
+## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
+- D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
+- D2 (user confirmed): planning seed for owner/it-admin = localClaude, manual trigger.
+- D3 (user): local mode ships as is; no extra notice beyond a technical note in docs/self-hosting.md.
+- Batch 2 defers the `…Cloud` wording variants and `ai_user_settings.sealed_key` to batch 5 (no cloud provider exists before it).
+
+## Working constraints (user, 2026-12-04)
+- `pnpm ci:local` only once at the very end; every batch must still be CI-clean (full local gate + targeted e2e).
+- No Anthropic API key available: the Claude adapter, the Agent SDK runner and org/personal keys are verified with an HTTP simulator and recorded fixtures; a live-key check stays a documented follow-up.
 
 ## Blockers and next step
 - Batch 2: useAi permission, policies, kill switch, gating (needs D2 only for its planning seed, which moved to batch 3).
@@ -57,7 +75,7 @@ inkledger's AI today is bound to a local Ollama (api/ai/ollama.ts, env-only): no
 ## 0. Vocabulary (one set, used everywhere: types, tables, UI, tests)
 - **`AiFeature`** = `tidy | summary | idea | planner | deskChat | planning | chatAgent`.
 - **`PayMode`** (how a run is executed and paid) = `org` (org key, server runner) | `personal` (user's API key; server runner for planning, direct API for other features) | `localClaude` (user's own Claude Code on their desktop) | `localModel` (Ollama) | `simulator` (tests only).
-- **Allowed combinations** (enforced in `resolve`, not just UI): `org` → planning only; `localClaude` → planning, chatAgent; `personal` → all; `localModel` → tidy, summary, idea, planner, deskChat (and planning only as low-quality fallback if admin enables it); chatAgent → personal | localClaude.
+- **Allowed combinations** (enforced in `resolve`, not just UI): `org` → planning and chatAgent only; `localClaude` → planning, chatAgent; `personal` → all; `localModel` → tidy, summary, idea, planner, deskChat (and planning only as low-quality fallback if admin enables it); chatAgent → org | personal | localClaude (D1: the chat opener's policy decides).
 - **`AiRefusal`** (one enum for every "why not") = `off` (kill switch / provider disabled) | `forbidden` (no useAi) | `notAllowed` (policy) | `noCredential` | `noProvider` (e.g. runner not configured, Ollama refused) | `noDesktop` (localClaude never detected) | `noScope` | `optedOut` | `budget`.
 - **Run status** = `queued | running | done | failed | cancelled | superseded`.
 - Column names avoid the GDPR secret pattern (api/gdpr/policy.ts:152 `/secret|token|password|sealed|cipher|credential/`): usage in `input_units/output_units/reserved_units`, `paid_by`; sealed columns are named `sealed_*` and always in the export `skip` list.
@@ -150,7 +168,7 @@ inkledger's AI today is bound to a local Ollama (api/ai/ollama.ts, env-only): no
 - i18n en/it only in lazily-loaded namespaces (pagesRest, settings, server); bundle budget 925/295 KiB (scripts/smoke.mjs:116) checked with scripts/bundle-size.mjs before/after each UI batch.
 
 ## 8b. AI in the issue chat (experimental)
-- Policy feature `chatAgent` (PayMode personal | localClaude; never org); per-thread "Invite the AI" by a member holding it.
+- Policy feature `chatAgent` (PayMode org | personal | localClaude, per the chat opener's policy — D1); per-thread "Invite the AI" by a member holding it.
 - **Code host**: the participant whose code (local) or key the AI uses. Default: the thread opener if they have code configured for the project; else the first eligible participant. Any member with chatAgent can change it from the participants with configured code (repos, branch, desktop online/offline shown); change = system message + audit. Local runs claim on the code host's desktop; offline ⇒ the AI turn waits and says so.
 - Behaviour: posts the analysis' open questions (one message to the assignee); after answers runs a refinement (playbook + transcript appended as data) → new `ai_analyses` version (parent_id) with a "what changed" summary; answers `@AI …` questions read-only. Rate limit per thread, one active AI turn per thread, never reads other threads.
 - Schema: `chat_members.kind` (person|ai) with nullable user_id + CHECK; `chat_messages.author_kind` (null author still = erased person, store.ts:798); purge ignores AI members (purge.ts:14-17); AI messages can't be published to Jira; live `chat` event reused. Visible to members with useAi; others see an AI is present and can leave (privacy notice).
@@ -187,10 +205,10 @@ Every batch: `pnpm check` **before** `pnpm parity:update` (compat must pass agai
 - Verify at batch start: Claude model ids/SDK details (claude-api skill), PGlite support for advisory locks / NULLS NOT DISTINCT, whether worklogs bump Jira `updated`, musl arm64 binary, SDK release cadence vs pnpm settings, SDK files written outside the run dir.
 - Single-process worker/event bus (like userEvents); restarted runs cost tokens again; bulk reassignments bounded by queue cap + budgets; model-reported filesRead not fully verifiable.
 
-## 13. Open decisions (my proposals, to confirm)
-- **D1 — chatAgent never on the org key.** Follows "org key only for issue analysis", but a user with only org mode can't refine an analysis in chat. Alternative: allow org for chatAgent because it refines the issue analysis.
-- **D2 — planning seed for owner/it-admin** in batch 3: localClaude, manual trigger (nothing automatic until an admin turns it on).
-- **D3 — local mode terms**: personal use of one's own Claude Code is fine; for colleagues through a public product, confirm with Anthropic if certainty is needed.
+## 13. Decisions D1–D3 (settled by the user, 2026-12-04)
+- **D1** chatAgent may use the org key; the chat opener's policy decides.
+- **D2** planning seed for owner/it-admin: localClaude, manual trigger.
+- **D3** local mode ships; a technical note in docs/self-hosting.md only.
 
 ## Appendix A — procedures (all new; existing ones only change guards as in §2)
 | Router.procedure | Guard | Input → Output | Audit | Batch |

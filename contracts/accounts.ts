@@ -23,6 +23,10 @@
  * viewOthersIssues (oversight): the Board's People filter, other people's issues read live
  * from a tracker with the viewer's own connection (never kept in the catalogue), every read
  * audited; only what the viewer's own account on that tracker may see.
+ * useAi: the features that call a model (note tidy and summary, idea suggestions, the
+ * layout planner, the Desk's chat; issue planning and the chat agent later), each only as
+ * far as the account's AI policy allows (docs/work/ai-layer.md §2). Helpers that call no
+ * model (copy a prompt, paste an answer back) stay open to everyone.
  */
 export const PERMISSIONS = [
   "manageUsers",
@@ -44,6 +48,7 @@ export const PERMISSIONS = [
   "readFeedback",
   "manageFeedback",
   "viewOthersIssues",
+  "useAi",
 ] as const;
 
 /** What a new account may do unless the admin says otherwise: nothing beyond its own work, no modules. */

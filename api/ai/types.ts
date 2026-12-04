@@ -2,21 +2,10 @@
 // model, how a run is paid, why one is refused, and the provider contract. Provider
 // neutral: Ollama (local) and the simulator today, Claude next.
 import type { z } from "zod";
+import type { ProviderId } from "@contracts/ai";
 
-/** Everything in inkledger that calls a model. */
-export type AiFeature = "tidy" | "summary" | "idea" | "planner" | "deskChat" | "planning" | "chatAgent";
-
-/**
- * How a run is executed and paid: the organisation's key (issue planning only), the
- * user's own API key, the user's own Claude Code on their desktop, a local model, or
- * the simulator (tests).
- */
-export type PayMode = "org" | "personal" | "localClaude" | "localModel" | "simulator";
-
-/** Why a feature can't run now: one list for every surface. */
-export type AiRefusal = "off" | "forbidden" | "notAllowed" | "noCredential" | "noProvider" | "noDesktop" | "noScope" | "optedOut" | "budget";
-
-export type ProviderId = "ollama" | "simulator";
+/** The vocabulary lives in contracts/ai.ts (shared with the page). */
+export type { AiFeature, AiRefusal, PayMode, ProviderId } from "@contracts/ai";
 
 export type AiErrorKind = "bad" | "slow" | "unreachable" | "refused" | "auth" | "rateLimited" | "budget";
 

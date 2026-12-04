@@ -54,6 +54,7 @@ import { purgeDecisions } from "./decisions/store";
 import { purgeIdeas } from "./routers/ideas";
 import { purgeWorkspace } from "./workspace/purge";
 import { ollamaRefusal } from "./ai/providers/ollama";
+import { ollamaConfig } from "./ai/settings";
 import { startSyncScheduler } from "./syncScheduler";
 import { settleInFlightSyncs } from "./sync/orchestrator";
 import { startBackupScheduler } from "./backup";
@@ -254,11 +255,15 @@ export default app;
 // Every call the server makes out is counted by host (Settings → Network).
 installEgressLog();
 
-// A local model on a public address is refused unless allowed (docs/work/ideas/triage.md R-2.8): said once, at start.
-void ollamaRefusal().then((why) => {
-  if (why === "public") console.warn(`[ai] OLLAMA_URL is not on this machine or its network: idea suggestions stay off (OLLAMA_ALLOW_PUBLIC=1 allows it)`);
-  if (why === "unresolved") console.warn(`[ai] OLLAMA_URL's host doesn't resolve: idea suggestions stay off`);
-});
+// A local model on a public address is refused unless allowed (docs/work/ideas/triage.md R-2.8): said once, at start,
+// for the address in effect (Settings › AI over OLLAMA_URL). A database not ready yet says nothing.
+void ollamaConfig()
+  .then((cfg) => ollamaRefusal({ url: cfg.url, allowPublic: cfg.allowPublic, simulator: env.ollamaSimulator }))
+  .then((why) => {
+    if (why === "public") console.warn(`[ai] the local model's address is not on this machine or its network: AI features stay off (OLLAMA_ALLOW_PUBLIC=1 allows it)`);
+    if (why === "unresolved") console.warn(`[ai] the local model's host doesn't resolve: AI features stay off`);
+  })
+  .catch(() => undefined);
 
 // Background Jira sync. In dev the module is re-evaluated on reload: keep a
 // single scheduler per process.

@@ -146,6 +146,10 @@ export const USER_DATA: Record<string, TablePolicy> = {
   workspace_flow_feedback: { kind: "user", export: all },
   workspace_planner_feedback: { kind: "user", export: all },
   workspace_imports: { kind: "user", export: all },
+
+  // AI (docs/work/ai-layer.md §2): a person's own policy row (a role's row is the server's, user_id null; the person's goes with the account by cascade too) and their own AI settings
+  ai_user_policies: { kind: "user", export: all },
+  ai_user_settings: { kind: "user", export: all },
 };
 
 /** Columns whose name says they may hold a secret: an exported table must omit each one. */

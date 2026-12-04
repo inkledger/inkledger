@@ -96,6 +96,22 @@ describe("the desk's chat", () => {
       expect(await readAll(res)).not.toContain("secret");
     });
 
+    it("without useAi: 403 on the chat and its reach, never an `off` event (the page shows no chat)", async () => {
+      env.ollamaSimulator = "1";
+      const [{ id: plain }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('plain', 'Plain', 1) RETURNING id");
+      const { newSessionId } = await import("../lib/crypto");
+      const { hashSessionId } = await import("../lib/security");
+      const { sessionCookie } = await import("../lib/session");
+      const token = newSessionId();
+      await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, 1)", hashSessionId(token), plain, Date.now() + 3_600_000);
+      const theirs = sessionCookie(new Request("http://localhost/"), token, 3600).split(";")[0];
+      const res = await ask({ ...question(), panes: [] }, { cookie: theirs });
+      expect(res.status).toBe(403);
+      expect(await readAll(res)).not.toContain("event: off");
+      const reached = await app.request("/api/desk/chat/reach", { method: "POST", headers: { "Content-Type": "application/json", cookie: theirs }, body: JSON.stringify({ panes: [] }) });
+      expect(reached.status).toBe(403);
+    });
+
     it("the model off: one `off` event saying why, never an error", async () => {
       env.ollamaSimulator = null;
       env.ollamaUrl = null;
@@ -411,7 +427,7 @@ describe("the desk's chat", () => {
 
   it("the chat's own modules import no file system or process API", async () => {
     const { readFileSync } = await import("node:fs");
-    for (const file of ["api/desk/chat.ts", "api/ai/providers/ollama.ts", "api/ai/providers/simulator.ts", "api/ai/registry.ts", "api/ai/types.ts", "api/ai/structured.ts", "api/ai/prompts/deskChat.ts", "contracts/codeTools.ts", "contracts/deskChat.ts"]) {
+    for (const file of ["api/desk/chat.ts", "api/ai/providers/ollama.ts", "api/ai/providers/simulator.ts", "api/ai/registry.ts", "api/ai/types.ts", "api/ai/structured.ts", "api/ai/resolve.ts", "api/ai/policy.ts", "api/ai/settings.ts", "contracts/ai.ts", "api/ai/prompts/deskChat.ts", "contracts/codeTools.ts", "contracts/deskChat.ts"]) {
       const source = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
       expect(source, file).not.toMatch(/from "(node:)?(fs|fs\/promises|child_process|path)"/);
     }

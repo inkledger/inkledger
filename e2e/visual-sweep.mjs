@@ -13,7 +13,7 @@ export const lookName = ([variant, contrast, scheme]) => `${scheme}-${contrast =
 export const DENSITIES = ["compact", "comfortable"];
 export const WIDTHS = [1440, 1280, 1024, 390];
 
-const SETTINGS = ["account", "connections", "buckets", "clients", "users", "teams", "sso", "schedule", "timers", "notifications", "appearance", "workspace", "pinboard", "todos", "estimates", "repositories", "outlook", "links", "backup", "audit", "network", "store"];
+const SETTINGS = ["account", "connections", "buckets", "clients", "users", "teams", "sso", "schedule", "timers", "notifications", "appearance", "workspace", "pinboard", "todos", "estimates", "repositories", "outlook", "links", "backup", "audit", "ai", "network", "store"];
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 
 /** [name, path, action?]: an action opens a dialog or a variant of the page after it loads. */

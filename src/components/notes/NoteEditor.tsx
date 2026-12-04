@@ -193,6 +193,7 @@ export function NoteEditor({
         disabled={!!controller.conflict}
         onTidy={controller.currentId && confirmed?.kind === "note" ? () => void aiState.run() : undefined}
         tidying={aiState.tidying}
+        tidyByHand={!aiState.allowed}
       />
       <NoteAiSwitch state={aiState} />
       <TidyByHandDialog controller={controller} state={aiState} />

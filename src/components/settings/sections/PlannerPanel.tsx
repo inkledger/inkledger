@@ -13,6 +13,7 @@ import { numberFormat, t, type MessageKey } from "@/i18n";
 import { anchorLabel, areaLabel } from "@/lib/workspace/labels";
 import { dayMonth } from "@/lib/dates";
 import { randomUUID } from "@/lib/randomId";
+import { useAiAllowed } from "@/hooks/useAi";
 
 type Candidate = { patch: SuggestionPatch; preview: ResolvedWorkspace; reason: string; ranking: Ranking; adaptationWindowDays: number };
 const key = (name: string) => `settings.categories.workspace.${name}` as MessageKey;
@@ -62,6 +63,8 @@ export default function PlannerPanel({ part, draft, onPatch, onRestore }: {
   onRestore: (draft: Draft, workspace: ResolvedWorkspace) => void;
 }) {
   const { scope, workspace } = useWorkspace();
+  // The model's parts (suggestions enriched by it, a request in words): only for an account whose AI policy has the planner.
+  const aiAllowed = useAiAllowed("planner");
   const suggest = trpc.planner.suggest.useMutation();
   const interpret = trpc.planner.interpret.useMutation();
   const suppress = trpc.planner.suppress.useMutation();
@@ -97,7 +100,7 @@ export default function PlannerPanel({ part, draft, onPatch, onRestore }: {
     if (result.data) setReviewed({ pair: `${beforeId}|${afterId}`, ...result.data });
   });
   const generate = (enrichAI: boolean) => void run(async () => {
-    const result = await suggest.mutateAsync({ scope, enrichAI });
+    const result = await suggest.mutateAsync({ scope, enrichAI: enrichAI && aiAllowed });
     setNotice(null);
     if (result.status === "insufficient-evidence") {
       setSuggestions([]);
@@ -174,15 +177,15 @@ export default function PlannerPanel({ part, draft, onPatch, onRestore }: {
       {messages}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={busy} onClick={() => generate(false)}>{t(key("suggest"))}</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => generate(true)}><Sparkles className="h-4 w-4" />{t(key("suggestAI"))}</Button>
+        {aiAllowed && <Button size="sm" variant="ghost" disabled={busy} onClick={() => generate(true)}><Sparkles className="h-4 w-4" />{t(key("suggestAI"))}</Button>}
       </div>
-      <section className="mt-4 border-t pt-3" aria-label={t(key("requestPreview"))}>
+      {aiAllowed && <section className="mt-4 border-t pt-3" aria-label={t(key("requestPreview"))}>
         <label htmlFor="workspace-request" className="text-body-sm font-medium">{t(key("requestLabel"))}</label>
         <Textarea id="workspace-request" className="mt-2" rows={3} maxLength={2_000} disabled={busy} value={requestText} aria-describedby={clarification ? "workspace-request-clarification" : "workspace-request-hint"} onChange={event => { setRequestText(event.target.value); setClarification(null); }} />
         <p id="workspace-request-hint" className="mt-1 text-caption text-muted-foreground">{t(key("requestHint"))}</p>
         <Button className="mt-2" size="sm" variant="outline" disabled={busy || !requestText.trim()} onClick={interpretRequest}><Sparkles className="h-4 w-4" />{t(key("requestTranslate"))}</Button>
         {clarification && <p id="workspace-request-clarification" role="status" className="mt-2 text-body-sm">{clarification}</p>}
-      </section>
+      </section>}
       {requestCandidate && <article className="mt-4 border-t pt-3">
         <h4 className="text-body-sm font-medium">{t(key("requestPreview"))}</h4>
         <div className="mt-2 grid gap-2">{requestCandidate.patch.operations.map(operation => <label key={operation.operationId} className="flex items-start gap-2 text-body-sm">

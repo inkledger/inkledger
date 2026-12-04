@@ -18,11 +18,11 @@ import { TIDY_MAX } from "@contracts/noteTidy";
 import { currentLocale } from "@contracts/i18n/core";
 import { dayKey, parseDayKey } from "@contracts/time";
 import { markdownNoteVersions, markdownNotes, type MarkdownNote } from "@db/schema";
-import { aiRefusal, askAi, requireAi } from "../ai/registry";
+import { aiFor, askAi, requireAi } from "../ai/registry";
 import { diaryPrompt } from "../ai/prompts/diary";
 import { noteTidyPrompt } from "../ai/prompts/noteTidy";
 import { diaryFor, diaryText } from "../notes/diary";
-import { createRouter, protectedProcedure } from "../middleware";
+import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
@@ -264,8 +264,8 @@ export const notesRouter = createRouter({
       return { notedOn: input.notedOn };
     }),
 
-  /** Whether the AI actions run here (a local model), or only "Copy for model". */
-  llm: protectedProcedure.query(async () => ({ available: (await aiRefusal("tidy")) === null })),
+  /** Whether the AI actions run here for this account (permission, policy, a model), or only "Copy for model". */
+  llm: protectedProcedure.query(async ({ ctx }) => ({ available: (await aiFor(ctx.user, "tidy")).ok })),
 
   /** The diary of a period as one prompt for any model (Claude…): instructions, then the days. */
   diaryPrompt: protectedProcedure.input(diaryInput).mutation(async ({ ctx, input }) => {
@@ -276,11 +276,11 @@ export const notesRouter = createRouter({
   }),
 
   /** "Summary" / "Timeline": the local model writes the period up; the page saves it as a note. */
-  summarize: protectedProcedure.input(diaryInput).mutation(async ({ ctx, input, signal }) => {
+  summarize: permProcedure("useAi").input(diaryInput).mutation(async ({ ctx, input, signal }) => {
     const days = await diaryFor(ctx.user.id, input);
     const { markdown, cut } = diaryText(days);
     if (!markdown) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.notes.summaryEmpty") });
-    const ai = await requireAi("summary");
+    const ai = await requireAi(ctx.user, "summary");
     const answer = await askAi(() =>
       ai.chat(modelMarkdown, diaryPrompt(markdown, input.mode, currentLocale(), input.fromDay, input.toDay), {
         signal,
@@ -299,11 +299,11 @@ export const notesRouter = createRouter({
   }),
 
   /** "Tidy up with AI": the model's copy goes beside the text (Original | AI), the text itself unchanged. */
-  tidy: protectedProcedure.input(z.object({ id })).mutation(async ({ ctx, input, signal }) => {
+  tidy: permProcedure("useAi").input(z.object({ id })).mutation(async ({ ctx, input, signal }) => {
     const row = await ownNote(getDb(), ctx.user.id, input.id, true);
     if (row.kind !== "note" || !row.body.trim()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.notes.tidyEmpty") });
     if (row.body.length > TIDY_MAX) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.notes.tidyTooLong", { count: TIDY_MAX }) });
-    const ai = await requireAi("tidy");
+    const ai = await requireAi(ctx.user, "tidy");
     const answer = await askAi(() =>
       ai.chat(modelMarkdown, noteTidyPrompt(row.title, row.body, currentLocale()), {
         signal,

@@ -24,7 +24,8 @@ try {
   const refusal = await ollamaRefusal({ url: env.ollamaUrl, allowPublic: false, simulator: null });
   if (refusal) throw new Error(`A local Ollama instance is required: ${refusal}`);
   await resetDbForTests();
-  await q("INSERT INTO users(display_name,created_at) VALUES (?,?)", "Synthetic planner evaluation", Date.now());
+  // An owner: the planner calls the model only for accounts holding useAi and a policy (owners get the default one).
+  await q("INSERT INTO users(display_name,role,created_at) VALUES (?,'admin',?)", "Synthetic planner evaluation", Date.now());
   await setFlowConsent(1, true);
   const current = await getWorkspace(1, scope, "evaluation-client");
   const events: FlowEvent[] = Array.from({ length: 15 }, (_, index) => {

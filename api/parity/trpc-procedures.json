@@ -1,5 +1,49 @@
 [
   {
+    "path": "ai.admin.get",
+    "type": "query"
+  },
+  {
+    "path": "ai.admin.setProviders",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.admin.setSwitch",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.admin.testOllama",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.me.get",
+    "type": "query"
+  },
+  {
+    "path": "ai.me.reportDesktop",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.me.setPrefs",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.policies.delete",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.policies.list",
+    "type": "query"
+  },
+  {
+    "path": "ai.policies.upsert",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.status",
+    "type": "query"
+  },
+  {
     "path": "alerts.setWebhook",
     "type": "mutation"
   },

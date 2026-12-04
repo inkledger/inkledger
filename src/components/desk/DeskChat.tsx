@@ -9,6 +9,7 @@ import { ask, chatMarkdown, clearChat, stop, useDeskChat, type ChatMessage } fro
 import { describeCall, useCodeReach, type CodeReach } from "@/lib/desk/code";
 import type { AgentStep } from "@/lib/desk/agent";
 import { toastError } from "@/lib/errorText";
+import { useAi, useAiAllowed } from "@/hooks/useAi";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -41,6 +42,9 @@ type Props = {
  */
 export function DeskChat(props: Props) {
   const titleId = useId();
+  // The chat calls the model: nothing at all for an account whose AI policy hasn't it.
+  const allowed = useAiAllowed("deskChat");
+  if (!allowed) return null;
   if (props.docked)
     return (
       <aside
@@ -69,7 +73,7 @@ export function DeskChat(props: Props) {
 
 function ChatBody({ panes, focused, onClose, heading }: Props & { heading: (text: string) => ReactNode }) {
   const chat = useDeskChat();
-  const llm = trpc.notes.llm.useQuery(undefined, { staleTime: 60_000 });
+  const ai = useAi("deskChat");
   const shown = deskIssues({ panes });
   const shownIds = shown.map(paneId);
   const read = chat.context?.map(paneId) ?? null;
@@ -80,7 +84,7 @@ function ChatBody({ panes, focused, onClose, heading }: Props & { heading: (text
     if (changedAll && !chat.messages.some(m => m.status === "streaming")) clearChat();
   }, [changedAll, chat.messages]);
   const streaming = chat.messages.some(m => m.status === "streaming");
-  const off = chat.off || llm.data?.available === false;
+  const off = chat.off || (!ai.loading && !ai.available);
   const known = trpc.issues.all.useQuery(undefined, { enabled: false }).data;
   const titleOf = (key: string, connectionId: number) => known?.find(i => i.connectionId === connectionId && i.key === key)?.summary;
 
@@ -142,7 +146,7 @@ function ChatBody({ panes, focused, onClose, heading }: Props & { heading: (text
         </Button>
       </div>
 
-      {llm.isPending ? (
+      {ai.loading ? (
         <PageSpinner />
       ) : off ? (
         <EmptyState icon={Sparkles} title={t("pages.deskChat.offTitle")} message={t("pages.deskChat.offMessage")} className="my-auto" />

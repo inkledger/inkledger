@@ -1,4 +1,5 @@
 import {
+  ClipboardCopy,
   Code2,
   Eye,
   Heading3,
@@ -54,6 +55,7 @@ export function MarkdownToolbar({
   disabled,
   onTidy,
   tidying = false,
+  tidyByHand = false,
 }: {
   apply: (command: MarkdownCommand) => void;
   undo: () => void;
@@ -69,6 +71,8 @@ export function MarkdownToolbar({
   /** "Tidy up with AI": a copy of the note beside it (nothing changes until it is kept). */
   onTidy?: () => void;
   tidying?: boolean;
+  /** No model for this account: the same place opens the note's copy for another model (and its paste back). */
+  tidyByHand?: boolean;
 }) {
   return (
     <div
@@ -115,7 +119,19 @@ export function MarkdownToolbar({
       >
         <Redo2 />
       </Button>
-      {onTidy && (
+      {onTidy && (tidyByHand ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onMouseDown={event => event.preventDefault()}
+          onClick={onTidy}
+        >
+          <ClipboardCopy />
+          {t("pages.notes.ai.byHandTitle")}
+        </Button>
+      ) : (
         <Button
           type="button"
           variant="ghost"
@@ -128,7 +144,7 @@ export function MarkdownToolbar({
           <Sparkles />
           {tidying ? t("pages.notes.ai.tidying") : t("pages.notes.ai.tidy")}
         </Button>
-      )}
+      ))}
       <Button
         type="button"
         size="sm"

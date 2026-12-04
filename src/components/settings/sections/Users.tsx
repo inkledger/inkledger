@@ -4,7 +4,7 @@ import { QrCode } from "@/components/app/QrCode";
 import { lazy, Suspense, useState } from "react";
 import { Copy, Download, MoreHorizontal, Trash2, UserPlus } from "lucide-react";
 import { toast } from "sonner";
-import { INVITE_DAYS, OWNER_ONLY_PERMISSIONS, PERMISSIONS, SYSTEM_ROLES, type Permission, type SystemRole, DEFAULT_PERMISSIONS } from "@contracts/accounts";
+import { INVITE_DAYS, OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission, DEFAULT_PERMISSIONS } from "@contracts/accounts";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../api/router";
 import { trpc } from "@/lib/trpc";
@@ -31,6 +31,7 @@ import { loc } from "./store/format";
 import { surface } from "@/components/app/surface";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { RenameForm } from "@/components/settings/RenameForm";
+import { roleLabel } from "@/components/settings/roleLabel";
 
 /** Loaded only when an owner opens it. */
 const EraseUser = lazy(() => import("./EraseUser"));
@@ -40,19 +41,6 @@ type RoleView = inferRouterOutputs<AppRouter>["roles"]["list"][number];
 type TeamView = inferRouterOutputs<AppRouter>["teams"]["list"]["teams"][number];
 /** What the form edits: the role, the account's own grants beside it, its modules and teams. */
 type Access = { roleId: number | null; permissions: Permission[]; modules: string[]; teams: { teamId: number; lead: boolean }[] };
-
-const isSystemRole = (key: string): key is SystemRole => (SYSTEM_ROLES as readonly string[]).includes(key);
-
-const SYSTEM_ROLE_LABEL: Record<SystemRole, () => string> = {
-  owner: () => t("settings.users.roleName.owner"),
-  "it-admin": () => t("settings.users.roleName.it-admin"),
-  "team-lead": () => t("settings.users.roleName.team-lead"),
-  auditor: () => t("settings.users.roleName.auditor"),
-  member: () => t("settings.users.roleName.member"),
-};
-
-/** A role's name: the system ones translated, the server's own as named. */
-const roleLabel = (r: { key: string; name: string; system: boolean }) => (r.system && isSystemRole(r.key) ? SYSTEM_ROLE_LABEL[r.key]() : r.name);
 
 function roleHint(role: RoleView | undefined): string {
   if (!role) return t("settings.users.roleHint.none");

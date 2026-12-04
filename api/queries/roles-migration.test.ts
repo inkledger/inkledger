@@ -85,6 +85,19 @@ describe("0052 keeps every server's access as it was", () => {
       .filter((r) => (JSON.parse(r.permissions) as string[]).includes("viewOthersIssues"))
       .map((r) => r.key);
     expect(oversight).toEqual(["team-lead", "auditor"]);
+    // 0066: the AI features go to owners and IT admins with their policies seeded; members (and anyone before) don't get them.
+    const ai = (await client.query<{ key: string; permissions: string }>("SELECT key, permissions FROM roles ORDER BY id")).rows
+      .filter((r) => (JSON.parse(r.permissions) as string[]).includes("useAi"))
+      .map((r) => r.key);
+    expect(ai).toEqual(["owner", "it-admin"]);
+    expect(rows.every((r) => !r.permissions.includes("useAi"))).toBe(true);
+    const policies = (await client.query<{ key: string; modes: string; features: string; planning_trigger: string; user_id: number | null }>("SELECT r.key, p.modes, p.features, p.planning_trigger, p.user_id FROM ai_user_policies p JOIN roles r ON r.id = p.role_id ORDER BY r.id")).rows;
+    const local = { allowed: true, modes: ["localModel"] };
+    const off = { allowed: false, modes: [] };
+    expect(policies.map((p) => ({ ...p, modes: JSON.parse(p.modes) as unknown, features: JSON.parse(p.features) as unknown }))).toEqual(
+      ["owner", "it-admin"].map((key) => ({ key, modes: ["localModel"], features: { tidy: local, summary: local, idea: local, planner: local, deskChat: local, planning: off, chatAgent: off }, planning_trigger: "manual", user_id: null })),
+    );
+    expect((await client.query("SELECT 1 FROM ai_user_policies WHERE user_id IS NOT NULL")).rows).toEqual([]);
     await client.close();
   });
 });

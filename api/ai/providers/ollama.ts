@@ -9,6 +9,7 @@ import { z } from "zod";
 import { env } from "../../lib/env";
 import { isPrivateAddress } from "../../lib/security";
 import { checkedAnswer } from "../structured";
+import type { OllamaConfig } from "../settings";
 import { AiError, type AiMessage, type AiProvider, type AiToolCall, type AiToolDef, type AiWireMessage, type ChatOptions, type ChatPiece, type StreamOptions } from "../types";
 
 export type OllamaMessage = AiMessage;
@@ -17,6 +18,12 @@ export { AiError as OllamaError };
 
 /** Why the model isn't offered, or null when it is. */
 export type OllamaRefusal = "unset" | "public" | "unresolved";
+
+/** Where the model is and which ones answer (api/ai/settings.ts: the environment's, or an admin's over it). */
+export type OllamaEndpoint = Pick<OllamaConfig, "url" | "model" | "chatModel">;
+
+/** The environment's endpoint, read now (tests change env while running). */
+const envEndpoint = (): OllamaEndpoint => ({ url: env.ollamaUrl, model: env.ollamaModel, chatModel: env.ollamaChatModel });
 
 const isLoopback = (ip: string) => {
   const lower = ip.toLowerCase().replace(/^::ffff:/, "");
@@ -53,16 +60,16 @@ export async function ollamaRefusal(
  * One answer shaped by `schema` (sent as Ollama's `format`), validated before
  * it is returned; an invalid one is an error, never retried (D-2.4).
  */
-export async function chat<T>(schema: z.ZodType<T>, messages: AiMessage[], o: ChatOptions = {}): Promise<T> {
-  if (!env.ollamaUrl) throw new AiError("unreachable", "OLLAMA_URL is not set");
+export async function chat<T>(schema: z.ZodType<T>, messages: AiMessage[], o: ChatOptions = {}, at: OllamaEndpoint = envEndpoint()): Promise<T> {
+  if (!at.url) throw new AiError("unreachable", "OLLAMA_URL is not set");
   const timeout = AbortSignal.timeout(o.timeoutMs ?? 90_000);
   let res: Response;
   try {
-    res = await fetch(`${env.ollamaUrl}/api/chat`, {
+    res = await fetch(`${at.url}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: env.ollamaModel,
+        model: at.model,
         messages,
         format: z.toJSONSchema(schema),
         stream: false,
@@ -234,17 +241,17 @@ async function* chunksOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uin
  * OLLAMA_CHAT_MODEL): text pieces, or the tools it wants run. `timeoutMs` bounds the
  * whole answer; `signal` stops it (the client went away).
  */
-export async function* streamChatPieces(messages: AiWireMessage[], o: StreamOptions = {}): AsyncGenerator<ChatPiece> {
+export async function* streamChatPieces(messages: AiWireMessage[], o: StreamOptions = {}, at: OllamaEndpoint = envEndpoint()): AsyncGenerator<ChatPiece> {
   const timeout = AbortSignal.timeout(o.timeoutMs ?? 180_000);
   const signal = o.signal ? AbortSignal.any([timeout, o.signal]) : timeout;
-  if (!env.ollamaUrl) throw new AiError("unreachable", "OLLAMA_URL is not set");
+  if (!at.url) throw new AiError("unreachable", "OLLAMA_URL is not set");
   let res: Response;
   try {
-    res = await fetch(`${env.ollamaUrl}/api/chat`, {
+    res = await fetch(`${at.url}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: env.ollamaChatModel,
+        model: at.chatModel,
         messages,
         ...(o.tools?.length ? { tools: o.tools } : {}),
         stream: true,
@@ -279,18 +286,18 @@ const UNKNOWN_MS = 30_000;
  * `tools` among its capabilities. Unreachable or unknown: no (the chat then sends
  * extracts instead), asked again a little later.
  */
-export async function chatModelTools(): Promise<boolean> {
-  if (!env.ollamaUrl) return false;
-  const key = `${env.ollamaUrl} ${env.ollamaChatModel}`;
+export async function chatModelTools(at: OllamaEndpoint = envEndpoint()): Promise<boolean> {
+  if (!at.url) return false;
+  const key = `${at.url} ${at.chatModel}`;
   const known = toolSupport.get(key);
   if (known && known.until > Date.now()) return known.tools;
   let tools = false;
   let ok = false;
   try {
-    const res = await fetch(`${env.ollamaUrl}/api/show`, {
+    const res = await fetch(`${at.url}/api/show`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: env.ollamaChatModel }),
+      body: JSON.stringify({ model: at.chatModel }),
       redirect: "error",
       signal: AbortSignal.timeout(5_000),
     });
@@ -304,13 +311,13 @@ export async function chatModelTools(): Promise<boolean> {
   return tools;
 }
 
-/** Ollama as a provider of the AI layer: OLLAMA_MODEL for structured answers, OLLAMA_CHAT_MODEL for the chat. */
-export const ollamaProvider: AiProvider = {
-  id: "ollama",
-  get model() {
-    return env.ollamaModel;
-  },
-  chat,
-  streamChat: streamChatPieces,
-  tools: chatModelTools,
-};
+/** Ollama as a provider of the AI layer at `at`: its model for structured answers, its chat model for the chat. */
+export function ollamaProviderFor(at: OllamaEndpoint): AiProvider {
+  return {
+    id: "ollama",
+    model: at.model,
+    chat: (schema, messages, o) => chat(schema, messages, o, at),
+    streamChat: (messages, o) => streamChatPieces(messages, o, at),
+    tools: () => chatModelTools(at),
+  };
+}

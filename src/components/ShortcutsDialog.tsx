@@ -16,12 +16,14 @@ import { usePinboardSurfacesNow } from "@/hooks/usePinboardPanel";
 import { SectionLabel } from "@/components/app/PageHeader";
 import { t, useLocale } from "@/i18n";
 import { useRunningCommands } from "@/modules/commands";
+import { useAiAllowed } from "@/hooks/useAi";
 
 /** "?" help: every keyboard shortcut, grouped. */
 export function ShortcutsDialog() {
   const open = useShortcutsHelpOpen();
   const { board, menu, widget } = usePinboardSurfacesNow();
   const todos = useTodoSurfacesNow();
+  const askAi = useAiAllowed("deskChat");
   const lang = useLocale() === "it" ? "it" : "en";
   const modules = useRunningCommands().map(c => ({ keys: c.keys, label: c.label[lang], module: c.moduleName[lang] }));
   return (
@@ -34,7 +36,7 @@ export function ShortcutsDialog() {
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-5">
-          {shortcuts({ pinboard: board || menu || widget, todos: todos.widget || todos.menu, modules }).map(({ group, items }) => (
+          {shortcuts({ pinboard: board || menu || widget, todos: todos.widget || todos.menu, askAi, modules }).map(({ group, items }) => (
             <section key={group}>
               <SectionLabel as="h3" className="mb-2 px-0">
                 {group}

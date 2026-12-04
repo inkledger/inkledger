@@ -18,6 +18,7 @@ import { DEFAULT_ADMIN, PASSWORD_MIN_LENGTH, USERNAME_RE } from "@contracts/acco
 import { t } from "@contracts/i18n";
 import { record, recordSignIn } from "../lib/audit";
 import { ssoEnforced } from "../sso/store";
+import { aiAccessOf } from "../ai/registry";
 
 export { normalizeSiteUrl };
 
@@ -47,6 +48,8 @@ export async function publicUser(found: User) {
     scopedPermissions: scopedPermissionsOf(u),
     mustChangePassword: Boolean(u.mustChangePassword),
     email: u.email,
+    /** Per AI feature, whether the account may use it (useAi and its policy): a feature it may not use shows nothing */
+    ai: await aiAccessOf(u),
   };
 }
 

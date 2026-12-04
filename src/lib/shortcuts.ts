@@ -8,9 +8,9 @@ const ALT_SHIFT = MOD_KEY === "⌘" ? ["⌥", "⇧"] : ["Alt", "Shift"];
 
 /**
  * Every keyboard shortcut of the app (source for the "?" help dialog); "p" while the pinboard lives somewhere, "d" the TODO list,
- * and the running modules' commands (`modules`, labelled already) under each module's name.
+ * "a" while the account may use the Desk's chat, and the running modules' commands (`modules`, labelled already) under each module's name.
  */
-export function shortcuts({ pinboard = true, todos = true, modules = [] }: { pinboard?: boolean; todos?: boolean; modules?: readonly { keys: string; label: string; module: string }[] } = {}): {
+export function shortcuts({ pinboard = true, todos = true, askAi = true, modules = [] }: { pinboard?: boolean; todos?: boolean; askAi?: boolean; modules?: readonly { keys: string; label: string; module: string }[] } = {}): {
   group: string;
   items: { keys: string[]; label: string }[];
 }[] {
@@ -90,7 +90,7 @@ export function shortcuts({ pinboard = true, todos = true, modules = [] }: { pin
         { keys: [...ALT_SHIFT, "← ↑ → ↓"], label: t("ui.shortcuts.snapPane") },
         { keys: [t("ui.keys.space")], label: t("ui.shortcuts.movePane") },
         { keys: ["⇧", t("ui.keys.click")], label: t("ui.shortcuts.openBeside") },
-        { keys: ["a"], label: t("ui.shortcuts.askAi") },
+        ...(askAi ? [{ keys: ["a"], label: t("ui.shortcuts.askAi") }] : []),
       ],
     },
     ...(modules.length

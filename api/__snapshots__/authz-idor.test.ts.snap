@@ -2,6 +2,76 @@
 
 exports[`each system role reaches what its permissions hold > matches the checked-in allow/deny table 1`] = `
 {
+  "ai.admin.get": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.admin.setProviders": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.admin.setSwitch": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.admin.testOllama": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.me.get": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.me.reportDesktop": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.me.setPrefs": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.policies.delete": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.policies.list": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.policies.upsert": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "alerts.setWebhook": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -157,6 +227,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "team-lead": "deny",
   },
   "feedback.setStatus": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ideas.suggest": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",
@@ -338,6 +415,20 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "notes.summarize": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "notes.tidy": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "people.issues": {
     "auditor": "allow",
     "it-admin": "deny",
@@ -358,6 +449,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "member": "deny",
     "owner": "allow",
     "team-lead": "allow",
+  },
+  "planner.interpret": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
   },
   "roles.create": {
     "auditor": "deny",

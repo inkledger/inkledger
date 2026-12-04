@@ -10,6 +10,17 @@ type Out = inferRouterOutputs<AppRouter>;
 type Fits<A extends B, B> = [A, B];
 
 export type InputsStillAccepted = [
+  Fits<FrozenIn["ai.admin.get"], In["ai"]["admin"]["get"]>,
+  Fits<FrozenIn["ai.admin.setProviders"], In["ai"]["admin"]["setProviders"]>,
+  Fits<FrozenIn["ai.admin.setSwitch"], In["ai"]["admin"]["setSwitch"]>,
+  Fits<FrozenIn["ai.admin.testOllama"], In["ai"]["admin"]["testOllama"]>,
+  Fits<FrozenIn["ai.me.get"], In["ai"]["me"]["get"]>,
+  Fits<FrozenIn["ai.me.reportDesktop"], In["ai"]["me"]["reportDesktop"]>,
+  Fits<FrozenIn["ai.me.setPrefs"], In["ai"]["me"]["setPrefs"]>,
+  Fits<FrozenIn["ai.policies.delete"], In["ai"]["policies"]["delete"]>,
+  Fits<FrozenIn["ai.policies.list"], In["ai"]["policies"]["list"]>,
+  Fits<FrozenIn["ai.policies.upsert"], In["ai"]["policies"]["upsert"]>,
+  Fits<FrozenIn["ai.status"], In["ai"]["status"]>,
   Fits<FrozenIn["alerts.setWebhook"], In["alerts"]["setWebhook"]>,
   Fits<FrozenIn["alerts.summary"], In["alerts"]["summary"]>,
   Fits<FrozenIn["alerts.test"], In["alerts"]["test"]>,
@@ -463,6 +474,17 @@ export type InputsStillAccepted = [
 ];
 
 export type OutputsStillRead = [
+  Fits<Out["ai"]["admin"]["get"], FrozenOut["ai.admin.get"]>,
+  Fits<Out["ai"]["admin"]["setProviders"], FrozenOut["ai.admin.setProviders"]>,
+  Fits<Out["ai"]["admin"]["setSwitch"], FrozenOut["ai.admin.setSwitch"]>,
+  Fits<Out["ai"]["admin"]["testOllama"], FrozenOut["ai.admin.testOllama"]>,
+  Fits<Out["ai"]["me"]["get"], FrozenOut["ai.me.get"]>,
+  Fits<Out["ai"]["me"]["reportDesktop"], FrozenOut["ai.me.reportDesktop"]>,
+  Fits<Out["ai"]["me"]["setPrefs"], FrozenOut["ai.me.setPrefs"]>,
+  Fits<Out["ai"]["policies"]["delete"], FrozenOut["ai.policies.delete"]>,
+  Fits<Out["ai"]["policies"]["list"], FrozenOut["ai.policies.list"]>,
+  Fits<Out["ai"]["policies"]["upsert"], FrozenOut["ai.policies.upsert"]>,
+  Fits<Out["ai"]["status"], FrozenOut["ai.status"]>,
   Fits<Out["alerts"]["setWebhook"], FrozenOut["alerts.setWebhook"]>,
   Fits<Out["alerts"]["summary"], FrozenOut["alerts.summary"]>,
   Fits<Out["alerts"]["test"], FrozenOut["alerts.test"]>,

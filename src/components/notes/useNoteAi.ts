@@ -3,6 +3,7 @@ import type { NoteDocument } from "@contracts/notes";
 import { TIDY_MAX } from "@contracts/noteTidy";
 import { trpc } from "@/lib/trpc";
 import { toastError } from "@/lib/errorText";
+import { useAiAllowed } from "@/hooks/useAi";
 import type { NoteDocumentController } from "./useNoteDocument";
 
 type AiCopy = NonNullable<NoteDocument["ai"]>;
@@ -12,11 +13,13 @@ export type AiView = "original" | "ai";
  * "Tidy up with AI" on a note: the model's copy waits beside the text
  * (Original | AI); the text changes only when the copy is kept, and the
  * original stays in the history. Without a local model: the note is copied
- * for any model, and its answer pasted back.
+ * for any model, and its answer pasted back. An account whose AI policy has no
+ * note tidy never calls the model: only the copy and the paste back are there.
  */
 export function useNoteAi(controller: NoteDocumentController) {
   const utils = trpc.useUtils();
-  const llm = trpc.notes.llm.useQuery(undefined, { staleTime: 60_000 });
+  const allowed = useAiAllowed("tidy");
+  const llm = trpc.notes.llm.useQuery(undefined, { staleTime: 60_000, enabled: allowed });
   // The copy as the server last said (the note), or as an action here just left it.
   const [override, setOverride] = useState<{
     id: string;
@@ -38,6 +41,11 @@ export function useNoteAi(controller: NoteDocumentController) {
 
   const run = async () => {
     if (!id) return;
+    // Not theirs to use: the note for another model, never the model here.
+    if (!allowed) {
+      setByHand(true);
+      return;
+    }
     // The text as saved is what the model gets.
     await controller.flush();
     if (controller.getConflict()) return;
@@ -62,6 +70,8 @@ export function useNoteAi(controller: NoteDocumentController) {
     set,
     run,
     tidying: tidy.isPending,
+    /** Whether "Tidy" calls the model here (else it only opens the copy for another model). */
+    allowed,
     byHand,
     setByHand,
   };

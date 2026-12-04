@@ -10,6 +10,12 @@ export const server: Shape<typeof en> = {
   internal: {
     error: "Errore interno del server",
   },
+  ai: {
+    off: "L'AI è disattivata su questo server dall'amministratore.",
+    notAllowed: "Le tue impostazioni AI non lo comprendono: chiedi a un amministratore.",
+    policyInvalid: "Questa policy AI non è valida: ogni funzione può usare solo i modi che consente, tra quelli della policy.",
+    policyGone: "Quel ruolo, quella persona o quella policy AI non c'è più.",
+  },
   feedback: {
     notFound: "Questo feedback non c'è più, o non è tuo.",
     sharingOff: "Su questo server la condivisione con gli sviluppatori di inkledger è spenta: invialo senza spuntare la casella.",

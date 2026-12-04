@@ -6,8 +6,11 @@ process.env.DATABASE_URL = ":memory:";
 
 const q: typeof import("../queries/connection").q = async (text, ...params) => (await import("../queries/connection")).q(text, ...params);
 
-async function caller() {
-  const [{ id: userId }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES (?, ?, 1) RETURNING id", `u${Math.random()}`, "U");
+/** A member granted the AI features (useAi and a policy for the local model), unless `ai` is false. */
+async function caller(o: { ai?: boolean } = {}) {
+  const ai = o.ai ?? true;
+  const [{ id: userId }] = await q<{ id: number }>("INSERT INTO users (username, display_name, permissions, created_at) VALUES (?, ?, ?, 1) RETURNING id", `u${Math.random()}`, "U", ai ? '["useAi"]' : "[]");
+  if (ai) await q("INSERT INTO ai_user_policies (user_id, modes, features, updated_at) VALUES (?, '[\"localModel\"]', ?, 1)", userId, JSON.stringify(Object.fromEntries(["tidy", "summary", "idea", "planner", "deskChat"].map((f) => [f, { allowed: true, modes: ["localModel"] }]))));
   const { appRouter } = await import("../router");
   const { getDb } = await import("../queries/connection");
   const { users } = await import("@db/schema");
@@ -82,6 +85,22 @@ describe("notes: tidy up with AI", () => {
     // Someone else's note: not found.
     env.ollamaSimulator = "1";
     await expect((await caller()).c.notes.tidy({ id: note.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+});
+
+describe("notes: AI without useAi", () => {
+  it("tidy and the write-up are refused, the copy-only helpers stay, and llm says unavailable", async () => {
+    const { c } = await caller({ ai: false });
+    env.ollamaSimulator = "1";
+    const note = await c.notes.create({ title: "Mine", body: "text", notedOn: "2026-10-28" });
+    await expect(c.notes.tidy({ id: note.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const range = { fromDay: "2026-10-28", toDay: "2026-10-28", from: new Date(2026, 9, 28).toISOString(), to: new Date(2026, 9, 29).toISOString(), mode: "summary" as const };
+    await expect(c.notes.summarize(range)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await c.notes.llm()).toEqual({ available: false });
+    // Copy-only: no model called, open to everyone.
+    expect((await c.notes.diaryPrompt(range)).prompt).toContain("Mine");
+    expect((await c.notes.setAi({ id: note.id, markdown: "# By hand" })).ai?.body).toBe("# By hand");
+    expect((await c.notes.discardAi({ id: note.id })).ai).toBeNull();
   });
 });
 

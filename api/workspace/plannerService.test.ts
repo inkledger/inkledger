@@ -6,16 +6,20 @@ import { getWorkspace, markWorkspaceDiscovery, saveWorkspaceDraft } from "./serv
 import { generateFlowEvidence } from "./flowService";
 import { saveEvidence, setFlowConsent } from "./flowStore";
 import { generateWorkspaceSuggestions, interpretWorkspaceRequest, rankSuggestions, suppressPlannerSuggestion } from "./plannerService";
+import { env } from "../lib/env";
 // A local model "configured" whatever this machine's .env says (CI has none): only `chat` answers vary.
+// The provider is faked, the gate is real: the account holds useAi and a policy for the planner.
 const { chat } = vi.hoisted(() => ({ chat: vi.fn() }));
-vi.mock("../ai/registry", async importOriginal => ({ ...await importOriginal<typeof import("../ai/registry")>(), aiRefusal: vi.fn(async () => null), providerFor: vi.fn(() => ({ id: "ollama", model: "test", chat, streamChat: vi.fn(), tools: vi.fn(async () => false) })) }));
+vi.mock("../ai/providers/ollama", async importOriginal => ({ ...await importOriginal<typeof import("../ai/providers/ollama")>(), ollamaRefusal: vi.fn(async () => null), ollamaProviderFor: vi.fn(() => ({ id: "ollama", model: "test", chat, streamChat: vi.fn(), tools: vi.fn(async () => false) })) }));
 
 const scope: Scope = { surfaceId: "dashboard", deviceClass: "desktop" };
 
 describe("workspace planner service", () => {
   beforeEach(async () => {
     await resetDbForTests();
-    await q("INSERT INTO users(display_name,created_at) VALUES (?,?)", "First", Date.now());
+    env.ollamaSimulator = null;
+    await q("INSERT INTO users(display_name,permissions,created_at) VALUES (?,?,?)", "First", '["useAi"]', Date.now());
+    await q("INSERT INTO ai_user_policies (user_id, modes, features, updated_at) VALUES (1, '[\"localModel\"]', ?, 1)", JSON.stringify({ planner: { allowed: true, modes: ["localModel"] } }));
     vi.mocked(chat).mockReset();
     vi.mocked(chat).mockRejectedValue(new Error("local model unavailable"));
   });
@@ -210,6 +214,16 @@ describe("workspace planner service", () => {
       expect((await interpretWorkspaceRequest(1, scope, "Move statistics somewhere unknown")).status, JSON.stringify(output)).toBe("invalid");
     }
     expect((await getWorkspace(1, scope)).committedRevision).toBeNull();
+  });
+
+  it("without useAi: the model is never asked, suggestions stay deterministic and requests unavailable", async () => {
+    await q("UPDATE users SET permissions = '[]' WHERE id = 1");
+    vi.mocked(chat).mockResolvedValue({ candidateIds: ["candidate-1"] });
+    await seedEvidence();
+    const result = await generateWorkspaceSuggestions(1, scope, true);
+    expect(result.status === "ready" && result.ai).toBe("unavailable");
+    expect(await interpretWorkspaceRequest(1, scope, "Make statistics more prominent")).toEqual({ status: "unavailable" });
+    expect(chat).not.toHaveBeenCalled();
   });
 
   it("keeps manual editing available when request translation is unavailable", async () => {

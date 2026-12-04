@@ -1,0 +1,126 @@
+// Every control that calls a model draws only for an account whose AI policy has it
+// (docs/work/ai-layer.md §2); the helpers that call none (copy for a model, paste back) stay for all.
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+import { perFeature, type AiFeature, type AiStatus } from "@contracts/ai";
+import type { Permission } from "@contracts/accounts";
+import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
+
+const queries: Record<string, FakeQuery> = {};
+let allowed: AiFeature[] = [];
+let permissions: Permission[] = [];
+vi.mock("@/lib/trpc", () => ({ trpc: fakeTrpc(queries) }));
+vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, permissions, ai: { features: perFeature(f => allowed.includes(f)) } } }) }));
+vi.mock("@/lib/workspace/context", () => ({ useWorkspace: () => ({ scope: { kind: "user" }, workspace: { placements: [] } }) }));
+vi.stubGlobal("window", fakeWindow());
+
+const { NoteDiary } = await import("./notes/NoteDiary");
+const { MarkdownToolbar } = await import("./notes/MarkdownToolbar");
+const { DeskChat } = await import("./desk/DeskChat");
+const { default: PlannerPanel } = await import("./settings/sections/PlannerPanel");
+const { default: AiSection } = await import("./settings/sections/Ai");
+
+const ready = { payMode: "localModel" as const, provider: "ollama" as const, leavesNetwork: false };
+const status = (over: Partial<AiStatus["features"]> = {}): AiStatus => ({ features: { ...perFeature(() => ready), ...over } });
+const inRouter = (el: ReturnType<typeof createElement>) => renderToString(createElement(MemoryRouter, { initialEntries: ["/notes/diary"] }, el));
+const noop = () => {};
+
+beforeEach(() => {
+  for (const k of Object.keys(queries)) delete queries[k];
+  queries["ai.status"] = { data: status() };
+  allowed = [];
+  permissions = [];
+});
+
+describe("the diary", () => {
+  it("without the summary in the account's policy: no Write a report or timeline, Copy for model still there", () => {
+    const html = inRouter(createElement(NoteDiary));
+    expect(html).not.toContain("Write a report");
+    expect(html).not.toContain("Write a timeline");
+    expect(html).toContain("Copy for model");
+  });
+
+  it("with it and a model on: both, beside Copy for model", () => {
+    allowed = ["summary"];
+    const html = inRouter(createElement(NoteDiary));
+    expect(html).toContain("Write a report");
+    expect(html).toContain("Write a timeline");
+    expect(html).toContain("Copy for model");
+  });
+
+  it("with it but the model off: today's page, Copy for model only", () => {
+    allowed = ["summary"];
+    queries["ai.status"] = { data: status({ summary: { refusal: "off" } }) };
+    const html = inRouter(createElement(NoteDiary));
+    expect(html).not.toContain("Write a report");
+    expect(html).toContain("Copy for model");
+  });
+});
+
+describe("a note's toolbar", () => {
+  const toolbar = (tidyByHand: boolean) =>
+    renderToString(
+      createElement(MarkdownToolbar, { apply: noop, undo: noop, redo: noop, canUndo: false, canRedo: false, preview: false, togglePreview: noop, onSave: noop, saving: false, dirty: false, onTidy: noop, tidyByHand }),
+    );
+
+  it("an account without note tidy: no Tidy up with AI, the copy for another model in its place", () => {
+    const html = toolbar(true);
+    expect(html).not.toContain("Tidy up with AI");
+    expect(html).toContain("Tidy up with another model");
+  });
+
+  it("an account with it: Tidy up with AI", () => {
+    expect(toolbar(false)).toContain("Tidy up with AI");
+  });
+});
+
+describe("the Desk's chat", () => {
+  it("draws nothing for an account whose policy hasn't it", () => {
+    expect(renderToString(createElement(DeskChat, { panes: [], focused: null, docked: true, onClose: noop }))).toBe("");
+  });
+});
+
+describe("the layout planner", () => {
+  it("without the planner in the policy: plain suggestions only, no model's refinement nor request in words", () => {
+    const html = renderToString(createElement(PlannerPanel, { part: "suggest", draft: null, onPatch: () => Promise.resolve(false), onRestore: noop }));
+    expect(html).toContain("Suggest");
+    expect(html).not.toContain("Refine with local AI");
+    expect(html).not.toContain("Preview with local AI");
+  });
+
+  it("with it: both", () => {
+    allowed = ["planner"];
+    const html = renderToString(createElement(PlannerPanel, { part: "suggest", draft: null, onPatch: () => Promise.resolve(false), onRestore: noop }));
+    expect(html).toContain("Refine with local AI");
+    expect(html).toContain("Preview with local AI");
+  });
+});
+
+describe("Settings › AI", () => {
+  it("My AI: one plain line per feature, with the next step where it doesn't run", () => {
+    permissions = ["useAi"];
+    queries["ai.status"] = { data: status({ deskChat: { refusal: "notAllowed" }, planning: { refusal: "notAllowed" }, chatAgent: { refusal: "notAllowed" } }) };
+    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none" } };
+    const html = renderToString(createElement(AiSection));
+    expect(html).toContain("Note tidy — local model");
+    expect(html).toContain("Desk chat — not enabled: ask an administrator");
+    expect(html).toContain("Issue planning — not available yet");
+    // Not an administrator: neither the server's switch nor the policies.
+    expect(html).not.toContain("AI on this server");
+    expect(html).not.toContain("Policies");
+  });
+
+  it("an administrator without useAi: the switch and the local model, no My AI", () => {
+    permissions = ["manageServer"];
+    queries["ai.admin.get"] = {
+      data: { enabled: true, providers: { ollama: { enabled: true } }, effective: { ollama: { enabled: true, url: null, model: "m", chatModel: "c", allowPublic: false, refusal: "unset" } } },
+    };
+    const html = renderToString(createElement(AiSection));
+    expect(html).toContain("AI on this server");
+    expect(html).toContain("Local model (Ollama)");
+    expect(html).toContain("No address is set.");
+    expect(html).not.toContain("My AI");
+  });
+});
