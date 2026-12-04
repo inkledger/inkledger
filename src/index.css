@@ -1457,9 +1457,12 @@ html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
       0 0 2px hsl(var(--card)),
       0 0 5px hsl(var(--card) / 0.7);
   }
-  /* "Scenic" backdrop visibility: a lighter veil, so a firmer halo. */
+  /* "Scenic" backdrop visibility: a lighter veil, so firmer muted text (a dark ink in light, a light one in dark). */
   .group\/panel:has([data-backdrop-visibility="scenic"] [data-module-slot="dashboard-backdrop"]) > main {
     --muted-foreground: 16.3 7% 22%;
+  }
+  .dark .group\/panel:has([data-backdrop-visibility="scenic"] [data-module-slot="dashboard-backdrop"]) > main {
+    --muted-foreground: 16.3 5% 80%;
   }
   /* Dark scenes carry neon and lit windows: a wider halo there. */
   .dark .group\/panel:has([data-module-slot="dashboard-backdrop"]) > main .text-muted-foreground {

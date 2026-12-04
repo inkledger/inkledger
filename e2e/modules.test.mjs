@@ -397,6 +397,12 @@ test("backdrop visibility (Settings → Appearance) changes how much of the scen
     await page.reload();
     await page.getByTestId("module-scene").waitFor({ state: "attached" });
     assert.equal(await level(), "scenic", "saved for the user");
+    // Muted labels over a scenic backdrop keep a firm ink in both looks: dark in light, light in dark
+    // (the scenic rule once left a dark ink in the dark look, and labels all but vanished).
+    const mutedLightness = () => page.locator("main").evaluate(el => Number(getComputedStyle(el).getPropertyValue("--muted-foreground").trim().split(/\s+/)[2]?.replace("%", "")));
+    assert.ok((await mutedLightness()) < 40, "light: a dark muted ink");
+    await page.evaluate(() => document.documentElement.classList.add("dark"));
+    assert.ok((await mutedLightness()) > 60, "dark: a light muted ink");
   }));
 
 test("a module on the day timeline scrolls under the page header, never over it", () =>
