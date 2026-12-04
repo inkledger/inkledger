@@ -13,7 +13,7 @@ import { hotkeySequence } from "@/lib/hotkeySequence";
 import { errorText, toastError } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useAiAllowed } from "@/hooks/useAi";
+import { useAi } from "@/hooks/useAi";
 import { PageHeader } from "@/components/app/PageHeader";
 import { ErrorState, PageSpinner } from "@/components/app/States";
 import { Desk } from "@/components/desk/Desk";
@@ -69,7 +69,8 @@ export default function DeskPage() {
     if (liveRef.current) liveRef.current.textContent = text;
   };
   // The chat calls the model: no button, no "a" and no panel for an account whose AI policy hasn't it.
-  const chatAllowed = useAiAllowed("deskChat");
+  const chatAi = useAi("deskChat");
+  const chatAllowed = chatAi.allowed;
   const [chatOpen, setChatOpen] = useState(false);
   const chatButton = useRef<HTMLButtonElement>(null);
   // Read by the key handler below, registered once: never a stale answer.
@@ -245,7 +246,7 @@ export default function DeskPage() {
               {wide && <LayoutPicker count={issues.length} value={desk.preset} drawn={drawn} onChange={id => change(d => setPreset(d, id), { saveNow: true })} />}
               {wide && add("default")}
               {chatAllowed && (
-                <Button ref={chatButton} variant="outline" aria-expanded={chatOpen} title={t("pages.deskChat.openTitle")} onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}>
+                <Button ref={chatButton} variant="outline" aria-expanded={chatOpen} title={t(chatAi.leavesNetwork ? "pages.deskChat.openTitleCloud" : "pages.deskChat.openTitle")} onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}>
                   <Sparkles aria-hidden />
                   {t("pages.deskChat.open")}
                 </Button>

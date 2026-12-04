@@ -24,7 +24,7 @@ import { ownConnection } from "../providers/connections";
 import { fromMarkdown } from "../providers/core/richtext";
 import { agentCopy } from "../issues/agentCopy";
 import { toolCallsInText, withoutThinking } from "../ai/providers/ollama";
-import { aiFor, type AiChoice } from "../ai/registry";
+import { aiErrorText, aiFor, refusalText, type AiChoice } from "../ai/registry";
 import { AiError, type AiToolCall, type AiWireMessage } from "../ai/types";
 import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, type DeskChatCode } from "../ai/prompts/deskChat";
 import { pathsOf } from "../routers/projectPaths";
@@ -270,10 +270,7 @@ function toOllama(m: DeskChatWire): AiWireMessage {
   return { role: "user", content: m.content };
 }
 
-const failure = (e: unknown) =>
-  e instanceof AiError
-    ? t(e.kind === "slow" ? "server.ideas.llmSlow" : e.kind === "bad" ? "server.ideas.llmBad" : "server.ideas.llmUnreachable")
-    : t("server.ideas.llmUnreachable");
+const failure = (e: unknown) => (e instanceof AiError ? aiErrorText(e).message : t("server.ideas.llmUnreachable"));
 
 /** The context a question read, kept a short while for its tool rounds (the trackers asked once). */
 const contexts = new Map<string, { value: Awaited<ReturnType<typeof deskChatContext>>; until: number }>();
@@ -356,7 +353,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     c.header("X-Accel-Buffering", "no");
     const ai = await aiFor(user, "deskChat");
     if (!ai.ok && ai.refusal === "forbidden") return c.json({ error: t("server.auth.notAllowed") }, 403);
-    if (!ai.ok) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: t("server.ideas.llmOff") }) }));
+    if (!ai.ok) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: refusalText(ai.refusal) }) }));
     const provider = ai.provider;
     let context: Awaited<ReturnType<typeof deskChatContext>>;
     try {

@@ -44,6 +44,11 @@ async function seed() {
   // The off-site backup secret, beside its plain settings.
   await q("INSERT INTO server_settings (key, value, updated_at) VALUES ('backup.offsite', ?, 0)",
     JSON.stringify({ kind: "s3", bucket: "b", secret: sealedText(keys.OLD, "s3-secret", "backup:offsite") }));
+  // Claude API keys: a person's own (one sealed for someone else's scope: refused), and the organisation's.
+  await q("INSERT INTO ai_user_settings (user_id, sealed_key, key_last4, updated_at) VALUES (1, ?, 'k1k1', 0), (2, ?, 'k2k2', 0)",
+    sealedText(keys.OLD, "sk-ant-user-1", "ai:user:1"), sealedText(keys.NEW, "sk-ant-user-2", "ai:user:1"));
+  await q("INSERT INTO ai_org_keys (id, name, sealed_key, key_last4, created_at, updated_at) VALUES (40, 'Team', ?, 'kokk', 0, 0)",
+    sealedText(keys.SESSION, "sk-ant-org-40", "ai:org:40"));
 }
 
 describe("keys-status and reseal on values sealed with older keys", () => {
@@ -62,10 +67,12 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       "idea_files.data": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 0, SESSION_SECRET: 1, unreadable: 0 },
       "server_settings.alerts.webhook": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
       "server_settings.backup.offsite": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
+      "ai_user_settings.sealed_key": { total: 2, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 1 },
+      "ai_org_keys.sealed_key": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 0, SESSION_SECRET: 1, unreadable: 0 },
     });
-    expect(s.warnings.join("\n")).toMatch(/4 value\(s\) still open only with the key derived from SESSION_SECRET/);
-    expect(s.warnings.join("\n")).toMatch(/6 value\(s\) still need CREDENTIALS_KEY_OLD/);
-    expect(s.warnings.join("\n")).toMatch(/3 value\(s\) open with no configured key/);
+    expect(s.warnings.join("\n")).toMatch(/5 value\(s\) still open only with the key derived from SESSION_SECRET/);
+    expect(s.warnings.join("\n")).toMatch(/7 value\(s\) still need CREDENTIALS_KEY_OLD/);
+    expect(s.warnings.join("\n")).toMatch(/4 value\(s\) open with no configured key/);
   });
 
   it("a dry run counts what it would seal again and lists unreadable rows, writing nothing", async () => {
@@ -82,6 +89,8 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       { column: "idea_files.data", current: 0, resealed: 1, changed: 0, unreadable: [] },
       { column: "server_settings.alerts.webhook", current: 0, resealed: 1, changed: 0, unreadable: [] },
       { column: "server_settings.backup.offsite", current: 0, resealed: 1, changed: 0, unreadable: [] },
+      { column: "ai_user_settings.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [2] },
+      { column: "ai_org_keys.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [] },
     ]);
     expect(await q("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id")).toEqual(before);
   });
@@ -100,6 +109,8 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       ["idea_files.data", 1, []],
       ["server_settings.alerts.webhook", 1, []],
       ["server_settings.backup.offsite", 1, []],
+      ["ai_user_settings.sealed_key", 1, [2]],
+      ["ai_org_keys.sealed_key", 1, []],
     ]);
     const conns = await q<{ id: number; encrypted_secret: string; webhook_secret: string | null; status: string }>("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id");
     for (const c of conns.filter((c) => [1, 2, 3, 4, 7].includes(c.id))) expect(openSecret(c.encrypted_secret, c.id)).toEqual({ plain: `t${c.id}`, fresh: true });
@@ -119,11 +130,15 @@ describe("keys-status and reseal on values sealed with older keys", () => {
     const [offsite] = await q<{ value: string }>("SELECT value FROM server_settings WHERE key = 'backup.offsite'");
     const sealedOffsite = JSON.parse(offsite.value) as { kind: string; secret: string };
     expect([sealedOffsite.kind, openFor(sealedOffsite.secret, "backup:offsite")]).toEqual(["s3", "s3-secret"]);
+    const [own] = await q<{ sealed_key: string }>("SELECT sealed_key FROM ai_user_settings WHERE user_id = 1");
+    expect(openFor(own.sealed_key, "ai:user:1")).toBe("sk-ant-user-1");
+    const [org] = await q<{ sealed_key: string }>("SELECT sealed_key FROM ai_org_keys WHERE id = 40");
+    expect(openFor(org.sealed_key, "ai:org:40")).toBe("sk-ant-org-40");
 
     const s = await keysStatus(getDb());
     expect(s.columns.reduce((n, c) => n + c.CREDENTIALS_KEY_OLD + c.SESSION_SECRET, 0)).toBe(0);
     expect(s.warnings).toHaveLength(1);
-    expect(s.warnings[0]).toMatch(/3 value\(s\) open with no configured key/);
+    expect(s.warnings[0]).toMatch(/4 value\(s\) open with no configured key/);
     expect((await resealAll(getDb(), { apply: true })).columns.every((c) => c.resealed === 0)).toBe(true);
   });
 

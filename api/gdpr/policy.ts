@@ -151,7 +151,10 @@ export const USER_DATA: Record<string, TablePolicy> = {
   ai_analyses: { kind: "special", reason: "the AI analyses the person asked for (ai_analyses.json), shared with everyone who sees the issue; their waiting and running ones are cancelled with the account, requester and publisher set null" },
   ai_project_scopes: { kind: "global", reason: "the server's issue-planning scopes (their creator and editor set null with the account)" },
   ai_user_policies: { kind: "user", export: all },
-  ai_user_settings: { kind: "user", export: all },
+  ai_user_settings: { kind: "user", export: { omit: ["sealed_key"] } },
+  ai_usage_daily: { kind: "user", export: csv },
+  ai_org_key_users: { kind: "user", export: all },
+  ai_org_keys: { kind: "global", reason: "the organisation's Claude API keys (sealed; their creator set null with the account)" },
 };
 
 /** Columns whose name says they may hold a secret: an exported table must omit each one. */

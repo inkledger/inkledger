@@ -12,9 +12,12 @@ export type AiErrorKind = "bad" | "slow" | "unreachable" | "refused" | "auth" | 
 /** A model call that failed: its kind says it in words (askAi). */
 export class AiError extends Error {
   readonly kind: AiErrorKind;
-  constructor(kind: AiErrorKind, message: string) {
+  /** Who failed: its words differ (a local model, or Claude through the API). */
+  readonly provider: "local" | "claude";
+  constructor(kind: AiErrorKind, message: string, provider: "local" | "claude" = "local") {
     super(message);
     this.kind = kind;
+    this.provider = provider;
   }
 }
 
@@ -32,7 +35,12 @@ export type AiToolDef = { type: "function"; function: { name: string; descriptio
 /** A piece of a streamed answer: text, or the tools the model wants run. */
 export type ChatPiece = { text: string } | { toolCalls: AiToolCall[] };
 
+/** What a call used, as the provider counts it: units in (input, cache writes and reads) and out. */
+export type AiUsage = { inputUnits: number; outputUnits: number };
+
 export type ChatOptions = {
+  /** Told what the call used, once it is answered (metering: api/ai/usage.ts). */
+  onUsage?: (usage: AiUsage) => void;
   timeoutMs?: number;
   signal?: AbortSignal;
   /** Context window to ask for (tokens): the server default is small and cuts long inputs silently. */

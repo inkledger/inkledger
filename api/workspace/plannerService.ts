@@ -51,7 +51,7 @@ async function deterministicCandidates(userId: number, scope: Scope) {
   return { current, evidence, seeds };
 }
 
-const aiOutput = z.strictObject({ candidateIds: z.array(z.string().regex(/^candidate-\d+$/)).max(3) });
+export const aiOutput = z.strictObject({ candidateIds: z.array(z.string().regex(/^candidate-\d+$/)).max(3) });
 
 async function aiCandidates(userId: number, scope: Scope): Promise<CandidateSeed[] | null> {
   const { current, evidence, seeds } = await deterministicCandidates(userId, scope);
@@ -85,7 +85,7 @@ async function aiCandidates(userId: number, scope: Scope): Promise<CandidateSeed
   }
 }
 
-const requestOutput = z.discriminatedUnion("status", [
+export const requestOutput = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("clarify"), question: z.string().trim().min(1).max(300) }),
   z.strictObject({
     status: z.literal("ready"),

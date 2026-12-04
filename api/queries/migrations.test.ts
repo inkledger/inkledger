@@ -174,7 +174,7 @@ describe("legacy Jira connections (0047)", () => {
     // Bob's worklog stream already stands later, and his issue stream has its own record.
     await query("insert into connection_sync (connection_id, stream, checkpoint, last_ok_at, last_full_at) values ($1, 'worklogs', '150', 150, null), ($1, 'issues', null, 400, null)", [bobJira]);
     // 0047 again, and what came after it (the migrator runs only what is later than the last applied).
-    for (const t of ["ai_analyses", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}"`);
+    for (const t of ["ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}"`);
     await query('DROP TABLE "module_closure_claims"');
     await query('DROP TABLE "issue_closures"');
     await query('DROP FUNCTION "inkledger_issue_closed" CASCADE');
@@ -212,7 +212,7 @@ describe("migrations over a draft of 0010", () => {
     await up();
     // As a dev database left by the draft: the column there, the lease table and the final 0010 not.
     const w10 = journal.find(e => e.tag === "0010_write_claims")!.when;
-    for (const t of ["ai_analyses", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}"`);
+    for (const t of ["ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}"`);
     await query('DROP TABLE "timer_shares"');
     await query('DROP TABLE "timer_runs"');
     await query('DROP TABLE "work_day_overrides"');

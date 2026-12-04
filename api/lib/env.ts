@@ -101,6 +101,8 @@ export function serviceEnv(e: Record<string, string | undefined>) {
     ollamaChatModel: (e.OLLAMA_CHAT_MODEL ?? "").trim() || ollamaModel,
     /** Let OLLAMA_URL be a public address (otherwise loopback or private only) */
     ollamaAllowPublic: yes(e.OLLAMA_ALLOW_PUBLIC),
+    /** The Claude API (Messages and Models): only a test's stand-in ever sets CLAUDE_API_URL; never from Settings, so a key goes nowhere else */
+    claudeApiUrl: serviceUrl(e.CLAUDE_API_URL) ?? "https://api.anthropic.com",
     /** The forecast sidecar (Timestral); unset, the forecast isn't offered */
     forecastUrl: serviceUrl(e.FORECAST_URL),
     forecastModel: (e.FORECAST_MODEL ?? "").trim() || "Timestral-28M",

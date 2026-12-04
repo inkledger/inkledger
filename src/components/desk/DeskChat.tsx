@@ -9,7 +9,7 @@ import { ask, chatMarkdown, clearChat, stop, useDeskChat, type ChatMessage } fro
 import { describeCall, useCodeReach, type CodeReach } from "@/lib/desk/code";
 import type { AgentStep } from "@/lib/desk/agent";
 import { toastError } from "@/lib/errorText";
-import { useAi, useAiAllowed } from "@/hooks/useAi";
+import { useAi } from "@/hooks/useAi";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -43,8 +43,8 @@ type Props = {
 export function DeskChat(props: Props) {
   const titleId = useId();
   // The chat calls the model: nothing at all for an account whose AI policy hasn't it.
-  const allowed = useAiAllowed("deskChat");
-  if (!allowed) return null;
+  const ai = useAi("deskChat");
+  if (!ai.allowed) return null;
   if (props.docked)
     return (
       <aside
@@ -64,7 +64,7 @@ export function DeskChat(props: Props) {
   return (
     <Sheet open onOpenChange={open => !open && props.onClose()}>
       <SheetContent side="right" hideClose data-desk-chat className="w-full gap-0 p-0 sm:max-w-md">
-        <SheetDescription className="sr-only">{t("pages.deskChat.description")}</SheetDescription>
+        <SheetDescription className="sr-only">{t(ai.leavesNetwork ? "pages.deskChat.descriptionCloud" : "pages.deskChat.description")}</SheetDescription>
         <ChatBody {...props} heading={text => <SheetTitle className="truncate font-display text-body font-semibold">{text}</SheetTitle>} />
       </SheetContent>
     </Sheet>

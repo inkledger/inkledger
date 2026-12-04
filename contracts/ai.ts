@@ -34,8 +34,8 @@ export type PolicyPayMode = (typeof POLICY_PAY_MODES)[number];
 export const AI_REFUSALS = ["off", "forbidden", "notAllowed", "noCredential", "noProvider", "noDesktop", "noScope", "optedOut", "budget"] as const;
 export type AiRefusal = (typeof AI_REFUSALS)[number];
 
-/** Who serves a run: a local model, the simulator, or the person's own Claude Code (local mode). */
-export type ProviderId = "ollama" | "simulator" | "claudeCode";
+/** Who serves a run: a local model, the simulator, Claude through the API (a personal or the organisation's key), or the person's own Claude Code (local mode). */
+export type ProviderId = "ollama" | "simulator" | "claude" | "claudeCode";
 
 /**
  * The allowed combinations (§0), enforced when a policy is saved and again when a run is
@@ -99,7 +99,50 @@ export type AiAccess = { features: Record<AiFeature, boolean> };
 
 /** The Ollama settings an admin may set over the environment's (a field unset keeps the environment's). */
 export type OllamaSettings = { enabled: boolean; url?: string; model?: string; chatModel?: string };
-export type AiProvidersSettings = { ollama: OllamaSettings };
+
+/** The Claude models an admin may choose (the current generation; the default is the most capable Opus). */
+export const CLAUDE_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] as const;
+export type ClaudeModel = (typeof CLAUDE_MODELS)[number];
+/** How much the model thinks before it answers: its cost and its wait. */
+export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type ClaudeEffort = (typeof CLAUDE_EFFORTS)[number];
+/** Claude through the API: on or off (off until an admin turns it on), the model and its effort. */
+export type ClaudeSettings = { enabled: boolean; model: ClaudeModel; effort: ClaudeEffort };
+export const DEFAULT_CLAUDE: ClaudeSettings = { enabled: false, model: "claude-opus-5-5", effort: "medium" };
+/** What is stored; a server from before Claude has no `claude` (the default then). */
+export type AiProvidersSettings = { ollama: OllamaSettings; claude?: ClaudeSettings };
+
+/**
+ * The caps on what the organisation pays (its keys), null for none: runs per person a day, units
+ * (tokens in + out) per person a month, per organisation key a month, and in all a month. A person's
+ * own key and their own computer never count against them.
+ */
+export const AI_BUDGET_CAPS = ["runsPerUserDay", "unitsPerUserMonth", "unitsPerOrgKeyMonth", "orgUnitsMonth"] as const;
+export type AiBudgetCap = (typeof AI_BUDGET_CAPS)[number];
+export type AiBudgetCaps = Record<AiBudgetCap, number | null>;
+export const NO_CAPS: AiBudgetCaps = { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: null };
+
+/** Why a key didn't answer a test: refused (wrong, revoked), the API unreachable, or too many requests now. */
+export type AiKeyProblem = "auth" | "unreachable" | "rateLimited";
+export type AiKeyTest = { ok: true } | { ok: false; kind: AiKeyProblem };
+
+/** An organisation key as Settings › AI lists it (never the key: its last four characters). */
+export type AiOrgKeyView = {
+  id: number;
+  name: string;
+  last4: string;
+  monthlyUnitCap: number | null;
+  disabled: boolean;
+  verifiedAt: number | null;
+  createdAt: number;
+  /** The people it pays for. */
+  users: { id: number; label: string }[];
+  /** Units it paid this month. */
+  monthUnits: number;
+};
+
+/** What a person used this month, by who paid. */
+export type AiUsageSummary = { month: string; runs: number; byPayer: { paidBy: PayMode; runs: number; units: number }[] };
 
 /** Why a local model is refused (unset, a public address, a host that doesn't resolve), or unreachable when tested. */
 export type OllamaProblem = "unset" | "public" | "unresolved" | "unreachable";
@@ -108,7 +151,13 @@ export type OllamaProblem = "unset" | "public" | "unresolved" | "unreachable";
 export type AiAdminView = {
   enabled: boolean;
   providers: AiProvidersSettings;
-  effective: { ollama: { enabled: boolean; url: string | null; model: string; chatModel: string; allowPublic: boolean; refusal: OllamaProblem | null } };
+  effective: {
+    ollama: { enabled: boolean; url: string | null; model: string; chatModel: string; allowPublic: boolean; refusal: OllamaProblem | null };
+    claude: ClaudeSettings;
+  };
+  budgets: AiBudgetCaps;
+  /** What the organisation's keys paid this month, in all. */
+  orgMonthUnits: number;
 };
 
 /** ai.me.get: the caller's own AI settings and the policy in effect. */
@@ -118,4 +167,9 @@ export type AiMe = {
   localVersion: string | null;
   policy: AiPolicy | null;
   policySource: AiPolicySource;
+  /** The caller's own Claude API key: its last four characters and when it last answered a test. */
+  personalKey: { last4: string; verifiedAt: number | null } | null;
+  /** The organisation key assigned to the caller (issue planning only). */
+  orgKey: { name: string; disabled: boolean } | null;
+  usage: AiUsageSummary;
 };

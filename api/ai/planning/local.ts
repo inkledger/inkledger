@@ -15,6 +15,7 @@ import type { Account } from "../../queries/accounts";
 import { parseStringList } from "../../lib/json";
 import { agentCopy } from "../../issues/agentCopy";
 import { resolutionFor } from "../registry";
+import { recordUsage } from "../usage";
 import { planningMessages } from "./prompt";
 import { planningJsonSchema, planningResultSchema } from "./schema";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
@@ -299,6 +300,8 @@ export async function completeLocal(user: Account, o: LocalOutcome, now = Date.n
     .where(held(run))
     .returning();
   if (!ended) return { accepted: false, status: null };
+  // What the person's own Claude Code used, recorded (never against the organisation's caps).
+  await recordUsage({ userId: user.id, feature: "planning", provider: "claudeCode", paidBy: "localClaude", orgKeyId: null }, o.usage ? { inputUnits: o.usage.inputTokens, outputUnits: o.usage.outputTokens } : null, new Date(now));
   if (forbidden) console.warn(`[ai] run ${run.id}: the desktop reported a read the run's rules forbid; failed`);
   await tellViewers(ended);
   return { accepted: true, status: ended.status };

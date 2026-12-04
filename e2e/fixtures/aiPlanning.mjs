@@ -2,6 +2,8 @@
 // LONG project with long paths and house rules, a plan on LONG-1000 (its second version, long texts in
 // every part) and a run on LONG-1001 that ended without a plan, so the issue section and Settings › AI's
 // scopes and runs are drawn with dense content. No run under way: it would keep the page busy.
+// Batch 5 too: Claude on, Mario's own key and policy, two organisation keys with long names (one
+// turned off) and people on them, this month's use by every payer, and the organisation's caps.
 const BASE = "https://jira.example.it";
 
 const PLAN = {
@@ -44,4 +46,50 @@ export async function seedAiPlanning(db) {
   await run("LONG-1000", title, "done", 1, now - 9 * 86_400_000, { model: "claude-opus", result: JSON.stringify(PLAN) });
   await run("LONG-1000", title, "done", 2, now - 86_400_000, { model: "claude-opus", trigger: "assigned", result: JSON.stringify(PLAN) });
   await run("LONG-1001", "REST righe multiple per lotto", "failed", 1, now - 3_600_000, { error: "rootsUnavailable" });
+  await seedAiKeys(db, now);
+}
+
+const NOT = { allowed: false, modes: [] };
+const OWN_OR_LOCAL = { allowed: true, modes: ["personal", "localModel"] };
+
+/** Claude's keys and use (Settings › AI): never opened by the sweep, so the sealed values are stand-ins. */
+async function seedAiKeys(db, now) {
+  await db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.providers', ?, ?)", JSON.stringify({ ollama: { enabled: true }, claude: { enabled: true, model: "claude-opus-5-5", effort: "medium" } }), now);
+  await db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.budgets', ?, ?)", JSON.stringify({ runsPerUserDay: 40, unitsPerUserMonth: 2_500_000, unitsPerOrgKeyMonth: 12_000_000, orgUnitsMonth: 50_000_000 }), now);
+  // Mario's own policy: his key or the local model everywhere, issue planning on his Claude Code as the owner's.
+  await db.q(
+    "INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (1, ?, ?, 'manual', ?)",
+    JSON.stringify(["personal", "localClaude", "localModel"]),
+    JSON.stringify({ tidy: OWN_OR_LOCAL, summary: OWN_OR_LOCAL, idea: OWN_OR_LOCAL, planner: OWN_OR_LOCAL, deskChat: OWN_OR_LOCAL, planning: { allowed: true, modes: ["localClaude"] }, chatAgent: NOT }),
+    now,
+  );
+  await db.q(
+    "INSERT INTO ai_user_settings (user_id, sealed_key, key_last4, key_verified_at, updated_at) VALUES (1, 'stand-in', 'wxyz', ?, ?) ON CONFLICT (user_id) DO UPDATE SET sealed_key = 'stand-in', key_last4 = 'wxyz', key_verified_at = excluded.key_verified_at",
+    now,
+    now,
+  );
+  const [team] = await db.q(
+    "INSERT INTO ai_org_keys (name, sealed_key, key_last4, monthly_unit_cap, disabled, key_verified_at, created_by, created_at, updated_at) VALUES (?, 'stand-in', 'k7Qz', 8000000, false, ?, 1, ?, ?) RETURNING id",
+    "Squadra applicazioni mobili e integrazione magazzino con la contabilità generale",
+    now,
+    now,
+    now,
+  );
+  await db.q(
+    "INSERT INTO ai_org_keys (name, sealed_key, key_last4, monthly_unit_cap, disabled, key_verified_at, created_by, created_at, updated_at) VALUES ('Backend', 'stand-in', 'b4Rt', NULL, true, NULL, 1, ?, ?)",
+    now,
+    now,
+  );
+  await db.q("INSERT INTO ai_org_key_users (user_id, org_key_id) SELECT id, ? FROM users ORDER BY id LIMIT 6", team.id);
+  const d = new Date(now);
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const use = (feature, provider, paidBy, orgKeyId, runs, input, output) =>
+    db.q(
+      "INSERT INTO ai_usage_daily (day, user_id, feature, provider, paid_by, org_key_id, runs, input_units, output_units) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?)",
+      day, feature, provider, paidBy, orgKeyId, runs, input, output,
+    );
+  await use("planning", "claude", "org", team.id, 14, 3_840_000, 612_000);
+  await use("tidy", "claude", "personal", 0, 128, 1_204_500, 380_250);
+  await use("planning", "claudeCode", "localClaude", 0, 9, 2_100_000, 310_000);
+  await use("summary", "ollama", "localModel", 0, 31, 220_000, 64_000);
 }

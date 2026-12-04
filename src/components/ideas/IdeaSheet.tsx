@@ -13,7 +13,7 @@ import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { ErrorState, PageSpinner } from "@/components/app/States";
 import { EstimateChip } from "@/components/todo/TodoChips";
 import { toastError } from "@/lib/errorText";
-import { useAiAllowed } from "@/hooks/useAi";
+import { useAi } from "@/hooks/useAi";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
 import type { Idea } from "@/components/ideas/IdeaCard";
@@ -80,7 +80,8 @@ export function IdeaSheet({
 function IdeaFields({ idea, doc, onPromote, onDiscard, onDelete, markDirty }: { idea: Idea; doc: RichDoc; onPromote: () => void; onDiscard: () => void; onDelete: () => void; markDirty: (dirty: boolean) => void }) {
   const utils = trpc.useUtils();
   // Suggest calls the model: only for an account whose AI policy has it (the copy and download of the prompt stay for all).
-  const aiAllowed = useAiAllowed("idea");
+  const ideaAi = useAi("idea");
+  const aiAllowed = ideaAi.allowed;
   const llm = trpc.ideas.llm.useQuery(undefined, { staleTime: 5 * 60_000, enabled: aiAllowed });
   const suggestion = trpc.ideas.suggest.useQuery({ id: idea.id }, { enabled: false, retry: false, staleTime: Infinity, gcTime: 0 });
   const removeIdea = trpc.ideas.remove.useMutation({ onSettled: () => void utils.ideas.list.invalidate() });
@@ -310,7 +311,7 @@ function IdeaFields({ idea, doc, onPromote, onDiscard, onDelete, markDirty }: { 
       <div className="flex flex-wrap gap-2 border-t pt-4">
         {aiAllowed && llm.data?.available && (
           <Button variant="outline" size="sm" disabled={suggestion.isFetching} onClick={askSuggestion}>
-            {suggestion.isFetching ? t("pages.ideas.suggesting") : t("pages.ideas.suggest")}
+            {suggestion.isFetching ? t(ideaAi.leavesNetwork ? "pages.ideas.suggestingCloud" : "pages.ideas.suggesting") : t("pages.ideas.suggest")}
           </Button>
         )}
         {open && (

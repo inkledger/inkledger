@@ -50,6 +50,7 @@
     "db:check": "drizzle-kit check"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@hono/node-server": "^2.1.11",
     "@node-saml/node-saml": "5.2.0",
     "@radix-ui/react-context-menu": "2.4.1",

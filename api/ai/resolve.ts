@@ -6,15 +6,24 @@
 import { PAY_MODES_FOR, combinationAllowed, type AiFeature, type AiPolicy, type AiRefusal, type PayMode, type PolicyPayMode, type ProviderId } from "@contracts/ai";
 import type { OllamaRefusal } from "./providers/ollama";
 
-/** The server's side: the master switch, the local model (on, and refused or not), the simulator. */
+/**
+ * The server's side: the master switch, the local model (on, and refused or not), Claude through
+ * the API (on or off), whether a runner can run an agent for issue planning (batch 6), the simulator.
+ */
 export type AiState = {
   enabled: boolean;
   ollama: { enabled: boolean; refusal: OllamaRefusal | null };
+  claude: { enabled: boolean };
+  runner: boolean;
   simulator: boolean;
 };
 
-/** The person's side: the permission, the policy in effect (none: nothing allowed), and whether their desktop's Claude Code was ever seen (local mode). */
-export type AiPerson = { useAi: boolean; policy: AiPolicy | null; desktopSeen: boolean };
+/**
+ * The person's side: the permission, the policy in effect (none: nothing allowed), whether their
+ * desktop's Claude Code was ever seen (local mode), whether they have a key of their own, and
+ * whether an organisation key (on) is assigned to them.
+ */
+export type AiPerson = { useAi: boolean; policy: AiPolicy | null; desktopSeen: boolean; personalKey: boolean; orgKey: boolean };
 
 export type Resolution = { ok: true; payMode: PayMode; provider: ProviderId } | { ok: false; refusal: AiRefusal };
 
@@ -35,19 +44,25 @@ export const featureGranted = (person: AiPerson, feature: AiFeature): boolean =>
 const refused = (refusal: AiRefusal): Resolution => ({ ok: false, refusal });
 
 /**
- * 5. Issue planning: a personal key, then the organisation's (batch 5), then the person's own
- * Claude Code once their desktop has been seen. Nothing is chosen that no one could run: a
- * local mode never seen is noDesktop.
+ * 5. Issue planning: a personal key, then the organisation's — both run as an agent on the runner,
+ * so only with Claude on and a runner there — then the person's own Claude Code once their desktop
+ * has been seen. Nothing is chosen that no one could run: a way with its key but nothing to run it
+ * is skipped (the person's desktop may still serve); a local mode never seen is noDesktop.
  */
-function planningMode(modes: readonly PolicyPayMode[], person: AiPerson): Resolution {
+function planningMode(modes: readonly PolicyPayMode[], person: AiPerson, state: AiState): Resolution {
+  const api = state.claude.enabled && state.runner;
+  const personal = modes.includes("personal") && person.personalKey;
+  const org = modes.includes("org") && person.orgKey;
+  if (api && personal) return { ok: true, payMode: "personal", provider: "claude" };
+  if (api && org) return { ok: true, payMode: "org", provider: "claude" };
   if (modes.includes("localClaude")) return person.desktopSeen ? { ok: true, payMode: "localClaude", provider: "claudeCode" } : refused("noDesktop");
-  return refused("noCredential");
+  return refused(personal || org ? (state.claude.enabled ? "noProvider" : "off") : "noCredential");
 }
 
 export function resolveAi(feature: AiFeature, person: AiPerson, state: AiState): Resolution {
   const local = servedLocally(feature);
-  // 1. Turned off by the administrator: everything, or the one provider that serves it (Ollama, until batch 5 adds Claude).
-  if (!state.enabled || (local && !state.ollama.enabled)) return refused("off");
+  // 1. Turned off by the administrator: everything, or every provider that could serve it (the local model and Claude).
+  if (!state.enabled || (local && !state.ollama.enabled && !state.claude.enabled)) return refused("off");
   // 2. The permission.
   if (!person.useAi) return refused("forbidden");
   // 3. The policy.
@@ -57,8 +72,10 @@ export function resolveAi(feature: AiFeature, person: AiPerson, state: AiState):
   if (feature === "chatAgent") return refused("noProvider");
   // 4. The simulator (tests, demos) stands in for every provider.
   if (state.simulator) return { ok: true, payMode: "simulator", provider: "simulator" };
-  if (!local) return planningMode(modes, person);
-  // 6. The local model when granted and allowed here; a personal key (batch 5) isn't there yet. Never the organisation's key.
-  if (modes.includes("localModel")) return state.ollama.refusal === null ? { ok: true, payMode: "localModel", provider: "ollama" } : refused("noProvider");
-  return refused("noCredential");
+  if (!local) return planningMode(modes, person, state);
+  // 6. The person's own key with Claude on, then the local model when granted, on and allowed here. Never the organisation's key.
+  if (modes.includes("personal") && state.claude.enabled && person.personalKey) return { ok: true, payMode: "personal", provider: "claude" };
+  if (modes.includes("localModel") && state.ollama.enabled) return state.ollama.refusal === null ? { ok: true, payMode: "localModel", provider: "ollama" } : refused("noProvider");
+  // What is missing: the person's key (Claude on, a key allowed), else every way granted is off.
+  return refused(modes.includes("personal") && state.claude.enabled ? "noCredential" : "off");
 }

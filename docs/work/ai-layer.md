@@ -8,7 +8,7 @@
 - [x] 2. Gate (useAi, policies, kill switch, client gating)
 - [x] 3. Planning core (3a server 4f08d443, 3b client)
 - [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
-- [ ] 5. Claude API, keys, budgets
+- [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
 - [ ] 6. Runner
 - [ ] 7. Data sources
 - [ ] 8. Publish to Jira + docs
@@ -44,6 +44,15 @@
 | `PROVIDERS_READ_ONLY=1 node --test` ai-local (new, stubbed desktop), ai-planning, ai-gate, a11y, desk-chat, issue-copy | batch 4 final | 21/21 ok |
 | `PROVIDERS_READ_ONLY=1 node --test` geometry, layout-overflow, outlook-addin, visual-sweep | batch 4 final | 27/27 ok |
 | review follow-up: job/outcome contract fixtures read by Rust and vitest; desktop-only (`native_info.desktop`); an older app is said quietly; a job the app refuses ends as failed/cliFailed at once | batch 4 follow-up | cargo test --lib 65 ok, clippy 0 warnings, fmt ok; pnpm lint/test ok (5136); e2e ai-local 5/5, Tauri-stubbed files (modules-framed, same-key, desk-chat, regressions) 103/103 |
+| `vitest run api/ai` (resolve generator >1M cases, claude 11, claudeSchemas 5, keys 10), sealedValues, gdpr, authz-idor, audit-coverage, migrations | batch 5 | ok (snapshots: additive only) |
+| `pnpm check` → `pnpm parity:update` (new procedures + fields on ai.* only) → `pnpm lint` | batch 5 | ok |
+| `pnpm test` | batch 5 | 418 files / 5184 tests ok |
+| `pnpm build && pnpm test:smoke`; SDK absent from dist/public | batch 5 | ok |
+| `PROVIDERS_READ_ONLY=1 node --test` ai-claude (new: wrong/right personal key, tidy through the simulator, usage, org key added; no key in the DB in the clear or in the audit) | batch 5 | 1/1 ok |
+| geometry (6 looks) with the batch-5 fixture (Claude on, long org key names, usage by every payer, caps) | batch 5 | 6/6 ok |
+| visual sweep SWEEP=full (6 looks × 2 densities × 4 widths; new pages: org keys, budgets, new-key and assign dialogs) | batch 5 | 6/6 ok |
+| layout-overflow (now with /settings/ai) | batch 5 | found 3 px at 320 px (Claude's model select widened its grid's auto track); fixed with `minmax(0,1fr)` tracks across AiKeys.tsx; 10/10 ok, reduced sweep re-run ok |
+| e2e ai-gate, ai-planning, ai-local, ai-claude, desk-chat, notes-diary, notes, ideas, a11y | batch 5 | all ok |
 | `~/.claude` before/after listing of a real run | batch 4 | not repeated after the smoke (runs use `--no-session-persistence`); to check again in the pilot |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
@@ -81,9 +90,20 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - `complete` re-checks observed reads (`forbiddenRead`) against the run's roots and deny globs: a done outcome with a forbidden read is stored failed/denyViolation; `filesRead` comes from the observed reads (bare paths with one folder, `label/path` with several).
 - Never blocking: unassigned cancels the requester's waiting automatic runs; a new assignee's trigger supersedes; an unclaimed desktop run expires after 72 h.
 
+## Batch 5 plan and design notes (2026-12-04)
+- 5a server, 5b client (as 3a/3b). No live key: the adapter is verified against a strict HTTP simulator of the Messages API (`api/testing/claudeSim.ts`, test-only, its URL env-only via `CLAUDE_API_URL`; e2e imports it directly), built from the claude-api skill docs; a live-key check stays a follow-up.
+- SDK `@anthropic-ai/sdk` 1.16.0. Client always built with the key passed explicitly, `authToken: null`, a pinned `baseURL` (api.anthropic.com, or `CLAUDE_API_URL` in tests), `fetch` through `globalThis.fetch` (egress log), `maxRetries: 0`, explicit timeout, `openTelemetry: false`, `logLevel: "off"`: nothing from the process environment (ANTHROPIC_*, an `ant` profile) is ever used.
+- Model `claude-opus-5-5` by default (admin may pick Sonnet 5.5 / Haiku 5.5), thinking omitted (adaptive, always on), effort explicit (admin setting, default `medium`), server-side refusal fallbacks `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`). Structured answers: `beta.messages.create` (not `parse`, which threw before a refusal could be read) + `betaZodOutputFormat`, stop reason read first, then `checkedAnswer`. A schema whose root is not an object (the layout planner's request union) is asked as `{ answer: <schema> }` and unwrapped; every feature's schema goes through the simulator in `claudeSchemas.test.ts`. Stop reasons: refusal → refused, max_tokens → bad. Errors mapped from the SDK's typed classes. `response.model` is the provenance model.
+- Desk chat tool rounds: earlier rounds go back as text (what was asked, then the results as data in a user turn), never as tool_use blocks, so no thinking block has to travel with them and the tools offered may change between rounds; the round in progress gets Claude's tool_use answer mapped to the Desk's tool calls.
+- Resolution: off when no granted provider is enabled; local features: personal (key set, Claude on) before localModel; planning: personal/org need the runner (batch 6) and are skipped, so localClaude still serves. Org never for non-planning.
+- Usage: `ai_usage_daily` (per day, user, feature, provider, paid_by, org key) recorded for personal and desktop runs; caps (runs/user/day, units/user/month, units/org key/month, org total/month; policy overrides) enforced for org runs only (reserve under `pg_advisory_xact_lock`, settle, refund) — personal and local spend never count against org caps. Org runs start in batch 6.
+- Metrics (`aiRuns`, `aiUnits`, queue gauge) and the `ai_key_auth` / `ai_runner_down` alerts move to batch 6, where org runs start: before it nothing runs on an org key.
+- Keys: personal key sealed in `ai_user_settings.sealed_key` (scope `ai:user:<id>`), org keys in `ai_org_keys` (`ai:org:<id>`) assigned one per user (`ai_org_key_users`); tested with the Models API before sealing; audit holds last4 only.
+
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.
-- Batch 5: Claude API adapter (HTTP simulator, no live key yet), personal keys, org keys + assignment, budgets/usage, metrics/alerts.
+- Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
+- Batch 6: runner, repositories + SSH keys, Agent SDK run, org-run metering (reserve/settle), metrics and alerts, deploy.
 
 ---
 

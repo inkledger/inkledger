@@ -198,6 +198,8 @@ beforeAll(async () => {
   globals.set("teams", await one("INSERT INTO teams (name, created_at) VALUES ('Team', 1) RETURNING *"));
   globals.set("roles", await one("SELECT * FROM roles WHERE key = 'auditor'"));
   globals.set("identity_providers", await one("INSERT INTO identity_providers (kind, name, created_at) VALUES ('oidc', 'IdP', 1) RETURNING *"));
+  // The organisation's Claude key (the server's) that people are assigned to.
+  globals.set("ai_org_keys", await one("INSERT INTO ai_org_keys (name, sealed_key, key_last4, created_by, created_at, updated_at) VALUES ('Team', 'sealed-org-key', 'abcd', ?, 1, 1) RETURNING *", rootId));
   // A chat Ann and Bob are both in (shared: no one's own), with a line of the owner's they react to.
   globals.set("chat_threads", await one("INSERT INTO chat_threads (created_by, tracker_type, tracker_base, issue_remote_id, issue_key, created_at, last_message_at) VALUES (?, 'jira', 'https://jira.example', '1', 'APP-1', 1, 1) RETURNING *", rootId));
   globals.set("chat_messages", await one("INSERT INTO chat_messages (thread_id, author_id, body, created_at) VALUES (?, ?, 'hello', 1) RETURNING *", globals.get("chat_threads")!.id, rootId));

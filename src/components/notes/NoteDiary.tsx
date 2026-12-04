@@ -261,7 +261,7 @@ export function NoteDiary() {
         </DropdownMenu>
         {writing && (
           <p role="status" className="text-caption text-muted-foreground">
-            {t("pages.notes.diary.writing")}
+            {t(summaryAi.leavesNetwork ? "pages.notes.diary.writingCloud" : "pages.notes.diary.writing")}
           </p>
         )}
       </div>

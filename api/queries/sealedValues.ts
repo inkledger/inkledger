@@ -4,7 +4,7 @@
 // only lands when the value is still the one read (the running server may
 // refresh a mailbox sign-in meanwhile).
 import { and, asc, eq, isNotNull } from "drizzle-orm";
-import { connections, ideaFiles, mailAccounts, mailCopies, serverSettings } from "@db/schema";
+import { aiOrgKeys, aiUserSettings, connections, ideaFiles, mailAccounts, mailCopies, serverSettings } from "@db/schema";
 import {
   keyOfBytes,
   keyOfSealed,
@@ -80,6 +80,39 @@ const mailAccountSecret: Column<string> = {
         .set({ secret: sealFor(openFor(v, mailScope(id)), mailScope(id)) })
         .where(and(eq(mailAccounts.userId, id), eq(mailAccounts.secret, v)))
         .returning({ id: mailAccounts.userId })
+    ).length > 0,
+};
+
+/** A Claude API key: a person's own (scope ai:user:<id>, api/ai/keys.ts). */
+const aiUserKey: Column<string> = {
+  name: "ai_user_settings.sealed_key",
+  ids: async (db) =>
+    (await db.select({ id: aiUserSettings.userId }).from(aiUserSettings).where(isNotNull(aiUserSettings.sealedKey)).orderBy(asc(aiUserSettings.userId))).map((r) => r.id),
+  read: async (db, id) => (await db.select({ v: aiUserSettings.sealedKey }).from(aiUserSettings).where(eq(aiUserSettings.userId, id)))[0]?.v || null,
+  check: (v, id) => keyOfSealed(v, `ai:user:${id}`),
+  reseal: async (db, id, v) =>
+    (
+      await db
+        .update(aiUserSettings)
+        .set({ sealedKey: sealFor(openFor(v, `ai:user:${id}`), `ai:user:${id}`) })
+        .where(and(eq(aiUserSettings.userId, id), eq(aiUserSettings.sealedKey, v)))
+        .returning({ id: aiUserSettings.userId })
+    ).length > 0,
+};
+
+/** A Claude API key: the organisation's (scope ai:org:<id>). */
+const aiOrgKey: Column<string> = {
+  name: "ai_org_keys.sealed_key",
+  ids: async (db) => (await db.select({ id: aiOrgKeys.id }).from(aiOrgKeys).orderBy(asc(aiOrgKeys.id))).map((r) => r.id),
+  read: async (db, id) => (await db.select({ v: aiOrgKeys.sealedKey }).from(aiOrgKeys).where(eq(aiOrgKeys.id, id)))[0]?.v || null,
+  check: (v, id) => keyOfSealed(v, `ai:org:${id}`),
+  reseal: async (db, id, v) =>
+    (
+      await db
+        .update(aiOrgKeys)
+        .set({ sealedKey: sealFor(openFor(v, `ai:org:${id}`), `ai:org:${id}`) })
+        .where(and(eq(aiOrgKeys.id, id), eq(aiOrgKeys.sealedKey, v)))
+        .returning({ id: aiOrgKeys.id })
     ).length > 0,
 };
 
@@ -215,7 +248,7 @@ const erased = <P>(col: Column<P>): Sealed => ({
 });
 
 /** Every sealed column (a new one is added here, or keys-status and reseal miss it). */
-const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret)];
+const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret), erased(aiUserKey), erased(aiOrgKey)];
 
 export type ColumnKeys = { column: string; total: number; unreadable: number } & Record<KeyName, number>;
 

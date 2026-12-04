@@ -9,8 +9,20 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.admin.setBudgets": {
+    "kept": [
+      "orgUnitsMonth",
+      "runsPerUserDay",
+      "unitsPerOrgKeyMonth",
+      "unitsPerUserMonth",
+    ],
+    "redacted": 17,
+  },
   "ai.admin.setProviders": {
     "kept": [
+      "claudeEffort",
+      "claudeEnabled",
+      "claudeModel",
       "ollamaChatModel",
       "ollamaEnabled",
       "ollamaModel",
@@ -32,9 +44,74 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.me.removeKey": {
+    "kept": [
+      "last4",
+      "removed",
+    ],
+    "redacted": 17,
+  },
+  "ai.me.setKey": {
+    "kept": [
+      "kind",
+      "last4",
+    ],
+    "redacted": 17,
+  },
   "ai.me.setPrefs": {
     "kept": [
       "autoPlanOptOut",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.assign": {
+    "kept": [
+      "name",
+      "userIds",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.create": {
+    "kept": [
+      "kind",
+      "last4",
+      "monthlyUnitCap",
+      "name",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.delete": {
+    "kept": [
+      "last4",
+      "name",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.rotate": {
+    "kept": [
+      "kind",
+      "last4",
+      "name",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.test": {
+    "kept": [
+      "kind",
+      "last4",
+      "name",
+      "ok",
+    ],
+    "redacted": 17,
+  },
+  "ai.orgKeys.update": {
+    "kept": [
+      "disabled",
+      "monthlyUnitCap",
+      "name",
+      "stoppedRuns",
     ],
     "redacted": 17,
   },

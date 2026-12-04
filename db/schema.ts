@@ -2838,10 +2838,85 @@ export const aiUserSettings = pgTable("ai_user_settings", {
   autoPlanOptOut: boolean("auto_plan_opt_out").notNull().default(false),
   localSeenAt: ms("local_seen_at"),
   localVersion: text("local_version"),
+  /** The person's own Claude API key, sealed (scope ai:user:<id>); null: none */
+  sealedKey: text("sealed_key"),
+  /** Its last four characters, all that is ever shown */
+  keyLast4: text("key_last4"),
+  /** When the key last answered a test */
+  keyVerifiedAt: ms("key_verified_at"),
   updatedAt: ms("updated_at")
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+/** An organisation's Claude API key (docs/work/ai-layer.md §2): named, issue planning only, assigned one per person. */
+export const aiOrgKeys = pgTable(
+  "ai_org_keys",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    /** The key, sealed (scope ai:org:<id>) */
+    sealedKey: text("sealed_key").notNull(),
+    keyLast4: text("key_last4").notNull(),
+    /** Most units (tokens in + out) a month; null: the server's cap only */
+    monthlyUnitCap: bigint("monthly_unit_cap", { mode: "number" }),
+    disabled: boolean("disabled").notNull().default(false),
+    keyVerifiedAt: ms("key_verified_at"),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("uq_ai_org_keys_name").on(t.name), index("idx_ai_org_keys_created_by").on(t.createdBy)],
+);
+
+/** Who an organisation key pays for: one key per person. */
+export const aiOrgKeyUsers = pgTable(
+  "ai_org_key_users",
+  {
+    userId: integer("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    orgKeyId: integer("org_key_id")
+      .notNull()
+      .references(() => aiOrgKeys.id, { onDelete: "cascade" }),
+  },
+  (t) => [index("idx_ai_org_key_users_key").on(t.orgKeyId)],
+);
+
+/**
+ * What AI used, per day, person, feature, provider and payer (docs/work/ai-layer.md §1): runs and
+ * units (tokens in, out, and held for runs under way). Org runs are checked against the caps here.
+ */
+export const aiUsageDaily = pgTable(
+  "ai_usage_daily",
+  {
+    id: serial("id").primaryKey(),
+    /** The local day, YYYY-MM-DD */
+    day: text("day").notNull(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    feature: text("feature").notNull(),
+    provider: text("provider").notNull(),
+    /** The PayMode that paid */
+    paidBy: text("paid_by").notNull(),
+    /** The organisation key that paid (paid_by "org"); 0 for none, so the row stays unique */
+    orgKeyId: integer("org_key_id").notNull().default(0),
+    runs: integer("runs").notNull().default(0),
+    inputUnits: bigint("input_units", { mode: "number" }).notNull().default(0),
+    outputUnits: bigint("output_units", { mode: "number" }).notNull().default(0),
+    reservedUnits: bigint("reserved_units", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex("uq_ai_usage_daily").on(t.day, t.userId, t.feature, t.provider, t.paidBy, t.orgKeyId),
+    index("idx_ai_usage_daily_user").on(t.userId),
+    index("idx_ai_usage_daily_key").on(t.orgKeyId, t.day),
+  ],
+);
 
 
 /**
@@ -2918,7 +2993,7 @@ export const aiAnalyses = pgTable(
     provider: text("provider"),
     model: text("model"),
     /** The organisation's key that paid (batch 5) */
-    orgKeyId: integer("org_key_id"),
+    orgKeyId: integer("org_key_id").references(() => aiOrgKeys.id, { onDelete: "set null" }),
     scopeId: integer("scope_id").references(() => aiProjectScopes.id, { onDelete: "set null" }),
     /** The never-read globs in force for the run (JSON array) and their hash */
     denyGlobs: text("deny_globs").notNull().default("[]"),
@@ -2959,6 +3034,7 @@ export const aiAnalyses = pgTable(
     index("idx_ai_analyses_scope").on(t.scopeId),
     index("idx_ai_analyses_parent").on(t.parentId),
     index("idx_ai_analyses_published_by").on(t.publishedBy),
+    index("idx_ai_analyses_org_key").on(t.orgKeyId),
   ],
 );
 

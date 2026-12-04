@@ -102,7 +102,7 @@ describe("Settings › AI", () => {
   it("My AI: one plain line per feature, with the next step where it doesn't run", () => {
     permissions = ["useAi"];
     queries["ai.status"] = { data: status({ deskChat: { refusal: "notAllowed" }, planning: { refusal: "notAllowed" }, chatAgent: { refusal: "notAllowed" } }) };
-    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none" } };
+    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none", personalKey: null, orgKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } } };
     const html = renderToString(createElement(AiSection));
     expect(html).toContain("Note tidy — local model");
     expect(html).toContain("Desk chat — not enabled: ask an administrator");
@@ -116,7 +116,7 @@ describe("Settings › AI", () => {
 
   it("issue planning in words: run by the simulator, or waiting for the desktop app", () => {
     permissions = ["useAi"];
-    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none" } };
+    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none", personalKey: null, orgKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } } };
     queries["ai.status"] = { data: status({ planning: { payMode: "simulator", provider: "simulator", leavesNetwork: false } }) };
     expect(renderToString(createElement(AiSection))).toContain("Issue planning — simulator (tests)");
     queries["ai.status"] = { data: status({ planning: { payMode: "localClaude", provider: "claudeCode", leavesNetwork: true } }) };
@@ -128,7 +128,7 @@ describe("Settings › AI", () => {
   it("an administrator without useAi: the switch and the local model, no My AI", () => {
     permissions = ["manageServer"];
     queries["ai.admin.get"] = {
-      data: { enabled: true, providers: { ollama: { enabled: true } }, effective: { ollama: { enabled: true, url: null, model: "m", chatModel: "c", allowPublic: false, refusal: "unset" } } },
+      data: { enabled: true, providers: { ollama: { enabled: true } }, effective: { ollama: { enabled: true, url: null, model: "m", chatModel: "c", allowPublic: false, refusal: "unset" }, claude: { enabled: false, model: "claude-opus-5-5", effort: "medium" } }, budgets: { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: null }, orgMonthUnits: 0 },
     };
     const html = renderToString(createElement(AiSection));
     expect(html).toContain("AI on this server");
@@ -137,5 +137,34 @@ describe("Settings › AI", () => {
     expect(html).not.toContain("My AI");
     expect(html).toContain("Issue planning scopes");
     expect(html).toContain("Issue planning runs");
+    // Batch 5: Claude as a provider (off), the organisation's keys and the budgets.
+    expect(html).toContain("Claude (Anthropic)");
+    expect(html).toContain("Organisation keys");
+    expect(html).toContain("AI budgets");
+    expect(html).not.toContain("sk-ant");
+  });
+
+  it("My AI with a policy that lets the person pay: their key (only its last four characters), the organisation's key, what they used", () => {
+    permissions = ["useAi"];
+    allowed = ["tidy"];
+    const policy = { modes: ["personal"], features: perFeature(f => (f === "tidy" ? { allowed: true, modes: ["personal"] } : { allowed: false, modes: [] })), planningTrigger: "manual", budgets: null };
+    const me = { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy, policySource: "user", personalKey: null, orgKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } };
+    queries["ai.status"] = { data: status({ tidy: { refusal: "noCredential" } }) };
+    queries["ai.me.get"] = { data: me };
+    let html = renderToString(createElement(AiSection));
+    expect(html).toContain("Your Claude API key");
+    expect(html).toContain("Test and save");
+    expect(html).toContain("Note tidy — add your own Claude API key below");
+    expect(html).toContain("No AI runs this month.");
+    queries["ai.status"] = { data: status({ tidy: { payMode: "personal", provider: "claude", leavesNetwork: true } }) };
+    queries["ai.me.get"] = {
+      data: { ...me, personalKey: { last4: "wxyz", verifiedAt: Date.UTC(2026, 11, 4) }, orgKey: { name: "Team Web", disabled: false }, usage: { month: "2026-12", runs: 3, byPayer: [{ paidBy: "personal", runs: 3, units: 12500 }] } },
+    };
+    html = renderToString(createElement(AiSection));
+    expect(html).toContain("Saved: ending in wxyz");
+    expect(html).toContain("Note tidy — Claude with your own API key; what it reads leaves this network");
+    expect(html).toContain("organisation key “Team Web”");
+    expect(html).toMatch(/This month: 3 runs, 12.500 tokens\./);
+    expect(html).toMatch(/Your key: 3 runs, 12.500 tokens/);
   });
 });

@@ -100,7 +100,8 @@ const diaryInput = z
   .refine(v => v.fromDay <= v.toDay && (Date.parse(v.toDay) - Date.parse(v.fromDay)) / 86_400_000 < DIARY_MAX_DAYS, { message: t("server.notes.summaryEmpty") });
 
 /** What the model writes back: one Markdown document. */
-const modelMarkdown = z.object({ markdown: z.string().trim().min(1).max(NOTE_BODY_MAX) });
+/** A note or a period written by a model (tidy, report, timeline). */
+export const modelMarkdown = z.object({ markdown: z.string().trim().min(1).max(NOTE_BODY_MAX) });
 
 /** The AI copy beside the text, made from its revision now (the text itself untouched). */
 async function setAiCopy(userId: number, row: MarkdownNote, markdown: string): Promise<NoteDocument> {

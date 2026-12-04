@@ -4,6 +4,10 @@
     "type": "query"
   },
   {
+    "path": "ai.admin.setBudgets",
+    "type": "mutation"
+  },
+  {
     "path": "ai.admin.setProviders",
     "type": "mutation"
   },
@@ -20,11 +24,47 @@
     "type": "query"
   },
   {
+    "path": "ai.me.removeKey",
+    "type": "mutation"
+  },
+  {
     "path": "ai.me.reportDesktop",
     "type": "mutation"
   },
   {
+    "path": "ai.me.setKey",
+    "type": "mutation"
+  },
+  {
     "path": "ai.me.setPrefs",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.assign",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.create",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.delete",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.list",
+    "type": "query"
+  },
+  {
+    "path": "ai.orgKeys.rotate",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.test",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.orgKeys.update",
     "type": "mutation"
   },
   {

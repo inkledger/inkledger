@@ -56,6 +56,11 @@ export const PAGES = [
   }],
   ["settings-ai-scopes", "/settings/ai", async page => { await page.locator("#ai-scopes").scrollIntoViewIfNeeded(); }],
   ["settings-ai-runs", "/settings/ai", async page => { await page.locator("#ai-runs").scrollIntoViewIfNeeded(); }],
+  // Claude (batch 5): the organisation's keys and the caps, a key's dialogs (new, who it pays for).
+  ["settings-ai-keys", "/settings/ai", async page => { await page.locator("#ai-org-keys").scrollIntoViewIfNeeded(); }],
+  ["settings-ai-budgets", "/settings/ai", async page => { await page.locator("#ai-budgets").scrollIntoViewIfNeeded(); }],
+  ["dialog-ai-org-key", "/settings/ai", async page => { await page.locator("#ai-org-keys").getByRole("button", { name: /^(Aggiungi una chiave|Add a key)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
+  ["dialog-ai-org-key-assign", "/settings/ai", async page => { await page.locator("#ai-org-keys").getByRole("button", { name: /^(Gestisci la chiave|Manage the key) Squadra/ }).click(); await page.getByRole("menuitem", { name: /^(Per chi paga…|Who it pays for…)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["dialog-ai-scope", "/settings/ai", async page => { await page.locator("#ai-scopes").getByRole("button", { name: /^(Modifica la pianificazione di|Edit issue planning of) / }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["settings-store-compact", "/settings/store", async page => { await page.getByRole("radio", { name: /^(Compatte|Compact)$/ }).click(); }],
   ["settings-store-sheet", "/settings/store", async page => { await page.locator('[data-store-item="tune"]').getByRole("button", { name: /^(Dettagli|Details)/ }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],

@@ -107,6 +107,16 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "ai.policies.upsert": { input: ({ member }) => ({ target: { userId: member }, modes: ["localModel"], features: { tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: false, modes: [] }, idea: { allowed: false, modes: [] }, planner: { allowed: false, modes: [] }, deskChat: { allowed: false, modes: [] }, planning: { allowed: false, modes: [] }, chatAgent: { allowed: false, modes: [] } }, planningTrigger: "manual" }) },
   "ai.policies.delete": { input: () => ({ id: 999_999 }) },
   "ai.me.setPrefs": { input: () => ({ autoPlanOptOut: true }) },
+  // Claude keys: only their last four characters, never the key
+  "ai.admin.setBudgets": { input: () => ({ runsPerUserDay: 20, unitsPerUserMonth: null, unitsPerOrgKeyMonth: 5_000_000, orgUnitsMonth: null }) },
+  "ai.me.setKey": { input: () => ({ key: "sk-ant-api03-SECRET-0000000000wxyz" }) },
+  "ai.me.removeKey": { input: () => undefined },
+  "ai.orgKeys.create": { input: () => ({ name: "Team", key: "sk-ant-api03-SECRET-0000000000wxyz", monthlyUnitCap: null }) },
+  "ai.orgKeys.rotate": { input: () => ({ id: 999_999, key: "sk-ant-api03-SECRET-0000000000wxyz" }) },
+  "ai.orgKeys.update": { input: () => ({ id: 999_999, name: "Team", monthlyUnitCap: null, disabled: true }) },
+  "ai.orgKeys.delete": { input: () => ({ id: 999_999 }) },
+  "ai.orgKeys.assign": { input: ({ member }) => ({ id: 999_999, userIds: [member] }) },
+  "ai.orgKeys.test": { input: () => ({ id: 999_999 }) },
   // Issue planning: the tracker's origin, counts and flags only; never the house rules' words
   "ai.scopes.upsert": { input: () => ({ trackerType: "jira", trackerBase: "https://jira.example/SECRET-path", projectKey: "APP", denyGlobs: ["secrets/**"], addendum: "SECRET house rules", linkedProjects: ["API"] }) },
   "ai.scopes.delete": { input: () => ({ id: 999_999 }) },

@@ -10,6 +10,7 @@ import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
 import { PlanningRuns, PlanningScopes } from "@/components/settings/sections/AiPlanning";
+import { Budgets, ClaudeForm, MyUsage, OrgKeys, PersonalKey } from "@/components/settings/sections/AiKeys";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { FormError } from "@/components/auth/AuthShell";
 import { ListRow } from "@/components/app/ListRow";
@@ -39,20 +40,26 @@ type Outputs = inferRouterOutputs<AppRouter>;
 type RoleView = Outputs["roles"]["list"][number];
 type Person = Outputs["users"]["list"][number];
 
-/** The pay modes that run in this version: the others can be granted now and work once their batch lands. */
-const OPERATIONAL: readonly PolicyPayMode[] = ["localModel"];
+/**
+ * Whether a way of paying runs for a feature in this version: the local model; Claude Code on the
+ * person's computer (issue planning); a personal key for everything but issue planning. The others
+ * (a key paying for issue planning, which needs the runner) can be granted now and work once it lands.
+ */
+const operational = (feature: AiFeature, mode: PolicyPayMode): boolean => mode === "localModel" || mode === "localClaude" || (mode === "personal" && feature !== "planning");
 
 /** The chat agent has no provider in this version: "not available yet", not a fault. */
 const LATER: readonly AiFeature[] = ["chatAgent"];
 
 /** What a feature runs on for the caller now, in words, or why not with the next step. */
-function featureState(feature: AiFeature, state: AiFeatureStatus | undefined): string {
+function featureState(feature: AiFeature, state: AiFeatureStatus | undefined, ownKeyAllowed: boolean): string {
   if (!state) return t("settings.ai.unknown");
   // Issue planning says where it runs and who reads the issue then (Claude, outside this network).
   if ("payMode" in state) return feature === "planning" ? t(`settings.ai.planningVia.${state.payMode}`) : t(`settings.ai.via.${state.payMode}`);
   // Nothing serves them in this version: asking an administrator wouldn't help.
   if (LATER.includes(feature)) return t("settings.ai.notYet");
   if (feature === "planning" && (state.refusal === "noDesktop" || state.refusal === "noProvider")) return t(`settings.ai.planningRefusal.${state.refusal}`);
+  // What is missing is the person's own key, which they add just below.
+  if (state.refusal === "noCredential" && feature !== "planning" && ownKeyAllowed) return t("settings.ai.refusalNoKey");
   return t(`settings.ai.refusal.${state.refusal}`);
 }
 
@@ -64,6 +71,7 @@ function useRefreshAi() {
       utils.ai.status.invalidate(),
       utils.ai.me.get.invalidate(),
       utils.ai.admin.get.invalidate(),
+      utils.ai.orgKeys.list.invalidate(),
       utils.auth.me.invalidate(),
       utils.notes.llm.invalidate(),
       utils.ideas.llm.invalidate(),
@@ -76,11 +84,14 @@ function useRefreshAi() {
  */
 export default function AiSection() {
   const permissions = useAuth().user?.permissions ?? [];
+  const refresh = useRefreshAi();
   const server = permissions.includes("manageServer");
   return (
     <>
       {permissions.includes("useAi") && <MyAi />}
       {server && <ServerAi />}
+      {server && <OrgKeys onChanged={refresh} />}
+      {server && <ServerBudgets />}
       {permissions.includes("manageUsers") && <Policies />}
       {server && <PlanningScopes />}
       {server && <PlanningRuns />}
@@ -102,6 +113,7 @@ function MyAi() {
   });
   const policy = me.data?.policy ?? null;
   const autoPlanning = policy !== null && policy.features.planning.allowed && policy.planningTrigger === "auto";
+  const ownKeyAllowed = policy?.modes.includes("personal") ?? false;
   return (
     <SettingsGroup id="ai-me" title={t("settings.ai.meTitle")} description={t("settings.ai.meText")} keywords={t("settings.categories.ai.keywords")}>
       {status.isPending ? (
@@ -110,7 +122,7 @@ function MyAi() {
         <ul className="hairlines-y" aria-label={t("settings.ai.meTitle")}>
           {AI_FEATURES.map(f => (
             <li key={f} className="py-2 text-body-sm [overflow-wrap:anywhere]">
-              {t("settings.ai.line", { feature: t(`settings.ai.features.${f}`), state: featureState(f, status.data?.features[f]) })}
+              {t("settings.ai.line", { feature: t(`settings.ai.features.${f}`), state: featureState(f, status.data?.features[f], ownKeyAllowed) })}
             </li>
           ))}
         </ul>
@@ -125,6 +137,8 @@ function MyAi() {
           />
         </SettingsRow>
       )}
+      {me.data && ownKeyAllowed && <PersonalKey key={me.data.personalKey?.last4 ?? "none"} me={me.data} onChanged={refresh} />}
+      {me.data && <MyUsage me={me.data} />}
     </SettingsGroup>
   );
 }
@@ -160,6 +174,7 @@ function ServerAi() {
             />
           </SettingsRow>
           <OllamaForm key={JSON.stringify(admin.data.providers.ollama)} view={admin.data} onSaved={refresh} />
+          <ClaudeForm key={JSON.stringify(admin.data.effective.claude)} view={admin.data} onSaved={refresh} />
           <Effective view={admin.data} />
         </>
       )}
@@ -295,6 +310,21 @@ function OllamaForm({ view, onSaved }: { view: AdminView; onSaved: () => void })
   );
 }
 
+/** What Claude runs with now, for the "In effect" list. */
+const claudeState = (view: AdminView): string =>
+  !view.enabled || !view.effective.claude.enabled
+    ? t("settings.ai.stateOff")
+    : t("settings.ai.claude.state", { model: t(`settings.ai.claude.models.${view.effective.claude.model}`), effort: t(`settings.ai.claude.efforts.${view.effective.claude.effort}`) });
+
+/** The organisation's caps, from the same view as the server's settings. */
+function ServerBudgets() {
+  const admin = trpc.ai.admin.get.useQuery();
+  const refresh = useRefreshAi();
+  if (admin.error) return <ErrorState message={errorText(admin.error)} onRetry={() => void admin.refetch()} />;
+  if (!admin.data) return <Skeleton className="h-32" />;
+  return <Budgets key={JSON.stringify(admin.data.budgets)} view={admin.data} onSaved={refresh} />;
+}
+
 /** What the server runs with now: the stored fields over the environment's. */
 function Effective({ view }: { view: AdminView }) {
   const o = view.effective.ollama;
@@ -304,6 +334,7 @@ function Effective({ view }: { view: AdminView }) {
     [t("settings.ai.effectiveModel"), o.model],
     [t("settings.ai.effectiveChatModel"), o.chatModel],
     [t("settings.ai.effectiveState"), state],
+    [t("settings.ai.claude.effective"), claudeState(view)],
   ];
   return (
     <div className="mt-4 border-t pt-4">
@@ -530,7 +561,7 @@ function PolicyEditor({ editing, people, personName, onClose, onSaved }: { editi
                     <Checkbox className="icon-first-line" checked={chosen[f].includes(m)} onCheckedChange={on => toggle(f, m, on === true)} />
                     <span className="min-w-0 [overflow-wrap:anywhere]">
                       {t(`settings.ai.modeNames.${m}`)}
-                      {!OPERATIONAL.includes(m) && <span className="block text-caption text-muted-foreground">{t("settings.ai.notOperational")}</span>}
+                      {!operational(f, m) && <span className="block text-caption text-muted-foreground">{t("settings.ai.notOperational")}</span>}
                     </span>
                   </label>
                 ))}

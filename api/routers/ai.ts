@@ -1,14 +1,15 @@
 // The AI layer's own procedures (docs/work/ai-layer.md §2, Appendix A): what runs for the
 // caller now (ai.status), the server's switch and providers (manageServer), who may use
-// what (policies, manageUsers) and the caller's own AI settings (useAi). No secret is ever
-// returned or kept in the audit log.
+// what (policies, manageUsers), the organisation's Claude keys (manageServer) and the caller's
+// own AI settings and key (useAi). No secret is ever returned or kept in the audit log: a key
+// shows as its last four characters.
 import { z } from "zod";
 import { isSafeDenyGlob } from "@contracts/aiLocal";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { aiAnalyses, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
+import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
 import { ACTIVE_STATUSES, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
-import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiMe, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
+import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
@@ -17,10 +18,14 @@ import { setServerSetting } from "../lib/serverSettings";
 import { aiStatusFor } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
+import { testClaudeKey } from "../ai/providers/claude";
+import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey, stopRunsOf } from "../ai/keys";
+import { monthUsageOf, orgMonthUnits } from "../ai/usage";
+import { openFor } from "../lib/crypto";
 import { scopeView } from "../ai/planning/scopes";
 import { finish } from "../ai/planning/store";
 import { kickPlanning } from "../ai/planning/worker";
-import { AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiEnabled, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
+import { AI_BUDGETS_KEY, AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiBudgets, aiBudgetsSchema, aiEnabled, claudeConfig, claudeSettingsSchema, effectiveClaude, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
 
 const mode = z.enum(POLICY_PAY_MODES);
 const featurePolicy = z.strictObject({ allowed: z.boolean(), modes: z.array(mode).max(POLICY_PAY_MODES.length) });
@@ -109,15 +114,43 @@ async function testOllama(url: string | null, allowPublic: boolean): Promise<{ o
   }
 }
 
+/** Claude must be on before a key is tried or kept: off, nothing goes to Anthropic. */
+async function claudeOn() {
+  const claude = await claudeConfig();
+  if (!claude.enabled) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.claudeOff") });
+  return claude;
+}
+
+/** A key tried with the model in effect (the Models API: nothing spent). */
+const tryKey = async (key: string): Promise<AiKeyTest> => testClaudeKey(key, (await claudeOn()).model);
+
+const keyName = z.string().trim().min(1).max(80);
+const unitCap = z.number().int().positive().max(1_000_000_000_000).nullable();
+const orgKeyGone = () => new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.orgKeyGone") });
+
+async function orgKeyRow(id: number) {
+  const [row] = await getDb().select().from(aiOrgKeys).where(eq(aiOrgKeys.id, id)).limit(1);
+  if (!row) throw orgKeyGone();
+  return row;
+}
+
+/** A name another key already has. */
+async function nameTaken(name: string, except?: number): Promise<boolean> {
+  const rows = await getDb().select({ id: aiOrgKeys.id }).from(aiOrgKeys).where(sql`lower(${aiOrgKeys.name}) = lower(${name})`);
+  return rows.some((r) => r.id !== except);
+}
+const nameTakenError = () => new TRPCError({ code: "CONFLICT", message: tr("server.ai.orgKeyNameTaken") });
+
 export const aiRouter = createRouter({
   /** Every feature for the caller: who pays and which provider, or why not. Never throws for a refusal. */
   status: protectedProcedure.query(({ ctx }) => aiStatusFor(ctx.user)),
 
   admin: createRouter({
     get: permProcedure("manageServer").query(async (): Promise<AiAdminView> => {
-      const [enabled, providers, cfg] = await Promise.all([aiEnabled(), storedProviders(), ollamaConfig()]);
+      const [enabled, providers, budgets, orgUnits] = await Promise.all([aiEnabled(), storedProviders(), aiBudgets(), orgMonthUnits()]);
+      const cfg = effectiveOllama(providers);
       const refusal = await ollamaRefusal({ url: cfg.url, allowPublic: cfg.allowPublic, simulator: null });
-      return { enabled, providers, effective: { ollama: { ...cfg, refusal } } };
+      return { enabled, providers, effective: { ollama: { ...cfg, refusal }, claude: effectiveClaude(providers) }, budgets, orgMonthUnits: orgUnits };
     }),
 
     /** The master switch: off, nothing calls a model (every feature says "off"). */
@@ -131,14 +164,31 @@ export const aiRouter = createRouter({
         return { enabled: input.enabled };
       }),
 
-    /** Ollama over the environment: only the fields given; the same local-only check applies to its address. */
+    /**
+     * Ollama over the environment (only the fields given; the same local-only check applies to its
+     * address) and Claude (on, model, effort). Claude left out: kept as it was.
+     */
     setProviders: permProcedure("manageServer")
-      .input(z.strictObject({ ollama: ollamaSettingsSchema }))
+      .input(z.strictObject({ ollama: ollamaSettingsSchema, claude: claudeSettingsSchema.optional() }))
       .mutation(async ({ ctx, input }) => {
-        await setServerSetting(AI_PROVIDERS_KEY, input);
+        const claude = input.claude ?? (await storedProviders()).claude;
+        const providers = claude ? { ollama: input.ollama, claude } : { ollama: input.ollama };
+        await setServerSetting(AI_PROVIDERS_KEY, providers);
         const o = input.ollama;
-        ctx.audit.set({ target: { type: "server", id: AI_PROVIDERS_KEY }, after: { ollamaEnabled: o.enabled, ollamaUrl: originOf(o.url), ollamaModel: o.model ?? null, ollamaChatModel: o.chatModel ?? null } });
-        return { providers: input };
+        ctx.audit.set({
+          target: { type: "server", id: AI_PROVIDERS_KEY },
+          after: { ollamaEnabled: o.enabled, ollamaUrl: originOf(o.url), ollamaModel: o.model ?? null, ollamaChatModel: o.chatModel ?? null, claudeEnabled: claude?.enabled ?? false, claudeModel: claude?.model ?? null, claudeEffort: claude?.effort ?? null },
+        });
+        return { providers };
+      }),
+
+    /** The organisation's caps (none: no cap): runs per person a day, units per person, per key and in all a month. */
+    setBudgets: permProcedure("manageServer")
+      .input(aiBudgetsSchema)
+      .mutation(async ({ ctx, input }) => {
+        await setServerSetting(AI_BUDGETS_KEY, input);
+        ctx.audit.set({ target: { type: "server", id: AI_BUDGETS_KEY }, after: { ...input } });
+        return { budgets: input };
       }),
 
     /** Tries an address before it is saved (or the one in effect): nothing is stored. */
@@ -250,16 +300,149 @@ export const aiRouter = createRouter({
       }),
   }),
 
+  /**
+   * The organisation's Claude API keys, for issue planning only: named, capped, assigned one per
+   * person. A key is tried before it is kept; only its last four characters are ever shown or
+   * logged. A key replaced, turned off or gone stops the runs waiting or under way on it.
+   */
+  orgKeys: createRouter({
+    list: permProcedure("manageServer").query((): Promise<AiOrgKeyView[]> => orgKeyViews()),
+
+    create: permProcedure("manageServer")
+      .input(z.strictObject({ name: keyName, key: apiKeySchema, monthlyUnitCap: unitCap }))
+      .mutation(async ({ ctx, input }) => {
+        ctx.audit.set({ target: { type: "aiOrgKey", id: input.name }, after: { name: input.name, last4: last4(input.key), monthlyUnitCap: input.monthlyUnitCap } });
+        if (await nameTaken(input.name)) throw nameTakenError();
+        const test = await tryKey(input.key);
+        if (!test.ok) {
+          ctx.audit.set({ outcome: "failed", after: { name: input.name, last4: last4(input.key), kind: test.kind } });
+          return { ok: false as const, kind: test.kind };
+        }
+        const id = await createOrgKey({ name: input.name, key: input.key, monthlyUnitCap: input.monthlyUnitCap, createdBy: ctx.user.id });
+        ctx.audit.set({ target: { type: "aiOrgKey", id } });
+        return { ok: true as const, id };
+      }),
+
+    /** The key replaced (tried first): runs under way on the old one stop. */
+    rotate: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), key: apiKeySchema }))
+      .mutation(async ({ ctx, input }) => {
+        // Said first: a key that is gone still logs only the new key's last four characters.
+        ctx.audit.set({ target: { type: "aiOrgKey", id: input.id }, after: { last4: last4(input.key) } });
+        const row = await orgKeyRow(input.id);
+        ctx.audit.set({ before: { last4: row.keyLast4 }, after: { name: row.name, last4: last4(input.key) } });
+        const test = await tryKey(input.key);
+        if (!test.ok) {
+          ctx.audit.set({ outcome: "failed", after: { name: row.name, last4: last4(input.key), kind: test.kind } });
+          return { ok: false as const, kind: test.kind };
+        }
+        const stopped = await rotateOrgKey(row.id, input.key);
+        ctx.audit.set({ after: { name: row.name, last4: last4(input.key), stoppedRuns: stopped } });
+        return { ok: true as const, stoppedRuns: stopped };
+      }),
+
+    /** Its name, its own monthly cap, on or off (off: its runs stop, its people get no organisation key). */
+    update: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), name: keyName, monthlyUnitCap: unitCap, disabled: z.boolean() }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await orgKeyRow(input.id);
+        if (await nameTaken(input.name, row.id)) throw nameTakenError();
+        await getDb().update(aiOrgKeys).set({ name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled, updatedAt: new Date() }).where(eq(aiOrgKeys.id, row.id));
+        const stopped = input.disabled && !row.disabled ? await stopRunsOf(row.id, "keyDisabled") : 0;
+        ctx.audit.set({
+          target: { type: "aiOrgKey", id: row.id },
+          before: { name: row.name, monthlyUnitCap: row.monthlyUnitCap, disabled: row.disabled },
+          after: { name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled, stoppedRuns: stopped },
+        });
+        return { stoppedRuns: stopped };
+      }),
+
+    /** A key gone: its runs stop, its people get no organisation key; what it paid stays counted. */
+    delete: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await orgKeyRow(input.id);
+        const stopped = await stopRunsOf(row.id, "keyGone");
+        await getDb().delete(aiOrgKeys).where(eq(aiOrgKeys.id, row.id));
+        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, before: { name: row.name, last4: row.keyLast4 }, after: { stoppedRuns: stopped } });
+        return { deleted: true };
+      }),
+
+    /** Who the key pays for, set whole; someone on another key moves here. Accounts that don't exist are left out. */
+    assign: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), userIds: z.array(z.number().int().positive()).max(1_000) }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await orgKeyRow(input.id);
+        const wanted = [...new Set(input.userIds)];
+        const found = wanted.length ? await getDb().select({ id: users.id }).from(users).where(inArray(users.id, wanted)) : [];
+        const ids = wanted.filter((id) => found.some((u) => u.id === id));
+        await assignOrgKey(row.id, ids);
+        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, after: { name: row.name, userIds: ids } });
+        return { userIds: ids };
+      }),
+
+    /** The kept key tried again (nothing spent): when it answers, the time it last did is kept. */
+    test: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }): Promise<AiKeyTest> => {
+        const row = await orgKeyRow(input.id);
+        let key: string;
+        try {
+          key = openFor(row.sealedKey, orgScope(row.id));
+        } catch {
+          key = "";
+        }
+        const result: AiKeyTest = key ? await tryKey(key) : { ok: false, kind: "auth" };
+        if (result.ok) await getDb().update(aiOrgKeys).set({ keyVerifiedAt: new Date() }).where(eq(aiOrgKeys.id, row.id));
+        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, after: { name: row.name, last4: row.keyLast4, ok: result.ok, kind: result.ok ? null : result.kind } });
+        return result;
+      }),
+  }),
+
   me: createRouter({
     get: permProcedure("useAi").query(async ({ ctx }): Promise<AiMe> => {
-      const [[s], { policy, source }] = await Promise.all([getDb().select().from(aiUserSettings).where(eq(aiUserSettings.userId, ctx.user.id)).limit(1), policyOf(ctx.user)]);
+      const [[s], { policy, source }, orgKey, usage] = await Promise.all([
+        getDb().select().from(aiUserSettings).where(eq(aiUserSettings.userId, ctx.user.id)).limit(1),
+        policyOf(ctx.user),
+        orgKeyNameFor(ctx.user.id),
+        monthUsageOf(ctx.user.id),
+      ]);
       return {
         autoPlanOptOut: s?.autoPlanOptOut ?? false,
         localSeenAt: s?.localSeenAt?.getTime() ?? null,
         localVersion: s?.localVersion ?? null,
         policy,
         policySource: source,
+        personalKey: s?.sealedKey && s.keyLast4 ? { last4: s.keyLast4, verifiedAt: s.keyVerifiedAt?.getTime() ?? null } : null,
+        orgKey: orgKey ? { name: orgKey.name, disabled: orgKey.disabled } : null,
+        usage,
       };
+    }),
+
+    /**
+     * The caller's own Claude API key: tried first (nothing spent), kept sealed only when it
+     * answers, and only when their policy lets them pay with it. Only its last four characters are logged.
+     */
+    setKey: permProcedure("useAi")
+      .input(z.strictObject({ key: apiKeySchema }))
+      .mutation(async ({ ctx, input }) => {
+        ctx.audit.set({ target: { type: "aiSettings", id: ctx.user.id, ownerUserId: ctx.user.id }, after: { last4: last4(input.key) } });
+        const { policy } = await policyOf(ctx.user);
+        if (!policy?.modes.includes("personal")) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.notAllowed") });
+        const test = await tryKey(input.key);
+        if (!test.ok) {
+          ctx.audit.set({ outcome: "failed", after: { last4: last4(input.key), kind: test.kind } });
+          return test;
+        }
+        await setPersonalKey(ctx.user.id, input.key);
+        return test;
+      }),
+
+    /** The caller's own key gone (whatever their policy says now). */
+    removeKey: permProcedure("useAi").mutation(async ({ ctx }) => {
+      const was = await removePersonalKey(ctx.user.id);
+      ctx.audit.set({ target: { type: "aiSettings", id: ctx.user.id, ownerUserId: ctx.user.id }, before: { last4: was }, after: { removed: was !== null } });
+      return { removed: was !== null };
     }),
 
     /** The caller declines automatic planning on assignment (meaningful when their policy says "auto"). */
