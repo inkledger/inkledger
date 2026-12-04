@@ -1048,6 +1048,15 @@ export const settings = {
           delete: "Removed an AI policy",
         },
         me: { setPrefs: "Changed their AI settings" },
+        scopes: {
+          upsert: "Set where issue planning runs for a project",
+          delete: "Removed issue planning from a project",
+        },
+      },
+      aiPlanning: {
+        analyse: "Asked for an AI analysis of an issue",
+        cancel: "Stopped an AI analysis",
+        retry: "Asked again for a failed AI analysis",
       },
       feedback: {
         create: "Sent feedback",

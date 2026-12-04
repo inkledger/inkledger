@@ -148,6 +148,8 @@ export const USER_DATA: Record<string, TablePolicy> = {
   workspace_imports: { kind: "user", export: all },
 
   // AI (docs/work/ai-layer.md §2): a person's own policy row (a role's row is the server's, user_id null; the person's goes with the account by cascade too) and their own AI settings
+  ai_analyses: { kind: "special", reason: "the AI analyses the person asked for (ai_analyses.json), shared with everyone who sees the issue; their waiting and running ones are cancelled with the account, requester and publisher set null" },
+  ai_project_scopes: { kind: "global", reason: "the server's issue-planning scopes (their creator and editor set null with the account)" },
   ai_user_policies: { kind: "user", export: all },
   ai_user_settings: { kind: "user", export: all },
 };

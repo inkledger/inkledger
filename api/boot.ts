@@ -56,6 +56,8 @@ import { purgeWorkspace } from "./workspace/purge";
 import { ollamaRefusal } from "./ai/providers/ollama";
 import { ollamaConfig } from "./ai/settings";
 import { startSyncScheduler } from "./syncScheduler";
+import { startPlanningWorker, stopPlanningWorker } from "./ai/planning/worker";
+import { purgeAi } from "./ai/planning/store";
 import { settleInFlightSyncs } from "./sync/orchestrator";
 import { startBackupScheduler } from "./backup";
 import { startDrillScheduler } from "./backupDrill";
@@ -267,19 +269,23 @@ void ollamaConfig()
 
 // Background Jira sync. In dev the module is re-evaluated on reload: keep a
 // single scheduler per process.
-const g = globalThis as { __iklStopSync?: () => Promise<void>; __iklStopGone?: () => Promise<void> };
+const g = globalThis as { __iklStopSync?: () => Promise<void>; __iklStopGone?: () => Promise<void>; __iklStopPlanning?: () => Promise<void> };
 void g.__iklStopSync?.();
 g.__iklStopSync = startSyncScheduler(env.syncIntervalMin);
 // Pinned mails deleted in Outlook, looked for daily (docs/work/ideas/mail-copies.md R-1.11); not on test servers' short lives.
 void g.__iklStopGone?.();
 if (env.syncIntervalMin > 0) g.__iklStopGone = startGoneCheck();
+// Issue planning paid by this server (docs/work/ai-layer.md §7): runs left running are taken back, then what waits runs.
+void g.__iklStopPlanning?.();
+g.__iklStopPlanning = stopPlanningWorker;
+void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
 
 if (env.isProduction || env.serveBuild) {
   const { serve } = await import("@hono/node-server");
   const { serveStaticFiles } = await import("./lib/vite");
   serveStaticFiles(app);
   const purge = () =>
-    void Promise.all([purgeExpiredSessions(), purgeExpiredAccess(), purgeDismissedNotifications(), purgeIdleModuleFiles(), purgeTrash(), purgeWebhookDeliveries(), purgeTimerOps(), purgeDecisions(), purgeIdeas(), purgeMailCopyReads(), purgeOrphanMailCopies(), purgeWorkspace(), purgeAudit(), purgeSsoStates(), purgeChat(), runFeedbackSync()]).catch((e: unknown) =>
+    void Promise.all([purgeExpiredSessions(), purgeExpiredAccess(), purgeDismissedNotifications(), purgeIdleModuleFiles(), purgeTrash(), purgeWebhookDeliveries(), purgeTimerOps(), purgeDecisions(), purgeIdeas(), purgeMailCopyReads(), purgeOrphanMailCopies(), purgeWorkspace(), purgeAudit(), purgeSsoStates(), purgeChat(), purgeAi(), runFeedbackSync()]).catch((e: unknown) =>
       console.warn(`[purge] ${String(e)}`),
     );
   const purging = env.isProduction ? setInterval(purge, 6 * 3600 * 1000) : undefined;
@@ -341,6 +347,7 @@ if (env.isProduction || env.serveBuild) {
     await Promise.all([
       ...servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
       atMost(g.__iklStopSync?.(), 5_000),
+      atMost(g.__iklStopPlanning?.(), 5_000),
       atMost(g.__iklStopGone?.(), 5_000),
       settleInFlightSyncs(5_000),
     ]);

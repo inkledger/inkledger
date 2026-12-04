@@ -2842,3 +2842,125 @@ export const aiUserSettings = pgTable("ai_user_settings", {
     .notNull()
     .$defaultFn(() => new Date()),
 });
+
+
+/**
+ * Where issue planning may run (docs/work/ai-layer.md §4): one tracker project, its paths never
+ * read (on top of the server's defaults), its house rules for the model, and the projects read
+ * with it (a mobile app and its backend). Repositories and data sources join it in batches 6–7.
+ */
+export const aiProjectScopes = pgTable(
+  "ai_project_scopes",
+  {
+    id: serial("id").primaryKey(),
+    /** connections.type and connections.base_url of the tracker */
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    projectKey: text("project_key").notNull(),
+    /** JSON array of globs never read (deny list) */
+    denyGlobs: text("deny_globs").notNull().default("[]"),
+    /** House rules appended to the playbook */
+    addendum: text("addendum").notNull().default(""),
+    /** JSON array of project keys read together with this one */
+    linkedProjects: text("linked_projects").notNull().default("[]"),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_ai_project_scopes_project").on(t.trackerType, t.trackerBase, t.projectKey),
+    index("idx_ai_project_scopes_created_by").on(t.createdBy),
+    index("idx_ai_project_scopes_updated_by").on(t.updatedBy),
+  ],
+);
+
+/**
+ * An issue's AI planning runs and their results (docs/work/ai-layer.md §7), shared by everyone
+ * enabled who sees the issue. Anchored like a chat thread (the tracker and the issue's id there),
+ * so a moved issue keeps them. One active run per issue (queued or running); done ones are kept
+ * as versions, the newest being the analysis shown.
+ */
+export const aiAnalyses = pgTable(
+  "ai_analyses",
+  {
+    id: serial("id").primaryKey(),
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    /** issues.jira_id on that tracker */
+    issueRemoteId: text("issue_remote_id").notNull(),
+    issueKey: text("issue_key").notNull(),
+    /** The issue's title when the run was asked (the Runs list) */
+    issueTitle: text("issue_title").notNull().default(""),
+    projectKey: text("project_key").notNull(),
+    /** Who it runs for (whose policy, key or desktop); null once their account is erased */
+    requestedBy: integer("requested_by").references(() => users.id, { onDelete: "set null" }),
+    /** The requester's connection the issue is read through */
+    connectionId: integer("connection_id").references(() => connections.id, { onDelete: "set null" }),
+    /** contracts/aiPlanning.ts PLANNING_TRIGGERS */
+    trigger: text("trigger").notNull(),
+    /** contracts/ai.ts PayMode */
+    payMode: text("pay_mode").notNull(),
+    /** contracts/aiPlanning.ts ANALYSIS_STATUSES */
+    status: text("status").notNull().default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    /** Bumped at each claim: a result from an older claim is refused */
+    generation: integer("generation").notNull().default(0),
+    /** Until when the claim holds (a desktop's, batch 4) */
+    leaseUntil: ms("lease_until"),
+    /** Not claimed before (a retry's backoff) */
+    nextAttemptAt: ms("next_attempt_at"),
+    playbookVersion: integer("playbook_version").notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    /** The organisation's key that paid (batch 5) */
+    orgKeyId: integer("org_key_id"),
+    scopeId: integer("scope_id").references(() => aiProjectScopes.id, { onDelete: "set null" }),
+    /** The never-read globs in force for the run (JSON array) and their hash */
+    denyGlobs: text("deny_globs").notNull().default("[]"),
+    denyHash: text("deny_hash"),
+    inputUnits: bigint("input_units", { mode: "number" }).notNull().default(0),
+    outputUnits: bigint("output_units", { mode: "number" }).notNull().default(0),
+    /** JSON PlanningResult (status done) */
+    result: text("result"),
+    /** contracts/aiPlanning.ts error codes, or a refusal */
+    errorCode: text("error_code"),
+    /** The issue's words the run read (summary, description, attachment names), hashed */
+    sourceHash: text("source_hash"),
+    /** The issue's "updated" when last found unchanged or analysed */
+    sourceUpdatedAt: ms("source_updated_at"),
+    /** Where it ran (repositories, branches, desktop), JSON; never a secret */
+    provenance: text("provenance"),
+    /** The version it replaces */
+    parentId: integer("parent_id").references((): AnyPgColumn => aiAnalyses.id, { onDelete: "set null" }),
+    version: integer("version").notNull().default(1),
+    /** The tracker's comment it was published as ("" while publishing) */
+    publishedCommentId: text("published_comment_id"),
+    publishedBy: integer("published_by").references(() => users.id, { onDelete: "set null" }),
+    publishedAt: ms("published_at"),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    startedAt: ms("started_at"),
+    finishedAt: ms("finished_at"),
+  },
+  (t) => [
+    check("ai_analyses_status", sql`${t.status} IN ('queued','running','done','failed','cancelled','superseded')`),
+    check("ai_analyses_trigger", sql`${t.trigger} IN ('assigned','manual','chat')`),
+    uniqueIndex("uq_ai_analyses_active").on(t.trackerType, t.trackerBase, t.issueRemoteId).where(sql`${t.status} IN ('queued','running')`),
+    index("idx_ai_analyses_issue").on(t.trackerType, t.trackerBase, t.issueRemoteId, t.createdAt),
+    index("idx_ai_analyses_queue").on(t.status, t.nextAttemptAt),
+    index("idx_ai_analyses_requested_by").on(t.requestedBy),
+    index("idx_ai_analyses_connection").on(t.connectionId),
+    index("idx_ai_analyses_scope").on(t.scopeId),
+    index("idx_ai_analyses_parent").on(t.parentId),
+    index("idx_ai_analyses_published_by").on(t.publishedBy),
+  ],
+);
+
+export type AiProjectScope = typeof aiProjectScopes.$inferSelect;
+export type AiAnalysis = typeof aiAnalyses.$inferSelect;

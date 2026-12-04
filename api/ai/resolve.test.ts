@@ -1,7 +1,8 @@
 // resolveAi, exhaustively (docs/work/ai-layer.md §1): every feature × permission × policy
 // (every set of pay modes granted, the feature allowed or not) × server state. The order of
-// refusals, the simulator, the local model, and never the organisation's key for a feature
-// that isn't issue planning or the chat agent. Policies read from rows and joined, too.
+// refusals, the simulator, the local model, issue planning on the person's own desktop, and
+// never the organisation's key for a feature that isn't issue planning or the chat agent.
+// Policies read from rows and joined, too.
 import { describe, expect, it } from "vitest";
 import { AI_FEATURES, PAY_MODES_FOR, POLICY_PAY_MODES, perFeature, type AiFeature, type AiPolicy, type PolicyPayMode } from "@contracts/ai";
 import { effectivePolicy, OWNER_POLICY, readPolicy, unionPolicies } from "./policy";
@@ -32,8 +33,10 @@ function expected(feature: AiFeature, person: AiPerson, s: AiState): string {
   const f = p?.features[feature];
   const granted = p && f?.allowed ? f.modes.filter((m) => p.modes.includes(m) && (PAY_MODES_FOR[feature] as readonly string[]).includes(m)) : [];
   if (granted.length === 0) return "notAllowed";
-  if (!local) return "noProvider";
+  if (feature === "chatAgent") return "noProvider";
   if (s.simulator) return "ok:simulator";
+  // Issue planning: a personal or the organisation's key only from batch 5; the person's own Claude Code once their desktop was seen.
+  if (!local) return granted.includes("localClaude") ? (person.desktopSeen ? "ok:localClaude" : "noDesktop") : "noCredential";
   if (granted.includes("localModel")) return s.ollama.refusal === null ? "ok:localModel" : "noProvider";
   return "noCredential";
 }
@@ -44,19 +47,19 @@ describe("resolveAi", () => {
     const mismatches: string[] = [];
     for (const feature of AI_FEATURES) {
       const policies: (AiPolicy | null)[] = [null, ...subsets.flatMap((modes) => subsets.flatMap((fm) => [true, false].map((allowed) => policyFor(feature, modes, allowed, fm))))];
-      for (const useAi of [true, false]) {
+      for (const [useAi, desktopSeen] of [[true, true], [true, false], [false, false]] as const) {
         for (const policy of policies) {
           for (const s of states) {
             cases++;
-            const person = { useAi, policy };
+            const person = { useAi, policy, desktopSeen };
             const r = resolveAi(feature, person, s);
             const got = r.ok ? `ok:${r.payMode}` : r.refusal;
             if (got !== expected(feature, person, s)) mismatches.push(`${feature} ${JSON.stringify(person)} ${JSON.stringify(s)}: ${got}`);
             if (r.ok) {
-              // Only the local model or the simulator in this batch: never the organisation's key, never a cloud provider.
-              expect.soft(["localModel", "simulator"]).toContain(r.payMode);
-              if (NON_PLANNING.includes(feature)) expect.soft(r.payMode).not.toBe("org");
-              expect.soft(r.provider).toBe(r.payMode === "simulator" ? "simulator" : "ollama");
+              // Only the local model, the simulator or the person's own Claude Code (planning) in this batch: never a key.
+              expect.soft(["localModel", "simulator", "localClaude"]).toContain(r.payMode);
+              if (NON_PLANNING.includes(feature)) expect.soft(["localModel", "simulator"]).toContain(r.payMode);
+              expect.soft(r.provider).toBe({ simulator: "simulator", localModel: "ollama", localClaude: "claudeCode" }[r.payMode as string]);
               // Whatever runs, the person may use it: the permission and the policy.
               expect.soft(featureGranted(person, feature)).toBe(true);
             }
@@ -65,7 +68,7 @@ describe("resolveAi", () => {
       }
     }
     expect(mismatches.slice(0, 5)).toEqual([]);
-    expect(cases).toBeGreaterThan(100_000);
+    expect(cases).toBeGreaterThan(150_000);
   });
 
   it("the organisation's key granted for a note (a row edited by hand): never chosen, and alone it is not allowed", () => {
@@ -73,21 +76,22 @@ describe("resolveAi", () => {
     for (const feature of NON_PLANNING) {
       const onlyOrg = policyFor(feature, ["org"], true, ["org"]);
       expect(grantedModes(onlyOrg, feature)).toEqual([]);
-      expect(resolveAi(feature, { useAi: true, policy: onlyOrg }, state)).toEqual({ ok: false, refusal: "notAllowed" });
+      expect(resolveAi(feature, { useAi: true, policy: onlyOrg, desktopSeen: true }, state)).toEqual({ ok: false, refusal: "notAllowed" });
       const orgAndLocal = policyFor(feature, ["org", "localModel"], true, ["org", "localModel"]);
-      expect(resolveAi(feature, { useAi: true, policy: orgAndLocal }, state)).toEqual({ ok: true, payMode: "localModel", provider: "ollama" });
+      expect(resolveAi(feature, { useAi: true, policy: orgAndLocal, desktopSeen: true }, state)).toEqual({ ok: true, payMode: "localModel", provider: "ollama" });
     }
-    // Planning and the chat agent may be paid by the organisation (D1): granted, but no provider before batch 5.
-    for (const feature of ["planning", "chatAgent"] as const) {
-      expect(grantedModes(policyFor(feature, ["org"], true, ["org"]), feature)).toEqual(["org"]);
-      expect(resolveAi(feature, { useAi: true, policy: policyFor(feature, ["org"], true, ["org"]) }, { ...state, simulator: true })).toEqual({ ok: false, refusal: "noProvider" });
-    }
+    // Planning and the chat agent may be paid by the organisation (D1): granted, but no key before batch 5 (the chat agent: no provider before batch 9).
+    expect(grantedModes(policyFor("planning", ["org"], true, ["org"]), "planning")).toEqual(["org"]);
+    expect(resolveAi("planning", { useAi: true, policy: policyFor("planning", ["org"], true, ["org"]), desktopSeen: true }, state)).toEqual({ ok: false, refusal: "noCredential" });
+    expect(resolveAi("chatAgent", { useAi: true, policy: policyFor("chatAgent", ["org"], true, ["org"]), desktopSeen: true }, { ...state, simulator: true })).toEqual({ ok: false, refusal: "noProvider" });
   });
 
-  it("the owner's default: every local feature, issue planning and the chat agent off", () => {
+  it("the owner's default: every local feature, issue planning on their own desktop (D2), the chat agent off", () => {
     const state: AiState = { enabled: true, ollama: { enabled: true, refusal: null }, simulator: false };
-    for (const f of NON_PLANNING) expect(resolveAi(f, { useAi: true, policy: OWNER_POLICY }, state)).toMatchObject({ ok: true, payMode: "localModel" });
-    for (const f of ["planning", "chatAgent"] as const) expect(resolveAi(f, { useAi: true, policy: OWNER_POLICY }, state)).toEqual({ ok: false, refusal: "notAllowed" });
+    for (const f of NON_PLANNING) expect(resolveAi(f, { useAi: true, policy: OWNER_POLICY, desktopSeen: false }, state)).toMatchObject({ ok: true, payMode: "localModel" });
+    expect(resolveAi("planning", { useAi: true, policy: OWNER_POLICY, desktopSeen: false }, state)).toEqual({ ok: false, refusal: "noDesktop" });
+    expect(resolveAi("planning", { useAi: true, policy: OWNER_POLICY, desktopSeen: true }, state)).toEqual({ ok: true, payMode: "localClaude", provider: "claudeCode" });
+    expect(resolveAi("chatAgent", { useAi: true, policy: OWNER_POLICY, desktopSeen: true }, state)).toEqual({ ok: false, refusal: "notAllowed" });
   });
 });
 

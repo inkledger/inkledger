@@ -68,7 +68,9 @@ vi.stubGlobal(
 // first: +1 since a first worklog pass that finds nothing still reads the local copies (one may be gone in Jira).
 // +1 since a pass reads the deletes queued for creates whose answer was lost (one statement, any number of issues).
 // +1 since the follow pass asks once whether anything is followed on the connection.
-const MEASURED = { first: { 1: 24, 5: 24, 20: 24 }, changed: { 1: 24, 5: 24, 20: 24 } } as const;
+// first, 5 and 20: +4 since issues newly assigned ask issue planning whether to plan them (docs/work/ai-layer.md §7):
+// the person, their roles, their AI policy and settings, the same at any K (the very first sync raises no notification).
+const MEASURED = { first: { 1: 24, 5: 28, 20: 28 }, changed: { 1: 24, 5: 24, 20: 24 } } as const;
 
 describe("a sync of K issues assigned to the user", () => {
   let caller: ReturnType<typeof import("../router").appRouter.createCaller>;

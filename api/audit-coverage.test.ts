@@ -107,6 +107,12 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "ai.policies.upsert": { input: ({ member }) => ({ target: { userId: member }, modes: ["localModel"], features: { tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: false, modes: [] }, idea: { allowed: false, modes: [] }, planner: { allowed: false, modes: [] }, deskChat: { allowed: false, modes: [] }, planning: { allowed: false, modes: [] }, chatAgent: { allowed: false, modes: [] } }, planningTrigger: "manual" }) },
   "ai.policies.delete": { input: () => ({ id: 999_999 }) },
   "ai.me.setPrefs": { input: () => ({ autoPlanOptOut: true }) },
+  // Issue planning: the tracker's origin, counts and flags only; never the house rules' words
+  "ai.scopes.upsert": { input: () => ({ trackerType: "jira", trackerBase: "https://jira.example/SECRET-path", projectKey: "APP", denyGlobs: ["secrets/**"], addendum: "SECRET house rules", linkedProjects: ["API"] }) },
+  "ai.scopes.delete": { input: () => ({ id: 999_999 }) },
+  "aiPlanning.analyse": { input: () => ({ issueKey: "APP-1" }) },
+  "aiPlanning.cancel": { input: () => ({ id: 999_999 }) },
+  "aiPlanning.retry": { input: () => ({ id: 999_999 }) },
 };
 
 let n = 0;
@@ -135,6 +141,8 @@ const since = (id: number) => q<{ action: string; outcome: string; actor_user_id
 beforeAll(async () => {
   const { resetDbForTests } = await import("./queries/connection");
   await resetDbForTests();
+  // The whole router, loaded once here (the hook's longer timeout): a cold load under a full run's load outlasts one test's.
+  await import("./router");
 });
 
 describe("every mutation behind a permission writes exactly one event", () => {

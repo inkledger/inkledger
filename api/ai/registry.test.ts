@@ -11,7 +11,7 @@ vi.mock("node:dns/promises", () => ({
 }));
 
 const { env } = await import("../lib/env");
-const { aiAccessOf, aiFor, aiStatusFor, askAi, requireAi } = await import("./registry");
+const { aiAccessOf, aiFor, aiStatusFor, askAi, requireAi, resolutionFor } = await import("./registry");
 const { envOllama, ollamaConfig, AI_ENABLED_KEY, AI_PROVIDERS_KEY } = await import("./settings");
 const { AiError } = await import("./types");
 const { AI_FEATURES } = await import("@contracts/ai");
@@ -59,14 +59,20 @@ describe("the Ollama settings in effect", () => {
 });
 
 describe("aiFor: the switches, the permission, the policy", () => {
-  it("the e2e owner (users.role admin, no role, no policy row): every local feature, planning and the chat agent not allowed", async () => {
+  it("the e2e owner (users.role admin, no role, no policy row): every local feature, planning on their own desktop (D2), the chat agent not allowed", async () => {
     const owner = await person({ role: "admin" });
     env.ollamaSimulator = "1";
     for (const f of LOCAL) expect(await aiFor(owner, f)).toMatchObject({ ok: true, payMode: "simulator" });
     env.ollamaSimulator = null;
     env.ollamaUrl = "http://127.0.0.1:11434";
     for (const f of LOCAL) expect(await aiFor(owner, f)).toMatchObject({ ok: true, payMode: "localModel", provider: { id: "ollama" } });
-    expect(await aiFor(owner, "planning")).toEqual({ ok: false, refusal: "notAllowed" });
+    // Issue planning: their own Claude Code, which this server has never seen; it runs on the desktop, never through aiFor.
+    expect(await resolutionFor(owner, "planning")).toEqual({ ok: false, refusal: "noDesktop" });
+    await q("INSERT INTO ai_user_settings (user_id, local_seen_at, local_version, updated_at) VALUES (?, 1, '2.1.0', 1)", owner);
+    expect(await resolutionFor(owner, "planning")).toEqual({ ok: true, payMode: "localClaude", provider: "claudeCode" });
+    expect(await aiFor(owner, "planning")).toEqual({ ok: false, refusal: "noProvider" });
+    expect((await aiStatusFor(await userOf(owner))).features.planning).toEqual({ payMode: "localClaude", provider: "claudeCode", leavesNetwork: true });
+    await q("DELETE FROM ai_user_settings WHERE user_id = ?", owner);
     expect(await aiFor(owner, "chatAgent")).toEqual({ ok: false, refusal: "notAllowed" });
     // Even with the seeded role rows gone.
     const rows = await q("SELECT * FROM ai_user_policies WHERE role_id IS NOT NULL");
@@ -74,7 +80,7 @@ describe("aiFor: the switches, the permission, the policy", () => {
     await q("DELETE FROM ai_user_policies");
     try {
       for (const f of LOCAL) expect((await aiFor(owner, f)).ok).toBe(true);
-      expect((await aiAccessOf(await withAccessOf(owner))).features).toEqual({ tidy: true, summary: true, idea: true, planner: true, deskChat: true, planning: false, chatAgent: false });
+      expect((await aiAccessOf(await withAccessOf(owner))).features).toEqual({ tidy: true, summary: true, idea: true, planner: true, deskChat: true, planning: true, chatAgent: false });
     } finally {
       await q("INSERT INTO ai_user_policies SELECT * FROM json_populate_recordset(NULL::ai_user_policies, ?)", JSON.stringify(rows));
     }
@@ -126,7 +132,11 @@ describe("aiFor: the switches, the permission, the policy", () => {
     expect(await aiFor(owner, "deskChat")).toEqual({ ok: false, refusal: "off" });
     const status = await aiStatusFor(await userOf(owner));
     expect(status.features.tidy).toEqual({ refusal: "off" });
-    expect(status.features.planning).toEqual({ refusal: "notAllowed" });
+    // Ollama off doesn't touch issue planning (it never runs on it): here the simulator plays it.
+    expect(status.features.planning).toEqual({ payMode: "simulator", provider: "simulator", leavesNetwork: false });
+    await q("UPDATE server_settings SET value = 'false' WHERE key = ?", AI_ENABLED_KEY);
+    expect((await aiStatusFor(await userOf(owner))).features.planning).toEqual({ refusal: "off" });
+    await q("UPDATE server_settings SET value = 'true' WHERE key = ?", AI_ENABLED_KEY);
   });
 
   it("a panel address goes through the same local-only check, and the provider uses it", async () => {
@@ -154,12 +164,15 @@ describe("aiFor: the switches, the permission, the policy", () => {
     expect(sent).toEqual([{ url: "http://gpu.lan:11434/api/chat", body: expect.objectContaining({ model: "panel-model" }) }]);
   });
 
-  it("issue planning and the chat agent have no provider yet, simulator or not", async () => {
+  it("issue planning: the simulator when it plays, else the person's desktop once seen; the chat agent has no provider yet", async () => {
     env.ollamaSimulator = "1";
     const u = await person({ permissions: ["useAi"] });
     await localPolicy(u, { planning: { allowed: true, modes: ["localClaude"] }, chatAgent: { allowed: true, modes: ["localClaude"] } });
     await q("UPDATE ai_user_policies SET modes = '[\"localClaude\"]' WHERE user_id = ?", u);
-    expect(await aiFor(u, "planning")).toEqual({ ok: false, refusal: "noProvider" });
+    expect(await resolutionFor(u, "planning")).toEqual({ ok: true, payMode: "simulator", provider: "simulator" });
+    expect(await aiFor(u, "chatAgent")).toEqual({ ok: false, refusal: "noProvider" });
+    env.ollamaSimulator = null;
+    expect(await resolutionFor(u, "planning")).toEqual({ ok: false, refusal: "noDesktop" });
     expect(await aiFor(u, "chatAgent")).toEqual({ ok: false, refusal: "noProvider" });
   });
 });

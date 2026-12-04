@@ -55,7 +55,8 @@ export function issueMarkdown(
   const h = (level: number) => "#".repeat(Math.min(6, level));
   const byName = new Map<string, string>();
   for (const a of attachments) if (!byName.has(a.name)) byName.set(a.name, a.url);
-  const link = (name: string) => byName.get(name) ?? null;
+  // An attachment copied by name only (no link: a model's prompt) is named, never linked.
+  const link = (name: string) => byName.get(name) || null;
   const description = toMarkdown(underHeading(doc, depth + 1), link);
   const facts = [`- Tracker: ${issue.url}`, `- Status: ${issue.status}`, ...(issue.type ? [`- Type: ${issue.type}`] : [])];
   const parts = [`${h(depth)} ${issue.key}: ${escapeMd(issue.title)}`, facts.join("\n"), `${h(depth + 1)} Description`, description || "(no description)"];
@@ -67,6 +68,6 @@ export function issueMarkdown(
       parts.push(`${h(depth + 2)} ${escapeMd(c.author)}${when}`, toMarkdown(underHeading(c.doc, depth + 2), link) || "(empty)");
     }
   }
-  if (byName.size > 0) parts.push(`${h(depth + 1)} Attachments`, [...byName].map(([name, url]) => `- [${escapeMd(name)}](${url})`).join("\n"));
+  if (byName.size > 0) parts.push(`${h(depth + 1)} Attachments`, [...byName].map(([name, url]) => (url ? `- [${escapeMd(name)}](${url})` : `- ${escapeMd(name)}`)).join("\n"));
   return `${parts.join("\n\n")}\n`;
 }

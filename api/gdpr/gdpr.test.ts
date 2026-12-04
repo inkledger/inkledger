@@ -209,6 +209,14 @@ beforeAll(async () => {
   const sharedChat = globals.get("chat_threads")!.id;
   const annLine = await one<{ id: number }>("INSERT INTO chat_messages (thread_id, author_id, body, created_at) VALUES (?, ?, ?, 2) RETURNING id", sharedChat, annId, mark(annId));
   await q("INSERT INTO chat_files (thread_id, message_id, uploader_id, name, content_type, size, data, created_at) VALUES (?, ?, ?, ?, 'text/plain', 3, ?, 2)", sharedChat, annLine.id, annId, mark(annId) + ".txt", Buffer.from(sentinel(annId, "chat_files", "data")));
+  // AI analyses are shared (ai_analyses): Ann's own, one done and one waiting, are exported as hers; Bob's isn't.
+  const connOf = async (id: number) => (await one<{ id: number }>("SELECT id FROM connections WHERE user_id = ? ORDER BY id LIMIT 1", id)).id;
+  const analysis = (by: number, conn: number, key: string, status: string, result: string | null) =>
+    q("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, result, created_at) VALUES ('jira', 'https://jira.example', ?, ?, 'APP', ?, ?, 'manual', 'simulator', ?, 1, ?, 1)", `${key}-id`, key, by, conn, status, result);
+  await analysis(annId, await connOf(annId), "APP-2", "done", JSON.stringify({ summary: mark(annId) }));
+  await analysis(annId, await connOf(annId), "APP-3", "queued", null);
+  await analysis(bobId, await connOf(bobId), "APP-4", "done", JSON.stringify({ summary: mark(bobId) }));
+  await q("INSERT INTO ai_project_scopes (tracker_type, tracker_base, project_key, created_by, created_at, updated_at) VALUES ('jira', 'https://jira.example', 'APP', ?, 1, 1)", rootId);
   const { record, recordSystem, flushAudit } = await import("../lib/audit");
   const req = new Request("http://localhost/", { headers: { "user-agent": "test", "x-forwarded-for": "203.0.113.7" } });
   await record({ req, remoteAddress: "203.0.113.7", user: { id: annId, username: "ann", displayName: "Ann Example" } }, "auth.signIn", { target: { type: "user", id: annId, ownerUserId: annId }, after: { method: "password", username: "ann" } });
@@ -403,6 +411,11 @@ describe("erasing a person's data", () => {
     expect(await q("SELECT id FROM users WHERE id = ?", annId)).toEqual([]);
     // In a shared chat her words stay for the others, with no name.
     expect(await q("SELECT author_id FROM chat_messages WHERE body = ?", mark(annId))).toEqual([{ author_id: null }]);
+    // Her analyses stay for everyone who sees the issue, nameless; the one still waiting stopped (no one pays for it now).
+    expect(await q("SELECT issue_key, status, error_code, requested_by, connection_id FROM ai_analyses WHERE issue_key IN ('APP-2', 'APP-3') ORDER BY issue_key")).toEqual([
+      { issue_key: "APP-2", status: "done", error_code: null, requested_by: null, connection_id: null },
+      { issue_key: "APP-3", status: "cancelled", error_code: "requesterGone", requested_by: null, connection_id: null },
+    ]);
     for (const [n] of TABLES) if (n !== "audit_events") expect.soft(JSON.stringify(await bobsRows(n)), n).toBe(bobBefore.get(n));
   });
 
@@ -458,7 +471,7 @@ describe("erasing a person's data", () => {
 
 /** Bob's rows of a table: his by user_id, or by a parent row of his. */
 /** Shared tables (chats): a person's part is what they wrote or sent. */
-const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id" };
+const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id", ai_analyses: "requested_by" };
 
 async function bobsRows(n: string): Promise<Row[]> {
   const { USER_DATA } = await import("./policy");

@@ -37,6 +37,8 @@ export async function observePass<R>(conn: Pick<Connection, "id" | "userId" | "r
     }
   }
   if (changes.length > 0) await getDb().insert(activity).values(changes);
-  await insertNotifications(conn.userId, detectNotifications(snapshot, await snapshotIssues(conn.userId, conn.id), conn.remoteAccountId, conn.id, startedAt, { watch: false }), Date.now());
+  const stored = await insertNotifications(conn.userId, detectNotifications(snapshot, await snapshotIssues(conn.userId, conn.id), conn.remoteAccountId, conn.id, startedAt, { watch: false }), Date.now());
+  // Issues newly assigned to someone who plans them automatically: a run each (database only, never fails the pass).
+  if (stored.some((n) => n.kind === "assigned")) await (await import("../ai/planning/trigger")).planOnAssignedSafely(conn.userId, stored);
   return result;
 }

@@ -103,6 +103,9 @@ const SKIPS: Record<string, string> = {
   "users.reinvite": "accounts, manageUsers (the permission tests below)",
   "ai.policies.upsert": "a role's or a person's AI policy is the server's, manageUsers (the permission tests below; api/routers/ai.test.ts)",
   "ai.policies.delete": "AI policies are the server's, manageUsers (the permission tests below; api/routers/ai.test.ts)",
+  "ai.scopes.upsert projectKey": "a scope is the server's, for a project named by its key, manageServer (the permission tests below; api/ai/planning/planning.test.ts)",
+  "ai.scopes.delete": "scopes are the server's, manageServer (the permission tests below)",
+  "aiPlanning.retry": "any run, asked again for its requester: the server's Runs list, manageServer (the permission tests below; api/ai/planning/planning.test.ts)",
   "users.setAccess": "accounts, manageUsers (the permission tests below)",
   "users.rename": "accounts, manageUsers (the permission tests below)",
   "users.resetPassword": "accounts, manageUsers (the permission tests below)",
@@ -322,7 +325,20 @@ async function seedFor(userId: number, who: "ann" | "bob") {
     )
   ).id;
   await q("INSERT INTO project_status_areas (follow_id, status_key, status_name, area) VALUES (?, '1', ?, 'active')", follow, mark);
-  return { ...chat, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
+  // Issue planning: a done analysis whose plan holds the marker, and a run of theirs still waiting.
+  const plan = { summary: mark, feasibility: { verdict: "feasible", why: mark }, limits: [], regressions: [], steps: [], testsToAdd: [], openQuestions: [], filesRead: [], confidence: "low" };
+  await q(
+    "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, result, created_at, finished_at) VALUES ('jira', ?, ?, ?, ?, ?, ?, 'manual', 'simulator', 'done', 1, ?, 1, 2)",
+    "https://" + host,
+    remoteId,
+    key,
+    P,
+    userId,
+    conn,
+    JSON.stringify(plan),
+  );
+  const analysisRun = (await one<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, created_at) VALUES ('jira', ?, ?, ?, ?, ?, ?, ?, 'manual', 'simulator', 'queued', 1, 3) RETURNING id", "https://" + host, remoteId, key, mark, P, userId, conn)).id;
+  return { ...chat, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
 }
 type Ann = Awaited<ReturnType<typeof seedFor>>;
 
@@ -401,6 +417,7 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["ideas.fromIssue", (c, r) => c.ideas.fromIssue(r)],
   ["ideas.forIssue", (c, r) => c.ideas.forIssue(r)],
   ["mails.forIssue", (c, r) => c.mails.forIssue(r)],
+  ["aiPlanning.get", (c, r) => c.aiPlanning.get(r)],
 ];
 
 const CASES: Case[] = [
@@ -413,6 +430,10 @@ const CASES: Case[] = [
     { proc, fields: ["issueKey"], call: (c, a) => call(c, { issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   ]),
 
+  // Issue planning: asking runs a model paid by the caller's own policy (the owner's call: api/ai/planning/planning.test.ts)
+  { proc: "aiPlanning.analyse", fields: ["connectionId", "issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key, connectionId: a.conn }), noOwner: "a run paid by the caller's policy (api/ai/planning/planning.test.ts)" },
+  { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
+  { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
   // Followed projects
   { proc: "follows.options", fields: ["connectionId"], call: (c, a) => c.follows.options({ connectionId: a.conn }) },
   // Other people's issues (oversight): behind viewOthersIssues, and only on the viewer's own connections
@@ -894,6 +915,15 @@ const PERMISSION_OF: Record<string, Permission> = {
   "ai.me.get": "useAi",
   "ai.me.setPrefs": "useAi",
   "ai.me.reportDesktop": "useAi",
+  "ai.scopes.list": "manageServer",
+  "ai.scopes.candidates": "manageServer",
+  "ai.scopes.upsert": "manageServer",
+  "ai.scopes.delete": "manageServer",
+  "aiPlanning.get": "useAi",
+  "aiPlanning.analyse": "useAi",
+  "aiPlanning.cancel": "useAi",
+  "aiPlanning.runs": "manageServer",
+  "aiPlanning.retry": "manageServer",
   "info.addHosts": "manageServer",
   "info.setAccess": "manageServer",
   "egress.list": "manageServer",

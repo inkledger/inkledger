@@ -1048,6 +1048,15 @@ export const settings: Shape<typeof en> = {
           delete: "Ha rimosso una policy AI",
         },
         me: { setPrefs: "Ha cambiato le proprie impostazioni AI" },
+        scopes: {
+          upsert: "Ha impostato dove gira la pianificazione delle issue per un progetto",
+          delete: "Ha tolto la pianificazione delle issue da un progetto",
+        },
+      },
+      aiPlanning: {
+        analyse: "Ha chiesto un'analisi AI di una issue",
+        cancel: "Ha fermato un'analisi AI",
+        retry: "Ha chiesto di nuovo un'analisi AI fallita",
       },
       feedback: {
         create: "Ha inviato un feedback",

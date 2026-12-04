@@ -18,12 +18,12 @@ import { readJournal } from "./migrationGuard";
 
 const folder = path.resolve(process.cwd(), "drizzle");
 
-/** The migrations folder as it was before 0052 (the same files, the journal cut there). */
-function before0052(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-0051-"));
+/** The migrations folder as it was before `tag` (the same files, the journal cut there). */
+function before(tag: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-before-"));
   fs.mkdirSync(path.join(dir, "meta"));
   const journal = JSON.parse(fs.readFileSync(path.join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
-  const cut = journal.entries.findIndex((e) => e.tag === "0052_roles_teams");
+  const cut = journal.entries.findIndex((e) => e.tag === tag);
   expect(cut).toBeGreaterThan(0);
   const entries = journal.entries.slice(0, cut);
   fs.writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
@@ -35,7 +35,7 @@ describe("0052 keeps every server's access as it was", () => {
   it("admins become owners, grants stay, manageBackups runs backups only", async () => {
     expect(readJournal(folder).some((e) => e.tag === "0052_roles_teams")).toBe(true);
     const client = new PGlite({ extensions: { pg_trgm } });
-    await migrate(drizzle(client), { migrationsFolder: before0052() });
+    await migrate(drizzle(client), { migrationsFolder: before("0052_roles_teams") });
     const people: [string, string, string][] = [
       ["root", "admin", "[]"],
       ["boss", "admin", '["manageUsers"]'],
@@ -94,10 +94,31 @@ describe("0052 keeps every server's access as it was", () => {
     const policies = (await client.query<{ key: string; modes: string; features: string; planning_trigger: string; user_id: number | null }>("SELECT r.key, p.modes, p.features, p.planning_trigger, p.user_id FROM ai_user_policies p JOIN roles r ON r.id = p.role_id ORDER BY r.id")).rows;
     const local = { allowed: true, modes: ["localModel"] };
     const off = { allowed: false, modes: [] };
+    // 0067 (D2): issue planning by hand, with their own Claude Code on their desktop.
+    const desktop = { allowed: true, modes: ["localClaude"] };
     expect(policies.map((p) => ({ ...p, modes: JSON.parse(p.modes) as unknown, features: JSON.parse(p.features) as unknown }))).toEqual(
-      ["owner", "it-admin"].map((key) => ({ key, modes: ["localModel"], features: { tidy: local, summary: local, idea: local, planner: local, deskChat: local, planning: off, chatAgent: off }, planning_trigger: "manual", user_id: null })),
+      ["owner", "it-admin"].map((key) => ({ key, modes: ["localModel", "localClaude"], features: { tidy: local, summary: local, idea: local, planner: local, deskChat: local, planning: desktop, chatAgent: off }, planning_trigger: "manual", user_id: null })),
     );
     expect((await client.query("SELECT 1 FROM ai_user_policies WHERE user_id IS NOT NULL")).rows).toEqual([]);
+    await client.close();
+  });
+});
+
+describe("0067 seeds issue planning only where no administrator has chosen", () => {
+  it("the owners' row as 0066 left it gains planning on the desktop; an IT admins' row an administrator edited stays as it was", async () => {
+    const client = new PGlite({ extensions: { pg_trgm } });
+    await migrate(drizzle(client), { migrationsFolder: before("0067_ai_planning") });
+    await client.query("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('root', 'root', 'admin', '[]', 1)");
+    const edited = JSON.stringify({ tidy: { allowed: false, modes: [] }, summary: { allowed: false, modes: [] }, idea: { allowed: false, modes: [] }, planner: { allowed: false, modes: [] }, deskChat: { allowed: false, modes: [] }, planning: { allowed: false, modes: [] }, chatAgent: { allowed: false, modes: [] } });
+    await client.query("UPDATE ai_user_policies SET modes = '[]', features = $1, updated_by = (SELECT id FROM users WHERE username = 'root') WHERE role_id = (SELECT id FROM roles WHERE key = 'it-admin')", [edited]);
+    await migrate(drizzle(client), { migrationsFolder: folder });
+    const rows = (await client.query<{ key: string; modes: string; features: string }>("SELECT r.key, p.modes, p.features FROM ai_user_policies p JOIN roles r ON r.id = p.role_id ORDER BY r.id")).rows;
+    const owner = rows.find((r) => r.key === "owner");
+    const itAdmin = rows.find((r) => r.key === "it-admin");
+    expect(JSON.parse(owner?.modes ?? "")).toEqual(["localModel", "localClaude"]);
+    expect((JSON.parse(owner?.features ?? "{}") as Record<string, unknown>).planning).toEqual({ allowed: true, modes: ["localClaude"] });
+    expect(itAdmin?.modes).toBe("[]");
+    expect(JSON.parse(itAdmin?.features ?? "")).toEqual(JSON.parse(edited));
     await client.close();
   });
 });

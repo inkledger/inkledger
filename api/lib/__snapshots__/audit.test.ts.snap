@@ -56,6 +56,47 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.scopes.delete": {
+    "kept": [
+      "cancelledRuns",
+      "projectKey",
+      "tracker",
+    ],
+    "redacted": 17,
+  },
+  "ai.scopes.upsert": {
+    "kept": [
+      "addendum",
+      "denyGlobs",
+      "linkedProjects",
+      "projectKey",
+      "tracker",
+    ],
+    "redacted": 17,
+  },
+  "aiPlanning.analyse": {
+    "kept": [
+      "force",
+      "issueKey",
+      "outcome",
+      "payMode",
+    ],
+    "redacted": 17,
+  },
+  "aiPlanning.cancel": {
+    "kept": [
+      "issueKey",
+      "status",
+    ],
+    "redacted": 17,
+  },
+  "aiPlanning.retry": {
+    "kept": [
+      "issueKey",
+      "outcome",
+    ],
+    "redacted": 17,
+  },
   "alerts.setWebhook": {
     "kept": [
       "format",

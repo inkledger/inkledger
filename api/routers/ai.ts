@@ -4,8 +4,9 @@
 // returned or kept in the audit log.
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { asc, eq } from "drizzle-orm";
-import { aiUserPolicies, aiUserSettings, roles, users } from "@db/schema";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { aiAnalyses, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
+import { ACTIVE_STATUSES, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiMe, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
@@ -15,6 +16,9 @@ import { setServerSetting } from "../lib/serverSettings";
 import { aiStatusFor } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
+import { scopeView } from "../ai/planning/scopes";
+import { finish } from "../ai/planning/store";
+import { kickPlanning } from "../ai/planning/worker";
 import { AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiEnabled, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
 
 const mode = z.enum(POLICY_PAY_MODES);
@@ -80,6 +84,23 @@ async function ownersTarget(target: { roleId: number | null; userId: number | nu
   return false;
 }
 
+/** A path never read: relative to a repository, one line, no way out of it. */
+const denyGlob = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((g) => !g.startsWith("/") && !/^[a-zA-Z]:/.test(g) && !g.split("/").includes("..") && ![...g].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127), { message: tr("server.ai.scopeInvalid") });
+const projectKey = z.string().trim().min(1).max(100);
+const scopeInput = z.strictObject({
+  trackerType: z.string().trim().min(1).max(40),
+  trackerBase: z.string().trim().min(1).max(500),
+  projectKey,
+  denyGlobs: z.array(denyGlob).max(100),
+  addendum: z.string().max(4_000),
+  linkedProjects: z.array(projectKey).max(20),
+});
+
 /** Tries the local model's address: refused (not set, public, unresolved) or unreachable, said by kind. */
 async function testOllama(url: string | null, allowPublic: boolean): Promise<{ ok: true } | { ok: false; kind: OllamaProblem }> {
   const refusal = await ollamaRefusal({ url, allowPublic, simulator: null });
@@ -108,6 +129,8 @@ export const aiRouter = createRouter({
       .input(z.strictObject({ enabled: z.boolean() }))
       .mutation(async ({ ctx, input }) => {
         await setServerSetting(AI_ENABLED_KEY, input.enabled);
+        // Switched back on: the runs that waited may start.
+        if (input.enabled) kickPlanning();
         ctx.audit.set({ target: { type: "server", id: AI_ENABLED_KEY }, after: { enabled: input.enabled } });
         return { enabled: input.enabled };
       }),
@@ -172,6 +195,61 @@ export const aiRouter = createRouter({
         if ((await ownersTarget(row)) && !ctx.user.access.owner) throw ownersOnly();
         await getDb().delete(aiUserPolicies).where(eq(aiUserPolicies.id, input.id));
         ctx.audit.set({ target: { type: "aiPolicy", id: row.id, ownerUserId: row.userId ?? undefined }, before: { roleId: row.roleId, userId: row.userId } });
+        return { deleted: true };
+      }),
+  }),
+
+  /** Where issue planning may run: one tracker project each, its paths never read, its house rules, the projects read with it. */
+  scopes: createRouter({
+    list: permProcedure("manageServer").query(async (): Promise<AiScopeView[]> => {
+      const rows = await getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey));
+      return rows.map(scopeView);
+    }),
+
+    /** The projects the server's catalogues hold (nothing asked of a tracker): what a scope may be set for. */
+    candidates: permProcedure("manageServer").query(async (): Promise<AiScopeCandidate[]> => {
+      const rows = await getDb()
+        .select({ trackerType: connections.type, trackerBase: connections.baseUrl, projectKey: issues.projectKey, projectName: sql<string>`max(${issues.projectName})` })
+        .from(issues)
+        .innerJoin(connections, eq(connections.id, issues.connectionId))
+        .where(isNull(connections.archivedAt))
+        .groupBy(connections.type, connections.baseUrl, issues.projectKey)
+        .orderBy(asc(connections.baseUrl), asc(issues.projectKey))
+        .limit(1_000);
+      return rows;
+    }),
+
+    /** A project's scope, set whole (one per tracker project). */
+    upsert: permProcedure("manageServer")
+      .input(scopeInput)
+      .mutation(async ({ ctx, input }) => {
+        const now = new Date();
+        const values = {
+          denyGlobs: JSON.stringify([...new Set(input.denyGlobs)]),
+          addendum: input.addendum.trim(),
+          linkedProjects: JSON.stringify([...new Set(input.linkedProjects.filter((k) => k !== input.projectKey))]),
+          updatedBy: ctx.user.id,
+          updatedAt: now,
+        };
+        const [row] = await getDb()
+          .insert(aiProjectScopes)
+          .values({ trackerType: input.trackerType, trackerBase: input.trackerBase, projectKey: input.projectKey, createdBy: ctx.user.id, createdAt: now, ...values })
+          .onConflictDoUpdate({ target: [aiProjectScopes.trackerType, aiProjectScopes.trackerBase, aiProjectScopes.projectKey], set: values })
+          .returning();
+        ctx.audit.set({ target: { type: "aiScope", id: row.id }, after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects } });
+        return scopeView(row);
+      }),
+
+    /** A scope gone: its project's runs under way stop (nothing new starts there). */
+    delete: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        const [row] = await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, input.id)).limit(1);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.policyGone") });
+        const active = await getDb().select().from(aiAnalyses).where(and(eq(aiAnalyses.scopeId, row.id), inArray(aiAnalyses.status, [...ACTIVE_STATUSES])));
+        for (const run of active) await finish(run, "cancelled", "scopeGone");
+        await getDb().delete(aiProjectScopes).where(eq(aiProjectScopes.id, row.id));
+        ctx.audit.set({ target: { type: "aiScope", id: row.id }, before: { tracker: originOf(row.trackerBase), projectKey: row.projectKey }, after: { cancelledRuns: active.length } });
         return { deleted: true };
       }),
   }),

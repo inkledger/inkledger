@@ -40,7 +40,43 @@
     "type": "mutation"
   },
   {
+    "path": "ai.scopes.candidates",
+    "type": "query"
+  },
+  {
+    "path": "ai.scopes.delete",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.scopes.list",
+    "type": "query"
+  },
+  {
+    "path": "ai.scopes.upsert",
+    "type": "mutation"
+  },
+  {
     "path": "ai.status",
+    "type": "query"
+  },
+  {
+    "path": "aiPlanning.analyse",
+    "type": "mutation"
+  },
+  {
+    "path": "aiPlanning.cancel",
+    "type": "mutation"
+  },
+  {
+    "path": "aiPlanning.get",
+    "type": "query"
+  },
+  {
+    "path": "aiPlanning.retry",
+    "type": "mutation"
+  },
+  {
+    "path": "aiPlanning.runs",
     "type": "query"
   },
   {

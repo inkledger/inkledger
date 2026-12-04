@@ -34,7 +34,8 @@ export type PolicyPayMode = (typeof POLICY_PAY_MODES)[number];
 export const AI_REFUSALS = ["off", "forbidden", "notAllowed", "noCredential", "noProvider", "noDesktop", "noScope", "optedOut", "budget"] as const;
 export type AiRefusal = (typeof AI_REFUSALS)[number];
 
-export type ProviderId = "ollama" | "simulator";
+/** Who serves a run: a local model, the simulator, or the person's own Claude Code (local mode). */
+export type ProviderId = "ollama" | "simulator" | "claudeCode";
 
 /**
  * The allowed combinations (§0), enforced when a policy is saved and again when a run is
@@ -84,7 +85,7 @@ export type AiPolicyRow = AiPolicy & {
   updatedAt: number;
 };
 
-/** A feature that runs now: who pays and which provider serves it. Never leaves the network before batch 5. */
+/** A feature that runs now: who pays, which provider serves it, and whether what it reads leaves the network (Claude). */
 export type AiFeatureReady = { payMode: PayMode; provider: ProviderId; leavesNetwork: boolean };
 /** A feature that doesn't, and why. */
 export type AiFeatureRefused = { refusal: AiRefusal };

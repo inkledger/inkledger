@@ -470,6 +470,13 @@
       "when": 1796388400409,
       "tag": "0066_use_ai",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796395779457,
+      "tag": "0067_ai_planning",
+      "breakpoints": true
     }
   ]
 }

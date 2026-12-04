@@ -18,6 +18,22 @@ const SIMULATED = {
   estimateMinutes: 240,
 };
 
+/** A fixed issue plan for tests and demos, valid against the planning schema (api/ai/planning/schema.ts). */
+export const SIMULATED_PLAN = {
+  summary: "Add a range estimate to the issue page, computed from similar closed issues.",
+  feasibility: { verdict: "feasible", why: "The data exists; only a query and one panel are new." },
+  limits: ["Projects with fewer than five closed issues get no range."],
+  regressions: [{ area: "Issue page", risk: "An extra query slows the first paint.", likelihood: "low", mitigation: "Load the range lazily, after the issue." }],
+  steps: [
+    { title: "Query similar closed issues", files: ["api/queries/estimates.ts"] },
+    { title: "Show the range on the issue page", files: ["src/components/issue/EstimateRange.tsx"] },
+  ],
+  testsToAdd: ["A project with no closed issues shows no range"],
+  openQuestions: ["Which statuses count as work?"],
+  filesRead: ["api/queries/issues.ts"],
+  confidence: "medium",
+} as const;
+
 /** The simulator's pace: a piece every few ms, so Stop can be tried. */
 const SIMULATED_PIECE_MS = 40;
 

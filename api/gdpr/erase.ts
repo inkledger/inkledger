@@ -3,9 +3,9 @@
 // on it wait), its connections archived, then each table's rows of the person go, children
 // before the tables they point at, then the connections (their own rows cascade), then the
 // audit rows naming the person are pseudonymised, and the account goes last.
-import { and, count, eq, getTableName, isNull } from "drizzle-orm";
+import { and, count, eq, getTableName, inArray, isNull } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
-import { connections, users } from "@db/schema";
+import { aiAnalyses, connections, users } from "@db/schema";
 import type { getDb } from "../queries/connection";
 import { pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
@@ -66,6 +66,11 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("update");
   if (!user) throw new Error("gdpr: no such account");
   await tx.update(connections).set({ archivedAt: now }).where(and(eq(connections.userId, userId), isNull(connections.archivedAt)));
+  // AI analyses are shared: the person's waiting and running ones stop (no one pays for them now); done ones stay, their requester set null.
+  await tx
+    .update(aiAnalyses)
+    .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: now, leaseUntil: null, nextAttemptAt: null })
+    .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])));
   const rows: Record<string, number> = {};
   for (const name of eraseOrder()) {
     const n = await deleteRows(tx, tableOf(name), "user_id", userId);

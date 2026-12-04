@@ -13,8 +13,8 @@ export type AiState = {
   simulator: boolean;
 };
 
-/** The person's side: the permission, and the policy in effect (none: nothing allowed). */
-export type AiPerson = { useAi: boolean; policy: AiPolicy | null };
+/** The person's side: the permission, the policy in effect (none: nothing allowed), and whether their desktop's Claude Code was ever seen (local mode). */
+export type AiPerson = { useAi: boolean; policy: AiPolicy | null; desktopSeen: boolean };
 
 export type Resolution = { ok: true; payMode: PayMode; provider: ProviderId } | { ok: false; refusal: AiRefusal };
 
@@ -34,6 +34,16 @@ export const featureGranted = (person: AiPerson, feature: AiFeature): boolean =>
 
 const refused = (refusal: AiRefusal): Resolution => ({ ok: false, refusal });
 
+/**
+ * 5. Issue planning: a personal key, then the organisation's (batch 5), then the person's own
+ * Claude Code once their desktop has been seen. Nothing is chosen that no one could run: a
+ * local mode never seen is noDesktop.
+ */
+function planningMode(modes: readonly PolicyPayMode[], person: AiPerson): Resolution {
+  if (modes.includes("localClaude")) return person.desktopSeen ? { ok: true, payMode: "localClaude", provider: "claudeCode" } : refused("noDesktop");
+  return refused("noCredential");
+}
+
 export function resolveAi(feature: AiFeature, person: AiPerson, state: AiState): Resolution {
   const local = servedLocally(feature);
   // 1. Turned off by the administrator: everything, or the one provider that serves it (Ollama, until batch 5 adds Claude).
@@ -43,10 +53,11 @@ export function resolveAi(feature: AiFeature, person: AiPerson, state: AiState):
   // 3. The policy.
   const modes = grantedModes(person.policy, feature);
   if (modes.length === 0) return refused("notAllowed");
-  // Issue planning and the chat agent: no provider before batches 3–5 (the simulator doesn't play them either).
-  if (!local) return refused("noProvider");
-  // 4. The simulator (tests, demos) stands in for the local model.
+  // The chat agent: no provider before batch 9.
+  if (feature === "chatAgent") return refused("noProvider");
+  // 4. The simulator (tests, demos) stands in for every provider.
   if (state.simulator) return { ok: true, payMode: "simulator", provider: "simulator" };
+  if (!local) return planningMode(modes, person);
   // 6. The local model when granted and allowed here; a personal key (batch 5) isn't there yet. Never the organisation's key.
   if (modes.includes("localModel")) return state.ollama.refusal === null ? { ok: true, payMode: "localModel", provider: "ollama" } : refused("noProvider");
   return refused("noCredential");

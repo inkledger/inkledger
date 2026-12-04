@@ -12,15 +12,17 @@ import type { Account, Reader } from "../queries/accounts";
 
 const LOCAL_ONLY: AiFeaturePolicy = { allowed: true, modes: ["localModel"] };
 const NOT_ALLOWED: AiFeaturePolicy = { allowed: false, modes: [] };
+const LOCAL_CLAUDE: AiFeaturePolicy = { allowed: true, modes: ["localClaude"] };
 
 /**
- * What owners and IT admins start with (the batch 2 migration seeds the same for their
- * roles): the local model for every feature it serves; issue planning and the chat agent off.
- * An owner with no row of its own nor of its roles' (users.role = "admin") holds it too.
+ * What owners and IT admins start with (migrations 0066 and 0067 seed the same for their
+ * roles): the local model for every feature it serves, issue planning by hand with their own
+ * Claude Code on their desktop (D2), the chat agent off. An owner with no row of its own nor
+ * of its roles' (users.role = "admin") holds it too.
  */
 export const OWNER_POLICY: AiPolicy = {
-  modes: ["localModel"],
-  features: { tidy: LOCAL_ONLY, summary: LOCAL_ONLY, idea: LOCAL_ONLY, planner: LOCAL_ONLY, deskChat: LOCAL_ONLY, planning: NOT_ALLOWED, chatAgent: NOT_ALLOWED },
+  modes: ["localClaude", "localModel"],
+  features: { tidy: LOCAL_ONLY, summary: LOCAL_ONLY, idea: LOCAL_ONLY, planner: LOCAL_ONLY, deskChat: LOCAL_ONLY, planning: LOCAL_CLAUDE, chatAgent: NOT_ALLOWED },
   planningTrigger: "manual",
   budgets: null,
 };

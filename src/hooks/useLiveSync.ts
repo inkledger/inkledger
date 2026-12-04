@@ -12,7 +12,7 @@ import { useAuth } from "@/hooks/useAuth";
 type Utils = ReturnType<typeof trpc.useUtils>;
 
 /** What each event makes this page refetch, by name (several in one frame refetch once). */
-const refetches: Record<"timers" | "schedule" | "notesLists" | "decisions" | "chats", (u: Utils) => Promise<unknown>> = {
+const refetches: Record<"timers" | "schedule" | "notesLists" | "decisions" | "chats" | "planning", (u: Utils) => Promise<unknown>> = {
   // The TODO worked on follows its timer.
   timers: u => Promise.all([u.timers.list.invalidate(), u.todos.working.invalidate()]),
   // Hours changed on another page or device: holes, placement and targets follow at once.
@@ -21,17 +21,20 @@ const refetches: Record<"timers" | "schedule" | "notesLists" | "decisions" | "ch
   decisions: u => u.decisions.list.invalidate(),
   // A chat changed: its lists, counts and header follow (an open thread's messages follow through emitChat).
   chats: u => invalidateChats(u),
+  // An issue's AI planning changed (queued, started, ended): the sections and the Runs list follow.
+  planning: u => Promise.all([u.aiPlanning.get.invalidate(), u.aiPlanning.runs.invalidate()]),
 };
 type Refetch = keyof typeof refetches;
 
 /** Which refetches an event asks for ("hello": a reconnect may have missed any of them). */
 const asks: Partial<Record<LiveEventType, Refetch[]>> = {
-  hello: ["timers", "schedule", "notesLists", "decisions", "chats"],
+  hello: ["timers", "schedule", "notesLists", "decisions", "chats", "planning"],
   timers: ["timers"],
   schedule: ["schedule"],
   notes: ["notesLists"],
   // A question asked, typed or answered on any page (this one's own echo too: the list is the truth).
   decisions: ["decisions"],
+  analysis: ["planning"],
 };
 
 /**

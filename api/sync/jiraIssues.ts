@@ -521,7 +521,7 @@ export async function runSync(account: User, conn: Connection, wantFull: boolean
       const after = await snapshotIssues(user.id, user.connectionId);
       // What others did since the last pass (a margin for the clocks; repeats are deduplicated).
       const since = (lastSyncAt?.getTime() ?? syncStart) - EVENTS_MARGIN_MS;
-      await insertNotifications(
+      const stored = await insertNotifications(
         user.id,
         [
           ...detectNotifications(before, after, user.accountId, user.connectionId, syncStart, { watch }),
@@ -529,6 +529,8 @@ export async function runSync(account: User, conn: Connection, wantFull: boolean
         ],
         Date.now(),
       );
+      // Issues newly assigned to someone who plans them automatically: a run each (database only, never fails the sync).
+      if (stored.some((n) => n.kind === "assigned")) await (await import("../ai/planning/trigger")).planOnAssignedSafely(user.id, stored);
     }
     // Jira is reachable: flush any queued offline worklog operations.
     const outbox = await replayContract(conn);

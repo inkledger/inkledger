@@ -41,9 +41,17 @@
 - `pnpm ci:local` only once at the very end; every batch must still be CI-clean (full local gate + targeted e2e).
 - No Anthropic API key available: the Claude adapter, the Agent SDK runner and org/personal keys are verified with an HTTP simulator and recorded fixtures; a live-key check stays a documented follow-up.
 
+## Batch 3 design notes (2026-12-04)
+- Trigger runs **inside** the sync, after `insertNotifications` (which now returns the inserted rows), only when an "assigned" row was inserted: DB-only eligibility + enqueue, wrapped so a failure is logged and never fails the sync. No fire-and-forget, so no work leaks past a test's DB reset. The tracker read (content hash) happens in the worker.
+- "assigned" dedupe carries the sync start, so A→B→A raises a new row and a new trigger.
+- Content hash = summary + description + attachment names (comments excluded), computed by one function (agentCopy `attachments: "names"`, no comments, no origin). An automatic run whose hash equals the latest done analysis is **dropped** (row deleted, the done one's `source_updated_at` refreshed): no extra status.
+- Planning resolution: off → forbidden → notAllowed → simulator → (personal/org from batch 5) → localClaude only when the desktop was seen (`ai_user_settings.local_seen_at`, batch 4) → noDesktop/noCredential. Nothing is enqueued that no one can run. chatAgent stays noProvider until batch 9.
+- D2 seed updates only owner/it-admin role rows never edited by an admin (`updated_by IS NULL`), top-level `modes` and `features.planning` together; `OWNER_POLICY` matches.
+- Worker: server pay modes only (simulator now; org/personal from batches 5–6), `FOR UPDATE SKIP LOCKED`, event-driven `kick()`, one timer to the earliest `next_attempt_at` (no polling), injected clock; started by boot only; tests call `drainPlanning()`.
+- Visibility = the viewer holds useAi and the issue is in their own catalogue on a live connection to the same tracker; live event `analysis` fans out from the catalogue (no tracker reads).
+
 ## Blockers and next step
-- Batch 2: useAi permission, policies, kill switch, gating (needs D2 only for its planning seed, which moved to batch 3).
-- Open decisions D1–D3 (§13) to confirm before batches 3 and 9.
+- Batch 3a (server) in progress, then 3b (client: issue section, Settings › AI scopes and runs).
 
 ---
 

@@ -1,0 +1,9 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the planning playbook and schema > are what version \${PLAYBOOK_VERSION} says (bump it with any change) 1`] = `
+{
+  "playbook": "7bb0c92dbb9b522d333394005cdc544264474922b5eb88f4c27e82666901c29f",
+  "schema": "5dceb11879dcd9ccb049e542f5148694f3004272fa7558a8316083f4cb1659aa",
+  "version": 1,
+}
+`;

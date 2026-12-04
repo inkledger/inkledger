@@ -1,6 +1,7 @@
 // An issue copied for an agent (docs/work/ideas/issue-copy.md R-6.1).
 import { describe, expect, it } from "vitest";
 import { issueMarkdown } from "./issueCopy";
+import type { RichDoc } from "./richtext";
 
 describe("issueMarkdown", () => {
   it("the issue's own headings sit under the copy's sections; a code block's language can't break its fence", () => {
@@ -75,5 +76,14 @@ describe("issueMarkdown", () => {
     // None: no section; not readable now: said, the rest still copied.
     expect(issueMarkdown({ key: "A-1", title: "T", url: "u", status: "s", type: null }, p("x"), [])).not.toContain("Comments");
     expect(issueMarkdown({ key: "A-1", title: "T", url: "u", status: "s", type: null }, p("x"), [], 1, "unavailable")).toContain("## Comments\n\n(comments unavailable)\n");
+  });
+
+  it("an attachment copied by name only (a model's prompt) is named, never linked, in the list and in the text", () => {
+    const doc: RichDoc = { v: 1, blocks: [{ t: "image", name: "shot.png" }] };
+    const md = issueMarkdown({ key: "A-1", title: "T", url: "https://t/A-1", status: "Open", type: null }, doc, [{ name: "shot.png", url: "" }, { name: "log [1].txt", url: "" }]);
+    expect(md).toContain("[attachment: shot.png]");
+    expect(md).toContain("- shot.png");
+    expect(md).toContain("- log \\[1\\].txt");
+    expect(md).not.toMatch(/\]\(\)/);
   });
 });
