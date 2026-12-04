@@ -6,8 +6,9 @@
 import { useEffect } from "react";
 import { TRPCClientError } from "@trpc/client";
 import type { LiveEventType } from "@contracts/liveEvents";
+import type { LocalJob, LocalOutcome } from "@contracts/aiLocal";
 import { useAiAllowed } from "@/hooks/useAi";
-import { aiLocalCancel, aiLocalDetect, aiLocalRun, aiLocalTake, isNative, onNativeEvent, type AiLocalEvent } from "@/lib/native";
+import { aiLocalCancel, aiLocalDetect, aiLocalRun, aiLocalTake, isNative, nativeInfo, onNativeEvent, type AiLocalEvent } from "@/lib/native";
 import { trpc } from "@/lib/trpc";
 
 /** A run's claim is renewed at most this often while the app reports tool calls. */
@@ -41,6 +42,11 @@ export function claimReason(type: LiveEventType, data: unknown, running: number 
   return null;
 }
 
+/** A claimed job the app refused to start (out of shape for this build, busy, a folder it can't use): ended now, not left held until its claim runs out. */
+export function refusedJob(job: Pick<LocalJob, "runId" | "generation">, now: number): LocalOutcome {
+  return { runId: job.runId, generation: job.generation, outcome: "failed", errorCode: "cliFailed", result: null, observed: [], skipped: [], repos: [], usage: null, cliVersion: null, finishedAt: now };
+}
+
 /** In the desktop app, for someone who may plan issues: claims, runs and posts their desktop's runs. */
 export function useLocalClaims(): void {
   const allowed = useAiAllowed("planning");
@@ -52,6 +58,8 @@ export function useLocalClaims(): void {
     let busy = false;
     let again = false;
     let reported = false;
+    /** The app on a computer (Android and iOS have no Claude Code): asked once. */
+    let desktop: boolean | null = null;
     let running: { runId: number; generation: number } | null = null;
     let renewedAt = 0;
 
@@ -80,6 +88,8 @@ export function useLocalClaims(): void {
       try {
         do {
           again = false;
+          desktop ??= (await nativeInfo())?.desktop ?? false;
+          if (!desktop) return;
           const status = await aiLocalDetect();
           const version = status?.program?.version;
           if (!status || !version) return;
@@ -96,7 +106,12 @@ export function useLocalClaims(): void {
           if (!job || stopped) return;
           running = { runId: job.runId, generation: job.generation };
           renewedAt = Date.now();
-          await aiLocalRun(job);
+          try {
+            await aiLocalRun(job);
+          } catch {
+            running = null;
+            await utils.client.aiPlanning.complete.mutate(refusedJob(job, Date.now())).catch(() => undefined);
+          }
         } while (again && !stopped);
       } catch {
         // Offline or the app said no: the next event tries again.

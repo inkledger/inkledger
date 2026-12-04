@@ -1384,6 +1384,7 @@ export const settings = {
       title: "Issue planning on this computer",
       description: "With your own Claude Code, issue planning reads these folders on this computer. It reads only what you allow here, never secrets or the paths a project excludes, and changes nothing.",
       browser: "Issue planning with your own Claude Code runs in the inkledger desktop app for macOS or Windows.",
+      unavailable: "Not available in this app for this server: update the inkledger desktop app, and open this server from a saved profile.",
       checking: "Looking for Claude Code…",
       program: "Claude Code",
       found: "Claude Code {version}",

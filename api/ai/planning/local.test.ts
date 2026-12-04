@@ -3,6 +3,7 @@
 // and the outcome checked like a model's answer plus what the app saw the run read; unassignment,
 // a new assignee and the purge never leave a desktop's run blocking anyone.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { jiraSignIn } from "../../testing/signIn";
 
 process.env.DATABASE_URL = ":memory:";
@@ -10,6 +11,8 @@ process.env.DATABASE_URL = ":memory:";
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
 
 const SITE = "https://acme.atlassian.net";
+/** The job and the outcome as the desktop app reads and writes them (its Rust tests read the same files). */
+const appFixture = (name: string): Record<string, unknown> => JSON.parse(readFileSync(new URL(`../../../src-tauri/src/ai_local/fixtures/${name}`, import.meta.url), "utf8")) as Record<string, unknown>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const adf = (text: string) => ({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
 
@@ -172,6 +175,8 @@ describe("claiming a desktop's run", () => {
       maxTurns: 60,
       leaseUntil: now + 15 * 60_000,
     });
+    // Every field the app reads, nothing it doesn't know of.
+    expect(Object.keys(job ?? {}).sort()).toEqual(Object.keys(appFixture("job.json")).sort());
     expect(job?.deny).toEqual(expect.arrayContaining([".env", "**/*.pem", "fixtures/private/**", "*.sqlite"]));
     expect(job?.prompt).toContain("The export is slow");
     expect(job?.prompt).toContain("- app: ~/code/app");
@@ -220,6 +225,11 @@ describe("claiming a desktop's run", () => {
 });
 
 describe("a desktop run's outcome", () => {
+  it("is taken in the shape the app writes it (src-tauri fixture)", async () => {
+    const { localOutcomeSchema } = await import("./local");
+    expect(localOutcomeSchema.safeParse(appFixture("outcome.json")).success).toBe(true);
+  });
+
   it("a plan is kept with the files the app saw read (not the model's list), the folders' state and the usage; posted twice, kept once", async () => {
     const { claimLocal, completeLocal } = await import("./local");
     const { id, user, u } = await asked("done", "PRJ-10");

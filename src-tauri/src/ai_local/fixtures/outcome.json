@@ -1,0 +1,46 @@
+{
+  "runId": 41,
+  "generation": 2,
+  "outcome": "done",
+  "errorCode": null,
+  "result": {
+    "summary": "Cache the export query."
+  },
+  "observed": [
+    {
+      "tool": "Read",
+      "root": "app",
+      "path": "src/export.ts",
+      "ok": true,
+      "via": "read"
+    },
+    {
+      "tool": "Read",
+      "root": "app",
+      "path": ".env",
+      "ok": false,
+      "via": "asked"
+    }
+  ],
+  "skipped": [
+    {
+      "label": "API",
+      "reason": "notAllowed"
+    }
+  ],
+  "repos": [
+    {
+      "label": "app",
+      "remote": "git@example.com:o/app.git",
+      "branch": "main",
+      "head": "abc123",
+      "dirty": false
+    }
+  ],
+  "usage": {
+    "inputTokens": 1200,
+    "outputTokens": 300
+  },
+  "cliVersion": "2.1.336",
+  "finishedAt": 1764864000000
+}

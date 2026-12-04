@@ -920,6 +920,39 @@ mod tests {
         }
     }
 
+    /// The server's job and the page's outcome as contracts/aiLocal.ts has them: the same files are
+    /// read by api/ai/planning/local.test.ts, so a field renamed on either side fails both.
+    #[test]
+    fn the_servers_job_is_read_and_the_outcome_written_as_the_contract_says() {
+        let job: Job = serde_json::from_str(include_str!("ai_local/fixtures/job.json")).expect("the server's job");
+        assert!(check_job(&job).is_ok());
+        assert_eq!((job.run_id, job.generation, job.max_turns, job.roots.len()), (41, 2, 60, 2));
+        let outcome = Outcome {
+            run_id: job.run_id,
+            generation: job.generation,
+            outcome: "done",
+            error_code: None,
+            result: Some(serde_json::json!({ "summary": "Cache the export query." })),
+            observed: vec![
+                stream::Observed { tool: "Read".into(), root: "app".into(), path: "src/export.ts".into(), ok: true, via: "read" },
+                stream::Observed { tool: "Read".into(), root: "app".into(), path: ".env".into(), ok: false, via: "asked" },
+            ],
+            skipped: vec![Skipped { label: "API".into(), reason: "notAllowed".into() }],
+            repos: vec![RepoState {
+                label: "app".into(),
+                remote: Some("git@example.com:o/app.git".into()),
+                branch: Some("main".into()),
+                head: Some("abc123".into()),
+                dirty: Some(false),
+            }],
+            usage: Some(stream::Usage { input_tokens: 1200, output_tokens: 300 }),
+            cli_version: Some("2.1.336".into()),
+            finished_at: 1_764_864_000_000,
+        };
+        let want: Value = serde_json::from_str(include_str!("ai_local/fixtures/outcome.json")).expect("the outcome fixture");
+        assert_eq!(serde_json::to_value(&outcome).expect("serialized"), want);
+    }
+
     #[test]
     fn the_arguments_are_fixed_and_the_prompt_is_not_among_them() {
         let j = job();

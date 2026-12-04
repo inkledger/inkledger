@@ -1,6 +1,7 @@
 import { TRPCClientError } from "@trpc/client";
 import { describe, expect, it, vi } from "vitest";
-import { claimReason, refusedForGood } from "./useLocalClaims";
+import { LOCAL_ERRORS } from "@contracts/aiLocal";
+import { claimReason, refusedForGood, refusedJob } from "./useLocalClaims";
 
 vi.mock("@/lib/trpc", () => ({ trpc: {} }));
 
@@ -45,5 +46,13 @@ describe("refusedForGood: an outcome the server will never take is dropped in th
     expect(refusedForGood(refused("UNAUTHORIZED"))).toBe(false);
     expect(refusedForGood(TRPCClientError.from(new TypeError("Failed to fetch")))).toBe(false);
     expect(refusedForGood(new Error("offline"))).toBe(false);
+  });
+});
+
+describe("refusedJob: a claimed job the app wouldn't start ends at once", () => {
+  it("as a failed run of that claim, with nothing read", () => {
+    const o = refusedJob({ runId: 9, generation: 3 }, 42);
+    expect(o).toEqual({ runId: 9, generation: 3, outcome: "failed", errorCode: "cliFailed", result: null, observed: [], skipped: [], repos: [], usage: null, cliVersion: null, finishedAt: 42 });
+    expect(LOCAL_ERRORS).toContain(o.errorCode);
   });
 });

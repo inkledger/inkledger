@@ -4,6 +4,7 @@ import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup"
 import { Chip } from "@/components/app/Chip";
 import { Button } from "@/components/ui/button";
 import { useAiAllowed } from "@/hooks/useAi";
+import { useNativeInfo } from "@/hooks/useNativeInfo";
 import { aiLocalConsent, aiLocalDetect, aiLocalInspect, aiLocalRevoke, codeAllowRoot, isNative, type AiLocalRoot, type AiLocalStatus } from "@/lib/native";
 import { toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
@@ -15,8 +16,11 @@ import { t } from "@/i18n";
  */
 export function LocalPlanning({ paths }: { paths: string[] }) {
   const allowed = useAiAllowed("planning");
+  const [info] = useNativeInfo();
   if (!allowed) return null;
-  if (!isNative()) {
+  // In the app, nothing until it says what it runs on (a phone has no Claude Code).
+  if (isNative() && !info) return null;
+  if (!info?.desktop) {
     return (
       <SettingsGroup id="local-planning" title={t("settings.repositories.local.title")} keywords={t("settings.categories.repositories.keywords")}>
         <p className="text-body-sm text-muted-foreground">{t("settings.repositories.local.browser")}</p>
@@ -30,6 +34,8 @@ function OnThisComputer({ paths }: { paths: string[] }) {
   const [status, setStatus] = useState<AiLocalStatus | null>(null);
   const [roots, setRoots] = useState<AiLocalRoot[]>([]);
   const [busy, setBusy] = useState(true);
+  /** The app has no issue planning here (an older build, or a server it doesn't trust with it). */
+  const [unavailable, setUnavailable] = useState(false);
   /** Bumped to ask the app again (Check, or after an action). */
   const [asked, setAsked] = useState(0);
   const key = paths.join("\n");
@@ -39,10 +45,11 @@ function OnThisComputer({ paths }: { paths: string[] }) {
     Promise.all([aiLocalDetect(), aiLocalInspect(key ? key.split("\n") : [])])
       .then(([s, r]) => {
         if (!live) return;
+        setUnavailable(false);
         setStatus(s ?? null);
         setRoots(r ?? []);
       })
-      .catch(e => live && toastError(e))
+      .catch(() => live && setUnavailable(true))
       .finally(() => live && setBusy(false));
     return () => {
       live = false;
@@ -62,6 +69,13 @@ function OnThisComputer({ paths }: { paths: string[] }) {
   };
   const program = status?.program ?? null;
   const consent = status?.consent ?? null;
+  if (unavailable) {
+    return (
+      <SettingsGroup id="local-planning" title={t("settings.repositories.local.title")} keywords={t("settings.categories.repositories.keywords")}>
+        <p className="text-body-sm text-muted-foreground">{t("settings.repositories.local.unavailable")}</p>
+      </SettingsGroup>
+    );
+  }
   return (
     <SettingsGroup
       id="local-planning"

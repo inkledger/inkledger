@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { answered, privateAddress, withApp } from "./harness.mjs";
+import { answered, atRest, privateAddress, withApp } from "./harness.mjs";
 
 const SUMMARY = "Show a range estimate computed from similar closed issues.";
 const PLAN = {
@@ -56,8 +56,8 @@ const seed = base => async db => {
  * given (both change through its commands). ai_local_run records the job; the test puts outcomes
  * in window.__outcomes and fires window.__fire(event, payload).
  */
-const desktop = (context, { consent = { program: "/usr/local/bin/claude", auto: true, at: 1 }, allowed = ["~/code/demo"] } = {}) =>
-  context.addInitScript(({ consent, allowed }) => {
+const desktop = (context, { consent = { program: "/usr/local/bin/claude", auto: true, at: 1 }, allowed = ["~/code/demo"], phone = false, oldApp = false, refuseRun = false } = {}) =>
+  context.addInitScript(({ consent, allowed, phone, oldApp, refuseRun }) => {
     window.__consent = consent;
     window.__allowed = new Set(allowed);
     window.__calls = [];
@@ -70,7 +70,10 @@ const desktop = (context, { consent = { program: "/usr/local/bin/claude", auto: 
       core: {
         invoke: async (cmd, args) => {
           if (cmd.startsWith("ai_local_") || cmd === "code_allow_root") window.__calls.push([cmd, args ?? null]);
-          if (cmd === "native_info") return { version: "1.0.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] };
+          if (cmd === "native_info") return { version: "1.0.0", platform: phone ? "android" : "macos", desktop: !phone, autostart: false, shortcuts: [] };
+          // A phone, or a desktop build from before issue planning: no such command.
+          if ((phone || oldApp) && cmd.startsWith("ai_local_")) throw new Error(`Command ${cmd} not found`);
+          if (refuseRun && cmd === "ai_local_run") throw new Error("Claude Code is already running an analysis.");
           if (cmd === "ai_local_detect") return { program: { path: "/usr/local/bin/claude", version: "2.1.336", missing: [] }, consent: window.__consent, running: null, busy: false };
           if (cmd === "ai_local_consent") return (window.__consent = { program: "/usr/local/bin/claude", auto: args.auto, at: 2 });
           if (cmd === "ai_local_revoke") return void (window.__consent = null);
@@ -92,7 +95,7 @@ const desktop = (context, { consent = { program: "/usr/local/bin/claude", auto: 
         },
       },
     };
-  }, { consent, allowed });
+  }, { consent, allowed, phone, oldApp, refuseRun });
 
 /** What the app hands back for a job: the plan, and the reads it saw in Claude Code's stream. */
 const outcome = (job, observed) => ({
@@ -161,7 +164,8 @@ test("the owner analyses an issue on their desktop: the page claims the run, the
       await finish(page, outcome(second, [{ tool: "Read", root: "app", path: "config/secrets/prod.json", ok: true, via: "read" }]));
       const [refused] = await db.q("SELECT status, error_code, result FROM ai_analyses WHERE id = ?", second.runId);
       assert.deepEqual(refused, { status: "failed", error_code: "denyViolation", result: null });
-      // The plan shown is still the first one.
+      // The section says why, and the plan shown is still the first one.
+      await section.getByText("The last analysis ended without a plan: it read a path that is never read: it was stopped and its answer discarded.").waitFor();
       await section.getByText(SUMMARY).waitFor();
     });
   } finally {
@@ -204,3 +208,42 @@ test("Settings › Repository in the desktop app: Claude Code found, runs allowe
       ["ai_local_revoke", null],
     ]);
   }));
+
+test("a claimed run the app refuses to start ends at once, and says so on the issue", async () => {
+  const jira = await fakeJira();
+  try {
+    await withApp({ viewport: { width: 1280, height: 900 }, seed: seed(jira.url) }, async ({ page, base, context, db }) => {
+      await desktop(context, { refuseRun: true });
+      await page.goto(base + "/issues/DEMO-101");
+      const section = page.getByRole("region", { name: "AI planning" });
+      const ended = answered(page, "aiPlanning.complete");
+      await section.getByRole("button", { name: "Analyse", exact: true }).click();
+      await ended;
+      await section.getByText(/^The last analysis ended without a plan: /).waitFor();
+      await section.getByRole("button", { name: "Analyse", exact: true }).waitFor();
+      const [run] = await db.q("SELECT status, error_code, lease_until FROM ai_analyses WHERE issue_key = 'DEMO-101'");
+      assert.deepEqual(run, { status: "failed", error_code: "cliFailed", lease_until: null }, "not held until its claim runs out");
+    });
+  } finally {
+    await jira.close();
+  }
+});
+
+for (const [name, o, text] of [
+  ["on a phone: the hint, and the app is never asked to plan", { phone: true }, "Issue planning with your own Claude Code runs in the inkledger desktop app for macOS or Windows."],
+  ["in a desktop app from before issue planning: said quietly, no error", { oldApp: true }, "Not available in this app for this server: update the inkledger desktop app, and open this server from a saved profile."],
+]) {
+  test(`Settings › Repository ${name}`, () =>
+    withApp({ viewport: { width: 1280, height: 900 }, seed: seed("https://jira.example.it") }, async ({ page, base, context }) => {
+      await desktop(context, o);
+      await page.goto(base + "/settings/repositories");
+      const panel = page.getByRole("region", { name: "Issue planning on this computer" });
+      await panel.getByText(text).waitFor();
+      await page.getByRole("region", { name: "Projects and their code" }).waitFor();
+      await atRest(page);
+      assert.equal(await page.locator("[data-sonner-toast]").count(), 0, "no error toast");
+      const asked = (await page.evaluate(() => window.__calls)).map(([c]) => c);
+      if (o.phone) assert.deepEqual(asked, [], "a phone is never asked to plan");
+      assert.ok(!asked.includes("ai_local_run") && !asked.includes("ai_local_take"), "nothing claimed or run");
+    }));
+}

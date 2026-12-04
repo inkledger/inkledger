@@ -7,7 +7,7 @@
 - [x] 1. Provider layer (branch `feat/ai-layer`)
 - [x] 2. Gate (useAi, policies, kill switch, client gating)
 - [x] 3. Planning core (3a server 4f08d443, 3b client)
-- [x] 4. Local mode (desktop app runs the requester's own Claude Code; a real run on dev :3000 is the manual pilot, see next step)
+- [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
 - [ ] 5. Claude API, keys, budgets
 - [ ] 6. Runner
 - [ ] 7. Data sources
@@ -43,6 +43,8 @@
 | `cargo test`, `cargo fmt --check` | batch 4 final | 64 tests ok |
 | `PROVIDERS_READ_ONLY=1 node --test` ai-local (new, stubbed desktop), ai-planning, ai-gate, a11y, desk-chat, issue-copy | batch 4 final | 21/21 ok |
 | `PROVIDERS_READ_ONLY=1 node --test` geometry, layout-overflow, outlook-addin, visual-sweep | batch 4 final | 27/27 ok |
+| review follow-up: job/outcome contract fixtures read by Rust and vitest; desktop-only (`native_info.desktop`); an older app is said quietly; a job the app refuses ends as failed/cliFailed at once | batch 4 follow-up | cargo test --lib 65 ok, clippy 0 warnings, fmt ok; pnpm lint/test ok (5136); e2e ai-local 5/5, Tauri-stubbed files (modules-framed, same-key, desk-chat, regressions) 103/103 |
+| `~/.claude` before/after listing of a real run | batch 4 | not repeated after the smoke (runs use `--no-session-persistence`); to check again in the pilot |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).

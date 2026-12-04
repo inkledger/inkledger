@@ -1512,6 +1512,7 @@ export const settings: Shape<typeof en> = {
       title: "Pianificazione delle issue su questo computer",
       description: "Con il tuo Claude Code, la pianificazione delle issue legge queste cartelle su questo computer. Legge solo ciò che permetti qui, mai segreti o i percorsi esclusi da un progetto, e non modifica nulla.",
       browser: "La pianificazione delle issue con il tuo Claude Code gira nell'app desktop di inkledger per macOS o Windows.",
+      unavailable: "Non disponibile in questa app per questo server: aggiorna l'app desktop di inkledger e apri questo server da un profilo salvato.",
       checking: "Cerco Claude Code…",
       program: "Claude Code",
       found: "Claude Code {version}",
