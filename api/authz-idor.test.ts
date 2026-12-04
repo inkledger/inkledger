@@ -106,6 +106,7 @@ const SKIPS: Record<string, string> = {
   "ai.scopes.upsert projectKey": "a scope is the server's, for a project named by its key, manageServer (the permission tests below; api/ai/planning/planning.test.ts)",
   "ai.scopes.delete": "scopes are the server's, manageServer (the permission tests below)",
   "aiPlanning.retry": "any run, asked again for its requester: the server's Runs list, manageServer (the permission tests below; api/ai/planning/planning.test.ts)",
+  "aiPlanning.stop": "any run, stopped by an administrator from the server's Runs list, manageServer (the permission tests below)",
   "users.setAccess": "accounts, manageUsers (the permission tests below)",
   "users.rename": "accounts, manageUsers (the permission tests below)",
   "users.resetPassword": "accounts, manageUsers (the permission tests below)",
@@ -434,6 +435,14 @@ const CASES: Case[] = [
   { proc: "aiPlanning.analyse", fields: ["connectionId", "issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key, connectionId: a.conn }), noOwner: "a run paid by the caller's policy (api/ai/planning/planning.test.ts)" },
   { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
+  // A desktop's claim: only the requester's own running run, at its generation (api/ai/planning/local.test.ts)
+  { proc: "aiPlanning.renew", fields: ["runId"], call: (c, a) => c.aiPlanning.renew({ runId: a.analysisRun, generation: 0 }), noOwner: "holds only while the requester's desktop runs it: api/ai/planning/local.test.ts" },
+  {
+    proc: "aiPlanning.complete",
+    fields: ["runId"],
+    call: (c, a) => c.aiPlanning.complete({ runId: a.analysisRun, generation: 0, outcome: "failed", errorCode: "cliFailed", result: null, observed: [], skipped: [], repos: [], usage: null, cliVersion: null, finishedAt: 1 }),
+    noOwner: "holds only while the requester's desktop runs it: api/ai/planning/local.test.ts",
+  },
   // Followed projects
   { proc: "follows.options", fields: ["connectionId"], call: (c, a) => c.follows.options({ connectionId: a.conn }) },
   // Other people's issues (oversight): behind viewOthersIssues, and only on the viewer's own connections
@@ -922,6 +931,10 @@ const PERMISSION_OF: Record<string, Permission> = {
   "aiPlanning.get": "useAi",
   "aiPlanning.analyse": "useAi",
   "aiPlanning.cancel": "useAi",
+  "aiPlanning.stop": "manageServer",
+  "aiPlanning.claim": "useAi",
+  "aiPlanning.renew": "useAi",
+  "aiPlanning.complete": "useAi",
   "aiPlanning.runs": "manageServer",
   "aiPlanning.retry": "manageServer",
   "info.addHosts": "manageServer",

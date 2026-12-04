@@ -2,7 +2,7 @@
 // issue section and the Runs list read them. One active run per issue whoever asks (a partial
 // unique index): a second request finds the first. Analyses are shared: anyone allowed who has
 // the issue in their own catalogue, on a live connection to its tracker, sees them.
-import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { aiAnalyses, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
 import { ACTIVE_STATUSES, type AiAnalysisView, type AiRunView, type AnalysisStatus, type PlanningResult, type PlanningTriggerKind } from "@contracts/aiPlanning";
 import type { PayMode } from "@contracts/ai";
@@ -76,10 +76,10 @@ export async function viewersOf(anchor: Anchor): Promise<number[]> {
 }
 
 /** Tells every viewer's open pages (and the requester's) that an issue's planning changed. */
-export async function tellViewers(run: Pick<AiAnalysis, "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy">): Promise<void> {
+export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy">): Promise<void> {
   const ids = new Set(await viewersOf({ trackerType: run.trackerType, trackerBase: run.trackerBase, remoteId: run.issueRemoteId }));
   if (run.requestedBy !== null) ids.add(run.requestedBy);
-  for (const id of ids) publish(id, { type: "analysis", issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
+  for (const id of ids) publish(id, { type: "analysis", id: run.id, issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
 }
 
 export type EnqueueOutcome =
@@ -101,7 +101,13 @@ export async function enqueue(user: Account, conn: Connection, row: IssueRow, tr
   if (!resolution.ok) return { kind: "refused", refusal: resolution.refusal };
   const scope = await scopeFor(anchor, row.projectKey);
   if (!scope) return { kind: "refused", refusal: "noScope" };
-  const active = await activeRun(anchor);
+  let active = await activeRun(anchor);
+  // Assigned to someone new while the previous assignee's desktop never took its run: that run
+  // never blocks the new one (docs/work/ai-layer.md §5 "never blocking others").
+  if (active && trigger === "assigned" && active.payMode === "localClaude" && active.status === "queued" && active.requestedBy !== user.id) {
+    await finish(active, "superseded", null);
+    active = await activeRun(anchor);
+  }
   if (active) return { kind: "active", run: active };
   const current = await latestDone(anchor);
   if (current && trigger === "manual" && !o.force) return { kind: "current", run: current };
@@ -222,10 +228,12 @@ export const LOCAL_WAIT_MS = 72 * 3_600_000;
 /** Issue planning's housekeeping (the boot's purge loop). */
 export async function purgeAi(now = Date.now()): Promise<{ deleted: number; expired: number }> {
   const db = getDb();
+  // Waiting, or taken by a desktop that stopped renewing its claim, for longer than a desktop is waited for.
+  const stale = or(eq(aiAnalyses.status, "queued"), and(eq(aiAnalyses.status, "running"), lt(aiAnalyses.leaseUntil, new Date(now))));
   const expired = await db
     .update(aiAnalyses)
-    .set({ status: "failed", errorCode: "expired", finishedAt: new Date(now) })
-    .where(and(eq(aiAnalyses.status, "queued"), eq(aiAnalyses.payMode, "localClaude"), lt(aiAnalyses.createdAt, new Date(now - LOCAL_WAIT_MS))))
+    .set({ status: "failed", errorCode: "expired", finishedAt: new Date(now), leaseUntil: null })
+    .where(and(stale, eq(aiAnalyses.payMode, "localClaude"), lt(aiAnalyses.createdAt, new Date(now - LOCAL_WAIT_MS))))
     .returning();
   for (const run of expired) await tellViewers(run);
   const ended = await db

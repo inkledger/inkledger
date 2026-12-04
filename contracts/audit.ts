@@ -187,6 +187,7 @@ export const AUDIT_ACTIONS = {
   // Issue planning: the issue's key and how a run went, never what it read or wrote
   "aiPlanning.analyse": ["issueKey", "force", "outcome", "payMode"],
   "aiPlanning.cancel": ["issueKey", "status"],
+  "aiPlanning.stop": ["issueKey", "status"],
   "aiPlanning.retry": ["issueKey", "outcome"],
   // The log itself
   "audit.export": ["format", "rows", "filters"],

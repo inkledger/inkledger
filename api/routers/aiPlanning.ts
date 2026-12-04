@@ -18,6 +18,7 @@ import { aiAccessOf, resolutionFor } from "../ai/registry";
 import { anchorOf, analysisView, enqueue, finish, issueRowOf, QUEUE_CAP, requesterNames, runsOf, runView, SERVER_PAY_MODES, type EnqueueOutcome } from "../ai/planning/store";
 import { scopeFor } from "../ai/planning/scopes";
 import { kickPlanning } from "../ai/planning/worker";
+import { claimLocal, completeLocal, localOutcomeSchema, renewLocal } from "../ai/planning/local";
 
 const issueInput = z.strictObject({ issueKey: issueKeyInput, connectionId: z.number().int().positive().optional() });
 
@@ -104,6 +105,40 @@ export const aiPlanningRouter = createRouter({
       if (!ended) throw runGone();
       ctx.audit.set({ target: { type: "aiAnalysis", id: run.id, ownerUserId: run.requestedBy ?? undefined }, after: { issueKey: run.issueKey, status: "cancelled" } });
       return { cancelled: true };
+    }),
+
+  /** Any waiting or running analysis stopped by an administrator (Settings › AI › Runs), whatever their own AI access. */
+  stop: permProcedure("manageServer")
+    .input(z.strictObject({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      const [run] = await getDb().select().from(aiAnalyses).where(eq(aiAnalyses.id, input.id)).limit(1);
+      if (!run || !isActive(run) || !(await finish(run, "cancelled", null))) throw runGone();
+      ctx.audit.set({ target: { type: "aiAnalysis", id: run.id, ownerUserId: run.requestedBy ?? undefined }, after: { issueKey: run.issueKey, status: "cancelled" } });
+      return { cancelled: true };
+    }),
+
+  /**
+   * The caller's desktop app takes their next waiting run (docs/work/ai-layer.md §5): asked on
+   * events only (the page loads, a run is queued for them, the live connection comes back).
+   */
+  claim: permProcedure("useAi").mutation(({ ctx }) => claimLocal(ctx.user)),
+
+  /** The desktop still runs it: the claim holds 15 more minutes. NOT_FOUND once it no longer holds. */
+  renew: permProcedure("useAi")
+    .input(z.strictObject({ runId: z.number().int().positive(), generation: z.number().int().min(0) }))
+    .mutation(async ({ ctx, input }) => {
+      const leaseUntil = await renewLocal(ctx.user, input);
+      if (leaseUntil === null) throw runGone();
+      return { leaseUntil };
+    }),
+
+  /** A desktop run ended: its plan (checked here like any model's) or why not. */
+  complete: permProcedure("useAi")
+    .input(localOutcomeSchema)
+    .mutation(async ({ ctx, input }) => {
+      const answer = await completeLocal(ctx.user, input);
+      if (!answer) throw runGone();
+      return answer;
     }),
 
   /** The server's runs, newest first, without their results (Settings › AI › Runs). */

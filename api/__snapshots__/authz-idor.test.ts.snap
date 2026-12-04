@@ -114,7 +114,28 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "aiPlanning.claim": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "aiPlanning.complete": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "aiPlanning.get": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "aiPlanning.renew": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",
@@ -129,6 +150,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "team-lead": "deny",
   },
   "aiPlanning.runs": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "aiPlanning.stop": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",

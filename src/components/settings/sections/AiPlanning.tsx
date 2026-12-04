@@ -329,7 +329,8 @@ export function PlanningRuns() {
   const runs = trpc.aiPlanning.runs.useQuery({ filter });
   const utils = trpc.useUtils();
   const changed = () => void Promise.all([utils.aiPlanning.runs.invalidate(), utils.aiPlanning.get.invalidate()]);
-  const cancel = trpc.aiPlanning.cancel.useMutation({
+  // An administrator stops anyone's run here, with or without AI access of their own.
+  const cancel = trpc.aiPlanning.stop.useMutation({
     onSuccess: () => {
       toast.success(t("pages.aiPlanning.cancelled"));
       changed();

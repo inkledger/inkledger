@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 #[cfg(desktop)]
+mod ai_local;
+#[cfg(desktop)]
 mod code;
 mod i18n;
 #[cfg(desktop)]
@@ -313,6 +315,11 @@ fn rename_profile(app: AppHandle, url: String, name: String) -> Result<(), Strin
 fn remove_profile(app: AppHandle, url: String) -> Result<(), String> {
     let mut p = profiles::load(&app);
     p.remove(&url);
+    // Its consent to run Claude Code goes with it.
+    #[cfg(desktop)]
+    if let Ok(server) = parse_server(&url) {
+        ai_local::forget(&app, &server.origin().ascii_serialization());
+    }
     profiles::save(&app, &p)?;
     profiles_changed(&app);
     Ok(())
@@ -341,6 +348,8 @@ fn forget_server(app: AppHandle, webview: tauri::Webview) -> Result<(), String> 
     let url = webview.url().map_err(fault)?;
     let mut p = profiles::load(&app);
     p.remove(&profiles::key(&parse_server(url.as_str())?));
+    #[cfg(desktop)]
+    ai_local::forget(&app, &url.origin().ascii_serialization());
     profiles::save(&app, &p)?;
     profiles_changed(&app);
     main_window(&app)?.navigate(local_page(&app, "?change=1")).map_err(fault)
@@ -671,6 +680,20 @@ pub fn run() {
             code::code_git_log,
             #[cfg(desktop)]
             code::code_git_show,
+            #[cfg(desktop)]
+            ai_local::ai_local_detect,
+            #[cfg(desktop)]
+            ai_local::ai_local_consent,
+            #[cfg(desktop)]
+            ai_local::ai_local_revoke,
+            #[cfg(desktop)]
+            ai_local::ai_local_inspect,
+            #[cfg(desktop)]
+            ai_local::ai_local_run,
+            #[cfg(desktop)]
+            ai_local::ai_local_cancel,
+            #[cfg(desktop)]
+            ai_local::ai_local_take,
         ]);
 
     // Desktop: one instance (opens maximized, tauri.conf.json), launch at login,
@@ -683,6 +706,7 @@ pub fn run() {
         .manage(tray::TrayState::default())
         .manage(lan::LanState::default())
         .manage(shortcuts::Failed::default())
+        .manage(ai_local::AiLocalState::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
@@ -732,6 +756,13 @@ pub fn run() {
 
     let app = builder.build(tauri::generate_context!()).expect("error while building inkledger");
     app.run(|_app, _event| {
+        // Quitting: a planning run is stopped with its program.
+        #[cfg(desktop)]
+        if let tauri::RunEvent::Exit = _event {
+            if let Some(state) = _app.try_state::<ai_local::AiLocalState>() {
+                state.stop_all();
+            }
+        }
         // Dock icon clicked with the window hidden: show it again.
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = _event {
@@ -743,6 +774,36 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{native_scope, parse_server, trusted_url};
+
+    /// Every command build.rs declares is granted to the server's page by capabilities/remote.json, and nothing else is.
+    #[test]
+    fn the_remote_capability_grants_exactly_the_declared_commands() {
+        let build = include_str!("../build.rs");
+        let declared: Vec<String> = build
+            .split("let commands = &[")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .unwrap()
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(|c| format!("allow-{}", c.replace('_', "-")))
+            .collect();
+        let remote: serde_json::Value = serde_json::from_str(include_str!("../capabilities/remote.json")).unwrap();
+        let mut granted: Vec<String> = remote["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .filter(|p| p.starts_with("allow-"))
+            .map(str::to_string)
+            .collect();
+        let mut declared_sorted = declared.clone();
+        declared_sorted.sort();
+        granted.sort();
+        assert_eq!(granted, declared_sorted);
+        assert!(declared.iter().any(|c| c == "allow-ai-local-run"));
+    }
     use tauri::Url;
 
     #[test]

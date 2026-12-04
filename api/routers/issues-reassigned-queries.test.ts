@@ -68,7 +68,8 @@ vi.stubGlobal(
  */
 // +1 since a pass reads the deletes queued for creates whose answer was lost (one statement, any number of issues).
 // +1 since the follow pass asks once whether anything is followed on the connection.
-const MEASURED = { 1: 24, 5: 24, 20: 24 } as const;
+// +1 since issue planning cancels the waiting automatic runs of the issues no longer the user's (one statement, any number of issues).
+const MEASURED = { 1: 25, 5: 25, 20: 25 } as const;
 
 describe("a sync that finds K issues reassigned away", () => {
   let caller: ReturnType<typeof import("../router").appRouter.createCaller>;

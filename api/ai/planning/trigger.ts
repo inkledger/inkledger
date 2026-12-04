@@ -2,14 +2,14 @@
 // someone whose policy plans automatically queues a run for each such issue. It runs inside the
 // sync, after the notifications are stored, and reads only the database (the worker reads the
 // tracker): never awaited for long, and a failure is logged, never the sync's.
-import { and, eq, isNull } from "drizzle-orm";
-import { aiUserSettings, connections } from "@db/schema";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { aiAnalyses, aiUserSettings, connections } from "@db/schema";
 import { isClosed } from "@contracts/categories";
 import { getDb } from "../../queries/connection";
 import { holds, userById, withAccess } from "../../queries/accounts";
 import type { InsertedNotification } from "../../routers/notifications";
 import { policyOf } from "../policy";
-import { enqueue, issueRowOf, QUEUE_CAP, SERVER_PAY_MODES } from "./store";
+import { enqueue, issueRowOf, QUEUE_CAP, SERVER_PAY_MODES, tellViewers } from "./store";
 import { kickPlanning } from "./worker";
 
 /** Runs queued for a person's newly assigned issues (none when their policy doesn't plan automatically). */
@@ -42,10 +42,27 @@ export async function planOnAssigned(userId: number, stored: readonly InsertedNo
   return queued;
 }
 
-/** planOnAssigned for a sync: logged and swallowed, so issue planning can never fail a sync. */
+/**
+ * Runs a person's assignment queued and nobody started, for issues no longer assigned to them:
+ * cancelled (a run under way ends; a plan already written stays everyone's).
+ */
+export async function cancelOnUnassigned(userId: number, stored: readonly InsertedNotification[]): Promise<number> {
+  const keys = [...new Set(stored.filter((n) => n.kind === "unassigned").map((n) => n.issueKey))];
+  if (keys.length === 0) return 0;
+  const ended = await getDb()
+    .update(aiAnalyses)
+    .set({ status: "cancelled", errorCode: "unassigned", finishedAt: new Date(), leaseUntil: null, nextAttemptAt: null })
+    .where(and(eq(aiAnalyses.requestedBy, userId), eq(aiAnalyses.trigger, "assigned"), eq(aiAnalyses.status, "queued"), inArray(aiAnalyses.issueKey, keys)))
+    .returning();
+  for (const run of ended) await tellViewers(run);
+  return ended.length;
+}
+
+/** planOnAssigned (and cancelOnUnassigned) for a sync: logged and swallowed, so issue planning can never fail a sync. */
 export async function planOnAssignedSafely(userId: number, stored: readonly InsertedNotification[]): Promise<void> {
-  if (!stored.some((n) => n.kind === "assigned")) return;
+  if (!stored.some((n) => n.kind === "assigned" || n.kind === "unassigned")) return;
   try {
+    await cancelOnUnassigned(userId, stored);
     await planOnAssigned(userId, stored);
   } catch (e) {
     console.warn(`[ai] planning on assignment skipped: ${e instanceof Error ? e.message : String(e)}`);

@@ -97,6 +97,13 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "aiPlanning.stop": {
+    "kept": [
+      "issueKey",
+      "status",
+    ],
+    "redacted": 17,
+  },
   "alerts.setWebhook": {
     "kept": [
       "format",

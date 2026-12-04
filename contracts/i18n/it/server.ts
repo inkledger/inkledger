@@ -23,7 +23,7 @@ export const server: Shape<typeof en> = {
     queueFull: "Hai già {count} analisi in attesa: lasciane finire una prima.",
     runGone: "Quell'analisi non c'è più, o non spetta a te modificarla.",
     requesterGone: "Chi ha chiesto quell'analisi non può più eseguirla.",
-    scopeInvalid: "I percorsi mai letti si scrivono relativi a un repository, senza \"..\".",
+    scopeInvalid: "I percorsi mai letti si scrivono relativi a un repository, senza \"..\", solo con lettere, cifre, spazi e . _ - * ? / { } , @ + ~ #.",
   },
   feedback: {
     notFound: "Questo feedback non c'è più, o non è tuo.",

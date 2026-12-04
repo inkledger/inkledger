@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-local-detect"
+description = "Enables the ai_local_detect command without any pre-configured scope."
+commands.allow = ["ai_local_detect"]
+
+[[permission]]
+identifier = "deny-ai-local-detect"
+description = "Denies the ai_local_detect command without any pre-configured scope."
+commands.deny = ["ai_local_detect"]

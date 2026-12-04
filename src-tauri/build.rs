@@ -33,6 +33,13 @@ fn main() {
         "code_read",
         "code_git_log",
         "code_git_show",
+        "ai_local_detect",
+        "ai_local_consent",
+        "ai_local_revoke",
+        "ai_local_inspect",
+        "ai_local_run",
+        "ai_local_cancel",
+        "ai_local_take",
     ];
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)))
         .expect("failed to run tauri-build");

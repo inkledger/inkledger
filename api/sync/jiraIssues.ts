@@ -529,8 +529,8 @@ export async function runSync(account: User, conn: Connection, wantFull: boolean
         ],
         Date.now(),
       );
-      // Issues newly assigned to someone who plans them automatically: a run each (database only, never fails the sync).
-      if (stored.some((n) => n.kind === "assigned")) await (await import("../ai/planning/trigger")).planOnAssignedSafely(user.id, stored);
+      // Issues newly assigned to someone who plans them automatically: a run each; unassigned: their waiting runs end (database only, never fails the sync).
+      if (stored.some((n) => n.kind === "assigned" || n.kind === "unassigned")) await (await import("../ai/planning/trigger")).planOnAssignedSafely(user.id, stored);
     }
     // Jira is reachable: flush any queued offline worklog operations.
     const outbox = await replayContract(conn);

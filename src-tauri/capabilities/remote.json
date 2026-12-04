@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remote",
-  "description": "The user's server (Tailscale names and this machine): native features only, no file system or shell.",
+  "description": "The user's server (Tailscale names and this machine): native features, read-only access to the repository folders the user allows, and issue planning with the user's own Claude Code under the consent they give; no general file system or shell.",
   "windows": [
     "main"
   ],
@@ -46,6 +46,13 @@
     "allow-code-grep",
     "allow-code-read",
     "allow-code-git-log",
-    "allow-code-git-show"
+    "allow-code-git-show",
+    "allow-ai-local-detect",
+    "allow-ai-local-consent",
+    "allow-ai-local-revoke",
+    "allow-ai-local-inspect",
+    "allow-ai-local-run",
+    "allow-ai-local-cancel",
+    "allow-ai-local-take"
   ]
 }

@@ -205,6 +205,21 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("code.no_git", "git is not installed on this computer", "git non è installato su questo computer"),
     ("code.git_slow", "git took too long", "git ha impiegato troppo"),
     ("code.git_failed", "git failed: {err}", "git non è riuscito: {err}"),
+    // Issue planning with the user's own Claude Code (ai_local.rs)
+    ("ai.consent_title", "Let inkledger run your Claude Code?", "Permettere a inkledger di usare il tuo Claude Code?"),
+    (
+        "ai.consent_manual",
+        "{server} asks to run your Claude Code ({program}) to plan the issues you ask it to.\n\nIt reads the repository folders you allowed for this server, never the files the project excludes or secrets such as .env and keys, and changes nothing. What it reads goes to Anthropic with your Claude account, as when you use Claude Code yourself; the plan is stored on the server.",
+        "{server} chiede di usare il tuo Claude Code ({program}) per pianificare le issue che gli chiedi.\n\nLegge le cartelle dei repository che hai permesso per questo server, mai i file esclusi dal progetto né segreti come .env e chiavi, e non modifica nulla. Ciò che legge va ad Anthropic con il tuo account Claude, come quando usi Claude Code da solo; il piano viene salvato sul server.",
+    ),
+    (
+        "ai.consent_auto",
+        "{server} asks to run your Claude Code ({program}) to plan issues, also on its own when an issue is assigned to you, while this app is open.\n\nIt reads the repository folders you allowed for this server, never the files the project excludes or secrets such as .env and keys, and changes nothing. What it reads goes to Anthropic with your Claude account and uses your Claude allowance; the plan is stored on the server. You can stop it in Settings.",
+        "{server} chiede di usare il tuo Claude Code ({program}) per pianificare le issue, anche da solo quando ti viene assegnata un'issue, mentre questa app è aperta.\n\nLegge le cartelle dei repository che hai permesso per questo server, mai i file esclusi dal progetto né segreti come .env e chiavi, e non modifica nulla. Ciò che legge va ad Anthropic con il tuo account Claude e usa il tuo utilizzo di Claude; il piano viene salvato sul server. Puoi fermarlo dalle Impostazioni.",
+    ),
+    ("ai.no_program", "Claude Code is not installed on this computer", "Claude Code non è installato su questo computer"),
+    ("ai.busy", "Claude Code is already planning an issue on this computer", "Claude Code sta già pianificando un'issue su questo computer"),
+    ("ai.bad_job", "The server sent a planning run this app can't take ({what})", "Il server ha inviato una pianificazione che questa app non può eseguire ({what})"),
     // Wi-Fi welcome page (served to phones)
     ("welcome.title", "inkledger on the local network", "inkledger sulla rete locale"),
     (

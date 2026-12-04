@@ -31,6 +31,9 @@ export const PLANNING_ERRORS = [
   "expired",
   "requesterGone",
   "scopeGone",
+  "noLogin",
+  "cliOutdated",
+  "unassigned",
 ] as const;
 export type PlanningError = (typeof PLANNING_ERRORS)[number];
 

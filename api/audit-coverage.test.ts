@@ -112,6 +112,7 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "ai.scopes.delete": { input: () => ({ id: 999_999 }) },
   "aiPlanning.analyse": { input: () => ({ issueKey: "APP-1" }) },
   "aiPlanning.cancel": { input: () => ({ id: 999_999 }) },
+  "aiPlanning.stop": { input: () => ({ id: 999_999 }) },
   "aiPlanning.retry": { input: () => ({ id: 999_999 }) },
 };
 

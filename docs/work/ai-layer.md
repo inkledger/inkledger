@@ -7,7 +7,7 @@
 - [x] 1. Provider layer (branch `feat/ai-layer`)
 - [x] 2. Gate (useAi, policies, kill switch, client gating)
 - [x] 3. Planning core (3a server 4f08d443, 3b client)
-- [ ] 4. Local mode (first real use) — in progress: Rust side, server claim/renew/complete done
+- [x] 4. Local mode (desktop app runs the requester's own Claude Code; a real run on dev :3000 is the manual pilot, see next step)
 - [ ] 5. Claude API, keys, budgets
 - [ ] 6. Runner
 - [ ] 7. Data sources
@@ -38,6 +38,11 @@
 | visual sweep + geometry (CI=true) and scratch sweep of the new pages (6 looks × 2 densities × 4 widths), scratch axe | batch 3b | no findings after two fixes (sweep action, button names) |
 | `cargo test --lib`, `cargo clippy --all-targets`, `cargo fmt --check` | batch 4 Rust | 64 tests ok, 0 warnings |
 | `vitest run api/ai/planning` | batch 4 server | 3 files / 23 tests ok |
+| `pnpm check` → `pnpm parity:update` (4 procedures, i18n keys, additive only); audit redaction snapshot (+aiPlanning.stop) | batch 4 final | ok |
+| `pnpm lint && pnpm test && pnpm build && pnpm test:smoke` | batch 4 final | ok, 415 files / 5134 tests (sync with K reassigned: +1 constant query, the unassigned-cancel UPDATE, measured 25 at K = 1/5/20) |
+| `cargo test`, `cargo fmt --check` | batch 4 final | 64 tests ok |
+| `PROVIDERS_READ_ONLY=1 node --test` ai-local (new, stubbed desktop), ai-planning, ai-gate, a11y, desk-chat, issue-copy | batch 4 final | 21/21 ok |
+| `PROVIDERS_READ_ONLY=1 node --test` geometry, layout-overflow, outlook-addin, visual-sweep | batch 4 final | 27/27 ok |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
@@ -67,8 +72,16 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - **Stream**: many `system` lines with other subtypes (`permission_denied`, `thinking_tokens`); the tools check applies to `subtype:"init"` only (tools exactly Glob, Grep, Read, StructuredOutput; `mcp_servers` empty). `tool_result` lines can arrive out of order → pair by id. Read result: `tool_use_result.file.filePath`; Grep: `filenames` or `content` lines `path:line:text`; Glob: `filenames`; errors: `is_error:true`. Final `result` line: `structured_output`, `usage`, `permission_denials`, `num_turns`.
 - **Kill on a denied read is detection, not prevention** (content may already be in the next request): the rendered deny rules are the guard; the observer is the second check, and the server re-checks observed paths.
 
+## Batch 4 design notes (2026-12-04)
+- The page claims, the app runs: `useLocalClaims` (AppLayout) acts only on events — mount, SSE `hello`, a queued `localClaude` analysis, `online`, `ai-local-done` — and stops the run it holds when its `analysis` event says cancelled/failed/superseded. Lease renewal rides `ai-local-progress`, at most every 5 min. No timers.
+- Without a standing consent the page claims only while visible (the app asks in a native dialog); `assigned` runs need the automatic consent.
+- Outcomes wait in the app until posted (`ai_local_take(posted)`), so a reload or a profile switch loses nothing; outcomes the server will never take (NOT_FOUND, BAD_REQUEST, FORBIDDEN) are dropped.
+- `complete` re-checks observed reads (`forbiddenRead`) against the run's roots and deny globs: a done outcome with a forbidden read is stored failed/denyViolation; `filesRead` comes from the observed reads (bare paths with one folder, `label/path` with several).
+- Never blocking: unassigned cancels the requester's waiting automatic runs; a new assignee's trigger supersedes; an unclaimed desktop run expires after 72 h.
+
 ## Blockers and next step
-- Batch 4: router procedures claim/renew/complete (+ `stop` for manageServer without useAi, found by the 3b review), PLANNING_ERRORS += noLogin, cliOutdated, unassigned (texts), denyGlob validation = `isSafeDenyGlob`, `useLocalClaims` hook (events only), Settings › Repository desktop status + consent, then the gate and a real local run on dev :3000.
+- Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.
+- Batch 5: Claude API adapter (HTTP simulator, no live key yet), personal keys, org keys + assignment, budgets/usage, metrics/alerts.
 
 ---
 

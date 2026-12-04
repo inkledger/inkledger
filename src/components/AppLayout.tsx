@@ -27,6 +27,7 @@ import { useHotkeys, useMouseHistoryButtons } from "@/hooks/useHotkeys";
 import { useOpenBeside } from "@/hooks/useOpenBeside";
 import { DeskDropTarget } from "@/components/desk/DeskDropTarget";
 import { useLiveSync } from "@/hooks/useLiveSync";
+import { useLocalClaims } from "@/hooks/useLocalClaims";
 import { useChatAlerts } from "@/components/chat/useChatAlerts";
 import { useTimerAlerts } from "@/hooks/useTimerAlerts";
 import { useNativeBridge } from "@/hooks/useNativeBridge";
@@ -712,6 +713,7 @@ function MobileBell() {
 function ShellWatchers() {
   useTimerAlerts();
   useLiveSync();
+  useLocalClaims();
   useChatAlerts();
   useNativeBridge();
   useDayEndReminder();

@@ -6,6 +6,7 @@ import { ErrorState, PageSpinner } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useSettingsForm } from "@/hooks/useSettingsForm";
+import { LocalPlanning } from "@/components/settings/sections/LocalPlanning";
 import { errorText, toastError } from "@/lib/errorText";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
@@ -15,13 +16,16 @@ type Repo = { label: string; path: string };
 /**
  * Where each project's code is on this computer, and the coding agent to start:
  * what "Analyse" on an issue puts in the command it copies (contracts/analyze.ts).
- * Nothing here is read or run by the app.
+ * The command only copies; issue planning on this computer (the desktop app, with the user's own
+ * Claude Code) reads these folders where the user allows it (LocalPlanning).
  */
 export function RepositoriesSection() {
   const projects = trpc.projectPaths.list.useQuery();
+  const paths = [...new Set((projects.data ?? []).flatMap(p => p.paths.map(x => x.path)))];
   return (
     <>
       <AgentCommand />
+      <LocalPlanning paths={paths} />
       <SettingsGroup id="repositories" title={t("settings.repositories.title")} description={t("settings.repositories.description")} keywords={t("settings.categories.repositories.keywords")}>
         {projects.error ? (
           <ErrorState message={errorText(projects.error)} onRetry={() => void projects.refetch()} />

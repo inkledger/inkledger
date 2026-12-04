@@ -129,6 +129,9 @@ export const UNAUDITED_PROCEDURES: Record<string, string> = {
   "notes.tidy": "a call to the model on the user's own note (no change of access; inputs hold note bodies)",
   "planner.interpret": "a call to the model on the user's own layout request (no change of access; inputs hold the request's text)",
   "ai.me.reportDesktop": "the desktop app saying its Claude Code is there, on each start (no change of access)",
+  "aiPlanning.claim": "the desktop app taking its own waiting run (no change of access; the run's life is in ai_analyses)",
+  "aiPlanning.renew": "the desktop app keeping its claim while the run goes on (no change of access)",
+  "aiPlanning.complete": "the desktop app posting a run's plan or failure: kept in ai_analyses with its provenance; the plan is never put in the audit log",
 };
 
 /** The rows written so far are awaited by flushAudit (tests, shutdown). */

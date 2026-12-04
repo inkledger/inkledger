@@ -68,8 +68,20 @@
     "type": "mutation"
   },
   {
+    "path": "aiPlanning.claim",
+    "type": "mutation"
+  },
+  {
+    "path": "aiPlanning.complete",
+    "type": "mutation"
+  },
+  {
     "path": "aiPlanning.get",
     "type": "query"
+  },
+  {
+    "path": "aiPlanning.renew",
+    "type": "mutation"
   },
   {
     "path": "aiPlanning.retry",
@@ -78,6 +90,10 @@
   {
     "path": "aiPlanning.runs",
     "type": "query"
+  },
+  {
+    "path": "aiPlanning.stop",
+    "type": "mutation"
   },
   {
     "path": "alerts.setWebhook",

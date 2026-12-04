@@ -3,6 +3,7 @@
 // what (policies, manageUsers) and the caller's own AI settings (useAi). No secret is ever
 // returned or kept in the audit log.
 import { z } from "zod";
+import { isSafeDenyGlob } from "@contracts/aiLocal";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { aiAnalyses, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
@@ -84,13 +85,8 @@ async function ownersTarget(target: { roleId: number | null; userId: number | nu
   return false;
 }
 
-/** A path never read: relative to a repository, one line, no way out of it. */
-const denyGlob = z
-  .string()
-  .trim()
-  .min(1)
-  .max(200)
-  .refine((g) => !g.startsWith("/") && !/^[a-zA-Z]:/.test(g) && !g.split("/").includes("..") && ![...g].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127), { message: tr("server.ai.scopeInvalid") });
+/** A path never read: relative to a repository, no way out of it, read the same way by the server and the desktop app. */
+const denyGlob = z.string().trim().min(1).max(200).refine(isSafeDenyGlob, { message: tr("server.ai.scopeInvalid") });
 const projectKey = z.string().trim().min(1).max(100);
 const scopeInput = z.strictObject({
   trackerType: z.string().trim().min(1).max(40),

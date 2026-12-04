@@ -8,6 +8,7 @@ import { clientId, deviceId } from "@/lib/device";
 import { isNoteDirty, publishServerNote } from "@/components/notes/noteSync";
 import { asChatEvent, emitChat, invalidateChatLists, invalidateChats, isRecord, noteTyping, type ChatEvent } from "@/components/chat/chatLive";
 import { useAuth } from "@/hooks/useAuth";
+import { planningLiveEvent } from "@/hooks/useLocalClaims";
 
 type Utils = ReturnType<typeof trpc.useUtils>;
 
@@ -84,6 +85,8 @@ export function useLiveSync() {
     };
     const close = liveEvents.open((type, data) => {
       ask(asks[type] ?? []);
+      // The desktop app's issue planning claims on these too (useLocalClaims).
+      if (type === "hello" || type === "analysis") planningLiveEvent(type, data);
       if (type === "chat") {
         const e = asChatEvent(data);
         // Someone typing: shown where the thread is open, nothing to refetch.

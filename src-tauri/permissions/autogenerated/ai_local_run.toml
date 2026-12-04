@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-local-run"
+description = "Enables the ai_local_run command without any pre-configured scope."
+commands.allow = ["ai_local_run"]
+
+[[permission]]
+identifier = "deny-ai-local-run"
+description = "Denies the ai_local_run command without any pre-configured scope."
+commands.deny = ["ai_local_run"]

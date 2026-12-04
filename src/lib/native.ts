@@ -1,3 +1,4 @@
+import type { LocalJob, LocalOutcome } from "@contracts/aiLocal";
 import type { FindResult, GitLogResult, GitShowResult, GrepResult, LsResult, ReadResult } from "@contracts/codeTools";
 import { t } from "@/i18n";
 
@@ -238,6 +239,48 @@ export async function codeGitLog(root: string, grep: string | null, path: string
 
 export async function codeGitShow(root: string, commit: string, path: string | null): Promise<GitShowResult | undefined> {
   return invokeNative<GitShowResult>("code_git_show", { root, commit, path });
+}
+
+/**
+ * Issue planning with the user's own Claude Code (src-tauri/src/ai_local.rs, docs/work/ai-layer.md §5):
+ * the program found here, this server's consent, the runs, the outcomes waiting to be posted.
+ */
+export type AiLocalProgram = { path: string; version: string | null; missing: string[] };
+export type AiLocalConsent = { program: string; auto: boolean; at: number };
+export type AiLocalStatus = { program: AiLocalProgram | null; consent: AiLocalConsent | null; running: number | null; busy: boolean };
+export type AiLocalRepo = { label: string; remote: string | null; branch: string | null; head: string | null; dirty: boolean | null };
+export type AiLocalRoot = { root: string; allowed: boolean; repo: AiLocalRepo | null };
+/** What the app tells the page while a run goes on and when it ends (only this server's). */
+export type AiLocalEvent = { origin: string; runId: number; calls: number };
+
+export async function aiLocalDetect(): Promise<AiLocalStatus | undefined> {
+  return invokeNative<AiLocalStatus>("ai_local_detect");
+}
+
+/** Asks the user in a native dialog; null when they said no. */
+export async function aiLocalConsent(auto: boolean): Promise<AiLocalConsent | null | undefined> {
+  return invokeNative<AiLocalConsent | null>("ai_local_consent", { auto });
+}
+
+export async function aiLocalRevoke(): Promise<void> {
+  await invokeNative("ai_local_revoke");
+}
+
+export async function aiLocalInspect(roots: string[]): Promise<AiLocalRoot[] | undefined> {
+  return invokeNative<AiLocalRoot[]>("ai_local_inspect", { roots });
+}
+
+export async function aiLocalRun(job: LocalJob): Promise<number | undefined> {
+  return invokeNative<number>("ai_local_run", { job });
+}
+
+export async function aiLocalCancel(runId: number): Promise<boolean | undefined> {
+  return invokeNative<boolean>("ai_local_cancel", { runId });
+}
+
+/** This server's finished runs not yet posted; `posted` drops the ones the server has. */
+export async function aiLocalTake(posted: number[]): Promise<LocalOutcome[] | undefined> {
+  return invokeNative<LocalOutcome[]>("ai_local_take", { posted });
 }
 
 /** A link that leaves the app: another origin over http(s), or mailto. */

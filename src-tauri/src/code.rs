@@ -63,12 +63,12 @@ const SKIPPED_DIRS: &[&str] = &[
 // Paths
 
 /// The home folder (`~`): HOME, or USERPROFILE on Windows.
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// `\\?\C:\x` (what canonicalize gives on Windows) as `C:\x`, which git and people read.
-fn plain(p: PathBuf) -> PathBuf {
+pub(crate) fn plain(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
     match s.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
@@ -78,7 +78,7 @@ fn plain(p: PathBuf) -> PathBuf {
 
 /// A repository root as set in Settings (absolute, or from home with `~/`), resolved to
 /// the real folder it is.
-fn resolve_root(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_root(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     let raw = raw.trim();
     let path = if raw == "~" {
         home.map(Path::to_path_buf)
@@ -101,8 +101,8 @@ fn resolve_root(raw: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(real)
 }
 
-const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
-const PRIVATE_FILES: &[&str] = &[
+pub(crate) const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
+pub(crate) const PRIVATE_FILES: &[&str] = &[
     ".npmrc",
     ".netrc",
     ".pypirc",
@@ -116,13 +116,14 @@ const PRIVATE_FILES: &[&str] = &[
     "id_ecdsa",
     "id_ed25519",
 ];
-const PRIVATE_EXTENSIONS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
+pub(crate) const PRIVATE_EXTENSIONS: &[&str] =
+    &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
 const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 /// A file or folder the model never sees: version control (the git tools read history)
 /// and what usually holds secrets (.env files, keys, credentials); examples stay readable.
 /// The same rules as `isPrivateName` in contracts/codeTools.ts.
-fn is_private(name: &str) -> bool {
+pub(crate) fn is_private(name: &str) -> bool {
     let n = name.to_lowercase();
     if PRIVATE_DIRS.contains(&n.as_str()) || PRIVATE_FILES.contains(&n.as_str()) {
         return true;
@@ -583,6 +584,17 @@ fn run_git(root: &Path, args: &[String]) -> Result<(String, bool), String> {
     Ok((String::from_utf8_lossy(&buf).into_owned(), more))
 }
 
+/// A git command's whole output in this repository, or None (no git, not a repository, an error).
+pub(crate) fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    run_git(root, &args).ok().filter(|(_, more)| !more).map(|(out, _)| out)
+}
+
+/// The first line of a git command's output, if it has one.
+pub(crate) fn git_line(root: &Path, args: &[&str]) -> Option<String> {
+    git_output(root, args).and_then(|o| o.lines().next().map(|l| l.trim().to_string())).filter(|l| !l.is_empty())
+}
+
 fn parse_git_log(out: &str) -> Vec<Commit> {
     out.split('\u{1e}')
         .filter(|c| !c.trim().is_empty())
@@ -618,12 +630,12 @@ fn git_show(root: &Path, commit: &str, path: Option<&str>) -> Result<GitShowResu
 // Allowed roots, per server
 
 /// The server a page comes from (scheme, host, port): allowances are its own.
-fn origin_of(webview: &Webview) -> Result<String, String> {
+pub(crate) fn origin_of(webview: &Webview) -> Result<String, String> {
     let url = webview.url().map_err(fault)?;
     Ok(url.origin().ascii_serialization())
 }
 
-fn allowed_roots(app: &AppHandle, origin: &str) -> Vec<String> {
+pub(crate) fn allowed_roots(app: &AppHandle, origin: &str) -> Vec<String> {
     let Ok(store) = app.store(STORE) else { return vec![] };
     let all: HashMap<String, Vec<String>> = store.get(KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     all.get(origin).cloned().unwrap_or_default()
@@ -655,7 +667,7 @@ fn allowed_root(app: &AppHandle, webview: &Webview, raw: &str) -> Result<PathBuf
 /// Asks the user, in a dialog of the system, whether the chat may read this folder.
 /// "Don't allow" is the default button.
 #[cfg(target_os = "macos")]
-async fn confirm(app: &AppHandle, title: String, message: String) -> Result<bool, String> {
+pub(crate) async fn confirm(app: &AppHandle, title: String, message: String) -> Result<bool, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let (allow, deny) = (tr("code.allow").to_string(), tr("code.deny").to_string());
     app.run_on_main_thread(move || {
@@ -678,7 +690,7 @@ async fn confirm(app: &AppHandle, title: String, message: String) -> Result<bool
 }
 
 #[cfg(windows)]
-async fn confirm(_app: &AppHandle, title: String, message: String) -> Result<bool, String> {
+pub(crate) async fn confirm(_app: &AppHandle, title: String, message: String) -> Result<bool, String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO,
     };
@@ -701,7 +713,7 @@ async fn confirm(_app: &AppHandle, title: String, message: String) -> Result<boo
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-async fn confirm(_app: &AppHandle, _title: String, _message: String) -> Result<bool, String> {
+pub(crate) async fn confirm(_app: &AppHandle, _title: String, _message: String) -> Result<bool, String> {
     Err(tr("code.no_dialog").into())
 }
 

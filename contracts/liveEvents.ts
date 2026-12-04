@@ -24,7 +24,7 @@ export type UserEvent =
   | { type: "notes"; id: string; change: "create" | "content" | "move" | "issue" | "delete" | "restore" | "version" }
   | { type: "decisions"; id: string; revision: number; state: string; fields?: string[] }
   | { type: "chat"; threadId: number; change: ChatChange; by: number; messageId?: number }
-  | { type: "analysis"; issueKey: string; status: AnalysisStatus; payMode: PayMode };
+  | { type: "analysis"; id: number; issueKey: string; status: AnalysisStatus; payMode: PayMode };
 
 /** What changed in a chat thread. */
 export type ChatChange = "message" | "edit" | "read" | "members" | "state" | "react" | "prefs" | "typing" | "gone";

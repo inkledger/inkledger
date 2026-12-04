@@ -23,7 +23,7 @@ export const server = {
     queueFull: "You already have {count} analyses waiting: let one finish first.",
     runGone: "That analysis is gone, or isn't yours to change.",
     requesterGone: "The person who asked for that analysis can't run it any more.",
-    scopeInvalid: "Paths never read are written relative to a repository, without \"..\".",
+    scopeInvalid: "Paths never read are written relative to a repository, without \"..\", with letters, digits, spaces and . _ - * ? / { } , @ + ~ # only.",
   },
   sinks: {
     notASink: "That connection isn’t a time sink.",

@@ -126,7 +126,7 @@ test("the owner sets up a project, asks for an analysis and reads the plan; a ru
         await runs.getByRole("radio", { name: "Under way" }).click();
         await runs.getByRole("listitem").filter({ hasText: "DEMO-102" }).waitFor();
         assert.equal(await runs.getByRole("listitem").filter({ hasText: "DEMO-101" }).count(), 0, "a done run isn't under way");
-        const stopped = answered(page, "aiPlanning.cancel");
+        const stopped = answered(page, "aiPlanning.stop");
         await runs.getByRole("button", { name: "Stop the analysis of DEMO-102" }).click();
         await stopped;
         await runs.getByText("Nothing is waiting or running.").waitFor();
