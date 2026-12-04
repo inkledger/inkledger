@@ -833,7 +833,10 @@ export function AppLayout() {
                 "group-has-[[data-module-slot=dashboard-backdrop]]/panel:bg-transparent",
                 // A page marked data-fill-page (Board) fills the panel exactly
                 // and scrolls inside its own parts; other pages are unchanged.
-                "lg:has-[[data-fill-page]]:flex lg:has-[[data-fill-page]]:flex-col lg:has-[[data-fill-page]]:overflow-hidden"
+                // Clipped, not hidden: a hidden box still scrolls from code (a focus, scrollIntoView), and
+                // anything that escapes a part's scroller (an sr-only label) gives it room to: the panel
+                // slid up under the sticky header, an empty band below, and nothing scrolls it back.
+                "lg:has-[[data-fill-page]]:flex lg:has-[[data-fill-page]]:flex-col lg:has-[[data-fill-page]]:overflow-clip"
               )}
             >
               {/* Over modules drawn over the page (z-10): never painted over, nor their clicks taken. */}

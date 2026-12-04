@@ -1588,7 +1588,8 @@ test("issue page and settings, wide: the page holds still, each column scrolls o
         const main = document.getElementById("main");
         const cols = keys.map(k => document.querySelector(`[data-scroll-key="${k}"]`));
         return {
-          mainScrolls: getComputedStyle(main).overflowY !== "hidden" && main.scrollHeight > main.clientHeight + 1,
+          // Hidden still scrolls from code (a focus, scrollIntoView): only a clipped panel holds still.
+          mainScrolls: !["clip", "visible"].includes(getComputedStyle(main).overflowY) && main.scrollHeight > main.clientHeight + 1,
           cols: cols.map(c => c && { overflow: getComputedStyle(c).overflowY, scrolls: c.scrollHeight > c.clientHeight }),
         };
       }, keys);
