@@ -27,8 +27,11 @@ export interface FrozenIn {
   "ai.policies.upsert": { budgets?: null | undefined | { [key: string]: number }; features: { chatAgent: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; deskChat: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; idea: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; planner: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; planning: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; summary: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; tidy: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] } }; modes: ("localClaude" | "localModel" | "org" | "personal")[]; planningTrigger: "auto" | "manual"; target: { roleId: number } | { userId: number } };
   "ai.repos.create": { branch: null | string; key: { kind: "generate" } | { kind: "paste"; privateKey: string }; name: string; url: string };
   "ai.repos.delete": { id: number };
+  "ai.repos.hostKeys": { id: number };
   "ai.repos.list": void;
+  "ai.repos.pinHostKey": { id: number; key: string };
   "ai.repos.rotateKey": { id: number; key: { kind: "generate" } | { kind: "paste"; privateKey: string } };
+  "ai.repos.test": { id: number };
   "ai.repos.update": { branch: null | string; id: number; name: string; url: string };
   "ai.scopes.candidates": void;
   "ai.scopes.delete": { id: number };
@@ -519,8 +522,11 @@ export interface FrozenOut {
   "ai.policies.upsert": null | { budgets: null | { [key: string]: number }; features: { chatAgent: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; deskChat: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; idea: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; planner: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; planning: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; summary: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] }; tidy: { allowed: boolean; modes: ("localClaude" | "localModel" | "org" | "personal")[] } }; modes: ("localClaude" | "localModel" | "org" | "personal")[]; planningTrigger: "auto" | "manual" } & { id: number; roleId: null | number; roleKey: null | string; updatedAt: number; userId: null | number; userLabel: null | string };
   "ai.repos.create": { id: number; ok: true; publicKey: string; stoppedRuns?: number | undefined } | { ok: false; problem: "address" | "count" | "encrypted" | "format" | "host" | "type" };
   "ai.repos.delete": { deleted: boolean; stoppedRuns: number };
+  "ai.repos.hostKeys": { keys: { fingerprint: string; key: string }[]; ok: true; pinned: null | string } | { ok: false; problem: "host" };
   "ai.repos.list": { branch: null | string; errorCode: null | string; host: string; hostKeyConfirmedAt: null | number; hostKeyFingerprint: null | string; id: number; keyFingerprint: string; lastCommit: null | string; lastFetchAt: null | number; name: string; port: number; publicKey: string; scopeIds: number[]; status: "failed" | "hostKeyChanged" | "new" | "ok"; updatedAt: number; url: string }[];
+  "ai.repos.pinHostKey": { branch: null | string; errorCode: null | string; host: string; hostKeyConfirmedAt: null | number; hostKeyFingerprint: null | string; id: number; keyFingerprint: string; lastCommit: null | string; lastFetchAt: null | number; name: string; port: number; publicKey: string; scopeIds: number[]; status: "failed" | "hostKeyChanged" | "new" | "ok"; updatedAt: number; url: string };
   "ai.repos.rotateKey": { id: number; ok: true; publicKey: string; stoppedRuns?: number | undefined } | { ok: false; problem: "address" | "count" | "encrypted" | "format" | "host" | "type" };
+  "ai.repos.test": { code: "hostKey" | "repoAuth" | "repoRef" | "repoUnreachable"; ok: false } | { commit: string; ok: true };
   "ai.repos.update": { id: number; ok: true; publicKey: string; stoppedRuns?: number | undefined } | { ok: false; problem: "address" | "count" | "encrypted" | "format" | "host" | "type" };
   "ai.scopes.candidates": { projectKey: string; projectName: string; trackerBase: string; trackerType: string }[];
   "ai.scopes.delete": { deleted: boolean };

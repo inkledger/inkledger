@@ -1,0 +1,115 @@
+// The server's side of the AI runner (docs/work/ai-layer.md §4, batch 6): AI_RUNNER_URL and
+// AI_RUNNER_TOKEN set, issue planning paid with an API key runs there. Nothing here imports the
+// runner's own code (git, the Agent SDK): the server image stays as it is (api/ai/runner/graph.test.ts).
+import { env } from "../../lib/env";
+import type { HostKeysRequest, RepoTest, RepoTestAnswer, RunnerEvent, RunnerHealth, RunnerJob, ScannedHostKey } from "./protocol";
+
+/** The runner can't take the request now: down or unreachable, at its limit, or refusing this server's token. */
+export class RunnerUnavailable extends Error {
+  readonly kind: "unreachable" | "busy" | "refused";
+  constructor(kind: "unreachable" | "busy" | "refused", detail = "") {
+    super(`AI runner ${kind}${detail ? ": " + detail : ""}`);
+    this.kind = kind;
+  }
+}
+
+export type RunnerClient = {
+  health(): Promise<RunnerHealth | null>;
+  /** One job to its outcome; progress lines are passed on as they come. */
+  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => void }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
+  hostKeys(req: HostKeysRequest): Promise<ScannedHostKey[]>;
+  test(repo: RepoTest): Promise<RepoTestAnswer>;
+};
+
+export function runnerClientFor(cfg: { url: string; token: string }): RunnerClient {
+  const call = async (path: string, init: RequestInit & { timeoutMs?: number }): Promise<Response> => {
+    const signals = [init.signal, init.timeoutMs ? AbortSignal.timeout(init.timeoutMs) : null].filter((s): s is AbortSignal => Boolean(s));
+    let res: Response;
+    try {
+      res = await fetch(cfg.url + path, { ...init, signal: signals.length ? AbortSignal.any(signals) : undefined, headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" } });
+    } catch (e) {
+      if (init.signal?.aborted) throw e;
+      throw new RunnerUnavailable("unreachable", e instanceof Error ? e.message : String(e));
+    }
+    if (res.status === 401) throw new RunnerUnavailable("refused");
+    if (res.status === 503) throw new RunnerUnavailable("busy");
+    if (!res.ok) throw new RunnerUnavailable("unreachable", `HTTP ${res.status}`);
+    return res;
+  };
+  return {
+    async health() {
+      try {
+        const body: unknown = await (await call("/health", { method: "GET", timeoutMs: 3_000 })).json();
+        return typeof body === "object" && body !== null && "ok" in body && body.ok === true ? (body as RunnerHealth) : null;
+      } catch {
+        return null;
+      }
+    },
+    async run(job, o) {
+      const res = await call("/jobs", { method: "POST", body: JSON.stringify(job), signal: o.signal });
+      if (!res.body) throw new RunnerUnavailable("unreachable", "no answer");
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        let chunk: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          chunk = await reader.read();
+        } catch (e) {
+          if (o.signal.aborted) throw e;
+          throw new RunnerUnavailable("unreachable", "cut off");
+        }
+        if (chunk.done) break;
+        buffer += chunk.value;
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!line) continue;
+          const e = JSON.parse(line) as RunnerEvent;
+          if (e.type === "progress") o.onProgress?.(e);
+          else return e;
+        }
+      }
+      throw new RunnerUnavailable("unreachable", "ended without an outcome");
+    },
+    async hostKeys(req) {
+      const body = (await (await call("/hostkeys", { method: "POST", body: JSON.stringify(req), timeoutMs: 30_000 })).json()) as { keys: ScannedHostKey[] };
+      return body.keys;
+    },
+    async test(repo) {
+      return (await (await call("/test", { method: "POST", body: JSON.stringify(repo), timeoutMs: 60_000 })).json()) as RepoTestAnswer;
+    },
+  };
+}
+
+let fromEnv: RunnerClient | null | undefined;
+let override: RunnerClient | null | undefined;
+
+/** The runner this server uses: AI_RUNNER_URL and AI_RUNNER_TOKEN, or a test's; null when none is set up. */
+export function currentRunner(): RunnerClient | null {
+  if (override !== undefined) return override;
+  if (fromEnv === undefined) fromEnv = env.aiRunnerUrl && env.aiRunnerToken ? runnerClientFor({ url: env.aiRunnerUrl, token: env.aiRunnerToken }) : null;
+  return fromEnv;
+}
+
+/** Tests: a runner of their own (null: none), undefined back to the environment's. */
+export function useRunnerForTests(client: RunnerClient | null | undefined): void {
+  override = client;
+  health = null;
+}
+
+let health: { at: number; ok: boolean } | null = null;
+const HEALTH_TTL_MS = 30_000;
+
+/** Whether the runner answers (asked at most every 30 s): "off" when none is set up. */
+export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "off"> {
+  const runner = currentRunner();
+  if (!runner) return "off";
+  if (!health || now - health.at > HEALTH_TTL_MS) health = { at: now, ok: (await runner.health()) !== null };
+  return health.ok ? "ok" : "down";
+}
+
+/** What a job just showed about the runner (it answered, or not), kept for the next health question. */
+export function noteRunner(ok: boolean, now = Date.now()): void {
+  health = { at: now, ok };
+}

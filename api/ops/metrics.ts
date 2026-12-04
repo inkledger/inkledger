@@ -14,6 +14,8 @@ type Metrics = {
   rateLimited: Counter<"limiter">;
   alerts: Counter<"kind">;
   webhookFailures: Counter;
+  aiRuns: Counter<"payMode" | "outcome">;
+  aiUnits: Counter<"payMode" | "direction">;
 };
 
 /** Gauges read when Prometheus scrapes (the database, the backup state, open streams). */
@@ -47,6 +49,8 @@ function build(): Metrics {
     rateLimited: r(new Counter("inkledger_rate_limited_total", "Requests refused by a rate limit (429), by limiter", ["limiter"])),
     alerts: r(new Counter("inkledger_alerts_total", "Alerts raised (after deduplication), by kind", ["kind"])),
     webhookFailures: r(new Counter("inkledger_alert_webhook_failures_total", "Alert webhook deliveries that failed")),
+    aiRuns: r(new Counter("inkledger_ai_runs_total", "Issue planning runs this server ran, by who paid and how they ended (done, a failure code, retried)", ["payMode", "outcome"])),
+    aiUnits: r(new Counter("inkledger_ai_units_total", "Model units issue planning used on this server, by who paid, input or output", ["payMode", "direction"])),
   };
 }
 
@@ -133,3 +137,12 @@ export const noteLoginFailure = (reason: "refused" | "throttled"): void => metri
 export const noteRateLimited = (limiter: string): void => metrics().rateLimited.inc({ limiter });
 export const noteAlert = (kind: string): void => metrics().alerts.inc({ kind });
 export const noteWebhookFailure = (): void => metrics().webhookFailures.inc();
+/** A server run of issue planning ended (outcome: "done", a failure code, or "retry"), and what it used. */
+export function noteAiRun(payMode: string, outcome: string, usage: { inputUnits: number; outputUnits: number } | null): void {
+  const m = metrics();
+  m.aiRuns.inc({ payMode, outcome });
+  if (usage) {
+    m.aiUnits.inc({ payMode, direction: "input" }, usage.inputUnits);
+    m.aiUnits.inc({ payMode, direction: "output" }, usage.outputUnits);
+  }
+}

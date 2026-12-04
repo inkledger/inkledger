@@ -25,7 +25,9 @@ import { openFor } from "../lib/crypto";
 import { scopeView } from "../ai/planning/scopes";
 import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../ai/repos/sshKey";
 import { assertSafeSshHost, parseSshAddress, SshAddressError, type SshAddress } from "../ai/repos/sshAddress";
-import { createRepo, deleteRepo, reposByScope, repoById, repoNameTaken, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../ai/repos/store";
+import { createRepo, deleteRepo, noteRepoTest, pinHostKey, repoById, repoNameTaken, repoPrivateKey, reposByScope, repoView, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../ai/repos/store";
+import { currentRunner, RunnerUnavailable, type RunnerClient } from "../ai/runner/client";
+import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../ai/runner/protocol";
 import { env } from "../lib/env";
 import { finish } from "../ai/planning/store";
 import { kickPlanning } from "../ai/planning/worker";
@@ -145,6 +147,32 @@ async function checkedAddress(url: string): Promise<{ ok: true; address: SshAddr
     if (e instanceof SshAddressError) return { ok: false, problem: e.problem === "format" ? "address" : "host" };
     throw e;
   }
+}
+
+/** The host's address, checked again now (pinned for the runner); null when it is one the server won't reach. */
+async function checkedIp(host: string): Promise<string | null> {
+  try {
+    const [ip] = await assertSafeSshHost(host, { databaseUrl: env.databaseUrl });
+    return ip ?? null;
+  } catch (e) {
+    if (e instanceof SshAddressError) return null;
+    throw e;
+  }
+}
+
+type HostKeysAnswer = { ok: true; keys: ScannedHostKey[]; pinned: string | null } | { ok: false; problem: "host" };
+
+/** The runner set up on this server, or the error saying it isn't. */
+function runnerOrError(): RunnerClient {
+  const runner = currentRunner();
+  if (!runner) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.noRunner") });
+  return runner;
+}
+
+/** The runner unavailable, said in words (anything else thrown as it is). */
+function runnerError(e: unknown): never {
+  if (e instanceof RunnerUnavailable) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr(e.kind === "refused" ? "server.ai.noRunner" : "server.ai.runnerDown") });
+  throw e;
 }
 
 /** Tries the local model's address: refused (not set, public, unresolved) or unreachable, said by kind. */
@@ -408,6 +436,61 @@ export const aiRouter = createRouter({
         const updated = await rotateRepoKey(row.id, key.key);
         ctx.audit.set({ after: { keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
+      }),
+
+    /**
+     * The keys the repository's host shows now, asked by the runner at the address checked here:
+     * the administrator compares a fingerprint with the one the git host publishes before pinning it.
+     */
+    hostKeys: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }): Promise<HostKeysAnswer> => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host, port: row.port } });
+        const runner = runnerOrError();
+        const ip = await checkedIp(row.host);
+        if (!ip) {
+          ctx.audit.set({ outcome: "failed", after: { problem: "host" } });
+          return { ok: false, problem: "host" };
+        }
+        const keys = await runner.hostKeys({ host: row.host, ip, port: row.port }).catch(runnerError);
+        ctx.audit.set({ after: { host: row.host, port: row.port, shown: keys.map((k) => k.fingerprint) } });
+        return { ok: true, keys, pinned: row.hostKeyFingerprint };
+      }),
+
+    /** One of the keys the host shows now, pinned: asked again here, so only a key the host really shows is kept. */
+    pinHostKey: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), key: hostKeyLine }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { hostKeyFingerprint: row.hostKeyFingerprint } });
+        const runner = runnerOrError();
+        const ip = await checkedIp(row.host);
+        const shown = ip ? await runner.hostKeys({ host: row.host, ip, port: row.port }).catch(runnerError) : [];
+        const chosen = shown.find((k) => k.key === input.key);
+        if (!chosen) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.hostKeyMoved") });
+        const pinned = await pinHostKey(row.id, chosen.key, chosen.fingerprint, ctx.user.id);
+        ctx.audit.set({ after: { hostKeyFingerprint: pinned.hostKeyFingerprint } });
+        return repoView(pinned, []);
+      }),
+
+    /** The repository read once with its deploy key and pinned host key (git ls-remote on the runner): its tip, or why not. */
+    test: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }): Promise<RepoTestAnswer> => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host } });
+        if (!row.hostKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeyFirst") });
+        const runner = runnerOrError();
+        const [ip, privateKey] = await Promise.all([checkedIp(row.host), repoPrivateKey(row.id)]);
+        if (!privateKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.keyUnreadable") });
+        const answer: RepoTestAnswer = ip ? await runner.test({ url: row.url, host: row.host, ip, port: row.port, hostKey: row.hostKey, privateKey, branch: row.branch }).catch(runnerError) : { ok: false, code: "repoUnreachable" };
+        await noteRepoTest(row.id, answer);
+        ctx.audit.set({ outcome: answer.ok ? "ok" : "failed", after: answer.ok ? { host: row.host, commit: answer.commit } : { host: row.host, problem: answer.code } });
+        return answer;
       }),
 
     /** A repository gone: the scopes no longer read it, runs reading it stop. */

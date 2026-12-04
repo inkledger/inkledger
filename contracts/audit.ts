@@ -196,6 +196,9 @@ export const AUDIT_ACTIONS = {
   "ai.repos.update": ["name", "host", "port", "branch", "stoppedRuns", "problem"],
   "ai.repos.rotateKey": ["name", "keyFingerprint", "keySource", "stoppedRuns", "problem"],
   "ai.repos.delete": ["name", "host", "keyFingerprint", "stoppedRuns"],
+  "ai.repos.hostKeys": ["host", "port", "shown", "problem"],
+  "ai.repos.pinHostKey": ["hostKeyFingerprint"],
+  "ai.repos.test": ["host", "commit", "problem"],
   "ai.scopes.delete": ["tracker", "projectKey", "cancelledRuns"],
   // Issue planning: the issue's key and how a run went, never what it read or wrote
   "aiPlanning.analyse": ["issueKey", "force", "outcome", "payMode"],

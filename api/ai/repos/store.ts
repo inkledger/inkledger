@@ -144,3 +144,27 @@ export async function reposByScope(): Promise<Map<number, number[]>> {
   for (const l of await getDb().select().from(aiScopeRepositories).orderBy(asc(aiScopeRepositories.repositoryId))) out.set(l.scopeId, [...(out.get(l.scopeId) ?? []), l.repositoryId]);
   return out;
 }
+
+/** The host key an administrator confirmed (after comparing its fingerprint with the host's): pinned, the repository ready to be tried. */
+export async function pinHostKey(id: number, key: string, fingerprint: string, by: number, now = new Date()): Promise<AiRepository> {
+  const [row] = await getDb()
+    .update(aiRepositories)
+    .set({ hostKey: key, hostKeyFingerprint: fingerprint, hostKeyConfirmedAt: now, hostKeyConfirmedBy: by, status: "new", errorCode: null, updatedAt: now })
+    .where(eq(aiRepositories.id, id))
+    .returning();
+  return row;
+}
+
+/** What Try access found: the tip it read, or why not (a changed host key blocks runs until confirmed again). */
+export async function noteRepoTest(id: number, answer: { ok: true; commit: string } | { ok: false; code: "hostKey" | "repoAuth" | "repoUnreachable" | "repoRef" }, now = new Date()): Promise<AiRepository> {
+  const [row] = await getDb()
+    .update(aiRepositories)
+    .set(
+      answer.ok
+        ? { status: "ok", lastCommit: answer.commit, lastFetchAt: now, errorCode: null, updatedAt: now }
+        : { status: answer.code === "hostKey" ? "hostKeyChanged" : "failed", errorCode: answer.code, updatedAt: now },
+    )
+    .where(eq(aiRepositories.id, id))
+    .returning();
+  return row;
+}

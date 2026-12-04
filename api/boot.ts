@@ -69,6 +69,7 @@ import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
 import { purgeSsoStates } from "./sso/store";
 import { purgeChat } from "./chat/purge";
+import { runnerState } from "./ai/runner/client";
 
 // Connect and migrate before answering anything (Postgres; PGlite in tests).
 await initDb();
@@ -218,9 +219,12 @@ app.onError((err, c) => {
 
 // Readiness, Prometheus metrics, request timing and the global route limits (api/ops).
 registerOpsRoutes(app);
-app.get("/api/health", async (c) =>
-  (await pingDb()) ? c.json({ status: "ok" }) : c.json({ status: "error" }, 503),
-);
+app.get("/api/health", async (c) => {
+  if (!(await pingDb())) return c.json({ status: "error" }, 503);
+  // The AI runner, when one is set up: down only delays issue planning paid with a key (never the server's health).
+  const aiRunner = await runnerState();
+  return c.json(aiRunner === "off" ? { status: "ok" } : { status: "ok", aiRunner });
+});
 registerAttachmentRoutes(app);
 registerDownloadRoutes(app);
 registerModuleRoutes(app);

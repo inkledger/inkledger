@@ -3,7 +3,7 @@
 // pasted; only the public half is ever shown, to be added on the git host as a read-only deploy
 // key. The runner pins the host's key and fetches; a project's scope (Settings › AI) says which
 // repositories its runs read.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AiRepoProblem, AiRepoStatus, AiRepositoryView } from "@contracts/aiPlanning";
 import { formatDate } from "@contracts/time";
@@ -38,7 +38,12 @@ import {
 } from "@/components/ui/alert-dialog";
 
 type KeySource = "generate" | "paste";
-type RepoDialog = { kind: "new" } | { kind: "edit"; repo: AiRepositoryView } | { kind: "rotate"; repo: AiRepositoryView } | { kind: "publicKey"; name: string; publicKey: string; fresh: boolean };
+type RepoDialog = { kind: "new" } | { kind: "edit"; repo: AiRepositoryView } | { kind: "rotate"; repo: AiRepositoryView } | { kind: "publicKey"; name: string; publicKey: string; fresh: boolean } | { kind: "hostKey"; repo: AiRepositoryView };
+
+/** Why a repository failed its last read, as the server records it (never the host's own words). */
+const REPO_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef"] as const;
+type RepoError = (typeof REPO_ERRORS)[number];
+const isRepoError = (code: string | null): code is RepoError => (REPO_ERRORS as readonly (string | null)[]).includes(code);
 
 const STATUS_TONE: Readonly<Record<AiRepoStatus, Tone>> = { new: "neutral", ok: "success", failed: "danger", hostKeyChanged: "warning" };
 
@@ -54,6 +59,14 @@ export function PlanningRepositories() {
   const changed = () => {
     void Promise.all([utils.ai.repos.list.invalidate(), utils.ai.scopes.list.invalidate(), utils.aiPlanning.runs.invalidate()]);
   };
+  const test = trpc.ai.repos.test.useMutation({
+    onSuccess: r => {
+      if (r.ok) toast.success(t("settings.ai.repos.tested", { commit: r.commit.slice(0, 10) }));
+      else toast.error(t(`settings.ai.repos.error.${r.code}`));
+      changed();
+    },
+    onError: e => toastError(e),
+  });
   const remove = trpc.ai.repos.delete.useMutation({
     onSuccess: r => {
       toast.success(r.stoppedRuns ? t("settings.ai.repos.removedStopped", { count: r.stoppedRuns }) : t("settings.ai.repos.removed"));
@@ -95,6 +108,8 @@ export function PlanningRepositories() {
                   r.branch ?? t("settings.ai.repos.defaultBranch"),
                   t("settings.ai.repos.scopes", { count: r.scopeIds.length }),
                   r.lastFetchAt !== null ? t("settings.ai.repos.fetched", { date: formatDate(r.lastFetchAt, "short") }) : null,
+                  r.hostKeyFingerprint === null ? t("settings.ai.repos.hostKeyUnconfirmed") : null,
+                  r.status !== "ok" && isRepoError(r.errorCode) ? t(`settings.ai.repos.error.${r.errorCode}`) : null,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -107,6 +122,10 @@ export function PlanningRepositories() {
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onSelect={() => setDialog({ kind: "publicKey", name: r.name, publicKey: r.publicKey, fresh: false })}>{t("settings.ai.repos.showKey")}</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setDialog({ kind: "hostKey", repo: r })}>{t("settings.ai.repos.hostKey")}</DropdownMenuItem>
+                      <DropdownMenuItem disabled={test.isPending} onSelect={() => test.mutate({ id: r.id })}>
+                        {t("settings.ai.repos.test")}
+                      </DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setDialog({ kind: "edit", repo: r })}>{t("settings.ai.repos.edit")}</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setDialog({ kind: "rotate", repo: r })}>{t("settings.ai.repos.rotate")}</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setRemoving(r)}>{t("settings.ai.repos.remove")}</DropdownMenuItem>
@@ -121,6 +140,7 @@ export function PlanningRepositories() {
       {dialog?.kind === "new" && <RepoForm onClose={() => setDialog(null)} onSaved={(name, publicKey) => (changed(), setDialog({ kind: "publicKey", name, publicKey, fresh: true }))} />}
       {dialog?.kind === "edit" && <RepoForm repo={dialog.repo} onClose={() => setDialog(null)} onSaved={() => (changed(), setDialog(null))} />}
       {dialog?.kind === "rotate" && <RotateRepoKey repo={dialog.repo} onClose={() => setDialog(null)} onSaved={publicKey => (changed(), setDialog({ kind: "publicKey", name: dialog.repo.name, publicKey, fresh: true }))} />}
+      {dialog?.kind === "hostKey" && <HostKeyDialog repo={dialog.repo} onClose={() => setDialog(null)} onPinned={() => (changed(), setDialog(null))} />}
       {dialog?.kind === "publicKey" && <PublicKeyDialog name={dialog.name} publicKey={dialog.publicKey} fresh={dialog.fresh} onClose={() => setDialog(null)} />}
       <AlertDialog open={removing !== null} onOpenChange={open => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -306,6 +326,82 @@ function PublicKeyDialog({ name, publicKey, fresh, onClose }: { name: string; pu
             {t("common.close")}
           </Button>
           <Button onClick={() => void copyText(publicKey).then(ok => (ok ? toast.success(t("settings.ai.repos.copied")) : toast.error(t("settings.ai.repos.copyFailed"))))}>{t("settings.ai.repos.copy")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The keys the repository's host shows now (asked through the runner as soon as the dialog opens),
+ * each with its fingerprint to compare with the one the git host publishes; the one trusted is
+ * pinned, and only that host is ever connected to.
+ */
+function HostKeyDialog({ repo, onClose, onPinned }: { repo: AiRepositoryView; onClose: () => void; onPinned: () => void }) {
+  const ask = trpc.ai.repos.hostKeys.useMutation();
+  const pin = trpc.ai.repos.pinHostKey.useMutation({
+    onSuccess: () => {
+      toast.success(t("settings.ai.repos.hostKeyConfirmed"));
+      onPinned();
+    },
+    onError: e => toastError(e),
+  });
+  // Asked once per opening (a development double mount must not ask twice).
+  const asked = useRef(false);
+  const { mutate } = ask;
+  useEffect(() => {
+    if (asked.current) return;
+    asked.current = true;
+    mutate({ id: repo.id });
+  }, [mutate, repo.id]);
+  const answer = ask.data;
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{t("settings.ai.repos.hostKeyTitle", { name: repo.name })}</DialogTitle>
+          <DialogDescription>{t("settings.ai.repos.hostKeyText")}</DialogDescription>
+        </DialogHeader>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-2" aria-busy={ask.isPending}>
+          {ask.isPending ? (
+            <p role="status" className="text-caption text-muted-foreground">
+              {t("settings.ai.repos.hostKeyAsking", { host: repo.host })}
+            </p>
+          ) : ask.error ? (
+            <ErrorState message={errorText(ask.error)} onRetry={() => ask.mutate({ id: repo.id })} />
+          ) : answer && !answer.ok ? (
+            <FormError message={problemText(answer.problem)} />
+          ) : answer && answer.keys.length === 0 ? (
+            <ErrorState message={t("settings.ai.repos.hostKeyNone")} onRetry={() => ask.mutate({ id: repo.id })} />
+          ) : answer ? (
+            <ul className="hairlines-y" aria-label={t("settings.ai.repos.hostKeyList", { host: repo.host })}>
+              {answer.keys.map(k => (
+                <li key={k.key}>
+                  <ListRow
+                    wrap
+                    title={k.fingerprint}
+                    meta={k.key.split(" ")[0]}
+                    trail={
+                      k.fingerprint === answer.pinned ? (
+                        <Chip variant="dot" tone="success">
+                          {t("settings.ai.repos.hostKeyPinned")}
+                        </Chip>
+                      ) : (
+                        <Button size="sm" variant="outline" disabled={pin.isPending} aria-label={t("settings.ai.repos.hostKeyTrustFor", { fingerprint: k.fingerprint })} onClick={() => pin.mutate({ id: repo.id, key: k.key })}>
+                          {t("settings.ai.repos.hostKeyTrust")}
+                        </Button>
+                      )
+                    }
+                  />
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            {t("common.close")}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -20,6 +20,7 @@ import { featureGranted, resolveAi, type AiPerson, type AiState, type Resolution
 import { aiEnabled, effectiveClaude, effectiveOllama, storedProviders, type OllamaConfig } from "./settings";
 import { AiError, type AiProvider, type AiUsage } from "./types";
 import { recordUsage } from "./usage";
+import { currentRunner } from "./runner/client";
 
 /** A feature that runs now (its provider, who pays), or why not. */
 export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { ok: false; refusal: AiRefusal };
@@ -27,14 +28,14 @@ export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { 
 /** The server's state now, and the Ollama and Claude settings in effect. */
 export type LoadedAi = { state: AiState; ollama: OllamaConfig; claude: ClaudeSettings };
 
-/** The server's state now. No runner yet (batch 6): issue planning paid with a key isn't chosen. */
+/** The server's state now. A runner set up (AI_RUNNER_URL and its token) lets issue planning be paid with a key; one that is down only delays those runs. */
 export async function loadAiState(): Promise<LoadedAi> {
   const [enabled, stored] = await Promise.all([aiEnabled(), storedProviders()]);
   const ollama = effectiveOllama(stored);
   const claude = effectiveClaude(stored);
   const simulator = env.ollamaSimulator !== null;
   const refusal = simulator ? null : await ollamaRefusal({ url: ollama.url, allowPublic: ollama.allowPublic, simulator: env.ollamaSimulator });
-  return { state: { enabled, ollama: { enabled: ollama.enabled, refusal }, claude: { enabled: claude.enabled }, runner: false, simulator }, ollama, claude };
+  return { state: { enabled, ollama: { enabled: ollama.enabled, refusal }, claude: { enabled: claude.enabled }, runner: currentRunner() !== null, simulator }, ollama, claude };
 }
 
 const isAccount = (who: User | Account): who is Account => "access" in who;

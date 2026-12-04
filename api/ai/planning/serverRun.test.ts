@@ -1,0 +1,316 @@
+// Issue planning paid with a key, end to end on the server (docs/work/ai-layer.md §4/§7, batch 6): the
+// worker sends the run to the AI runner (the real one, in this process: its HTTP side, its git over a
+// real repository, a stand-in for the Agent SDK) through the real client; the organisation's units are
+// held, then settled with what the run used, or given back. A runner away is a run tried again later;
+// a cancel stops the runner too; a read the run's rules forbid voids the plan; a repository not ready,
+// none, or a budget used up is said as such.
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { jiraSignIn } from "../../testing/signIn";
+import type { AgentQuery } from "../runner/agent";
+import type { RunnerClient } from "../runner/client";
+
+process.env.DATABASE_URL = ":memory:";
+
+vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
+
+const SITE = "https://acme.atlassian.net";
+const TOKEN = "r".repeat(40);
+const ORG_KEY = "sk-ant-org-key-0001";
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const adf = (text: string) => ({ type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text }] }] });
+
+// The repository the runner reads (over file://: a runner built for tests); the server knows it by its ssh address.
+const base = mkdtempSync(join(tmpdir(), "ikl-serverrun-"));
+const src = join(base, "shop");
+const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+
+/** What the stand-in agent does on its next run (the runner's own checks apply to it). */
+let agent: AgentQuery;
+const seenJobs: { apiKey: string; prompt: string; deny: string[] }[] = [];
+let runnerApp: { fetch: (r: Request) => Response | Promise<Response> };
+
+const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+  const url = String(input);
+  if (url.startsWith("http://runner.test/")) {
+    if (url.endsWith("/jobs") && typeof init?.body === "string") {
+      const job = JSON.parse(init.body) as { apiKey: string; prompt: string; deny: string[]; repos: { url: string }[] };
+      seenJobs.push({ apiKey: job.apiKey, prompt: job.prompt, deny: job.deny });
+      // The ssh address stands for the local repository on this test's runner.
+      job.repos = job.repos.map((r) => ({ ...r, url: "file://" + src }));
+      return runnerApp.fetch(new Request(url, { ...init, body: JSON.stringify(job) }));
+    }
+    return runnerApp.fetch(new Request(url, init));
+  }
+  const auth = new Headers(init?.headers).get("authorization") ?? "";
+  if (url.endsWith("/rest/api/3/myself")) return json({ accountId: `acc-${auth}`, displayName: "Mario" });
+  if (url.includes("?fields=description")) return json({ fields: { description: adf("The export is slow") } });
+  if (url.includes("?fields=attachment")) return json({ fields: { attachment: [] } });
+  if (url.includes("/comment?")) return json({ startAt: 0, total: 0, comments: [] });
+  return json({ errorMessages: [`unmocked ${url}`] }, 500);
+});
+
+type Caller = ReturnType<typeof import("../../router").appRouter.createCaller>;
+const q: typeof import("../../queries/connection").q = async (text, ...params) => (await import("../../queries/connection")).q(text, ...params);
+
+async function callerOf(id: number): Promise<Caller> {
+  const { appRouter } = await import("../../router");
+  const { userById } = await import("../../queries/accounts");
+  const user = await userById(id);
+  return appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user: user ?? null, sessionId: null, deviceId: `dev-${id}` });
+}
+
+let user: { id: number; conn: number; c: Caller };
+let admin: Caller;
+let repoId: number;
+let scopeId: number;
+let seq = 0;
+
+const PLAN = { summary: "Batch the export", feasibility: { verdict: "feasible", why: "One query" }, limits: [], regressions: [], steps: [{ title: "Batch it", files: ["src/app.ts"] }], testsToAdd: [], openQuestions: [], filesRead: ["made/up.ts"], confidence: "high" };
+const init = { type: "system", subtype: "init", tools: ["Glob", "Grep", "Read", "StructuredOutput"], mcp_servers: [] };
+const reads = (cwd: string, rel: string) => [
+  { type: "assistant", message: { content: [{ type: "tool_use", id: "r1", name: "Read", input: { file_path: join(cwd, rel) } }] } },
+  { type: "user", tool_use_result: { file: { filePath: join(cwd, rel) } }, message: { content: [{ type: "tool_result", tool_use_id: "r1", content: "…" }] } },
+];
+const success = (out: unknown) => ({ type: "result", subtype: "success", is_error: false, num_turns: 4, total_cost_usd: 0.2, structured_output: out, usage: { input_tokens: 9_000, output_tokens: 1_000 } });
+const planning = (msgs: (cwd: string) => unknown[]): AgentQuery =>
+  async function* ({ options }) {
+    for (const m of msgs(options.cwd ?? "")) yield m;
+  };
+
+/** A run asked for by hand on a fresh issue of the user's: its id. */
+async function asked(): Promise<{ id: number; key: string }> {
+  const key = `PRJ-${++seq}`;
+  await q(
+    "INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, category, hidden, project_key, project_name, url, jira_updated_at, synced_at) VALUES (?, ?, ?, ?, 'Slow export', 'To Do', 'todo', 0, 'PRJ', 'Project', ?, ?, 1)",
+    user.id, user.conn, `r-${key}`, key, `${SITE}/browse/${key}`, 1_000 + seq,
+  );
+  const out = await user.c.aiPlanning.analyse({ issueKey: key, connectionId: user.conn });
+  const [run] = await q<{ id: number; pay_mode: string }>("SELECT id, pay_mode FROM ai_analyses WHERE issue_key = ?", key);
+  expect(out, JSON.stringify(out)).toBeTruthy();
+  expect(run.pay_mode).toBe("org");
+  return { id: run.id, key };
+}
+const runRow = async (id: number) => (await q<{ status: string; error_code: string | null; result: string | null; model: string | null; reserved_units: number; provenance: string | null; input_units: number; next_attempt_at: number | null }>("SELECT * FROM ai_analyses WHERE id = ?", id))[0];
+const orgUse = async () => (await q<{ runs: number; input: number; output: number; reserved: number }>("SELECT coalesce(sum(runs),0)::int AS runs, coalesce(sum(input_units),0)::int AS input, coalesce(sum(output_units),0)::int AS output, coalesce(sum(reserved_units),0)::int AS reserved FROM ai_usage_daily WHERE paid_by = 'org'"))[0];
+
+beforeAll(async () => {
+  mkdirSync(join(src, "src"), { recursive: true });
+  mkdirSync(join(src, "secrets"));
+  writeFileSync(join(src, "src/app.ts"), "export const app = 1;\n");
+  writeFileSync(join(src, "secrets/db.yml"), "password: SENTINEL\n");
+  gitIn(src, "init", "-q", "-b", "main");
+  gitIn(src, "config", "uploadpack.allowFilter", "true");
+  gitIn(src, "add", "-A");
+  gitIn(src, "commit", "-q", "-m", "one");
+
+  vi.stubGlobal("fetch", fetchMock);
+  const { resetDbForTests } = await import("../../queries/connection");
+  await resetDbForTests();
+  const { env } = await import("../../lib/env");
+  env.ollamaSimulator = null;
+  const { createRunnerApp } = await import("../runner/app");
+  const { createGit } = await import("../runner/git");
+  const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+  const root = join(base, "runner");
+  runnerApp = createRunnerApp({ token: TOKEN, root, git: createGit({ root, protocol: "file" }), query: (p) => agent(p) }).app;
+  useRunnerForTests(runnerClientFor({ url: "http://runner.test", token: TOKEN }));
+
+  const [{ id: adminId }] = await q<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('root', 'Root', 'admin', '[]', 1) RETURNING id");
+  admin = await callerOf(adminId);
+  const { setServerSetting } = await import("../../lib/serverSettings");
+  await setServerSetting("ai.providers", { ollama: { enabled: true }, claude: { enabled: true, model: "claude-opus-5-5", effort: "medium" } });
+  const scope = await admin.ai.scopes.upsert({ trackerType: "jira", trackerBase: SITE, projectKey: "PRJ", denyGlobs: ["secrets/**"], addendum: "", linkedProjects: [] });
+  scopeId = scope.id;
+
+  // Mario: issue planning paid by the organisation's key assigned to him.
+  const resHeaders = new Headers();
+  await jiraSignIn({ req: new Request("http://localhost/"), resHeaders }, { siteUrl: SITE, deployment: "cloud", authType: "basic", username: "mario@x.it", secret: "t" });
+  const cookie = (resHeaders.get("set-cookie") ?? "").split(";")[0];
+  const { userFromRequest } = await import("../../context");
+  const { user: u } = await userFromRequest(new Request("http://localhost/", { headers: { cookie } }));
+  if (!u) throw new Error("not signed in");
+  await q("UPDATE users SET role = 'member', role_id = NULL, permissions = '[\"useAi\"]' WHERE id = ?", u.id);
+  const NOT = { allowed: false, modes: [] };
+  const features = { tidy: NOT, summary: NOT, idea: NOT, planner: NOT, deskChat: NOT, planning: { allowed: true, modes: ["org"] }, chatAgent: NOT };
+  await q("INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (?, '[\"org\"]', ?, 'manual', 1)", u.id, JSON.stringify(features));
+  const [{ id: conn }] = await q<{ id: number }>("SELECT id FROM connections WHERE user_id = ? ORDER BY id LIMIT 1", u.id);
+  user = { id: u.id, conn, c: await callerOf(u.id) };
+  const { assignOrgKey, createOrgKey } = await import("../keys");
+  const keyId = await createOrgKey({ name: "Team", key: ORG_KEY, monthlyUnitCap: null, createdBy: adminId });
+  await assignOrgKey(keyId, [u.id]);
+
+  // The repository, its deploy key made here, its host key trusted, read by PRJ's planning.
+  const { createRepo, pinHostKey, setScopeRepos } = await import("../repos/store");
+  const { generateDeployKey } = await import("../repos/sshKey");
+  const { parseSshAddress } = await import("../repos/sshAddress");
+  const repo = await createRepo({ name: "Shop", address: parseSshAddress("git@git.example.it:acme/shop.git"), branch: null, key: generateDeployKey("inkledger Shop"), createdBy: adminId });
+  repoId = repo.id;
+  await pinHostKey(repo.id, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL", "SHA256:x", adminId);
+  await setScopeRepos(scopeId, [repo.id]);
+  // The worker's module graph loaded here, under the hook's ceiling, not in the first test's.
+  await import("./worker");
+});
+
+afterEach(async () => {
+  await q("DELETE FROM server_settings WHERE key = 'ai.budgets'");
+});
+afterAll(async () => {
+  (await import("../runner/client")).useRunnerForTests(undefined);
+  rmSync(base, { recursive: true, force: true });
+});
+
+// Real git processes and a real HTTP stream per run: well under a second alone, several under a full
+// parallel suite's load, hence a ceiling above the default (a ceiling, never a wait).
+describe("issue planning on the runner", { timeout: 60_000 }, () => {
+  it("paid by the organisation: the plan from the runner, the files read as the runner saw them, the units held then settled", async () => {
+    const { drainPlanning } = await import("./worker");
+    agent = planning((cwd) => [init, ...reads(cwd, "shop/src/app.ts"), success(PLAN)]);
+    const before = await orgUse();
+    const { id } = await asked();
+    expect(await drainPlanning()).toBe(1);
+    const run = await runRow(id);
+    expect(run.status).toBe("done");
+    expect(JSON.parse(run.result ?? "{}").filesRead).toEqual(["src/app.ts"]);
+    expect(run.model).toBe("claude-opus-5-5");
+    expect(run.reserved_units).toBe(0);
+    expect(JSON.parse(run.provenance ?? "{}").runner).toMatchObject({ repos: [{ label: "shop", name: "Shop", commit: gitIn(src, "rev-parse", "HEAD") }], turns: 4, calls: 1, refused: 0 });
+    expect(await orgUse()).toEqual({ runs: before.runs + 1, input: before.input + 9_000, output: before.output + 1_000, reserved: 0 });
+    // The job: the organisation's key, the repository by its label, the scope's paths never read.
+    const job = seenJobs.at(-1);
+    expect(job?.apiKey).toBe(ORG_KEY);
+    expect(job?.prompt).toContain("- Shop: shop");
+    expect(job?.deny).toContain("secrets/**");
+    const [repo] = await q<{ status: string; last_commit: string }>("SELECT status, last_commit FROM ai_repositories WHERE id = ?", repoId);
+    expect(repo).toEqual({ status: "ok", last_commit: gitIn(src, "rev-parse", "HEAD") });
+  });
+
+  it("over the organisation's budget: refused before anything is sent", async () => {
+    const { drainPlanning } = await import("./worker");
+    const { setServerSetting } = await import("../../lib/serverSettings");
+    await setServerSetting("ai.budgets", { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: 1_000 });
+    const sent = seenJobs.length;
+    const before = await orgUse();
+    const { id } = await asked();
+    await drainPlanning();
+    expect(await runRow(id)).toMatchObject({ status: "failed", error_code: "budget", reserved_units: 0 });
+    expect(seenJobs.length).toBe(sent);
+    expect(await orgUse()).toEqual(before);
+  });
+
+  it("the runner away: the run waits to be tried again, its units given back", async () => {
+    const { drainPlanning } = await import("./worker");
+    const { runnerClientFor, useRunnerForTests, RunnerUnavailable } = await import("../runner/client");
+    const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
+    const away: RunnerClient = { ...real, run: () => Promise.reject(new RunnerUnavailable("unreachable")) };
+    useRunnerForTests(away);
+    try {
+      const before = await orgUse();
+      const { id } = await asked();
+      await drainPlanning({ now: () => Date.now() });
+      const run = await runRow(id);
+      expect(run).toMatchObject({ status: "queued", error_code: "unreachable", reserved_units: 0 });
+      expect(run.next_attempt_at).not.toBeNull();
+      expect(await orgUse()).toEqual(before);
+      await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+    } finally {
+      useRunnerForTests(real);
+    }
+  });
+
+  it("cancelled while the runner works: the runner is told to stop, the units given back", async () => {
+    const { drainPlanning } = await import("./worker");
+    let started: () => void = () => undefined;
+    const working = new Promise<void>((resolve) => (started = resolve));
+    agent = async function* ({ options }) {
+      yield init;
+      started();
+      await new Promise<void>((resolve) => options.abortController?.signal.addEventListener("abort", () => resolve(), { once: true }));
+      throw new Error("aborted");
+    };
+    const before = await orgUse();
+    const { id } = await asked();
+    const draining = drainPlanning();
+    await working;
+    expect((await runRow(id)).reserved_units).toBeGreaterThan(0);
+    await user.c.aiPlanning.cancel({ id });
+    await draining;
+    expect(await runRow(id)).toMatchObject({ status: "cancelled", reserved_units: 0 });
+    expect(await orgUse()).toEqual(before);
+  });
+
+  it("Anthropic refusing the key: failed as such, what was used still counted", async () => {
+    const { drainPlanning } = await import("./worker");
+    agent = planning(() => [init, { type: "result", subtype: "error_during_execution", is_error: true, api_error: "authentication_failed", usage: { input_tokens: 10, output_tokens: 0 } }]);
+    const before = await orgUse();
+    const { id } = await asked();
+    await drainPlanning();
+    expect(await runRow(id)).toMatchObject({ status: "failed", error_code: "credential", reserved_units: 0 });
+    expect(await orgUse()).toEqual({ runs: before.runs + 1, input: before.input + 10, output: before.output, reserved: 0 });
+  });
+
+  it("a read the run's rules forbid, as the runner reports it: the plan is void", async () => {
+    const { drainPlanning } = await import("./worker");
+    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
+    useRunnerForTests({
+      ...real,
+      run: async () => ({ type: "done", result: PLAN, usage: { inputUnits: 5, outputUnits: 5 }, costUsd: 0, turns: 2, observed: [{ tool: "Read", root: "shop", path: "secrets/db.yml", ok: true, via: "read" }], repos: [{ label: "shop", commit: "abc" }] }),
+    });
+    try {
+      const { id } = await asked();
+      await drainPlanning();
+      expect(await runRow(id)).toMatchObject({ status: "failed", error_code: "denyViolation", result: null, reserved_units: 0 });
+    } finally {
+      useRunnerForTests(real);
+    }
+  });
+
+  it("a repository whose host key isn't trusted, or none read: said before anything is spent", async () => {
+    const { drainPlanning } = await import("./worker");
+    const sent = seenJobs.length;
+    await q("UPDATE ai_repositories SET status = 'hostKeyChanged' WHERE id = ?", repoId);
+    const a = await asked();
+    await drainPlanning();
+    expect(await runRow(a.id)).toMatchObject({ status: "failed", error_code: "repoNotReady" });
+    await q("UPDATE ai_repositories SET status = 'ok' WHERE id = ?", repoId);
+    await q("DELETE FROM ai_scope_repositories WHERE scope_id = ?", scopeId);
+    const b = await asked();
+    await drainPlanning();
+    expect(await runRow(b.id)).toMatchObject({ status: "failed", error_code: "noRepos" });
+    expect(seenJobs.length).toBe(sent);
+    await q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?)", scopeId, repoId);
+  });
+
+  it("a branch that isn't there: the repository marked, the run failed with its reason", async () => {
+    const { drainPlanning } = await import("./worker");
+    await q("UPDATE ai_repositories SET branch = 'nope' WHERE id = ?", repoId);
+    try {
+      const { id } = await asked();
+      await drainPlanning();
+      expect(await runRow(id)).toMatchObject({ status: "failed", error_code: "repoRef", reserved_units: 0 });
+      const [repo] = await q<{ status: string; error_code: string }>("SELECT status, error_code FROM ai_repositories WHERE id = ?", repoId);
+      expect(repo).toEqual({ status: "failed", error_code: "repoRef" });
+    } finally {
+      await q("UPDATE ai_repositories SET branch = NULL, status = 'ok', error_code = NULL WHERE id = ?", repoId);
+    }
+  });
+
+  it("a crash left units held: the boot gives them back", async () => {
+    const { requeueInterrupted } = await import("./worker");
+    const { id } = await asked();
+    const before = await orgUse();
+    const { reserve } = await import("../usage");
+    const [key] = await q<{ id: number }>("SELECT id FROM ai_org_keys LIMIT 1");
+    const held = await reserve({ userId: user.id, feature: "planning", provider: "claude", paidBy: "org", orgKeyId: key.id }, 600_000, { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: null, keyCap: null });
+    await q("UPDATE ai_analyses SET status = 'running', reserved_units = 600000, reserved_day = ?, org_key_id = ? WHERE id = ?", held?.day, key.id, id);
+    expect((await orgUse()).reserved).toBe(600_000);
+    await requeueInterrupted();
+    expect(await runRow(id)).toMatchObject({ status: "queued", reserved_units: 0 });
+    expect(await orgUse()).toEqual(before);
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+});

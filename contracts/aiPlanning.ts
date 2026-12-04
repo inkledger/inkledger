@@ -36,6 +36,13 @@ export const PLANNING_ERRORS = [
   "unassigned",
   "repoGone",
   "repoChanged",
+  "noRepos",
+  "repoNotReady",
+  "repoAuth",
+  "repoRef",
+  "tooLong",
+  "budget",
+  "noProvider",
 ] as const;
 export type PlanningError = (typeof PLANNING_ERRORS)[number];
 

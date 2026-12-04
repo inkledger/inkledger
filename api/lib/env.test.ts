@@ -72,6 +72,8 @@ describe("env", () => {
       otsExplorer: "https://blockstream.info/api",
       mailCopies: true,
       mailCopyMaxMb: 30,
+      aiRunnerUrl: null,
+      aiRunnerToken: null,
     });
     const set = serviceEnv({
       OLLAMA_URL: " http://192.168.1.20:11434/ ",
@@ -84,6 +86,8 @@ describe("env", () => {
       OTS_EXPLORER: "https://mempool.space/api/",
       MAIL_COPIES: "off",
       MAIL_COPY_MAX_MB: "12",
+      AI_RUNNER_URL: "http://ai-runner:47830/",
+      AI_RUNNER_TOKEN: " runner-token ",
     });
     expect(set).toEqual({
       ollamaUrl: "http://192.168.1.20:11434",
@@ -96,6 +100,8 @@ describe("env", () => {
       otsExplorer: "https://mempool.space/api",
       mailCopies: false,
       mailCopyMaxMb: 12,
+      aiRunnerUrl: "http://ai-runner:47830",
+      aiRunnerToken: "runner-token",
     });
     // Unusable values fall back: never a half-set service.
     expect(serviceEnv({ OLLAMA_URL: "ftp://x", FORECAST_URL: "off", OTS_EXPLORER: "nope", MAIL_COPY_MAX_MB: "-1" })).toMatchObject({

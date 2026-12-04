@@ -9,7 +9,7 @@
 - [x] 3. Planning core (3a server 4f08d443, 3b client)
 - [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
 - [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
-- [ ] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository) done; 6b runner, 6c deploy next
+- [ ] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository) done; 6b runner (entry, git, Agent SDK run, host keys, Try access, org metering) done — implemented, verified over file:// and with the real SDK against the simulator, ssh and a live key not verified; 6c deploy next
 - [ ] 7. Data sources
 - [ ] 8. Publish to Jira + docs
 - [ ] 9. AI in the issue chat
@@ -58,6 +58,13 @@
 | e2e ai-repos, layout-overflow (+ /settings/repositories) | batch 6a | ok |
 | sweep + geometry of the repositories group and its two dialogs, 6 looks × 2 densities × 4 widths (scratch run with the e2e fixture) | batch 6a | ok |
 | full e2e on the 6a build | batch 6a | not run separately: the next full run (6b build) covers it |
+| runner tests: git over file:// (sparse checkout without denied paths, symlinks as plain files, keys gone), the HTTP side (token, NDJSON, cancel on disconnect, busy, host keys, Try access), the real Agent SDK + Claude Code against the Claude simulator with a refused key → credential | batch 6b | ok (19) |
+| `api/ai/planning/serverRun.test.ts`: worker → real client → in-process runner: org key, reserve then settle, budget, runner away → retry, cancel stops the runner, credential, denyViolation, repoNotReady/noRepos, repoRef, crash refund | batch 6b | ok (9; 5–6 s under CPU load, so a 60 s ceiling) |
+| graph test: the server bundle never reaches the runner's git/agent/app or the SDK; the runner bundle never reaches queries/routers/crypto/env/pg | batch 6b | ok |
+| `pnpm lint`, `pnpm check` (before `parity:update`: 3 procedures added, nothing widened), `pnpm test` (426 files, 5242), `pnpm build` (dist/ai-runner.js 29 kB, SDK external; dist/boot.js without it), `pnpm test:smoke` | batch 6b | ok |
+| built runner started alone: `/health` with the token, 401 without | batch 6b | ok |
+| e2e ai-repos (+ host key without a runner, host key trusted and Try access against a runner stand-in), ai-gate, ai-claude, ai-local, ai-planning, layout-overflow | batch 6b | ok |
+| ssh to a real git host, a live Anthropic key | batch 6b | not verified (no key for tests; ssh only through string classification and file://) |
 | `~/.claude` before/after listing of a real run | batch 4 | not repeated after the smoke (runs use `--no-session-persistence`); to check again in the pilot |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
@@ -112,12 +119,17 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Addresses: `ssh://user@host[:port]/path` or `user@host:path` only, stored as ssh:// with an explicit port; no option-like parts, no `..`. Hosts: private networks allowed; loopback, link-local/metadata, multicast, the compose neighbours and inkledger's own database host (by name or resolved address) refused. The runner resolves again and connects to the checked address (HostName=<ip>, HostKeyAlias=<host>).
 - A new address/branch or key stops the server runs (org/personal) of scopes reading the repository (`repoChanged`); removal: `repoGone`. A new host forgets the pinned host key. Desktop runs are untouched (they read their own folders).
 - `ai_analyses.reserved_units` + `reserved_day` (0069) hold an org run's reservation so it can be settled or refunded exactly.
+- 6b as built: `api/ai-runner.ts` (entry, AI_RUNNER_TOKEN ≥ 32 chars, AI_RUNNER_PORT 47830, AI_RUNNER_HOST, AI_REPOS_DIR, AI_RUNNER_JOBS) over `api/ai/runner/{protocol,git,agent,app,client}.ts`. The run's cwd holds only the repositories by label (no additionalDirectories); per run a worktree of a bare blob:none mirror with a non-cone sparse checkout leaving out the deny globs, its `.git` link removed, then a sweep (denied paths, symlinks). ssh with `-F /dev/null`, the job's key alone, the pinned host key (HostKeyAlias=host, HostName=checked ip), only the ssh protocol. Claude Code with tools Read/Grep/Glob, `dontAsk`, no settings, no MCP, env replaced; its stream observed (an unexpected tool, MCP, or a read outside the repositories or of a denied path stops it as `agent`); a 401/403 stops at the first retry as `credential`.
+- Server side: the worker sends org/personal runs to `runOnRunner`; org runs hold 600k units before (`reserved_units/day/org_key_id`), settled or given back in `finally` and at boot (`requeueInterrupted`); `finish`/`cancelRunsOf` abort the run's request, which stops the runner's job. Runner unreachable/busy → tried again later; refused token → noProvider. `/api/health` adds `aiRunner` (ok/down) when one is set up.
+- Deviation: the planned alerts `ai_key_auth`/`ai_runner_down` are not added: alert kinds are a frozen output enum (parity compat forbids widening it). Instead: `[ai]` log lines, metrics `aiRuns{payMode,outcome}` and `aiUnits{payMode,direction}`, and the runner state in `/api/health`.
+- Host keys: Settings › Repository › Host key… asks the runner to scan (ssh-keyscan at the checked address) and lists fingerprints; Trust re-scans and pins only a key the host still shows; Try access runs `git ls-remote` on the runner and marks the repository. `pnpm dev:ai-runner` runs the same entry beside dev :3000 with only AI_RUNNER_TOKEN from .env (data/ai-repos).
 - Agent SDK facts (claude-code-guide from code.claude.com, 2026-12-04): package `@anthropic-ai/claude-agent-sdk`; `query({ prompt, options })`; `cwd`, `additionalDirectories`, `tools: ["Read","Grep","Glob"]` (restricts; `allowedTools` only pre-approves), `disallowedTools`, `permissionMode: "dontAsk"`, `settingSources: []`, `env` (replaces, does not merge), `maxTurns`, `maxBudgetUsd` (client estimate), `abortController`, `systemPrompt: { type: "preset", preset: "claude_code", append }`, `outputFormat: { type: "json_schema", schema }` → `structured_output` on the success result; result subtypes success / error_max_turns / error_during_execution / error_max_budget_usd / error_max_structured_output_retries; `modelUsage`, `permission_denials`, `total_cost_usd`. Binary via optional deps (musl listed for Claude Code itself; to verify on Alpine), needs bash. State under CLAUDE_CONFIG_DIR; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. API-key auth only (claude.ai login not allowed for third-party products).
 
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.
 - Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
-- Batch 6: runner, repositories + SSH keys, Agent SDK run, org-run metering (reserve/settle), metrics and alerts, deploy.
+- Batch 6c: Dockerfile `runner` target (git, openssh-client, the SDK pinned as in package.json), compose/staging service + volume (not backed up), docker-update (dry-run only), CI.
+- Live check of 6b (when a key and a reachable git host are available): Host key… and Try access against the real host, one org-paid analysis on dev :3000 with `pnpm dev:ai-runner`.
 
 ---
 

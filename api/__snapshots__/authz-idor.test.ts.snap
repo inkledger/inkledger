@@ -156,6 +156,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "ai.repos.hostKeys": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "ai.repos.list": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -163,7 +170,21 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "ai.repos.pinHostKey": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "ai.repos.rotateKey": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.repos.test": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",

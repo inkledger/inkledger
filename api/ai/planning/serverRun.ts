@@ -1,0 +1,275 @@
+// Issue planning paid with an API key (docs/work/ai-layer.md §4/§7, batch 6): the run goes to the AI
+// runner as one job, Claude Code over the scope's repositories, checked out there without the paths
+// never read. The server opens what the job needs (the key the requester's policy chose, each deploy
+// key) and checks each repository's address again (it is pinned for the runner); the organisation's
+// units are held against its caps before anything is spent and settled with what was used, or given
+// back, however the run ends. What the runner says was read is checked again here, as a desktop's is.
+import { and, asc, eq, gt } from "drizzle-orm";
+import { aiAnalyses, aiOrgKeys, aiRepositories, aiScopeRepositories, type AiAnalysis, type AiProjectScope, type AiRepository } from "@db/schema";
+import type { Locale } from "@contracts/i18n";
+import { getDb } from "../../queries/connection";
+import type { Account } from "../../queries/accounts";
+import { env } from "../../lib/env";
+import { parseStringList } from "../../lib/json";
+import { noteAiRun } from "../../ops/metrics";
+import { orgKeyFor, personalKeyOf } from "../keys";
+import { policyOf } from "../policy";
+import { aiBudgets, claudeConfig } from "../settings";
+import { capsFor, recordUsage, reserve, settle } from "../usage";
+import type { AiUsage } from "../types";
+import { assertSafeSshHost, SshAddressError } from "../repos/sshAddress";
+import { repoPrivateKey } from "../repos/store";
+import { currentRunner, noteRunner, RunnerUnavailable } from "../runner/client";
+import type { RunnerEvent, RunnerJob, RunnerRepo } from "../runner/protocol";
+import { trackRun } from "./inflight";
+import { forbiddenRead } from "./local";
+import { planningMessages } from "./prompt";
+import { planningJsonSchema, planningResultSchema } from "./schema";
+import { finish, tellViewers, type IssueRow } from "./store";
+
+/** Units held against the organisation's caps while one run is under way (settled to what it used). */
+export const RUN_UNITS_HELD = 600_000;
+/** Turns, dollars and minutes one run may take on the runner (within the claim's 15 minutes). */
+export const RUNNER_MAX_TURNS = 60;
+export const RUNNER_MAX_USD = 5;
+export const RUNNER_TIMEOUT_MS = 11 * 60_000;
+
+type Clock = () => number;
+
+export type ServerRunContext = {
+  run: AiAnalysis;
+  user: Account;
+  copy: { markdown: string; fingerprint: string };
+  row: IssueRow;
+  scope: AiProjectScope | undefined;
+  locale: Locale;
+  now: Clock;
+  /** The worker stopping (shutdown): the run waits again */
+  signal?: AbortSignal;
+  /** A passing failure: tried again later, or failed once out of tries */
+  retryOrFail: (run: AiAnalysis, code: string, now: number) => Promise<void>;
+};
+
+/** The scope's repositories, by name. */
+async function reposOf(scopeId: number): Promise<AiRepository[]> {
+  const rows = await getDb()
+    .select({ r: aiRepositories })
+    .from(aiScopeRepositories)
+    .innerJoin(aiRepositories, eq(aiRepositories.id, aiScopeRepositories.repositoryId))
+    .where(eq(aiScopeRepositories.scopeId, scopeId))
+    .orderBy(asc(aiRepositories.name), asc(aiRepositories.id));
+  return rows.map((x) => x.r);
+}
+
+/** Folder names for the repositories inside a run (what the model sees them as): from their names, unique. */
+export function labelsFor(names: readonly string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((name, i) => {
+    const base =
+      name
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, "-")
+        .replace(/^[-._]+|[-._]+$/g, "")
+        .slice(0, 48) || `repo-${i + 1}`;
+    let label = base;
+    for (let n = 2; taken.has(label); n++) label = `${base}-${n}`;
+    taken.add(label);
+    return label;
+  });
+}
+
+/**
+ * A run's held units released, once whoever asks (the worker at the run's end, the boot after a
+ * crash): settled with what the run used, or given back with the run itself when it used nothing.
+ */
+export async function releaseReservation(runId: number, usage: AiUsage | null): Promise<void> {
+  const held = await getDb().transaction(async (tx) => {
+    const [row] = await tx
+      .select({ units: aiAnalyses.reservedUnits, day: aiAnalyses.reservedDay, orgKeyId: aiAnalyses.orgKeyId, userId: aiAnalyses.requestedBy })
+      .from(aiAnalyses)
+      .where(and(eq(aiAnalyses.id, runId), gt(aiAnalyses.reservedUnits, 0)))
+      .for("update");
+    if (!row) return null;
+    await tx.update(aiAnalyses).set({ reservedUnits: 0 }).where(eq(aiAnalyses.id, runId));
+    return row;
+  });
+  // A requester erased since: their day's rows went with them.
+  if (!held || held.userId === null || held.orgKeyId === null || !held.day) return;
+  await settle({ row: { userId: held.userId, feature: "planning", provider: "claude", paidBy: "org", orgKeyId: held.orgKeyId }, day: held.day, units: held.units }, usage);
+}
+
+/** A repository's state after a run read it, or failed to. */
+async function noteRepo(repo: AiRepository, o: { commit?: string; failed?: "hostKey" | "repoAuth" | "repoRef" | "repoUnreachable"; now: number }) {
+  await getDb()
+    .update(aiRepositories)
+    .set(
+      o.commit
+        ? { status: "ok", lastCommit: o.commit, lastFetchAt: new Date(o.now), errorCode: null }
+        : { status: o.failed === "hostKey" ? "hostKeyChanged" : "failed", errorCode: o.failed ?? null, updatedAt: new Date(o.now) },
+    )
+    .where(eq(aiRepositories.id, repo.id));
+}
+
+const usageOf = (e: Extract<RunnerEvent, { type: "done" | "failed" }>): AiUsage | null => (e.type === "done" ? e.usage : e.usage);
+
+/**
+ * One claimed run paid with a key, on the runner, to its end. Every way out releases what the
+ * run held of the organisation's caps; a run stopped from outside (cancelled, its key or a
+ * repository changed) or by a shutdown leaves its state to whoever stopped it.
+ */
+export async function runOnRunner(c: ServerRunContext): Promise<void> {
+  const { run, user, now } = c;
+  const gen = { generation: run.generation };
+  const end = async (code: string, usage: AiUsage | null = null) => {
+    noteAiRun(run.payMode, code, usage);
+    await finish(run, "failed", code, { ...gen, now: now() });
+  };
+  const runner = currentRunner();
+  if (!runner) return end("noProvider");
+  if (!c.scope) return end("scopeGone");
+  const rows = await reposOf(c.scope.id);
+  if (rows.length === 0) return end("noRepos");
+  if (rows.some((r) => !r.hostKey || r.status === "hostKeyChanged")) return end("repoNotReady");
+
+  // The key the requester's policy chose: their own, or the organisation's assigned to them.
+  const org = run.payMode === "org" ? await orgKeyFor(user.id) : null;
+  const apiKey = run.payMode === "personal" ? await personalKeyOf(user.id) : org?.key;
+  if (!apiKey) return end("credential");
+
+  // Each address checked again now, and pinned for the runner (it never resolves one itself).
+  const labels = labelsFor(rows.map((r) => r.name));
+  const repos: RunnerRepo[] = [];
+  for (const [i, r] of rows.entries()) {
+    let ip: string;
+    try {
+      [ip] = await assertSafeSshHost(r.host, { databaseUrl: env.databaseUrl });
+    } catch (e) {
+      if (e instanceof SshAddressError) return end("repoNotReady");
+      return c.retryOrFail(run, "unreachable", now());
+    }
+    const privateKey = await repoPrivateKey(r.id);
+    if (!privateKey || !r.hostKey || !ip) return end("repoNotReady");
+    repos.push({ label: labels[i], url: r.url, host: r.host, ip, port: r.port, hostKey: r.hostKey, privateKey, branch: r.branch });
+  }
+
+  const deny = parseStringList(run.denyGlobs);
+  const linkedProjects = parseStringList(c.scope.linkedProjects);
+  const [system, request] = planningMessages({ issue: c.copy.markdown, deny, addendum: c.scope.addendum, linkedProjects, roots: rows.map((r, i) => ({ label: r.name, path: labels[i] })), locale: c.locale });
+  const model = (await claudeConfig()).model;
+  const job: RunnerJob = {
+    runId: run.id,
+    apiKey,
+    model,
+    system: system.content,
+    prompt: request.content,
+    schema: planningJsonSchema(),
+    deny,
+    repos,
+    maxTurns: RUNNER_MAX_TURNS,
+    maxBudgetUsd: RUNNER_MAX_USD,
+    timeoutMs: RUNNER_TIMEOUT_MS,
+  };
+
+  // The organisation's units held before anything is spent; refused, the run fails as over budget.
+  if (org) {
+    const [{ policy }, server, [key]] = await Promise.all([policyOf(user), aiBudgets(), getDb().select({ cap: aiOrgKeys.monthlyUnitCap }).from(aiOrgKeys).where(eq(aiOrgKeys.id, org.id)).limit(1)]);
+    const held = await reserve({ userId: user.id, feature: "planning", provider: "claude", paidBy: "org", orgKeyId: org.id }, RUN_UNITS_HELD, { ...capsFor(server, policy?.budgets ?? null), keyCap: key?.cap ?? null }, new Date(now()));
+    if (!held) return end("budget");
+    const [marked] = await getDb()
+      .update(aiAnalyses)
+      .set({ reservedUnits: RUN_UNITS_HELD, reservedDay: held.day, orgKeyId: org.id })
+      .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
+      .returning();
+    if (!marked) return settle(held, null);
+  }
+
+  const stop = new AbortController();
+  const untrack = trackRun(run.id, stop);
+  const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(RUNNER_TIMEOUT_MS + 60_000), ...(c.signal ? [c.signal] : [])]);
+  let used: AiUsage | null = null;
+  try {
+    let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
+    try {
+      outcome = await runner.run(job, { signal });
+      noteRunner(true);
+    } catch (e) {
+      if (e instanceof RunnerUnavailable) {
+        noteRunner(e.kind !== "unreachable");
+        if (e.kind === "refused") return end("noProvider");
+        console.warn(`[ai] run ${run.id}: the AI runner is ${e.kind}; tried again later`);
+        noteAiRun(run.payMode, "retry", null);
+        return c.retryOrFail(run, e.kind === "busy" ? "rateLimited" : "unreachable", now());
+      }
+      // Stopped from outside or by a shutdown: whoever stopped it says what it is now.
+      if (stop.signal.aborted || c.signal?.aborted) return;
+      if (signal.aborted) return end("timeout");
+      throw e;
+    }
+    const spent = usageOf(outcome);
+    used = spent;
+    if (run.payMode === "personal") await recordUsage({ userId: user.id, feature: "planning", provider: "claude", paidBy: "personal", orgKeyId: null }, used, new Date(now()));
+    const repoOf = (label: string | null) => rows[labels.indexOf(label ?? "")];
+    if (outcome.type === "failed") {
+      const code = outcome.code;
+      if (code === "hostKey" || code === "repoAuth" || code === "repoRef" || code === "repoUnreachable") {
+        const repo = repoOf(outcome.repo);
+        if (repo) await noteRepo(repo, { failed: code, now: now() });
+        if (code === "repoUnreachable") return c.retryOrFail(run, "unreachable", now());
+        return end(code === "hostKey" ? "repoNotReady" : code, used);
+      }
+      if (code === "unreachable" || code === "rateLimited" || code === "busy") {
+        noteAiRun(run.payMode, "retry", used);
+        return c.retryOrFail(run, code === "unreachable" ? "unreachable" : "rateLimited", now());
+      }
+      if (code === "credential") console.warn(`[ai] run ${run.id}: Anthropic refused the ${org ? `organisation key #${org.id}` : "requester's own key"}`);
+      if (code === "cancelled") return; // the runner was told to stop: by us, and whoever stopped it said what the run is
+      return end(code === "agent" ? "cliFailed" : code, used);
+    }
+    // What was read, as the runner saw it in Claude Code's stream, checked again against the run's rules.
+    if (forbiddenRead(outcome.observed, labels, deny)) {
+      console.warn(`[ai] run ${run.id}: the runner reported a read the run's rules forbid; failed`);
+      return end("denyViolation", used);
+    }
+    const parsed = planningResultSchema.safeParse(outcome.result);
+    if (!parsed.success) return end("badOutput", used);
+    const read = [...new Set(outcome.observed.filter((x) => x.ok && x.via === "read" && x.root !== "").map((x) => (labels.length > 1 ? `${x.root}/${x.path}` : x.path)))].slice(0, 500);
+    for (const r of outcome.repos) {
+      const repo = repoOf(r.label);
+      if (repo) await noteRepo(repo, { commit: r.commit, now: now() });
+    }
+    let provenance: Record<string, unknown> = {};
+    try {
+      const p: unknown = JSON.parse(run.provenance ?? "{}");
+      if (p && typeof p === "object") provenance = p as Record<string, unknown>;
+    } catch {
+      // A provenance that isn't JSON is replaced.
+    }
+    const [done] = await getDb()
+      .update(aiAnalyses)
+      .set({
+        status: "done",
+        result: JSON.stringify({ ...parsed.data, filesRead: read }),
+        errorCode: null,
+        model,
+        inputUnits: spent?.inputUnits ?? 0,
+        outputUnits: spent?.outputUnits ?? 0,
+        sourceHash: c.copy.fingerprint,
+        sourceUpdatedAt: c.row.remoteUpdatedAt === null ? null : new Date(c.row.remoteUpdatedAt),
+        provenance: JSON.stringify({
+          ...provenance,
+          runner: { repos: outcome.repos.map((r) => ({ label: r.label, name: repoOf(r.label)?.name ?? r.label, branch: repoOf(r.label)?.branch ?? null, commit: r.commit })), turns: outcome.turns, calls: outcome.observed.length, refused: outcome.observed.filter((x) => !x.ok).length },
+        }),
+        finishedAt: new Date(now()),
+        leaseUntil: null,
+      })
+      .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
+      .returning();
+    noteAiRun(run.payMode, "done", used);
+    if (done) await tellViewers(done);
+  } finally {
+    untrack();
+    if (org) await releaseReservation(run.id, used);
+  }
+}

@@ -154,6 +154,21 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.repos.hostKeys": {
+    "kept": [
+      "host",
+      "port",
+      "problem",
+      "shown",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.pinHostKey": {
+    "kept": [
+      "hostKeyFingerprint",
+    ],
+    "redacted": 17,
+  },
   "ai.repos.rotateKey": {
     "kept": [
       "keyFingerprint",
@@ -161,6 +176,14 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "name",
       "problem",
       "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.test": {
+    "kept": [
+      "commit",
+      "host",
+      "problem",
     ],
     "redacted": 17,
   },

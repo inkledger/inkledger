@@ -12,6 +12,7 @@ import { publish } from "../../lib/userEvents";
 import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
 import { planningResultSchema, PLAYBOOK_VERSION } from "./schema";
+import { stopRunning } from "./inflight";
 import { denySnapshot, scopeFor, type Tracker } from "./scopes";
 
 /** An issue as a run is anchored: its tracker and its id there (stable when it moves). */
@@ -203,7 +204,10 @@ export async function finish(run: AiAnalysis, status: Exclude<AnalysisStatus, "q
     .set({ status, errorCode, finishedAt: new Date(o.now ?? Date.now()), leaseUntil: null, nextAttemptAt: null })
     .where(guard)
     .returning();
-  if (ended) await tellViewers(ended);
+  if (ended) {
+    stopRunning([ended.id]);
+    await tellViewers(ended);
+  }
   return Boolean(ended);
 }
 
@@ -214,6 +218,7 @@ export async function cancelRunsOf(userId: number, now = Date.now()): Promise<nu
     .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: new Date(now), leaseUntil: null, nextAttemptAt: null })
     .where(and(eq(aiAnalyses.requestedBy, userId), isActive))
     .returning();
+  stopRunning(ended.map((r) => r.id));
   for (const run of ended) await tellViewers(run);
   return ended.length;
 }

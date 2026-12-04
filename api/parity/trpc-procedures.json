@@ -88,11 +88,23 @@
     "type": "mutation"
   },
   {
+    "path": "ai.repos.hostKeys",
+    "type": "mutation"
+  },
+  {
     "path": "ai.repos.list",
     "type": "query"
   },
   {
+    "path": "ai.repos.pinHostKey",
+    "type": "mutation"
+  },
+  {
     "path": "ai.repos.rotateKey",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.test",
     "type": "mutation"
   },
   {

@@ -18,6 +18,7 @@ import { SIMULATED_PLAN, simulatorProvider } from "../providers/simulator";
 import { AiError, type AiMessage, type AiProvider } from "../types";
 import { planningMessages } from "./prompt";
 import { planningResultSchema } from "./schema";
+import { releaseReservation, runOnRunner } from "./serverRun";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
 
 /** How long a claim holds before another may take the run. */
@@ -59,10 +60,13 @@ export async function claimNext(now: number): Promise<AiAnalysis | null> {
   });
 }
 
-/** The provider a server pay mode runs on. Keys and the runner arrive in batches 5–6. */
+/** The provider a server pay mode runs on in this process: the simulator; a key's runs go to the runner (serverRun.ts). */
 function providerFor(payMode: string): AiProvider | null {
   return payMode === "simulator" ? simulatorProvider : null;
 }
+
+/** Paid with an API key: run by Claude Code on the AI runner, never in this process. */
+const onRunner = (payMode: string) => payMode === "org" || payMode === "personal";
 
 /** A passing failure: tried again later (backoff), or failed once out of tries. */
 async function retryOrFail(run: AiAnalysis, code: string, now: number): Promise<void> {
@@ -129,7 +133,7 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     return;
   }
   const provider = providerFor(run.payMode);
-  if (!provider) return void (await finish(run, "failed", "noProvider", { ...gen, now: o.now() }));
+  if (!provider && !onRunner(run.payMode)) return void (await finish(run, "failed", "noProvider", { ...gen, now: o.now() }));
   const [conn] = run.connectionId === null ? [] : await getDb().select().from(connections).where(and(eq(connections.id, run.connectionId), eq(connections.userId, user.id), isNull(connections.archivedAt))).limit(1);
   const row = conn ? await issueRowOf(user.id, conn.id, run.issueKey) : null;
   if (!conn || !row || row.remoteId !== run.issueRemoteId) return void (await finish(run, "failed", "noAccess", { ...gen, now: o.now() }));
@@ -153,6 +157,7 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     }
   }
   const [scope] = run.scopeId === null ? [] : await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, run.scopeId)).limit(1);
+  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: localeOf(run), now: o.now, signal: o.signal, retryOrFail });
   const messages = planningMessages({
     issue: copy.markdown,
     deny: parseStringList(run.denyGlobs),
@@ -214,6 +219,8 @@ export async function requeueInterrupted(now = Date.now()): Promise<number> {
   const db = getDb();
   const stuck = await db.select().from(aiAnalyses).where(and(eq(aiAnalyses.status, "running"), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
   for (const run of stuck) {
+    // Units a crashed run still held against the organisation's caps are given back first.
+    await releaseReservation(run.id, null);
     if (run.attempts >= MAX_ATTEMPTS) await finish(run, "failed", "interrupted", { now });
     else await db.update(aiAnalyses).set({ status: "queued", errorCode: "interrupted", leaseUntil: null }).where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.status, "running")));
   }
