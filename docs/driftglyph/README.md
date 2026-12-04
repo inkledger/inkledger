@@ -26,4 +26,4 @@ Driftglyph is an [add-on module](../../README.md#add-on-modules) for inkledger. 
 Good to know:
 
 - It runs inside your own inkledger: no account, no tracking, no network. It loads no font: the glyphs come from your system's monospace face.
-- It is light: at most 24 frames a second, and only the cells that change are painted again, from glyphs drawn once per theme. It steps down by itself on a slow machine, keeps to 6 frames a second without a graphics card, pauses while the tab is hidden, and with your system's reduced-motion setting (or Motion: Still) shows a still, composed picture.
+- It is light: at most 30 frames a second, and only the cells that change are painted again, from glyphs drawn once per theme. It steps down by itself on a slow machine and climbs back once the machine keeps up again (it never freezes on its own), keeps to 6 frames a second without a graphics card, pauses while the tab is hidden, and with your system's reduced-motion setting (or Motion: Still) shows a still, composed picture.
