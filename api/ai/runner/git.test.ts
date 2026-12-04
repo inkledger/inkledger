@@ -73,6 +73,32 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     expect(readdirSync(join(root, "keys"))).toEqual([]);
   });
 
+  it("a host that takes the blob filter but hands out no blobs later (the old protocol): a whole mirror, kept so, the denied paths still not checked out", async () => {
+    const old = join(base, "old");
+    mkdirSync(join(old, "src"), { recursive: true });
+    mkdirSync(join(old, "secrets"));
+    writeFileSync(join(old, "src/app.ts"), "export const app = 1;\n");
+    writeFileSync(join(old, "secrets/prod.yml"), "password: SENTINEL-SECRET\n");
+    sh(old, "init", "-q", "-b", "main");
+    sh(old, "config", "uploadpack.allowFilter", "true");
+    sh(old, "add", "-A");
+    sh(old, "commit", "-q", "-m", "one");
+    const root = join(base, "root-old");
+    const git = createGit({ root, protocol: "file", config: ["protocol.version=0"] });
+    const commit = await git.checkout(repo({ url: "file://" + old }), join(base, "run-old"), ["secrets/**"]);
+    expect(commit).toBe(sh(old, "rev-parse", "HEAD"));
+    expect(readFileSync(join(base, "run-old/src/app.ts"), "utf8")).toContain("app = 1");
+    expect(existsSync(join(base, "run-old/secrets/prod.yml"))).toBe(false);
+    const mirror = git.mirrorOf(repo({ url: "file://" + old }));
+    expect(existsSync(join(mirror, "inkledger-full"))).toBe(true);
+    // Kept whole: the next run fetches without the filter, straight away.
+    writeFileSync(join(old, "src/app.ts"), "export const app = 2;\n");
+    sh(old, "commit", "-q", "-am", "two");
+    expect(await git.checkout(repo({ url: "file://" + old }), join(base, "run-old2"), ["secrets/**"])).toBe(sh(old, "rev-parse", "HEAD"));
+    expect(readFileSync(join(base, "run-old2/src/app.ts"), "utf8")).toContain("app = 2");
+    expect(existsSync(join(base, "run-old2/secrets/prod.yml"))).toBe(false);
+  });
+
   it("a later run fetches the new tip into the same mirror; a branch is read as asked", async () => {
     const root = join(base, "root2");
     const git = createGit({ root, protocol: "file" });

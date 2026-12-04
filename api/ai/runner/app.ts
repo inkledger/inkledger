@@ -154,6 +154,8 @@ export function createRunnerApp(o: RunnerAppOptions) {
           repos.push({ label: repo.label, commit: await o.git.checkout(repo, join(dirs.cwd, repo.label), job.deny) });
         } catch (e) {
           const code = e instanceof GitFailure && e.code !== "git" ? e.code : "repoUnreachable";
+          // git's and ssh's own words, for whoever runs the runner (keys and tokens never reach them).
+          console.warn(`[ai-runner] run ${job.runId}: ${repo.label}: ${e instanceof Error ? e.message : String(e)}`);
           return { type: "failed", code, repo: repo.label, usage: null };
         }
       }

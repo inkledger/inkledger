@@ -67,7 +67,7 @@ async function seedAiRepos(db, scopeId, now) {
     "ok",
     { commit: "9f2c4e1b7a3d5f60812c9e4b7d1a3f5e6c8b0d2a", fetchedAt: now - 3_600_000 },
   );
-  const [jobs] = await repo("Jobs", "ssh://git@10.0.0.7:22/team/jobs.git", "10.0.0.7", null, "failed", { error: "auth" });
+  const [jobs] = await repo("Jobs", "ssh://git@10.0.0.7:22/team/jobs.git", "10.0.0.7", null, "failed", { error: "repoAuth" });
   await repo("Mobile", "ssh://git@github.com:22/acme/mobile.git", "github.com", "main", "hostKeyChanged");
   await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?), (?, ?)", scopeId, shop.id, scopeId, jobs.id);
 }

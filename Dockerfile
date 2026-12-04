@@ -8,10 +8,33 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN npm install -g --ignore-scripts "$(node -p 'require("./package.json").packageManager')"
 RUN pnpm install --frozen-lockfile
 COPY . .
-RUN pnpm run build && pnpm prune --prod --ignore-scripts \
+# The AI runner's files go aside before the prune (its SDK is a dev dependency): the server's dist/ stays as it was.
+RUN pnpm run build && node scripts/runner-dist.mjs /runner && pnpm prune --prod --ignore-scripts \
     # Kept by the prune as drizzle-orm's optional peers, never loaded by the server: PGlite (tests,
     # pglite: URLs only), TypeScript (types), better-sqlite3 (a migration script). ~70 MB less.
     && rm -rf node_modules/.pnpm/@electric-sql+pglite@* node_modules/.pnpm/typescript@* node_modules/.pnpm/better-sqlite3@*
+
+# The AI runner (docker build --target runner; docs/work/ai-layer.md §4): issue planning paid with a key,
+# beside the server and without its secrets. Claude Code over the repositories each job checks out
+# with git over ssh. Before the server's stage, which stays the default target.
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
+LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
+      org.opencontainers.image.description="inkledger AI runner — issue planning paid with a key" \
+      org.opencontainers.image.licenses="MIT"
+WORKDIR /app
+ENV NODE_ENV=production \
+    AI_REPOS_DIR=/app/ai-repos \
+    AI_RUNNER_PORT=47830
+# git and ssh: the repositories; bash and ripgrep: Claude Code's own tools; libgcc/libstdc++: its binary.
+RUN apk add --no-cache git openssh-client bash ripgrep libgcc libstdc++ && mkdir -p /app/ai-repos && chown node:node /app/ai-repos
+COPY --from=build --chown=node:node /runner/ ./
+USER node
+EXPOSE 47830
+VOLUME ["/app/ai-repos"]
+# /health answers only with the runner's token.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=2s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.AI_RUNNER_PORT+'/health',{headers:{authorization:'Bearer '+process.env.AI_RUNNER_TOKEN}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+CMD ["node", "dist/ai-runner.js"]
 
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
 LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \

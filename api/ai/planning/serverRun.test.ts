@@ -82,7 +82,7 @@ const planning = (msgs: (cwd: string) => unknown[]): AgentQuery =>
   };
 
 /** A run asked for by hand on a fresh issue of the user's: its id. */
-async function asked(): Promise<{ id: number; key: string }> {
+async function asked(payMode: "org" | "personal" = "org"): Promise<{ id: number; key: string }> {
   const key = `PRJ-${++seq}`;
   await q(
     "INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, category, hidden, project_key, project_name, url, jira_updated_at, synced_at) VALUES (?, ?, ?, ?, 'Slow export', 'To Do', 'todo', 0, 'PRJ', 'Project', ?, ?, 1)",
@@ -91,7 +91,7 @@ async function asked(): Promise<{ id: number; key: string }> {
   const out = await user.c.aiPlanning.analyse({ issueKey: key, connectionId: user.conn });
   const [run] = await q<{ id: number; pay_mode: string }>("SELECT id, pay_mode FROM ai_analyses WHERE issue_key = ?", key);
   expect(out, JSON.stringify(out)).toBeTruthy();
-  expect(run.pay_mode).toBe("org");
+  expect(run.pay_mode).toBe(payMode);
   return { id: run.id, key };
 }
 const runRow = async (id: number) => (await q<{ status: string; error_code: string | null; result: string | null; model: string | null; reserved_units: number; provenance: string | null; input_units: number; next_attempt_at: number | null }>("SELECT * FROM ai_analyses WHERE id = ?", id))[0];
@@ -186,6 +186,30 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     expect(job?.deny).toContain("secrets/**");
     const [repo] = await q<{ status: string; last_commit: string }>("SELECT status, last_commit FROM ai_repositories WHERE id = ?", repoId);
     expect(repo).toEqual({ status: "ok", last_commit: gitIn(src, "rev-parse", "HEAD") });
+  });
+
+  it("paid with the person's own key: the job carries it, nothing of the organisation's held or used", async () => {
+    const { drainPlanning } = await import("./worker");
+    const { setPersonalKey, removePersonalKey } = await import("../keys");
+    const NOT = { allowed: false, modes: [] };
+    const features = (modes: string[]) => JSON.stringify({ tidy: NOT, summary: NOT, idea: NOT, planner: NOT, deskChat: NOT, planning: { allowed: true, modes }, chatAgent: NOT });
+    await q("UPDATE ai_user_policies SET modes = ?, features = ? WHERE user_id = ?", JSON.stringify(["personal", "org"]), features(["personal", "org"]), user.id);
+    await setPersonalKey(user.id, "sk-ant-personal-key-0002");
+    try {
+      agent = planning((cwd) => [init, ...reads(cwd, "shop/src/app.ts"), success(PLAN)]);
+      const before = await orgUse();
+      const own = async () => (await q<{ runs: number; input: number }>("SELECT coalesce(sum(runs),0)::int AS runs, coalesce(sum(input_units),0)::int AS input FROM ai_usage_daily WHERE paid_by = 'personal' AND user_id = ?", user.id))[0];
+      const mine = await own();
+      const { id } = await asked("personal");
+      expect(await drainPlanning()).toBe(1);
+      expect(await runRow(id)).toMatchObject({ status: "done", reserved_units: 0 });
+      expect(seenJobs.at(-1)?.apiKey).toBe("sk-ant-personal-key-0002");
+      expect(await orgUse()).toEqual(before);
+      expect(await own()).toEqual({ runs: mine.runs + 1, input: mine.input + 9_000 });
+    } finally {
+      await removePersonalKey(user.id);
+      await q("UPDATE ai_user_policies SET modes = ?, features = ? WHERE user_id = ?", JSON.stringify(["org"]), features(["org"]), user.id);
+    }
   });
 
   it("over the organisation's budget: refused before anything is sent", async () => {

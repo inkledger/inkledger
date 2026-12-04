@@ -6,6 +6,7 @@
 //   AI_RUNNER_PORT    default 47830
 //   AI_REPOS_DIR      mirrors and run folders (a volume of its own, never backed up), default /app/ai-repos
 //   AI_RUNNER_JOBS    jobs at once, default 2
+//   AI_RUNNER_CLAUDE_BIN  Claude Code's binary, when not the one installed beside this file (optional)
 //   AI_RUNNER_HOST    address to listen on, default 0.0.0.0 (its container's network); pnpm dev:ai-runner: 127.0.0.1
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -26,13 +27,14 @@ const capacity = Math.max(1, Math.min(8, Number(process.env.AI_RUNNER_JOBS || 2)
 const path = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
 // A stand-in for Anthropic: tests only (the e2e's simulator); never set in a deployment.
 const claudeApiUrl = (process.env.AI_RUNNER_CLAUDE_URL ?? "").trim() || null;
+const executable = (process.env.AI_RUNNER_CLAUDE_BIN ?? "").trim() || null;
 
 // What a run left behind when the runner stopped mid-way: run folders and keys go (mirrors stay).
 for (const dir of ["runs", "keys"]) {
   for (const entry of await readdir(join(root, dir)).catch(() => [])) await rm(join(root, dir, entry), { recursive: true, force: true });
 }
 
-const { app, running } = createRunnerApp({ token, root, git: createGit({ root }), query, capacity, path, claudeApiUrl });
+const { app, running } = createRunnerApp({ token, root, git: createGit({ root }), query, capacity, path, claudeApiUrl, executable });
 const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}, ${capacity} job(s) at once`));
 
 const stop = () => {

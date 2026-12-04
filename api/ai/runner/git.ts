@@ -62,7 +62,12 @@ export type GitOptions = {
   protocol?: "ssh" | "file";
   /** Longest one git command may take */
   timeoutMs?: number;
+  /** More `-c` settings for every command: tests only (a server speaking the old protocol) */
+  config?: readonly string[];
 };
+
+/** A host that takes the blob filter but won't hand out the blobs later (the old protocol without allowAnySHA1InWant). */
+const NO_LAZY_FETCH = /unadvertised object|could not fetch [0-9a-f]+ from promisor remote/i;
 
 const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
 
@@ -127,7 +132,7 @@ export function createGit(o: GitOptions) {
     new Promise((resolve, reject) => {
       const child = execFile(
         "git",
-        [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...args],
+        [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
         { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
         (err, stdout, stderr) => (err ? reject(new GitFailure(failureOf(String(stderr) + " " + err.message), String(stderr) || err.message)) : resolve(String(stdout))),
       );
@@ -169,32 +174,54 @@ export function createGit(o: GitOptions) {
    * The tip fetched into the repository's mirror (made on first use: shallow, no blobs), then
    * checked out into `dir` with the denied paths left out, cut loose from the mirror and swept:
    * `dir` ends up a plain folder of the files a run may read. Returns the commit.
+   * A host that takes the blob filter but won't hand the blobs out afterwards gets a full shallow
+   * mirror instead, kept so from then on (marked inside it): the denied files' contents are then in
+   * the mirror, outside every run folder, and still never checked out.
    */
   async function checkout(repo: RunnerRepo, dir: string, deny: readonly string[]): Promise<string> {
     if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
     const mirror = mirrorOf(repo);
+    const fullMark = join(mirror, "inkledger-full");
     return locked(mirror, () =>
       withKeys(repo, async (k) => {
         const env = envFor(repo, k);
         await mkdir(join(o.root, "mirrors"), { recursive: true });
         await mkdir(join(o.root, "home"), { recursive: true });
-        if (!existsSync(mirror)) {
-          await git(["clone", "--bare", "--depth=1", "--filter=blob:none", "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (e: unknown) => {
-            await rm(mirror, { recursive: true, force: true });
-            throw e;
-          });
-        }
-        await git(["--git-dir", mirror, "fetch", "--depth=1", "--filter=blob:none", "--no-tags", "--no-recurse-submodules", "--force", "origin", `+${refOf(repo)}:refs/inkledger/tip`], env);
-        const commit = (await git(["--git-dir", mirror, "rev-parse", "--verify", "refs/inkledger/tip^{commit}"], env)).trim();
-        await git(["--git-dir", mirror, "worktree", "add", "--no-checkout", "--detach", "--force", "--", dir, commit], env);
+        const attempt = async (): Promise<string> => {
+          const filter = existsSync(fullMark) ? [] : ["--filter=blob:none"];
+          if (!existsSync(mirror)) {
+            await git(["clone", "--bare", "--depth=1", ...filter, "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (e: unknown) => {
+              await rm(mirror, { recursive: true, force: true });
+              throw e;
+            });
+          }
+          await git(["--git-dir", mirror, "fetch", "--depth=1", ...filter, "--no-tags", "--no-recurse-submodules", "--force", "origin", `+${refOf(repo)}:refs/inkledger/tip`], env);
+          const commit = (await git(["--git-dir", mirror, "rev-parse", "--verify", "refs/inkledger/tip^{commit}"], env)).trim();
+          await git(["--git-dir", mirror, "worktree", "add", "--no-checkout", "--detach", "--force", "--", dir, commit], env);
+          try {
+            await git(["-C", dir, "sparse-checkout", "set", "--no-cone", "--stdin"], env, sparsePatterns(deny).join("\n") + "\n");
+            // Blobs of the files kept are fetched here (the deploy key is still on disk), the others never.
+            await git(["-C", dir, "checkout", "--force", "--detach", commit], env);
+          } finally {
+            // Cut loose: no .git link left for the agent to follow to the mirror.
+            await rm(join(dir, ".git"), { force: true, recursive: true });
+            await git(["--git-dir", mirror, "worktree", "prune"], env).catch(() => undefined);
+          }
+          return commit;
+        };
+        let commit: string;
         try {
-          await git(["-C", dir, "sparse-checkout", "set", "--no-cone", "--stdin"], env, sparsePatterns(deny).join("\n") + "\n");
-          // Blobs of the files kept are fetched here (the deploy key is still on disk), the others never.
-          await git(["-C", dir, "checkout", "--force", "--detach", commit], env);
-        } finally {
-          // Cut loose: no .git link left for the agent to follow to the mirror.
-          await rm(join(dir, ".git"), { force: true, recursive: true });
-          await git(["--git-dir", mirror, "worktree", "prune"], env).catch(() => undefined);
+          commit = await attempt();
+        } catch (e) {
+          if (existsSync(fullMark) || !(e instanceof GitFailure) || !NO_LAZY_FETCH.test(e.message)) throw e;
+          console.warn(`[ai-runner] ${repo.host}: no blobs on demand from this host, its mirror is kept whole from now on`);
+          await Promise.all([rm(mirror, { recursive: true, force: true }), rm(dir, { recursive: true, force: true })]);
+          await git(["clone", "--bare", "--depth=1", "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (err: unknown) => {
+            await rm(mirror, { recursive: true, force: true });
+            throw err;
+          });
+          await writeFile(fullMark, "Kept whole: this host hands out no blobs on demand (docs/work/ai-layer.md, batch 6).\n");
+          commit = await attempt();
         }
         await sweep(dir, deny);
         return commit;

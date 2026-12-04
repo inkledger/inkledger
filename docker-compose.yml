@@ -38,6 +38,10 @@ services:
       SYNC_INTERVAL_MIN: "5"
     ports:
       - "127.0.0.1:47823:47823"
+    networks:
+      - default
+      # The AI runner's own network: the app reaches it there, it never reaches the database.
+      - ai
     volumes:
       # Published app builds (APK) and other files; the database is in Postgres.
       - inkledger-data:/app/data
@@ -47,6 +51,30 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
 
+  # Optional: issue planning paid with an API key (docs/self-hosting.md, "AI runner").
+  # docker compose --profile ai up -d. .env.ai-runner holds AI_RUNNER_TOKEN alone; .env.docker gets
+  # AI_RUNNER_URL=http://ai-runner:47830 and the same AI_RUNNER_TOKEN. No port on the host.
+  ai-runner:
+    build:
+      context: .
+      target: runner
+    image: inkledger-ai-runner:latest
+    container_name: inkledger-ai-runner
+    profiles: ["ai"]
+    restart: unless-stopped
+    env_file:
+      - path: .env.ai-runner
+        required: false
+    networks:
+      - ai
+    volumes:
+      # Repository mirrors only: never backed up (they come back from the git hosts).
+      - inkledger-ai-repos:/app/ai-repos
+
+networks:
+  ai:
+
 volumes:
   inkledger-data:
   inkledger-pgdata:
+  inkledger-ai-repos:

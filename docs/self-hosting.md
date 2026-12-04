@@ -149,6 +149,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `AUDIT_DIR` | `data/audit` (Docker: `/app/data/audit`) | The audit log's daily JSONL copy ([docs/it/audit.md](it/audit.md)) |
 | `AUDIT_FILE_MIRROR` | on in production | Every audit event also written to that file (`0` turns it off; restores always write theirs) |
 | `TZ` | system | Time zone for days and weeks (Docker inherits the host's) |
+| `AI_RUNNER_URL`, `AI_RUNNER_TOKEN` | unset | The [AI runner](#ai-runner) and the token it answers to (at least 32 characters); unset, issue planning paid with a key can't run |
 
 ### Connecting GitHub
 
@@ -182,6 +183,21 @@ These modules are in free release: request a licence from the store.
 The native app is a thin Tauri shell around your server: menu bar and tray timer, global shortcuts (⌥⇧T start, ⌥⇧P pause, ⌥⇧J show), system idle detection, notifications and launch at login. It keeps several **server profiles**, each with its own tracker connections and user.
 
 From **Settings → Devices** you can add a phone or another computer. Use Tailscale (HTTPS on your tailnet, published on the same port the server uses locally) or the local Wi-Fi: the app creates a local certificate authority, and the phone installs it once from a QR code. Android downloads the APK from `/install`; on iPhone, inkledger installs as a web app. Details are in [native.md](native.md).
+
+## AI runner
+
+Issue planning paid with an API key (an organisation key, or a person's own) runs in a container of its own, the AI runner (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). For each analysis it checks out the repositories set in Settings › Repository over ssh, with that repository's deploy key and its trusted host key, leaving out the paths the project's planning never reads; then it runs Claude Code, limited to reading those files, with the run's key. It holds none of the server's secrets (no database, no credentials key): the server sends it, per analysis, the key and the deploy keys that analysis needs.
+
+To turn it on:
+
+1. Make a token: `openssl rand -hex 32`.
+2. Put `AI_RUNNER_URL=http://ai-runner:47830` and `AI_RUNNER_TOKEN=<token>` in the app's env file (`.env.inkledger` for `deploy/staging.yml`, `.env.docker` for `docker-compose.yml`).
+3. Put `AI_RUNNER_TOKEN=<token>` alone in `.env.ai-runner` (`INKLEDGER_AI_RUNNER_ENV_FILE` names another path).
+4. `pnpm docker:update` builds and starts it after the app, and from then on updates it with the app; a runner that isn't healthy goes back to its previous image while the app stays updated. With `docker-compose.yml`: `docker compose --profile ai up -d`.
+
+It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts over ssh and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
+
+A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never sends the contents of the paths left out. One that doesn't is mirrored whole, outside every run's folder, and those paths are still never checked out.
 
 ## Monitoring and alerts
 

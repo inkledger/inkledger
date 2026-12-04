@@ -2,6 +2,8 @@
 # Updated by `pnpm docker:update`, which builds the image first (so no `build:` here).
 # Secrets: INKLEDGER_ENV_FILE,
 # default ../.env.inkledger (see .env.example).
+# The AI runner (profile "ai", docs/self-hosting.md): only when INKLEDGER_AI_RUNNER_ENV_FILE
+# (default ../.env.ai-runner, AI_RUNNER_TOKEN alone) exists; docker:update then swaps it too.
 name: inkledger
 
 services:
@@ -41,6 +43,10 @@ services:
       - "127.0.0.1:47824:47823"
       # The local network, over HTTPS only (README: HTTPS and the certificate).
       - "0.0.0.0:3443:3443"
+    networks:
+      - default
+      # The AI runner's own network: the app reaches it there, it never reaches the database.
+      - ai
     volumes:
       - inkledger-data:/app/data
       - ${INKLEDGER_TLS_DIR:-~/.inkledger/tls}:/app/tls:ro
@@ -48,6 +54,27 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
 
+  # Issue planning paid with a key (docker build --target runner). No port on the host, none of
+  # the app's secrets: its own env file holds AI_RUNNER_TOKEN only (the app's AI_RUNNER_URL is
+  # http://ai-runner:47830, with the same AI_RUNNER_TOKEN). Its volume holds repository mirrors only:
+  # never backed up (they come back from the git hosts).
+  ai-runner:
+    image: inkledger-ai-runner:latest
+    container_name: inkledger-ai-runner
+    profiles: ["ai"]
+    restart: unless-stopped
+    env_file:
+      - path: "${INKLEDGER_AI_RUNNER_ENV_FILE:-../.env.ai-runner}"
+        required: false
+    networks:
+      - ai
+    volumes:
+      - inkledger-ai-repos:/app/ai-repos
+
+networks:
+  ai:
+
 volumes:
   inkledger-data:
   inkledger-pgdata:
+  inkledger-ai-repos:

@@ -143,6 +143,18 @@ jobs:
       - name: Logs
         if: failure()
         run: docker logs app
+      # The AI runner's image (target runner): its tools, its token, a git host over ssh, Claude Code
+      # started and refused by a stand-in for Anthropic; and none of it in the server's image.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: runner
+          push: false
+          load: true
+          tags: inkledger-ai-runner:ci
+          cache-from: type=gha
+      - name: Run the AI runner
+        run: node scripts/runner-image-check.mjs inkledger-ai-runner:ci inkledger:ci
       # The forecast sidecar: its tests, then the image as it runs, with the stand-in model (no download).
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
@@ -181,6 +193,7 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
+      runner-digest: ${{ steps.publish-runner.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -199,6 +212,18 @@ jobs:
             ghcr.io/${{ github.repository }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The AI runner, from the same build stage (docs/self-hosting.md, "AI runner").
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        id: publish-runner
+        with:
+          context: .
+          target: runner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}-ai-runner:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}-ai-runner:latest
+          cache-from: type=gha
 
   desktop:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -288,6 +313,8 @@ jobs:
     env:
       INKLEDGER_ENV_FILE: ${{ vars.INKLEDGER_ENV_FILE }}
       INKLEDGER_RELEASE_IMAGE: ghcr.io/${{ github.repository }}@${{ needs.image.outputs.digest }}
+      # Used only where the AI runner is set up (its env file exists on the host).
+      INKLEDGER_RELEASE_RUNNER_IMAGE: ghcr.io/${{ github.repository }}-ai-runner@${{ needs.image.outputs.runner-digest }}
       GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -295,7 +322,7 @@ jobs:
           persist-credentials: false
       - name: Check deployment configuration
         # An empty digest would still leave "ghcr.io/…@": the image must be named by its digest.
-        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac
+        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_RELEASE_RUNNER_IMAGE" in *@sha256:?*) true ;; *) false ;; esac
       - name: Log in to GHCR while the package is private
         id: ghcr
         if: ${{ env.GHCR_READ_TOKEN != '' }}
@@ -308,4 +335,4 @@ jobs:
         run: docker logout ghcr.io || true
       - name: Application logs
         if: failure()
-        run: docker logs --tail 100 inkledger
+        run: docker logs --tail 100 inkledger; docker logs --tail 100 inkledger-ai-runner 2>/dev/null || true
