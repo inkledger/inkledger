@@ -4,6 +4,7 @@ import { and, asc, desc, eq, getTableColumns, inArray, notInArray, or, sql, type
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
+import { knownContainerId } from "../queries/containers";
 import { activity, containers, issues, itemAliases, type Connection, syncState, timers, worklogs, type User, type Issue } from "@db/schema";
 import { boundTracker, budgetFor, freshError, syncConnectionEntries, syncConnectionIssues, withStream } from "../sync/engine";
 import { toRichDoc } from "../providers/core/richtext";
@@ -25,7 +26,7 @@ import { env } from "../lib/env";
 import { parseStringList } from "../lib/json";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { buildTimeline } from "../lib/history";
-import { agentCopy } from "../issues/agentCopy";
+import { agentCopy, issueHead } from "../issues/agentCopy";
 import { keptRelations, noRelations, relationsView, RELATIONS_LIMIT } from "../issues/relations";
 import {
   fetchIssueByKey,
@@ -746,19 +747,16 @@ export const issuesRouter = createRouter({
   /**
    * "Analyse": a command that starts the user's coding agent in the issue's project
    * repositories, asking for an analysis only (contracts/analyze.ts). Copied, never run.
+   * An issue not in the catalogue too, when its project is one the connection knows.
    */
   analyzeCommand: protectedProcedure
     .input(z.object({ ...onConnection, key: issueKeyInput, minutes: z.number().int().min(5).max(1440).optional() }))
     .mutation(async ({ ctx, input }) => {
       const conn = await issueConnection(ctx.user.id, input.key, input.connectionId);
-      const [row] = await getDb()
-        .select({ containerId: issues.containerId })
-        .from(issues)
-        .where(issueAt(ctx.user.id, conn.id, input.key))
-        .limit(1);
-      const repos = row?.containerId ? await pathsOf(ctx.user.id, row.containerId) : [];
+      const head = await issueHead(ctx.user, conn, input.key);
+      const repos = head.containerId ? await pathsOf(ctx.user.id, head.containerId) : [];
       if (!repos.length) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.projectPaths.none") });
-      const copy = await agentCopy(ctx.user, input.key, { connectionId: conn.id, minutes: input.minutes ?? 60, origin: new URL(ctx.req.url).origin, depth: 2 });
+      const copy = await agentCopy(ctx.user, input.key, { connectionId: conn.id, minutes: input.minutes ?? 60, origin: new URL(ctx.req.url).origin, depth: 2, head });
       const { agentCommand } = await getSettings(ctx.user.id);
       return { command: analyzeCommand(agentCommand, repos, analyzePrompt(repos, copy.markdown)), expiresAt: copy.expiresAt };
     }),
@@ -1309,14 +1307,18 @@ export const issuesRouter = createRouter({
         if (other) {
           const hit = await providerCall(() => other.b.findIssue(callMeta(), { key: input.key }));
           if (hit.kind !== "found") throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFoundOnJira") });
-          return shownIssue({ ...GHOST, userId: ctx.user.id, connectionId: other.conn.id, remoteId: hit.issue.remoteId, remoteUpdated: null, ...fieldsOf(hit.issue) }, true);
+          // Its project's id when the connection knows it (Analyse finds its repositories), never made here.
+          const containerId = await knownContainerId(other.conn.id, hit.issue.container);
+          return shownIssue({ ...GHOST, containerId, userId: ctx.user.id, connectionId: other.conn.id, remoteId: hit.issue.remoteId, remoteUpdated: null, ...fieldsOf(hit.issue) }, true);
         }
         const { user, creds } = contextFor(ctx.user, conn);
         const remote = await fetchIssueByKey(creds, input.key);
         if (!remote) {
           throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFoundOnJira") });
         }
-        return shownIssue({ ...GHOST, goneAt: null, goneReason: null, ...toRow(user.id, user.siteUrl, user.connectionId, remote) }, true);
+        const row = toRow(user.id, user.siteUrl, user.connectionId, remote);
+        const containerId = await knownContainerId(user.connectionId, { remoteId: remote.fields.project?.id, key: row.projectKey });
+        return shownIssue({ ...GHOST, containerId, goneAt: null, goneReason: null, ...row }, true);
       }
       // Rows synced before the people columns existed: fill them once (GET only).
       if (rows[0].reporterName === null) {

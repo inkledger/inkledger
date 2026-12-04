@@ -9,6 +9,7 @@ import { mapUrls, type RichDoc } from "@contracts/richtext";
 import { bodyAttachments } from "../providers/github/attachments";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
+import { knownContainerId } from "../queries/containers";
 import { boundTracker } from "../sync/engine";
 import { contextFor, issueConnection } from "../providers/connections";
 import { providerCall } from "../providers/trpc";
@@ -20,8 +21,8 @@ import { callMeta } from "../lib/callMeta";
 
 export type AgentCopy = { markdown: string; expiresAt: Date };
 
-/** What the copy's header names, and the issue's reference on its tracker. */
-type Head = { key: string; remoteId: string; summary: string; status: string; issueType: string; url: string };
+/** What the copy's header names, the issue's reference on its tracker, and its project as the connection knows it. */
+export type IssueHead = { key: string; remoteId: string; summary: string; status: string; issueType: string; url: string; containerId: number | null };
 
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFound") });
 
@@ -29,18 +30,21 @@ const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.iss
  * The issue as the catalogue has it, else read live from its tracker with the
  * user's own connection, as the issue page shows one not in the catalogue
  * (issues.get): nothing is imported. NOT_FOUND when the tracker doesn't have it.
+ * `conn` is the user's (issueConnection).
  */
-async function headOf(user: User, conn: Connection, b: NonNullable<ReturnType<typeof boundTracker>>, key: string): Promise<Head> {
+export async function issueHead(user: User, conn: Connection, key: string): Promise<IssueHead> {
   const [row] = await getDb()
-    .select({ remoteId: issues.remoteId, summary: issues.summary, status: issues.status, issueType: issues.issueType, url: issues.url })
+    .select({ remoteId: issues.remoteId, summary: issues.summary, status: issues.status, issueType: issues.issueType, url: issues.url, containerId: issues.containerId })
     .from(issues)
     .where(issueAt(user.id, conn.id, key))
     .limit(1);
-  if (row) return { key, remoteId: row.remoteId ?? key, summary: row.summary, status: row.status, issueType: row.issueType, url: row.url };
+  if (row) return { key, remoteId: row.remoteId ?? key, summary: row.summary, status: row.status, issueType: row.issueType, url: row.url, containerId: row.containerId };
+  const b = boundTracker(conn);
+  if (!b) throw notFound();
   const hit = await providerCall(() => b.findIssue(callMeta(), { key }));
   if (hit.kind !== "found") throw notFound();
   const i = hit.issue;
-  return { key: i.key, remoteId: i.remoteId, summary: i.title, status: i.status.name, issueType: i.type.name, url: i.url };
+  return { key: i.key, remoteId: i.remoteId, summary: i.title, status: i.status.name, issueType: i.type.name, url: i.url, containerId: await knownContainerId(conn.id, i.container) };
 }
 
 /**
@@ -51,12 +55,13 @@ async function headOf(user: User, conn: Connection, b: NonNullable<ReturnType<ty
 export async function agentCopy(
   user: User,
   issueKey: string,
-  o: { connectionId?: number; minutes?: number; origin: string; depth?: number },
+  /** `head`: the issue's issueHead on that same connection, when the caller has read it already. */
+  o: { connectionId?: number; minutes?: number; origin: string; depth?: number; head?: IssueHead },
 ): Promise<AgentCopy> {
   const conn = await issueConnection(user.id, issueKey, o.connectionId);
   const b = boundTracker(conn);
   if (!b) throw notFound();
-  const head = await headOf(user, conn, b, issueKey);
+  const head = o.head ?? (await issueHead(user, conn, issueKey));
   // The tracker's own key (an issue read live may be named in another case).
   const key = head.key;
   const prefs = await getSettings(user.id);

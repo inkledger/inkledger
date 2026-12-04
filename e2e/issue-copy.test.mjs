@@ -141,6 +141,37 @@ test("an issue not in the catalogue is copied for an agent too, its links workin
   }
 });
 
+test("Analyse on an issue not in the catalogue, its project's repositories known", async () => {
+  const jira = await fakeJira();
+  try {
+    await withApp(
+      {
+        seed: async db => {
+          await db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url);
+          // DEMO is a project the connection knows (DEMO-101 is in it), with a repository set.
+          const [c] = await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, '10000', 'DEMO', 'Demo', 1) ON CONFLICT (connection_id, remote_id) DO UPDATE SET key = 'DEMO' RETURNING id");
+          await db.q("INSERT INTO container_paths (user_id, container_id, label, path, position) VALUES (1, ?, 'demo', '~/code/demo', 0)", c.id);
+        },
+      },
+      async ({ page, base, db }) => {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+        await page.goto(`${base}/issues/DEMO-202`);
+        await page.getByRole("heading", { name: /Someone else's report/ }).first().waitFor();
+        await page.getByText("Not in catalog").first().waitFor();
+        await page.getByRole("button", { name: "More actions on DEMO-202" }).click();
+        await page.getByRole("menuitem", { name: "Analyse in the code (1 repositories)" }).click();
+        await page.getByText("Command copied: paste it in a terminal").waitFor();
+        const cmd = await page.evaluate(() => navigator.clipboard.readText());
+        assert.match(cmd, /^cd ~\/'code\/demo' && claude 'Analyse the issue below/);
+        assert.match(cmd, /## DEMO-202: Someone else/);
+        assert.deepEqual(await db.q("SELECT key FROM issues WHERE key = 'DEMO-202'"), []);
+      }
+    );
+  } finally {
+    await jira.close();
+  }
+});
+
 test("copy for an agent at 320 px", async () => {
   for (const scheme of ["light", "dark"]) {
     await withApp({ viewport: { width: 320, height: 720 } }, async ({ page, base }) => {

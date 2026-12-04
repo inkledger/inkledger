@@ -28,6 +28,10 @@ ops.comments.push({ id: "5", body: adf("Seen again today."), created: "2026-11-0
 const pasted = gh.upload("0b1c2d3e-1111-4222-8333-444455556666", PNG);
 const inComment = gh.upload("0b1c2d3e-2222-4222-8333-444455556666", PNG);
 const web = gh.add("acme/web", "Crash on save", { assignee: null, body: `It crashes:\n\n<img alt="shot" src="${pasted}">` });
+const api1 = gh.add("acme/api", "Mine in the API", {});
+const api2 = gh.add("acme/api", "Someone else's in the API", { assignee: null });
+gh.add("acme/docs", "Typo", { assignee: null });
+jira.add("OPS-10", "Another of theirs", undefined, "acc-anna");
 web.comments.push({ id: 9001, body: `Again:\n\n<img alt="again" src="${inComment}">`, user: { id: 5151, login: "anna-b", name: "Anna Bianchi" }, created_at: "2026-11-05T09:00:00Z", updated_at: "2026-11-05T09:00:00Z" });
 
 type Caller = ReturnType<typeof import("../router").appRouter.createCaller>;
@@ -104,6 +108,26 @@ describe("copy for an agent, an issue not in the catalogue", () => {
       expect(await q("SELECT count(*)::int AS n FROM issues WHERE key = ?", key)).toEqual([{ n: 1 }]);
       expect(sameLinks((await me.issues.copyForAgent({ key, connectionId })).markdown)).toBe(sameLinks(live));
     }
+  });
+
+  it("Analyse: an issue not in the catalogue whose project the connection knows; never one it doesn't", async () => {
+    // acme/api is known (an issue of it imported) and has a repository set; acme/docs isn't known at all.
+    await me.issues.import({ key: `acme/api#${api1.number}`, connectionId: ids.gh });
+    const [{ container_id: api }] = await q<{ container_id: number }>("SELECT container_id FROM issues WHERE key = ?", `acme/api#${api1.number}`);
+    await me.projectPaths.save({ containerId: api, paths: [{ label: "api", path: "~/code/api" }] });
+    const key = `acme/api#${api2.number}`;
+    const shown = await me.issues.get({ key, connectionId: ids.gh });
+    expect([shown.remote, shown.containerId]).toEqual([true, api]);
+    const { command } = await me.issues.analyzeCommand({ key, connectionId: ids.gh });
+    expect(command).toMatch(/^cd ~\/'code\/api' && /);
+    expect(command).toContain(`## ${key}: Someone else`);
+    expect(await q("SELECT count(*)::int AS n FROM issues WHERE key = ?", key)).toEqual([{ n: 0 }]);
+    await expect(me.issues.analyzeCommand({ key: "acme/docs#1", connectionId: ids.gh })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect((await me.issues.get({ key: "acme/docs#1", connectionId: ids.gh })).containerId).toBeNull();
+    expect(await q("SELECT key FROM containers WHERE key = 'acme/docs'")).toEqual([]);
+    // Jira, as its page reads it: OPS is known since OPS-9 was imported.
+    const [{ container_id: opsId }] = await q<{ container_id: number }>("SELECT container_id FROM issues WHERE key = 'OPS-9'");
+    expect((await me.issues.get({ key: "OPS-10", connectionId: ids.jira })).containerId).toBe(opsId);
   });
 
   it("an issue its tracker doesn't have, or a connection that isn't mine: not found", async () => {

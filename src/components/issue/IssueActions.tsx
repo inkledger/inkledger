@@ -162,7 +162,7 @@ export function IssueActions({
         <DropdownMenuShortcut>M</DropdownMenuShortcut>
       </DropdownMenuItem>
       <CopyForAgent issueKey={i.key} connectionId={i.connectionId ?? undefined} copy={act.copyForAgent} />
-      {!i.remote && i.containerId && (
+      {i.containerId && (
         <AnalyzeItem containerId={i.containerId} onSelect={() => void act.copyAnalyze(i.key, i.connectionId ?? undefined)} />
       )}
     </>
