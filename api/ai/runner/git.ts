@@ -20,9 +20,12 @@ export type GitFailureCode = Exclude<RepoTestAnswer, { ok: true }>["code"] | "gi
 
 export class GitFailure extends Error {
   readonly code: GitFailureCode;
+  /** git's and ssh's own words, whole (the message keeps their start) */
+  readonly detail: string;
   constructor(code: GitFailureCode, detail: string) {
     super(`git: ${code}: ${detail.slice(0, 300)}`);
     this.code = code;
+    this.detail = detail.slice(0, 16_000);
   }
 }
 
@@ -213,7 +216,7 @@ export function createGit(o: GitOptions) {
         try {
           commit = await attempt();
         } catch (e) {
-          if (existsSync(fullMark) || !(e instanceof GitFailure) || !NO_LAZY_FETCH.test(e.message)) throw e;
+          if (existsSync(fullMark) || !(e instanceof GitFailure) || !NO_LAZY_FETCH.test(e.detail)) throw e;
           console.warn(`[ai-runner] ${repo.host}: no blobs on demand from this host, its mirror is kept whole from now on`);
           await Promise.all([rm(mirror, { recursive: true, force: true }), rm(dir, { recursive: true, force: true })]);
           await git(["clone", "--bare", "--depth=1", "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (err: unknown) => {
