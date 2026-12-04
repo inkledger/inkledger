@@ -150,9 +150,10 @@ test("Friction outlines the block where use went wrong, and only it", { timeout:
     await seedPeriod(db, await presentedDescriptor(db, page, base));
     await page.goto(`${base}/settings/workspace`);
     await chip(page, "Friction").click();
+    // The layer's figures have arrived (its own summary on the block): only then is the outline read.
+    await page.locator('[data-anchor="dashboard.timeline"]').getByText("Period trend: 2 left halfway · 1 failed · 0 back and forth", { exact: true }).waitFor({ state: "attached" });
     const outlined = await page.locator("[data-layout-canvas] [data-friction]").evaluateAll(tiles => tiles.map(tile => tile.getAttribute("data-anchor")));
     assert.deepEqual(outlined, ["dashboard.timeline"]);
-    await page.locator('[data-anchor="dashboard.timeline"]').getByText("Period trend: 2 left halfway · 1 failed · 0 back and forth", { exact: true }).waitFor({ state: "attached" });
   }));
 
 test("Selecting a block shows only its details; nothing selected shows the page", { timeout: 120_000 }, () =>
