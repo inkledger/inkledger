@@ -127,6 +127,7 @@ describe("copy for an agent, an issue not in the catalogue", () => {
     expect(await q("SELECT key FROM containers WHERE key = 'acme/docs'")).toEqual([]);
     // Jira, as its page reads it: OPS is known since OPS-9 was imported.
     const [{ container_id: opsId }] = await q<{ container_id: number }>("SELECT container_id FROM issues WHERE key = 'OPS-9'");
+    expect(opsId).toEqual(expect.any(Number));
     expect((await me.issues.get({ key: "OPS-10", connectionId: ids.jira })).containerId).toBe(opsId);
   });
 
