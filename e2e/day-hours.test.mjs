@@ -3,7 +3,7 @@
 // fields (phones). The holes follow the day's own hours; a closed week can't change.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, dayKey, lastWorkday, settled, until, withApp } from "./harness.mjs";
+import { AXE, atRest, dayKey, lastWorkday, settled, until, withApp } from "./harness.mjs";
 
 /** The last working day: no worklogs, its holes whole (9–13 and 14–18 with lunch). */
 const day = () => dayKey(lastWorkday());
@@ -257,6 +257,9 @@ const awayAtThree = async ({ page, base }) => {
   await page.clock.install({ time: three - 60_000 });
   await page.goto(`${base}/?period=day&from=${day()}`);
   await editButton(page).waitFor();
+  // The away detector is a part loaded after the page (IdleDialog): mounted, with the timer and the
+  // settings it reads, before the clock jumps. A jump before it beats once is no away at all.
+  await atRest(page);
   await page.clock.pauseAt(three);
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.clock.fastForward("01:00:00");
@@ -294,6 +297,8 @@ test("away inside the day's own break: \"It was my break\" names that break, kee
     await page.clock.install({ time: new Date(lastWorkday()).setHours(13, 40, 0, 0) });
     await page.goto(`${base}/?period=day&from=${day()}`);
     await editButton(page).waitFor();
+    // The away detector mounted, its timer and settings read, before the jump (see awayAtThree).
+    await atRest(page);
     await page.clock.fastForward("17:00");
     const dialog = page.getByRole("dialog", { name: /^You were away/ });
     await dialog.waitFor();

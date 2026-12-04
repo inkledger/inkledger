@@ -120,6 +120,14 @@ async function syncSequences(client) {
  */
 export async function startTimer(page, key, { mode = "switch" } = {}) {
   await page.getByRole("button", { name: `Start timer ${key}` }).first().click();
+  await answerStart(page, key, { mode });
+}
+
+/**
+ * A start of `key` already asked for (Play, Enter in the quick start): answers its question if it asks one
+ * (as startTimer does), then waits until the timer runs, so the start is no longer under way.
+ */
+export async function answerStart(page, key, { mode = "switch" } = {}) {
   const ask = page.getByRole("alertdialog", { name: `Start ${key}` });
   const parallel = page.getByRole("alertdialog", { name: /^Running: / });
   const running = page.getByRole("button", { name: `Pause timer ${key}` }).first();
