@@ -2,7 +2,7 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## 0.2.0 — 2026-12-02
+## 0.2.0 — 2026-12-04
 
 ### Added
 - Board and Issues: a People filter for oversight — pick assignees per connection and see all their issues
@@ -24,6 +24,9 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   new issues are marked and announced; an issue can be watched in inkledger or taken out of the
   follow until its status changes. Jira, GitHub, GitLab and Gitea first (a new `containerFeed`
   in the provider contract).
+- Modules: a backdrop module draws behind the Dashboard, TODO and Team time (one backdrop at a time),
+  with a halo that keeps muted and accent text readable over it; Driftglyph, an ASCII backdrop,
+  replaces City Window in the Store.
 - Store: per-person licences and offers, assignment to any e-mail (a shared company address too),
   self-managed modules.
 - Single sign-on (OIDC, SAML, JIT, SCIM), roles and teams, an append-only audit log, GDPR export
@@ -50,6 +53,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   the mini player shows each one with its controls.
 - Notifications keep one header across their tabs: no layout shift while switching.
 - An issue's status field always names the current status, also on the desk.
+- Chats opened from the bell stay listed under the Unread filter until the filter changes.
+- Copying rich text keeps every link, also those that ask before opening.
 - Scroll restoration on a fresh page load; many interaction fixes found by new regressions.
 
 ### Tests and tooling
