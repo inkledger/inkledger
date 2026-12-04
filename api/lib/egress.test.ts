@@ -35,6 +35,8 @@ describe("what leaves the server (Settings → Network)", () => {
     expect(egressHost("https://Graph.Microsoft.com/v1.0/me/messages?$search=secret")).toBe("graph.microsoft.com");
     expect(egressHost(new URL("https://jira.example.it:8443/rest/api/2/issue/X-1"))).toBe("jira.example.it:8443");
     expect(egressHost(new Request("https://api.github.com/user"))).toBe("api.github.com");
+    // Claude's SDK client calls through globalThis.fetch (api/ai/providers/claude.ts): counted by its host.
+    expect(egressHost("https://api.anthropic.com/v1/messages")).toBe("api.anthropic.com");
     expect(egressHost("http://127.0.0.1:3000/api/health")).toBeNull();
     expect(egressHost("http://localhost:5432")).toBeNull();
     expect(egressHost("/api/trpc")).toBeNull();

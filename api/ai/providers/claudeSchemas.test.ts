@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { ideaSuggestionSchema } from "@contracts/ideas";
-import { startClaudeSim, type ClaudeSim } from "../../testing/claudeSim";
+import { schemaProblem, startClaudeSim, type ClaudeSim } from "../../testing/claudeSim";
 import { env } from "../../lib/env";
 import { modelMarkdown } from "../../routers/notes";
 import { aiOutput, requestOutput } from "../../workspace/plannerService";
@@ -44,6 +44,19 @@ const cases: [string, z.ZodType<unknown>, unknown][] = [
   ["layout planner: a request", requestOutput, { status: "clarify", question: "Which panel?" }],
   ["issue planning", planningResultSchema, planning],
 ];
+
+describe("the simulator refuses what structured outputs refuse", () => {
+  const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties), additionalProperties: false });
+  it("constraints, open objects, long minItems, recursion", () => {
+    expect(schemaProblem(obj({ a: { type: "string" } }))).toBeNull();
+    expect(schemaProblem(obj({ a: { type: "string", maxLength: 10 } }))).toMatch(/maxLength/);
+    expect(schemaProblem(obj({ a: { type: "integer", minimum: 0 } }))).toMatch(/minimum/);
+    expect(schemaProblem({ type: "object", properties: {} })).toMatch(/additionalProperties/);
+    expect(schemaProblem(obj({ a: { type: "array", items: { type: "string" }, minItems: 2 } }))).toMatch(/minItems/);
+    expect(schemaProblem(obj({ a: { type: "array", items: { type: "string" }, minItems: 1 } }))).toBeNull();
+    expect(schemaProblem({ ...obj({ n: { $ref: "#/$defs/node" } }), $defs: { node: obj({ kids: { type: "array", items: { $ref: "#/$defs/node" } } }) } })).toMatch(/recursive/);
+  });
+});
 
 describe("each feature's schema, through Claude", () => {
   for (const [name, schema, answer] of cases) {

@@ -60,6 +60,44 @@ function fetchTo(origin: string): typeof fetch {
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const DEFAULT_USAGE: SimUsage = { input_tokens: 120, output_tokens: 30, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
 
+/** Keywords structured outputs refuse (the SDK's zod helper is meant to strip them and check them itself). */
+const UNSUPPORTED_KEYWORDS = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength", "pattern", "maxItems", "uniqueItems", "minProperties", "maxProperties"];
+
+/**
+ * Why the API would refuse a structured-output schema: an unsupported keyword, an object whose
+ * additionalProperties is not false, a minItems above 1, a recursive reference (null: none).
+ */
+export function schemaProblem(schema: unknown): string | null {
+  const defs = isRecord(schema) && isRecord(schema.$defs) ? schema.$defs : {};
+  const walk = (node: unknown, refs: readonly string[], at: string): string | null => {
+    if (Array.isArray(node)) {
+      const list: readonly unknown[] = node;
+      for (const [i, n] of list.entries()) {
+        const p = walk(n, refs, `${at}[${i}]`);
+        if (p) return p;
+      }
+      return null;
+    }
+    if (!isRecord(node)) return null;
+    for (const k of UNSUPPORTED_KEYWORDS) if (k in node) return `${at}: ${k} is not supported`;
+    if (typeof node.minItems === "number" && node.minItems > 1) return `${at}: minItems above 1 is not supported`;
+    if (node.type === "object" && node.additionalProperties !== false) return `${at}: additionalProperties must be false`;
+    if (typeof node.$ref === "string") {
+      const name = node.$ref.replace(/^#\/\$defs\//, "");
+      if (refs.includes(name)) return `${at}: recursive schemas are not supported`;
+      const p = walk(defs[name], [...refs, name], `$defs.${name}`);
+      if (p) return p;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (k === "$defs") continue;
+      const p = walk(v, refs, `${at}.${k}`);
+      if (p) return p;
+    }
+    return null;
+  };
+  return walk(schema, [], "schema");
+}
+
 /** Why the real API would refuse this body with a 400 (null: it wouldn't). */
 export function refusalOf(body: Record<string, unknown>, beta: string[]): string | null {
   for (const p of ["temperature", "top_p", "top_k"]) if (p in body) return `${p} is not supported on this model`;
@@ -92,6 +130,10 @@ export function refusalOf(body: Record<string, unknown>, beta: string[]): string
     if (!isRecord(oc)) return "output_config: an object";
     if ("effort" in oc && !EFFORTS.includes(String(oc.effort))) return "output_config.effort: unknown";
     if ("format" in oc && (!isRecord(oc.format) || oc.format.type !== "json_schema" || !isRecord(oc.format.schema))) return "output_config.format: json_schema with a schema";
+    if ("format" in oc && isRecord(oc.format)) {
+      const p = schemaProblem(oc.format.schema);
+      if (p) return `output_config.format.${p}`;
+    }
   }
   if ("tools" in body) {
     if (!Array.isArray(body.tools)) return "tools: a list";
