@@ -1,13 +1,13 @@
 // The prompt behind "Suggest" on an idea (docs/work/ideas/triage.md R-2.8):
 // English instructions, the answer in the user's language.
-import type { OllamaMessage } from "../ollama";
+import type { AiMessage } from "../types";
 
 const LANGUAGE: Record<string, string> = { en: "English", it: "Italian" };
 
 export function ideaPrompt(
   idea: { title: string; body: string; acceptance: { text: string }[]; questions: { text: string; answer: string }[]; container: { name: string } | null },
   locale: string,
-): OllamaMessage[] {
+): AiMessage[] {
   const known = [
     `Title: ${idea.title}`,
     ...(idea.container ? [`Project: ${idea.container.name}`] : []),

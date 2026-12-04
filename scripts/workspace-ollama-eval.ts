@@ -9,7 +9,7 @@ const { aggregateEvidence, FLOW_EVENT_SCHEMA_VERSION } = await import("../contra
 const { getWorkspace } = await import("../api/workspace/service");
 const { saveEvidence, setFlowConsent } = await import("../api/workspace/flowStore");
 const { generateWorkspaceSuggestions, interpretWorkspaceRequest } = await import("../api/workspace/plannerService");
-const { ollamaRefusal } = await import("../api/ai/ollama");
+const { ollamaRefusal } = await import("../api/ai/providers/ollama");
 const { env } = await import("../api/lib/env");
 
 const scope: Scope = { surfaceId: "dashboard", deviceClass: "desktop" };

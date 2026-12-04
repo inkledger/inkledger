@@ -411,7 +411,7 @@ describe("the desk's chat", () => {
 
   it("the chat's own modules import no file system or process API", async () => {
     const { readFileSync } = await import("node:fs");
-    for (const file of ["api/desk/chat.ts", "api/ai/ollama.ts", "api/ai/prompts/deskChat.ts", "contracts/codeTools.ts", "contracts/deskChat.ts"]) {
+    for (const file of ["api/desk/chat.ts", "api/ai/providers/ollama.ts", "api/ai/providers/simulator.ts", "api/ai/registry.ts", "api/ai/types.ts", "api/ai/structured.ts", "api/ai/prompts/deskChat.ts", "contracts/codeTools.ts", "contracts/deskChat.ts"]) {
       const source = readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
       expect(source, file).not.toMatch(/from "(node:)?(fs|fs\/promises|child_process|path)"/);
     }

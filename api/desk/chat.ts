@@ -23,7 +23,9 @@ import { issueAt } from "../queries/issueAt";
 import { ownConnection } from "../providers/connections";
 import { fromMarkdown } from "../providers/core/richtext";
 import { agentCopy } from "../issues/agentCopy";
-import { chatModelTools, ollamaRefusal, OllamaError, streamChatPieces, toolCallsInText, withoutThinking, type OllamaToolCall, type OllamaWireMessage } from "../ai/ollama";
+import { toolCallsInText, withoutThinking } from "../ai/providers/ollama";
+import { aiRefusal, providerFor } from "../ai/registry";
+import { AiError, type AiToolCall, type AiWireMessage } from "../ai/types";
 import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, type DeskChatCode } from "../ai/prompts/deskChat";
 import { pathsOf } from "../routers/projectPaths";
 import { createRateLimiter } from "../lib/security";
@@ -148,7 +150,7 @@ const plain = (text: string) => text.replace(/[*_`[\]<>\\]/g, "");
  * offered and none run yet: it greps the first repository for the first key; with a
  * result (or extracts) it answers citing the result's first line.
  */
-function simulatedCode(context: readonly DeskChatIssue[], current: readonly DeskChatWire[], code: DeskChatCode): string | OllamaToolCall[] | null {
+function simulatedCode(context: readonly DeskChatIssue[], current: readonly DeskChatWire[], code: DeskChatCode): string | AiToolCall[] | null {
   const key = context[0]?.key ?? "";
   const results = current.filter(m => m.role === "tool");
   if (code.mode === "tools" && code.tools.includes("grep") && code.repos.length && !results.length) return [{ name: "grep", arguments: { repo: code.repos[0], query: key } }];
@@ -262,14 +264,14 @@ function keptMessages(messages: readonly DeskChatWire[]): DeskChatWire[] {
 }
 
 /** A message in Ollama's shape: tool calls under `function`, a result named by `tool_name`. */
-function toOllama(m: DeskChatWire): OllamaWireMessage {
+function toOllama(m: DeskChatWire): AiWireMessage {
   if (m.role === "tool") return { role: "tool", tool_name: m.name, content: m.content };
   if (m.role === "assistant") return m.tool_calls ? { role: "assistant", content: m.content, tool_calls: m.tool_calls.map(c => ({ function: c })) } : { role: "assistant", content: m.content };
   return { role: "user", content: m.content };
 }
 
 const failure = (e: unknown) =>
-  e instanceof OllamaError
+  e instanceof AiError
     ? t(e.kind === "slow" ? "server.ideas.llmSlow" : e.kind === "bad" ? "server.ideas.llmBad" : "server.ideas.llmUnreachable")
     : t("server.ideas.llmUnreachable");
 
@@ -289,8 +291,8 @@ async function roundContext(user: User, desk: { panes: readonly DeskSlot[] }, or
 /** What the chat can reach for the issues shown: their projects' repository paths, and the model. */
 async function deskChatReach(user: User, panes: readonly DeskSlot[]): Promise<DeskChatReach> {
   const shown = deskIssues({ panes }).slice(0, DESK_MAX_PANES);
-  const on = (await ollamaRefusal()) === null;
-  const model = { on, tools: on && (await chatModelTools()) };
+  const on = (await aiRefusal("deskChat")) === null;
+  const model = { on, tools: on && (await providerFor("deskChat").tools()) };
   if (!shown.length) return { model, projects: [], issues: [] };
   const rows = await getDb()
     .select({ connectionId: issues.connectionId, key: issues.key, summary: issues.summary, containerId: issues.containerId })
@@ -350,7 +352,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     if (wait > 0) return c.json({ error: t("server.deskChat.tooMany", { count: wait }) }, 429);
     c.header("Cache-Control", "no-store");
     c.header("X-Accel-Buffering", "no");
-    if ((await ollamaRefusal()) !== null) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: t("server.ideas.llmOff") }) }));
+    if ((await aiRefusal("deskChat")) !== null) return streamSSE(c, stream => stream.writeSSE({ event: "off", data: JSON.stringify({ message: t("server.ideas.llmOff") }) }));
     let context: Awaited<ReturnType<typeof deskChatContext>>;
     try {
       context = await roundContext(user, body, new URL(c.req.url).origin, !isRound);
@@ -368,7 +370,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
           ? { mode: "tools", tools: [], repos: body.repos ?? [] }
           : { mode: "none" };
     const locale = currentLocale();
-    const prompt: OllamaWireMessage[] = [
+    const prompt: AiWireMessage[] = [
       { role: "system", content: deskChatSystem(context.markdown, context.issues.map(i => i.key), code, locale) },
       ...messages.map(toOllama),
       ...(stepsLeft ? [] : [{ role: "system" as const, content: NO_STEPS_LEFT }]),
@@ -395,7 +397,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
       let drawnAt = 0;
       const calls: DeskChatToolCall[] = [];
       try {
-        const pieces = streamChatPieces(prompt, {
+        const pieces = providerFor("deskChat").streamChat(prompt, {
           signal: upstream.signal,
           numCtx: code.mode === "none" ? NUM_CTX : NUM_CTX_CODE,
           numPredict: 2_000,
@@ -403,7 +405,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
           simulated: simulatedCode(context.issues, current, code) ?? simulatedAnswer(context.issues, question),
         });
         // Only the tools offered, a few a round: anything else the model invents is dropped.
-        const take = (asked: readonly OllamaToolCall[]) => {
+        const take = (asked: readonly AiToolCall[]) => {
           for (const call of asked) {
             const name = offered.find(n => n === call.name);
             if (name && calls.length < CALLS_PER_ROUND && JSON.stringify(call.arguments).length <= CALL_CHARS) calls.push({ name, arguments: call.arguments });
@@ -440,7 +442,7 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
           await stream.writeSSE({ event: "tool_calls", data: JSON.stringify({ calls }) });
           return;
         }
-        if (!answer.trim()) throw new OllamaError("bad", "an empty answer");
+        if (!answer.trim()) throw new AiError("bad", "an empty answer");
         await stream.writeSSE({ event: "done", data: JSON.stringify({ markdown: answer, doc: fromMarkdown(answer, "gfm") }) });
       } catch (e) {
         if (stream.aborted) return;

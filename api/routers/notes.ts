@@ -18,7 +18,7 @@ import { TIDY_MAX } from "@contracts/noteTidy";
 import { currentLocale } from "@contracts/i18n/core";
 import { dayKey, parseDayKey } from "@contracts/time";
 import { markdownNoteVersions, markdownNotes, type MarkdownNote } from "@db/schema";
-import { askModel, assertModelOn, chat, ollamaRefusal } from "../ai/ollama";
+import { aiRefusal, askAi, requireAi } from "../ai/registry";
 import { diaryPrompt } from "../ai/prompts/diary";
 import { noteTidyPrompt } from "../ai/prompts/noteTidy";
 import { diaryFor, diaryText } from "../notes/diary";
@@ -265,7 +265,7 @@ export const notesRouter = createRouter({
     }),
 
   /** Whether the AI actions run here (a local model), or only "Copy for model". */
-  llm: protectedProcedure.query(async () => ({ available: (await ollamaRefusal()) === null })),
+  llm: protectedProcedure.query(async () => ({ available: (await aiRefusal("tidy")) === null })),
 
   /** The diary of a period as one prompt for any model (Claude…): instructions, then the days. */
   diaryPrompt: protectedProcedure.input(diaryInput).mutation(async ({ ctx, input }) => {
@@ -280,9 +280,9 @@ export const notesRouter = createRouter({
     const days = await diaryFor(ctx.user.id, input);
     const { markdown, cut } = diaryText(days);
     if (!markdown) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.notes.summaryEmpty") });
-    await assertModelOn();
-    const answer = await askModel(() =>
-      chat(modelMarkdown, diaryPrompt(markdown, input.mode, currentLocale(), input.fromDay, input.toDay), {
+    const ai = await requireAi("summary");
+    const answer = await askAi(() =>
+      ai.chat(modelMarkdown, diaryPrompt(markdown, input.mode, currentLocale(), input.fromDay, input.toDay), {
         signal,
         numCtx: 12_288,
         numPredict: 3_000,
@@ -303,9 +303,9 @@ export const notesRouter = createRouter({
     const row = await ownNote(getDb(), ctx.user.id, input.id, true);
     if (row.kind !== "note" || !row.body.trim()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.notes.tidyEmpty") });
     if (row.body.length > TIDY_MAX) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.notes.tidyTooLong", { count: TIDY_MAX }) });
-    await assertModelOn();
-    const answer = await askModel(() =>
-      chat(modelMarkdown, noteTidyPrompt(row.title, row.body, currentLocale()), {
+    const ai = await requireAi("tidy");
+    const answer = await askAi(() =>
+      ai.chat(modelMarkdown, noteTidyPrompt(row.title, row.body, currentLocale()), {
         signal,
         numCtx: 16_384,
         numPredict: Math.ceil(row.body.length / 2.5) + 512,

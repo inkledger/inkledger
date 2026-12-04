@@ -6,10 +6,9 @@ import { getWorkspace, markWorkspaceDiscovery, saveWorkspaceDraft } from "./serv
 import { generateFlowEvidence } from "./flowService";
 import { saveEvidence, setFlowConsent } from "./flowStore";
 import { generateWorkspaceSuggestions, interpretWorkspaceRequest, rankSuggestions, suppressPlannerSuggestion } from "./plannerService";
-import { chat } from "../ai/ollama";
-
 // A local model "configured" whatever this machine's .env says (CI has none): only `chat` answers vary.
-vi.mock("../ai/ollama", async importOriginal => ({ ...await importOriginal<typeof import("../ai/ollama")>(), chat: vi.fn(), ollamaRefusal: vi.fn(async () => null) }));
+const { chat } = vi.hoisted(() => ({ chat: vi.fn() }));
+vi.mock("../ai/registry", async importOriginal => ({ ...await importOriginal<typeof import("../ai/registry")>(), aiRefusal: vi.fn(async () => null), providerFor: vi.fn(() => ({ id: "ollama", model: "test", chat, streamChat: vi.fn(), tools: vi.fn(async () => false) })) }));
 
 const scope: Scope = { surfaceId: "dashboard", deviceClass: "desktop" };
 

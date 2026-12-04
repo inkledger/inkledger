@@ -2,7 +2,7 @@
 // shown on the desk, and the code the user's machine can read for it. English
 // instructions, kept short and steady; the answer in the user's language.
 import type { CodeToolName } from "@contracts/codeTools";
-import type { OllamaToolDef } from "../ollama";
+import type { AiToolDef } from "../types";
 
 const LANGUAGE: Record<string, string> = { en: "English", it: "Italian" };
 
@@ -40,7 +40,7 @@ const PARAMETERS: Record<CodeToolName, { properties: Record<string, unknown>; re
 };
 
 /** The tools offered to the model, in Ollama's shape; the repositories are context, not schema. */
-export function deskChatTools(names: readonly CodeToolName[]): OllamaToolDef[] {
+export function deskChatTools(names: readonly CodeToolName[]): AiToolDef[] {
   return names.map(name => ({ type: "function", function: { name, description: TOOL_LINES[name], parameters: { type: "object", ...PARAMETERS[name] } } }));
 }
 

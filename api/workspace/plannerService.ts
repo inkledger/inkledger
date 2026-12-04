@@ -6,7 +6,7 @@ import { CATALOG_V1 } from "@contracts/workspace/catalogV1";
 import { candidateSeeds, compareEvidence, requestOperationSeeds, type CandidateSeed, type OperationSeed } from "@contracts/workspace/planner";
 import { resolve } from "@contracts/workspace/resolve";
 import type { LayoutOperation, ResolvedWorkspace, Scope, SuggestionPatch } from "@contracts/workspace/model";
-import { chat, ollamaRefusal } from "../ai/ollama";
+import { aiRefusal, providerFor } from "../ai/registry";
 import { env } from "../lib/env";
 import { fingerprint } from "./crypto";
 import { evidenceById, listEvidence } from "./flowStore";
@@ -56,7 +56,7 @@ const aiOutput = z.strictObject({ candidateIds: z.array(z.string().regex(/^candi
 async function aiCandidates(userId: number, scope: Scope): Promise<CandidateSeed[] | null> {
   const { current, evidence, seeds } = await deterministicCandidates(userId, scope);
   if (!evidence || seeds.length === 0) return [];
-  if (await ollamaRefusal({ url: env.ollamaUrl, allowPublic: env.ollamaAllowPublic, simulator: env.ollamaSimulator })) return null;
+  if (await aiRefusal("planner")) return null;
   const aggregates = {
     scope,
     effectiveRevision: evidence.descriptor.effectiveRevision,
@@ -69,7 +69,7 @@ async function aiCandidates(userId: number, scope: Scope): Promise<CandidateSeed
   const options = seeds.map((seed, index) => ({ id: `candidate-${index + 1}`, operation: seed.operation, reason: seed.reason, ranking: seed.ranking }));
   const byId = new Map(options.map((option, index) => [option.id, seeds[index]] as const));
   try {
-    const result = await chat(aiOutput, [
+    const result = await providerFor("planner").chat(aiOutput, [
       { role: "system", content: "Select and rank only the supplied candidate IDs that would most improve the observed workflow. Never invent operations or IDs. Preserve user choices and prefer meaningful changes with strong evidence and low relearning cost. Return an empty list if uncertain. No code, CSS, DOM, text generation or constraints." },
       { role: "user", content: JSON.stringify({ aggregates, candidates: options, placements: workspace.placements.map(({ anchorId, areaId, order, variant, visible, pinned }) => ({ anchorId, areaId, order, variant, visible, pinned })) }) },
     ], { timeoutMs: 10_000, numCtx: 8_192, numPredict: 256 });
@@ -105,7 +105,7 @@ const requestOutput = z.discriminatedUnion("status", [
 export async function interpretWorkspaceRequest(userId: number, scope: Scope, originalText: string) {
   const request = originalText.trim();
   if (!request || request.length > 2_000) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.workspace.requestLength") });
-  if (await ollamaRefusal({ url: env.ollamaUrl, allowPublic: env.ollamaAllowPublic, simulator: env.ollamaSimulator })) return { status: "unavailable" as const };
+  if (await aiRefusal("planner")) return { status: "unavailable" as const };
   const current = await getWorkspace(userId, scope);
   const workspace = current.draftWorkspace ?? current.workspace;
   // Only options that resolve and change what is on screen: a pick of a no-op or a refused one is never offered.
@@ -119,7 +119,7 @@ export async function interpretWorkspaceRequest(userId: number, scope: Scope, or
   const byId = new Map(options.map(option => [option.id, option.operation] as const));
   let translated: z.infer<typeof requestOutput>;
   try {
-    translated = await chat(requestOutput, [
+    translated = await providerFor("planner").chat(requestOutput, [
       { role: "system", content: "Translate a private layout request by selecting only supplied candidate IDs. Return ready only when target and action are unambiguous and every selected candidate matches the request; otherwise return clarify with one short question in the user's language. Never invent IDs or operations. Never repeat the original request in the output. No code, CSS, DOM, credentials, telemetry or automatic apply. Constraints are proposals only and require explicit user confirmation." },
       { role: "user", content: JSON.stringify({
         request,

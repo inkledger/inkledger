@@ -1,16 +1,19 @@
-// The local model behind idea suggestions (docs/work/ideas/triage.md R-2.8, D-2.4):
+// The local model provider (docs/work/ideas/triage.md R-2.8, D-2.4; docs/work/ai-layer.md):
 // Ollama at OLLAMA_URL, an address the admin chose, never one a user typed.
 // Plain fetch (R-0.3): the egress guard refuses private addresses, and this one
-// is meant to be on this machine or its network.
+// is meant to be on this machine or its network. Callers reach it through the
+// registry (api/ai/registry.ts), never directly.
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { z } from "zod";
-import { TRPCError } from "@trpc/server";
-import { t } from "@contracts/i18n";
-import { env } from "../lib/env";
-import { isPrivateAddress } from "../lib/security";
+import { env } from "../../lib/env";
+import { isPrivateAddress } from "../../lib/security";
+import { checkedAnswer } from "../structured";
+import { AiError, type AiMessage, type AiProvider, type AiToolCall, type AiToolDef, type AiWireMessage, type ChatOptions, type ChatPiece, type StreamOptions } from "../types";
 
-export type OllamaMessage = { role: "system" | "user"; content: string };
+export type OllamaMessage = AiMessage;
+/** Ollama's failures are the layer's (kept under the old name for its readers). */
+export { AiError as OllamaError };
 
 /** Why the model isn't offered, or null when it is. */
 export type OllamaRefusal = "unset" | "public" | "unresolved";
@@ -46,115 +49,47 @@ export async function ollamaRefusal(
   return local === null ? "unresolved" : local ? null : "public";
 }
 
-/** A model set up and allowed (R-2.8), else PRECONDITION_FAILED. */
-export async function assertModelOn(): Promise<void> {
-  if ((await ollamaRefusal()) !== null) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.ideas.llmOff") });
-}
-
-/** A fixed answer for tests: valid against the schema, or not. */
-const SIMULATED = {
-  title: "Estimate issues from my history",
-  problem: "Show how long an issue will likely take, from similar closed issues.",
-  acceptance: ["The issue page shows a range", "The range says how many issues it is based on"],
-  outOfScope: ["Team estimates"],
-  questions: ["Which statuses count as work?"],
-  split: ["Range on the issue page", "Accuracy in Reports"],
-  labels: ["estimates"],
-  estimateMinutes: 240,
-};
-
-export class OllamaError extends Error {
-  readonly kind: "bad" | "slow" | "unreachable";
-  constructor(kind: "bad" | "slow" | "unreachable", message: string) {
-    super(message);
-    this.kind = kind;
-  }
-}
-
 /**
  * One answer shaped by `schema` (sent as Ollama's `format`), validated before
  * it is returned; an invalid one is an error, never retried (D-2.4).
  */
-export async function chat<T>(
-  schema: z.ZodType<T>,
-  messages: OllamaMessage[],
-  o: {
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    /** Context window to ask for (tokens): the server default is small and cuts long inputs silently. */
-    numCtx?: number;
-    /** Most tokens to write back (a whole note, not a summary of it). */
-    numPredict?: number;
-    /** What the simulator answers for this call (OLLAMA_SIMULATOR): the idea suggestion otherwise. */
-    simulated?: unknown;
-  } = {}
-): Promise<T> {
-  let content: string;
-  if (env.ollamaSimulator) {
-    content = env.ollamaSimulator === "garbage" ? "{ not json" : JSON.stringify(o.simulated ?? SIMULATED);
-  } else {
-    if (!env.ollamaUrl) throw new OllamaError("unreachable", "OLLAMA_URL is not set");
-    const timeout = AbortSignal.timeout(o.timeoutMs ?? 90_000);
-    let res: Response;
-    try {
-      res = await fetch(`${env.ollamaUrl}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: env.ollamaModel,
-          messages,
-          format: z.toJSONSchema(schema),
-          stream: false,
-          think: false,
-          keep_alive: "5m",
-          options: { temperature: 0.2, ...(o.numCtx ? { num_ctx: o.numCtx } : {}), ...(o.numPredict ? { num_predict: o.numPredict } : {}) },
-        }),
-        redirect: "error",
-        signal: o.signal ? AbortSignal.any([timeout, o.signal]) : timeout,
-      });
-    } catch (e) {
-      if (timeout.aborted) throw new OllamaError("slow", "the model took too long");
-      throw new OllamaError("unreachable", String(e));
-    }
-    if (!res.ok) throw new OllamaError("unreachable", `Ollama answered ${res.status}`);
-    const body = (await res.json().catch(() => null)) as { message?: { content?: unknown } } | null;
-    content = typeof body?.message?.content === "string" ? body.message.content : "";
-  }
-  let parsed: unknown;
+export async function chat<T>(schema: z.ZodType<T>, messages: AiMessage[], o: ChatOptions = {}): Promise<T> {
+  if (!env.ollamaUrl) throw new AiError("unreachable", "OLLAMA_URL is not set");
+  const timeout = AbortSignal.timeout(o.timeoutMs ?? 90_000);
+  let res: Response;
   try {
-    parsed = JSON.parse(content);
-  } catch {
-    throw new OllamaError("bad", "the answer is not JSON");
-  }
-  const checked = schema.safeParse(parsed);
-  if (!checked.success) throw new OllamaError("bad", "the answer doesn't match the schema");
-  return checked.data;
-}
-
-/** A model's answer, its failures said in words (slow, unusable, unreachable). */
-export async function askModel<T>(ask: () => Promise<T>): Promise<T> {
-  try {
-    return await ask();
+    res = await fetch(`${env.ollamaUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: env.ollamaModel,
+        messages,
+        format: z.toJSONSchema(schema),
+        stream: false,
+        think: false,
+        keep_alive: "5m",
+        options: { temperature: 0.2, ...(o.numCtx ? { num_ctx: o.numCtx } : {}), ...(o.numPredict ? { num_predict: o.numPredict } : {}) },
+      }),
+      redirect: "error",
+      signal: o.signal ? AbortSignal.any([timeout, o.signal]) : timeout,
+    });
   } catch (e) {
-    if (!(e instanceof OllamaError)) throw e;
-    if (e.kind === "slow") throw new TRPCError({ code: "TIMEOUT", message: t("server.ideas.llmSlow") });
-    if (e.kind === "bad") throw new TRPCError({ code: "BAD_GATEWAY", message: t("server.ideas.llmBad") });
-    throw new TRPCError({ code: "BAD_GATEWAY", message: t("server.ideas.llmUnreachable") });
+    if (timeout.aborted) throw new AiError("slow", "the model took too long");
+    throw new AiError("unreachable", String(e));
   }
+  if (!res.ok) throw new AiError("unreachable", `Ollama answered ${res.status}`);
+  const body = (await res.json().catch(() => null)) as { message?: { content?: unknown } } | null;
+  const content = typeof body?.message?.content === "string" ? body.message.content : "";
+  return checkedAnswer(schema, content);
 }
-
 
 /** A tool the model asked for, as Ollama streams it (arguments an object, or JSON text). */
-export type OllamaToolCall = { name: string; arguments: Record<string, unknown> };
+export type OllamaToolCall = AiToolCall;
 /** A message of a conversation that may hold tool rounds (the Desk's chat, batch 4d). */
-export type OllamaWireMessage =
-  | { role: "system" | "user"; content: string }
-  | { role: "assistant"; content: string; tool_calls?: { function: OllamaToolCall }[] }
-  | { role: "tool"; content: string; tool_name: string };
+export type OllamaWireMessage = AiWireMessage;
 /** A tool offered to the model (Ollama's `tools`, OpenAI's function shape). */
-export type OllamaToolDef = { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } };
-/** A piece of a streamed answer: text, or the tools the model wants run. */
-export type ChatPiece = { text: string } | { toolCalls: OllamaToolCall[] };
+export type OllamaToolDef = AiToolDef;
+export type { ChatPiece };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -246,9 +181,9 @@ export async function* readOllamaPieces(body: AsyncIterable<Uint8Array> | Readab
     try {
       value = JSON.parse(line) as typeof value;
     } catch {
-      throw new OllamaError("bad", "a line of the answer is not JSON");
+      throw new AiError("bad", "a line of the answer is not JSON");
     }
-    if (typeof value.error === "string") throw new OllamaError("unreachable", value.error);
+    if (typeof value.error === "string") throw new AiError("unreachable", value.error);
     const content = typeof value.message?.content === "string" ? value.message.content : "";
     const calls = toolCallsOf(value.message?.tool_calls);
     const pieces: ChatPiece[] = [...(content ? [{ text: content }] : []), ...(calls.length ? [{ toolCalls: calls }] : [])];
@@ -272,7 +207,7 @@ export async function* readOllamaPieces(body: AsyncIterable<Uint8Array> | Readab
     yield* pieces;
     if (done) return;
   }
-  throw new OllamaError("unreachable", "the answer ended before the end");
+  throw new AiError("unreachable", "the answer ended before the end");
 }
 
 /** The text of a streamed /api/chat answer, piece by piece (tool calls left out). */
@@ -294,42 +229,15 @@ async function* chunksOf(stream: ReadableStream<Uint8Array>): AsyncGenerator<Uin
   }
 }
 
-/** The simulator's pace: a piece every few ms, so Stop can be tried (OLLAMA_SIMULATOR). */
-const SIMULATED_PIECE_MS = 40;
-
-type StreamOptions = {
-  timeoutMs?: number;
-  signal?: AbortSignal;
-  numCtx?: number;
-  numPredict?: number;
-  /** Tools the model may call; its answer may then be tool calls instead of text. */
-  tools?: OllamaToolDef[];
-  /** What the simulator answers (OLLAMA_SIMULATOR): text word by word, or tool calls. */
-  simulated?: string | OllamaToolCall[];
-};
-
 /**
  * An answer to a conversation, streamed as the model writes it (the Desk's chat, with
  * OLLAMA_CHAT_MODEL): text pieces, or the tools it wants run. `timeoutMs` bounds the
  * whole answer; `signal` stops it (the client went away).
  */
-export async function* streamChatPieces(messages: OllamaWireMessage[], o: StreamOptions = {}): AsyncGenerator<ChatPiece> {
+export async function* streamChatPieces(messages: AiWireMessage[], o: StreamOptions = {}): AsyncGenerator<ChatPiece> {
   const timeout = AbortSignal.timeout(o.timeoutMs ?? 180_000);
   const signal = o.signal ? AbortSignal.any([timeout, o.signal]) : timeout;
-  if (env.ollamaSimulator) {
-    if (Array.isArray(o.simulated)) {
-      await new Promise(resolve => setTimeout(resolve, SIMULATED_PIECE_MS));
-      if (!signal.aborted) yield { toolCalls: o.simulated };
-      return;
-    }
-    for (const piece of (o.simulated ?? "").match(/\S+\s*|\s+/g) ?? []) {
-      await new Promise(resolve => setTimeout(resolve, SIMULATED_PIECE_MS));
-      if (signal.aborted) return;
-      yield { text: piece };
-    }
-    return;
-  }
-  if (!env.ollamaUrl) throw new OllamaError("unreachable", "OLLAMA_URL is not set");
+  if (!env.ollamaUrl) throw new AiError("unreachable", "OLLAMA_URL is not set");
   let res: Response;
   try {
     res = await fetch(`${env.ollamaUrl}/api/chat`, {
@@ -348,16 +256,16 @@ export async function* streamChatPieces(messages: OllamaWireMessage[], o: Stream
       signal,
     });
   } catch (e) {
-    if (timeout.aborted) throw new OllamaError("slow", "the model took too long");
-    throw new OllamaError("unreachable", String(e));
+    if (timeout.aborted) throw new AiError("slow", "the model took too long");
+    throw new AiError("unreachable", String(e));
   }
-  if (!res.ok || !res.body) throw new OllamaError("unreachable", `Ollama answered ${res.status}`);
+  if (!res.ok || !res.body) throw new AiError("unreachable", `Ollama answered ${res.status}`);
   try {
     yield* readOllamaPieces(res.body);
   } catch (e) {
-    if (timeout.aborted) throw new OllamaError("slow", "the model took too long");
+    if (timeout.aborted) throw new AiError("slow", "the model took too long");
     if (signal.aborted) return;
-    throw e instanceof OllamaError ? e : new OllamaError("unreachable", String(e));
+    throw e instanceof AiError ? e : new AiError("unreachable", String(e));
   }
 }
 
@@ -369,10 +277,9 @@ const UNKNOWN_MS = 30_000;
 /**
  * Whether the chat model (OLLAMA_CHAT_MODEL) can call tools: Ollama's /api/show lists
  * `tools` among its capabilities. Unreachable or unknown: no (the chat then sends
- * extracts instead), asked again a little later. The simulator can (`notools`: can't).
+ * extracts instead), asked again a little later.
  */
 export async function chatModelTools(): Promise<boolean> {
-  if (env.ollamaSimulator) return env.ollamaSimulator !== "notools";
   if (!env.ollamaUrl) return false;
   const key = `${env.ollamaUrl} ${env.ollamaChatModel}`;
   const known = toolSupport.get(key);
@@ -396,3 +303,14 @@ export async function chatModelTools(): Promise<boolean> {
   toolSupport.set(key, { tools, until: Date.now() + (ok ? KNOWN_MS : UNKNOWN_MS) });
   return tools;
 }
+
+/** Ollama as a provider of the AI layer: OLLAMA_MODEL for structured answers, OLLAMA_CHAT_MODEL for the chat. */
+export const ollamaProvider: AiProvider = {
+  id: "ollama",
+  get model() {
+    return env.ollamaModel;
+  },
+  chat,
+  streamChat: streamChatPieces,
+  tools: chatModelTools,
+};

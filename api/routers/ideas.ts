@@ -25,9 +25,8 @@ import { issueAt } from "../queries/issueAt";
 import { TRASH_DAYS } from "../queries/trash";
 import { issueKeyInput } from "../lib/inputs";
 import { agentCopy } from "../issues/agentCopy";
-import { askModel, assertModelOn, chat, ollamaRefusal } from "../ai/ollama";
+import { aiRefusal, askAi, providerFor, requireAi } from "../ai/registry";
 import { ideaPrompt } from "../ai/prompts/idea";
-import { env } from "../lib/env";
 import { currentLocale } from "@contracts/i18n/core";
 import { withSharedIdeaFiles } from "../ideaFiles";
 import { fromMarkdown } from "../providers/core/richtext";
@@ -371,15 +370,15 @@ export const ideasRouter = createRouter({
 
   /** Whether "Suggest" is offered (R-2.8): a local model configured, on a local address unless allowed. */
   llm: protectedProcedure.query(async () => {
-    const available = (await ollamaRefusal()) === null;
-    return { available, model: available ? (env.ollamaSimulator ? "simulator" : env.ollamaModel) : null };
+    const available = (await aiRefusal("idea")) === null;
+    return { available, model: available ? providerFor("idea").model : null };
   }),
 
   /** What the local model suggests for the idea (R-2.8): nothing is saved here, each field is used by hand. */
   suggest: protectedProcedure.input(z.object({ id })).query(async ({ ctx, input, signal }) => {
     const idea = await ownIdea(ctx.user.id, input.id);
-    await assertModelOn();
-    return askModel(() => chat(ideaSuggestionSchema, ideaPrompt(idea, currentLocale()), { timeoutMs: 90_000, signal }));
+    const ai = await requireAi("idea");
+    return askAi(() => ai.chat(ideaSuggestionSchema, ideaPrompt(idea, currentLocale()), { timeoutMs: 90_000, signal }));
   }),
 
   /** A mail link asking its open questions (R-2.6): the user's mail program sends it, if they want. */
