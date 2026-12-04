@@ -2,7 +2,7 @@
 // description, comments, attachments as signed links through this app. Shared by
 // issues.copyForAgent and the triage prompt (ideas.handoff).
 import { TRPCError } from "@trpc/server";
-import { issues, type User } from "@db/schema";
+import { issues, type Connection, type User } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { issueMarkdown, type IssueCopyComments } from "@contracts/issueCopy";
 import { mapUrls, type RichDoc } from "@contracts/richtext";
@@ -20,27 +20,49 @@ import { callMeta } from "../lib/callMeta";
 
 export type AgentCopy = { markdown: string; expiresAt: Date };
 
+/** What the copy's header names, and the issue's reference on its tracker. */
+type Head = { key: string; remoteId: string; summary: string; status: string; issueType: string; url: string };
+
+const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFound") });
+
 /**
- * The issue's Markdown with links valid `minutes` (the user's default when
- * absent), absolute on `origin`. NOT_FOUND when the issue isn't the user's.
+ * The issue as the catalogue has it, else read live from its tracker with the
+ * user's own connection, as the issue page shows one not in the catalogue
+ * (issues.get): nothing is imported. NOT_FOUND when the tracker doesn't have it.
  */
-export async function agentCopy(
-  user: User,
-  key: string,
-  o: { connectionId?: number; minutes?: number; origin: string; depth?: number },
-): Promise<AgentCopy> {
-  const conn = await issueConnection(user.id, key, o.connectionId);
-  const b = boundTracker(conn);
+async function headOf(user: User, conn: Connection, b: NonNullable<ReturnType<typeof boundTracker>>, key: string): Promise<Head> {
   const [row] = await getDb()
     .select({ remoteId: issues.remoteId, summary: issues.summary, status: issues.status, issueType: issues.issueType, url: issues.url })
     .from(issues)
     .where(issueAt(user.id, conn.id, key))
     .limit(1);
-  if (!b || !row) throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFound") });
+  if (row) return { key, remoteId: row.remoteId ?? key, summary: row.summary, status: row.status, issueType: row.issueType, url: row.url };
+  const hit = await providerCall(() => b.findIssue(callMeta(), { key }));
+  if (hit.kind !== "found") throw notFound();
+  const i = hit.issue;
+  return { key: i.key, remoteId: i.remoteId, summary: i.title, status: i.status.name, issueType: i.type.name, url: i.url };
+}
+
+/**
+ * The issue's Markdown with links valid `minutes` (the user's default when
+ * absent), absolute on `origin`: one of the catalogue, or one only on its
+ * tracker. NOT_FOUND when the connection isn't the user's or the issue isn't there.
+ */
+export async function agentCopy(
+  user: User,
+  issueKey: string,
+  o: { connectionId?: number; minutes?: number; origin: string; depth?: number },
+): Promise<AgentCopy> {
+  const conn = await issueConnection(user.id, issueKey, o.connectionId);
+  const b = boundTracker(conn);
+  if (!b) throw notFound();
+  const head = await headOf(user, conn, b, issueKey);
+  // The tracker's own key (an issue read live may be named in another case).
+  const key = head.key;
   const prefs = await getSettings(user.id);
   const now = Date.now();
   const exp = now + (o.minutes ?? prefs.shareLinkMinutes) * 60_000;
-  const ref = { remoteId: row.remoteId ?? key, key };
+  const ref = { remoteId: head.remoteId, key };
   const body = b.description ? await providerCall(() => b.description!(callMeta(), ref)) : null;
   const link = (a: string, k?: string, m?: string) =>
     `${o.origin}/api/shared/${signShare({ u: user.id, c: conn.id, a, iat: now, exp, g: prefs.shareLinkGeneration, ...(k ? { k } : {}), ...(m ? { m } : {}) })}`;
@@ -69,6 +91,6 @@ export async function agentCopy(
   const comments: IssueCopyComments = remoteComments
     ? chronological.map((c, i) => ({ author: c.author.name || "—", created: c.createdAt, doc: commentDocs[i] }))
     : "unavailable";
-  const markdown = issueMarkdown({ key, title: row.summary, url: row.url, status: row.status, type: row.issueType || null }, doc, attachments, o.depth, comments);
+  const markdown = issueMarkdown({ key, title: head.summary, url: head.url, status: head.status, type: head.issueType || null }, doc, attachments, o.depth, comments);
   return { markdown, expiresAt: new Date(exp) };
 }
