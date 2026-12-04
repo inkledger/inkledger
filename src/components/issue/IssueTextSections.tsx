@@ -14,11 +14,14 @@ import { IssueMails } from "@/components/mail/IssueMails";
 import { TodoList } from "@/components/todo/TodoList";
 import { LazySection } from "@/components/issue/LazySection";
 import { IssueChatSection } from "@/components/chat/IssueChat";
+import { lazyPart } from "@/components/app/lazyPart";
+import { useAiAllowed } from "@/hooks/useAi";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
 import { t } from "@/i18n";
 
 /**
- * The issue's text: description, the issues it is tied to, comments, then TODOs, private and linked notes and mails.
+ * The issue's text: description, the issues it is tied to, comments, its AI planning (only when there is
+ * some), then TODOs, private and linked notes and mails.
  * `lazy` (a pane) mounts the mails and comments once they near the screen; `idScope`
  * keeps the composers' ids unique where the same key could be shown twice; `chat` off leaves the
  * Chat section out (the issue shown beside its own chat).
@@ -61,6 +64,7 @@ export function IssueTextSections({
             />
           </PanelSection>
         </LazySection>
+        {i.connectionId && <AiPlanning issueKey={i.key} connectionId={i.connectionId} lazy={lazy} />}
         {chat && i.connectionId && (
           <LazySection lazy={lazy}>
             <PanelSection title={t("pages.chat.section")} className="border-b">
@@ -70,6 +74,24 @@ export function IssueTextSections({
         )}
         <YourWork issue={i} idScope={idScope} />
     </div>
+  );
+}
+
+/** The issue's AI planning: its code only once there is something to show (docs/work/ai-layer.md §8). */
+const AiPlanningSection = lazyPart(() => import("@/components/issue/AiPlanningSection").then(m => m.default));
+
+/**
+ * Draws nothing (no title, no room kept) unless the account may plan issues and the issue has a
+ * scope, an analysis or a run: asked only then, so a page without AI is the page it always was.
+ */
+function AiPlanning({ issueKey, connectionId, lazy }: { issueKey: string; connectionId: number; lazy: boolean }) {
+  const allowed = useAiAllowed("planning");
+  const state = trpc.aiPlanning.get.useQuery({ issueKey, connectionId }, { enabled: allowed, retry: false }).data;
+  if (!allowed || !state?.allowed || !(state.scoped || state.current || state.active)) return null;
+  return (
+    <LazySection lazy={lazy}>
+      <AiPlanningSection issueKey={issueKey} connectionId={connectionId} />
+    </LazySection>
   );
 }
 

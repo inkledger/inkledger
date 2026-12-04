@@ -1,0 +1,47 @@
+// Issue planning for the visual sweep and the geometry scan (docs/work/ai-layer.md §8): a scope for the
+// LONG project with long paths and house rules, a plan on LONG-1000 (its second version, long texts in
+// every part) and a run on LONG-1001 that ended without a plan, so the issue section and Settings › AI's
+// scopes and runs are drawn with dense content. No run under way: it would keep the page busy.
+const BASE = "https://jira.example.it";
+
+const PLAN = {
+  summary:
+    "Ricalcolare le giacenze negative con il nuovo calcolo dei lotti e una riconciliazione notturna che confronta i movimenti del magazzino con quelli della contabilità, senza toccare le API pubbliche esistenti.",
+  feasibility: { verdict: "risky", why: "Il calcolo dei lotti tocca tre servizi e la riconciliazione notturna gira sullo stesso database della produzione: serve una finestra di manutenzione concordata." },
+  limits: ["I lotti chiusi prima della migrazione del 2024 non hanno lo storico dei movimenti e restano fuori dal ricalcolo.", "La riconciliazione non copre i magazzini esterni collegati via EDI."],
+  regressions: [
+    { area: "Servizio di magazzino e sincronizzazione notturna dei lotti con la contabilità generale", risk: "Il ricalcolo può bloccare le tabelle dei movimenti durante l'orario di lavoro e rallentare le spedizioni.", likelihood: "high", mitigation: "Eseguirlo a blocchi di mille lotti con un limite di tempo per blocco e un interruttore per fermarlo." },
+    { area: "Report delle giacenze", risk: "I totali cambiano per i lotti ricalcolati.", likelihood: "medium", mitigation: "Mostrare nel report la data dell'ultimo ricalcolo." },
+  ],
+  steps: [
+    { title: "Aggiungere il calcolo dei lotti con lo storico dei movimenti", files: ["services/warehouse/src/main/java/it/example/warehouse/lots/LotBalanceCalculator.java", "services/warehouse/src/main/resources/db/migration/V42__lot_balance_history.sql"] },
+    { title: "Riconciliazione notturna", files: ["jobs/reconciliation/nightly.ts"] },
+  ],
+  testsToAdd: ["Un lotto con movimenti in due magazzini diversi nello stesso giorno dà la stessa giacenza del calcolo manuale."],
+  openQuestions: ["La finestra di manutenzione notturna è la stessa per tutti i magazzini o cambia per quelli esteri?"],
+  filesRead: ["services/warehouse/src/main/java/it/example/warehouse/lots/LotRepository.java", "jobs/reconciliation/README.md"],
+  confidence: "medium",
+};
+
+export async function seedAiPlanning(db) {
+  const now = Date.now();
+  const [scope] = await db.q(
+    "INSERT INTO ai_project_scopes (tracker_type, tracker_base, project_key, deny_globs, addendum, linked_projects, created_by, updated_by, created_at, updated_at) VALUES ('jira', ?, 'LONG', ?, ?, '[]', 1, 1, ?, ?) RETURNING id",
+    BASE,
+    JSON.stringify(["services/warehouse/src/main/resources/secrets/**", "**/*.p12", "config/production/**/credentials*.yml"]),
+    "Non toccare le API pubbliche; ogni migrazione del database deve poter tornare indietro.",
+    now,
+    now,
+  );
+  const run = (key, title, status, version, at, extra = {}) =>
+    db.q(
+      `INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, attempts,
+         playbook_version, provider, model, scope_id, result, error_code, version, created_at, started_at, finished_at)
+       VALUES ('jira', ?, ?, ?, ?, 'LONG', 1, 1, ?, 'localClaude', ?, 1, 1, 'claudeCode', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      BASE, key, key, title, extra.trigger ?? "manual", status, extra.model ?? null, scope.id, extra.result ?? null, extra.error ?? null, version, at, at, at + 60_000,
+    );
+  const title = "Aggiornare la sezione giacenze negative con il nuovo calcolo dei lotti e la riconciliazione notturna";
+  await run("LONG-1000", title, "done", 1, now - 9 * 86_400_000, { model: "claude-opus", result: JSON.stringify(PLAN) });
+  await run("LONG-1000", title, "done", 2, now - 86_400_000, { model: "claude-opus", trigger: "assigned", result: JSON.stringify(PLAN) });
+  await run("LONG-1001", "REST righe multiple per lotto", "failed", 1, now - 3_600_000, { error: "rootsUnavailable" });
+}

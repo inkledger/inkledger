@@ -6,8 +6,8 @@
 - [x] 0. Progress file (this document)
 - [x] 1. Provider layer (branch `feat/ai-layer`)
 - [x] 2. Gate (useAi, policies, kill switch, client gating)
-- [ ] 3. Planning core
-- [ ] 4. Local mode (first real use)
+- [x] 3. Planning core (3a server 4f08d443, 3b client)
+- [ ] 4. Local mode (first real use) — in progress: Rust side, server claim/renew/complete done
 - [ ] 5. Claude API, keys, budgets
 - [ ] 6. Runner
 - [ ] 7. Data sources
@@ -30,6 +30,14 @@
 | `pnpm check` → `pnpm parity:update` (Settings › AI also for manageUsers-only admins) | batch 2 final | ok |
 | `pnpm lint && pnpm test && pnpm build && pnpm test:smoke` | batch 2 final | ok, 410 files / 5070 tests; first load 856.8 / 266.3 KiB |
 | `PROVIDERS_READ_ONLY=1 node --test` ai-gate, desk-chat, visual-sweep | batch 2 final | 11/11 ok |
+| `pnpm check` → `pnpm parity:update` (i18n keys only) | batch 3b | ok |
+| `pnpm lint`; vitest src/hooks, src/components, api/parity, contracts/i18n | batch 3b | ok; 40 files / 159 tests |
+| `pnpm build && pnpm test:smoke` | batch 3b | ok (first load 857.0 / 266.3 KiB) |
+| `PROVIDERS_READ_ONLY=1 node --test` ai-planning, ai-gate, a11y (+ `E2E_CPU_THROTTLE=4` ai-planning) | batch 3b | 7/7, 2/2 ok |
+| e2e issue-copy, issue-hotkeys, issue-links, issue-chat, issue-log-end, issue-log-timer, linked-issues, manage-issue, page-errors | batch 3b | 34/34 ok |
+| visual sweep + geometry (CI=true) and scratch sweep of the new pages (6 looks × 2 densities × 4 widths), scratch axe | batch 3b | no findings after two fixes (sweep action, button names) |
+| `cargo test --lib`, `cargo clippy --all-targets`, `cargo fmt --check` | batch 4 Rust | 64 tests ok, 0 warnings |
+| `vitest run api/ai/planning` | batch 4 server | 3 files / 23 tests ok |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
@@ -50,8 +58,17 @@
 - Worker: server pay modes only (simulator now; org/personal from batches 5–6), `FOR UPDATE SKIP LOCKED`, event-driven `kick()`, one timer to the earliest `next_attempt_at` (no polling), injected clock; started by boot only; tests call `drainPlanning()`.
 - Visibility = the viewer holds useAi and the issue is in their own catalogue on a live connection to the same tracker; live event `analysis` fans out from the catalogue (no tracker reads).
 
+## Batch 4 smoke findings (Claude Code 2.1.336, macOS, 2026-12-04)
+Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-tauri/src/ai_local/fixtures/` (no account data, paths as /work).
+- **Env**: PATH, HOME, LANG, TMPDIR alone → "Not logged in" (keychain lookup). USER and LOGNAME are required on macOS. Windows equivalents (USERNAME, USERPROFILE, APPDATA, LOCALAPPDATA, SystemRoot) kept by name, **unverified** until a Windows smoke.
+- **Denies**: `--restricted` ignores user/project/local settings, so a `.claude/settings.json` in the run dir does nothing (the run read `.env`). Final argv: `--restricted --settings <run>/settings.json`, no `--setting-sources`. Rules `Read|Grep|Glob(//<abs root>/<glob>)` with `**/.env`, `**/*.pem`, `**/secrets/**` match at root and nested depth; a symlink to a denied file, `.ENV` (case-insensitive FS) and `a/../.env` are refused too. Grep and Glob silently leave denied files out of their results.
+- `--restricted` confines file tools to cwd + `--add-dir`: outside paths refused before any read. `--max-turns` accepted (not in --help). The user's ~/.claude/CLAUDE.md does not reach the run.
+- **Failure signal**: not logged in exits 1 with `subtype:"success"`, `is_error:true`, `api_error:"no_credential"` → key on `is_error`/`api_error`, never `subtype`; `no_credential` → error code `noLogin` (actionable: run `claude` once and sign in).
+- **Stream**: many `system` lines with other subtypes (`permission_denied`, `thinking_tokens`); the tools check applies to `subtype:"init"` only (tools exactly Glob, Grep, Read, StructuredOutput; `mcp_servers` empty). `tool_result` lines can arrive out of order → pair by id. Read result: `tool_use_result.file.filePath`; Grep: `filenames` or `content` lines `path:line:text`; Glob: `filenames`; errors: `is_error:true`. Final `result` line: `structured_output`, `usage`, `permission_denials`, `num_turns`.
+- **Kill on a denied read is detection, not prevention** (content may already be in the next request): the rendered deny rules are the guard; the observer is the second check, and the server re-checks observed paths.
+
 ## Blockers and next step
-- Batch 3a (server) in progress, then 3b (client: issue section, Settings › AI scopes and runs).
+- Batch 4: router procedures claim/renew/complete (+ `stop` for manageServer without useAi, found by the 3b review), PLANNING_ERRORS += noLogin, cliOutdated, unassigned (texts), denyGlob validation = `isSafeDenyGlob`, `useLocalClaims` hook (events only), Settings › Repository desktop status + consent, then the gate and a real local run on dev :3000.
 
 ---
 

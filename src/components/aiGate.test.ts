@@ -106,10 +106,23 @@ describe("Settings › AI", () => {
     const html = renderToString(createElement(AiSection));
     expect(html).toContain("Note tidy — local model");
     expect(html).toContain("Desk chat — not enabled: ask an administrator");
-    expect(html).toContain("Issue planning — not available yet");
+    expect(html).toContain("Issue planning — not enabled: ask an administrator");
+    expect(html).toContain("AI in the issue chat — not available yet");
     // Not an administrator: neither the server's switch nor the policies.
     expect(html).not.toContain("AI on this server");
     expect(html).not.toContain("Policies");
+    expect(html).not.toContain("Issue planning scopes");
+  });
+
+  it("issue planning in words: run by the simulator, or waiting for the desktop app", () => {
+    permissions = ["useAi"];
+    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none" } };
+    queries["ai.status"] = { data: status({ planning: { payMode: "simulator", provider: "simulator", leavesNetwork: false } }) };
+    expect(renderToString(createElement(AiSection))).toContain("Issue planning — simulator (tests)");
+    queries["ai.status"] = { data: status({ planning: { payMode: "localClaude", provider: "claudeCode", leavesNetwork: true } }) };
+    expect(renderToString(createElement(AiSection))).toContain("Issue planning — with your own Claude Code on this computer (desktop app); the issue and its code are read by Claude (Anthropic)");
+    queries["ai.status"] = { data: status({ planning: { refusal: "noDesktop" } }) };
+    expect(renderToString(createElement(AiSection))).toContain("Issue planning — needs the desktop app with Claude Code: not seen yet");
   });
 
   it("an administrator without useAi: the switch and the local model, no My AI", () => {
@@ -122,5 +135,7 @@ describe("Settings › AI", () => {
     expect(html).toContain("Local model (Ollama)");
     expect(html).toContain("No address is set.");
     expect(html).not.toContain("My AI");
+    expect(html).toContain("Issue planning scopes");
+    expect(html).toContain("Issue planning runs");
   });
 });

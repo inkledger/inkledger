@@ -9,6 +9,7 @@ import { useAiStatus } from "@/hooks/useAi";
 import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
+import { PlanningRuns, PlanningScopes } from "@/components/settings/sections/AiPlanning";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { FormError } from "@/components/auth/AuthShell";
 import { ListRow } from "@/components/app/ListRow";
@@ -41,15 +42,17 @@ type Person = Outputs["users"]["list"][number];
 /** The pay modes that run in this version: the others can be granted now and work once their batch lands. */
 const OPERATIONAL: readonly PolicyPayMode[] = ["localModel"];
 
-/** Issue planning and the chat agent have no provider in this version: "not available yet", not a fault. */
-const LATER: readonly AiFeature[] = ["planning", "chatAgent"];
+/** The chat agent has no provider in this version: "not available yet", not a fault. */
+const LATER: readonly AiFeature[] = ["chatAgent"];
 
 /** What a feature runs on for the caller now, in words, or why not with the next step. */
 function featureState(feature: AiFeature, state: AiFeatureStatus | undefined): string {
   if (!state) return t("settings.ai.unknown");
-  if ("payMode" in state) return t(`settings.ai.via.${state.payMode}`);
+  // Issue planning says where it runs and who reads the issue then (Claude, outside this network).
+  if ("payMode" in state) return feature === "planning" ? t(`settings.ai.planningVia.${state.payMode}`) : t(`settings.ai.via.${state.payMode}`);
   // Nothing serves them in this version: asking an administrator wouldn't help.
   if (LATER.includes(feature)) return t("settings.ai.notYet");
+  if (feature === "planning" && (state.refusal === "noDesktop" || state.refusal === "noProvider")) return t(`settings.ai.planningRefusal.${state.refusal}`);
   return t(`settings.ai.refusal.${state.refusal}`);
 }
 
@@ -67,14 +70,20 @@ function useRefreshAi() {
     ]);
 }
 
-/** Settings › AI: the caller's own AI, the server's switch and local model (manageServer), the policies (manageUsers). */
+/**
+ * Settings › AI: the caller's own AI, the server's switch and local model (manageServer), the policies
+ * (manageUsers), where issue planning runs and its runs (manageServer).
+ */
 export default function AiSection() {
   const permissions = useAuth().user?.permissions ?? [];
+  const server = permissions.includes("manageServer");
   return (
     <>
       {permissions.includes("useAi") && <MyAi />}
-      {permissions.includes("manageServer") && <ServerAi />}
+      {server && <ServerAi />}
       {permissions.includes("manageUsers") && <Policies />}
+      {server && <PlanningScopes />}
+      {server && <PlanningRuns />}
     </>
   );
 }

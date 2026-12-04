@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { start } from "./harness.mjs";
 import { seedDense } from "./fixtures/dense.mjs";
+import { seedAiPlanning } from "./fixtures/aiPlanning.mjs";
 import { storeFixture } from "./fixtures/store.mjs";
 import { LOOKS, lookName } from "./visual-sweep.mjs";
 import { PAGES, scanPage } from "./geometry.mjs";
@@ -30,6 +31,7 @@ for (const { look, densities } of MATRIX) {
     const app = await start({
       seed: async db => {
         await seedDense(db);
+        await seedAiPlanning(db);
         await store.seed(db);
         await db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(desk));
       },

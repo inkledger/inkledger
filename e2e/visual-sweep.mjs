@@ -43,6 +43,20 @@ export const PAGES = [
   ["feedback-detail", "/feedback/1?scope=all"],
   ["dialog-feedback", "/", async page => { await page.keyboard.press(`${MOD}+k`); await page.locator('[role="dialog"]').first().waitFor(); await page.keyboard.type("Invia feedback"); await page.keyboard.press("Enter"); await page.getByRole("dialog", { name: /^(Invia feedback|Send feedback)$/ }).waitFor(); }],
   ...SETTINGS.map(s => [`settings-${s}`, `/settings/${s}`]),
+  // Issue planning (e2e/fixtures/aiPlanning.mjs): the issue's section with every part open, Settings › AI's scopes and runs, a scope's dialog.
+  ["issue-ai-planning", "/issues/LONG-1000", async page => {
+    const section = page.getByRole("region", { name: /^(Pianificazione AI|AI planning)$/ });
+    await section.scrollIntoViewIfNeeded();
+    // Each one opened leaves the closed ones: always the first of those left.
+    const folded = section.locator('button[aria-expanded="false"]');
+    for (let n = await folded.count(); n > 0; n--) await folded.first().click();
+    await section.scrollIntoViewIfNeeded();
+    // The pointer off the last fold it opened: a hovered row is drawn filled, not as it rests.
+    await page.mouse.move(0, 0);
+  }],
+  ["settings-ai-scopes", "/settings/ai", async page => { await page.locator("#ai-scopes").scrollIntoViewIfNeeded(); }],
+  ["settings-ai-runs", "/settings/ai", async page => { await page.locator("#ai-runs").scrollIntoViewIfNeeded(); }],
+  ["dialog-ai-scope", "/settings/ai", async page => { await page.locator("#ai-scopes").getByRole("button", { name: /^(Modifica la pianificazione di|Edit issue planning of) / }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["settings-store-compact", "/settings/store", async page => { await page.getByRole("radio", { name: /^(Compatte|Compact)$/ }).click(); }],
   ["settings-store-sheet", "/settings/store", async page => { await page.locator('[data-store-item="tune"]').getByRole("button", { name: /^(Dettagli|Details)/ }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
 ];
