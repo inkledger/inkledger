@@ -2362,10 +2362,15 @@ export const chatThreads = pgTable(
     lastMessageAt: ms("last_message_at")
       .notNull()
       .$defaultFn(() => new Date()),
+    /** Since when the AI takes part in it (docs/work/ai-layer.md §8b); null: it doesn't */
+    aiSince: ms("ai_since"),
+    /** The member whose code and AI settings the AI works with (the "code host"); null once they are gone */
+    aiHostId: integer("ai_host_id").references(() => users.id, { onDelete: "set null" }),
   },
   (t) => [
     uniqueIndex("uq_chat_threads_uid").on(t.uid),
     index("idx_chat_threads_issue").on(t.trackerType, t.trackerBase, t.issueRemoteId),
+    index("idx_chat_threads_ai_host").on(t.aiHostId),
     check("chat_threads_state", sql`${t.state} IN ('open', 'resolved')`),
   ],
 );
@@ -2426,6 +2431,12 @@ export const chatMessages = pgTable(
     clientNonce: text("client_nonce"),
     /** The tracker comment it was published as */
     jiraCommentId: text("jira_comment_id"),
+    /** "person", or "ai": a line the AI wrote (no author) */
+    authorKind: text("author_kind").notNull().default("person"),
+    /** What an AI line says (contracts/chat.ts ChatAiLine as JSON) */
+    aiLine: text("ai_line"),
+    /** The AI turn this line answers: one line per turn */
+    aiRunId: integer("ai_run_id").references((): AnyPgColumn => aiAnalyses.id, { onDelete: "set null" }),
     editedAt: ms("edited_at"),
     /** Removed by its writer: the line stays (replies point at it), its words and files go */
     deletedAt: ms("deleted_at"),
@@ -2437,7 +2448,9 @@ export const chatMessages = pgTable(
     index("idx_chat_messages_thread").on(t.threadId, t.id),
     index("idx_chat_messages_reply_to").on(t.replyToId),
     uniqueIndex("uq_chat_messages_nonce").on(t.authorId, t.clientNonce),
+    uniqueIndex("uq_chat_messages_ai_run").on(t.aiRunId),
     check("chat_messages_kind", sql`${t.kind} IN ('text', 'system')`),
+    check("chat_messages_author_kind", sql`${t.authorKind} IN ('person', 'ai')`),
     check("chat_messages_body", sql`length(${t.body}) <= 10000`),
   ],
 );
@@ -3152,6 +3165,9 @@ export const aiAnalyses = pgTable(
     publishedCommentId: text("published_comment_id"),
     publishedBy: integer("published_by").references(() => users.id, { onDelete: "set null" }),
     publishedAt: ms("published_at"),
+    /** A chat turn's thread (trigger "chat") and the message that asked for it */
+    chatThreadId: integer("chat_thread_id").references((): AnyPgColumn => chatThreads.id, { onDelete: "set null" }),
+    chatMessageId: integer("chat_message_id").references((): AnyPgColumn => chatMessages.id, { onDelete: "set null" }),
     createdAt: ms("created_at")
       .notNull()
       .$defaultFn(() => new Date()),
@@ -3170,6 +3186,8 @@ export const aiAnalyses = pgTable(
     index("idx_ai_analyses_parent").on(t.parentId),
     index("idx_ai_analyses_published_by").on(t.publishedBy),
     index("idx_ai_analyses_org_key").on(t.orgKeyId),
+    index("idx_ai_analyses_chat_thread").on(t.chatThreadId, t.createdAt),
+    index("idx_ai_analyses_chat_message").on(t.chatMessageId),
   ],
 );
 

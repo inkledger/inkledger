@@ -68,8 +68,6 @@ export function resolveAi(feature: AiFeature, person: AiPerson, state: AiState):
   // 3. The policy.
   const modes = grantedModes(person.policy, feature);
   if (modes.length === 0) return refused("notAllowed");
-  // The chat agent: no provider before batch 9.
-  if (feature === "chatAgent") return refused("noProvider");
   // 4. The simulator (tests, demos) stands in for every provider.
   if (state.simulator) return { ok: true, payMode: "simulator", provider: "simulator" };
   if (!local) return planningMode(modes, person, state);

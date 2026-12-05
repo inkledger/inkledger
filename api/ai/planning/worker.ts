@@ -16,8 +16,9 @@ import { aiEnabled } from "../settings";
 import { resolutionFor } from "../registry";
 import { SIMULATED_PLAN, simulatorProvider } from "../providers/simulator";
 import { AiError, type AiMessage, type AiProvider } from "../types";
-import { planningMessages } from "./prompt";
-import { planningResultSchema } from "./schema";
+import { planningMessages, type ChatTurnInput } from "./prompt";
+import { featureOf, resultSchemaFor } from "./schema";
+import { chatTurnInput } from "./chatTurn";
 import { releaseReservation, runOnRunner } from "./serverRun";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
 
@@ -82,15 +83,19 @@ async function retryOrFail(run: AiAnalysis, code: string, now: number): Promise<
   if (back) await tellViewers(back);
 }
 
-/** One structured answer, with one repair when the first doesn't fit the schema. */
-async function plan(provider: AiProvider, messages: AiMessage[], signal: AbortSignal) {
-  const o = { signal, timeoutMs: RUN_TIMEOUT_MS, numCtx: 32_768, numPredict: 4_096, simulated: SIMULATED_PLAN };
+/** The simulator's chat reply (tests, demos). */
+export const SIMULATED_REPLY = "The range can be computed from the closed issues the plan names; nothing in the chat changes the plan.";
+
+/** One structured answer, with one repair when the first doesn't fit the schema (a chat turn's carries its reply). */
+async function plan(provider: AiProvider, messages: AiMessage[], signal: AbortSignal, trigger: string) {
+  const schema = resultSchemaFor(trigger);
+  const o = { signal, timeoutMs: RUN_TIMEOUT_MS, numCtx: 32_768, numPredict: 4_096, simulated: trigger === "chat" ? { ...SIMULATED_PLAN, reply: SIMULATED_REPLY } : SIMULATED_PLAN };
   try {
-    return await provider.chat(planningResultSchema, messages, o);
+    return await provider.chat(schema, messages, o);
   } catch (e) {
     if (!(e instanceof AiError) || e.kind !== "bad") throw e;
-    const repair: AiMessage = { role: "user", content: `Your answer did not match the schema (${e.message.slice(0, 300)}). Answer again with the plan only, as JSON matching the schema.` };
-    return provider.chat(planningResultSchema, [...messages, repair], o);
+    const repair: AiMessage = { role: "user", content: `Your answer did not match the schema (${e.message.slice(0, 300)}). Answer again with JSON matching the schema only.` };
+    return provider.chat(schema, [...messages, repair], o);
   }
 }
 
@@ -120,7 +125,7 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
   const gen = { generation: run.generation };
   const user = await requesterOf(run);
   if (!user || !holds(user, "useAi")) return void (await finish(run, "failed", "requesterGone", { ...gen, now: o.now() }));
-  const r = await resolutionFor(user, "planning");
+  const r = await resolutionFor(user, featureOf(run));
   if (!r.ok) return void (await finish(run, "failed", r.refusal, { ...gen, now: o.now() }));
   if (r.payMode !== run.payMode) {
     // The requester's policy changed: the run waits again, paid the new way (a desktop's, maybe).
@@ -157,7 +162,14 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     }
   }
   const [scope] = run.scopeId === null ? [] : await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, run.scopeId)).limit(1);
-  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: localeOf(run), now: o.now, signal: o.signal, retryOrFail });
+  // A chat turn reads its thread now; gone, or the AI out of it, the turn has nothing to answer.
+  let chat: ChatTurnInput | undefined;
+  if (run.trigger === "chat") {
+    const input = await chatTurnInput(run);
+    if (!input) return void (await finish(run, "cancelled", "chatGone", { ...gen, now: o.now() }));
+    chat = input;
+  }
+  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: localeOf(run), chat, now: o.now, signal: o.signal, retryOrFail });
   const messages = planningMessages({
     issue: copy.markdown,
     deny: parseStringList(run.denyGlobs),
@@ -165,12 +177,13 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     linkedProjects: scope ? parseStringList(scope.linkedProjects) : [],
     roots: [],
     locale: localeOf(run),
+    chat,
   });
   const timeout = AbortSignal.timeout(RUN_TIMEOUT_MS);
   const signal = o.signal ? AbortSignal.any([timeout, o.signal]) : timeout;
   let result;
   try {
-    result = await plan(provider, messages, signal);
+    result = await plan(provider, messages, signal, run.trigger);
   } catch (e) {
     if (o.signal?.aborted) return; // shutting down: requeued by stopPlanningWorker
     if (!(e instanceof AiError)) throw e;

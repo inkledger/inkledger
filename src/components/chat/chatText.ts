@@ -22,6 +22,8 @@ export const othersIn = (members: readonly ChatMemberView[], self: number | null
 export function lastLine(thread: Pick<ChatThreadView, "members" | "last">, self: number | null): string {
   const last = thread.last;
   if (!last || last.kind === "system") return "";
+  // The AI's words: named as the AI; their text only for a reader who uses AI (else that it wrote).
+  if (last.ai) return `${t("pages.chat.ai.name")}: ${last.preview || t("pages.chat.ai.wrote")}`;
   // Who wrote it, unless it can only be the one person shown already (a 1:1).
   const who = last.authorId === self ? `${t("pages.chat.you")}: ` : othersIn(thread.members, self).length > 1 ? `${nameIn(thread.members, last.authorId, self)}: ` : "";
   return `${who}${last.preview || (last.files > 0 ? t("pages.chat.filesOnly", { count: last.files }) : "")}`;

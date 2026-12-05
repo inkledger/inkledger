@@ -175,6 +175,10 @@ export const AUDIT_ACTIONS = {
   "chat.leave": [],
   "chat.message.remove": [],
   "chat.publish": ["issueKey", "connectionId"],
+  "chat.aiJoin": ["hostId"],
+  "chat.aiHost": ["hostId"],
+  "chat.aiLeave": [],
+  "chat.aiAsk": ["runId"],
   // The AI layer (docs/work/ai-layer.md): switches, providers (an address's origin only), policies, a person's own settings
   "ai.admin.setSwitch": ["enabled"],
   "ai.admin.setProviders": ["ollamaEnabled", "ollamaUrl", "ollamaModel", "ollamaChatModel", "claudeEnabled", "claudeModel", "claudeEffort"],

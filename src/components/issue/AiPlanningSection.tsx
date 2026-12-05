@@ -123,9 +123,10 @@ function Intro({ state }: { state: AiPlanningState }) {
   );
 }
 
-/** Who asked, in words: by hand, or on the issue's assignment. */
+/** Who asked, in words: by hand, on the issue's assignment, or in its chat (who asked there, with whose settings it ran). */
 const requester = (run: AiRunView) => {
   const name = run.requestedBy ?? t("pages.aiPlanning.someoneGone");
+  if (run.trigger === "chat") return t("pages.aiPlanning.askedInChat", { name: run.askedBy ?? t("pages.aiPlanning.someoneGone"), host: name });
   return t(run.trigger === "assigned" ? "pages.aiPlanning.assignedTo" : "pages.aiPlanning.askedBy", { name });
 };
 

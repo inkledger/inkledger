@@ -46,21 +46,19 @@ type Person = Outputs["users"]["list"][number];
  * person's computer (issue planning); a personal key for everything but issue planning. The others
  * (a key paying for issue planning, which needs the runner) can be granted now and work once it lands.
  */
-const operational = (feature: AiFeature, mode: PolicyPayMode): boolean => mode === "localModel" || mode === "localClaude" || (mode === "personal" && feature !== "planning");
+const operational = (feature: AiFeature, mode: PolicyPayMode): boolean => mode === "localModel" || mode === "localClaude" || (mode === "personal" && !runsAsPlanning(feature));
 
-/** The chat agent has no provider in this version: "not available yet", not a fault. */
-const LATER: readonly AiFeature[] = ["chatAgent"];
+/** The chat agent's turns run as issue planning does (an analysis that also answers in the chat). */
+const runsAsPlanning = (feature: AiFeature) => feature === "planning" || feature === "chatAgent";
 
 /** What a feature runs on for the caller now, in words, or why not with the next step. */
 function featureState(feature: AiFeature, state: AiFeatureStatus | undefined, ownKeyAllowed: boolean): string {
   if (!state) return t("settings.ai.unknown");
   // Issue planning says where it runs and who reads the issue then (Claude, outside this network).
-  if ("payMode" in state) return feature === "planning" ? t(`settings.ai.planningVia.${state.payMode}`) : t(`settings.ai.via.${state.payMode}`);
-  // Nothing serves them in this version: asking an administrator wouldn't help.
-  if (LATER.includes(feature)) return t("settings.ai.notYet");
-  if (feature === "planning" && (state.refusal === "noDesktop" || state.refusal === "noProvider")) return t(`settings.ai.planningRefusal.${state.refusal}`);
+  if ("payMode" in state) return runsAsPlanning(feature) ? t(`settings.ai.planningVia.${state.payMode}`) : t(`settings.ai.via.${state.payMode}`);
+  if (runsAsPlanning(feature) && (state.refusal === "noDesktop" || state.refusal === "noProvider")) return t(`settings.ai.planningRefusal.${state.refusal}`);
   // What is missing is the person's own key, which they add just below.
-  if (state.refusal === "noCredential" && feature !== "planning" && ownKeyAllowed) return t("settings.ai.refusalNoKey");
+  if (state.refusal === "noCredential" && !runsAsPlanning(feature) && ownKeyAllowed) return t("settings.ai.refusalNoKey");
   return t(`settings.ai.refusal.${state.refusal}`);
 }
 

@@ -206,6 +206,10 @@ A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never 
 
 Besides the runner, issue planning can run in the desktop app (macOS, Windows) on the computer of the person who asks, with the Claude Code they installed and signed in to themselves: it reads the folders set for the project in their Settings › Repository, under the same never-read paths, and the app sends back only the plan and the list of files read, which the server checks again. The server never holds that sign-in and sends nothing to Anthropic for such an analysis; what Claude Code sends goes from that computer under that person's own account and terms with Anthropic. Analyses run by the server itself (the runner) only ever use API keys.
 
+### The AI in an issue chat
+
+Experimental, and only for people whose AI policy has "AI in the issue chat". One of them brings the AI into a chat from its menu, choosing whose code and AI settings it works with (any member ready for it; a member who would pay with their own key only by choosing themselves). It posts the plan's open questions; a member asks it about one of their own messages, and its answer (a new version of the issue's plan, with a reply in the chat) runs exactly as issue planning does for that host: on the runner with a key, or on the host's own computer. A turn reads that chat only, since the AI joined; at most 20 turns per chat a day. Members who don't use AI see that it is there and wrote, never what, and can send it away.
+
 ### Publishing a plan
 
 A plan is published by hand from the issue's AI planning section ("Publish…", with the comment shown first): it is written once, as a comment by the person who publishes it, through their own connection to the tracker. Its text is the plan in plain words: the model's text can't mention anyone, link anywhere, show an image or bring markup of its own. A read-only server (`PROVIDERS_READ_ONLY=1`) refuses it, and the plan stays publishable.

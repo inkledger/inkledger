@@ -452,6 +452,28 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "chat.aiAsk": {
+    "kept": [
+      "runId",
+    ],
+    "redacted": 17,
+  },
+  "chat.aiHost": {
+    "kept": [
+      "hostId",
+    ],
+    "redacted": 17,
+  },
+  "chat.aiJoin": {
+    "kept": [
+      "hostId",
+    ],
+    "redacted": 17,
+  },
+  "chat.aiLeave": {
+    "kept": [],
+    "redacted": 17,
+  },
   "chat.leave": {
     "kept": [],
     "redacted": 17,

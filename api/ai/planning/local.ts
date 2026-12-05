@@ -17,7 +17,8 @@ import { agentCopy } from "../../issues/agentCopy";
 import { resolutionFor } from "../registry";
 import { recordUsage } from "../usage";
 import { planningMessages } from "./prompt";
-import { planningJsonSchema, planningResultSchema } from "./schema";
+import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
+import { askedByOf, chatTurnInput } from "./chatTurn";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
 import { kickPlanning, MAX_ATTEMPTS } from "./worker";
 
@@ -122,7 +123,7 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
     await finish(run, "failed", code, { generation: run.generation, now });
     return null;
   };
-  const r = await resolutionFor(user, "planning");
+  const r = await resolutionFor(user, featureOf(run));
   if (!r.ok) return end(r.refusal);
   if (r.payMode !== "localClaude") {
     const [moved] = await getDb().update(aiAnalyses).set({ status: "queued", payMode: r.payMode, provider: r.provider, leaseUntil: null }).where(held(run)).returning();
@@ -165,7 +166,13 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
   if (roots.length === 0) return end("rootsUnavailable");
   const deny = parseStringList(run.denyGlobs);
   const provenance = provenanceOf(run);
-  const [system, request] = planningMessages({ issue: copy.markdown, deny, addendum: scope.addendum, linkedProjects: linked, roots, locale: localeOf(provenance) });
+  // A chat turn reads its thread now; gone, or the AI out of it, the turn has nothing to answer.
+  const chat = run.trigger === "chat" ? await chatTurnInput(run) : undefined;
+  if (chat === null) {
+    await finish(run, "cancelled", "chatGone", { generation: run.generation, now });
+    return null;
+  }
+  const [system, request] = planningMessages({ issue: copy.markdown, deny, addendum: scope.addendum, linkedProjects: linked, roots, locale: localeOf(provenance), chat });
   const [started] = await getDb()
     .update(aiAnalyses)
     .set({
@@ -180,12 +187,13 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
   return {
     runId: run.id,
     generation: run.generation,
-    trigger: run.trigger as LocalJob["trigger"],
+    // Someone else's question runs on this desktop only with its standing consent, as an assignment's run does.
+    trigger: run.trigger === "chat" && askedByOf(run) !== user.id ? "assigned" : (run.trigger as LocalJob["trigger"]),
     issue: { key: run.issueKey, title: run.issueTitle },
     prompt: request.content,
     playbook: system.content,
     playbookVersion: run.playbookVersion,
-    schema: JSON.stringify(planningJsonSchema()),
+    schema: JSON.stringify(resultJsonSchemaFor(run.trigger)),
     roots,
     deny,
     denyHash: run.denyHash ?? "",
@@ -280,7 +288,7 @@ export async function completeLocal(user: Account, o: LocalOutcome, now = Date.n
     refused: o.observed.filter((x) => !x.ok).length,
   };
   const forbidden = forbiddenRead(o.observed, labels, deny);
-  const parsed = o.outcome === "done" ? planningResultSchema.safeParse(o.result) : null;
+  const parsed = o.outcome === "done" ? resultSchemaFor(run.trigger).safeParse(o.result) : null;
   const code = forbidden ? "denyViolation" : o.outcome === "failed" ? ((LOCAL_ERRORS as readonly string[]).includes(o.errorCode ?? "") ? o.errorCode : "cliFailed") : parsed?.success ? null : "badOutput";
   const status = code === "cancelled" ? "cancelled" : code ? "failed" : "done";
   const read = [...new Set(o.observed.filter((x) => x.ok && x.via === "read" && x.root !== "").map((x) => (labels.length > 1 ? `${x.root}/${x.path}` : x.path)))].slice(0, 500);
@@ -301,7 +309,7 @@ export async function completeLocal(user: Account, o: LocalOutcome, now = Date.n
     .returning();
   if (!ended) return { accepted: false, status: null };
   // What the person's own Claude Code used, recorded (never against the organisation's caps).
-  await recordUsage({ userId: user.id, feature: "planning", provider: "claudeCode", paidBy: "localClaude", orgKeyId: null }, o.usage ? { inputUnits: o.usage.inputTokens, outputUnits: o.usage.outputTokens } : null, new Date(now));
+  await recordUsage({ userId: user.id, feature: featureOf(run), provider: "claudeCode", paidBy: "localClaude", orgKeyId: null }, o.usage ? { inputUnits: o.usage.inputTokens, outputUnits: o.usage.outputTokens } : null, new Date(now));
   if (forbidden) console.warn(`[ai] run ${run.id}: the desktop reported a read the run's rules forbid; failed`);
   await tellViewers(ended);
   return { accepted: true, status: ended.status };

@@ -4,10 +4,12 @@
 import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, users, type ChatThread, type Connection, type User } from "@db/schema";
+import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, users, type ChatThread, type Connection, type User } from "@db/schema";
 import { CHAT_MEMBERS_MAX, CHAT_PAGE, CHAT_SEARCH_MAX, CHAT_THREADS_PAGE, chatPreview, isChatReaction } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
 import type {
+  ChatAiLine,
+  ChatAiView,
   ChatCandidate,
   ChatFileView,
   ChatFilter,
@@ -22,6 +24,7 @@ import type {
 } from "@contracts/chat";
 import { t } from "@contracts/i18n";
 import { getDb, type Db } from "../queries/connection";
+import { holds, userById, withAccess } from "../queries/accounts";
 import { xactLock } from "../queries/locks";
 import { contextFor, ownConnection } from "../providers/connections";
 import { uploadAttachments } from "../jira/client";
@@ -103,7 +106,7 @@ export async function memberOf(userId: number, threadId: number, db: Pick<Db, "s
 }
 
 /** Who is in a thread now. */
-async function activeMemberIds(threadId: number, db: Pick<Db, "select"> = getDb()): Promise<number[]> {
+export async function activeMemberIds(threadId: number, db: Pick<Db, "select"> = getDb()): Promise<number[]> {
   const rows = await db
     .select({ userId: chatMembers.userId })
     .from(chatMembers)
@@ -255,8 +258,10 @@ export async function addMembers(userId: number, threadId: number, userIds: numb
 
 /** Out of a thread: it no longer reaches them. The last one out takes it (and its files) away. */
 export async function leave(userId: number, threadId: number, origin?: string): Promise<void> {
-  await memberOf(userId, threadId);
+  const { thread } = await memberOf(userId, threadId);
   const before = await activeMemberIds(threadId);
+  // The last one out: the AI's turns for the thread end with it.
+  if (thread.aiSince && before.length <= 1) await (await import("./ai")).endTurns(threadId);
   const gone = await getDb().transaction(async (tx) => {
     const now = new Date();
     await tx.update(chatMembers).set({ leftAt: now }).where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId)));
@@ -273,6 +278,8 @@ export async function leave(userId: number, threadId: number, origin?: string): 
   });
   // The one who left is told too (their other tabs drop it); the rest see the line.
   await tell(threadId, gone ? "gone" : "members", userId, { origin, to: before });
+  // The AI's code host left: the AI leaves with them (it works with their code and settings only).
+  if (!gone && thread.aiHostId === userId) await (await import("./ai")).hostLeft(threadId, userId);
 }
 
 // ---------------------------------------------------------------------------
@@ -300,11 +307,28 @@ function parseSystem(json: string | null): ChatSystemEvent | null {
 
 type MessageRow = typeof chatMessages.$inferSelect;
 
+/** Whether a member reads what the AI wrote in a chat: those who may use AI do; the others see that it wrote, not what. */
+export async function readsAi(userId: number): Promise<boolean> {
+  const found = await userById(userId);
+  return Boolean(found && !found.disabledAt && holds(await withAccess(found), "useAi"));
+}
+
+function parseAiLine(json: string | null): ChatAiLine {
+  try {
+    const v: unknown = JSON.parse(json ?? "");
+    if (v && typeof v === "object" && "kind" in v && typeof v.kind === "string") return v as ChatAiLine;
+  } catch {
+    // An unreadable line reads as a failed turn.
+  }
+  return { kind: "failed", problem: "unknown" };
+}
+
 /**
- * Messages as the thread shows them: files, reactions and what each answers. `known` skips a read
- * whose answer is already known (a message just written has no reactions; files only if sent with some).
+ * Messages as `viewer` sees them in the thread: files, reactions and what each answers; an AI
+ * line's words only for a viewer who reads AI. `known` skips a read whose answer is already
+ * known (a message just written has no reactions; files only if sent with some).
  */
-async function views(rows: MessageRow[], known: { noFiles?: boolean; noReactions?: boolean } = {}): Promise<ChatMessageView[]> {
+async function views(viewer: number, rows: MessageRow[], known: { noFiles?: boolean; noReactions?: boolean } = {}): Promise<ChatMessageView[]> {
   if (rows.length === 0) return [];
   const db = getDb();
   const ids = rows.map((r) => r.id);
@@ -315,10 +339,15 @@ async function views(rows: MessageRow[], known: { noFiles?: boolean; noReactions
       ? Promise.resolve([])
       : db.select({ messageId: chatReactions.messageId, userId: chatReactions.userId, emoji: chatReactions.emoji }).from(chatReactions).where(inArray(chatReactions.messageId, ids)).orderBy(asc(chatReactions.createdAt)),
     replyIds.length
-      ? db.select({ id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, deletedAt: chatMessages.deletedAt }).from(chatMessages).where(inArray(chatMessages.id, replyIds))
+      ? db.select({ id: chatMessages.id, authorId: chatMessages.authorId, body: chatMessages.body, deletedAt: chatMessages.deletedAt, authorKind: chatMessages.authorKind, kind: chatMessages.kind }).from(chatMessages).where(inArray(chatMessages.id, replyIds))
       : Promise.resolve([]),
   ]);
   const replyOf = new Map(replies.map((r) => [r.id, r]));
+  // Asked only when the AI's words are here (its events, as joining or leaving, every member reads: they say it is present).
+  const words = (r: { authorKind: string; kind: string }) => r.authorKind === "ai" && r.kind === "text";
+  const reader = rows.some(words) || replies.some(words) ? await readsAi(viewer) : false;
+  const hidden = (r: { authorKind: string; kind: string }) => words(r) && !reader;
+  const aiOf = (r: MessageRow): ChatAiView | null => (r.authorKind !== "ai" ? null : hidden(r) ? { kind: "withheld" } : parseAiLine(r.aiLine));
   const filesOf = new Map<number, ChatFileView[]>();
   for (const { messageId, ...f } of files) if (messageId !== null) filesOf.set(messageId, [...(filesOf.get(messageId) ?? []), f]);
   const reactionsOf = new Map<number, Map<ChatReaction, number[]>>();
@@ -335,12 +364,19 @@ async function views(rows: MessageRow[], known: { noFiles?: boolean; noReactions
       threadId: r.threadId,
       authorId: r.authorId,
       kind: r.kind === "system" ? "system" : "text",
-      body: r.deletedAt ? "" : r.body,
-      doc: r.deletedAt || r.kind !== "text" || !r.body ? null : fromMarkdown(r.body, "gfm"),
-      system: parseSystem(r.system),
+      body: r.deletedAt || hidden(r) ? "" : r.body,
+      // The AI's words are drawn as plain text, never read as Markdown (no link or image of its own).
+      doc: r.deletedAt || r.kind !== "text" || !r.body || r.authorKind === "ai" ? null : fromMarkdown(r.body, "gfm"),
+      system: r.authorKind === "ai" ? null : parseSystem(r.system),
       refs: r.deletedAt ? [] : parseRefs(r.refs),
       files: filesOf.get(r.id) ?? [],
-      replyTo: r.replyToId === null ? null : reply ? { id: reply.id, authorId: reply.authorId, preview: reply.deletedAt ? "" : chatPreview(reply.body, 120), deleted: reply.deletedAt !== null } : { id: r.replyToId, authorId: null, preview: "", deleted: true },
+      replyTo:
+        r.replyToId === null
+          ? null
+          : reply
+            ? { id: reply.id, authorId: reply.authorId, preview: reply.deletedAt || hidden(reply) ? "" : chatPreview(reply.body, 120), deleted: reply.deletedAt !== null, ai: reply.authorKind === "ai" }
+            : { id: r.replyToId, authorId: null, preview: "", deleted: true, ai: false },
+      ai: aiOf(r),
       reactions: [...(reactionsOf.get(r.id) ?? new Map<ChatReaction, number[]>())].map(([emoji, userIds]) => ({ emoji, userIds })),
       jiraCommentId: r.jiraCommentId,
       clientNonce: r.clientNonce,
@@ -453,6 +489,7 @@ function lastLines(ids: number[]) {
       authorId: chatMessages.authorId,
       body: chatMessages.body,
       kind: chatMessages.kind,
+      authorKind: chatMessages.authorKind,
       deletedAt: chatMessages.deletedAt,
       createdAt: chatMessages.createdAt,
       // Named in full: a one-table select names its columns bare, and a bare "id" here is the file's own
@@ -465,7 +502,7 @@ function lastLines(ids: number[]) {
     .limit(1)
     .as("last");
   return db
-    .select({ threadId: chatThreads.id, id: last.id, authorId: last.authorId, body: last.body, kind: last.kind, deletedAt: last.deletedAt, createdAt: last.createdAt, files: last.files })
+    .select({ threadId: chatThreads.id, id: last.id, authorId: last.authorId, body: last.body, kind: last.kind, authorKind: last.authorKind, deletedAt: last.deletedAt, createdAt: last.createdAt, files: last.files })
     .from(chatThreads)
     .innerJoinLateral(last, sql`true`)
     .where(inArray(chatThreads.id, ids));
@@ -474,12 +511,22 @@ function lastLines(ids: number[]) {
 async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connection | null): Promise<ChatThreadView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.thread.id);
-  const [members, issuesOf, lasts] = await Promise.all([
+  const withAi = rows.filter((r) => r.thread.aiSince !== null).map((r) => r.thread.id);
+  const [members, issuesOf, lasts, busy] = await Promise.all([
     membersOfThreads(ids),
     issueViews(userId, rows.map((r) => r.thread), knownConn),
     lastLines(ids),
+    // A turn waiting or under way in a thread the AI is in.
+    withAi.length
+      ? getDb()
+          .selectDistinct({ threadId: aiAnalyses.chatThreadId })
+          .from(aiAnalyses)
+          .where(and(inArray(aiAnalyses.chatThreadId, withAi), inArray(aiAnalyses.status, ["queued", "running"])))
+      : Promise.resolve([]),
   ]);
   const lastOf = new Map(lasts.map((l) => [l.threadId, l]));
+  const busyIn = new Set(busy.map((b) => b.threadId));
+  const reader = lasts.some((l) => l.authorKind === "ai") ? await readsAi(userId) : false;
   return rows.map((r) => {
     const l = lastOf.get(r.thread.id);
     return {
@@ -487,13 +534,24 @@ async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connec
       issue: issuesOf.get(r.thread.id)!,
       state: r.thread.state === "resolved" ? "resolved" : "open",
       members: members.get(r.thread.id) ?? [],
-      last: l ? { id: l.id, authorId: l.authorId, preview: l.deletedAt ? "" : chatPreview(l.body), at: l.createdAt.getTime(), kind: l.kind === "system" ? "system" : "text", files: Number(l.files) } : null,
+      last: l
+        ? {
+            id: l.id,
+            authorId: l.authorId,
+            preview: l.deletedAt || (l.authorKind === "ai" && !reader) ? "" : chatPreview(l.body),
+            at: l.createdAt.getTime(),
+            kind: l.kind === "system" ? "system" : "text",
+            files: Number(l.files),
+            ai: l.authorKind === "ai",
+          }
+        : null,
       unread: Number(r.unread),
       muted: r.muted === 1,
       pinned: r.pinned === 1,
       archived: r.archivedAt !== null,
       lastMessageAt: r.thread.lastMessageAt.getTime(),
       createdAt: r.thread.createdAt.getTime(),
+      ai: r.thread.aiSince ? { since: r.thread.aiSince.getTime(), hostId: r.thread.aiHostId, busy: busyIn.has(r.thread.id) } : null,
     };
   });
 }
@@ -563,15 +621,15 @@ export async function messages(userId: number, query: MessagesQuery): Promise<{ 
   const newer = async (afterId: number, n: number) => db.select().from(chatMessages).where(and(base, gt(chatMessages.id, afterId))).orderBy(asc(chatMessages.id)).limit(n);
   if (query.after !== undefined) {
     const rows = await newer(query.after, CHAT_PAGE + 1);
-    return { messages: await views(rows.slice(0, CHAT_PAGE)), olderMore: true, newerMore: rows.length > CHAT_PAGE };
+    return { messages: await views(userId, rows.slice(0, CHAT_PAGE)), olderMore: true, newerMore: rows.length > CHAT_PAGE };
   }
   if (query.around !== undefined) {
     const half = Math.floor(CHAT_PAGE / 2);
     const [up, down] = await Promise.all([older(query.around, half + 1), newer(query.around - 1, half + 1)]);
-    return { messages: await views([...up.slice(0, half).reverse(), ...down.slice(0, half)]), olderMore: up.length > half, newerMore: down.length > half };
+    return { messages: await views(userId, [...up.slice(0, half).reverse(), ...down.slice(0, half)]), olderMore: up.length > half, newerMore: down.length > half };
   }
   const rows = await older(query.before ?? null, CHAT_PAGE + 1);
-  return { messages: await views(rows.slice(0, CHAT_PAGE).reverse()), olderMore: rows.length > CHAT_PAGE, newerMore: false };
+  return { messages: await views(userId, rows.slice(0, CHAT_PAGE).reverse()), olderMore: rows.length > CHAT_PAGE, newerMore: false };
 }
 
 /** One message of a thread the user is in, or NOT_FOUND. */
@@ -590,7 +648,7 @@ async function messageIn(userId: number, messageId: number): Promise<MessageRow 
 
 /** One message as the thread shows it (after an edit or a reaction, for a toast), for a member. */
 export async function message(userId: number, messageId: number): Promise<ChatMessageView> {
-  return (await views([await messageIn(userId, messageId)]))[0];
+  return (await views(userId, [await messageIn(userId, messageId)]))[0];
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +669,7 @@ export async function send(userId: number, input: SendInput): Promise<ChatMessag
   const [known] = await db.select().from(chatMessages).where(and(eq(chatMessages.authorId, userId), eq(chatMessages.clientNonce, input.clientNonce))).limit(1);
   if (known) {
     if (known.threadId !== input.threadId) throw new TRPCError({ code: "CONFLICT", message: t("server.chat.nonceUsed") });
-    return (await views([known]))[0];
+    return (await views(userId, [known]))[0];
   }
   if (input.replyToId !== undefined) {
     const [to] = await db.select({ threadId: chatMessages.threadId }).from(chatMessages).where(eq(chatMessages.id, input.replyToId)).limit(1);
@@ -650,10 +708,10 @@ export async function send(userId: number, input: SendInput): Promise<ChatMessag
   if (!written) {
     // Lost the race to its own retry: the one that won is the message.
     const [row] = await db.select().from(chatMessages).where(and(eq(chatMessages.authorId, userId), eq(chatMessages.clientNonce, input.clientNonce))).limit(1);
-    return (await views([row]))[0];
+    return (await views(userId, [row]))[0];
   }
   // Just written: no reactions yet, and files only when it was sent with some.
-  const [view] = await views([written], { noReactions: true, noFiles: fileIds.length === 0 });
+  const [view] = await views(userId, [written], { noReactions: true, noFiles: fileIds.length === 0 });
   await tell(input.threadId, "message", userId, { messageId: written.id, origin: input.origin });
   return view;
 }
@@ -767,15 +825,25 @@ export async function unreadCount(userId: number): Promise<{ threads: number; me
 /** Messages with this text in the user's threads, newest first. */
 export async function search(userId: number, text: string): Promise<{ threadId: number; issueKey: string; message: ChatMessageView }[]> {
   const like = `%${escapeLike(text.trim())}%`;
-  const rows = await getDb()
+  const found = await getDb()
     .select({ message: chatMessages, issueKey: chatThreads.issueKey })
     .from(chatMessages)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMessages.threadId))
     .innerJoin(chatMembers, and(eq(chatMembers.threadId, chatMessages.threadId), eq(chatMembers.userId, userId), isNull(chatMembers.leftAt)))
-    .where(and(eq(chatMessages.kind, "text"), isNull(chatMessages.deletedAt), sql`${chatMessages.body} ILIKE ${like} ESCAPE '\\'`, ne(chatMessages.body, "")))
+    .where(
+      and(
+        eq(chatMessages.kind, "text"),
+        isNull(chatMessages.deletedAt),
+        sql`${chatMessages.body} ILIKE ${like} ESCAPE '\\'`,
+        ne(chatMessages.body, ""),
+      ),
+    )
     .orderBy(desc(chatMessages.id))
     .limit(CHAT_SEARCH_MAX);
-  const vs = await views(rows.map((r) => r.message));
+  // The AI's words are found only by those who read them (asked only when some were found).
+  const reader = found.some((r) => r.message.authorKind === "ai") ? await readsAi(userId) : false;
+  const rows = reader ? found : found.filter((r) => r.message.authorKind !== "ai");
+  const vs = await views(userId, rows.map((r) => r.message));
   return rows.map((r, i) => ({ threadId: r.message.threadId, issueKey: r.issueKey, message: vs[i] }));
 }
 
@@ -786,6 +854,7 @@ export async function search(userId: number, text: string): Promise<{ threadId: 
  */
 export async function publish(user: User, messageId: number, origin?: string): Promise<{ commentId: string; issueKey: string; connectionId: number }> {
   const m = await messageIn(user.id, messageId);
+  if (m.authorKind === "ai") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.ai.notPublishable") });
   if (m.kind !== "text" || m.deletedAt || !m.body.trim()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.nothingToPublish") });
   if (m.jiraCommentId) throw new TRPCError({ code: "CONFLICT", message: t("server.chat.published") });
   const th = m.membership.thread;
@@ -828,6 +897,7 @@ export async function publish(user: User, messageId: number, origin?: string): P
  */
 export async function publishFiles(user: User, messageId: number, origin?: string): Promise<{ issueKey: string; connectionId: number; count: number }> {
   const m = await messageIn(user.id, messageId);
+  if (m.authorKind === "ai") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.ai.notPublishable") });
   if (m.kind !== "text" || m.deletedAt) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.nothingToPublish") });
   const files = await getDb().select().from(chatFiles).where(eq(chatFiles.messageId, messageId)).orderBy(asc(chatFiles.id));
   if (files.length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.chat.nothingToPublish") });

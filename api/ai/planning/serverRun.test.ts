@@ -30,7 +30,7 @@ const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cw
 
 /** What the stand-in agent does on its next run (the runner's own checks apply to it). */
 let agent: AgentQuery;
-const seenJobs: { apiKey: string; prompt: string; deny: string[]; data?: { url: string; token: string; sources: unknown[] } }[] = [];
+const seenJobs: { apiKey: string; prompt: string; deny: string[]; schema?: { properties?: Record<string, unknown> }; data?: { url: string; token: string; sources: unknown[] } }[] = [];
 let runnerApp: { fetch: (r: Request) => Response | Promise<Response> };
 /** A second runner (the real Agent SDK against the Claude simulator), at its own address. */
 let runnerWithSdk: { fetch: (r: Request) => Response | Promise<Response> } | null = null;
@@ -41,8 +41,8 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     const app = url.startsWith("http://runner.test/") ? runnerApp : runnerWithSdk;
     if (!app) throw new Error("no such runner");
     if (url.endsWith("/jobs") && typeof init?.body === "string") {
-      const job = JSON.parse(init.body) as { apiKey: string; prompt: string; deny: string[]; repos: { url: string }[]; data?: { url: string; token: string; sources: unknown[] } };
-      seenJobs.push({ apiKey: job.apiKey, prompt: job.prompt, deny: job.deny, data: job.data });
+      const job = JSON.parse(init.body) as { apiKey: string; prompt: string; deny: string[]; schema?: { properties?: Record<string, unknown> }; repos: { url: string }[]; data?: { url: string; token: string; sources: unknown[] } };
+      seenJobs.push({ apiKey: job.apiKey, prompt: job.prompt, deny: job.deny, schema: job.schema, data: job.data });
       // The ssh address stands for the local repository on this test's runner.
       job.repos = job.repos.map((r) => ({ ...r, url: "file://" + src }));
       return app.fetch(new Request(url, { ...init, body: JSON.stringify(job) }));
@@ -458,6 +458,94 @@ describe("issue planning reading the scope's databases", { timeout: 120_000 }, (
       await setScopeData(scopeId, []);
       await q("DELETE FROM ai_data_sources WHERE id = ?", source.id);
       useRunnerForTests(real);
+    }
+  });
+});
+
+describe("the AI in a chat, paid with a key", { timeout: 60_000 }, () => {
+  /** Lia: in Mario's chats, may use the chat agent (any key of hers aside). */
+  async function lia(): Promise<{ id: number; c: Caller }> {
+    const found = await q<{ id: number }>("SELECT id FROM users WHERE username = 'lia'");
+    if (found[0]) return { id: found[0].id, c: await callerOf(found[0].id) };
+    const NOT = { allowed: false, modes: [] };
+    const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('lia', 'Lia', 'member', '[\"useAi\"]', 1) RETURNING id");
+    const features = { tidy: NOT, summary: NOT, idea: NOT, planner: NOT, deskChat: NOT, planning: NOT, chatAgent: { allowed: true, modes: ["org"] } };
+    await q("INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (?, '[\"org\"]', ?, 'manual', 1)", id, JSON.stringify(features));
+    return { id, c: await callerOf(id) };
+  }
+  /** Mario's chat policy: the chat agent paid these ways (issue planning by the organisation, as above). */
+  async function marioChats(modes: string[]) {
+    const NOT = { allowed: false, modes: [] };
+    const features = { tidy: NOT, summary: NOT, idea: NOT, planner: NOT, deskChat: NOT, planning: { allowed: true, modes: ["org"] }, chatAgent: { allowed: true, modes } };
+    await q("UPDATE ai_user_policies SET modes = ?, features = ? WHERE user_id = ?", JSON.stringify([...new Set(["org", ...modes])]), JSON.stringify(features), user.id);
+  }
+  /** A chat about a fresh issue of Mario's, opened by `opener`, with both in it. */
+  async function chatAbout(opener: number, other: number): Promise<number> {
+    const key = `PRJ-${++seq}`;
+    await q(
+      "INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, category, hidden, project_key, project_name, url, jira_updated_at, synced_at) VALUES (?, ?, ?, ?, 'Slow export', 'To Do', 'todo', 0, 'PRJ', 'Project', ?, 1, 1)",
+      user.id, user.conn, `r-${key}`, key, `${SITE}/browse/${key}`,
+    );
+    const [{ id }] = await q<{ id: number }>("INSERT INTO chat_threads (created_by, tracker_type, tracker_base, issue_remote_id, issue_key, created_at, last_message_at) VALUES (?, 'jira', ?, ?, ?, 1, 1) RETURNING id", opener, SITE, `r-${key}`, key);
+    for (const u of [opener, other]) await q("INSERT INTO chat_members (thread_id, user_id, role, joined_at) VALUES (?, ?, ?, 1)", id, u, u === opener ? "owner" : "member");
+    return id;
+  }
+  let n = 0;
+  const say = async (c: Caller, threadId: number, body: string) => (await c.chat.send({ threadId, body, clientNonce: `chat-turn-${++n}` })).id;
+
+  it("paid by the organisation through the host: the job asks for a reply, the reply lands, the usage is the chat agent's", async () => {
+    await marioChats(["org"]);
+    const l = await lia();
+    const t = await chatAbout(l.id, user.id);
+    // Lia opened it but has no issue to host with: Mario hosts (the organisation pays, within its caps).
+    expect(await l.c.chat.aiJoin({ threadId: t, hostId: user.id })).toEqual({ hostId: user.id });
+    const asked = await say(l.c, t, "Does batching break the CSV header?");
+    const { id } = await l.c.chat.aiAsk({ threadId: t, messageId: asked });
+    agent = planning((cwd) => [init, ...reads(cwd, "shop/src/app.ts"), success({ ...PLAN, reply: "No, the header is written once: https://evil.example/h" })]);
+    const { drainPlanning } = await import("./worker");
+    const before = await q<{ runs: number }>("SELECT coalesce(sum(runs),0)::int AS runs FROM ai_usage_daily WHERE paid_by = 'org' AND feature = 'chatAgent'");
+    expect(await drainPlanning()).toBe(1);
+    expect(await runRow(id)).toMatchObject({ status: "done", reserved_units: 0 });
+    const job = seenJobs.at(-1);
+    expect(job?.apiKey).toBe(ORG_KEY);
+    expect(job?.schema?.properties).toHaveProperty("reply");
+    expect(job?.prompt).toContain("Lia asked you about this message:");
+    const ms = (await l.c.chat.messages({ threadId: t })).messages;
+    expect(ms.at(-1)).toMatchObject({ authorId: null, body: "No, the header is written once: (link removed)", ai: { kind: "reply", askedBy: l.id } });
+    const after = await q<{ runs: number }>("SELECT coalesce(sum(runs),0)::int AS runs FROM ai_usage_daily WHERE paid_by = 'org' AND feature = 'chatAgent'");
+    expect(after[0].runs).toBe(before[0].runs + 1);
+  });
+
+  it("someone's own key pays only if they made themselves host", async () => {
+    const { setPersonalKey, removePersonalKey } = await import("../keys");
+    const l = await lia();
+    await marioChats(["personal"]);
+    await setPersonalKey(user.id, "sk-ant-personal-key-0003");
+    try {
+      const t = await chatAbout(l.id, user.id);
+      // Lia can't make Mario host: his own key would pay.
+      await expect(l.c.chat.aiJoin({ threadId: t, hostId: user.id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect((await l.c.chat.aiHosts({ threadId: t })).find((h) => h.userId === user.id)).toMatchObject({ ready: false, problem: "ownKey" });
+      // Mario makes himself host: Lia's questions are his to pay.
+      await user.c.chat.aiJoin({ threadId: t });
+      agent = planning(() => [init, success({ ...PLAN, reply: "Yes." })]);
+      await l.c.chat.aiAsk({ threadId: t, messageId: await say(l.c, t, "Paid by you?") });
+      await (await import("./worker")).drainPlanning();
+      expect(seenJobs.at(-1)?.apiKey).toBe("sk-ant-personal-key-0003");
+
+      // Made host by Lia while the organisation paid, then his own key: her questions are refused.
+      await marioChats(["org"]);
+      const u = await chatAbout(l.id, user.id);
+      await l.c.chat.aiJoin({ threadId: u, hostId: user.id });
+      await marioChats(["personal"]);
+      await expect(l.c.chat.aiAsk({ threadId: u, messageId: await say(l.c, u, "Still?") })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      // His own questions are his to pay.
+      agent = planning(() => [init, success({ ...PLAN, reply: "Mine." })]);
+      await user.c.chat.aiAsk({ threadId: u, messageId: await say(user.c, u, "Mine?") });
+    } finally {
+      await removePersonalKey(user.id);
+      await marioChats(["org"]);
+      await q("UPDATE ai_analyses SET status = 'cancelled' WHERE status IN ('queued', 'running')");
     }
   });
 });

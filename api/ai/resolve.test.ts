@@ -50,7 +50,6 @@ function expected(feature: AiFeature, person: AiPerson, s: AiState): string {
   const f = p?.features[feature];
   const granted = p && f?.allowed ? f.modes.filter((m) => p.modes.includes(m) && (PAY_MODES_FOR[feature] as readonly string[]).includes(m)) : [];
   if (granted.length === 0) return "notAllowed";
-  if (feature === "chatAgent") return "noProvider";
   if (s.simulator) return "ok:simulator";
   const has = (m: PolicyPayMode) => granted.includes(m);
   if (!local) {
@@ -88,8 +87,8 @@ describe("resolveAi", () => {
             const say = () => `${feature} ${JSON.stringify({ ...person, policy: policy ? "…" : null })} ${JSON.stringify(s)}: ${got}`;
             if (got !== expected(feature, person, s)) mismatches.push(say());
             if (!r.ok) continue;
-            // The organisation's key only for issue planning; the provider always the pay mode's own.
-            if (r.payMode === "org" && feature !== "planning") wrong.push(`org outside planning: ${say()}`);
+            // The organisation's key only for issue planning and the chat agent (D1); the provider always the pay mode's own.
+            if (r.payMode === "org" && feature !== "planning" && feature !== "chatAgent") wrong.push(`org outside planning: ${say()}`);
             if (r.provider !== PROVIDER_OF[r.payMode]) wrong.push(`provider: ${say()}`);
             // Whatever runs, the person may use it: the permission and the policy.
             if (!featureGranted(person, feature)) wrong.push(`not granted: ${say()}`);
@@ -111,10 +110,13 @@ describe("resolveAi", () => {
       const orgAndLocal = policyFor(feature, ["org", "localModel"], true, ["org", "localModel"]);
       expect(resolveAi(feature, who(orgAndLocal, { desktopSeen: true }), state)).toEqual({ ok: true, payMode: "localModel", provider: "ollama" });
     }
-    // Planning and the chat agent may be paid by the organisation (D1): granted, but no key before batch 5 (the chat agent: no provider before batch 9).
+    // Planning and the chat agent may be paid by the organisation (D1): granted, run as issue planning is (a key, Claude on and a runner).
     expect(grantedModes(policyFor("planning", ["org"], true, ["org"]), "planning")).toEqual(["org"]);
     expect(resolveAi("planning", who(policyFor("planning", ["org"], true, ["org"]), { desktopSeen: true }), state)).toEqual({ ok: false, refusal: "noCredential" });
-    expect(resolveAi("chatAgent", who(policyFor("chatAgent", ["org"], true, ["org"]), { desktopSeen: true }), on({ simulator: true }))).toEqual({ ok: false, refusal: "noProvider" });
+    const chatOrg = policyFor("chatAgent", ["org"], true, ["org"]);
+    expect(resolveAi("chatAgent", who(chatOrg, { desktopSeen: true }), on({ simulator: true }))).toEqual({ ok: true, payMode: "simulator", provider: "simulator" });
+    expect(resolveAi("chatAgent", who(chatOrg, { orgKey: true }), on({ claude: { enabled: true }, runner: true }))).toEqual({ ok: true, payMode: "org", provider: "claude" });
+    expect(resolveAi("chatAgent", who(chatOrg, { orgKey: true }), on({ claude: { enabled: true } }))).toEqual({ ok: false, refusal: "noProvider" });
   });
 
   it("an organisation key assigned, Claude on, a runner there: still never for a note, an idea, the planner or the Desk's chat", () => {

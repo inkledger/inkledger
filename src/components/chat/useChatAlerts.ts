@@ -32,9 +32,10 @@ export function useChatAlerts(): void {
         void Promise.all([utils.chat.thread.fetch({ threadId: e.threadId }), utils.client.chat.message.query({ messageId })])
           .then(([thread, m]) => {
             if (thread.muted || threadOnScreen(e.threadId)) return;
-            if (m.deleted) return;
-            const title = t("pages.chat.notify.title", { name: nameIn(thread.members, m.authorId, self), key: thread.issue.key });
-            const body = m.body ? chatPreview(m.body, 160) : t("pages.chat.notify.files", { count: m.files.length });
+            // The AI's events (joined, left) are not news; its words are, named as the AI.
+            if (m.deleted || m.kind === "system") return;
+            const title = t("pages.chat.notify.title", { name: m.ai ? t("pages.chat.ai.name") : nameIn(thread.members, m.authorId, self), key: thread.issue.key });
+            const body = m.body ? chatPreview(m.body, 160) : m.ai ? t("pages.chat.ai.wrote") : t("pages.chat.notify.files", { count: m.files.length });
             const url = chatPath(e.threadId);
             // One toast per chat: a burst of lines replaces it instead of piling up.
             toast(title, { id: `chat-${e.threadId}`, description: body, duration: 8000, action: { label: t("pages.chat.notify.open"), onClick: () => void navigate(url) } });

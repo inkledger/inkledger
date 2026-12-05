@@ -164,16 +164,16 @@ describe("aiFor: the switches, the permission, the policy", () => {
     expect(sent).toEqual([{ url: "http://gpu.lan:11434/api/chat", body: expect.objectContaining({ model: "panel-model" }) }]);
   });
 
-  it("issue planning: the simulator when it plays, else the person's desktop once seen; the chat agent has no provider yet", async () => {
+  it("issue planning and the chat agent: the simulator when it plays, else the person's desktop once seen", async () => {
     env.ollamaSimulator = "1";
     const u = await person({ permissions: ["useAi"] });
     await localPolicy(u, { planning: { allowed: true, modes: ["localClaude"] }, chatAgent: { allowed: true, modes: ["localClaude"] } });
     await q("UPDATE ai_user_policies SET modes = '[\"localClaude\"]' WHERE user_id = ?", u);
     expect(await resolutionFor(u, "planning")).toEqual({ ok: true, payMode: "simulator", provider: "simulator" });
-    expect(await aiFor(u, "chatAgent")).toEqual({ ok: false, refusal: "noProvider" });
+    expect(await resolutionFor(u, "chatAgent")).toEqual({ ok: true, payMode: "simulator", provider: "simulator" });
     env.ollamaSimulator = null;
     expect(await resolutionFor(u, "planning")).toEqual({ ok: false, refusal: "noDesktop" });
-    expect(await aiFor(u, "chatAgent")).toEqual({ ok: false, refusal: "noProvider" });
+    expect(await resolutionFor(u, "chatAgent")).toEqual({ ok: false, refusal: "noDesktop" });
   });
 });
 

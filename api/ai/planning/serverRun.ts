@@ -25,8 +25,8 @@ import { closeRunData, openRunData, runSources } from "../data/runAccess";
 import { runDataPath } from "../data/routes";
 import { trackRun } from "./inflight";
 import { forbiddenRead } from "./local";
-import { planningMessages } from "./prompt";
-import { planningJsonSchema, planningResultSchema } from "./schema";
+import { planningMessages, type ChatTurnInput } from "./prompt";
+import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 import { finish, tellViewers, type IssueRow } from "./store";
 
 /** Units held against the organisation's caps while one run is under way (settled to what it used). */
@@ -45,6 +45,8 @@ export type ServerRunContext = {
   row: IssueRow;
   scope: AiProjectScope | undefined;
   locale: Locale;
+  /** A chat turn's thread, read when it runs */
+  chat?: ChatTurnInput;
   now: Clock;
   /** The worker stopping (shutdown): the run waits again */
   signal?: AbortSignal;
@@ -89,7 +91,7 @@ export function labelsFor(names: readonly string[]): string[] {
 export async function releaseReservation(runId: number, usage: AiUsage | null): Promise<void> {
   const held = await getDb().transaction(async (tx) => {
     const [row] = await tx
-      .select({ units: aiAnalyses.reservedUnits, day: aiAnalyses.reservedDay, orgKeyId: aiAnalyses.orgKeyId, userId: aiAnalyses.requestedBy })
+      .select({ units: aiAnalyses.reservedUnits, day: aiAnalyses.reservedDay, orgKeyId: aiAnalyses.orgKeyId, userId: aiAnalyses.requestedBy, trigger: aiAnalyses.trigger })
       .from(aiAnalyses)
       .where(and(eq(aiAnalyses.id, runId), gt(aiAnalyses.reservedUnits, 0)))
       .for("update");
@@ -99,7 +101,7 @@ export async function releaseReservation(runId: number, usage: AiUsage | null): 
   });
   // A requester erased since: their day's rows went with them.
   if (!held || held.userId === null || held.orgKeyId === null || !held.day) return;
-  await settle({ row: { userId: held.userId, feature: "planning", provider: "claude", paidBy: "org", orgKeyId: held.orgKeyId }, day: held.day, units: held.units }, usage);
+  await settle({ row: { userId: held.userId, feature: featureOf(held), provider: "claude", paidBy: "org", orgKeyId: held.orgKeyId }, day: held.day, units: held.units }, usage);
 }
 
 /** A repository's state after a run read it, or failed to. */
@@ -170,7 +172,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
   const deny = parseStringList(run.denyGlobs);
   const linkedProjects = parseStringList(c.scope.linkedProjects);
   const databases = sources.map((s) => ({ name: s.name, rows: s.rowsEnabled, rowCap: s.rowCap }));
-  const [system, request] = planningMessages({ issue: c.copy.markdown, deny, addendum: c.scope.addendum, linkedProjects, roots: rows.map((r, i) => ({ label: r.name, path: labels[i] })), databases, locale: c.locale });
+  const [system, request] = planningMessages({ issue: c.copy.markdown, deny, addendum: c.scope.addendum, linkedProjects, roots: rows.map((r, i) => ({ label: r.name, path: labels[i] })), databases, locale: c.locale, chat: c.chat });
   const model = (await claudeConfig()).model;
   const job: RunnerJob = {
     runId: run.id,
@@ -178,7 +180,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     model,
     system: system.content,
     prompt: request.content,
-    schema: planningJsonSchema(),
+    schema: resultJsonSchemaFor(run.trigger),
     deny,
     repos,
     maxTurns: RUNNER_MAX_TURNS,
@@ -189,7 +191,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
   // The organisation's units held before anything is spent; refused, the run fails as over budget.
   if (org) {
     const [{ policy }, server, [key]] = await Promise.all([policyOf(user), aiBudgets(), getDb().select({ cap: aiOrgKeys.monthlyUnitCap }).from(aiOrgKeys).where(eq(aiOrgKeys.id, org.id)).limit(1)]);
-    const held = await reserve({ userId: user.id, feature: "planning", provider: "claude", paidBy: "org", orgKeyId: org.id }, RUN_UNITS_HELD, { ...capsFor(server, policy?.budgets ?? null), keyCap: key?.cap ?? null }, new Date(now()));
+    const held = await reserve({ userId: user.id, feature: featureOf(run), provider: "claude", paidBy: "org", orgKeyId: org.id }, RUN_UNITS_HELD, { ...capsFor(server, policy?.budgets ?? null), keyCap: key?.cap ?? null }, new Date(now()));
     if (!held) return end("budget");
     const [marked] = await getDb()
       .update(aiAnalyses)
@@ -227,7 +229,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     }
     const spent = usageOf(outcome);
     used = spent;
-    if (run.payMode === "personal") await recordUsage({ userId: user.id, feature: "planning", provider: "claude", paidBy: "personal", orgKeyId: null }, used, new Date(now()));
+    if (run.payMode === "personal") await recordUsage({ userId: user.id, feature: featureOf(run), provider: "claude", paidBy: "personal", orgKeyId: null }, used, new Date(now()));
     const repoOf = (label: string | null) => rows[labels.indexOf(label ?? "")];
     if (outcome.type === "failed") {
       const code = outcome.code;
@@ -250,7 +252,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
       console.warn(`[ai] run ${run.id}: the runner reported a read the run's rules forbid; failed`);
       return end("denyViolation", used);
     }
-    const parsed = planningResultSchema.safeParse(outcome.result);
+    const parsed = resultSchemaFor(run.trigger).safeParse(outcome.result);
     if (!parsed.success) return end("badOutput", used);
     const read = [...new Set(outcome.observed.filter((x) => x.ok && x.via === "read" && x.root !== "").map((x) => (labels.length > 1 ? `${x.root}/${x.path}` : x.path)))].slice(0, 500);
     for (const r of outcome.repos) {

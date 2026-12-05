@@ -12,7 +12,7 @@
 - [x] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository), 6b runner (entry, git, Agent SDK run, host keys, Try access, org metering), 6c image + deploy (Dockerfile target, compose, docker:update, CI, image check over real ssh). A live Anthropic key is still not verified (none for tests); the published image and a real deploy run only on the next tag
 - [x] 7. Data sources — 7a (store, role check, sandbox, Settings › AI › Databases, scope links) c36b8d60; 7b (the run's database tools: per-run token, server callback, runner `ikl-db`)
 - [x] 8. Publish to Jira + docs (outbound, data flow, GDPR with Anthropic as sub-processor, self-hosting with the D3 note, changelog)
-- [ ] 9. AI in the issue chat
+- [x] 9. AI in the issue chat — 9a server (lines, host, turns on the planning pipeline), 9b page (header control, host picker, lines, Ask the AI, e2e)
 
 ## Checks
 | Command | Scope | Result |
@@ -162,13 +162,21 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - 8 as built: `aiPlanning.comment {id}` (the preview, as readers see it) and `aiPlanning.publish {id}`: the caller's own connection holding the issue (else NOT_FOUND), the issue's newest done plan (else CONFLICT), planning in the caller's policy (else FORBIDDEN); claimed first (`published_comment_id = ""`), given back on any failure. The comment is built per tracker: Jira Cloud gets plain paragraphs (nothing escaped), every other tracker markup with every markup character escaped and `@name` set as code; links and images reduced to words, bare addresses removed, files read counted only. AI usage rows are purged after 400 days.
 - Desktop (localClaude) runs get no database. Source list in the per-run prompt, not the playbook (no PLAYBOOK_VERSION bump). Editing/removing a source stops the server runs reading it. `scopes.upsert.dataSourceIds` optional (parity). A job's `dataSources` field only when there are some; an older runner's 400 → retry.
 
+## Batch 9 design notes (2026-12-05)
+- Host, not opener: the AI works with one member's code and AI settings (the host; default the opener, then the caller). D1 applies through the host: an org key may pay a chat turn. Own-key consent: a host who would pay `personal` must have chosen themselves (the latest joined/host line is theirs); nobody else can make them pay, nor ask on their key.
+- Turns run on the planning pipeline (`trigger = "chat"`, feature chatAgent, parent = the newest plan): a done turn is the issue's next plan version, its `reply` kept beside the plan and posted as a line answering the message. Someone else's question on the host's desktop needs the host's standing consent (claimed as `assigned`).
+- What a turn reads: only its own chat, only text lines since `ai_since`, newest first within 80 lines / 30 000 characters, files by name. The reply is plain text (control characters dropped, links to words, at most two line breaks in a row, 4 000 characters).
+- Visibility: the AI's events (joined, host, left, failed) are read by every member (they say it is there); its words are withheld from members without useAi (body empty, `ai: {kind: "withheld"}`), in lists, previews, replies and search too. Anyone may send it away; it leaves with its host; a thread's last member leaving ends its turns.
+- Not on the issue section: a failed chat turn is never the plan's "last problem" (it says why in its chat), and Settings › AI › Runs never retries one (the server refuses; asked again from the chat). Runs show who asked in the chat beside the host.
+- Limits: one turn at a time per chat, 20 a day per chat, only about one's own message, never published.
+
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.
 - First real publish on dev (Jira Server, wiki markup): check the comment reads as the preview showed it (escapes, "∖" for a backslash, lists), then on Jira Cloud if one is at hand.
 - Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
 - Live check of batch 6 (when a key is available): one org-paid analysis on dev :3000 with `pnpm dev:ai-runner` against a real repository; on prod only with a new image, after the user's OK (the runner starts only once `.env.ai-runner` exists).
 - First tag after this: the new GHCR package `inkledger-ai-runner` is private until made public (or GHCR_READ_TOKEN covers it).
-- Batch 9: AI in the issue chat (D1: the opener's policy decides, org key allowed).
+- Manual pilot of batch 9 (needs a desktop or a key): one chat turn hosted on the user's own Claude Code, one on an org key.
 
 ---
 

@@ -46,6 +46,7 @@ export const PLANNING_ERRORS = [
   "budget",
   "noProvider",
   "runnerOutdated",
+  "chatGone",
 ] as const;
 export type PlanningError = (typeof PLANNING_ERRORS)[number];
 
@@ -79,6 +80,8 @@ export type AiRunView = {
   version: number;
   /** The requester's name; null once their account is gone */
   requestedBy: string | null;
+  /** A chat turn: who asked in the chat (the requester is the code host, whose settings it ran with); null otherwise or once gone */
+  askedBy: string | null;
   errorCode: string | null;
   attempts: number;
   createdAt: number;

@@ -27,6 +27,7 @@ const run = (over: Partial<AiRunView> = {}): AiRunView => ({
   playbookVersion: 1,
   version: 2,
   requestedBy: "Mario Rossi",
+  askedBy: null,
   errorCode: null,
   attempts: 1,
   createdAt: Date.UTC(2026, 11, 4, 9),

@@ -14,6 +14,7 @@ const msg = (id: number, over: Partial<ChatMessageView> = {}): ChatMessageView =
   refs: [],
   files: [],
   replyTo: null,
+  ai: null,
   reactions: [],
   jiraCommentId: null,
   clientNonce: null,
@@ -25,15 +26,15 @@ const msg = (id: number, over: Partial<ChatMessageView> = {}): ChatMessageView =
 
 describe("patchOne", () => {
   it("swaps in the new copy and words the answers to it as the server does", () => {
-    const answer = msg(3, { replyTo: { id: 1, authorId: 2, preview: "line 1", deleted: false } });
+    const answer = msg(3, { replyTo: { id: 1, authorId: 2, preview: "line 1", deleted: false, ai: false } });
     const list = [msg(1), msg(2), answer];
     const edited = msg(1, { body: "**now** this", editedAt: 9 });
     const out = patchOne(list, edited);
     expect(out[0]).toBe(edited);
     expect(out[1]).toBe(list[1]);
-    expect(out[2].replyTo).toEqual({ id: 1, authorId: 2, preview: "now this", deleted: false });
+    expect(out[2].replyTo).toEqual({ id: 1, authorId: 2, preview: "now this", deleted: false, ai: false });
     const removed = patchOne(out, msg(1, { body: "", deleted: true }));
-    expect(removed[2].replyTo).toEqual({ id: 1, authorId: 2, preview: "", deleted: true });
+    expect(removed[2].replyTo).toEqual({ id: 1, authorId: 2, preview: "", deleted: true, ai: false });
   });
 
   it("leaves the list as it is when the message is neither loaded nor answered here", () => {

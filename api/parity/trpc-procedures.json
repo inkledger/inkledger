@@ -348,6 +348,26 @@
     "type": "mutation"
   },
   {
+    "path": "chat.aiAsk",
+    "type": "mutation"
+  },
+  {
+    "path": "chat.aiHost",
+    "type": "mutation"
+  },
+  {
+    "path": "chat.aiHosts",
+    "type": "query"
+  },
+  {
+    "path": "chat.aiJoin",
+    "type": "mutation"
+  },
+  {
+    "path": "chat.aiLeave",
+    "type": "mutation"
+  },
+  {
     "path": "chat.candidates",
     "type": "query"
   },

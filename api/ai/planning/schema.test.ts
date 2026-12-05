@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PLAYBOOK } from "../playbooks/issue-planning/playbook";
 import { SIMULATED_PLAN } from "../providers/simulator";
-import { planningJsonSchema, planningResultSchema, PLAYBOOK_VERSION } from "./schema";
+import { chatTurnSchema, featureOf, planningJsonSchema, planningResultSchema, PLAYBOOK_VERSION, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 
 describe("the planning playbook and schema", () => {
   it("are what version ${PLAYBOOK_VERSION} says (bump it with any change)", () => {
@@ -23,5 +23,18 @@ describe("the planning playbook and schema", () => {
     expect(planningResultSchema.safeParse({ ...SIMULATED_PLAN, extra: 1 }).success).toBe(false);
     expect(planningResultSchema.safeParse({ ...SIMULATED_PLAN, feasibility: { verdict: "maybe", why: "x" } }).success).toBe(false);
     expect(planningResultSchema.safeParse({ ...SIMULATED_PLAN, summary: "  " }).success).toBe(false);
+  });
+
+  it("a chat turn answers the plan and a reply; every other run the plan alone, as its feature's", () => {
+    expect(chatTurnSchema.parse({ ...SIMULATED_PLAN, reply: " Yes. " })).toEqual({ ...SIMULATED_PLAN, reply: "Yes." });
+    expect(chatTurnSchema.safeParse(SIMULATED_PLAN).success).toBe(false);
+    expect(chatTurnSchema.safeParse({ ...SIMULATED_PLAN, reply: "x".repeat(4_001) }).success).toBe(false);
+    expect(resultSchemaFor("chat")).toBe(chatTurnSchema);
+    expect(resultSchemaFor("manual")).toBe(planningResultSchema);
+    expect(resultSchemaFor("assigned").safeParse({ ...SIMULATED_PLAN, reply: "x" }).success).toBe(false);
+    expect(Object.keys((resultJsonSchemaFor("chat") as { properties: object }).properties)).toContain("reply");
+    expect(resultJsonSchemaFor("manual")).toEqual(planningJsonSchema());
+    expect(JSON.stringify(resultJsonSchemaFor("chat")).length).toBeLessThan(16_384);
+    expect([featureOf({ trigger: "chat" }), featureOf({ trigger: "manual" }), featureOf({ trigger: "assigned" })]).toEqual(["chatAgent", "planning", "planning"]);
   });
 });

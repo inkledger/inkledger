@@ -455,9 +455,11 @@ export function PlanningRuns() {
 function RunRow({ run, busy, onCancel, onRetry }: { run: AiRunView; busy: boolean; onCancel: () => void; onRetry: () => void }) {
   const active = run.status === "queued" || run.status === "running";
   const ended = run.status === "failed" || run.status === "cancelled";
+  // A chat turn is asked again in its chat, never from here.
+  const retriable = ended && run.trigger !== "chat";
   const meta = [
     t("settings.ai.runs.paidWith", { mode: t(`pages.aiPlanning.payMode.${run.payMode}`) }),
-    run.requestedBy ?? t("pages.aiPlanning.someoneGone"),
+    run.trigger === "chat" ? t("pages.aiPlanning.askedInChat", { name: run.askedBy ?? t("pages.aiPlanning.someoneGone"), host: run.requestedBy ?? t("pages.aiPlanning.someoneGone") }) : (run.requestedBy ?? t("pages.aiPlanning.someoneGone")),
     when(run.createdAt),
     ended || (active && run.errorCode !== null) ? t(problemKey(run)) : null,
   ].filter(Boolean);
@@ -475,7 +477,7 @@ function RunRow({ run, busy, onCancel, onRetry }: { run: AiRunView; busy: boolea
               {t("settings.ai.runs.cancel")}
             </Button>
           )}
-          {ended && (
+          {retriable && (
             <Button size="sm" variant="ghost" disabled={busy} aria-label={t("settings.ai.runs.retryFor", { key: run.issueKey })} onClick={onRetry}>
               {t("settings.ai.runs.retry")}
             </Button>

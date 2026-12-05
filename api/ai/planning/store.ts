@@ -3,6 +3,7 @@
 // unique index): a second request finds the first. Analyses are shared: anyone allowed who has
 // the issue in their own catalogue, on a live connection to its tracker, sees them.
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { z } from "zod";
 import { aiAnalyses, aiUsageDaily, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
 import { ACTIVE_STATUSES, type AiAnalysisView, type AiRunView, type AnalysisStatus, type PlanningResult, type PlanningTriggerKind } from "@contracts/aiPlanning";
 import type { PayMode } from "@contracts/ai";
@@ -12,7 +13,7 @@ import { getDb } from "../../queries/connection";
 import { publish } from "../../lib/userEvents";
 import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
-import { planningResultSchema, PLAYBOOK_VERSION } from "./schema";
+import { featureOf, planningResultSchema, PLAYBOOK_VERSION } from "./schema";
 import { stopRunning } from "./inflight";
 import { denySnapshot, scopeFor, type Tracker } from "./scopes";
 
@@ -77,11 +78,19 @@ export async function viewersOf(anchor: Anchor): Promise<number[]> {
   return rows.map((r) => r.userId);
 }
 
-/** Tells every viewer's open pages (and the requester's) that an issue's planning changed. */
-export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy">): Promise<void> {
+/**
+ * Tells every viewer's open pages (and the requester's) that an issue's planning changed. A chat
+ * turn that ended also lands in its thread (its reply, or why there is none): once, whoever tells.
+ */
+export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy" | "trigger" | "chatThreadId">): Promise<void> {
   const ids = new Set(await viewersOf({ trackerType: run.trackerType, trackerBase: run.trackerBase, remoteId: run.issueRemoteId }));
   if (run.requestedBy !== null) ids.add(run.requestedBy);
   for (const id of ids) publish(id, { type: "analysis", id: run.id, issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
+  if (run.trigger === "chat" && run.chatThreadId !== null) {
+    const { landTurn, tellBusy } = await import("../../chat/ai");
+    if (ACTIVE_STATUSES.includes(run.status as never)) await tellBusy(run.chatThreadId);
+    else await landTurn(run.id);
+  }
 }
 
 export type EnqueueOutcome =
@@ -97,9 +106,16 @@ export type EnqueueOutcome =
  * request gets the first. By hand, a current analysis is kept unless `force` (Re-analyse); on
  * assignment one is queued anyway and the worker drops it when the issue's words haven't changed.
  */
-export async function enqueue(user: Account, conn: Connection, row: IssueRow, trigger: PlanningTriggerKind, o: { force?: boolean } = {}): Promise<EnqueueOutcome> {
+export async function enqueue(
+  user: Account,
+  conn: Connection,
+  row: IssueRow,
+  trigger: PlanningTriggerKind,
+  o: { force?: boolean; chat?: { threadId: number; messageId: number; askedBy: number } } = {},
+): Promise<EnqueueOutcome> {
   const anchor = anchorOf(conn, row.remoteId);
-  const resolution = await resolutionFor(user, "planning");
+  // A chat turn is the chat agent's: its policy decides how it runs and who pays (the code host's).
+  const resolution = await resolutionFor(user, featureOf({ trigger }));
   if (!resolution.ok) return { kind: "refused", refusal: resolution.refusal };
   const scope = await scopeFor(anchor, row.projectKey);
   if (!scope) return { kind: "refused", refusal: "noScope" };
@@ -112,7 +128,7 @@ export async function enqueue(user: Account, conn: Connection, row: IssueRow, tr
   }
   if (active) return { kind: "active", run: active };
   const current = await latestDone(anchor);
-  if (current && trigger === "manual" && !o.force) return { kind: "current", run: current };
+  if (current && trigger !== "assigned" && !o.force) return { kind: "current", run: current };
   const [{ n }] = await getDb()
     .select({ n: sql<number>`count(*)::int` })
     .from(aiAnalyses)
@@ -139,7 +155,9 @@ export async function enqueue(user: Account, conn: Connection, row: IssueRow, tr
       denyHash: deny.hash,
       parentId: current?.id ?? null,
       version: (current?.version ?? 0) + 1,
-      provenance: JSON.stringify({ locale: currentLocale() }),
+      provenance: JSON.stringify(o.chat ? { locale: currentLocale(), askedBy: o.chat.askedBy } : { locale: currentLocale() }),
+      chatThreadId: o.chat?.threadId ?? null,
+      chatMessageId: o.chat?.messageId ?? null,
     })
     .onConflictDoNothing()
     .returning();
@@ -152,20 +170,44 @@ export async function enqueue(user: Account, conn: Connection, row: IssueRow, tr
   return { kind: "queued", run };
 }
 
-/** A run's result, read back: null when what is stored no longer fits the schema. */
-export function resultOf(run: Pick<AiAnalysis, "result">): PlanningResult | null {
+/** A stored result: the plan, and a chat turn's reply with it. */
+const storedResultSchema = planningResultSchema.extend({ reply: z.string().optional() });
+
+function storedOf(run: Pick<AiAnalysis, "result">) {
   if (!run.result) return null;
   try {
-    const parsed = planningResultSchema.safeParse(JSON.parse(run.result));
+    const parsed = storedResultSchema.safeParse(JSON.parse(run.result));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
 
-/** The names of the people who asked for these runs, and of those who published them (null: gone). */
-export async function requesterNames(runs: readonly (Pick<AiAnalysis, "requestedBy"> & Partial<Pick<AiAnalysis, "publishedBy">>)[]): Promise<Map<number, string>> {
-  const ids = [...new Set(runs.flatMap((r) => [r.requestedBy, r.publishedBy ?? null].filter((id): id is number => id !== null)))];
+/** A run's result, read back (the plan only): null when what is stored no longer fits the schema. */
+export function resultOf(run: Pick<AiAnalysis, "result">): PlanningResult | null {
+  const stored = storedOf(run);
+  if (!stored) return null;
+  const { reply, ...plan } = stored;
+  void reply;
+  return plan;
+}
+
+/** A chat turn's reply, read back (null: none). */
+export const replyOf = (run: Pick<AiAnalysis, "result">): string | null => storedOf(run)?.reply ?? null;
+
+/** Who asked a turn (its provenance). */
+export function askedByOf(run: Pick<AiAnalysis, "provenance">): number | null {
+  try {
+    const p: unknown = JSON.parse(run.provenance ?? "{}");
+    return p && typeof p === "object" && "askedBy" in p && typeof p.askedBy === "number" ? p.askedBy : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The names of the people who asked for these runs (and, for a chat turn, who asked in the chat), and of those who published them (null: gone). */
+export async function requesterNames(runs: readonly (Pick<AiAnalysis, "requestedBy"> & Partial<Pick<AiAnalysis, "publishedBy" | "provenance" | "trigger">>)[]): Promise<Map<number, string>> {
+  const ids = [...new Set(runs.flatMap((r) => [r.requestedBy, r.publishedBy ?? null, r.trigger === "chat" ? askedByOf({ provenance: r.provenance ?? null }) : null].filter((id): id is number => id !== null)))];
   if (ids.length === 0) return new Map();
   const rows = await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, ids));
   return new Map(rows.map((u) => [u.id, u.name || u.username || ""]));
@@ -184,6 +226,7 @@ export function runView(run: AiAnalysis, names: ReadonlyMap<number, string>): Ai
     playbookVersion: run.playbookVersion,
     version: run.version,
     requestedBy: run.requestedBy === null ? null : (names.get(run.requestedBy) ?? null),
+    askedBy: run.trigger === "chat" ? (names.get(askedByOf(run) ?? 0) ?? null) : null,
     errorCode: run.errorCode,
     attempts: run.attempts,
     createdAt: run.createdAt.getTime(),

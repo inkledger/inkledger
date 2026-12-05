@@ -1036,6 +1036,10 @@ export const settings: Shape<typeof en> = {
         leave: "Ha lasciato una chat",
         message: { remove: "Ha eliminato un suo messaggio in chat" },
         publish: "Ha pubblicato un messaggio della chat sul tracker",
+        aiJoin: "Ha fatto entrare l'AI in una chat",
+        aiHost: "Ha scelto con il codice di chi lavora l'AI in una chat",
+        aiLeave: "Ha fatto uscire l'AI da una chat",
+        aiAsk: "Ha fatto una domanda all'AI in una chat",
       },
       ai: {
         admin: {

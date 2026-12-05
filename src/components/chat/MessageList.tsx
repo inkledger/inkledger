@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUpRight, Clock, CornerUpLeft, Download, FileText, Link2, MessageSquareQuote, MoreHorizontal, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Bot, Clock, CornerUpLeft, Download, FileText, Link2, MessageSquareQuote, MoreHorizontal, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { addDays, dayKey, formatDuration, parseDayKey } from "@contracts/time";
 import { CHAT_REACTIONS, type ChatFileView, type ChatMemberView, type ChatMessageView, type ChatReaction, type ChatRef, type ChatThreadView } from "@contracts/chat";
@@ -25,6 +25,8 @@ import { PersonAvatar } from "./People";
 import { chatFileUrl, nameIn, namesList } from "./chatText";
 import { invalidateChats } from "./chatLive";
 import type { PendingMessage, ThreadMessages } from "./useThreadMessages";
+import { AiAvatar } from "./ChatAi";
+import { aiSystemText, useChatAiAllowed } from "./chatAiText";
 
 /** Lines of one author within this long read as one group (one name, one avatar). */
 const GROUP_MS = 5 * 60_000;
@@ -44,8 +46,10 @@ function dayLabel(at: number, now = new Date()): string {
   return dateFormat({ weekday: "long", day: "numeric", month: "long", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d);
 }
 
-/** What a system line says happened, in words. */
+/** What a system line says happened, in words (the AI's events too). */
 function systemText(m: ChatMessageView, members: readonly ChatMemberView[], self: number | null): string {
+  const ai = aiSystemText(m, members, self);
+  if (ai !== null) return ai;
   const who = nameIn(members, m.authorId, self);
   const s = m.system;
   if (!s) return "";
@@ -205,7 +209,7 @@ export function MessageList({
           {messages.map((m, i) => {
             const prev = messages[i - 1];
             const newDay = !prev || dayOf(prev.createdAt) !== dayOf(m.createdAt);
-            const grouped = !newDay && !!prev && prev.kind === "text" && m.kind === "text" && prev.authorId === m.authorId && m.createdAt - prev.createdAt < GROUP_MS && m.id !== firstNew;
+            const grouped = !newDay && !!prev && prev.kind === "text" && m.kind === "text" && prev.authorId === m.authorId && (prev.ai === null) === (m.ai === null) && m.createdAt - prev.createdAt < GROUP_MS && m.id !== firstNew;
             return (
               <Fragment key={m.id}>
                 {newDay && (
@@ -299,8 +303,9 @@ function Message({
   onOpenFile: (files: ChatFileView[], index: number) => void;
   onJump: (id: number) => void;
 }) {
-  const name = nameIn(thread.members, m.authorId, self);
-  const mine = m.authorId !== null && m.authorId === self;
+  const ai = m.ai;
+  const name = ai ? t("pages.chat.ai.name") : nameIn(thread.members, m.authorId, self);
+  const mine = !ai && m.authorId !== null && m.authorId === self;
   const at = new Date(m.createdAt);
   return (
     <li
@@ -310,7 +315,7 @@ function Message({
       aria-label={grouped ? undefined : `${name}, ${timeOfDay(at)}`}
       className={cn("group grid grid-cols-[2rem_minmax(0,1fr)_auto] items-start gap-x-2 rounded-md px-1 outline-clear focus-visible:ring-2 focus-visible:ring-ring", grouped ? "pt-0.5" : "mt-2 pt-1", focused && "bg-primary-soft/40")}
     >
-      <span className="pt-0.5">{!grouped && <PersonAvatar name={m.authorId === null ? "?" : nameIn(thread.members, m.authorId, null)} size="sm" />}</span>
+      <span className="pt-0.5">{!grouped && (ai ? <AiAvatar /> : <PersonAvatar name={m.authorId === null ? "?" : nameIn(thread.members, m.authorId, null)} size="sm" />)}</span>
       <div className="grid min-w-0 gap-1.5">
       {!grouped ? (
         <p className="flex min-w-0 items-baseline gap-2">
@@ -337,12 +342,14 @@ function Message({
             className="flex min-w-0 items-center gap-1.5 border-l-2 border-border pl-2 text-left text-caption text-muted-foreground outline-clear hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <CornerUpLeft className="h-3.5 w-3.5 shrink-0" aria-hidden />
-            <span className="shrink-0">{t("pages.chat.messages.replyTo", { name: nameIn(thread.members, m.replyTo.authorId, self) })}</span>
-            <span className="truncate italic">{m.replyTo.deleted ? t("pages.chat.messages.deleted") : m.replyTo.preview}</span>
+            <span className="shrink-0">{t("pages.chat.messages.replyTo", { name: m.replyTo.ai ? t("pages.chat.ai.name") : nameIn(thread.members, m.replyTo.authorId, self) })}</span>
+            <span className="truncate italic">{m.replyTo.deleted ? t("pages.chat.messages.deleted") : m.replyTo.preview || (m.replyTo.ai ? t("pages.chat.ai.wrote") : "")}</span>
           </button>
         )}
         {m.deleted ? (
           <p className="text-body-sm italic text-muted-foreground">{t("pages.chat.messages.deleted")}</p>
+        ) : ai ? (
+          <AiWords m={m} />
         ) : (
           <>
             {m.doc ? <RichText doc={m.doc} images={new Map()} variant="text" collapseAfter={1600} connectionId={thread.issue.connectionId} /> : null}
@@ -355,6 +362,17 @@ function Message({
       </div>
       <MessageActions m={m} thread={thread} self={self} mine={mine} onReply={onReply} onEdit={onEdit} />
     </li>
+  );
+}
+
+/** The AI's words: plain text as it wrote them (never Markdown), or that it wrote, for a member who doesn't use AI. */
+function AiWords({ m }: { m: ChatMessageView }) {
+  if (m.ai?.kind === "withheld") return <p className="text-body-sm italic text-muted-foreground">{t("pages.chat.ai.withheld")}</p>;
+  return (
+    <div className="grid min-w-0 gap-1" data-chat-ai-line={m.ai?.kind}>
+      {m.ai?.kind === "questions" && <p className="text-caption font-semibold text-muted-foreground">{t("pages.chat.ai.questions")}</p>}
+      <p className="whitespace-pre-wrap text-body-sm [overflow-wrap:anywhere]">{m.body}</p>
+    </div>
   );
 }
 
@@ -539,13 +557,23 @@ function MessageActions({ m, thread, self, mine, onReply, onEdit }: { m: ChatMes
     onSuccess: () => toast.success(t("pages.chat.messages.filesPublished")),
     onError: (e) => toastError(e),
   });
+  const utils = trpc.useUtils();
+  const ask = trpc.chat.aiAsk.useMutation({
+    onSuccess: () => {
+      toast.success(t("pages.chat.ai.asked"));
+      void invalidateChats(utils, thread.id);
+    },
+    onError: (e) => toastError(e),
+  });
+  const mayAsk = useChatAiAllowed() && mine && m.kind === "text" && !!m.body.trim() && thread.ai !== null && thread.ai.hostId !== null;
   const [confirm, setConfirm] = useState(false);
   if (m.deleted) return <span />;
   const link = () => {
     const url = new URL(`/notifications?tab=chat&thread=${thread.id}&msg=${m.id}`, location.origin).href;
     void navigator.clipboard?.writeText(url).then(() => toast.success(t("pages.chat.messages.linkCopied")));
   };
-  const canPublish = !m.jiraCommentId && !!m.body.trim() && thread.issue.connectionId !== null;
+  // The AI's lines are never published: its words are its host's turn, not anyone's comment.
+  const canPublish = m.ai === null && !m.jiraCommentId && !!m.body.trim() && thread.issue.connectionId !== null;
   return (
     <span className="flex items-start">
       <DropdownMenu>
@@ -584,6 +612,12 @@ function MessageActions({ m, thread, self, mine, onReply, onEdit }: { m: ChatMes
             <DropdownMenuItem disabled={publishFiles.isPending} onSelect={() => publishFiles.mutate({ messageId: m.id })}>
               <Paperclip className="h-4 w-4" />
               {t("pages.chat.messages.publishFiles")}
+            </DropdownMenuItem>
+          )}
+          {mayAsk && (
+            <DropdownMenuItem disabled={ask.isPending || thread.ai?.busy} onSelect={() => ask.mutate({ threadId: thread.id, messageId: m.id })}>
+              <Bot className="h-4 w-4" />
+              {t("pages.chat.ai.ask")}
             </DropdownMenuItem>
           )}
           {mine && (

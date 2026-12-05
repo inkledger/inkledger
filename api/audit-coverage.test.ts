@@ -140,6 +140,9 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "aiPlanning.stop": { input: () => ({ id: 999_999 }) },
   "aiPlanning.retry": { input: () => ({ id: 999_999 }) },
   "aiPlanning.publish": { input: () => ({ id: 999_999 }) },
+  "chat.aiJoin": { input: () => ({ threadId: 999_999 }) },
+  "chat.aiHost": { input: () => ({ threadId: 999_999, hostId: 999_999 }) },
+  "chat.aiAsk": { input: () => ({ threadId: 999_999, messageId: 999_999 }) },
 };
 
 let n = 0;

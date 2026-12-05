@@ -27,7 +27,7 @@ export function patchOne(list: ChatMessageView[], m: ChatMessageView): ChatMessa
   return list.map((x) => {
     if (x.id === m.id) return m;
     if (x.replyTo?.id !== m.id) return x;
-    return { ...x, replyTo: { id: m.id, authorId: m.authorId, preview: m.deleted ? "" : chatPreview(m.body, 120), deleted: m.deleted } };
+    return { ...x, replyTo: { id: m.id, authorId: m.authorId, preview: m.deleted ? "" : chatPreview(m.body, 120), deleted: m.deleted, ai: m.ai !== null } };
   });
 }
 

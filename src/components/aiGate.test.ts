@@ -107,7 +107,8 @@ describe("Settings › AI", () => {
     expect(html).toContain("Note tidy — local model");
     expect(html).toContain("Desk chat — not enabled: ask an administrator");
     expect(html).toContain("Issue planning — not enabled: ask an administrator");
-    expect(html).toContain("AI in the issue chat — not available yet");
+    expect(html).toContain("AI in the issue chat — not enabled: ask an administrator");
+    expect(html).not.toContain("not available yet");
     // Not an administrator: neither the server's switch nor the policies.
     expect(html).not.toContain("AI on this server");
     expect(html).not.toContain("Policies");

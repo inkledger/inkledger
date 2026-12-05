@@ -1036,6 +1036,10 @@ export const settings = {
         leave: "Left a chat",
         message: { remove: "Removed one of their chat messages" },
         publish: "Published a chat message on the tracker",
+        aiJoin: "Brought the AI into a chat",
+        aiHost: "Chose whose code the AI works with in a chat",
+        aiLeave: "Sent the AI out of a chat",
+        aiAsk: "Asked the AI in a chat",
       },
       ai: {
         admin: {

@@ -76,7 +76,8 @@ export const aiPlanningRouter = createRouter({
       const currentRun = done.find((r) => analysisView(r, names) !== null) ?? null;
       const current = currentRun ? analysisView(currentRun, names) : null;
       const active = runs.find(isActive);
-      const lastProblem = runs.find((r) => (r.status === "failed" || r.status === "cancelled") && (!currentRun || r.createdAt > currentRun.createdAt));
+      // A chat turn that ended without an answer says so in its chat, not here.
+      const lastProblem = runs.find((r) => r.trigger !== "chat" && (r.status === "failed" || r.status === "cancelled") && (!currentRun || r.createdAt > currentRun.createdAt));
       const seenAt = currentRun?.sourceUpdatedAt?.getTime() ?? null;
       return {
         allowed: access.features.planning,
@@ -183,6 +184,8 @@ export const aiPlanningRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       const [run] = await getDb().select().from(aiAnalyses).where(eq(aiAnalyses.id, input.id)).limit(1);
       if (!run || (run.status !== "failed" && run.status !== "cancelled")) throw runGone();
+      // A chat turn is asked again in its chat (it answers a message there), never as an analysis.
+      if (run.trigger === "chat") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.chatRetry") });
       const found = run.requestedBy === null ? undefined : await userById(run.requestedBy);
       const [conn] = run.connectionId === null ? [] : await getDb().select().from(connections).where(eq(connections.id, run.connectionId)).limit(1);
       if (!found || found.disabledAt || !conn || conn.archivedAt || conn.userId !== found.id) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.requesterGone") });

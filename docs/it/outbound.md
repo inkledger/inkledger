@@ -92,6 +92,7 @@ Off unless an administrator sets it up (Settings → AI), and only for people wh
 - **Issue planning paid with a key** (an organisation key or a person's own) runs on the AI runner, a container of its own ([self-hosting.md](../self-hosting.md#ai-runner)). The app sends it the issue's text, comments and attachment names (never attachment contents); the runner fetches the project's repositories from their git hosts over ssh (the paths never read are left out) and Claude Code reads them, sending what it reads to `api.anthropic.com`. The runner's own calls are made by its container: they are not in Settings → Network, so allow those hosts for the runner alone.
 - **Databases for issue planning**: the app (never the runner) connects to each database added, read-only, when an analysis asks for its schema or, where turned on, its rows; the answers go to Claude as part of that analysis. Each connection is counted by host and port in Settings → Network.
 - **Issue planning on a person's own computer** runs their own Claude Code in the desktop app: what it sends to Anthropic leaves that computer, not the server.
+- **The AI in an issue chat** runs as issue planning does, with its host's settings (a key on the runner, or the host's own Claude Code): a turn adds the chat's messages written since the AI joined, and the message it was asked about, to what it sends.
 - **Publishing a plan** writes it as a comment on the issue's tracker, by hand, through the publishing person's own connection, like any comment.
 
 ## Alert webhook

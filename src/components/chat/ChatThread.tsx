@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Archive, ArchiveRestore, ArrowUpRight, BellOff, Bell, Check, ChevronLeft, LogOut, MoreHorizontal, PanelRight, Pin, PinOff, RotateCcw, UserPlus } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowUpRight, BellOff, Bell, Bot, Check, ChevronLeft, LogOut, MoreHorizontal, PanelRight, Pin, PinOff, RotateCcw, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router";
 import type { ChatMessageView, ChatThreadView } from "@contracts/chat";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
@@ -27,6 +27,8 @@ import { TeammatePicker } from "./TeammatePicker";
 import { useThreadMessages } from "./useThreadMessages";
 import { invalidateChats, useThreadOnScreen, useTyping } from "./chatLive";
 import { ChatIssueSplit, type ChatIssuePanel } from "./ChatIssuePane";
+import { AiPresence, HostDialog } from "./ChatAi";
+import { useChatAiAllowed } from "./chatAiText";
 
 /**
  * One chat: its issue and people on top (open the issue, add someone, resolve, mute, pin,
@@ -78,7 +80,7 @@ function Loaded({ thread, self, variant, onBack, focusId, onGone, issuePanel }: 
             }}
           />
           <p role="status" aria-live="polite" className="min-h-5 shrink-0 truncate px-4 text-caption text-muted-foreground">
-            {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : ""}
+            {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : thread.ai?.busy ? t("pages.chat.ai.busy") : ""}
           </p>
           <Composer
             thread={thread}
@@ -113,6 +115,8 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
   });
   const [adding, setAdding] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const mayBringAi = useChatAiAllowed() && thread.ai === null;
   const others = othersIn(thread.members, self);
   const href = thread.issue.connectionId ? issuePath({ key: thread.issue.key, connectionId: thread.issue.connectionId, remoteId: thread.issue.remoteId }) : null;
   return (
@@ -140,6 +144,7 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
         </h2>
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        <AiPresence thread={thread} self={self} />
         <Popover>
           <PopoverTrigger asChild>
             <Button variant="ghost" size="sm" title={t("pages.chat.header.members")}>
@@ -203,6 +208,12 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
               <UserPlus className="h-4 w-4" />
               {t("pages.chat.header.add")}
             </DropdownMenuItem>
+            {mayBringAi && (
+              <DropdownMenuItem onSelect={() => setInviting(true)}>
+                <Bot className="h-4 w-4" />
+                {t("pages.chat.ai.bringIn")}
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => prefs.mutate({ threadId: thread.id, muted: !thread.muted })}>
               {thread.muted ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
@@ -234,6 +245,7 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
           onDone={() => setAdding(false)}
         />
       )}
+      {inviting && <HostDialog thread={thread} self={self} mode="join" onClose={() => setInviting(false)} />}
       <AlertDialog open={leaving} onOpenChange={setLeaving}>
         <AlertDialogContent>
           <AlertDialogHeader>

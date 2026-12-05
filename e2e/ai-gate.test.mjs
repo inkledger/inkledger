@@ -109,7 +109,8 @@ test("the owner: the Desk chat answers and \"a\" opens it; Settings › AI shows
     const mine = page.getByRole("region", { name: "My AI" });
     await mine.getByText("Note tidy — simulator (tests)").waitFor();
     await mine.getByText("Issue planning — simulator (tests)").waitFor();
-    await mine.getByText("AI in the issue chat — not available yet").waitFor();
+    // The chat agent runs now (batch 9); the owner's seed leaves it off until an administrator allows it.
+    await mine.getByText("AI in the issue chat — not enabled: ask an administrator").waitFor();
     // The local model's address tried before it is saved: the answer in words.
     await page.getByRole("button", { name: "Test", exact: true }).click();
     await page.getByRole("status").filter({ hasText: "No address is set." }).waitFor();
