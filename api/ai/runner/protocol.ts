@@ -51,6 +51,39 @@ export const runnerRepoSchema = z.strictObject({
 });
 export type RunnerRepo = z.infer<typeof runnerRepoSchema>;
 
+/** The run's database tools (batch 7): what the model calls them, through the in-process MCP server "ikl-db". */
+export const DATA_SERVER = "ikl-db";
+export const DATA_TOOLS = ["schema", "query"] as const;
+export type DataTool = (typeof DATA_TOOLS)[number];
+export const dataToolName = (t: DataTool) => `mcp__${DATA_SERVER}__${t}`;
+
+/** A database as a run names it (the source's name in Settings), and whether its rows may be read or its schema only. */
+const dataSourceName = z.string().min(1).max(80);
+export const runnerDataSchema = z.strictObject({
+  /** Where the runner asks the server (POST, the token as a bearer): the server alone holds the databases' passwords */
+  url: z
+    .string()
+    .max(500)
+    .regex(/^https?:\/\/[^\s]+$/),
+  /** This run's token: valid only while the run is under way on the server */
+  token: z.string().min(32).max(200),
+  sources: z
+    .array(z.strictObject({ name: dataSourceName, rows: z.boolean() }))
+    .min(1)
+    .max(20),
+});
+export type RunnerData = z.infer<typeof runnerDataSchema>;
+
+/** One call of a run's database tool, as the runner sends it to the server. */
+export const dataCallSchema = z.discriminatedUnion("tool", [
+  z.strictObject({ tool: z.literal("schema"), source: dataSourceName, table: z.string().max(200).nullish(), filter: z.string().max(100).nullish() }),
+  z.strictObject({ tool: z.literal("query"), source: dataSourceName, sql: z.string().min(1).max(20_000) }),
+]);
+export type DataCall = z.infer<typeof dataCallSchema>;
+/** The server's answer: what the model reads (a schema, rows, or why not), and whether it is an error. */
+export const dataAnswerSchema = z.strictObject({ ok: z.boolean(), text: z.string().max(100_000) });
+export type DataAnswer = z.infer<typeof dataAnswerSchema>;
+
 export const runnerJobSchema = z.strictObject({
   runId: z.number().int().positive(),
   apiKey: z.string().min(1).max(500),
@@ -64,6 +97,8 @@ export const runnerJobSchema = z.strictObject({
   /** Globs never read, relative to each repository (the server's defaults and the scope's) */
   deny: z.array(z.string().max(200)).max(500),
   repos: z.array(runnerRepoSchema).min(1).max(20),
+  /** The databases the run may consult, through the server (absent: none) */
+  data: runnerDataSchema.optional(),
   maxTurns: z.number().int().min(1).max(200),
   maxBudgetUsd: z.number().positive().max(100),
   /** The whole job, fetch included */
@@ -117,6 +152,8 @@ export type RunnerEvent =
       /** Every file tool call, as the runner saw it in Claude Code's stream (root = a repository's label) */
       observed: LocalObserved[];
       repos: { label: string; commit: string }[];
+      /** Calls of the database tools (each answered by the server, which counts them too) */
+      dataCalls: number;
     }
   | { type: "failed"; code: RunnerFailure; repo: string | null; usage: RunnerUsage | null };
 
@@ -137,4 +174,6 @@ export const hostKeyFingerprint = (line: string): string =>
     .replace(/=+$/, "")}`;
 
 export type RunnerHealth = { ok: true; protocol: number; running: number; capacity: number };
-export const RUNNER_PROTOCOL = 1;
+/** 2: jobs may carry `data` (the database tools); a server sends it only to a runner saying 2 or more. */
+export const RUNNER_PROTOCOL = 2;
+export const RUNNER_PROTOCOL_DATA = 2;

@@ -6,14 +6,15 @@
 // stream, never taken on the model's word: a tool the run shouldn't have, or a successful read of a
 // path it may not read, ends the run at once.
 import { isAbsolute, join, relative } from "node:path";
-import type { Options } from "@anthropic-ai/claude-agent-sdk";
+import type { McpSdkServerConfigWithInstance, Options } from "@anthropic-ai/claude-agent-sdk";
 import type { LocalObserved } from "@contracts/aiLocal";
+import { dataServer, dataToolNames } from "./dataTools";
 import { deniedPath } from "./git";
-import type { RunnerEvent, RunnerFailure, RunnerJob, RunnerUsage } from "./protocol";
+import { DATA_SERVER, type RunnerEvent, type RunnerFailure, type RunnerJob, type RunnerUsage } from "./protocol";
 
 /** The tools a run has (Claude Code's own name for the structured answer included), and nothing else. */
 export const AGENT_TOOLS = ["Glob", "Grep", "Read", "StructuredOutput"] as const;
-const HIDDEN = ["Bash", "BashOutput", "KillShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "TodoWrite", "Skill", "SlashCommand", "mcp__*"];
+const HIDDEN = ["Bash", "BashOutput", "KillShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "TodoWrite", "Skill", "SlashCommand"];
 
 /** What query() is to a run: the SDK's, or a stand-in in tests. */
 export type AgentQuery = (p: { prompt: string; options: Options }) => AsyncIterable<unknown>;
@@ -35,18 +36,27 @@ export function denyRules(job: Pick<RunnerJob, "deny" | "repos">, cwd: string): 
 /**
  * The SDK's options for one run: pure, so what a run may do is read here and tested as such.
  * `env` replaces the environment (the SDK doesn't merge it): the job's key, and nothing of the runner's.
+ * MCP: none, unless the job brings databases (`data`) and the runner its "ikl-db" server for them; then
+ * that server alone (strict: no other config is read) and its tools allowed by name, nothing else of MCP.
  */
-export function agentOptions(job: RunnerJob, dirs: AgentDirs, abortController: AbortController, o: { path: string; claudeApiUrl?: string | null; executable?: string | null; stderr?: (s: string) => void }): Options {
+export function agentOptions(
+  job: RunnerJob,
+  dirs: AgentDirs,
+  abortController: AbortController,
+  o: { path: string; claudeApiUrl?: string | null; executable?: string | null; stderr?: (s: string) => void; data?: McpSdkServerConfigWithInstance | null },
+): Options {
+  const dataTools = o.data ? dataToolNames(job.data) : [];
   return {
     cwd: dirs.cwd,
     abortController,
     model: job.model,
     tools: ["Read", "Grep", "Glob"],
-    disallowedTools: [...HIDDEN, ...denyRules(job, dirs.cwd)],
+    disallowedTools: [...HIDDEN, ...(dataTools.length ? [] : ["mcp__*"]), ...denyRules(job, dirs.cwd)],
+    ...(dataTools.length ? { allowedTools: dataTools } : {}),
     permissionMode: "dontAsk",
     settingSources: [],
     strictMcpConfig: true,
-    mcpServers: {},
+    mcpServers: o.data && dataTools.length ? { [DATA_SERVER]: o.data } : {},
     persistSession: false,
     maxTurns: job.maxTurns,
     maxBudgetUsd: job.maxBudgetUsd,
@@ -94,6 +104,8 @@ class Stop extends Error {
 /** The SDK's stream, watched: what the run may call and read, what it used, how it ended. */
 export class Observer {
   readonly observed: LocalObserved[] = [];
+  /** Calls of the database tools (answered by the server: never file reads) */
+  dataCalls = 0;
   usage: RunnerUsage | null = null;
   costUsd = 0;
   turns = 0;
@@ -106,11 +118,14 @@ export class Observer {
   private readonly cwd: string;
   private readonly labels: readonly string[];
   private readonly deny: readonly string[];
+  /** The database tools this run has (none without databases) */
+  private readonly dataTools: readonly string[];
 
-  constructor(cwd: string, labels: readonly string[], deny: readonly string[]) {
+  constructor(cwd: string, labels: readonly string[], deny: readonly string[], dataTools: readonly string[] = []) {
     this.cwd = cwd;
     this.labels = labels;
     this.deny = deny;
+    this.dataTools = dataTools;
   }
 
   /** One message of the stream; throws Stop when the run must end now. */
@@ -127,7 +142,10 @@ export class Observer {
     this.initSeen = true;
     const tools = Array.isArray(m.tools) ? m.tools.map(str).sort() : [];
     const mcp = Array.isArray(m.mcp_servers) ? m.mcp_servers : null;
-    if (tools.join() !== [...AGENT_TOOLS].sort().join() || mcp === null || mcp.length > 0) throw new Stop("agent");
+    // Exactly the file tools, the answer's and the run's database tools; MCP: the run's own server alone, connected.
+    const servers = (mcp ?? []).map((s) => (isObj(s) ? `${str(s.name)}:${str(s.status)}` : "?"));
+    const expected = this.dataTools.length ? [`${DATA_SERVER}:connected`] : [];
+    if (tools.join() !== [...AGENT_TOOLS, ...this.dataTools].sort().join() || mcp === null || servers.join() !== expected.join()) throw new Stop("agent");
   }
 
   /** Claude Code tries a refused key again, for minutes: a key refused once is refused, the run ends now. */
@@ -141,7 +159,13 @@ export class Observer {
     for (const c of contentOf(m)) {
       if (c.type !== "tool_use") continue;
       const name = str(c.name);
-      if (!this.initSeen || !(AGENT_TOOLS as readonly string[]).includes(name)) throw new Stop("agent");
+      if (!this.initSeen) throw new Stop("agent");
+      // A database call is the server's to answer and count: no file is read by it.
+      if (this.dataTools.includes(name)) {
+        this.dataCalls++;
+        continue;
+      }
+      if (!(AGENT_TOOLS as readonly string[]).includes(name)) throw new Stop("agent");
       if (name === "StructuredOutput") continue;
       this.pending.set(str(c.id), { tool: name, input: isObj(c.input) ? c.input : {} });
     }
@@ -241,15 +265,17 @@ function resultPaths(tool: string, input: Json, tur: Json | null, text: string):
 export async function runAgent(
   job: RunnerJob,
   dirs: AgentDirs,
-  o: { query: AgentQuery; abort: AbortController; path: string; claudeApiUrl?: string | null; executable?: string | null; onTurn?: (turns: number) => void },
+  o: { query: AgentQuery; abort: AbortController; path: string; claudeApiUrl?: string | null; executable?: string | null; onTurn?: (turns: number) => void; dataFetch?: typeof fetch },
 ): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>> {
   const observer = new Observer(
     dirs.cwd,
     job.repos.map((r) => r.label),
     job.deny,
+    dataToolNames(job.data),
   );
   let stderr = "";
-  const options = agentOptions(job, dirs, o.abort, { path: o.path, claudeApiUrl: o.claudeApiUrl, executable: o.executable, stderr: (s) => (stderr = (stderr + s).slice(-4_000)) });
+  const data = job.data ? dataServer(job.data, { fetch: o.dataFetch, signal: o.abort.signal }) : null;
+  const options = agentOptions(job, dirs, o.abort, { path: o.path, claudeApiUrl: o.claudeApiUrl, executable: o.executable, stderr: (s) => (stderr = (stderr + s).slice(-4_000)), data });
   const failed = (code: RunnerFailure): Extract<RunnerEvent, { type: "failed" }> => ({ type: "failed", code, repo: null, usage: observer.usage });
   try {
     for await (const m of o.query({ prompt: job.prompt, options })) {
@@ -268,5 +294,5 @@ export async function runAgent(
   if (o.abort.signal.aborted) return failed(o.abort.signal.reason === "timeout" ? "timeout" : "cancelled");
   if (observer.ended) return failed(observer.ended);
   if (observer.result === undefined) return failed("badOutput");
-  return { type: "done", result: observer.result, usage: observer.usage ?? { inputUnits: 0, outputUnits: 0 }, costUsd: observer.costUsd, turns: observer.turns, observed: observer.observed, repos: [] };
+  return { type: "done", result: observer.result, usage: observer.usage ?? { inputUnits: 0, outputUnits: 0 }, costUsd: observer.costUsd, turns: observer.turns, observed: observer.observed, repos: [], dataCalls: observer.dataCalls };
 }

@@ -30,20 +30,30 @@ const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cw
 
 /** What the stand-in agent does on its next run (the runner's own checks apply to it). */
 let agent: AgentQuery;
-const seenJobs: { apiKey: string; prompt: string; deny: string[] }[] = [];
+const seenJobs: { apiKey: string; prompt: string; deny: string[]; data?: { url: string; token: string; sources: unknown[] } }[] = [];
 let runnerApp: { fetch: (r: Request) => Response | Promise<Response> };
+/** A second runner (the real Agent SDK against the Claude simulator), at its own address. */
+let runnerWithSdk: { fetch: (r: Request) => Response | Promise<Response> } | null = null;
 
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input);
-  if (url.startsWith("http://runner.test/")) {
+  if (url.startsWith("http://runner.test/") || url.startsWith("http://runner-sdk.test/")) {
+    const app = url.startsWith("http://runner.test/") ? runnerApp : runnerWithSdk;
+    if (!app) throw new Error("no such runner");
     if (url.endsWith("/jobs") && typeof init?.body === "string") {
-      const job = JSON.parse(init.body) as { apiKey: string; prompt: string; deny: string[]; repos: { url: string }[] };
-      seenJobs.push({ apiKey: job.apiKey, prompt: job.prompt, deny: job.deny });
+      const job = JSON.parse(init.body) as { apiKey: string; prompt: string; deny: string[]; repos: { url: string }[]; data?: { url: string; token: string; sources: unknown[] } };
+      seenJobs.push({ apiKey: job.apiKey, prompt: job.prompt, deny: job.deny, data: job.data });
       // The ssh address stands for the local repository on this test's runner.
       job.repos = job.repos.map((r) => ({ ...r, url: "file://" + src }));
-      return runnerApp.fetch(new Request(url, { ...init, body: JSON.stringify(job) }));
+      return app.fetch(new Request(url, { ...init, body: JSON.stringify(job) }));
     }
-    return runnerApp.fetch(new Request(url, init));
+    return app.fetch(new Request(url, init));
+  }
+  // The runner's database tools calling the server back: its real callback, in this process.
+  const callback = /^http:\/\/127\.0\.0\.1:\d+\/api\/ai\/runs\/(\d+)\/db$/.exec(url);
+  if (callback) {
+    const { runDataRequest } = await import("../data/routes");
+    return runDataRequest(callback[1], new Headers(init?.headers).get("authorization"), typeof init?.body === "string" ? init.body : "");
   }
   const auth = new Headers(init?.headers).get("authorization") ?? "";
   if (url.endsWith("/rest/api/3/myself")) return json({ accountId: `acc-${auth}`, displayName: "Mario" });
@@ -282,7 +292,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
     useRunnerForTests({
       ...real,
-      run: async () => ({ type: "done", result: PLAN, usage: { inputUnits: 5, outputUnits: 5 }, costUsd: 0, turns: 2, observed: [{ tool: "Read", root: "shop", path: "secrets/db.yml", ok: true, via: "read" }], repos: [{ label: "shop", commit: "abc" }] }),
+      run: async () => ({ type: "done", result: PLAN, usage: { inputUnits: 5, outputUnits: 5 }, costUsd: 0, turns: 2, observed: [{ tool: "Read", root: "shop", path: "secrets/db.yml", ok: true, via: "read" }], repos: [{ label: "shop", commit: "abc" }], dataCalls: 0 }),
     });
     try {
       const { id } = await asked();
@@ -336,5 +346,118 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     expect(await runRow(id)).toMatchObject({ status: "queued", reserved_units: 0 });
     expect(await orgUse()).toEqual(before);
     await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+});
+
+// Both halves of the run's database tools at once: the worker's job to the runner (the real Agent SDK
+// spawning the real Claude Code against the Claude simulator), Claude Code calling the run's ikl-db
+// tools, the runner asking the server's real callback with the run's token, the server reading the
+// database (PGlite as a login would see it) through the sandbox, and the answers reaching the model.
+describe("issue planning reading the scope's databases", { timeout: 120_000 }, () => {
+  it("the run's tools answered by the server, the plan done, the databases and calls in its provenance; the token dead after", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { query } = await import("@anthropic-ai/claude-agent-sdk");
+    const { startClaudeSim } = await import("../../testing/claudeSim");
+    const { createRunnerApp } = await import("../runner/app");
+    const { createGit } = await import("../runner/git");
+    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { serveRunData, useDataConnectorForTests } = await import("../data/runAccess");
+    const { createData, noteDataTest, setScopeData } = await import("../data/store");
+    const { drainPlanning } = await import("./worker");
+
+    const data = new PGlite();
+    await data.exec(`
+      CREATE SCHEMA app;
+      CREATE TABLE app.orders (id int PRIMARY KEY, total numeric);
+      CREATE TABLE app.secrets (id int PRIMARY KEY, token text);
+      INSERT INTO app.orders VALUES (1, 9.5), (2, 12);
+      INSERT INTO app.secrets VALUES (1, 'SENTINEL-db-row');
+      CREATE ROLE planner NOLOGIN; GRANT USAGE ON SCHEMA app TO planner; GRANT SELECT ON app.orders TO planner;
+    `);
+    useDataConnectorForTests(async (c, _o, run) =>
+      run({
+        async query(text, values = []) {
+          await data.query(`SET ROLE ${c.login}`).catch(() => {});
+          try {
+            const r = await data.query<unknown[]>(text, [...values], { rowMode: "array" });
+            return { rows: r.rows, fields: r.fields.map((f) => ({ name: f.name, tableID: 0, columnID: 0, dataTypeID: f.dataTypeID })) };
+          } finally {
+            await data.query("RESET ROLE").catch(() => {});
+          }
+        },
+      }),
+    );
+    const [{ id: adminId }] = await q<{ id: number }>("SELECT id FROM users WHERE username = 'root'");
+    const PASSWORD = "pw-SENTINEL-joined";
+    const source = await createData({ name: "Orders", host: "10.0.0.9", port: 5432, database: "shop", login: "planner", sslMode: "disable", caCert: null, allowTables: [], denyTables: ["app.secrets"], maskedColumns: [], rowsEnabled: true, rowCap: 5, statementTimeoutMs: 2_000 }, PASSWORD, adminId);
+    await noteDataTest(source.id, { ok: true, status: "ok", findings: [], serverVersion: "17" });
+    await setScopeData(scopeId, [source.id]);
+
+    const sim = await startClaudeSim({ keys: [ORG_KEY] });
+    const root = join(base, "runner-sdk");
+    runnerWithSdk = createRunnerApp({ token: TOKEN, root, git: createGit({ root, protocol: "file" }), query, claudeApiUrl: sim.url }).app;
+    const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
+    useRunnerForTests(runnerClientFor({ url: "http://runner-sdk.test", token: TOKEN }));
+    sim.next(
+      { kind: "tools", calls: [{ name: "mcp__ikl-db__schema", input: { source: "Orders" } }] },
+      { kind: "tools", calls: [{ name: "mcp__ikl-db__query", input: { source: "Orders", sql: "SELECT id, total FROM app.orders ORDER BY id" } }] },
+      { kind: "tools", calls: [{ name: "mcp__ikl-db__query", input: { source: "Orders", sql: "SELECT token FROM app.secrets" } }] },
+      { kind: "tools", calls: [{ name: "StructuredOutput", input: PLAN }] },
+    );
+    try {
+      const { id } = await asked();
+      expect(await drainPlanning()).toBe(1);
+      const run = await runRow(id);
+      expect(run.status, run.error_code ?? "").toBe("done");
+      expect(JSON.parse(run.provenance ?? "{}").data).toEqual({ sources: ["Orders"], calls: 3 });
+      const job = seenJobs.at(-1);
+      expect(job?.data).toMatchObject({ url: `http://127.0.0.1:3000/api/ai/runs/${id}/db`, sources: [{ name: "Orders", rows: true }] });
+      expect(job?.prompt).toContain("- Orders: schema and rows (at most 5 a query)");
+      // What the model read: the schema without the denied table, the rows, the denied table refused in fixed words.
+      const said = JSON.stringify(sim.requests.map((r) => r.body));
+      expect(said).toContain("app.orders");
+      expect(said).toContain("1\\t9.5");
+      expect(said).toMatch(/The database refused it: permission denied \(SQLSTATE 42501\)/);
+      for (const never of ["SENTINEL-db-row", PASSWORD, job?.data?.token ?? "no token"]) expect(said).not.toContain(never);
+      // The run over: its token answers nothing more.
+      expect(await serveRunData(id, job?.data?.token ?? "", { tool: "schema", source: "Orders" })).toEqual({ status: 404 });
+    } finally {
+      await setScopeData(scopeId, []);
+      useRunnerForTests(real);
+      useDataConnectorForTests(undefined);
+      runnerWithSdk = null;
+      await sim.close();
+      await data.close();
+    }
+  });
+
+  it("a runner older than the database tools: failed as such before anything is sent; without databases the same runner still serves", async () => {
+    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { createData, noteDataTest, setScopeData } = await import("../data/store");
+    const { drainPlanning } = await import("./worker");
+    const [{ id: adminId }] = await q<{ id: number }>("SELECT id FROM users WHERE username = 'root'");
+    const source = await createData({ name: "Old runner", host: "10.0.0.9", port: 5432, database: "shop", login: "planner", sslMode: "disable", caCert: null, allowTables: [], denyTables: [], maskedColumns: [], rowsEnabled: false, rowCap: 5, statementTimeoutMs: 2_000 }, "pw", adminId);
+    await noteDataTest(source.id, { ok: true, status: "ok", findings: [], serverVersion: "17" });
+    await setScopeData(scopeId, [source.id]);
+    const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
+    useRunnerForTests({ ...real, health: async () => ({ ok: true, protocol: 1, running: 0, capacity: 2 }) });
+    const sent = seenJobs.length;
+    try {
+      const { id } = await asked();
+      await drainPlanning();
+      expect(await runRow(id)).toMatchObject({ status: "failed", error_code: "runnerOutdated", reserved_units: 0 });
+      expect(seenJobs.length).toBe(sent);
+      // A source not checked safe (or none) asks nothing of the runner's version.
+      await q("UPDATE ai_data_sources SET status = 'unsafe' WHERE id = ?", source.id);
+      agent = planning((cwd) => [init, ...reads(cwd, "shop/src/app.ts"), success(PLAN)]);
+      const again = await asked();
+      await drainPlanning();
+      expect((await runRow(again.id)).status).toBe("done");
+      expect(seenJobs.at(-1)?.data).toBeUndefined();
+    } finally {
+      await setScopeData(scopeId, []);
+      await q("DELETE FROM ai_data_sources WHERE id = ?", source.id);
+      useRunnerForTests(real);
+    }
   });
 });

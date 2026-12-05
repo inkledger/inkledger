@@ -151,6 +151,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `AUDIT_FILE_MIRROR` | on in production | Every audit event also written to that file (`0` turns it off; restores always write theirs) |
 | `TZ` | system | Time zone for days and weeks (Docker inherits the host's) |
 | `AI_RUNNER_URL`, `AI_RUNNER_TOKEN` | unset | The [AI runner](#ai-runner) and the token it answers to (at least 32 characters); unset, issue planning paid with a key can't run |
+| `AI_RUNNER_CALLBACK_URL` | `http://127.0.0.1:PORT` | Where the AI runner reaches the app for an analysis's [database tools](#databases-for-issue-planning); the compose files set `http://inkledger:47823` (the app by name on the runner's network) |
 
 ### Connecting GitHub
 
@@ -218,6 +219,8 @@ REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 ```
 
 The host follows a repository's rules: this network yes; loopback, link-local, the app's own services and inkledger's own database never.
+
+During an analysis, Claude Code on the runner has two tools for the project's databases: the schema (always) and a query (only for databases with rows on). Each call goes from the runner to the app (`POST /api/ai/runs/<run>/db` at `AI_RUNNER_CALLBACK_URL`) with a token made for that analysis alone, valid only while it runs; the app checks the role again on its first use in the analysis, reads through the sandbox and answers with text, so the runner never sees a database's address or password. An analysis reads only the databases its project had when it started, as they were then (editing or removing one stops the analyses reading it), one call at a time and at most 40. The runner must be at least as new as the app (`pnpm docker:update` updates both): an older one makes such analyses fail with "the AI runner is older than this server". Analyses on a person's own computer (Claude Code on their desktop) read no database.
 
 ## Monitoring and alerts
 

@@ -10,7 +10,7 @@
 - [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
 - [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
 - [x] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository), 6b runner (entry, git, Agent SDK run, host keys, Try access, org metering), 6c image + deploy (Dockerfile target, compose, docker:update, CI, image check over real ssh). A live Anthropic key is still not verified (none for tests); the published image and a real deploy run only on the next tag
-- [ ] 7. Data sources — 7a done (store, role check, sandbox, Settings › AI › Databases, scope links); 7b (the run's database tools) next
+- [x] 7. Data sources — 7a (store, role check, sandbox, Settings › AI › Databases, scope links) c36b8d60; 7b (the run's database tools: per-run token, server callback, runner `ikl-db`)
 - [ ] 8. Publish to Jira + docs
 - [ ] 9. AI in the issue chat
 
@@ -78,6 +78,13 @@
 | `pnpm lint`, `pnpm test` (431 files / 5285), `pnpm build`, `pnpm test:smoke` | batch 7a | ok |
 | e2e ai-data (new, real PostgreSQL 17 in `inkledger-test-db`: role check refuses a writer, passes a read-only role, rows off/on) | batch 7a | 2/2 ok |
 | scratch sweep of the Databases group, its form and role report: 6 looks × 2 densities × 4 widths with geometry | batch 7a | ok (long finding meta was clipped → `ListRow wrap` now wraps the meta line too) |
+| `vitest run` api/ai/runner (agent: options/Observer with databases; dataTools; app: protocol 2, bad `data` refused, real SDK + Claude simulator calling `mcp__ikl-db__schema`/`query`), api/ai/data/runAccess (PGlite: token per run, 404s, sources as they were, rows-off, role re-check on first use, one call at a time, 40 max, callback HTTP) | batch 7b | ok |
+| `serverRun.test.ts` joined: worker → in-process runner → real Claude Code on the simulator → the server's real callback → sandbox on PGlite; a runner on protocol 1 → `runnerOutdated` before anything is sent | batch 7b | ok |
+| claudeSim: accepts mid-conversation `role: "system"` messages (Claude Code 2.1.336 sends them; the API takes them on current models) | batch 7b | ok |
+| e2e ai-data-run (new, real PostgreSQL 17): a whole org-paid analysis through a held runner stand-in; write, data-modifying WITH, two statements, timeout (57014), denied table, masked column, rows-off source, wrong token, bad body all refused in fixed words; nothing written; no sentinel/password/token back; provenance `data`; token dead after. Sandbox on real PG: origin masking through aliases and sub-selects | batch 7b | 2/2 ok |
+| `pnpm check`, `pnpm lint`, `pnpm parity:update` (i18n key `pages.aiPlanning.error.runnerOutdated` only), `pnpm test` (433 files / 5303), `pnpm build`, `pnpm test:smoke` | batch 7b | ok |
+| e2e ai-* (claude, data-run, data, gate, local, planning, repos) | batch 7b | 18/18 ok |
+| runner image check (data job → `credential`, compose callback URL) | batch 7b | not run here (docker): the final `pnpm ci:local` runs it |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
@@ -146,6 +153,7 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Safety is the **role's grants** (the lists only shape what the model is shown): Test connects as the role and refuses superuser, createrole/createdb/replication/bypassrls, server-file/program/write-all/signal/monitor/stats roles, any INSERT/UPDATE/DELETE/TRUNCATE on a table, CREATE on a schema, EXECUTE on dblink/file functions, FDW/server usage; rows can be turned on only when every denied table and masked column is unreadable by the role.
 - Query: fresh connection per call (config object, the checked IP, TLS servername = host, sslmode mapped), extended protocol (multi-statements refused by Postgres), `BEGIN READ ONLY`, `SET LOCAL statement_timeout/lock_timeout/idle_in_transaction_session_timeout`, `SELECT left((json_object_agg of each cell clipped))::text, n) FROM (<q>) q LIMIT cap+1` (bytes bounded server-side), names masked as a second layer, ROLLBACK, close; errors as SQLSTATE + a fixed text (never message/detail/hint). Calls per run capped, one at a time per run.
 - Host: `assertSafeSshHost`'s rules (no loopback, link-local, metadata, neighbours, inkledger's own database host); e2e only: `AI_DATA_ALLOW_LOCAL=1` (as SSO_ALLOW_LOCAL_IDP) for the e2e Postgres on loopback/its own host, with a database and role of its own.
+- 7b as built: the callback is `POST /api/ai/runs/:runId/db` (under /api for the CSRF, maintenance and 404 handling; a bearer request is never a browser's), at `AI_RUNNER_CALLBACK_URL` (compose: `http://inkledger:47823`; unset: `http://127.0.0.1:PORT`). Runner protocol 2; the server asks `/health` before sending `data` and fails `runnerOutdated` on an older runner. A source is read as it was when the run began (hash of what rereads covers, so a rename, a new row cap or Test again changes nothing); its role checked again on first use per run. Database connections counted in Settings → Network (`connected`).
 - Desktop (localClaude) runs get no database. Source list in the per-run prompt, not the playbook (no PLAYBOOK_VERSION bump). Editing/removing a source stops the server runs reading it. `scopes.upsert.dataSourceIds` optional (parity). A job's `dataSources` field only when there are some; an older runner's 400 → retry.
 
 ## Blockers and next step
@@ -153,7 +161,7 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
 - Live check of batch 6 (when a key is available): one org-paid analysis on dev :3000 with `pnpm dev:ai-runner` against a real repository; on prod only with a new image, after the user's OK (the runner starts only once `.env.ai-runner` exists).
 - First tag after this: the new GHCR package `inkledger-ai-runner` is private until made public (or GHCR_READ_TOKEN covers it).
-- Batch 7b: per-run token + `POST /internal/ai/db/:runId`, the runner's `ikl-db` MCP server, prompt lines, Observer, hostile e2e matrix on real PostgreSQL, image-check data block.
+- Batch 8: Publish to Jira + docs (D3 note).
 
 ---
 

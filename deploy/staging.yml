@@ -39,6 +39,8 @@ services:
       SYNC_INTERVAL_MIN: "5"
       PROVIDERS_READ_ONLY: "0"
       TLS_DIR: /app/tls
+      # Where the AI runner reaches the app for a run's database tools (on the "ai" network, by name).
+      AI_RUNNER_CALLBACK_URL: http://inkledger:47823
     ports:
       - "127.0.0.1:47824:47823"
       # The local network, over HTTPS only (README: HTTPS and the certificate).

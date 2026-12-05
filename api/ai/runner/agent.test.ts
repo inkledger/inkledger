@@ -149,4 +149,82 @@ describe("the runner's agent", () => {
     const none = await runAgent(job, dirs, { query: fake([init()]), abort: new AbortController(), path: "/bin" });
     expect(none).toMatchObject({ type: "failed", code: "badOutput" });
   });
+
+  describe("with databases (the job's data: the run's ikl-db tools)", () => {
+    const data = { url: "http://inkledger:47823/api/ai/runs/7/db", token: "t".repeat(43), sources: [{ name: "Orders", rows: true }, { name: "Stock", rows: false }] };
+    const withData: RunnerJob = { ...job, data };
+    const dbTools = ["mcp__ikl-db__query", "mcp__ikl-db__schema"];
+
+    it("the run's own ikl-db server alone, its two tools allowed by name, nothing else of MCP; without databases none at all", async () => {
+      const { dataServer } = await import("./dataTools");
+      const server = dataServer(data);
+      const o = agentOptions(withData, dirs, new AbortController(), { path: "/bin", data: server });
+      expect(o.mcpServers).toEqual({ "ikl-db": server });
+      expect(o.strictMcpConfig).toBe(true);
+      expect([...(o.allowedTools ?? [])].sort()).toEqual(dbTools);
+      expect(o.disallowedTools).not.toContain("mcp__*");
+      expect(o.disallowedTools).toEqual(expect.arrayContaining(["Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task", "Agent"]));
+      expect(o.tools).toEqual(["Read", "Grep", "Glob"]);
+      // The token goes to the server only: never into Claude Code's environment or arguments.
+      expect(JSON.stringify(o.env)).not.toContain(data.token);
+      // Rows off everywhere: the schema tool only.
+      const schemaOnly = { ...data, sources: [{ name: "Stock", rows: false }] };
+      expect(agentOptions({ ...job, data: schemaOnly }, dirs, new AbortController(), { path: "/bin", data: dataServer(schemaOnly) }).allowedTools).toEqual(["mcp__ikl-db__schema"]);
+      // A job without databases: MCP refused whole, as before.
+      const plain = agentOptions(job, dirs, new AbortController(), { path: "/bin", data: null });
+      expect(plain.mcpServers).toEqual({});
+      expect(plain.allowedTools).toBeUndefined();
+      expect(plain.disallowedTools).toContain("mcp__*");
+    });
+
+    it("watched: exactly the file tools and the run's database tools, ikl-db connected; a database call counted, never taken for a file read", () => {
+      const o = new Observer(dirs.cwd, ["shop"], job.deny, dbTools);
+      for (const m of [
+        init(["Glob", "Grep", "Read", "StructuredOutput", ...dbTools], [{ name: "ikl-db", status: "connected", source: "sdk" }]),
+        call("1", "mcp__ikl-db__schema", { source: "Orders" }),
+        answer("1", [{ type: "text", text: "app.orders" }]),
+        call("2", "mcp__ikl-db__query", { source: "Orders", sql: "SELECT 1" }),
+        answer("2", [{ type: "text", text: "permission denied" }], true),
+        call("3", "Read", { file_path: "/r/run-7/repos/shop/src/app.ts" }),
+        answer("3", { file: { filePath: "/r/run-7/repos/shop/src/app.ts" } }),
+        success(),
+      ])
+        o.take(m);
+      expect(o.dataCalls).toBe(2);
+      expect(o.observed).toEqual([{ tool: "Read", root: "shop", path: "src/app.ts", ok: true, via: "read" }]);
+      expect(o.result).toEqual({ summary: "ok" });
+    });
+
+    it("stopped at once: the database tools without databases, another server, ikl-db not connected, a tool it doesn't have", () => {
+      const stops = (tools: string[], msgs: unknown[]) => {
+        const o = new Observer(dirs.cwd, ["shop"], job.deny, tools);
+        try {
+          for (const m of msgs) o.take(m);
+          return null;
+        } catch (e) {
+          return (e as { code?: string }).code ?? "thrown";
+        }
+      };
+      const all = ["Glob", "Grep", "Read", "StructuredOutput", ...dbTools];
+      const connected = [{ name: "ikl-db", status: "connected" }];
+      expect(stops(dbTools, [init(all, connected)])).toBeNull();
+      expect(stops([], [init(all, connected)])).toBe("agent");
+      expect(stops([], [init(), call("1", "mcp__ikl-db__schema", { source: "x" })])).toBe("agent");
+      expect(stops(dbTools, [init(all, [...connected, { name: "other", status: "connected" }])])).toBe("agent");
+      expect(stops(dbTools, [init(all, [{ name: "ikl-db", status: "failed" }])])).toBe("agent");
+      expect(stops(dbTools, [init(all, [])])).toBe("agent");
+      expect(stops(dbTools, [init(["Glob", "Grep", "Read", "StructuredOutput", "mcp__ikl-db__schema"], connected)])).toBe("agent");
+      expect(stops(["mcp__ikl-db__schema"], [init(["Glob", "Grep", "Read", "StructuredOutput", "mcp__ikl-db__schema"], connected), call("1", "mcp__ikl-db__query", { source: "x", sql: "SELECT 1" })])).toBe("agent");
+    });
+
+    it("a whole run counts its database calls in the outcome", async () => {
+      const fake: AgentQuery = async function* () {
+        yield init(["Glob", "Grep", "Read", "StructuredOutput", ...dbTools], [{ name: "ikl-db", status: "connected" }]);
+        yield call("1", "mcp__ikl-db__schema", { source: "Orders" });
+        yield answer("1", [{ type: "text", text: "…" }]);
+        yield success({ summary: "plan" });
+      };
+      expect(await runAgent(withData, dirs, { query: fake, abort: new AbortController(), path: "/bin" })).toMatchObject({ type: "done", dataCalls: 1, observed: [] });
+    });
+  });
 });

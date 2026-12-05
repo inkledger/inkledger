@@ -111,8 +111,15 @@ export function refusalOf(body: Record<string, unknown>, beta: string[]): string
   const messages: unknown = body.messages;
   if (!Array.isArray(messages) || messages.length === 0) return "messages: at least one";
   const list: readonly unknown[] = messages;
-  for (const m of list) {
-    if (!isRecord(m) || (m.role !== "user" && m.role !== "assistant")) return "messages: role must be user or assistant";
+  for (const [i, m] of list.entries()) {
+    if (!isRecord(m) || (m.role !== "user" && m.role !== "assistant" && m.role !== "system")) return "messages: role must be user, assistant or system";
+    // A mid-conversation system message (every simulated model takes one): after a user message, and last or followed by the assistant.
+    if (m.role === "system") {
+      const before = list[i - 1];
+      const after = list[i + 1];
+      if (!isRecord(before) || before.role !== "user") return "messages: a system message must follow a user message";
+      if (after !== undefined && (!isRecord(after) || after.role !== "assistant")) return "messages: a system message must be last or followed by the assistant's turn";
+    }
     if (typeof m.content !== "string" && !Array.isArray(m.content)) return "messages: content required";
     if (typeof m.content === "string" && m.content.length === 0) return "messages: content may not be empty";
   }

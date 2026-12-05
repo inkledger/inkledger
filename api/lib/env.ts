@@ -107,6 +107,8 @@ export function serviceEnv(e: Record<string, string | undefined>) {
     aiRunnerUrl: serviceUrl(e.AI_RUNNER_URL),
     /** The token the runner checks on every request (the same AI_RUNNER_TOKEN on both sides) */
     aiRunnerToken: (e.AI_RUNNER_TOKEN ?? "").trim() || null,
+    /** Where the runner reaches this server for a run's database tools (unset: http://127.0.0.1:PORT, a runner on this machine) */
+    aiRunnerCallbackUrl: serviceUrl(e.AI_RUNNER_CALLBACK_URL),
     /** The forecast sidecar (Timestral); unset, the forecast isn't offered */
     forecastUrl: serviceUrl(e.FORECAST_URL),
     forecastModel: (e.FORECAST_MODEL ?? "").trim() || "Timestral-28M",

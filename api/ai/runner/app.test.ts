@@ -65,7 +65,13 @@ describe("the AI runner", { timeout: 60_000 }, () => {
     expect((await post(app, "/jobs", { ...job(), apiKey: "" })).status).toBe(400);
     expect((await post(app, "/jobs", { ...job(), extra: 1 })).status).toBe(400);
     const health = await app.fetch(new Request("http://runner/health", { headers: { authorization: `Bearer ${TOKEN}` } }));
-    expect(await health.json()).toEqual({ ok: true, protocol: 1, running: 0, capacity: 2 });
+    expect(await health.json()).toEqual({ ok: true, protocol: 2, running: 0, capacity: 2 });
+    // Databases: only the server's address over http(s), a run token, named sources.
+    const data = { url: "http://inkledger:47823/api/ai/runs/11/db", token: "d".repeat(43), sources: [{ name: "Orders", rows: true }] };
+    expect((await post(app, "/jobs", { ...job(), data: { ...data, token: "short" } })).status).toBe(400);
+    expect((await post(app, "/jobs", { ...job(), data: { ...data, url: "file:///etc/passwd" } })).status).toBe(400);
+    expect((await post(app, "/jobs", { ...job(), data: { ...data, sources: [] } })).status).toBe(400);
+    expect((await post(app, "/jobs", { ...job(), data: { ...data, password: "x" } })).status).toBe(400);
   });
 
   it("a job: the repository checked out (the denied path not there), the agent's plan streamed back, the run folder gone", async () => {
@@ -91,6 +97,7 @@ describe("the AI runner", { timeout: 60_000 }, () => {
       turns: 2,
       observed: [{ tool: "Read", root: "shop", path: "src/app.ts", ok: true, via: "read" }],
       repos: [{ label: "shop", commit: gitIn(src, "rev-parse", "HEAD") }],
+      dataCalls: 0,
     });
     expect(seen.files).toEqual(["src", "src/app.ts"]);
     expect(existsSync(seen.cwd ?? "")).toBe(false);
@@ -164,6 +171,42 @@ describe("the AI runner", { timeout: 60_000 }, () => {
       expect(sim.requests.some((r) => r.keyLast4 === "rong")).toBe(true);
       expect(sim.requests.every((r) => r.keyLast4 === "rong" || r.keyLast4 === null)).toBe(true);
       expect(readdirSync(join(base, "r5", "runs"))).toEqual([]);
+    });
+
+    it("with databases: Claude Code has the run's ikl-db tools, each call asks the server with the run's token, the answers reach the model", { timeout: 120_000 }, async () => {
+      const KEY = "sk-ant-right-key-wxyz";
+      const token = "d".repeat(43);
+      const asked: { url: string; auth: string | null; body: unknown }[] = [];
+      const dataFetch: typeof fetch = async (input, init) => {
+        const req = new Request(input, init);
+        const body = JSON.parse(await req.text()) as { tool: string };
+        asked.push({ url: req.url, auth: req.headers.get("authorization"), body });
+        const text = body.tool === "schema" ? "app.orders: id integer, total numeric" : "id\ttotal\n1\t9.50\n1 row";
+        return new Response(JSON.stringify({ ok: true, text }), { status: 200, headers: { "content-type": "application/json" } });
+      };
+      sim.reset();
+      sim.next(
+        { kind: "tools", calls: [{ name: "mcp__ikl-db__schema", input: { source: "Orders" } }] },
+        { kind: "tools", calls: [{ name: "mcp__ikl-db__query", input: { source: "Orders", sql: "SELECT id, total FROM app.orders" } }] },
+        { kind: "tools", calls: [{ name: "StructuredOutput", input: { summary: "Batch the export" } }] },
+      );
+      const { app } = runner(join(base, "r6"), { query, claudeApiUrl: sim.url, dataFetch });
+      const data = { url: "http://inkledger:47823/api/ai/runs/11/db", token, sources: [{ name: "Orders", rows: true }] };
+      const events = await lines(await post(app, "/jobs", job({ apiKey: KEY, data })));
+      expect(events.at(-1)).toMatchObject({ type: "done", result: { summary: "Batch the export" }, dataCalls: 2, observed: [] });
+      expect(asked).toEqual([
+        { url: data.url, auth: `Bearer ${token}`, body: { tool: "schema", source: "Orders", table: null, filter: null } },
+        { url: data.url, auth: `Bearer ${token}`, body: { tool: "query", source: "Orders", sql: "SELECT id, total FROM app.orders" } },
+      ]);
+      // The model was given both tools, and read each answer; the run's token never reached it.
+      const toolsSent = sim.requests.map((r) => (Array.isArray(r.body?.tools) ? (r.body.tools as { name: string }[]).map((t) => t.name) : [])).find((n) => n.length) ?? [];
+      expect(toolsSent).toEqual(expect.arrayContaining(["mcp__ikl-db__schema", "mcp__ikl-db__query", "Read", "Grep", "Glob"]));
+      expect(toolsSent).not.toContain("Bash");
+      const said = JSON.stringify(sim.requests.map((r) => r.body));
+      expect(said).toContain("app.orders: id integer, total numeric");
+      expect(said).toContain("1\\t9.50");
+      expect(said).not.toContain(token);
+      expect(readdirSync(join(base, "r6", "runs"))).toEqual([]);
     });
   });
 });

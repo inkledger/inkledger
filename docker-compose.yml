@@ -36,6 +36,8 @@ services:
       NODE_ENV: production
       PORT: "47823"
       SYNC_INTERVAL_MIN: "5"
+      # Where the AI runner reaches the app for a run's database tools (on the "ai" network, by name).
+      AI_RUNNER_CALLBACK_URL: http://inkledger:47823
     ports:
       - "127.0.0.1:47823:47823"
     networks:

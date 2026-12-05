@@ -36,6 +36,7 @@ import { registerAuditRoutes } from "./auditExport";
 import { registerBackupRoutes } from "./backupDownload";
 import { registerUserDataRoutes } from "./gdpr/routes";
 import { registerFeedbackRoutes } from "./feedback/routes";
+import { registerRunDataRoutes } from "./ai/data/routes";
 import { runFeedbackSync } from "./feedback/upstream";
 import { FEEDBACK_SCREENSHOT_MAX_BYTES } from "@contracts/feedback";
 import { flushAudit, purgeAudit } from "./lib/audit";
@@ -243,6 +244,8 @@ registerSsoRoutes(app);
 registerScimRoutes(app);
 registerUserDataRoutes(app);
 registerFeedbackRoutes(app);
+// A server run's database tools on the AI runner (its own token per run; no session).
+registerRunDataRoutes(app);
 app.use("/api/trpc/*", async (c) => {
   if (procedurePath(c.req.path) === null) return c.json({ error: "Bad Request" }, 400);
   return fetchRequestHandler({

@@ -39,6 +39,8 @@ export type RunnerAppOptions = {
   heartbeatMs?: number;
   /** Told when a job is over and its run folder gone (the log; tests wait on it) */
   onJobEnd?: (runId: number) => void;
+  /** How the database tools reach the server (a test's stand-in; else fetch) */
+  dataFetch?: typeof fetch;
   /** ssh-keyscan, or a stand-in in tests */
   scan?: (req: { ip: string; port: number }) => Promise<string>;
 };
@@ -160,7 +162,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
         }
       }
       progress("agent", 0);
-      const ended = await runAgent(job, dirs, { query: o.query, abort, path, claudeApiUrl: o.claudeApiUrl, executable: o.executable, onTurn: (t) => progress("agent", t) });
+      const ended = await runAgent(job, dirs, { query: o.query, abort, path, claudeApiUrl: o.claudeApiUrl, executable: o.executable, onTurn: (t) => progress("agent", t), dataFetch: o.dataFetch });
       return ended.type === "done" ? { ...ended, repos } : ended;
     } finally {
       await rm(run, { recursive: true, force: true });

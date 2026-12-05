@@ -74,6 +74,7 @@ describe("env", () => {
       mailCopyMaxMb: 30,
       aiRunnerUrl: null,
       aiRunnerToken: null,
+      aiRunnerCallbackUrl: null,
     });
     const set = serviceEnv({
       OLLAMA_URL: " http://192.168.1.20:11434/ ",
@@ -88,6 +89,7 @@ describe("env", () => {
       MAIL_COPY_MAX_MB: "12",
       AI_RUNNER_URL: "http://ai-runner:47830/",
       AI_RUNNER_TOKEN: " runner-token ",
+      AI_RUNNER_CALLBACK_URL: "http://inkledger:47823/",
     });
     expect(set).toEqual({
       ollamaUrl: "http://192.168.1.20:11434",
@@ -102,6 +104,7 @@ describe("env", () => {
       mailCopyMaxMb: 12,
       aiRunnerUrl: "http://ai-runner:47830",
       aiRunnerToken: "runner-token",
+      aiRunnerCallbackUrl: "http://inkledger:47823",
     });
     // Unusable values fall back: never a half-set service.
     expect(serviceEnv({ OLLAMA_URL: "ftp://x", FORECAST_URL: "off", OTS_EXPLORER: "nope", MAIL_COPY_MAX_MB: "-1" })).toMatchObject({

@@ -79,6 +79,8 @@ function composeChecks() {
     ok(!runner.ports?.length, `${file}: no port of the runner on the host`);
     ok(Object.keys(runner.networks ?? {}).join() === "ai" && !Object.keys(cfg.services.db.networks ?? {}).includes("ai") && Object.keys(cfg.services.inkledger.networks ?? {}).includes("ai"), `${file}: the runner on its own network, with the app and without the database`);
     ok(runner.profiles?.includes("ai") && runner.volumes?.some((v) => v.target === "/app/ai-repos" && v.source === "inkledger-ai-repos"), `${file}: behind the "ai" profile, its mirrors in a volume of their own`);
+    const app = cfg.services.inkledger.environment ?? {};
+    ok(app.AI_RUNNER_CALLBACK_URL === `http://${cfg.services.inkledger.container_name}:${app.PORT}`, `${file}: the runner calls the app back by its name on the "ai" network, at its own port`, JSON.stringify(app));
   }
 }
 
@@ -110,7 +112,7 @@ try {
   ok(!/^(DATABASE_URL|SESSION_SECRET|CREDENTIALS_KEY|ANTHROPIC_API_KEY)=/m.test(env), "no server secret and no API key in its environment");
   ok((await fetch(base + "/health")).status === 401, "/health refused without the token");
   const health = await (await fetch(base + "/health", { headers: auth })).json();
-  ok(health.ok === true && health.protocol === 1, "/health with the token", JSON.stringify(health));
+  ok(health.ok === true && health.protocol === 2, "/health with the token (protocol 2: database tools)", JSON.stringify(health));
   const check = JSON.parse(docker("inspect", "-f", "{{json .Config.Healthcheck.Test}}", n.runner));
   ok(check[0] === "CMD-SHELL" && quiet("exec", n.runner, "sh", "-c", check[1]).status === 0, "the image's health check passes");
 
@@ -145,6 +147,11 @@ try {
   const events = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   ok(events.some((e) => e.type === "progress" && e.phase === "agent"), "a job: the repository checked out over ssh, then Claude Code", JSON.stringify(events));
   ok(events.at(-1)?.type === "failed" && events.at(-1)?.code === "credential", "Claude Code started with the job's key, refused by Anthropic's stand-in: credential", JSON.stringify(events.at(-1)));
+  // With databases: Claude Code (the musl binary) starts with the run's ikl-db server connected and its two
+  // tools exactly (else the runner stops it as "agent"), then meets the refused key like any run.
+  const withData = await post("/jobs", { ...job, runId: 2, data: { url: "http://127.0.0.1:9/api/ai/runs/2/db", token: "d".repeat(43), sources: [{ name: "Orders", rows: true }] } });
+  const dataEvents = (await withData.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  ok(dataEvents.at(-1)?.type === "failed" && dataEvents.at(-1)?.code === "credential", "a job with databases: Claude Code started with the ikl-db tools, then the key refused: credential", JSON.stringify(dataEvents.at(-1)));
   const seen = docker("logs", n.claude);
   const asked = seen.split("\n").filter((l) => l.startsWith("request "));
   ok(asked.some((l) => l.endsWith(`key ${API_KEY.slice(-4)}`)) && asked.every((l) => l.endsWith(`key ${API_KEY.slice(-4)}`) || l.endsWith("key none")), "Anthropic's stand-in saw the job's key and no other", seen);

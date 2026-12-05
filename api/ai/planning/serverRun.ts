@@ -20,7 +20,9 @@ import type { AiUsage } from "../types";
 import { assertSafeSshHost, SshAddressError } from "../repos/sshAddress";
 import { repoPrivateKey } from "../repos/store";
 import { currentRunner, noteRunner, RunnerUnavailable } from "../runner/client";
-import type { RunnerEvent, RunnerJob, RunnerRepo } from "../runner/protocol";
+import { RUNNER_PROTOCOL_DATA, type RunnerEvent, type RunnerJob, type RunnerRepo } from "../runner/protocol";
+import { closeRunData, openRunData, runSources } from "../data/runAccess";
+import { runDataPath } from "../data/routes";
 import { trackRun } from "./inflight";
 import { forbiddenRead } from "./local";
 import { planningMessages } from "./prompt";
@@ -154,9 +156,21 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     repos.push({ label: labels[i], url: r.url, host: r.host, ip, port: r.port, hostKey: r.hostKey, privateKey, branch: r.branch });
   }
 
+  // The scope's databases checked safe, read through the server; a runner too old for them is said so.
+  const sources = await runSources(c.scope.id);
+  if (sources.length) {
+    const health = await runner.health();
+    if (!health) {
+      noteRunner(false);
+      return c.retryOrFail(run, "unreachable", now());
+    }
+    if (health.protocol < RUNNER_PROTOCOL_DATA) return end("runnerOutdated");
+  }
+
   const deny = parseStringList(run.denyGlobs);
   const linkedProjects = parseStringList(c.scope.linkedProjects);
-  const [system, request] = planningMessages({ issue: c.copy.markdown, deny, addendum: c.scope.addendum, linkedProjects, roots: rows.map((r, i) => ({ label: r.name, path: labels[i] })), locale: c.locale });
+  const databases = sources.map((s) => ({ name: s.name, rows: s.rowsEnabled, rowCap: s.rowCap }));
+  const [system, request] = planningMessages({ issue: c.copy.markdown, deny, addendum: c.scope.addendum, linkedProjects, roots: rows.map((r, i) => ({ label: r.name, path: labels[i] })), databases, locale: c.locale });
   const model = (await claudeConfig()).model;
   const job: RunnerJob = {
     runId: run.id,
@@ -189,10 +203,14 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
   const untrack = trackRun(run.id, stop);
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(RUNNER_TIMEOUT_MS + 60_000), ...(c.signal ? [c.signal] : [])]);
   let used: AiUsage | null = null;
+  // The run's databases open to it from here to its end, with a token of its own.
+  const access = sources.length ? openRunData(run, sources) : null;
+  const callback = (env.aiRunnerCallbackUrl ?? `http://127.0.0.1:${env.port}`).replace(/\/+$/, "") + runDataPath(run.id);
+  const sent: RunnerJob = access ? { ...job, data: { url: callback, token: access.token, sources: access.sources } } : job;
   try {
     let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
     try {
-      outcome = await runner.run(job, { signal });
+      outcome = await runner.run(sent, { signal });
       noteRunner(true);
     } catch (e) {
       if (e instanceof RunnerUnavailable) {
@@ -260,6 +278,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
         provenance: JSON.stringify({
           ...provenance,
           runner: { repos: outcome.repos.map((r) => ({ label: r.label, name: repoOf(r.label)?.name ?? r.label, branch: repoOf(r.label)?.branch ?? null, commit: r.commit })), turns: outcome.turns, calls: outcome.observed.length, refused: outcome.observed.filter((x) => !x.ok).length },
+          ...(access ? { data: { sources: access.sources.map((s) => s.name), calls: closeRunData(run.id) } } : {}),
         }),
         finishedAt: new Date(now()),
         leaseUntil: null,
@@ -269,6 +288,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     noteAiRun(run.payMode, "done", used);
     if (done) await tellViewers(done);
   } finally {
+    closeRunData(run.id);
     untrack();
     if (org) await releaseReservation(run.id, used);
   }

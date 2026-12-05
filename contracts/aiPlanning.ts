@@ -45,6 +45,7 @@ export const PLANNING_ERRORS = [
   "tooLong",
   "budget",
   "noProvider",
+  "runnerOutdated",
 ] as const;
 export type PlanningError = (typeof PLANNING_ERRORS)[number];
 
