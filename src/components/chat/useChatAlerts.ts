@@ -8,6 +8,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { t } from "@/i18n";
 import { threadOnScreen, useChatEvents, type ChatEvent } from "./chatLive";
 import { chatPath, nameIn } from "./chatText";
+import { aiSystemText } from "./chatAiText";
 
 
 /**
@@ -32,10 +33,11 @@ export function useChatAlerts(): void {
         void Promise.all([utils.chat.thread.fetch({ threadId: e.threadId }), utils.client.chat.message.query({ messageId })])
           .then(([thread, m]) => {
             if (thread.muted || threadOnScreen(e.threadId)) return;
-            // The AI's events (joined, left) are not news; its words are, named as the AI.
-            if (m.deleted || m.kind === "system") return;
+            // The AI's events (joined, left) are not news; its words are, and a turn that failed, named as the AI.
+            const failed = m.kind === "system" && m.ai?.kind === "failed";
+            if (m.deleted || (m.kind === "system" && !failed)) return;
             const title = t("pages.chat.notify.title", { name: m.ai ? t("pages.chat.ai.name") : nameIn(thread.members, m.authorId, self), key: thread.issue.key });
-            const body = m.body ? chatPreview(m.body, 160) : m.ai ? t("pages.chat.ai.wrote") : t("pages.chat.notify.files", { count: m.files.length });
+            const body = failed ? (aiSystemText(m, thread.members, self) ?? "") : m.body ? chatPreview(m.body, 160) : m.ai ? t("pages.chat.ai.wrote") : t("pages.chat.notify.files", { count: m.files.length });
             const url = chatPath(e.threadId);
             // One toast per chat: a burst of lines replaces it instead of piling up.
             toast(title, { id: `chat-${e.threadId}`, description: body, duration: 8000, action: { label: t("pages.chat.notify.open"), onClick: () => void navigate(url) } });

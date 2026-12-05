@@ -99,6 +99,8 @@ async function hostChoseThemselves(threadId: number, hostId: number): Promise<bo
 /** The thread's members as code hosts: who could host the AI now, and why the others can't. */
 export async function hostsOf(user: Account, threadId: number): Promise<ChatAiHost[]> {
   const { thread } = await memberOf(user.id, threadId);
+  // Asked only to bring the AI in or change its host: who may do that.
+  await requireChatAi(user);
   const ids = await activeMemberIds(threadId);
   if (ids.length === 0) return [];
   const names = new Map((await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, ids))).map((u) => [u.id, u.name || u.username || ""]));

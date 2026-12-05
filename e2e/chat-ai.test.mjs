@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
-import { answered, atRest, privateAddress, until, withApp } from "./harness.mjs";
+import { answered, atRest, privateAddress, resized, until, withApp } from "./harness.mjs";
 
 const REPLY = "The range can be computed from the closed issues the plan names; nothing in the chat changes the plan.";
 const QUESTION = "Which statuses count as work?";
@@ -66,6 +66,17 @@ test("the AI is brought into an issue chat, asks the plan's questions and answer
             jira.url, JSON.stringify(PLAN), now - 60_000, now - 60_000,
           );
           await db.q("INSERT INTO users (id, username, role, email, display_name, permissions, created_at) VALUES (2, 'gverdi', 'member', 'gverdi', 'Giulia Verdi', '[]', ?)", now);
+          // Carlo: may use the AI in chats, on the same Jira with the issue in his list (a host the AI can change to).
+          await db.q("INSERT INTO users (id, username, role, email, display_name, permissions, created_at) VALUES (3, 'cbianchi', 'member', 'cbianchi', 'Carlo Bianchi', '[\"useAi\"]', ?)", now);
+          await db.q("INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (3, '[\"localClaude\"]', ?, 'manual', ?)", JSON.stringify(features), now);
+          await db.q(
+            "INSERT INTO connections (id, user_id, type, base_url, remote_account_id, display_name, options, encrypted_secret, created_at) SELECT 3, 3, 'jira', base_url, 'cbianchi', 'Carlo Bianchi', options, encrypted_secret, ? FROM connections WHERE id = 1",
+            now,
+          );
+          await db.q(
+            "INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, status_category, project_key, project_name, issue_type, priority, labels, url, synced_at) VALUES (3, 3, 'DEMO-101', 'DEMO-101', 'Test task number 1', 'To Do', 'To Do', 'DEMO', 'Project', 'Task', 'Medium', '[]', ?, ?)",
+            `${jira.url}/browse/DEMO-101`, now,
+          );
           await db.q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, 2, ?, ?)", hash(giuliaCookie), now + 86_400_000, now);
           await db.q("INSERT INTO sync_state (user_id, last_sync_at, last_full_sync_at) VALUES (2, ?, ?)", now, now);
           const [{ id }] = await db.q(
@@ -73,7 +84,7 @@ test("the AI is brought into an issue chat, asks the plan's questions and answer
             jira.url, now, now,
           );
           threadId = id;
-          await db.q("INSERT INTO chat_members (thread_id, user_id, role, joined_at) VALUES (?, 1, 'owner', ?), (?, 2, 'member', ?)", id, now, id, now);
+          await db.q("INSERT INTO chat_members (thread_id, user_id, role, joined_at) VALUES (?, 1, 'owner', ?), (?, 2, 'member', ?), (?, 3, 'member', ?)", id, now, id, now, id, now);
         },
       },
       async ({ page, context, base, errors, db }) => {
@@ -104,6 +115,13 @@ test("the AI is brought into an issue chat, asks the plan's questions and answer
           await questions.getByText("Open questions from the plan").waitFor();
           await questions.getByText(`1. ${QUESTION}`).waitFor();
           await mario.locator('[data-chat-ai="present"]').waitFor();
+          // On a phone the header's controls wrap: the chat's menu stays on screen beside the AI's mark.
+          await resized(page, 320, 800);
+          for (const name of ["Chat actions", "AI"]) {
+            const box = await mario.getByRole("button", { name, exact: name === "Chat actions" }).first().boundingBox();
+            assert.ok(box && box.x >= 0 && box.x + box.width <= 320, `${name} on screen at 320 px: ${JSON.stringify(box)}`);
+          }
+          await resized(page, 1280, 900);
 
           // He asks it about his own message: it answers that message, as the AI.
           const box = mario.getByRole("textbox", { name: "Message" });
@@ -129,10 +147,28 @@ test("the AI is brought into an issue chat, asks the plan's questions and answer
           // Closed for good (its focus handed back), before anything else opens.
           await page.getByRole("menu").waitFor({ state: "detached" });
 
+          // He has it work with Carlo's code and settings instead (Carlo is ready; Giulia isn't).
+          await mario.locator("[data-chat-ai]").click();
+          await page.getByRole("dialog", { name: "The AI is in this chat" }).getByRole("button", { name: "Change whose settings it uses…" }).click();
+          const hosting = page.getByRole("dialog", { name: "Whose code and settings the AI works with" });
+          const carlo = hosting.getByRole("radio", { name: /Carlo Bianchi/ });
+          await carlo.waitFor({ state: "attached" });
+          assert.equal(await hosting.getByRole("radio", { name: /Mario Rossi/ }).isChecked(), true, "the host now first");
+          assert.equal(await hosting.getByRole("button", { name: "Change", exact: true }).isDisabled(), true, "nothing changed yet");
+          await hosting.getByText("Carlo Bianchi").click();
+          assert.equal(await carlo.isChecked(), true);
+          const rehosted = answered(page, "chat.aiHost");
+          await hosting.getByRole("button", { name: "Change", exact: true }).click();
+          await rehosted;
+          await hosting.waitFor({ state: "detached" });
+          await mario.getByText("You made the AI work with Carlo Bianchi's code and settings").waitFor();
+          const [hosted] = await db.q("SELECT ai_host_id FROM chat_threads WHERE id = ?", threadId);
+          assert.equal(Number(hosted.ai_host_id), 3);
+
           // Giulia: it is there and wrote, never what; she can't ask it.
           await giulia.goto(base + `/notifications?tab=chat&thread=${threadId}&cdetail`);
           const hers = giulia.locator("[data-chat-thread]");
-          await hers.getByText("Mario Rossi brought in the AI: it works with Mario Rossi's code and settings").waitFor();
+          await hers.getByText("Mario Rossi brought in the AI: it works with their own code and settings").waitFor();
           await until(() => hers.getByText("The AI wrote a message: only people who use AI read it.").count(), n => n === 2);
           assert.equal(await hers.getByText(REPLY).count(), 0, "no words of the AI");
           assert.equal(await hers.getByText(QUESTION, { exact: false }).count(), 0, "no words of the AI");
@@ -151,7 +187,8 @@ test("the AI is brought into an issue chat, asks the plan's questions and answer
           await hers.locator("[data-chat-ai]").click();
           const about = giulia.getByRole("dialog", { name: "The AI is in this chat" });
           await about.getByText(/can be read by an AI model whenever someone asks it/).waitFor();
-          await about.getByText("It works with Mario Rossi's code and settings.").waitFor();
+          await hers.getByText("Mario Rossi made the AI work with Carlo Bianchi's code and settings").waitFor();
+          await about.getByText("It works with Carlo Bianchi's code and settings.").waitFor();
           assert.equal(await about.getByRole("button", { name: /Change whose settings/ }).count(), 0, "only who uses AI changes the host");
           await about.getByRole("button", { name: "Send the AI away" }).click();
           const confirm = giulia.getByRole("alertdialog", { name: "Send the AI away?" });

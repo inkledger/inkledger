@@ -84,8 +84,11 @@ export type ChatAiLine =
 /** An AI line as a member reads it: withheld (no words) from members who don't use AI. */
 export type ChatAiView = ChatAiLine | { kind: "withheld" };
 
-/** The AI in a thread: since when, whose code and settings it works with, and whether a turn is under way. */
-export type ChatAiPresence = { since: number; hostId: number | null; busy: boolean };
+/**
+ * The AI in a thread: since when, whose code and settings it works with, whether a turn is under way
+ * (`busy`), and whether that turn still waits for the host's desktop app to pick it up (`waiting`).
+ */
+export type ChatAiPresence = { since: number; hostId: number | null; busy: boolean; waiting: boolean };
 
 /** A member as a code host: ready, or why not (an AI refusal, or the issue not in their catalogue). */
 export type ChatAiHost = { userId: number; name: string; ready: boolean; problem: string | null };

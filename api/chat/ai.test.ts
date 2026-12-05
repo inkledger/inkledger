@@ -40,8 +40,8 @@ async function callerOf(id: number): Promise<Caller> {
 type Person = { id: number; conn: number; c: Caller };
 const off = { allowed: false, modes: [] };
 
-/** A Jira user signed in through the real flow; `ai`: useAi with issue planning and the chat agent on their desktop. */
-async function signedIn(username: string, name: string, ai: boolean): Promise<Person> {
+/** A Jira user signed in through the real flow; `ai`: useAi with issue planning and the chat agent on their desktop ("planningOnly": useAi with issue planning, no chat agent). */
+async function signedIn(username: string, name: string, ai: boolean | "planningOnly"): Promise<Person> {
   const resHeaders = new Headers();
   await jiraSignIn({ req: new Request("http://localhost/"), resHeaders }, { siteUrl: SITE, deployment: "cloud", authType: "basic", username, secret: "t" });
   const cookie = (resHeaders.get("set-cookie") ?? "").split(";")[0];
@@ -51,7 +51,7 @@ async function signedIn(username: string, name: string, ai: boolean): Promise<Pe
   await q("UPDATE users SET role = 'member', role_id = NULL, display_name = ?, permissions = ? WHERE id = ?", name, ai ? '["useAi"]' : "[]", user.id);
   if (ai) {
     const local = { allowed: true, modes: ["localClaude"] };
-    const features = { tidy: off, summary: off, idea: off, planner: off, deskChat: off, planning: local, chatAgent: local };
+    const features = { tidy: off, summary: off, idea: off, planner: off, deskChat: off, planning: local, chatAgent: ai === "planningOnly" ? off : local };
     await q("INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (?, '[\"localClaude\"]', ?, 'manual', 1)", user.id, JSON.stringify(features));
   }
   const [{ id: conn }] = await q<{ id: number }>("SELECT id FROM connections WHERE user_id = ? ORDER BY id LIMIT 1", user.id);
@@ -92,6 +92,7 @@ async function plan(by: Person, openQuestions = ["Should Excel files stream too?
 let ann: Person; // opens threads, may use the AI, holds the issue
 let bob: Person; // a teammate who doesn't use AI
 let cleo: Person; // may use the AI, holds the issue too
+let dan: Person; // may use AI, but not the AI in chats (as the owner's seed)
 let root: Caller; // the owner: the server's Runs list
 
 beforeAll(async () => {
@@ -103,7 +104,8 @@ beforeAll(async () => {
   ann = await signedIn("ann@x.it", "Ann", true);
   bob = await signedIn("bob@x.it", "Bob", false);
   cleo = await signedIn("cleo@x.it", "Cleo", true);
-  for (const p of [ann, bob, cleo]) await holds(p);
+  dan = await signedIn("dan@x.it", "Dan", "planningOnly");
+  for (const p of [ann, bob, cleo, dan]) await holds(p);
   await plan(ann);
   env.ollamaSimulator = "1";
 });
@@ -145,6 +147,19 @@ describe("bringing the AI in", () => {
     const replied = (await bob.c.chat.send({ threadId: t, body: "About that", replyToId: ms[1].id, clientNonce: `nonce-${++nonce}-r` })).id;
     expect((await lines(bob, t)).find((m) => m.id === replied)?.replyTo).toMatchObject({ id: ms[1].id, authorId: null, ai: true, preview: "" });
     expect((await lines(ann, t)).find((m) => m.id === replied)?.replyTo).toMatchObject({ ai: true, preview: "1. Should Excel files stream too? 2. Which limit?" });
+  });
+
+  it("a member who uses AI without the AI in chats reads it, but can't bring it in, pick its host nor ask it; sending it away stays", async () => {
+    const t = await thread(ann, dan);
+    await expect(dan.c.chat.aiJoin({ threadId: t })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(dan.c.chat.aiHosts({ threadId: t })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await ann.c.chat.aiJoin({ threadId: t });
+    expect(aiLines(await lines(dan, t)).map((m) => m.ai?.kind)).toEqual(["joined", "questions"]);
+    await expect(dan.c.chat.aiHost({ threadId: t, hostId: ann.id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const mine = await say(dan, t, "Mine");
+    await expect(dan.c.chat.aiAsk({ threadId: t, messageId: mine })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await dan.c.chat.aiLeave({ threadId: t });
+    expect((await ann.c.chat.thread({ threadId: t })).ai).toBeNull();
   });
 
   it("says who can host it, and why the others can't; a host who can't is refused", async () => {
@@ -258,7 +273,10 @@ describe("asking it", () => {
     await ann.c.chat.aiJoin({ threadId: t });
     const asked = await say(cleo, t, "Does it touch the importer?");
     await cleo.c.chat.aiAsk({ threadId: t, messageId: asked });
+    // Until Ann's desktop picks it up, the thread says the turn waits for it.
+    expect((await cleo.c.chat.thread({ threadId: t })).ai).toMatchObject({ busy: true, waiting: true });
     const job = await ann.c.aiPlanning.claim();
+    expect((await cleo.c.chat.thread({ threadId: t })).ai).toMatchObject({ busy: true, waiting: false });
     expect(job).toMatchObject({ trigger: "assigned" });
     expect(job?.prompt).toContain("Cleo asked you about this message:");
     expect(JSON.parse(job?.schema ?? "{}").properties).toHaveProperty("reply");

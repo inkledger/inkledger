@@ -1,5 +1,5 @@
 import { AI_REFUSALS } from "@contracts/ai";
-import type { ChatMemberView, ChatMessageView } from "@contracts/chat";
+import type { ChatMemberView, ChatMessageView, ChatThreadView } from "@contracts/chat";
 import { problemKey } from "@/components/issue/aiPlanningText";
 import { useAiAllowed } from "@/hooks/useAi";
 import { t, type MessageKey } from "@/i18n";
@@ -25,9 +25,12 @@ export function failedText(problem: string): string {
   return t(key);
 }
 
-/** Whose code and settings the AI works with, in words ("your …" for the reader). */
-export const hostPhrase = (members: readonly ChatMemberView[], host: number, self: number | null): string =>
-  host === self ? t("pages.chat.ai.hostPhraseYou") : t("pages.chat.ai.hostPhrase", { name: nameIn(members, host, self) });
+/** Whose code and settings the AI works with, in words ("your …" for the reader, "their own …" for whoever chose themselves). */
+export function hostPhrase(members: readonly ChatMemberView[], host: number, self: number | null, by: number | null = null): string {
+  if (host === self) return t("pages.chat.ai.hostPhraseYou");
+  if (host === by) return t("pages.chat.ai.hostPhraseOwn");
+  return t("pages.chat.ai.hostPhrase", { name: nameIn(members, host, self) });
+}
 
 /** What one of the AI's events says happened (null: not an AI event). */
 export function aiSystemText(m: Pick<ChatMessageView, "ai" | "authorId">, members: readonly ChatMemberView[], self: number | null): string | null {
@@ -36,9 +39,9 @@ export function aiSystemText(m: Pick<ChatMessageView, "ai" | "authorId">, member
   const who = nameIn(members, m.authorId, self);
   switch (ai.kind) {
     case "joined":
-      return ai.host === null ? t("pages.chat.ai.system.joined", { name: who }) : t("pages.chat.ai.system.joinedHost", { name: who, host: hostPhrase(members, ai.host, self) });
+      return ai.host === null ? t("pages.chat.ai.system.joined", { name: who }) : t("pages.chat.ai.system.joinedHost", { name: who, host: hostPhrase(members, ai.host, self, m.authorId) });
     case "host":
-      return t("pages.chat.ai.system.host", { name: who, host: hostPhrase(members, ai.host, self) });
+      return t("pages.chat.ai.system.host", { name: who, host: hostPhrase(members, ai.host, self, m.authorId) });
     case "left":
       return ai.why === "hostLeft" ? t("pages.chat.ai.system.hostLeft", { name: m.authorId !== null && m.authorId === self ? t("pages.chat.ai.you") : who }) : t("pages.chat.ai.system.removed", { name: who });
     case "failed":
@@ -48,3 +51,18 @@ export function aiSystemText(m: Pick<ChatMessageView, "ai" | "authorId">, member
   }
 }
 
+
+/** Whether the reader may bring the AI into this chat now (their AI settings have it, and it isn't here). */
+export const mayBringAi = (allowed: boolean, thread: Pick<ChatThreadView, "ai">): boolean => allowed && thread.ai === null;
+
+/** Whether the reader may ask the AI about this message: their own words, the AI here with a host, their AI settings having it. */
+export const mayAskAi = (allowed: boolean, m: Pick<ChatMessageView, "kind" | "body" | "ai" | "authorId" | "deleted">, self: number | null, thread: Pick<ChatThreadView, "ai">): boolean =>
+  allowed && !m.deleted && m.ai === null && m.kind === "text" && m.authorId !== null && m.authorId === self && m.body.trim() !== "" && thread.ai !== null && thread.ai.hostId !== null;
+
+/** What the AI is doing now, in words ("" when nothing): answering, or waiting for its host's desktop. */
+export function aiTurnText(thread: Pick<ChatThreadView, "ai" | "members">, self: number | null): string {
+  const ai = thread.ai;
+  if (!ai?.busy) return "";
+  if (!ai.waiting) return t("pages.chat.ai.busy");
+  return ai.hostId === self || ai.hostId === null ? t("pages.chat.ai.waitingDesktopYou") : t("pages.chat.ai.waitingDesktop", { name: nameIn(thread.members, ai.hostId, self) });
+}

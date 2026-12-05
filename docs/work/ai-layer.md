@@ -169,6 +169,7 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Visibility: the AI's events (joined, host, left, failed) are read by every member (they say it is there); its words are withheld from members without useAi (body empty, `ai: {kind: "withheld"}`), in lists, previews, replies and search too. Anyone may send it away; it leaves with its host; a thread's last member leaving ends its turns.
 - Not on the issue section: a failed chat turn is never the plan's "last problem" (it says why in its chat), and Settings › AI › Runs never retries one (the server refuses; asked again from the chat). Runs show who asked in the chat beside the host.
 - Limits: one turn at a time per chat, 20 a day per chat, only about one's own message, never published.
+- A turn queued for the host's desktop (local mode) says so (`ai.waiting`: "The question waits for …'s desktop app"), not "answering". Bringing it in, listing hosts and changing host need the chat agent in the caller's policy (useAi alone is refused, as the owner's seed); sending it away needs only membership. A failed turn is announced like a reply (toast), its other events are not.
 
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.

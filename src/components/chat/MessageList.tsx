@@ -26,7 +26,7 @@ import { chatFileUrl, nameIn, namesList } from "./chatText";
 import { invalidateChats } from "./chatLive";
 import type { PendingMessage, ThreadMessages } from "./useThreadMessages";
 import { AiAvatar } from "./ChatAi";
-import { aiSystemText, useChatAiAllowed } from "./chatAiText";
+import { aiSystemText, mayAskAi, useChatAiAllowed } from "./chatAiText";
 
 /** Lines of one author within this long read as one group (one name, one avatar). */
 const GROUP_MS = 5 * 60_000;
@@ -565,7 +565,7 @@ function MessageActions({ m, thread, self, mine, onReply, onEdit }: { m: ChatMes
     },
     onError: (e) => toastError(e),
   });
-  const mayAsk = useChatAiAllowed() && mine && m.kind === "text" && !!m.body.trim() && thread.ai !== null && thread.ai.hostId !== null;
+  const mayAsk = mayAskAi(useChatAiAllowed(), m, self, thread);
   const [confirm, setConfirm] = useState(false);
   if (m.deleted) return <span />;
   const link = () => {

@@ -28,7 +28,7 @@ import { useThreadMessages } from "./useThreadMessages";
 import { invalidateChats, useThreadOnScreen, useTyping } from "./chatLive";
 import { ChatIssueSplit, type ChatIssuePanel } from "./ChatIssuePane";
 import { AiPresence, HostDialog } from "./ChatAi";
-import { useChatAiAllowed } from "./chatAiText";
+import { aiTurnText, mayBringAi, useChatAiAllowed } from "./chatAiText";
 
 /**
  * One chat: its issue and people on top (open the issue, add someone, resolve, mute, pin,
@@ -80,7 +80,7 @@ function Loaded({ thread, self, variant, onBack, focusId, onGone, issuePanel }: 
             }}
           />
           <p role="status" aria-live="polite" className="min-h-5 shrink-0 truncate px-4 text-caption text-muted-foreground">
-            {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : thread.ai?.busy ? t("pages.chat.ai.busy") : ""}
+            {typingNames.length === 1 ? t("pages.chat.messages.typingOne", { name: typingNames[0] }) : typingNames.length > 1 ? t("pages.chat.messages.typingMany", { names: namesList(typingNames) }) : aiTurnText(thread, self)}
           </p>
           <Composer
             thread={thread}
@@ -116,7 +116,7 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
   const [adding, setAdding] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [inviting, setInviting] = useState(false);
-  const mayBringAi = useChatAiAllowed() && thread.ai === null;
+  const bringAi = mayBringAi(useChatAiAllowed(), thread);
   const others = othersIn(thread.members, self);
   const href = thread.issue.connectionId ? issuePath({ key: thread.issue.key, connectionId: thread.issue.connectionId, remoteId: thread.issue.remoteId }) : null;
   return (
@@ -143,7 +143,8 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
           {thread.issue.title || thread.issue.key}
         </h2>
       </div>
-      <div className="flex shrink-0 items-center gap-1">
+      {/* Its controls wrap under the title on a narrow screen rather than run past its edge. */}
+      <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
         <AiPresence thread={thread} self={self} />
         <Popover>
           <PopoverTrigger asChild>
@@ -208,7 +209,7 @@ function Header({ thread, self, onBack, onGone, issuePanel }: { thread: ChatThre
               <UserPlus className="h-4 w-4" />
               {t("pages.chat.header.add")}
             </DropdownMenuItem>
-            {mayBringAi && (
+            {bringAi && (
               <DropdownMenuItem onSelect={() => setInviting(true)}>
                 <Bot className="h-4 w-4" />
                 {t("pages.chat.ai.bringIn")}

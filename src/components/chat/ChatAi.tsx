@@ -13,7 +13,7 @@ import { toastError } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
 import { invalidateChats } from "./chatLive";
-import { hostPhrase, hostProblemText, useChatAiAllowed } from "./chatAiText";
+import { aiTurnText, hostPhrase, hostProblemText, useChatAiAllowed } from "./chatAiText";
 
 /**
  * The AI in an issue chat (docs/work/ai-layer.md §8b): who may bring it in and ask it (useAi with
@@ -44,10 +44,10 @@ export function AiPresence({ thread, self }: { thread: ChatThreadView; self: num
     <>
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="outline" size="sm" data-chat-ai={ai.busy ? "busy" : "present"} aria-busy={ai.busy || undefined} title={t("pages.chat.ai.presentLabel")}>
-            {ai.busy ? <Spinner decorative /> : <Bot className="h-4 w-4" />}
+          <Button variant="outline" size="sm" data-chat-ai={ai.waiting ? "waiting" : ai.busy ? "busy" : "present"} aria-busy={ai.busy || undefined} title={t("pages.chat.ai.presentLabel")}>
+            {ai.busy && !ai.waiting ? <Spinner decorative /> : <Bot className="h-4 w-4" />}
             <span className="max-@m:sr-only">{t("pages.chat.ai.present")}</span>
-            <span className="sr-only">{ai.busy ? t("pages.chat.ai.busy") : t("pages.chat.ai.presentLabel")}</span>
+            <span className="sr-only">{ai.busy ? aiTurnText(thread, self) : t("pages.chat.ai.presentLabel")}</span>
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="grid w-80 max-w-[calc(100vw-2rem)] gap-2 p-3" aria-label={t("pages.chat.ai.presentLabel")}>
@@ -55,7 +55,7 @@ export function AiPresence({ thread, self }: { thread: ChatThreadView; self: num
             <Bot className="h-4 w-4 shrink-0 text-primary-strong" aria-hidden />
             {t("pages.chat.ai.presentLabel")}
           </p>
-          {ai.busy && <p className="text-body-sm text-muted-foreground">{t("pages.chat.ai.busy")}</p>}
+          {ai.busy && <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">{aiTurnText(thread, self)}</p>}
           <p className="text-body-sm [overflow-wrap:anywhere]">{host === null ? t("pages.chat.ai.noHost") : t("pages.chat.ai.hostIs", { host })}</p>
           <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{t("pages.chat.ai.privacy", { date: since })}</p>
           {allowed && <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{t("pages.chat.ai.howToAsk")}</p>}

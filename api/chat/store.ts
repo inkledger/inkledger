@@ -519,13 +519,15 @@ async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connec
     // A turn waiting or under way in a thread the AI is in.
     withAi.length
       ? getDb()
-          .selectDistinct({ threadId: aiAnalyses.chatThreadId })
+          .select({ threadId: aiAnalyses.chatThreadId, status: aiAnalyses.status, payMode: aiAnalyses.payMode })
           .from(aiAnalyses)
           .where(and(inArray(aiAnalyses.chatThreadId, withAi), inArray(aiAnalyses.status, ["queued", "running"])))
       : Promise.resolve([]),
   ]);
   const lastOf = new Map(lasts.map((l) => [l.threadId, l]));
   const busyIn = new Set(busy.map((b) => b.threadId));
+  // Queued for a desktop (local mode): it waits for the host's app to pick it up, not for a server.
+  const waitingIn = new Set(busy.filter((b) => b.status === "queued" && b.payMode === "localClaude").map((b) => b.threadId));
   const reader = lasts.some((l) => l.authorKind === "ai") ? await readsAi(userId) : false;
   return rows.map((r) => {
     const l = lastOf.get(r.thread.id);
@@ -551,7 +553,7 @@ async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connec
       archived: r.archivedAt !== null,
       lastMessageAt: r.thread.lastMessageAt.getTime(),
       createdAt: r.thread.createdAt.getTime(),
-      ai: r.thread.aiSince ? { since: r.thread.aiSince.getTime(), hostId: r.thread.aiHostId, busy: busyIn.has(r.thread.id) } : null,
+      ai: r.thread.aiSince ? { since: r.thread.aiSince.getTime(), hostId: r.thread.aiHostId, busy: busyIn.has(r.thread.id), waiting: waitingIn.has(r.thread.id) } : null,
     };
   });
 }
