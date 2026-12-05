@@ -38,6 +38,7 @@ const run = (over: Partial<AiRunView> = {}): AiRunView => ({
 const analysis = (over: Partial<AiAnalysisView> = {}): AiAnalysisView => ({
   ...run(),
   publishedAt: null,
+  publishedBy: null,
   result: {
     summary: "Add a range estimate to the issue page.",
     feasibility: { verdict: "risky", why: "One query is new." },

@@ -19,6 +19,7 @@ import { anchorOf, analysisView, enqueue, finish, issueRowOf, QUEUE_CAP, request
 import { scopeFor } from "../ai/planning/scopes";
 import { kickPlanning } from "../ai/planning/worker";
 import { claimLocal, completeLocal, localOutcomeSchema, renewLocal } from "../ai/planning/local";
+import { commentAsRead, commentFlavor, planningComment, publishable, publishAnalysis } from "../ai/planning/publish";
 
 const issueInput = z.strictObject({ issueKey: issueKeyInput, connectionId: z.number().int().positive().optional() });
 
@@ -54,6 +55,11 @@ function asked(out: EnqueueOutcome) {
   if (out.kind === "full") throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: tr("server.ai.queueFull", { count: QUEUE_CAP }) });
   if (out.kind === "queued" && SERVER_PAY_MODES.includes(out.run.payMode as never)) kickPlanning();
   return { id: out.run.id, outcome: out.kind };
+}
+
+/** Publishing needs issue planning in the caller's own AI settings, as asking for a run does. */
+async function mayPublish(user: Parameters<typeof aiAccessOf>[0]): Promise<void> {
+  if (!(await aiAccessOf(user)).features.planning) throw new TRPCError({ code: "FORBIDDEN", message: tr("server.ai.notAllowed") });
 }
 
 const isActive = (r: AiAnalysis) => (ACTIVE_STATUSES as readonly string[]).includes(r.status);
@@ -105,6 +111,26 @@ export const aiPlanningRouter = createRouter({
       if (!ended) throw runGone();
       ctx.audit.set({ target: { type: "aiAnalysis", id: run.id, ownerUserId: run.requestedBy ?? undefined }, after: { issueKey: run.issueKey, status: "cancelled" } });
       return { cancelled: true };
+    }),
+
+  /** The comment publishing the issue's current analysis would write, as its readers will see it: what the confirmation shows. */
+  comment: permProcedure("useAi")
+    .input(z.strictObject({ id: z.number().int().positive() }))
+    .query(async ({ ctx, input }) => {
+      await mayPublish(ctx.user);
+      const { issueKey, view, conn } = await publishable(ctx.user, input.id);
+      const flavor = commentFlavor(conn);
+      return { issueKey, preview: commentAsRead(planningComment(view, flavor), flavor) };
+    }),
+
+  /** The issue's current analysis written on its tracker as the caller's comment, once (docs/work/ai-layer.md §7). */
+  publish: permProcedure("useAi")
+    .input(z.strictObject({ id: z.number().int().positive() }))
+    .mutation(async ({ ctx, input }) => {
+      await mayPublish(ctx.user);
+      const out = await publishAnalysis(ctx.user, input.id);
+      ctx.audit.set({ target: { type: "aiAnalysis", id: input.id, ownerUserId: out.requestedBy ?? undefined }, after: { issueKey: out.issueKey, version: out.version, commentId: out.commentId } });
+      return { commentId: out.commentId, issueKey: out.issueKey, connectionId: out.connectionId };
     }),
 
   /** Any waiting or running analysis stopped by an administrator (Settings › AI › Runs), whatever their own AI access. */

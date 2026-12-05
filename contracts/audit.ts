@@ -209,6 +209,7 @@ export const AUDIT_ACTIONS = {
   "aiPlanning.cancel": ["issueKey", "status"],
   "aiPlanning.stop": ["issueKey", "status"],
   "aiPlanning.retry": ["issueKey", "outcome"],
+  "aiPlanning.publish": ["issueKey", "version", "commentId"],
   // The log itself
   "audit.export": ["format", "rows", "filters"],
   "audit.purge": ["deleted", "before", "retentionDays", "lastPurgedHash"],

@@ -3,10 +3,11 @@
 // unique index): a second request finds the first. Analyses are shared: anyone allowed who has
 // the issue in their own catalogue, on a live connection to its tracker, sees them.
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { aiAnalyses, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
+import { aiAnalyses, aiUsageDaily, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
 import { ACTIVE_STATUSES, type AiAnalysisView, type AiRunView, type AnalysisStatus, type PlanningResult, type PlanningTriggerKind } from "@contracts/aiPlanning";
 import type { PayMode } from "@contracts/ai";
 import { currentLocale } from "@contracts/i18n";
+import { dayKey } from "@contracts/time";
 import { getDb } from "../../queries/connection";
 import { publish } from "../../lib/userEvents";
 import type { Account } from "../../queries/accounts";
@@ -162,9 +163,9 @@ export function resultOf(run: Pick<AiAnalysis, "result">): PlanningResult | null
   }
 }
 
-/** The names of the people who asked for these runs (null: gone). */
-export async function requesterNames(runs: readonly Pick<AiAnalysis, "requestedBy">[]): Promise<Map<number, string>> {
-  const ids = [...new Set(runs.flatMap((r) => (r.requestedBy === null ? [] : [r.requestedBy])))];
+/** The names of the people who asked for these runs, and of those who published them (null: gone). */
+export async function requesterNames(runs: readonly (Pick<AiAnalysis, "requestedBy"> & Partial<Pick<AiAnalysis, "publishedBy">>)[]): Promise<Map<number, string>> {
+  const ids = [...new Set(runs.flatMap((r) => [r.requestedBy, r.publishedBy ?? null].filter((id): id is number => id !== null)))];
   if (ids.length === 0) return new Map();
   const rows = await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, ids));
   return new Map(rows.map((u) => [u.id, u.name || u.username || ""]));
@@ -193,7 +194,9 @@ export function runView(run: AiAnalysis, names: ReadonlyMap<number, string>): Ai
 
 export function analysisView(run: AiAnalysis, names: ReadonlyMap<number, string>): AiAnalysisView | null {
   const result = resultOf(run);
-  return result ? { ...runView(run, names), result, publishedAt: run.publishedAt?.getTime() ?? null } : null;
+  if (!result) return null;
+  const published = run.publishedAt !== null && run.publishedCommentId !== null && run.publishedCommentId !== "";
+  return { ...runView(run, names), result, publishedAt: published ? (run.publishedAt?.getTime() ?? null) : null, publishedBy: published && run.publishedBy !== null ? (names.get(run.publishedBy) ?? null) : null };
 }
 
 /** A run ended: its status, why (a failure), and its viewers told. Only while the claim `generation` still holds, when given. */
@@ -229,9 +232,11 @@ export const FAILED_KEEP_MS = 30 * 86_400_000;
 export const VERSIONS_KEEP_MS = 180 * 86_400_000;
 /** A run waiting for a desktop that never claims it ends after this (batch 4). */
 export const LOCAL_WAIT_MS = 72 * 3_600_000;
+/** AI usage by day is kept about 13 months (a year to compare with; budgets read the current month only). */
+export const USAGE_KEEP_MS = 400 * 86_400_000;
 
 /** Issue planning's housekeeping (the boot's purge loop). */
-export async function purgeAi(now = Date.now()): Promise<{ deleted: number; expired: number }> {
+export async function purgeAi(now = Date.now()): Promise<{ deleted: number; expired: number; usage: number }> {
   const db = getDb();
   // Waiting, or taken by a desktop that stopped renewing its claim, for longer than a desktop is waited for.
   const stale = or(eq(aiAnalyses.status, "queued"), and(eq(aiAnalyses.status, "running"), lt(aiAnalyses.leaseUntil, new Date(now))));
@@ -253,5 +258,9 @@ export async function purgeAi(now = Date.now()): Promise<{ deleted: number; expi
         WHERE b.tracker_type = a.tracker_type AND b.tracker_base = a.tracker_base AND b.issue_remote_id = a.issue_remote_id
           AND b.status = 'done' AND (b.finished_at > a.finished_at OR (b.finished_at = a.finished_at AND b.id > a.id)))
     RETURNING a.id`)) as { rows: { id: number }[] };
-  return { deleted: ended.length + old.rows.length, expired: expired.length };
+  const usage = await db
+    .delete(aiUsageDaily)
+    .where(lt(aiUsageDaily.day, dayKey(new Date(now - USAGE_KEEP_MS))))
+    .returning({ id: aiUsageDaily.id });
+  return { deleted: ended.length + old.rows.length, expired: expired.length, usage: usage.length };
 }

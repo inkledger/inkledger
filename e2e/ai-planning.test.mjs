@@ -100,6 +100,29 @@ test("the owner sets up a project, asks for an analysis and reads the plan; a ru
         const [done] = await db.q("SELECT status, pay_mode, version FROM ai_analyses WHERE issue_key = 'DEMO-101'");
         assert.deepEqual(done, { status: "done", pay_mode: "simulator", version: 1 });
 
+        // Publish…: the comment as the tracker's readers will see it. This server is read-only: the
+        // tracker is never written, the refusal is said with the dialog still open, and the plan stays publishable.
+        await section.getByRole("button", { name: "Publish…" }).click();
+        const publishing = page.getByRole("alertdialog", { name: "Publish this plan on DEMO-101?" });
+        await publishing.getByText("It is written on the tracker as your comment, with your account").waitFor();
+        const preview = publishing.getByText(`Summary: ${SUMMARY}`, { exact: false });
+        await preview.waitFor();
+        const shown = await preview.textContent();
+        assert.match(shown ?? "", /^AI plan from inkledger, analysis version 1 · simulator\n/);
+        assert.match(shown ?? "", /\nFeasibility: feasible\. /);
+        assert.match(shown ?? "", /\nSteps:\n- 1\. Query similar closed issues/);
+        assert.doesNotMatch(shown ?? "", /\\/, "no escapes in what readers see");
+        const publishAnswered = answered(page, "aiPlanning.publish");
+        await publishing.getByRole("button", { name: "Publish", exact: true }).click();
+        await publishAnswered;
+        await page.getByText(/This server is read-only \(PROVIDERS_READ_ONLY\): nothing is sent to/).first().waitFor();
+        assert.equal(await publishing.isVisible(), true, "the dialog stays open on a refusal");
+        await publishing.getByRole("button", { name: "Cancel" }).click();
+        await publishing.waitFor({ state: "detached" });
+        await section.getByRole("button", { name: "Publish…" }).waitFor();
+        const [kept] = await db.q("SELECT published_comment_id, published_by FROM ai_analyses WHERE issue_key = 'DEMO-101'");
+        assert.deepEqual(kept, { published_comment_id: null, published_by: null }, "the claim is given back");
+
         // The issue whose run waits for a desktop: said as a status, with Stop.
         await page.goto(base + "/issues/DEMO-102");
         const waiting = page.getByRole("region", { name: "AI planning" });

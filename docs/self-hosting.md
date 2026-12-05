@@ -151,6 +151,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `AUDIT_FILE_MIRROR` | on in production | Every audit event also written to that file (`0` turns it off; restores always write theirs) |
 | `TZ` | system | Time zone for days and weeks (Docker inherits the host's) |
 | `AI_RUNNER_URL`, `AI_RUNNER_TOKEN` | unset | The [AI runner](#ai-runner) and the token it answers to (at least 32 characters); unset, issue planning paid with a key can't run |
+| `CLAUDE_API_URL` | `https://api.anthropic.com` | Where the app calls Claude for AI features paid with a person's own API key and to test a key; only once Claude is turned on in Settings › AI (off by default) |
 | `AI_RUNNER_CALLBACK_URL` | `http://127.0.0.1:PORT` | Where the AI runner reaches the app for an analysis's [database tools](#databases-for-issue-planning); the compose files set `http://inkledger:47823` (the app by name on the runner's network) |
 
 ### Connecting GitHub
@@ -200,6 +201,14 @@ To turn it on:
 It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts over ssh and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
 
 A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never sends the contents of the paths left out. One that doesn't is mirrored whole, outside every run's folder, and those paths are still never checked out.
+
+### Issue planning on a person's own computer
+
+Besides the runner, issue planning can run in the desktop app (macOS, Windows) on the computer of the person who asks, with the Claude Code they installed and signed in to themselves: it reads the folders set for the project in their Settings › Repository, under the same never-read paths, and the app sends back only the plan and the list of files read, which the server checks again. The server never holds that sign-in and sends nothing to Anthropic for such an analysis; what Claude Code sends goes from that computer under that person's own account and terms with Anthropic. Analyses run by the server itself (the runner) only ever use API keys.
+
+### Publishing a plan
+
+A plan is published by hand from the issue's AI planning section ("Publish…", with the comment shown first): it is written once, as a comment by the person who publishes it, through their own connection to the tracker. Its text is the plan in plain words: the model's text can't mention anyone, link anywhere, show an image or bring markup of its own. A read-only server (`PROVIDERS_READ_ONLY=1`) refuses it, and the plan stays publishable.
 
 ### Databases for issue planning
 

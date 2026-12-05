@@ -289,6 +289,14 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "aiPlanning.publish": {
+    "kept": [
+      "commentId",
+      "issueKey",
+      "version",
+    ],
+    "redacted": 17,
+  },
   "aiPlanning.retry": {
     "kept": [
       "issueKey",

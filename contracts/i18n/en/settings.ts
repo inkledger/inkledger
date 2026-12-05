@@ -1082,6 +1082,7 @@ export const settings = {
         cancel: "Stopped an AI analysis",
         stop: "Stopped someone's AI analysis from the Runs list",
         retry: "Asked again for a failed AI analysis",
+        publish: "Published an AI analysis on the tracker as a comment",
       },
       feedback: {
         create: "Sent feedback",

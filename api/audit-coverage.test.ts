@@ -139,6 +139,7 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "aiPlanning.cancel": { input: () => ({ id: 999_999 }) },
   "aiPlanning.stop": { input: () => ({ id: 999_999 }) },
   "aiPlanning.retry": { input: () => ({ id: 999_999 }) },
+  "aiPlanning.publish": { input: () => ({ id: 999_999 }) },
 };
 
 let n = 0;

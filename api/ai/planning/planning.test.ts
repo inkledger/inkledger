@@ -325,7 +325,7 @@ describe("scopes and housekeeping", () => {
     expect((await admin.c.ai.scopes.list()).map((s) => s.projectKey)).toEqual(["PRJ"]);
   });
 
-  it("purge: ended runs after 30 days, replaced versions after 180 (the newest stays), a desktop's run never claimed after 72 hours", async () => {
+  it("purge: ended runs after 30 days, replaced versions after 180 (the newest stays), a desktop's run never claimed after 72 hours, usage after 400 days", async () => {
     const { purgeAi } = await import("./store");
     const u = await signedIn("purge@x.it");
     const day = 86_400_000;
@@ -338,7 +338,12 @@ describe("scopes and housekeeping", () => {
     await row("PRJ-52", "done", "simulator", now - 190 * day, now - 190 * day, 2);
     await row("PRJ-53", "queued", "localClaude", now - 73 * 3_600_000, null);
     await row("PRJ-54", "queued", "localClaude", now - 1 * 3_600_000, null);
-    expect(await purgeAi(now)).toEqual({ deleted: 2, expired: 1 });
+    const { dayKey } = await import("@contracts/time");
+    const usage = (daysAgo: number) => q("INSERT INTO ai_usage_daily (day, user_id, feature, provider, paid_by, runs) VALUES (?, ?, 'planning', 'simulator', 'simulator', 1)", dayKey(new Date(now - daysAgo * day)), u.id);
+    await usage(401);
+    await usage(399);
+    expect(await purgeAi(now)).toEqual({ deleted: 2, expired: 1, usage: 1 });
+    expect(await q<{ day: string }>("SELECT day FROM ai_usage_daily WHERE user_id = ?", u.id)).toEqual([{ day: dayKey(new Date(now - 399 * day)) }]);
     const left = await q<{ issue_key: string; status: string; version: number }>("SELECT issue_key, status, version FROM ai_analyses WHERE issue_key IN ('PRJ-50','PRJ-51','PRJ-52','PRJ-53','PRJ-54') ORDER BY issue_key, version");
     expect(left).toEqual([
       { issue_key: "PRJ-51", status: "failed", version: 1 },

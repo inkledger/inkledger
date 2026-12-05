@@ -14,7 +14,7 @@ Account details (username, display name, email, role), sign-in records, time ent
 
 ## Retention
 
-Automatic purges (every 6 hours): sessions at expiry, deleted worklogs, notes and ideas after 30 days in the trash, dismissed notifications 30 days, timer runs 30 days, unused module files 30 days, webhook intake 2 days, orphaned mail copies 7 days, mail read records 365 days, flow analysis 30 days raw and 365 days aggregated (per user), audit log 400 days by default (minimum 90, Settings → Audit log). Everything else stays until it is deleted. Backups keep what the database held when they were taken, for the newest N files (default 14): deleting data does not change older backups.
+Automatic purges (every 6 hours): sessions at expiry, deleted worklogs, notes and ideas after 30 days in the trash, dismissed notifications 30 days, timer runs 30 days, unused module files 30 days, webhook intake 2 days, orphaned mail copies 7 days, mail read records 365 days, flow analysis 30 days raw and 365 days aggregated (per user), AI runs without a plan 30 days, replaced AI plan versions 180 days (the newest stays), AI usage 400 days, audit log 400 days by default (minimum 90, Settings → Audit log). Everything else stays until it is deleted. Backups keep what the database held when they were taken, for the newest N files (default 14): deleting data does not change older backups.
 
 ## Data subject rights
 
@@ -63,3 +63,6 @@ See [security-one-pager.md](security-one-pager.md). Breach handling: [runbook-in
 | Microsoft | Mailbox search | Search queries, mail ids | | | Yes (`MS_CLIENT_ID`) |
 | Open-Meteo | Weather for modules | Coordinates rounded to 0.1 degree | | | Yes (`WEATHER=off`) |
 | Module store | Licences | Licence requests | | | Yes (`STORE_URL=off`) |
+| Anthropic | Claude: issue planning paid with an API key, AI features paid with a person's own key | The issue's text, comments and attachment names; the code read from the planned repositories; database answers (schema, rows only where turned on); what a person asks an AI feature about | | | Yes (Claude off by default, Settings → AI) |
+
+A person who runs issue planning on their own computer (their own Claude Code in the desktop app) sends the issue and the code it reads to Anthropic from that computer, under their own account with Anthropic, not through the server. Plans are shared with everyone allowed who sees the issue; erasing an account cancels its waiting and running analyses and keeps the plans, with their requester and publisher set to nobody.

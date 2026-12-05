@@ -16,7 +16,10 @@ This list covers the server only. Browsers and the native apps load the app from
 | Feedback shared with inkledger's developers (opt-in) | The host of `FEEDBACK_URL` (default: inkledger's feedback inbox) | `FEEDBACK_URL=` (empty) |
 | Weather for modules | `api.open-meteo.com`, `geocoding-api.open-meteo.com` | `WEATHER=off` |
 | Licence timestamp check | The host of `OTS_EXPLORER` (default `blockstream.info`) | Only on an admin's "Verify"; point it at your own Esplora server to keep it inside |
-| Local AI (idea suggestions, Desk chat, planner) | The host of `OLLAMA_URL` | `OLLAMA_URL` unset (the default) |
+| Local AI (note tidy and summary, idea suggestions, Desk chat, planner) | The host of `OLLAMA_URL` | `OLLAMA_URL` unset (the default) |
+| Claude (Anthropic): AI features paid with a person's own API key, testing a key | The host of `CLAUDE_API_URL` (default `api.anthropic.com`) | Claude off in Settings → AI (the default) |
+| AI runner (its own container, for issue planning paid with a key) | The git hosts of the repositories in Settings → Repository (ssh), `api.anthropic.com` | `AI_RUNNER_URL` unset (the default) |
+| Databases for issue planning | Each database's host and port (Settings → AI) | None added (the default) |
 | Forecast sidecar | The host of `FORECAST_URL` | `FORECAST_URL` unset (the default) |
 | Single sign-on (OpenID Connect) | The provider's issuer, token and keys hosts (from its discovery document), https only | No OIDC provider set up; SAML providers need no outbound call ([single sign-on](sso.md)) |
 | Alert webhook | The host of the webhook set in Settings → Network | No webhook set (the default); never sent by a read-only server |
@@ -80,6 +83,16 @@ When an admin presses "Verify" on a licence, the server asks a Bitcoin block exp
 ## Local services
 
 `OLLAMA_URL` and `FORECAST_URL` are meant for services on the same machine or private network. A public `OLLAMA_URL` is refused unless `OLLAMA_ALLOW_PUBLIC=1`. Both are off when unset.
+
+## AI
+
+Off unless an administrator sets it up (Settings → AI), and only for people whose AI settings allow it ([data-flow.md](data-flow.md) for what is kept).
+
+- **Claude API** (`CLAUDE_API_URL`): with Claude turned on, a person's own API key sends what they ask an AI feature about (a note to tidy or sum up, an idea, a planner request, a Desk chat) to Anthropic. A key is also tested there once when it is added.
+- **Issue planning paid with a key** (an organisation key or a person's own) runs on the AI runner, a container of its own ([self-hosting.md](../self-hosting.md#ai-runner)). The app sends it the issue's text, comments and attachment names (never attachment contents); the runner fetches the project's repositories from their git hosts over ssh (the paths never read are left out) and Claude Code reads them, sending what it reads to `api.anthropic.com`. The runner's own calls are made by its container: they are not in Settings → Network, so allow those hosts for the runner alone.
+- **Databases for issue planning**: the app (never the runner) connects to each database added, read-only, when an analysis asks for its schema or, where turned on, its rows; the answers go to Claude as part of that analysis. Each connection is counted by host and port in Settings → Network.
+- **Issue planning on a person's own computer** runs their own Claude Code in the desktop app: what it sends to Anthropic leaves that computer, not the server.
+- **Publishing a plan** writes it as a comment on the issue's tracker, by hand, through the publishing person's own connection, like any comment.
 
 ## Alert webhook
 

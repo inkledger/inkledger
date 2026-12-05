@@ -11,7 +11,7 @@
 - [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
 - [x] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository), 6b runner (entry, git, Agent SDK run, host keys, Try access, org metering), 6c image + deploy (Dockerfile target, compose, docker:update, CI, image check over real ssh). A live Anthropic key is still not verified (none for tests); the published image and a real deploy run only on the next tag
 - [x] 7. Data sources — 7a (store, role check, sandbox, Settings › AI › Databases, scope links) c36b8d60; 7b (the run's database tools: per-run token, server callback, runner `ikl-db`)
-- [ ] 8. Publish to Jira + docs
+- [x] 8. Publish to Jira + docs (outbound, data flow, GDPR with Anthropic as sub-processor, self-hosting with the D3 note, changelog)
 - [ ] 9. AI in the issue chat
 
 ## Checks
@@ -85,6 +85,10 @@
 | `pnpm check`, `pnpm lint`, `pnpm parity:update` (i18n key `pages.aiPlanning.error.runnerOutdated` only), `pnpm test` (433 files / 5303), `pnpm build`, `pnpm test:smoke` | batch 7b | ok |
 | e2e ai-* (claude, data-run, data, gate, local, planning, repos) | batch 7b | 18/18 ok |
 | runner image check (data job → `credential`, compose callback URL) | batch 7b | not run here (docker): the final `pnpm ci:local` runs it |
+| `vitest run api/ai/planning/publish.test.ts` (comment words: links/images/mentions reduced, markup escaped, Jira Cloud plain; shortened at 10 000 on a whole line; publish once, newest only, NOT_FOUND outside the catalogue, FORBIDDEN without planning, tracker refusal and read-only give the claim back; audit without the plan) + planning purge (usage 400 days) | batch 8 | ok |
+| `pnpm check` → `pnpm parity:update` (aiPlanning.comment/publish added, `publishedBy` added to the view, i18n keys); authz-idor and audit snapshots (two useAi procedures; `aiPlanning.publish` keeps issueKey, version, commentId) | batch 8 | ok |
+| `pnpm lint`, `pnpm test` (434 files / 5315), `pnpm build`, `pnpm test:smoke` | batch 8 | ok |
+| e2e ai-* incl. ai-planning's Publish… (preview as read, refused by the read-only server with the dialog open, claim given back) | batch 8 | 18/18 ok |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
@@ -154,6 +158,7 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Query: fresh connection per call (config object, the checked IP, TLS servername = host, sslmode mapped), extended protocol (multi-statements refused by Postgres), `BEGIN READ ONLY`, `SET LOCAL statement_timeout/lock_timeout/idle_in_transaction_session_timeout`, `SELECT left((json_object_agg of each cell clipped))::text, n) FROM (<q>) q LIMIT cap+1` (bytes bounded server-side), names masked as a second layer, ROLLBACK, close; errors as SQLSTATE + a fixed text (never message/detail/hint). Calls per run capped, one at a time per run.
 - Host: `assertSafeSshHost`'s rules (no loopback, link-local, metadata, neighbours, inkledger's own database host); e2e only: `AI_DATA_ALLOW_LOCAL=1` (as SSO_ALLOW_LOCAL_IDP) for the e2e Postgres on loopback/its own host, with a database and role of its own.
 - 7b as built: the callback is `POST /api/ai/runs/:runId/db` (under /api for the CSRF, maintenance and 404 handling; a bearer request is never a browser's), at `AI_RUNNER_CALLBACK_URL` (compose: `http://inkledger:47823`; unset: `http://127.0.0.1:PORT`). Runner protocol 2; the server asks `/health` before sending `data` and fails `runnerOutdated` on an older runner. A source is read as it was when the run began (hash of what rereads covers, so a rename, a new row cap or Test again changes nothing); its role checked again on first use per run. Database connections counted in Settings → Network (`connected`).
+- 8 as built: `aiPlanning.comment {id}` (the preview, as readers see it) and `aiPlanning.publish {id}`: the caller's own connection holding the issue (else NOT_FOUND), the issue's newest done plan (else CONFLICT), planning in the caller's policy (else FORBIDDEN); claimed first (`published_comment_id = ""`), given back on any failure. The comment is built per tracker: Jira Cloud gets plain paragraphs (nothing escaped), every other tracker markup with every markup character escaped and `@name` set as code; links and images reduced to words, bare addresses removed, files read counted only. AI usage rows are purged after 400 days.
 - Desktop (localClaude) runs get no database. Source list in the per-run prompt, not the playbook (no PLAYBOOK_VERSION bump). Editing/removing a source stops the server runs reading it. `scopes.upsert.dataSourceIds` optional (parity). A job's `dataSources` field only when there are some; an older runner's 400 → retry.
 
 ## Blockers and next step
@@ -161,7 +166,7 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
 - Live check of batch 6 (when a key is available): one org-paid analysis on dev :3000 with `pnpm dev:ai-runner` against a real repository; on prod only with a new image, after the user's OK (the runner starts only once `.env.ai-runner` exists).
 - First tag after this: the new GHCR package `inkledger-ai-runner` is private until made public (or GHCR_READ_TOKEN covers it).
-- Batch 8: Publish to Jira + docs (D3 note).
+- Batch 9: AI in the issue chat (D1: the opener's policy decides, org key allowed).
 
 ---
 

@@ -2,6 +2,22 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## Unreleased
+
+### Added
+- AI, behind a new "use AI" permission (owners and IT admins by default) and a per-person AI policy
+  saying which features each person may use and how they are paid: a master switch and providers in
+  Settings › AI (Ollama on your network, Claude), a "My AI" page, organisation API keys for issue
+  planning only (with a personal key that overrides them), budgets and usage. Note tidy and summary,
+  idea suggestions, the planner and Desk chat go through it; the copy-only helpers stay open to everyone.
+- Issue planning: an issue's AI planning section holds a plan shared by everyone allowed who sees the
+  issue (feasibility, limits, what could break and how to avoid it, steps, tests, open questions),
+  asked by hand or on assignment and never redone for the same words. It runs on the person's own
+  computer (their Claude Code in the desktop app, over the folders in Settings › Repository) or,
+  paid with a key, on an AI runner container that checks out the project's repositories with
+  per-repository deploy keys, never the paths marked as never read, and may consult read-only
+  databases checked by their role's grants. A plan can be published on the tracker as a comment, by hand.
+
 ## 0.2.0 — 2026-12-04
 
 ### Added

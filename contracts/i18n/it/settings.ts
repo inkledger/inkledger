@@ -1082,6 +1082,7 @@ export const settings: Shape<typeof en> = {
         cancel: "Ha fermato un'analisi AI",
         stop: "Ha fermato l'analisi AI di qualcuno dall'elenco delle esecuzioni",
         retry: "Ha chiesto di nuovo un'analisi AI fallita",
+        publish: "Ha pubblicato un'analisi AI sul tracker come commento",
       },
       feedback: {
         create: "Ha inviato un feedback",

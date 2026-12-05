@@ -89,7 +89,9 @@ export type AiRunView = {
 /** A done run with its plan. */
 export type AiAnalysisView = AiRunView & {
   result: PlanningResult;
+  /** When it was published on the tracker, and by whom (null once their account is gone) */
   publishedAt: number | null;
+  publishedBy: string | null;
 };
 
 /** aiPlanning.get: everything the issue section needs. */

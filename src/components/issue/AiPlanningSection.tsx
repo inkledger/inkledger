@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { toast } from "sonner";
 import { AlertCircle, Info } from "lucide-react";
 import type { AiAnalysisView, AiPlanningState, AiRunView } from "@contracts/aiPlanning";
@@ -10,6 +11,7 @@ import { Disclosure } from "@/components/app/Disclosure";
 import { ListRow } from "@/components/app/ListRow";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { blocker, problemKey, readByClaude, sectionShown, VERDICT_TONE } from "@/components/issue/aiPlanningText";
 
 const when = (ms: number | null) => (ms === null ? "" : dateFormat({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(ms));
@@ -46,14 +48,21 @@ export default function AiPlanningSection({ issueKey, connectionId }: { issueKey
   if (!sectionShown(true, state)) return null;
   const block = blocker(state);
   const active = state.active;
+  // Publishing needs no way to run (a plan is there); never while a newer one is under way.
+  const publishable = state.current !== null && state.current.publishedAt === null && !active ? state.current : null;
   const actions = active ? (
     <Button size="sm" variant="outline" disabled={cancel.isPending} onClick={() => cancel.mutate({ id: active.id })}>
       {t("pages.aiPlanning.cancel")}
     </Button>
-  ) : block === null ? (
-    <Button size="sm" variant={state.current ? "outline" : "default"} disabled={analyse.isPending} onClick={() => analyse.mutate({ ...input, force: state.current !== null })}>
-      {t(state.current ? "pages.aiPlanning.reanalyse" : "pages.aiPlanning.analyse")}
-    </Button>
+  ) : publishable || block === null ? (
+    <>
+      {publishable && <PublishAction analysis={publishable} issueKey={issueKey} onDone={refresh} />}
+      {block === null && (
+        <Button size="sm" variant={state.current ? "outline" : "default"} disabled={analyse.isPending} onClick={() => analyse.mutate({ ...input, force: state.current !== null })}>
+          {t(state.current ? "pages.aiPlanning.reanalyse" : "pages.aiPlanning.analyse")}
+        </Button>
+      )}
+    </>
   ) : null;
   const reason = block !== null && !active && <Line icon={<Info aria-hidden className="icon-first-line h-4 w-4 shrink-0 text-muted-foreground" />}>{t(`pages.aiPlanning.refusal.${block}`)}</Line>;
   return (
@@ -153,6 +162,7 @@ function Analysis({ analysis: a, state }: { analysis: AiAnalysisView; state: AiP
         {provenance.join(" · ")}
         {readByClaude(a.payMode) && <> · {t("pages.aiPlanning.readByClaude")}</>}
       </p>
+      {a.publishedAt !== null && <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{t("pages.aiPlanning.published", { name: a.publishedBy ?? t("pages.aiPlanning.someoneGone"), date: when(a.publishedAt) })}</p>}
       {/* The parts folded under their titles, edge to edge as the panel's other disclosures (LinkedIssues). */}
       {parts && (
         <div className="-mx-5 border-t md:-mx-6 [&>*:last-child]:border-b-0">
@@ -188,6 +198,67 @@ function Analysis({ analysis: a, state }: { analysis: AiAnalysisView; state: AiP
           <Texts title={t("pages.aiPlanning.history")} items={state.history.map(h => t("pages.aiPlanning.historyItem", { version: h.version, date: when(h.finishedAt) }))} />
         </div>
       )}
+    </>
+  );
+}
+
+/**
+ * Publish…: the comment shown as it will read on the tracker, then written once as the caller's
+ * (aiPlanning.publish). Asked for only while the confirmation is open.
+ */
+function PublishAction({ analysis, issueKey, onDone }: { analysis: AiAnalysisView; issueKey: string; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const comment = trpc.aiPlanning.comment.useQuery({ id: analysis.id }, { enabled: open, retry: false });
+  const publish = trpc.aiPlanning.publish.useMutation({
+    onSuccess: r => {
+      toast.success(t("pages.aiPlanning.publishedToast", { key: r.issueKey }));
+      setOpen(false);
+      onDone();
+    },
+    // Already published, replaced by a newer plan, or the tracker refused: said, and the section reads again.
+    onError: e => {
+      toastError(e);
+      onDone();
+    },
+  });
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        {t("pages.aiPlanning.publish")}
+      </Button>
+      <AlertDialog open={open} onOpenChange={setOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("pages.aiPlanning.publishTitle", { key: issueKey })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("pages.aiPlanning.publishBody")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div aria-busy={comment.isPending ? true : undefined} className="grid min-w-0 gap-1">
+            <p className="text-caption text-muted-foreground">{t("pages.aiPlanning.publishPreview")}</p>
+            {comment.data ? (
+              <p className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border p-3 text-body-sm [overflow-wrap:anywhere]">{comment.data.preview}</p>
+            ) : comment.isError ? (
+              <p role="alert" className="text-body-sm text-danger [overflow-wrap:anywhere]">
+                {comment.error.message}
+              </p>
+            ) : (
+              <Spinner className="text-muted-foreground" />
+            )}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!comment.data || publish.isPending}
+              onClick={e => {
+                // Closed by the answer, not the click: a refusal keeps the dialog's words in view.
+                e.preventDefault();
+                publish.mutate({ id: analysis.id });
+              }}
+            >
+              {t("pages.aiPlanning.publishConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 }

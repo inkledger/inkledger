@@ -164,12 +164,20 @@
     "type": "mutation"
   },
   {
+    "path": "aiPlanning.comment",
+    "type": "query"
+  },
+  {
     "path": "aiPlanning.complete",
     "type": "mutation"
   },
   {
     "path": "aiPlanning.get",
     "type": "query"
+  },
+  {
+    "path": "aiPlanning.publish",
+    "type": "mutation"
   },
   {
     "path": "aiPlanning.renew",

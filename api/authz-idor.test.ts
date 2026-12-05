@@ -459,6 +459,9 @@ const CASES: Case[] = [
   { proc: "aiPlanning.analyse", fields: ["connectionId", "issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key, connectionId: a.conn }), noOwner: "a run paid by the caller's policy (api/ai/planning/planning.test.ts)" },
   { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
+  // Publishing: a done plan of an issue in the caller's own catalogue, written with their own connection (api/ai/planning/publish.test.ts)
+  { proc: "aiPlanning.comment", fields: ["id"], call: (c, a) => c.aiPlanning.comment({ id: a.analysisRun }), noOwner: "a done plan only; the owner's own in api/ai/planning/publish.test.ts" },
+  { proc: "aiPlanning.publish", fields: ["id"], call: (c, a) => c.aiPlanning.publish({ id: a.analysisRun }), noOwner: "a done plan written on the tracker; the owner's own in api/ai/planning/publish.test.ts" },
   // A desktop's claim: only the requester's own running run, at its generation (api/ai/planning/local.test.ts)
   { proc: "aiPlanning.renew", fields: ["runId"], call: (c, a) => c.aiPlanning.renew({ runId: a.analysisRun, generation: 0 }), noOwner: "holds only while the requester's desktop runs it: api/ai/planning/local.test.ts" },
   {
@@ -978,6 +981,8 @@ const PERMISSION_OF: Record<string, Permission> = {
   "aiPlanning.get": "useAi",
   "aiPlanning.analyse": "useAi",
   "aiPlanning.cancel": "useAi",
+  "aiPlanning.comment": "useAi",
+  "aiPlanning.publish": "useAi",
   "aiPlanning.stop": "manageServer",
   "aiPlanning.claim": "useAi",
   "aiPlanning.renew": "useAi",
