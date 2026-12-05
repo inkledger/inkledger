@@ -23,6 +23,10 @@ async function open(page, base, layout) {
   await page.addInitScript(l => {
     localStorage.setItem("ikl-locale", "it");
     localStorage.setItem("ikl-store-layout", l);
+    // Opened anew, not as a reload of the previous pass: its scroll would be given back (useScrollRestoration)
+    // until the page rests, and on a busy machine land after this test has scrolled (a panel missing at
+    // this width, the settings menu on a phone, keeps that restore going).
+    sessionStorage.removeItem("ikl-scroll");
   }, layout);
   await page.goto(base + "/settings/store");
   await page.locator('[data-store-item="tune"] [data-store-badge]').waitFor();
