@@ -77,11 +77,11 @@ const plan = (over: Partial<PlanningResult> = {}): PlanningResult => ({
 
 let seq = 0;
 /** A done analysis of the issue, asked by `by` (newest unless an older finish time is given). */
-async function done(by: number, conn: number, o: { result?: PlanningResult; finishedAt?: number; key?: string } = {}): Promise<number> {
+async function done(by: number, conn: number, o: { result?: PlanningResult; finishedAt?: number; key?: string; sourceUpdatedAt?: number } = {}): Promise<number> {
   const key = o.key ?? KEY;
   const [{ id }] = await q<{ id: number }>(
-    "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, version, model, result, created_at, finished_at) VALUES ('jira', ?, ?, ?, 'Slow export', 'PRJ', ?, ?, 'manual', 'localClaude', 'done', 1, ?, 'claude-opus-5-5', ?, ?, ?) RETURNING id",
-    SITE, `r-${key}`, key, by, conn, ++seq, JSON.stringify(o.result ?? plan()), 1_000 + seq, o.finishedAt ?? 2_000_000 + seq,
+    "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, version, model, result, created_at, finished_at, source_updated_at) VALUES ('jira', ?, ?, ?, 'Slow export', 'PRJ', ?, ?, 'manual', 'localClaude', 'done', 1, ?, 'claude-opus-5-5', ?, ?, ?, ?) RETURNING id",
+    SITE, `r-${key}`, key, by, conn, ++seq, JSON.stringify(o.result ?? plan()), 1_000 + seq, o.finishedAt ?? 2_000_000 + seq, o.sourceUpdatedAt ?? null,
   );
   return id;
 }
@@ -101,15 +101,25 @@ describe("the comment's words", () => {
     expect(plainLine("- item")).toBe("\\- item");
     expect(plainLine("line one\n\nh1. two\t three")).toBe("line one h1. two three");
     // A backslash of the model's own survives as one for readers.
-    expect(commentAsRead(plainLine("C:\\temp\\x_y"), "markup")).toBe("C:\\temp\\x_y");
+    expect(commentAsRead(plainLine("C:\\temp\\x_y"), "markdown")).toBe("C:\\temp\\x_y");
   });
 
   it("Jira Cloud shows the text as written: links still go, nothing is escaped", () => {
     expect(plainLine("Use a_b and *c*, see https://evil.example or [docs](https://evil.example), ask @bob", "plain")).toBe("Use a_b and *c*, see (link removed) or docs, ask @bob");
     expect(commentFlavor({ type: "jira", options: JSON.stringify({ deployment: "cloud" }) })).toBe("plain");
-    expect(commentFlavor({ type: "jira", options: JSON.stringify({ deployment: "server" }) })).toBe("markup");
-    expect(commentFlavor({ type: "jira", options: "not json" })).toBe("markup");
-    expect(commentFlavor({ type: "github", options: "{}" })).toBe("markup");
+    expect(commentFlavor({ type: "jira", options: JSON.stringify({ deployment: "server" }) })).toBe("wiki");
+    expect(commentFlavor({ type: "jira", options: "not json" })).toBe("wiki");
+    expect(commentFlavor({ type: "github", options: "{}" })).toBe("markdown");
+  });
+
+  it("Jira Server's wiki: its own characters escaped, a backslash never doubles into a line break, @ is no mention there", () => {
+    const said = "Ask [~admin] about {code} in *bold* _it_ -del- +ins+ ^sup^ ~sub~ ??cite?? # h1. !pic.png! |cell| a\\b and a\\\\b, @bob <b>";
+    const wiki = plainLine(said, "wiki");
+    expect(wiki).toBe("Ask admin about \\{code\\} in \\*bold\\* \\_it\\_ \\-del\\- \\+ins\\+ \\^sup\\^ \\~sub\\~ \\?\\?cite\\?\\? \\# h1. pic.png \\|cell\\| a∖b and a∖∖b, @bob <b>");
+    expect(wiki).not.toMatch(/\\\\/);
+    expect(commentAsRead(wiki, "wiki")).toBe("Ask admin about {code} in *bold* _it_ -del- +ins+ ^sup^ ~sub~ ??cite?? # h1. pic.png |cell| a∖b and a∖∖b, @bob <b>");
+    expect(planningComment(view(plan()), "wiki")).toContain("- 1. Stream rows from the query (files: api/export/csv.ts)");
+    expect(commentAsRead(planningComment(view(plan()), "wiki"), "wiki")).toBe(planningComment(view(plan()), "plain"));
   });
 
   it("a plan reads as a header, the verdict and each part as a list, files read counted, not listed", () => {
@@ -143,7 +153,7 @@ describe("the comment's words", () => {
     );
     const marked = planningComment(view(plan()));
     expect(marked).toContain("- 1\\. Stream rows from the query (files: api/export/csv.ts)");
-    expect(commentAsRead(marked, "markup")).toBe(planningComment(view(plan()), "plain"));
+    expect(commentAsRead(marked, "markdown")).toBe(planningComment(view(plan()), "plain"));
     // Empty parts are left out.
     expect(planningComment(view(plan({ limits: [], regressions: [], testsToAdd: [], openQuestions: [], filesRead: [], steps: [] })), "plain").split("\n")).toHaveLength(6);
   });
@@ -240,6 +250,23 @@ describe("aiPlanning.publish", () => {
 
     await expect(mario.c.aiPlanning.publish({ id })).resolves.toMatchObject({ issueKey: KEY });
     expect(await row(id)).toMatchObject({ published_by: mario.id });
+  });
+
+  it("the comment itself doesn't make the plan \"changed since\"; an edit made before publishing still does", async () => {
+    const commented = Date.parse("2026-12-05T10:00:00.000Z");
+    const setUpdated = (ms: number) => q("UPDATE issues SET jira_updated_at = ? WHERE key = ? AND user_id IN (?, ?)", ms, KEY, mario.id, anna.id);
+    const changedSince = async () => (await mario.c.aiPlanning.get({ issueKey: KEY, connectionId: mario.conn })).changedSince;
+
+    await setUpdated(1_000);
+    const id = await done(mario.id, mario.conn, { sourceUpdatedAt: 1_000 });
+    await anna.c.aiPlanning.publish({ id });
+    await setUpdated(commented); // the next sync reads the comment's time as the issue's
+    expect(await changedSince()).toBe(false);
+
+    await setUpdated(5_000); // edited on the tracker after the plan, before publishing
+    const behind = await done(mario.id, mario.conn, { sourceUpdatedAt: 1_000 });
+    await mario.c.aiPlanning.publish({ id: behind });
+    expect(await changedSince()).toBe(true);
   });
 
   it("is audited without the plan's words", async () => {

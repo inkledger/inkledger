@@ -160,11 +160,17 @@ async function boundFor(user: User, key: string, connectionId?: number, remoteId
  * issue is seen once commented. Shared by the issue's composer and "publish" from a chat.
  */
 export async function addIssueComment(user: User, key: string, text: string, connectionId?: number): Promise<{ id: string }> {
+  return { id: (await addIssueCommentAt(user, key, text, connectionId)).id };
+}
+
+/** addIssueComment, with when the tracker says it was written (null: it didn't say). */
+export async function addIssueCommentAt(user: User, key: string, text: string, connectionId?: number): Promise<{ id: string; createdAt: number | null }> {
   const { b, ref, conn } = await boundFor(user, key, connectionId);
   if (!b.comments?.add) throw cannotManage(conn.type);
   const added = await providerCall(() => b.comments!.add!(callMeta(), ref, markdown(text), { idempotencyKey: randomUUID() }));
   await markSeen(user.id, key, conn.id);
-  return { id: added.comment?.id ?? "" };
+  const at = added.comment?.createdAt ?? null;
+  return { id: added.comment?.id ?? "", createdAt: at === null ? null : Number(at) };
 }
 
 async function trackerFor(user: User, key: string, connectionId?: number, remoteId?: string) {

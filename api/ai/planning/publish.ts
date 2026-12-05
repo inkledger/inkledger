@@ -5,13 +5,13 @@
 // anywhere, show an image or bring markup of its own (Markdown or Jira's), whatever it says.
 import { and, eq, isNull } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
-import { aiAnalyses, type AiAnalysis, type Connection } from "@db/schema";
+import { aiAnalyses, issues, type AiAnalysis, type Connection } from "@db/schema";
 import type { AiAnalysisView } from "@contracts/aiPlanning";
 import { t } from "@contracts/i18n";
 import { getDb } from "../../queries/connection";
 import type { Account } from "../../queries/accounts";
 import { connectionsTo, ownIssueRow } from "../../chat/access";
-import { addIssueComment } from "../../routers/issues";
+import { addIssueCommentAt } from "../../routers/issues";
 import { analysisView, anchorOf, latestDone, requesterNames, tellViewers } from "./store";
 
 /** The longest comment written: past it the plan is shortened, and says so. */
@@ -20,30 +20,43 @@ export const COMMENT_MAX = 10_000;
 const URL_LIKE = /(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\bmailto:)[^\s<>()[\]|]*/gi;
 
 /**
- * How a tracker shows a comment's text: Jira Cloud as plain paragraphs (nothing in it is read as
- * markup, so nothing is escaped), every other as markup (Markdown, Jira Server's wiki).
+ * How a tracker shows a comment's text: Jira Cloud as plain paragraphs (nothing in it is markup, so
+ * nothing is escaped), Jira Server and Data Center as wiki markup, every other tracker as Markdown.
  */
-export type CommentFlavor = "plain" | "markup";
+export type CommentFlavor = "plain" | "wiki" | "markdown";
 export function commentFlavor(conn: Pick<Connection, "type" | "options">): CommentFlavor {
-  if (conn.type !== "jira") return "markup";
+  if (conn.type !== "jira") return "markdown";
   try {
     const o: unknown = JSON.parse(conn.options);
-    return typeof o === "object" && o !== null && "deployment" in o && o.deployment === "cloud" ? "plain" : "markup";
+    return typeof o === "object" && o !== null && "deployment" in o && o.deployment === "cloud" ? "plain" : "wiki";
   } catch {
-    return "markup";
+    return "wiki";
   }
 }
 
+/** Markdown's characters, escaped with a backslash (CommonMark escapes any ASCII punctuation). */
+const MARKDOWN_SPECIALS = /[\\`*_[\]<>{}!|]/g;
+/** Jira wiki's: text effects, lists, headings, macros, links, mentions, images, tables. */
+const WIKI_SPECIALS = /[*_\-+^~?#{}[\]!|]/g;
+/**
+ * A backslash of the model's own, for Jira's wiki: two in a row break the line there, and one before
+ * a character escaped above would undo it; it reads as the backslash-like "∖" instead.
+ */
+const WIKI_BACKSLASH = "∖";
+
 /** A comment as its readers see it: the escapes that keep the model's words from being markup, taken off. */
-export const commentAsRead = (text: string, flavor: CommentFlavor): string => (flavor === "plain" ? text : text.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
+export function commentAsRead(text: string, flavor: CommentFlavor): string {
+  if (flavor === "plain") return text;
+  return flavor === "wiki" ? text.replace(/\\([*_\-+^~?#{}[\]!|])/g, "$1") : text.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+}
 
 /**
  * One of the model's sentences as a comment may carry it: on one line, its links (Markdown's,
  * Jira's and bare addresses) and images reduced to their words; for markup, every character it
- * reads escaped, a name after "@" set as code so no tracker takes it for a mention, and nothing at
- * its start that would open a heading or a list.
+ * reads escaped and, in Markdown, a name after "@" set as code so no tracker takes it for a mention
+ * and nothing at its start that would open a heading or a list.
  */
-export function plainLine(s: string, flavor: CommentFlavor = "markup"): string {
+export function plainLine(s: string, flavor: CommentFlavor = "markdown"): string {
   return lineOf(s, flavor);
 }
 
@@ -58,15 +71,16 @@ function lineOf(s: string, flavor: CommentFlavor): string {
     .replace(/!([^\s!]+)!/g, "$1")
     .replace(URL_LIKE, t("server.ai.comment.linkRemoved"));
   if (flavor === "plain") return words;
+  if (flavor === "wiki") return words.replace(/\\/g, WIKI_BACKSLASH).replace(WIKI_SPECIALS, "\\$&");
   return words
-    .replace(/[\\`*_[\]<>{}!|]/g, "\\$&")
+    .replace(MARKDOWN_SPECIALS, "\\$&")
     .replace(/(^|[^A-Za-z0-9_.+/@-])@([A-Za-z0-9][A-Za-z0-9-]*)/g, "$1`@$2`")
     .replace(/^([#+\-=~^])/, "\\$1")
     .replace(/^(\d+)([.)])/, "$1\\$2");
 }
 
 /** The comment for an analysis, in the caller's words: a header, the verdict, then each part as a list. */
-export function planningComment(a: AiAnalysisView, flavor: CommentFlavor = "markup"): string {
+export function planningComment(a: AiAnalysisView, flavor: CommentFlavor = "markdown"): string {
   const r = a.result;
   const say = (s: string) => lineOf(s, flavor);
   const level = (l: "low" | "medium" | "high") => t(`server.ai.comment.likelihood.${l}`);
@@ -87,7 +101,7 @@ export function planningComment(a: AiAnalysisView, flavor: CommentFlavor = "mark
     ),
     ...list(
       t("server.ai.comment.steps"),
-      r.steps.map((s, i) => `${i + 1}${flavor === "plain" ? "." : "\\."} ${say(s.title)}${s.files.length ? ` (${t("server.ai.comment.files", { files: s.files.map(say).join(", ") })})` : ""}`),
+      r.steps.map((s, i) => `${i + 1}${flavor === "markdown" ? "\\." : "."} ${say(s.title)}${s.files.length ? ` (${t("server.ai.comment.files", { files: s.files.map(say).join(", ") })})` : ""}`),
     ),
     ...list(t("server.ai.comment.tests"), r.testsToAdd.map(say)),
     ...list(t("server.ai.comment.questions"), r.openQuestions.map(say)),
@@ -139,9 +153,9 @@ export async function publishAnalysis(user: Account, id: number, now = Date.now(
     .where(and(eq(aiAnalyses.id, id), isNull(aiAnalyses.publishedCommentId)))
     .returning({ id: aiAnalyses.id });
   if (!claimed) throw new TRPCError({ code: "CONFLICT", message: t("server.ai.published") });
-  let commentId: string;
+  let added: { id: string; createdAt: number | null };
   try {
-    commentId = (await addIssueComment(user, issueKey, planningComment(view, commentFlavor(conn)), conn.id)).id;
+    added = await addIssueCommentAt(user, issueKey, planningComment(view, commentFlavor(conn)), conn.id);
   } catch (e) {
     await getDb()
       .update(aiAnalyses)
@@ -149,9 +163,16 @@ export async function publishAnalysis(user: Account, id: number, now = Date.now(
       .where(and(eq(aiAnalyses.id, id), eq(aiAnalyses.publishedCommentId, "")));
     throw e;
   }
+  const commentId = added.id;
+  // The comment changes the issue on its tracker: that change alone doesn't make the plan "changed
+  // since". Only when the plan wasn't behind already (an edit before publishing still shows).
+  const [held] = await getDb().select({ updatedAt: issues.remoteUpdatedAt }).from(issues).where(and(eq(issues.userId, user.id), eq(issues.connectionId, conn.id), eq(issues.remoteId, run.issueRemoteId))).limit(1);
+  const seen = run.sourceUpdatedAt?.getTime() ?? null;
+  const current = seen !== null && (held?.updatedAt ?? null) !== null && Number(held?.updatedAt) <= seen;
+  const sourceUpdatedAt = current ? new Date(Math.max(seen, added.createdAt ?? now)) : run.sourceUpdatedAt;
   await getDb()
     .update(aiAnalyses)
-    .set({ publishedCommentId: commentId || "?", publishedBy: user.id, publishedAt: new Date(now) })
+    .set({ publishedCommentId: commentId || "?", publishedBy: user.id, publishedAt: new Date(now), sourceUpdatedAt })
     .where(eq(aiAnalyses.id, id));
   await tellViewers(run);
   return { commentId, issueKey, connectionId: conn.id, version: run.version, requestedBy: run.requestedBy };
