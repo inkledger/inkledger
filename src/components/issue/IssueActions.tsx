@@ -161,8 +161,8 @@ export function IssueActions({
         <GitCommitHorizontal className="h-4 w-4" /> {t("pages.issueDetail.copyCommit")}
         <DropdownMenuShortcut>M</DropdownMenuShortcut>
       </DropdownMenuItem>
-      {!i.remote && <CopyForAgent issueKey={i.key} connectionId={i.connectionId ?? undefined} copy={act.copyForAgent} />}
-      {!i.remote && i.containerId && (
+      <CopyForAgent issueKey={i.key} connectionId={i.connectionId ?? undefined} copy={act.copyForAgent} />
+      {i.containerId && (
         <AnalyzeItem containerId={i.containerId} onSelect={() => void act.copyAnalyze(i.key, i.connectionId ?? undefined)} />
       )}
     </>

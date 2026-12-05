@@ -17,7 +17,10 @@ function privateAddress() {
   return found.address;
 }
 
-/** A Jira Server on this machine with one issue, its description, a comment and one image attachment. */
+/**
+ * A Jira Server on this machine with one issue, its description, a comment and one image attachment;
+ * and DEMO-202, someone else's, not in the catalogue (its page reads it live), with a file of its own.
+ */
 async function fakeJira() {
   const host = privateAddress();
   const server = createServer((req, res) => {
@@ -32,6 +35,30 @@ async function fakeJira() {
       return send({ fields: { attachment: [{ id: "500", filename: "shot.png", mimeType: "image/png", size: PNG.length, content: `${base}/secure/attachment/500/shot.png` }] } });
     if (url.pathname.endsWith("/issue/DEMO-101/comment"))
       return send({ startAt: 0, total: 1, comments: [{ id: "900", author: { displayName: "Anna" }, created: "2026-11-05T09:00:00.000+0000", body: "Seen again:\n\n!shot.png!" }] });
+    if (url.pathname.endsWith("/issue/DEMO-202") && url.searchParams.get("fields") === "description") return send({ fields: { description: "Not mine, but I can help." } });
+    if (url.pathname.endsWith("/issue/DEMO-202") && url.searchParams.get("fields") === "attachment")
+      return send({ fields: { attachment: [{ id: "500", filename: "shot.png", mimeType: "image/png", size: PNG.length, content: `${base}/secure/attachment/500/shot.png` }] } });
+    if (url.pathname.endsWith("/issue/DEMO-202/comment")) return send({ startAt: 0, total: 1, comments: [{ id: "901", author: { displayName: "Anna" }, created: "2026-11-06T09:00:00.000+0000", body: "Needs a look." }] });
+    if (url.pathname.endsWith("/issue/DEMO-202/remotelink")) return send([]);
+    if (url.pathname.endsWith("/issue/DEMO-202"))
+      return send({
+        id: "20202",
+        key: "DEMO-202",
+        fields: {
+          summary: "Someone else's report",
+          status: { id: "1", name: "To Do", statusCategory: { key: "new" } },
+          project: { id: "10000", key: "DEMO", name: "Demo" },
+          issuetype: { name: "Bug" },
+          priority: { name: "Medium" },
+          assignee: { name: "anna", displayName: "Anna" },
+          reporter: { name: "anna", displayName: "Anna" },
+          labels: [],
+          components: [],
+          created: "2026-11-01T09:00:00.000+0000",
+          updated: "2026-11-06T09:00:00.000+0000",
+        },
+        changelog: { histories: [] },
+      });
     if (url.pathname.endsWith("/attachment/500")) return send({ id: "500", filename: "shot.png", mimeType: "image/png", content: `${base}/secure/attachment/500/shot.png` });
     if (url.pathname === "/secure/attachment/500/shot.png") {
       res.writeHead(200, { "Content-Type": "image/png", "Content-Length": PNG.length });
@@ -80,6 +107,66 @@ test("an issue is copied for an agent with working links", async () => {
       await page.getByText("Links revoked").waitFor();
       assert.equal((await fetch(link)).status, 404);
     });
+  } finally {
+    await jira.close();
+  }
+});
+
+test("an issue not in the catalogue is copied for an agent too, its links working, nothing imported", async () => {
+  const jira = await fakeJira();
+  try {
+    await withApp({ seed: async db => db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url) }, async ({ page, base, db }) => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+      await page.goto(`${base}/issues/DEMO-202`);
+      await page.getByRole("heading", { name: /Someone else's report/ }).first().waitFor();
+      await page.getByText("Not in catalog").first().waitFor();
+      await page.getByRole("button", { name: "More actions on DEMO-202" }).click();
+      await page.getByRole("group", { name: "Copy for an agent" }).getByRole("menuitem", { name: /^Links valid 1 h/ }).click();
+      await page.getByText(/Copied · links valid until/).waitFor();
+      const md = await page.evaluate(() => navigator.clipboard.readText());
+      assert.match(md, /^# DEMO-202: Someone else's report\n/);
+      assert.match(md, /- Status: To Do/);
+      assert.match(md, /Not mine, but I can help\./);
+      assert.match(md, /## Comments\n\n### Anna · \d{4}-\d{2}-\d{2} \d{2}:\d{2}\n\nNeeds a look\./);
+      const link = /- \[shot\.png\]\((http[^)]+\/api\/shared\/[^)]+)\)/.exec(md)?.[1];
+      assert.ok(link, md);
+      const res = await fetch(link);
+      assert.equal(res.status, 200);
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
+      // Read live, as its page: still not in the catalogue.
+      assert.deepEqual(await db.q("SELECT key FROM issues WHERE key = 'DEMO-202'"), []);
+    });
+  } finally {
+    await jira.close();
+  }
+});
+
+test("Analyse on an issue not in the catalogue, its project's repositories known", async () => {
+  const jira = await fakeJira();
+  try {
+    await withApp(
+      {
+        seed: async db => {
+          await db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url);
+          // DEMO is a project the connection knows (DEMO-101 is in it), with a repository set.
+          const [c] = await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, '10000', 'DEMO', 'Demo', 1) ON CONFLICT (connection_id, remote_id) DO UPDATE SET key = 'DEMO' RETURNING id");
+          await db.q("INSERT INTO container_paths (user_id, container_id, label, path, position) VALUES (1, ?, 'demo', '~/code/demo', 0)", c.id);
+        },
+      },
+      async ({ page, base, db }) => {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+        await page.goto(`${base}/issues/DEMO-202`);
+        await page.getByRole("heading", { name: /Someone else's report/ }).first().waitFor();
+        await page.getByText("Not in catalog").first().waitFor();
+        await page.getByRole("button", { name: "More actions on DEMO-202" }).click();
+        await page.getByRole("menuitem", { name: "Analyse in the code (1 repositories)" }).click();
+        await page.getByText("Command copied: paste it in a terminal").waitFor();
+        const cmd = await page.evaluate(() => navigator.clipboard.readText());
+        assert.match(cmd, /^cd ~\/'code\/demo' && claude 'Analyse the issue below/);
+        assert.match(cmd, /## DEMO-202: Someone else/);
+        assert.deepEqual(await db.q("SELECT key FROM issues WHERE key = 'DEMO-202'"), []);
+      }
+    );
   } finally {
     await jira.close();
   }

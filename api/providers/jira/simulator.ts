@@ -26,6 +26,10 @@ type Issue = {
   parent?: string;
   /** Its links to others, from this issue's side (outward) */
   links?: { id: string; type: LinkType; to: string }[];
+  /** Its description as the site keeps it (Cloud ADF, Server wiki text); none unless a test sets one */
+  description?: unknown;
+  /** Files attached to it (served at /secure/attachment/<id>/<name>) */
+  attachments?: { id: string; filename: string; mimeType: string; bytes: Uint8Array }[];
 };
 type LinkType = { id: string; name: string; inward: string; outward: string };
 
@@ -96,9 +100,13 @@ export function jiraSimulator(
       assignee: i.assignee ? (server ? { name: i.assignee, displayName: users.get(i.assignee) ?? i.assignee } : { accountId: i.assignee, displayName: users.get(i.assignee) ?? i.assignee }) : null,
       updated: i.updated,
       created: "2026-09-01T10:00:00.000+0000",
+      ...(i.description !== undefined ? { description: i.description } : {}),
+      ...(i.attachments ? { attachment: i.attachments.map(attachmentView) } : {}),
       ...relationFields(i),
     },
   });
+  const attachmentView = (a: NonNullable<Issue["attachments"]>[number]) => ({ id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.bytes.length, content: `${site}/secure/attachment/${a.id}/${encodeURIComponent(a.filename)}` });
+  const attachmentById = (id: string) => [...issues.values()].flatMap((i) => i.attachments ?? []).find((a) => a.id === id);
   /** An issue as Jira embeds it in another's fields: no assignee. */
   const embedded = (i: Issue) => ({
     id: i.id,
@@ -159,6 +167,16 @@ export function jiraSimulator(
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const path = url.pathname.replace(server ? /^\/rest\/api\/2/ : /^\/rest\/api\/3/, "");
     let m: RegExpExecArray | null;
+
+    // An attachment's bytes, on the site itself (not the REST API), and its metadata.
+    if ((m = /^\/secure\/attachment\/([^/]+)\/[^/]+$/.exec(url.pathname))) {
+      const a = attachmentById(m[1]);
+      return a ? new Response(new Uint8Array(a.bytes), { headers: { "Content-Type": a.mimeType } }) : json({ errorMessages: ["Attachment does not exist"] }, 404);
+    }
+    if ((m = /^\/attachment\/([^/]+)$/.exec(path))) {
+      const a = attachmentById(m[1]);
+      return a ? json(attachmentView(a)) : json({ errorMessages: ["Attachment does not exist"] }, 404);
+    }
 
     if (path === "/myself") return json({ ...person(me), emailAddress: "sim@example.com" });
     if (path === "/field" && method === "GET") return json(server ? FIELDS : FIELDS.slice(0, 1));

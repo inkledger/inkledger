@@ -5,13 +5,14 @@
 // origin needed, and its fingerprint says whether the issue's words changed.
 import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { issues, type User } from "@db/schema";
+import { issues, type Connection, type User } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { issueMarkdown, type IssueCopyComments } from "@contracts/issueCopy";
 import { mapUrls, type RichDoc } from "@contracts/richtext";
 import { bodyAttachments } from "../providers/github/attachments";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
+import { knownContainerId } from "../queries/containers";
 import { boundTracker } from "../sync/engine";
 import { contextFor, issueConnection } from "../providers/connections";
 import { providerCall } from "../providers/trpc";
@@ -37,24 +38,54 @@ export function issueFingerprint(title: string, body: unknown, attachmentNames: 
     .digest("hex");
 }
 
+/** What the copy's header names, the issue's reference on its tracker, and its project as the connection knows it. */
+export type IssueHead = { key: string; remoteId: string; summary: string; status: string; issueType: string; url: string; containerId: number | null };
+
+const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFound") });
+
 /**
- * The issue's Markdown with links valid `minutes` (the user's default when
- * absent), absolute on `origin`. NOT_FOUND when the issue isn't the user's.
+ * The issue as the catalogue has it, else read live from its tracker with the
+ * user's own connection, as the issue page shows one not in the catalogue
+ * (issues.get): nothing is imported. NOT_FOUND when the tracker doesn't have it.
+ * `conn` is the user's (issueConnection).
  */
-export async function agentCopy(user: User, key: string, o: AgentCopyOptions): Promise<AgentCopy> {
-  const names = o.attachments === "names";
-  const conn = await issueConnection(user.id, key, o.connectionId);
-  const b = boundTracker(conn);
+export async function issueHead(user: User, conn: Connection, key: string): Promise<IssueHead> {
   const [row] = await getDb()
-    .select({ remoteId: issues.remoteId, summary: issues.summary, status: issues.status, issueType: issues.issueType, url: issues.url })
+    .select({ remoteId: issues.remoteId, summary: issues.summary, status: issues.status, issueType: issues.issueType, url: issues.url, containerId: issues.containerId })
     .from(issues)
     .where(issueAt(user.id, conn.id, key))
     .limit(1);
-  if (!b || !row) throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFound") });
+  if (row) return { key, remoteId: row.remoteId ?? key, summary: row.summary, status: row.status, issueType: row.issueType, url: row.url, containerId: row.containerId };
+  const b = boundTracker(conn);
+  if (!b) throw notFound();
+  const hit = await providerCall(() => b.findIssue(callMeta(), { key }));
+  if (hit.kind !== "found") throw notFound();
+  const i = hit.issue;
+  return { key: i.key, remoteId: i.remoteId, summary: i.title, status: i.status.name, issueType: i.type.name, url: i.url, containerId: await knownContainerId(conn.id, i.container) };
+}
+
+/**
+ * The issue's Markdown with links valid `minutes` (the user's default when
+ * absent), absolute on `origin`: one of the catalogue, or one only on its
+ * tracker. NOT_FOUND when the connection isn't the user's or the issue isn't there.
+ */
+export async function agentCopy(
+  user: User,
+  issueKey: string,
+  /** `head`: the issue's issueHead on that same connection, when the caller has read it already. */
+  o: AgentCopyOptions & { head?: IssueHead },
+): Promise<AgentCopy> {
+  const conn = await issueConnection(user.id, issueKey, o.connectionId);
+  const b = boundTracker(conn);
+  if (!b) throw notFound();
+  const head = o.head ?? (await issueHead(user, conn, issueKey));
+  // The tracker's own key (an issue read live may be named in another case).
+  const key = head.key;
+  const names = o.attachments === "names";
   const prefs = await getSettings(user.id);
   const now = Date.now();
   const exp = now + ((o.attachments !== "names" ? o.minutes : undefined) ?? prefs.shareLinkMinutes) * 60_000;
-  const ref = { remoteId: row.remoteId ?? key, key };
+  const ref = { remoteId: head.remoteId, key };
   const body = b.description ? await providerCall(() => b.description!(callMeta(), ref)) : null;
   // By name only: nothing signed (the empty link is named, never linked: issueMarkdown).
   const link = (a: string, k?: string, m?: string) =>
@@ -88,6 +119,6 @@ export async function agentCopy(user: User, key: string, o: AgentCopyOptions): P
   const comments: IssueCopyComments = remoteComments
     ? chronological.map((c, i) => ({ author: c.author.name || "—", created: c.createdAt, doc: commentDocs[i] }))
     : "unavailable";
-  const markdown = issueMarkdown({ key, title: row.summary, url: row.url, status: row.status, type: row.issueType || null }, doc, attachments, o.depth, comments);
-  return { markdown, expiresAt: new Date(exp), fingerprint: issueFingerprint(row.summary, body, attachments.map((a) => a.name)) };
+  const markdown = issueMarkdown({ key, title: head.summary, url: head.url, status: head.status, type: head.issueType || null }, doc, attachments, o.depth, comments);
+  return { markdown, expiresAt: new Date(exp), fingerprint: issueFingerprint(head.summary, body, attachments.map((a) => a.name)) };
 }

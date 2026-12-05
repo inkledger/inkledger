@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { until, withApp, trpcProcs, atRest, waitFor } from "./harness.mjs";
+import { until, withApp, trpcProcs, atRest, waitFor, answerStart } from "./harness.mjs";
 import { closeOverlay, collectionSwitch, updatePeriods, workspaceMore } from "./workspace-helpers.mjs";
 
 const WORKSPACE_PROCS = /^(workspace|flowMap|planner)\./;
@@ -128,9 +128,33 @@ test("Starting a timer from the quick start with Enter does not hold the layout 
     // The sidebar's own way in (its T shortcut opens the same list).
     await page.locator('[data-workspace-control="shell.quickStart.open"]').click();
     const input = page.getByPlaceholder("Start timer on… (key or title)");
-    await input.fill("DEMO-1");
-    await page.getByRole("option").first().waitFor();
+    // A key of the catalog: the timer starts here. A key not imported would be fetched from its tracker first,
+    // and that import, a save of the user's under way, rightly holds the layout back until it ends.
+    await input.fill("DEMO-101");
+    await page.getByRole("option", { name: /^DEMO-101 / }).waitFor();
     // Enter starts and closes the list: the focused field is removed, with no blur in most browsers.
+    await input.press("Enter");
+    await input.waitFor({ state: "detached" });
+    // The start ended (asked about today's open hole first at some hours): a start still being sent holds the layout too.
+    await answerStart(page, "DEMO-101");
+    await page.getByRole("button", { name: "Customize dashboard" }).click();
+    await page.getByRole("dialog").getByRole("checkbox", { name: "Your week" }).click();
+    await waitFor(async () => (await db.q("SELECT count(*)::int AS n FROM workspace_revisions"))[0].n === 2, "the change to apply");
+    assert.equal(await page.getByText(/Not changed while something is being typed/).count(), 0);
+  }));
+
+test("Enter on the running timer's own issue closes the quick start and does not hold the layout back", () =>
+  withApp({
+    seed: db => db.q("INSERT INTO timers (user_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, 'DEMO-101', 'running', ?, 0, NULL, '', ?, ?)", Date.now() - 600_000, Date.now(), Date.now()),
+  }, async ({ page, base, db }) => {
+    await page.goto(base + "/");
+    await page.getByRole("button", { name: "Pause timer DEMO-101" }).first().waitFor();
+    await page.locator('[data-workspace-control="shell.quickStart.open"]').click();
+    const input = page.getByPlaceholder("Start timer on… (key or title)");
+    await input.fill("DEMO-101");
+    await page.getByRole("option", { name: /^DEMO-101 / }).waitFor();
+    // Already running here: Enter only says so and closes the list, nothing is saved. The focused field is
+    // removed with no blur, and only the next focus (Customize) lets it go: the change right after must apply.
     await input.press("Enter");
     await input.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Customize dashboard" }).click();
