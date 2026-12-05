@@ -1,6 +1,7 @@
 node_modules/
 dist/
-data/
+# The server's own data folder at the root only (api/ai/data/ is source).
+/data/
 .env*
 !.env.example
 *.log
