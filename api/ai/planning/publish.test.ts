@@ -89,7 +89,7 @@ const row = async (id: number) => (await q<{ published_comment_id: string | null
 
 const view = (result: PlanningResult): AiAnalysisView => ({
   id: 1, issueKey: KEY, issueTitle: "Slow export", status: "done", trigger: "manual", payMode: "org", provider: "claude", model: "claude-opus-5-5", playbookVersion: 1, version: 3,
-  requestedBy: "Mario", askedBy: null, errorCode: null, attempts: 1, createdAt: 1, startedAt: 1, finishedAt: 2, result, publishedAt: null, publishedBy: null,
+  requestedBy: "Mario", askedBy: null, errorCode: null, attempts: 1, createdAt: 1, startedAt: 1, finishedAt: 2, progress: null, result, publishedAt: null, publishedBy: null,
 });
 
 describe("the comment's words", () => {

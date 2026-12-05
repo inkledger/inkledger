@@ -24,6 +24,7 @@ import { RUNNER_PROTOCOL_DATA, type RunnerEvent, type RunnerJob, type RunnerRepo
 import { closeRunData, openRunData, runSources } from "../data/runAccess";
 import { runDataPath } from "../data/routes";
 import { trackRun } from "./inflight";
+import { noteProgress } from "./progress";
 import { forbiddenRead } from "./local";
 import { planningMessages, type ChatTurnInput } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
@@ -212,7 +213,9 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
   try {
     let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
     try {
-      outcome = await runner.run(sent, { signal });
+      // Its phase and turns as they come, for the issue's viewers (a step lost to a failing call is no loss).
+      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => void noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
+      outcome = await runner.run(sent, { signal, onProgress });
       noteRunner(true);
     } catch (e) {
       if (e instanceof RunnerUnavailable) {

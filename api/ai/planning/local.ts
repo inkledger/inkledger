@@ -8,6 +8,7 @@ import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { aiAnalyses, aiProjectScopes, connections, containerPaths, containers, issues, type AiAnalysis } from "@db/schema";
 import { LOCAL_ERRORS, LOCAL_LEASE_MS, LOCAL_MAX_TURNS, type LocalJob, type LocalOutcome } from "@contracts/aiLocal";
+import type { ProgressVia } from "@contracts/aiPlanning";
 import { globMatch, isPrivateName } from "@contracts/codeTools";
 import { isLocale, type Locale } from "@contracts/i18n";
 import { getDb } from "../../queries/connection";
@@ -21,6 +22,7 @@ import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 import { askedByOf, chatTurnInput } from "./chatTurn";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
 import { kickPlanning, MAX_ATTEMPTS } from "./worker";
+import { noteProgress } from "./progress";
 
 /** Runs a claim may look through before it gives up (each dropped or failed on the way). */
 const CLAIM_TRIES = 5;
@@ -213,15 +215,23 @@ export async function claimLocal(user: Account, now = Date.now()): Promise<Local
   return null;
 }
 
-/** The caller's desktop still runs it: the claim holds a while longer (its new end), or null when it no longer holds. */
-export async function renewLocal(user: Account, input: { runId: number; generation: number }, now = Date.now()): Promise<number | null> {
+/** What the desktop says of a run under way with a renewal: its tool calls so far and the last file one touched. */
+export type LocalProgress = { steps: number; last: { via: ProgressVia; path: string } | null };
+
+/**
+ * The caller's desktop still runs it: the claim holds a while longer (its new end), or null when it
+ * no longer holds. With `progress`, the run's viewers see how far it has got (./progress).
+ */
+export async function renewLocal(user: Account, input: { runId: number; generation: number; progress?: LocalProgress }, now = Date.now()): Promise<number | null> {
   const leaseUntil = now + LOCAL_LEASE_MS;
   const [renewed] = await getDb()
     .update(aiAnalyses)
     .set({ leaseUntil: new Date(leaseUntil) })
     .where(and(eq(aiAnalyses.id, input.runId), eq(aiAnalyses.generation, input.generation), eq(aiAnalyses.status, "running"), eq(aiAnalyses.payMode, "localClaude"), eq(aiAnalyses.requestedBy, user.id)))
-    .returning({ id: aiAnalyses.id });
-  return renewed ? leaseUntil : null;
+    .returning();
+  if (!renewed) return null;
+  if (input.progress) await noteProgress(renewed, { phase: "agent", ...input.progress }, now);
+  return leaseUntil;
 }
 
 const text = (max: number) => z.string().max(max);

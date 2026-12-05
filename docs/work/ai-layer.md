@@ -375,3 +375,11 @@ Every new procedure: authz-idor case, audit-coverage entry (CASES or UNAUDITED w
 | 7 | `_ai_data_sources` | `ai_data_sources`, `ai_scope_data_sources` |
 | 9 | `_chat_ai_member` | `chat_members.kind` + nullable user_id CHECK, `chat_messages.author_kind` |
 All additive (new tables/nullable columns/defaults): an older image ignores them, so a rollback never needs a down migration.
+
+## After the batches: a run's progress on the issue (2026-12-05)
+- Asked by the user while piloting: see the run move on the issue where it was asked.
+- Progress is kept in the server's memory only (`api/ai/planning/progress.ts`), never stored: no migration; a restart loses it until the next step.
+- Desktop: the app's `ai-local-progress` event carries the newest call; the page sends steps + the last successful read/hit/listing with the lease renewal (`aiPlanning.renew`, optional `progress`), at most every 3 s, on events only. A refused call or the run's own folder is never shown.
+- Runner: its phase (fetch/agent) and turns, already streamed, are relayed by `serverRun`.
+- Viewers get the usual content-free `analysis` live event at most every 2 s; the status line (role=status) changes only with the phase, the steps line under it is not announced.
+- Verified: unit (local, serverRun, section text, relay helpers), Rust `ai_local` (22), e2e `ai-local.test.mjs` (5/5).

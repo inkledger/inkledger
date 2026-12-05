@@ -12,7 +12,7 @@ import { ListRow } from "@/components/app/ListRow";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { blocker, problemKey, readByClaude, sectionShown, VERDICT_TONE } from "@/components/issue/aiPlanningText";
+import { activeRunText, blocker, problemKey, readByClaude, sectionShown, VERDICT_TONE } from "@/components/issue/aiPlanningText";
 
 const when = (ms: number | null) => (ms === null ? "" : dateFormat({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(ms));
 
@@ -91,19 +91,20 @@ function Line({ icon, children }: { icon: React.ReactNode; children: React.React
   );
 }
 
-/** The run under way, said as it changes (role="status"): waiting, waiting to try again, running. */
+/**
+ * The run under way: its phase said as it changes (role="status": waiting, waiting to try again,
+ * running since), and how far it has got under it (steps, the last file), moving without being announced.
+ */
 function ActiveRun({ run }: { run: AiRunView }) {
-  const text =
-    run.status === "running"
-      ? t("pages.aiPlanning.running")
-      : run.errorCode !== null
-        ? t("pages.aiPlanning.retrying", { problem: t(problemKey(run)) })
-        : t(run.payMode === "localClaude" ? "pages.aiPlanning.queuedDesktop" : "pages.aiPlanning.queued");
+  const { status, detail } = activeRunText(run);
   return (
-    <p role="status" className="flex items-start gap-2 text-body-sm [overflow-wrap:anywhere]">
+    <div className="flex items-start gap-2 text-body-sm [overflow-wrap:anywhere]">
       <Spinner decorative className="icon-first-line shrink-0 text-muted-foreground" />
-      <span className="min-w-0">{text}</span>
-    </p>
+      <div className="grid min-w-0 gap-0.5">
+        <p role="status">{status}</p>
+        {detail && <p className="text-muted-foreground">{detail}</p>}
+      </div>
+    </div>
   );
 }
 

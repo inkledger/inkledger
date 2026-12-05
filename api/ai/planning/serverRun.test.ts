@@ -303,6 +303,40 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     }
   });
 
+  it("the runner's phase and turns, as they come, are how far the run has got for the issue's viewers; gone once it ends", async () => {
+    const { drainPlanning } = await import("./worker");
+    const { progressOf } = await import("./progress");
+    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
+    let runId = 0;
+    const seen: unknown[] = [];
+    useRunnerForTests({
+      ...real,
+      run: async (_job, o) => {
+        o.onProgress?.({ type: "progress", phase: "fetch", turns: 0 });
+        await Promise.resolve();
+        seen.push(progressOf(runId));
+        o.onProgress?.({ type: "progress", phase: "agent", turns: 3 });
+        await Promise.resolve();
+        seen.push(progressOf(runId));
+        return { type: "done", result: PLAN, usage: { inputUnits: 5, outputUnits: 5 }, costUsd: 0, turns: 3, observed: [{ tool: "Read", root: "shop", path: "src/cart.ts", ok: true, via: "read" }], repos: [{ label: "shop", commit: "abc" }], dataCalls: 0 };
+      },
+    });
+    try {
+      const { id } = await asked();
+      runId = id;
+      await drainPlanning();
+      expect(seen).toMatchObject([
+        { phase: "fetch", steps: 0, last: null },
+        { phase: "agent", steps: 3, last: null },
+      ]);
+      expect(await runRow(id)).toMatchObject({ status: "done" });
+      expect(progressOf(id)).toBeNull();
+    } finally {
+      useRunnerForTests(real);
+    }
+  });
+
   it("a repository whose host key isn't trusted, or none read: said before anything is spent", async () => {
     const { drainPlanning } = await import("./worker");
     const sent = seenJobs.length;

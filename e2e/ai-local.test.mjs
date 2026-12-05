@@ -144,6 +144,13 @@ test("the owner analyses an issue on their desktop: the page claims the run, the
       assert.equal(job.trigger, "manual");
       await section.getByRole("status").waitFor();
 
+      // The app reports its calls: the page passes on how far the run has got, and the section shows it under the status.
+      const renewed = answered(page, "aiPlanning.renew");
+      await page.evaluate(runId => window.__fire("ai-local-progress", { origin: location.origin, runId, calls: 2, last: { tool: "Read", root: "app", path: "src/estimate.ts", ok: true, via: "read" } }), job.runId);
+      await renewed;
+      await section.getByText("2 steps so far · last: read src/estimate.ts").waitFor();
+      await section.getByRole("status").filter({ hasText: /^Analysing the issue and its code, since / }).waitFor();
+
       // The app is done: the page posts the outcome, the plan shows, the app drops what was posted.
       await finish(page, outcome(job, [{ tool: "Read", root: "app", path: "src/estimate.ts", ok: true, via: "read" }, { tool: "Read", root: "app", path: ".env", ok: false, via: "asked" }]));
       await section.getByText(SUMMARY).waitFor();

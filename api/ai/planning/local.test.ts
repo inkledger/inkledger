@@ -224,6 +224,49 @@ describe("claiming a desktop's run", () => {
   });
 });
 
+describe("how far a desktop's run has got", () => {
+  it("a renewal with progress shows the issue's viewers its steps and last file, told at most every 2 s; nothing for a claim no longer held; gone once it ends", async () => {
+    const { claimLocal, renewLocal, completeLocal } = await import("./local");
+    const { progressOf } = await import("./progress");
+    const { subscribe } = await import("../../lib/userEvents");
+    const { u, id, user } = await asked("progress", "PRJ-90");
+    const now = Date.now();
+    await claimLocal(user, now);
+    const progress = async () => (await u.c.aiPlanning.get({ issueKey: "PRJ-90" })).active?.progress;
+    expect(await progress()).toBeNull();
+    const told: number[] = [];
+    const off = subscribe(u.id, (s) => void (s.e.type === "analysis" && told.push(s.e.id)), () => undefined);
+    try {
+      expect(await renewLocal(user, { runId: id, generation: 1, progress: { steps: 3, last: { via: "read", path: "app/src/export.ts" } } }, now + 1_000)).not.toBeNull();
+      expect(told).toEqual([id]);
+      expect(await progress()).toEqual({ phase: "agent", steps: 3, last: { via: "read", path: "app/src/export.ts" }, at: now + 1_000 });
+      // Kept at once, told a moment later only.
+      await renewLocal(user, { runId: id, generation: 1, progress: { steps: 5, last: null } }, now + 1_500);
+      expect(told).toEqual([id]);
+      expect(await progress()).toMatchObject({ steps: 5, last: null });
+      await renewLocal(user, { runId: id, generation: 1, progress: { steps: 6, last: null } }, now + 3_000);
+      expect(told).toEqual([id, id]);
+      // A claim no longer held: neither kept nor told.
+      expect(await renewLocal(user, { runId: id, generation: 9, progress: { steps: 99, last: null } }, now + 9_000)).toBeNull();
+      expect(await progress()).toMatchObject({ steps: 6 });
+      // Through the router, as the app sends it; a refused call is never a way to show.
+      await u.c.aiPlanning.renew({ runId: id, generation: 1, progress: { steps: 7, last: { via: "hit", path: "src/a.ts" } } });
+      expect(await progress()).toMatchObject({ steps: 7, last: { via: "hit", path: "src/a.ts" } });
+      await expect(u.c.aiPlanning.renew({ runId: id, generation: 1, progress: { steps: 8, last: { via: "asked" as "read", path: ".env" } } })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      // Without progress (an older app): renewed, nothing shown changes.
+      await u.c.aiPlanning.renew({ runId: id, generation: 1 });
+      expect(await progress()).toMatchObject({ steps: 7 });
+      expect(await completeLocal(user, outcome(id, 1))).toEqual({ accepted: true, status: "done" });
+      expect(progressOf(id)).toBeNull();
+      const state = await u.c.aiPlanning.get({ issueKey: "PRJ-90" });
+      expect(state.active).toBeNull();
+      expect(state.current?.progress).toBeNull();
+    } finally {
+      off();
+    }
+  });
+});
+
 describe("a desktop run's outcome", () => {
   it("is taken in the shape the app writes it (src-tauri fixture)", async () => {
     const { localOutcomeSchema } = await import("./local");

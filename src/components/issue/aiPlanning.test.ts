@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import type { AiAnalysisView, AiPlanningState, AiRunView } from "@contracts/aiPlanning";
 import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
 import { t } from "@/i18n";
-import { blocker, problemKey, refusedLines, sectionShown } from "./aiPlanningText";
+import { activeRunText, blocker, problemKey, refusedLines, sectionShown } from "./aiPlanningText";
 
 const queries: Record<string, FakeQuery> = {};
 vi.mock("@/lib/trpc", () => ({ trpc: fakeTrpc(queries) }));
@@ -28,6 +28,7 @@ const run = (over: Partial<AiRunView> = {}): AiRunView => ({
   version: 2,
   requestedBy: "Mario Rossi",
   askedBy: null,
+  progress: null,
   errorCode: null,
   attempts: 1,
   createdAt: Date.UTC(2026, 11, 4, 9),
@@ -107,6 +108,30 @@ describe("why a run ended without a plan", () => {
   });
 });
 
+describe("a run under way in words", () => {
+  const at = new Date(2026, 11, 5, 9, 41).getTime();
+  const p = (over: Partial<NonNullable<AiRunView["progress"]>>) => ({ phase: "agent" as const, steps: 1, last: null, at, ...over });
+  it("waiting: for the desktop, for the server, to try again; nothing more", () => {
+    expect(activeRunText(run({ status: "queued", payMode: "localClaude", startedAt: null }))).toEqual({ status: "Waiting for the desktop app with Claude Code to pick it up…", detail: null });
+    expect(activeRunText(run({ status: "queued", payMode: "org", startedAt: null }))).toEqual({ status: "Waiting to start…", detail: null });
+    expect(activeRunText(run({ status: "queued", errorCode: "unreachable", startedAt: null })).status).toMatch(/^Waiting to try again: /);
+  });
+  it("running: since when it started, then its steps (one, many) and the last file found, read or listed", () => {
+    expect(activeRunText(run({ status: "running", startedAt: null, progress: null }))).toEqual({ status: "Analysing the issue and its code…", detail: null });
+    expect(activeRunText(run({ status: "running", startedAt: at, progress: null })).status).toMatch(/^Analysing the issue and its code, since 0?9:41/);
+    expect(activeRunText(run({ status: "running", startedAt: at, progress: p({ steps: 1 }) })).detail).toBe("1 step so far");
+    expect(activeRunText(run({ status: "running", startedAt: at, progress: p({ steps: 4, last: { via: "hit", path: "app/src/a.ts" } }) })).detail).toBe("4 steps so far · last: found app/src/a.ts");
+    expect(activeRunText(run({ status: "running", startedAt: at, progress: p({ steps: 2, last: { via: "listed", path: "src" } }) })).detail).toBe("2 steps so far · last: listed src");
+  });
+  it("the runner fetching the code says so, with no steps yet; at work it counts its turns", () => {
+    const fetching = activeRunText(run({ status: "running", startedAt: at, payMode: "org", progress: p({ phase: "fetch", steps: 0 }) }));
+    expect(fetching.status).toMatch(/^Fetching the project's code, since 0?9:41/);
+    expect(fetching.detail).toBeNull();
+    expect(activeRunText(run({ status: "running", startedAt: at, payMode: "org", progress: p({ steps: 0 }) })).detail).toBeNull();
+    expect(activeRunText(run({ status: "running", startedAt: at, payMode: "org", progress: p({ steps: 3 }) })).detail).toBe("3 steps so far");
+  });
+});
+
 describe("the issue section", () => {
   it("nothing while unknown, without a scope, an analysis or a run", () => {
     expect(draw()).toBe("");
@@ -147,9 +172,18 @@ describe("the issue section", () => {
     const html = draw();
     expect(html).toContain('role="status"');
     expect(html).toContain('aria-busy="true"');
-    expect(html).toContain("Analysing the issue and its code…");
+    expect(html).toContain("Analysing the issue and its code, since");
     expect(html).toContain("Stop analysis");
     expect(html).not.toContain(">Analyse<");
+  });
+
+  it("a run under way moves: since when, its steps and the last file it touched under the status, not in it", () => {
+    const startedAt = new Date(2026, 11, 5, 9, 41).getTime();
+    queries["aiPlanning.get"] = { data: state({ active: run({ status: "running", payMode: "localClaude", startedAt, progress: { phase: "agent", steps: 14, last: { via: "read", path: "src/export.ts" }, at: startedAt + 60_000 } }) }) };
+    const html = draw();
+    expect(html).toMatch(/role="status">Analysing the issue and its code, since 0?9:41/);
+    expect(html).toContain("14 steps so far · last: read src/export.ts");
+    expect(html).not.toMatch(/role="status">[^<]*steps so far/);
   });
 
   it("a plan: verdict, confidence, summary, how it was made, its parts folded; Re-analyse", () => {

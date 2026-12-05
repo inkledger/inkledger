@@ -17,6 +17,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   paid with a key, on an AI runner container that checks out the project's repositories with
   per-repository deploy keys, never the paths marked as never read, and may consult read-only
   databases checked by their role's grants. A plan can be published on the tracker as a comment, by hand.
+  A run under way shows on the issue as it goes, for everyone who sees it: since when, its steps, and
+  the last file it read (on a desktop) or the runner fetching the code.
 - AI in the issue chat (experimental): a member allowed to use it brings the AI into a chat, working
   with a chosen member's code and AI settings; it posts the plan's open questions, and answers a
   message its author asks it about, refining the issue's plan. It reads only that chat, only what was

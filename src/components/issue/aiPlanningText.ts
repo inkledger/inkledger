@@ -4,7 +4,7 @@
 import { AI_REFUSALS, type AiRefusal, type PayMode } from "@contracts/ai";
 import { PLANNING_ERRORS, type AiPlanningState, type AiRunView, type FeasibilityVerdict, type PlanningError } from "@contracts/aiPlanning";
 import type { Tone } from "@/lib/jira";
-import type { MessageKey } from "@/i18n";
+import { dateFormat, t, type MessageKey } from "@/i18n";
 
 const isPlanningError = (code: string): code is PlanningError => (PLANNING_ERRORS as readonly string[]).includes(code);
 const isRefusal = (code: string): code is AiRefusal => (AI_REFUSALS as readonly string[]).includes(code);
@@ -20,6 +20,24 @@ export function problemKey(run: Pick<AiRunView, "status" | "errorCode">): Messag
   if (code !== null && isRefusal(code)) return `pages.aiPlanning.refusal.${code}`;
   if (run.status === "cancelled") return "pages.aiPlanning.error.cancelled";
   return "pages.aiPlanning.error.unknown";
+}
+
+/**
+ * A run under way in words: `status`, its phase (said to assistive tech as it changes: role="status"),
+ * and `detail`, how far it has got (steps, the last file), shown but not announced at each step.
+ */
+export function activeRunText(run: Pick<AiRunView, "status" | "errorCode" | "payMode" | "startedAt" | "progress">): { status: string; detail: string | null } {
+  if (run.status !== "running") {
+    const status = run.errorCode !== null ? t("pages.aiPlanning.retrying", { problem: t(problemKey(run)) }) : t(run.payMode === "localClaude" ? "pages.aiPlanning.queuedDesktop" : "pages.aiPlanning.queued");
+    return { status, detail: null };
+  }
+  const p = run.progress;
+  const time = run.startedAt === null ? null : dateFormat({ hour: "2-digit", minute: "2-digit" }).format(run.startedAt);
+  const status = time === null ? t("pages.aiPlanning.running") : t(p?.phase === "fetch" ? "pages.aiPlanning.fetchingSince" : "pages.aiPlanning.runningSince", { time });
+  if (!p || p.phase === "fetch" || (p.steps === 0 && p.last === null)) return { status, detail: null };
+  const steps = t("pages.aiPlanning.progress.steps", { count: p.steps });
+  const last = p.last && t("pages.aiPlanning.progress.last", { what: t(`pages.aiPlanning.progress.${p.last.via}`, { path: p.last.path }) });
+  return { status, detail: last ? `${steps} · ${last}` : steps };
 }
 
 /** What stops the caller asking for a run now: their refusal, else no scope for the project; null: nothing. */

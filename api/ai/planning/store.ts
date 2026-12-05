@@ -15,6 +15,7 @@ import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
 import { featureOf, planningResultSchema, PLAYBOOK_VERSION } from "./schema";
 import { stopRunning } from "./inflight";
+import { dropProgress, progressOf } from "./progress";
 import { denySnapshot, scopeFor, type Tracker } from "./scopes";
 
 /** An issue as a run is anchored: its tracker and its id there (stable when it moves). */
@@ -78,14 +79,20 @@ export async function viewersOf(anchor: Anchor): Promise<number[]> {
   return rows.map((r) => r.userId);
 }
 
+/** The live event alone, to every viewer's open pages and the requester's (a step of a run under way says no more). */
+export async function tellAnalysis(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy">): Promise<void> {
+  const ids = new Set(await viewersOf({ trackerType: run.trackerType, trackerBase: run.trackerBase, remoteId: run.issueRemoteId }));
+  if (run.requestedBy !== null) ids.add(run.requestedBy);
+  for (const id of ids) publish(id, { type: "analysis", id: run.id, issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
+}
+
 /**
  * Tells every viewer's open pages (and the requester's) that an issue's planning changed. A chat
  * turn that ended also lands in its thread (its reply, or why there is none): once, whoever tells.
  */
 export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy" | "trigger" | "chatThreadId">): Promise<void> {
-  const ids = new Set(await viewersOf({ trackerType: run.trackerType, trackerBase: run.trackerBase, remoteId: run.issueRemoteId }));
-  if (run.requestedBy !== null) ids.add(run.requestedBy);
-  for (const id of ids) publish(id, { type: "analysis", id: run.id, issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
+  if (run.status !== "running") dropProgress(run.id);
+  await tellAnalysis(run);
   if (run.trigger === "chat" && run.chatThreadId !== null) {
     const { landTurn, tellBusy } = await import("../../chat/ai");
     if (ACTIVE_STATUSES.includes(run.status as never)) await tellBusy(run.chatThreadId);
@@ -232,6 +239,7 @@ export function runView(run: AiAnalysis, names: ReadonlyMap<number, string>): Ai
     createdAt: run.createdAt.getTime(),
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
+    progress: run.status === "running" ? progressOf(run.id) : null,
   };
 }
 

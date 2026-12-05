@@ -7,12 +7,27 @@ import { useEffect } from "react";
 import { TRPCClientError } from "@trpc/client";
 import type { LiveEventType } from "@contracts/liveEvents";
 import type { LocalJob, LocalOutcome } from "@contracts/aiLocal";
+import { PROGRESS_VIAS, type AiRunProgress, type ProgressVia } from "@contracts/aiPlanning";
 import { useAiAllowed } from "@/hooks/useAi";
-import { aiLocalCancel, aiLocalDetect, aiLocalRun, aiLocalTake, isNative, nativeInfo, onNativeEvent, type AiLocalEvent } from "@/lib/native";
+import { aiLocalCancel, aiLocalDetect, aiLocalRun, aiLocalTake, isNative, nativeInfo, onNativeEvent, type AiLocalCall, type AiLocalEvent } from "@/lib/native";
 import { trpc } from "@/lib/trpc";
 
 /** A run's claim is renewed at most this often while the app reports tool calls. */
 export const RENEW_EVERY_MS = 5 * 60_000;
+/** How far the run has got goes to the server (with a renewal) at most this often: the issue's viewers see it move. */
+export const PROGRESS_EVERY_MS = 3_000;
+
+/**
+ * What a call the app saw shows the issue's viewers: a file read, found by a search or listed, relative
+ * to its folder (named first when the run reads several); null for a refused call or the run's own folder.
+ */
+export function shownCall(call: AiLocalCall | null | undefined, severalFolders: boolean): AiRunProgress["last"] {
+  if (!call || !call.ok || call.root === "" || !(PROGRESS_VIAS as readonly string[]).includes(call.via)) return null;
+  return { via: call.via as ProgressVia, path: severalFolders ? `${call.root}/${call.path}` : call.path };
+}
+
+/** Whether a call the app saw goes to the server now: its progress not told for a moment, or its claim due for renewal. */
+export const progressDue = (now: number, toldAt: number, renewedAt: number): boolean => now - toldAt >= PROGRESS_EVERY_MS || now - renewedAt >= RENEW_EVERY_MS;
 
 type Handler = (type: LiveEventType, data: unknown) => void;
 let handler: Handler | null = null;
@@ -60,8 +75,11 @@ export function useLocalClaims(): void {
     let reported = false;
     /** The app on a computer (Android and iOS have no Claude Code): asked once. */
     let desktop: boolean | null = null;
-    let running: { runId: number; generation: number } | null = null;
+    let running: { runId: number; generation: number; several: boolean } | null = null;
     let renewedAt = 0;
+    let toldAt = 0;
+    /** The newest call worth showing: kept across the calls that aren't (a refused one). */
+    let last: AiRunProgress["last"] = null;
 
     /** Every finished run waiting in the app, posted; the ones the server has (or refused for good) dropped there. */
     const post = async () => {
@@ -104,8 +122,10 @@ export function useLocalClaims(): void {
           if (!status.consent && document.visibilityState !== "visible") return;
           const job = await utils.client.aiPlanning.claim.mutate();
           if (!job || stopped) return;
-          running = { runId: job.runId, generation: job.generation };
+          running = { runId: job.runId, generation: job.generation, several: job.roots.length > 1 };
           renewedAt = Date.now();
+          toldAt = 0;
+          last = null;
           try {
             await aiLocalRun(job);
           } catch {
@@ -131,9 +151,13 @@ export function useLocalClaims(): void {
       void step();
     });
     const offProgress = onNativeEvent<AiLocalEvent>("ai-local-progress", e => {
-      if (e.origin !== here || running?.runId !== e.runId || Date.now() - renewedAt < RENEW_EVERY_MS) return;
-      renewedAt = Date.now();
-      void utils.client.aiPlanning.renew.mutate({ runId: running.runId, generation: running.generation }).catch(() => undefined);
+      if (e.origin !== here || running?.runId !== e.runId) return;
+      last = shownCall(e.last, running.several) ?? last;
+      const now = Date.now();
+      if (!progressDue(now, toldAt, renewedAt)) return;
+      renewedAt = toldAt = now;
+      const progress = { steps: e.calls, last };
+      void utils.client.aiPlanning.renew.mutate({ runId: running.runId, generation: running.generation, progress }).catch(() => undefined);
     });
     const online = () => void step();
     window.addEventListener("online", online);

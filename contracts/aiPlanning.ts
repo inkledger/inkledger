@@ -87,7 +87,20 @@ export type AiRunView = {
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
+  /** How far a running run has got, while it runs (kept in the server's memory, never stored); null otherwise or before its first step */
+  progress: AiRunProgress | null;
 };
+
+/** What a run under way did last: a file it read, one a search found, one it listed (never a refused call). */
+export const PROGRESS_VIAS = ["read", "hit", "listed"] as const;
+export type ProgressVia = (typeof PROGRESS_VIAS)[number];
+
+/**
+ * A run under way, as its viewers see it move: the runner fetching the code, or the agent at work
+ * (steps: its turns on the runner, its tool calls on a desktop), with the last file it touched when
+ * known (a desktop says it), relative to its folder. `at`: when the server heard it.
+ */
+export type AiRunProgress = { phase: "fetch" | "agent"; steps: number; last: { via: ProgressVia; path: string } | null; at: number };
 
 /** A done run with its plan. */
 export type AiAnalysisView = AiRunView & {

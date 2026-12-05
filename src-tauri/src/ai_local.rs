@@ -570,7 +570,7 @@ fn execute(
     run_dir: &RunDir,
     (lines, events): (Sender<Msg>, Receiver<Msg>),
     limit: Duration,
-    on_call: impl Fn(usize),
+    on_call: impl Fn(usize, Option<&Observed>),
 ) -> (Observer, Option<Stop>, bool, bool) {
     let paths: Vec<PathBuf> = roots.iter().map(|(_, p)| p.clone()).collect();
     let mut obs = Observer::new(roots.into_iter().map(|(r, _)| r).collect(), run_dir.0.clone());
@@ -628,7 +628,7 @@ fn execute(
                 }
                 if obs.observed.len() != calls {
                     calls = obs.observed.len();
-                    on_call(calls);
+                    on_call(calls, obs.observed.last());
                 }
             }
             Ok(Msg::Cancel) => {
@@ -781,6 +781,8 @@ struct Progress {
     origin: String,
     run_id: i64,
     calls: usize,
+    /// The newest call seen (the page shows a successful one to the issue's viewers).
+    last: Option<Observed>,
 }
 
 /// Starts a run (returns at once); `ai-local-progress` tells each new tool call, `ai-local-done` the end.
@@ -851,8 +853,8 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
     let handle = app.clone();
     std::thread::spawn(move || {
         let labels: Vec<(String, PathBuf)> = roots.iter().map(|(r, p)| (r.label.clone(), p.clone())).collect();
-        let progress = |calls| {
-            let _ = handle.emit_to("main", "ai-local-progress", Progress { origin: origin.clone(), run_id, calls });
+        let progress = |calls, last: Option<&Observed>| {
+            let _ = handle.emit_to("main", "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
         };
         let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx), RUN_LIMIT, progress);
         drop(run_dir);
@@ -878,7 +880,7 @@ fn finish(app: &AppHandle, state: &AiLocalState, origin: &str, outcome: Outcome)
         done.remove(0);
     }
     drop(done);
-    let _ = app.emit_to("main", "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0 });
+    let _ = app.emit_to("main", "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0, last: None });
     Ok(id)
 }
 
@@ -1109,7 +1111,7 @@ mod tests {
             tx.send(Msg::Cancel).unwrap();
         }
         let (obs, stopped, cancelled, exit_ok) =
-            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx), limit, |_| {});
+            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx), limit, |_, _| {});
         conclude(&j, obs, stopped, cancelled, exit_ok, vec![], vec![])
     }
 
@@ -1123,6 +1125,26 @@ mod tests {
         assert!(out.result.is_some());
         assert!(out.observed.iter().any(|o| o.path == "src/app.ts" && o.ok));
         assert!(out.observed.iter().any(|o| o.path == ".env" && !o.ok));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_new_call_is_told_with_the_newest_one() {
+        let fake = Fake::new("progress");
+        fake.replay(include_str!("ai_local/fixtures/denied_attempts.jsonl"), "");
+        let j = job();
+        let root = Root::new("app", PathBuf::from("/work/repo"), &j.deny).unwrap();
+        let run_dir = RunDir::create(j.run_id).unwrap();
+        let told = std::cell::RefCell::new(Vec::new());
+        let (obs, ..) = execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, channel(), Duration::from_secs(30), |calls, last| {
+            told.borrow_mut().push((calls, last.cloned()));
+        });
+        let told = told.into_inner();
+        assert!(!told.is_empty());
+        // Counted up one tell per change, each with the call that came last at that point.
+        assert!(told.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(told.last().map(|t| t.0), Some(obs.observed.len()));
+        assert_eq!(told.last().and_then(|t| t.1.clone()), obs.observed.last().cloned());
     }
 
     #[cfg(unix)]

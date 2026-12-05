@@ -6,7 +6,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { desc, eq, inArray } from "drizzle-orm";
 import { aiAnalyses, connections, type AiAnalysis } from "@db/schema";
-import { ACTIVE_STATUSES, type AiPlanningState, type AiRunView } from "@contracts/aiPlanning";
+import { ACTIVE_STATUSES, PROGRESS_VIAS, type AiPlanningState, type AiRunView } from "@contracts/aiPlanning";
 import type { AiRefusal } from "@contracts/ai";
 import { t as tr, type MessageKey } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
@@ -150,9 +150,23 @@ export const aiPlanningRouter = createRouter({
    */
   claim: permProcedure("useAi").mutation(({ ctx }) => claimLocal(ctx.user)),
 
-  /** The desktop still runs it: the claim holds 15 more minutes. NOT_FOUND once it no longer holds. */
+  /**
+   * The desktop still runs it: the claim holds 15 more minutes. NOT_FOUND once it no longer holds.
+   * `progress`: its tool calls so far and the last file one touched, shown to the run's viewers.
+   */
   renew: permProcedure("useAi")
-    .input(z.strictObject({ runId: z.number().int().positive(), generation: z.number().int().min(0) }))
+    .input(
+      z.strictObject({
+        runId: z.number().int().positive(),
+        generation: z.number().int().min(0),
+        progress: z
+          .strictObject({
+            steps: z.number().int().min(0).max(1_000_000),
+            last: z.strictObject({ via: z.enum(PROGRESS_VIAS), path: z.string().min(1).max(1000) }).nullable(),
+          })
+          .optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       const leaseUntil = await renewLocal(ctx.user, input);
       if (leaseUntil === null) throw runGone();

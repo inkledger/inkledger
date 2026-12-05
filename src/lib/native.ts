@@ -250,8 +250,10 @@ export type AiLocalConsent = { program: string; auto: boolean; at: number };
 export type AiLocalStatus = { program: AiLocalProgram | null; consent: AiLocalConsent | null; running: number | null; busy: boolean };
 export type AiLocalRepo = { label: string; remote: string | null; branch: string | null; head: string | null; dirty: boolean | null };
 export type AiLocalRoot = { root: string; allowed: boolean; repo: AiLocalRepo | null };
-/** What the app tells the page while a run goes on and when it ends (only this server's). */
-export type AiLocalEvent = { origin: string; runId: number; calls: number };
+/** One tool call the app saw a run make (`root`: its folder's label, "" for the run's own folder). */
+export type AiLocalCall = { tool: string; root: string; path: string; ok: boolean; via: string };
+/** What the app tells the page while a run goes on (its calls so far, the newest one; older builds: none) and when it ends (only this server's). */
+export type AiLocalEvent = { origin: string; runId: number; calls: number; last?: AiLocalCall | null };
 
 export async function aiLocalDetect(): Promise<AiLocalStatus | undefined> {
   return invokeNative<AiLocalStatus>("ai_local_detect");
