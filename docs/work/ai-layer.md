@@ -10,7 +10,7 @@
 - [x] 4. Local mode — implemented and gated; the real pilot run on dev :3000 is still pending (see next step)
 - [x] 5. Claude API, keys, budgets — verified against the strict simulator; the live-key check is pending (no key available for tests yet)
 - [x] 6. Runner — 6a (repositories, deploy keys, scope links, Settings › Repository), 6b runner (entry, git, Agent SDK run, host keys, Try access, org metering), 6c image + deploy (Dockerfile target, compose, docker:update, CI, image check over real ssh). A live Anthropic key is still not verified (none for tests); the published image and a real deploy run only on the next tag
-- [ ] 7. Data sources
+- [ ] 7. Data sources — 7a done (store, role check, sandbox, Settings › AI › Databases, scope links); 7b (the run's database tools) next
 - [ ] 8. Publish to Jira + docs
 - [ ] 9. AI in the issue chat
 
@@ -71,6 +71,13 @@
 | `docker:update --dry-run` with and without `.env.ai-runner` | batch 6c | ok (runner built after the app's image, swapped after a healthy app; left alone without its env file). Rollback rehearsal not run: it would touch the production stack |
 | `pnpm dev:ai-runner`: no token → says what to set, exit 1; with one (in a copy of the tree) → listening on 127.0.0.1, its process env only AI_RUNNER_*, HOME, PATH (no SESSION_SECRET/DATABASE_URL set in the shell) | batch 6c | ok |
 | `~/.claude` before/after listing of a real run | batch 4 | not repeated after the smoke (runs use `--no-session-persistence`); to check again in the pilot |
+| `pnpm vitest run` api/ai/data (sandbox 18 on PGlite with roles, db, address, dataSources 6), contracts/aiData | batch 7a | ok |
+| `pnpm check` → `pnpm parity:update` (5 procedures `ai.dataSources.*`, `scopes.upsert.dataSourceIds` optional, `dataSourceIds` on scope views, i18n keys; nothing widened) | batch 7a | ok |
+| audit redaction: the update's "password replaced" flag is audited as `passChanged` (a field named `password` is refused by the redaction test); snapshot updated for the 4 new actions | batch 7a | ok |
+| migrations.test.ts drop lists extended with `ai_scope_data_sources`, `ai_data_sources` (0070 depends on scopes) | batch 7a | ok |
+| `pnpm lint`, `pnpm test` (431 files / 5285), `pnpm build`, `pnpm test:smoke` | batch 7a | ok |
+| e2e ai-data (new, real PostgreSQL 17 in `inkledger-test-db`: role check refuses a writer, passes a read-only role, rows off/on) | batch 7a | 2/2 ok |
+| scratch sweep of the Databases group, its form and role report: 6 looks × 2 densities × 4 widths with geometry | batch 7a | ok (long finding meta was clipped → `ListRow wrap` now wraps the meta line too) |
 
 ## Decisions assumed (2026-12-04, goal set by the user: complete every batch without pausing)
 - D1 (user, 2026-12-04): chatAgent may use the org key; the chat opener's policy decides (allowed PayModes for chatAgent: org | personal | localClaude).
@@ -132,12 +139,21 @@ Captured with real `claude -p` runs on a scratch repo; trimmed fixtures in `src-
 - Host keys: Settings › Repository › Host key… asks the runner to scan (ssh-keyscan at the checked address) and lists fingerprints; Trust re-scans and pins only a key the host still shows; Try access runs `git ls-remote` on the runner and marks the repository. `pnpm dev:ai-runner` runs the same entry beside dev :3000 with only AI_RUNNER_TOKEN from .env (data/ai-repos).
 - Agent SDK facts (claude-code-guide from code.claude.com, 2026-12-04): package `@anthropic-ai/claude-agent-sdk`; `query({ prompt, options })`; `cwd`, `additionalDirectories`, `tools: ["Read","Grep","Glob"]` (restricts; `allowedTools` only pre-approves), `disallowedTools`, `permissionMode: "dontAsk"`, `settingSources: []`, `env` (replaces, does not merge), `maxTurns`, `maxBudgetUsd` (client estimate), `abortController`, `systemPrompt: { type: "preset", preset: "claude_code", append }`, `outputFormat: { type: "json_schema", schema }` → `structured_output` on the success result; result subtypes success / error_max_turns / error_during_execution / error_max_budget_usd / error_max_structured_output_retries; `modelUsage`, `permission_denials`, `total_cost_usd`. Binary via optional deps (musl listed for Claude Code itself; to verify on Alpine), needs bash. State under CLAUDE_CONFIG_DIR; `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`. API-key auth only (claude.ai login not allowed for third-party products).
 
+## Batch 7 plan and design notes (2026-12-04)
+- Split: **7a** store, connection, role check, sandbox, Settings › AI "Databases" (admin), scope links, Test (role report); **7b** the run's tools: per-run token + `POST /internal/ai/db/:runId` on the server (sources from the run's snapshot, never the body), the runner's in-process MCP server `ikl-db` (schema; query only when rows are on), prompt lines, Observer expecting exactly those tools, image-check data block.
+- Probe (SDK 0.3.336, real binary): `createSdkMcpServer` + `mcpServers: {"ikl-db": …}` + `allowedTools: ["mcp__ikl-db__schema","mcp__ikl-db__query"]` under `tools: [Read,Grep,Glob]`, `strictMcpConfig`, `dontAsk`: init tools `[Glob, Grep, Read, StructuredOutput, mcp__ikl-db__query, mcp__ikl-db__schema]`, `mcp_servers: [{name: "ikl-db", status: "connected", source: "sdk"}]`. claudeSim scripts tool calls: the callback can run with the real SDK, no live key.
+- Where: Settings › AI, admin group "Databases" (the plan's place; repositories moved to Settings › Repository by the user because they are code). Each scope picks its databases beside its repositories.
+- Safety is the **role's grants** (the lists only shape what the model is shown): Test connects as the role and refuses superuser, createrole/createdb/replication/bypassrls, server-file/program/write-all/signal/monitor/stats roles, any INSERT/UPDATE/DELETE/TRUNCATE on a table, CREATE on a schema, EXECUTE on dblink/file functions, FDW/server usage; rows can be turned on only when every denied table and masked column is unreadable by the role.
+- Query: fresh connection per call (config object, the checked IP, TLS servername = host, sslmode mapped), extended protocol (multi-statements refused by Postgres), `BEGIN READ ONLY`, `SET LOCAL statement_timeout/lock_timeout/idle_in_transaction_session_timeout`, `SELECT left((json_object_agg of each cell clipped))::text, n) FROM (<q>) q LIMIT cap+1` (bytes bounded server-side), names masked as a second layer, ROLLBACK, close; errors as SQLSTATE + a fixed text (never message/detail/hint). Calls per run capped, one at a time per run.
+- Host: `assertSafeSshHost`'s rules (no loopback, link-local, metadata, neighbours, inkledger's own database host); e2e only: `AI_DATA_ALLOW_LOCAL=1` (as SSO_ALLOW_LOCAL_IDP) for the e2e Postgres on loopback/its own host, with a database and role of its own.
+- Desktop (localClaude) runs get no database. Source list in the per-run prompt, not the playbook (no PLAYBOOK_VERSION bump). Editing/removing a source stops the server runs reading it. `scopes.upsert.dataSourceIds` optional (parity). A job's `dataSources` field only when there are some; an older runner's 400 → retry.
+
 ## Blockers and next step
 - Manual pilot (needs the user's desktop app pointed at dev :3000): one real issue analysed with their own Claude Code; check the plan, the provenance and the files read.
 - Live-key check of batch 5 (when a key is available): note tidy and the Desk chat with a personal key, an org key's Test; compare the request shapes with the simulator's.
 - Live check of batch 6 (when a key is available): one org-paid analysis on dev :3000 with `pnpm dev:ai-runner` against a real repository; on prod only with a new image, after the user's OK (the runner starts only once `.env.ai-runner` exists).
 - First tag after this: the new GHCR package `inkledger-ai-runner` is private until made public (or GHCR_READ_TOKEN covers it).
-- Batch 7: data sources.
+- Batch 7b: per-run token + `POST /internal/ai/db/:runId`, the runner's `ikl-db` MCP server, prompt lines, Observer, hostile e2e matrix on real PostgreSQL, image-check data block.
 
 ---
 

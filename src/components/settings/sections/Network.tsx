@@ -171,7 +171,7 @@ export function NetworkSection() {
                     <td className={cn("py-2 pr-3 text-right tabular-nums", r.failures > 0 ? "text-warning" : "text-muted-foreground")}>{r.failures}</td>
                     <td className="py-2 text-muted-foreground">
                       {dayAndTime(r.lastAt)}
-                      {r.lastStatus && <span className="ml-1.5 text-caption">({r.lastStatus === "error" ? t("settings.network.noAnswer") : r.lastStatus})</span>}
+                      {r.lastStatus && r.lastStatus !== "connected" && <span className="ml-1.5 text-caption">({r.lastStatus === "error" ? t("settings.network.noAnswer") : r.lastStatus})</span>}
                     </td>
                   </tr>
                 ))}

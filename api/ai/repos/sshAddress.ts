@@ -22,7 +22,9 @@ const USER = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
 const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
 const PATH = /^[A-Za-z0-9._~/-]{1,300}$/;
 
-const validHost = (h: string) => (isIP(h) !== 0 ? true : HOSTNAME.test(h));
+/** A host name or an IP address, as written (no port, no brackets). */
+export const isValidHost = (h: string) => (isIP(h) !== 0 ? true : HOSTNAME.test(h));
+const validHost = isValidHost;
 
 function checkedPath(p: string): string {
   if (!PATH.test(p) || p.split("/").some((seg) => seg === ".." || seg.startsWith("-"))) throw new SshAddressError("format");

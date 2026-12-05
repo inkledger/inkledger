@@ -4,7 +4,7 @@
 // only lands when the value is still the one read (the running server may
 // refresh a mailbox sign-in meanwhile).
 import { and, asc, eq, isNotNull } from "drizzle-orm";
-import { aiOrgKeys, aiRepositories, aiUserSettings, connections, ideaFiles, mailAccounts, mailCopies, serverSettings } from "@db/schema";
+import { aiDataSources, aiOrgKeys, aiRepositories, aiUserSettings, connections, ideaFiles, mailAccounts, mailCopies, serverSettings } from "@db/schema";
 import {
   keyOfBytes,
   keyOfSealed,
@@ -129,6 +129,22 @@ const aiRepoKey: Column<string> = {
         .set({ sealedPrivateKey: sealFor(openFor(v, `ai:repo:${id}`), `ai:repo:${id}`) })
         .where(and(eq(aiRepositories.id, id), eq(aiRepositories.sealedPrivateKey, v)))
         .returning({ id: aiRepositories.id })
+    ).length > 0,
+};
+
+/** A data source's role password for issue planning (scope ai:db:<id>, api/ai/data/store.ts). */
+const aiDataPassword: Column<string> = {
+  name: "ai_data_sources.sealed_password",
+  ids: async (db) => (await db.select({ id: aiDataSources.id }).from(aiDataSources).orderBy(asc(aiDataSources.id))).map((r) => r.id),
+  read: async (db, id) => (await db.select({ v: aiDataSources.sealedPassword }).from(aiDataSources).where(eq(aiDataSources.id, id)))[0]?.v || null,
+  check: (v, id) => keyOfSealed(v, `ai:db:${id}`),
+  reseal: async (db, id, v) =>
+    (
+      await db
+        .update(aiDataSources)
+        .set({ sealedPassword: sealFor(openFor(v, `ai:db:${id}`), `ai:db:${id}`) })
+        .where(and(eq(aiDataSources.id, id), eq(aiDataSources.sealedPassword, v)))
+        .returning({ id: aiDataSources.id })
     ).length > 0,
 };
 
@@ -264,7 +280,7 @@ const erased = <P>(col: Column<P>): Sealed => ({
 });
 
 /** Every sealed column (a new one is added here, or keys-status and reseal miss it). */
-const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret), erased(aiUserKey), erased(aiOrgKey), erased(aiRepoKey)];
+const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret), erased(aiUserKey), erased(aiOrgKey), erased(aiRepoKey), erased(aiDataPassword)];
 
 export type ColumnKeys = { column: string; total: number; unreadable: number } & Record<KeyName, number>;
 

@@ -49,6 +49,41 @@ export async function seedAiPlanning(db) {
   await run("LONG-1001", "REST righe multiple per lotto", "failed", 1, now - 3_600_000, { error: "rootsUnavailable" });
   await seedAiKeys(db, now);
   await seedAiRepos(db, scope.id, now);
+  await seedAiData(db, scope.id, now);
+}
+
+/**
+ * Databases read on the server (Settings › AI): one whose role reads only, schema only; one with a
+ * long name, rows on, and a role that may do more (long object names); one whose check failed.
+ * Stand-in sealed passwords.
+ */
+async function seedAiData(db, scopeId, now) {
+  const source = (name, host, database, login, o = {}) =>
+    db.q(
+      `INSERT INTO ai_data_sources (name, host, port, database, login, sealed_password, ssl_mode, allow_tables, deny_tables, masked_columns, rows_enabled, row_cap, statement_timeout_ms, status, check_report, checked_at, error_code, created_by, created_at, updated_at)
+       VALUES (?, ?, 5432, ?, ?, 'stand-in', ?, ?, ?, ?, ?, ?, 5000, ?, ?, ?, ?, 1, ?, ?) RETURNING id`,
+      name, host, database, login, o.ssl ?? "verify-full", JSON.stringify(o.allow ?? []), JSON.stringify(o.deny ?? []), JSON.stringify(o.masked ?? []), o.rows ?? false, o.cap ?? 100,
+      o.status ?? "new", o.report ? JSON.stringify(o.report) : null, o.status && o.status !== "new" ? now - 3_600_000 : null, o.error ?? null, now, now,
+    );
+  const [orders] = await source("Ordini", "10.20.0.15", "ordini", "inkledger_ai", { status: "ok", deny: ["public.utenti"], masked: ["email"], report: { findings: [], serverVersion: "17.2" } });
+  const [warehouse] = await source("Magazzino centrale e contabilità di gruppo con riconciliazione notturna dei lotti", "postgres-magazzino.reparto-logistica.example.internal", "magazzino_contabilita_produzione", "inkledger_pianificazione_lettura", {
+    status: "unsafe",
+    rows: true,
+    cap: 250,
+    allow: ["magazzino.*", "contabilita.movimenti_di_magazzino_riconciliati"],
+    deny: ["magazzino.credenziali_fornitori"],
+    masked: ["magazzino.fornitori.iban", "email", "telefono"],
+    report: {
+      serverVersion: "16.4",
+      findings: [
+        { code: "tableWrite", names: ["magazzino.movimenti_di_magazzino_riconciliati_per_lotto", "magazzino.giacenze_negative_storiche", "contabilita.registrazioni_di_chiusura_mensile"], more: 12 },
+        { code: "schemaCreate", names: ["public"], more: 0 },
+        { code: "maskedReadable", names: ["magazzino.fornitori.iban"], more: 0 },
+      ],
+    },
+  });
+  await source("Fatture", "fatture.example.internal", "fatture", "lettura", { status: "failed", error: "tls", ssl: "verify-full" });
+  await db.q("INSERT INTO ai_scope_data_sources (scope_id, data_source_id) VALUES (?, ?), (?, ?)", scopeId, orders.id, scopeId, warehouse.id);
 }
 
 /** Repositories read on the server (Settings › Repository): one fetched with a long name and branch, one that failed, one whose host key changed. Stand-in sealed keys. */

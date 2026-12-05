@@ -10,6 +10,7 @@ import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
 import { PlanningRuns, PlanningScopes } from "@/components/settings/sections/AiPlanning";
+import { PlanningDatabases } from "@/components/settings/sections/AiData";
 import { Budgets, ClaudeForm, MyUsage, OrgKeys, PersonalKey } from "@/components/settings/sections/AiKeys";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { FormError } from "@/components/auth/AuthShell";
@@ -94,6 +95,7 @@ export default function AiSection() {
       {server && <ServerBudgets />}
       {permissions.includes("manageUsers") && <Policies />}
       {server && <PlanningScopes />}
+      {server && <PlanningDatabases />}
       {server && <PlanningRuns />}
     </>
   );

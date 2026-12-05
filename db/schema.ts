@@ -3018,6 +3018,75 @@ export const aiScopeRepositories = pgTable(
 );
 
 /**
+ * Databases issue planning may read (docs/work/ai-layer.md §4, batch 7): a Postgres the server
+ * connects to as a role an administrator made for it. What keeps it read-only is that role's
+ * grants, checked on Test and before every use (api/ai/data/roleCheck.ts); the lists only shape
+ * what a run is shown. Rows are off unless turned on: the schema only.
+ */
+export const aiDataSources = pgTable(
+  "ai_data_sources",
+  {
+    id: serial("id").primaryKey(),
+    name: text("name").notNull(),
+    host: text("host").notNull(),
+    port: integer("port").notNull().default(5432),
+    database: text("database").notNull(),
+    login: text("login").notNull(),
+    /** The role's password, sealed (scope ai:db:<id>) */
+    sealedPassword: text("sealed_password").notNull(),
+    /** "verify-full" | "require" | "disable" */
+    sslMode: text("ssl_mode").notNull().default("verify-full"),
+    /** The CA certificate (PEM) the server's is checked against with verify-full; null: the system's */
+    caCert: text("ca_cert"),
+    /** JSON arrays of name patterns (contracts/aiData.ts) */
+    allowTables: text("allow_tables").notNull().default("[]"),
+    denyTables: text("deny_tables").notNull().default("[]"),
+    maskedColumns: text("masked_columns").notNull().default("[]"),
+    rowsEnabled: boolean("rows_enabled").notNull().default(false),
+    rowCap: integer("row_cap").notNull().default(100),
+    statementTimeoutMs: integer("statement_timeout_ms").notNull().default(5_000),
+    /** "new" | "ok" | "unsafe" | "failed" */
+    status: text("status").notNull().default("new"),
+    /** JSON {findings, serverVersion} of the last role check */
+    checkReport: text("check_report"),
+    checkedAt: ms("checked_at"),
+    /** Why the last check failed, as a code (never the server's message) */
+    errorCode: text("error_code"),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_ai_data_sources_name").on(t.name),
+    index("idx_ai_data_sources_created_by").on(t.createdBy),
+    check("ai_data_sources_status", sql`${t.status} IN ('new','ok','unsafe','failed')`),
+    check("ai_data_sources_ssl_mode", sql`${t.sslMode} IN ('verify-full','require','disable')`),
+    check("ai_data_sources_row_cap", sql`${t.rowCap} BETWEEN 1 AND 500`),
+    check("ai_data_sources_statement_timeout", sql`${t.statementTimeoutMs} BETWEEN 100 AND 30000`),
+  ],
+);
+
+export type AiDataSource = typeof aiDataSources.$inferSelect;
+
+/** The databases a scope's runs read (docs/work/ai-layer.md §4). */
+export const aiScopeDataSources = pgTable(
+  "ai_scope_data_sources",
+  {
+    scopeId: integer("scope_id")
+      .notNull()
+      .references(() => aiProjectScopes.id, { onDelete: "cascade" }),
+    dataSourceId: integer("data_source_id")
+      .notNull()
+      .references(() => aiDataSources.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.scopeId, t.dataSourceId] }), index("idx_ai_scope_data_sources_source").on(t.dataSourceId)],
+);
+
+/**
  * An issue's AI planning runs and their results (docs/work/ai-layer.md §7), shared by everyone
  * enabled who sees the issue. Anchored like a chat thread (the tracker and the issue's id there),
  * so a moved issue keeps them. One active run per issue (queued or running); done ones are kept

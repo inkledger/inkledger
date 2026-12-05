@@ -20,6 +20,26 @@
     "type": "mutation"
   },
   {
+    "path": "ai.dataSources.create",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.dataSources.delete",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.dataSources.list",
+    "type": "query"
+  },
+  {
+    "path": "ai.dataSources.test",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.dataSources.update",
+    "type": "mutation"
+  },
+  {
     "path": "ai.me.get",
     "type": "query"
   },

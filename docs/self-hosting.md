@@ -118,6 +118,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `CREDENTIALS_KEY` (and `CREDENTIALS_KEY_OLD` to rotate) | from `SESSION_SECRET` | Seals stored secrets (tracker credentials and webhook secrets, mailbox sign-ins, mail copies, idea pictures; AES-256-GCM, bound to what they belong to) and signs share links; after a rotation the next start seals tracker credentials again, `cli.js reseal --apply` the rest ([key rotation](it/runbook-rotation.md)) |
 | `PUBLIC_URL` | unset | The canonical external URL users reach the server at (e.g. `https://time.example.com`), used for sign-in redirects and single sign-on (OIDC redirect URI, SAML ACS and entity ID, SCIM base URL: [single sign-on](it/sso.md)); never taken from the request's `Host` header. Must be an `https://` or `http://` URL without user, query or fragment, otherwise the server refuses to start |
 | `SSO_ALLOW_LOCAL_IDP` | off | `1` lets single sign-on reach an identity provider on this machine over plain http (the tests' simulated one only; never in production) |
+| `AI_DATA_ALLOW_LOCAL` | off | `1` lets [databases for issue planning](#databases-for-issue-planning) be on this machine or inkledger's database server, never inkledger's own database (the tests' Postgres only; never in production) |
 | `PORT` | `3000` | Production port (Docker: `47823`) |
 | `INKLEDGER_ADMIN_PASSWORD` | prod: random, in `INITIAL_ADMIN_PASSWORD_PATH` (`data/initial-admin-password`, mode 0600); dev: `admin` | The first admin's password on a new server (it must be changed at the first sign-in) |
 | `SESSION_DAYS` | `30` | Lifetime of an unused session (sessions in use are renewed) |
@@ -198,6 +199,25 @@ To turn it on:
 It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts over ssh and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
 
 A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never sends the contents of the paths left out. One that doesn't is mirrored whole, outside every run's folder, and those paths are still never checked out.
+
+### Databases for issue planning
+
+Settings › AI › Databases for issue planning (administrators) adds a PostgreSQL that analyses paid with a key may read. The app connects to it, never the runner, as a role made for it; the password is kept sealed like the other secrets. What keeps an analysis read-only is that role's grants: **Check the role** connects as it and refuses a role that, itself or through a role it can become, is a superuser, can create roles or databases, replicate, bypass row-level security, reach the server's files or programs, write any table or sequence, create in a schema or the database, run functions that reach outside the database (dblink, untrusted languages, the server's restricted functions) or use a foreign server. Until the check passes, and again after any change to where it is, its role or its lists, no analysis uses it.
+
+Analyses read only the schema unless rows are turned on. With rows on, each query is one statement, read-only, with the database's time and row limits, and the role must not be able to read the tables never shown or the hidden columns (grant column by column). The lists shape what analyses are shown; the grants decide what can be read. Make the role like this, changing the names:
+
+```sql
+CREATE ROLE inkledger_ai LOGIN PASSWORD '…' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+GRANT CONNECT ON DATABASE orders TO inkledger_ai;
+-- rows on: only what analyses may read
+GRANT USAGE ON SCHEMA public TO inkledger_ai;
+GRANT SELECT ON public.orders TO inkledger_ai;
+GRANT SELECT (id, name) ON public.customers TO inkledger_ai;
+-- before PostgreSQL 15
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+```
+
+The host follows a repository's rules: this network yes; loopback, link-local, the app's own services and inkledger's own database never.
 
 ## Monitoring and alerts
 

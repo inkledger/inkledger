@@ -118,6 +118,14 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "ai.repos.hostKeys": { input: () => ({ id: 999_999 }) },
   "ai.repos.pinHostKey": { input: () => ({ id: 999_999, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL" }) },
   "ai.repos.test": { input: () => ({ id: 999_999 }) },
+  "ai.dataSources.create": {
+    input: () => ({ name: "orders", host: "10.0.0.9", port: 5432, database: "orders", login: "planner", password: "SECRET-db-password", sslMode: "verify-full", caCert: null, allowTables: [], denyTables: [], maskedColumns: [], rowsEnabled: false, rowCap: 100, statementTimeoutMs: 5_000 }),
+  },
+  "ai.dataSources.update": {
+    input: () => ({ id: 999_999, name: "orders", host: "10.0.0.9", port: 5432, database: "orders", login: "planner", password: "SECRET-db-password", sslMode: "verify-full", caCert: null, allowTables: [], denyTables: [], maskedColumns: [], rowsEnabled: false, rowCap: 100, statementTimeoutMs: 5_000 }),
+  },
+  "ai.dataSources.test": { input: () => ({ id: 999_999 }) },
+  "ai.dataSources.delete": { input: () => ({ id: 999_999 }) },
   "ai.orgKeys.create": { input: () => ({ name: "Team", key: "sk-ant-api03-SECRET-0000000000wxyz", monthlyUnitCap: null }) },
   "ai.orgKeys.rotate": { input: () => ({ id: 999_999, key: "sk-ant-api03-SECRET-0000000000wxyz" }) },
   "ai.orgKeys.update": { input: () => ({ id: 999_999, name: "Team", monthlyUnitCap: null, disabled: true }) },

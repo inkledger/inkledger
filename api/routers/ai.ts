@@ -7,7 +7,7 @@ import { z } from "zod";
 import { isSafeDenyGlob } from "@contracts/aiLocal";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users } from "@db/schema";
+import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource } from "@db/schema";
 import { ACTIVE_STATUSES, type AiRepoProblem, type AiRepositoryView, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
@@ -24,7 +24,12 @@ import { monthUsageOf, orgMonthUnits } from "../ai/usage";
 import { openFor } from "../lib/crypto";
 import { scopeView } from "../ai/planning/scopes";
 import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../ai/repos/sshKey";
-import { assertSafeSshHost, parseSshAddress, SshAddressError, type SshAddress } from "../ai/repos/sshAddress";
+import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError, type SshAddress } from "../ai/repos/sshAddress";
+import { assertSafeDataHost, DataHostError } from "../ai/data/address";
+import { cell, DataConnectError, withDataDb } from "../ai/data/db";
+import { blocking, checkRole } from "../ai/data/roleCheck";
+import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, rereads, setScopeData, stopRunsReadingData, updateData } from "../ai/data/store";
+import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
 import { createRepo, deleteRepo, noteRepoTest, pinHostKey, repoById, repoNameTaken, repoPrivateKey, reposByScope, repoView, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../ai/repos/store";
 import { currentRunner, RunnerUnavailable, type RunnerClient } from "../ai/runner/client";
 import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../ai/runner/protocol";
@@ -108,7 +113,92 @@ const scopeInput = z.strictObject({
   linkedProjects: z.array(projectKey).max(20),
   /** The repositories its server runs read (batch 6); left as they are when not given */
   repositoryIds: z.array(z.number().int().positive()).max(20).optional(),
+  /** The databases its server runs read (batch 7); left as they are when not given */
+  dataSourceIds: z.array(z.number().int().positive()).max(20).optional(),
 });
+
+const dataName = z.string().trim().min(1).max(80);
+/** A Postgres identifier as typed (a database or a role): no control characters, at most 63 bytes. */
+const pgName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(63)
+  .refine((s) => ![...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && Buffer.byteLength(s) <= 63, { message: tr("server.ai.dataInvalid") });
+const dataHost = z
+  .string()
+  .trim()
+  .min(1)
+  .max(253)
+  .refine((h) => isValidHost(h.replace(/^\[|\]$/g, "")), { message: tr("server.ai.dataInvalid") })
+  .transform((h) => h.replace(/^\[|\]$/g, "").toLowerCase());
+const PEM_CERT = /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----(\r?\n-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----)*$/;
+const caCert = z
+  .string()
+  .trim()
+  .max(20_000)
+  .nullable()
+  .transform((c) => (c ? c : null))
+  .refine((c) => c === null || PEM_CERT.test(c), { message: tr("server.ai.caInvalid") });
+const dataFields = {
+  name: dataName,
+  host: dataHost,
+  port: z.number().int().min(1).max(65_535),
+  database: pgName,
+  login: pgName,
+  sslMode: z.enum(SSL_MODES),
+  caCert,
+  allowTables: z.array(z.string().trim().max(200).refine(isTablePattern, { message: tr("server.ai.dataInvalid") })).max(200),
+  denyTables: z.array(z.string().trim().max(200).refine(isTablePattern, { message: tr("server.ai.dataInvalid") })).max(200),
+  maskedColumns: z.array(z.string().trim().max(300).refine(isColumnPattern, { message: tr("server.ai.dataInvalid") })).max(500),
+  rowsEnabled: z.boolean(),
+  rowCap: z.number().int().min(1).max(ROW_CAP_MAX),
+  statementTimeoutMs: z.number().int().min(100).max(STATEMENT_TIMEOUT_MAX_MS),
+};
+const dataPassword = z.string().min(1).max(1_000);
+
+type DataAnswer = { ok: true; id: number; stoppedRuns?: number } | { ok: false; problem: AiDataProblem };
+
+/** The source's host checked now: its addresses, or why the server won't go there. */
+async function checkedDataHost(target: { host: string; port: number; database: string }): Promise<{ ok: true; ips: string[] } | { ok: false; problem: AiDataProblem }> {
+  try {
+    return { ok: true, ips: await assertSafeDataHost(target, { databaseUrl: env.databaseUrl, allowLocal: env.aiDataAllowLocal }) };
+  } catch (e) {
+    if (e instanceof DataHostError) return { ok: false, problem: e.problem };
+    throw e;
+  }
+}
+
+/** A source as the audit log keeps it: where, as whom, what is shown; never its password. */
+const auditedData = (f: { name: string; host: string; port: number; database: string; login: string; sslMode: string; rowsEnabled: boolean; allowTables: string[]; denyTables: string[]; maskedColumns: string[] }) => ({
+  name: f.name,
+  host: f.host,
+  port: f.port,
+  database: f.database,
+  login: f.login,
+  sslMode: f.sslMode,
+  rowsEnabled: f.rowsEnabled,
+  allowTables: f.allowTables.length,
+  denyTables: f.denyTables.length,
+  maskedColumns: f.maskedColumns.length,
+});
+
+/** A source's role checked now: its host again, its password opened, connected at the checked address, its grants read. */
+async function testDataSource(row: AiDataSource): Promise<AiDataTestAnswer> {
+  const host = await checkedDataHost(row);
+  if (!host.ok) return { ok: false, code: "host" };
+  const password = openPassword(row);
+  if (password === null) return { ok: false, code: "keyUnreadable" };
+  const view = dataView(row, []);
+  try {
+    const report = await withDataDb({ host: row.host, ip: host.ips[0], port: row.port, database: row.database, login: row.login, password, sslMode: view.sslMode, caCert: row.caCert }, { ceilingMs: 30_000 }, (db) => checkRole(db, listsOf(row)));
+    return { ok: true, status: blocking(report.findings, row.rowsEnabled).length ? "unsafe" : "ok", findings: report.findings, serverVersion: report.serverVersion };
+  } catch (e) {
+    if (e instanceof DataConnectError) return { ok: false, code: e.code };
+    const code = typeof e === "object" && e !== null && "code" in e ? cell(e.code) : "";
+    return { ok: false, code: code === "57014" || /timeout/i.test(e instanceof Error ? e.message : "") ? "timeout" : "connect" };
+  }
+}
 
 const repoName = z.string().trim().min(1).max(80);
 /** A git branch name (git check-ref-format, the safe subset), or null for the remote's default. */
@@ -321,8 +411,8 @@ export const aiRouter = createRouter({
   /** Where issue planning may run: one tracker project each, its paths never read, its house rules, the projects read with it. */
   scopes: createRouter({
     list: permProcedure("manageServer").query(async (): Promise<AiScopeView[]> => {
-      const [rows, repos] = await Promise.all([getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey)), reposByScope()]);
-      return rows.map((s) => scopeView(s, repos.get(s.id) ?? []));
+      const [rows, repos, data] = await Promise.all([getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey)), reposByScope(), dataByScope()]);
+      return rows.map((s) => scopeView(s, repos.get(s.id) ?? [], data.get(s.id) ?? []));
     }),
 
     /** The projects the server's catalogues hold (nothing asked of a tracker): what a scope may be set for. */
@@ -356,8 +446,12 @@ export const aiRouter = createRouter({
           .onConflictDoUpdate({ target: [aiProjectScopes.trackerType, aiProjectScopes.trackerBase, aiProjectScopes.projectKey], set: values })
           .returning();
         const repositoryIds = input.repositoryIds === undefined ? ((await reposByScope()).get(row.id) ?? []) : await setScopeRepos(row.id, input.repositoryIds);
-        ctx.audit.set({ target: { type: "aiScope", id: row.id }, after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds } });
-        return scopeView(row, repositoryIds);
+        const dataSourceIds = input.dataSourceIds === undefined ? ((await dataByScope()).get(row.id) ?? []) : await setScopeData(row.id, input.dataSourceIds);
+        ctx.audit.set({
+          target: { type: "aiScope", id: row.id },
+          after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds, dataSourceIds },
+        });
+        return scopeView(row, repositoryIds, dataSourceIds);
       }),
 
     /** A scope gone: its project's runs under way stop (nothing new starts there). */
@@ -502,6 +596,83 @@ export const aiRouter = createRouter({
         const stoppedRuns = await stopRunsReading(row.id, "repoGone");
         await deleteRepo(row.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint }, after: { stoppedRuns } });
+        return { deleted: true, stoppedRuns };
+      }),
+  }),
+
+  /**
+   * Databases issue planning reads on the server (batch 7): a Postgres, a role made for it and its
+   * password (sealed, never shown or audited), TLS, the tables shown and the columns masked, rows
+   * on or off. Test connects as the role and checks its grants: a role that can do more than read
+   * (or, with rows on, read what is not shown) is unsafe and no run uses it. A change in what a
+   * source reads sends it back to be tried and stops the server runs reading it.
+   */
+  dataSources: createRouter({
+    list: permProcedure("manageServer").query((): Promise<AiDataSourceView[]> => dataViews()),
+
+    create: permProcedure("manageServer")
+      .input(z.strictObject({ ...dataFields, password: dataPassword }))
+      .mutation(async ({ ctx, input }): Promise<DataAnswer> => {
+        const { password, ...fields } = input;
+        ctx.audit.set({ target: { type: "aiDataSource", id: fields.name }, after: auditedData(fields) });
+        if (await dataNameTaken(fields.name)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.dataNameTaken") });
+        const host = await checkedDataHost(fields);
+        if (!host.ok) {
+          ctx.audit.set({ outcome: "failed", after: { ...auditedData(fields), problem: host.problem } });
+          return host;
+        }
+        const row = await createData(fields, password, ctx.user.id);
+        ctx.audit.set({ target: { type: "aiDataSource", id: row.id } });
+        return { ok: true, id: row.id };
+      }),
+
+    /** Everything but the password unless a new one is given; a change in what it reads sends it back to be tried and stops the runs reading it. */
+    update: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), ...dataFields, password: dataPassword.nullable() }))
+      .mutation(async ({ ctx, input }): Promise<DataAnswer> => {
+        const { id, password, ...fields } = input;
+        // Said first: a source that is gone still logs nothing of the password but whether one was given.
+        ctx.audit.set({ target: { type: "aiDataSource", id }, after: { ...auditedData(fields), passChanged: password !== null } });
+        const row = await dataById(id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
+        ctx.audit.set({ before: auditedData(dataView(row, [])) });
+        if (await dataNameTaken(fields.name, row.id)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.dataNameTaken") });
+        const host = await checkedDataHost(fields);
+        if (!host.ok) {
+          ctx.audit.set({ outcome: "failed", after: { ...auditedData(fields), problem: host.problem } });
+          return host;
+        }
+        const stoppedRuns = rereads(row, fields, password !== null) ? await stopRunsReadingData(row.id, "dataChanged") : 0;
+        await updateData(row, fields, password);
+        ctx.audit.set({ after: { ...auditedData(fields), passChanged: password !== null, stoppedRuns } });
+        return { ok: true, id: row.id, stoppedRuns };
+      }),
+
+    /** Connects as the role and checks its grants: safe or not (and what it may do), or why it could not. */
+    test: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }): Promise<AiDataTestAnswer> => {
+        const row = await dataById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
+        ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, after: { host: row.host, database: row.database, login: row.login } });
+        const answer = await testDataSource(row);
+        await noteDataTest(row.id, answer);
+        ctx.audit.set({
+          outcome: answer.ok && answer.status === "ok" ? "ok" : "failed",
+          after: answer.ok ? { host: row.host, database: row.database, login: row.login, status: answer.status, findings: answer.findings.map((f) => f.code) } : { host: row.host, database: row.database, login: row.login, problem: answer.code },
+        });
+        return answer;
+      }),
+
+    /** A source gone: the scopes no longer read it, runs reading it stop. */
+    delete: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await dataById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
+        const stoppedRuns = await stopRunsReadingData(row.id, "dataGone");
+        await deleteData(row.id);
+        ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, before: { name: row.name, host: row.host, database: row.database, login: row.login }, after: { stoppedRuns } });
         return { deleted: true, stoppedRuns };
       }),
   }),

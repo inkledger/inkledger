@@ -1722,6 +1722,8 @@ export const pages: Shape<(typeof en)["pages"]> = {
       scopeGone: "la pianificazione è stata tolta dal progetto",
       repoGone: "è stato tolto un repository che legge",
       repoChanged: "è stato cambiato un repository che legge",
+      dataGone: "è stato tolto un database che legge",
+      dataChanged: "è stato cambiato un database che legge",
       noRepos: "nessun repository è impostato per la pianificazione del progetto sul server (Impostazioni › AI)",
       repoNotReady: "un repository che legge non ha una chiave dell'host attendibile, o la chiave dell'host è cambiata (Impostazioni › Repository)",
       repoAuth: "l'host git ha rifiutato la chiave di deploy di un repository (Impostazioni › Repository)",

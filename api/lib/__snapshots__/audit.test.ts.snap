@@ -44,6 +44,61 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.dataSources.create": {
+    "kept": [
+      "allowTables",
+      "database",
+      "denyTables",
+      "host",
+      "login",
+      "maskedColumns",
+      "name",
+      "port",
+      "problem",
+      "rowsEnabled",
+      "sslMode",
+    ],
+    "redacted": 17,
+  },
+  "ai.dataSources.delete": {
+    "kept": [
+      "database",
+      "host",
+      "login",
+      "name",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.dataSources.test": {
+    "kept": [
+      "database",
+      "findings",
+      "host",
+      "login",
+      "problem",
+      "status",
+    ],
+    "redacted": 17,
+  },
+  "ai.dataSources.update": {
+    "kept": [
+      "allowTables",
+      "database",
+      "denyTables",
+      "host",
+      "login",
+      "maskedColumns",
+      "name",
+      "passChanged",
+      "port",
+      "problem",
+      "rowsEnabled",
+      "sslMode",
+      "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
   "ai.me.removeKey": {
     "kept": [
       "last4",
@@ -209,6 +264,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "ai.scopes.upsert": {
     "kept": [
       "addendum",
+      "dataSourceIds",
       "denyGlobs",
       "linkedProjects",
       "projectKey",

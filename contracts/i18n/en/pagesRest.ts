@@ -1027,6 +1027,8 @@ export const pagesRest = {
       scopeGone: "issue planning was removed from the project",
       repoGone: "a repository it reads was removed",
       repoChanged: "a repository it reads was changed",
+      dataGone: "a database it reads was removed",
+      dataChanged: "a database it reads was changed",
       noRepos: "no repository is set for the project's issue planning on the server (Settings › AI)",
       repoNotReady: "a repository it reads has no trusted host key, or the host's key changed (Settings › Repository)",
       repoAuth: "the git host refused a repository's deploy key (Settings › Repository)",

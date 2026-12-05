@@ -321,7 +321,7 @@ Before writing a component, look in `src/components/app/` and `src/components/ui
 | A date typed or picked to jump to | `DateJump` (the picker jumps at once, typing on Enter or blur) | An `onChange` on a date input (typing "2" jumped to the 2nd) |
 | A block that adapts to its own width | `region` (a container) and the `@m:` / `@l:` / `@xl:` variants: 28 / 56 / 80rem (`src/lib/layout/regions.ts`, shared with desk panes) | Viewport breakpoints (`md:`, `xl:`) inside a page's blocks |
 | A header's controls | `Toolbar` (at most 3 groups; an item with a `menu` form folds behind ⋯ as the header's region narrows) | A row of controls that wraps the title |
-| A row in a list | `ListRow` (lead, title, second line, trail; `min-h-target`, `coarse:min-h-touch`, never a fixed height; `wrap` for a title read whole, such as a fingerprint) | A row with its own paddings |
+| A row in a list | `ListRow` (lead, title, second line, trail; `min-h-target`, `coarse:min-h-touch`, never a fixed height; `wrap` for a row read whole, such as a fingerprint or a fix to apply: title and second line wrap) | A row with its own paddings |
 | A card in a column or a grid | `ItemCard` (raised, `p-2.5`, `rounded-xl`) | A card with its own paddings |
 | A board column's head, a folded column | `ColumnHeader`, `CollapsedColumn` (`components/app/Columns.tsx`) | A copy per board |
 | A page's own controls under its header | `PageToolbar` (sticks under the sticky header on desktop, publishes `--page-toolbar-h`, opaque, wraps) | A search or filter row that scrolls away |

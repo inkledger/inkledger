@@ -54,6 +54,8 @@ async function seed() {
   // A repository's deploy key, sealed with the old key.
   await q("INSERT INTO ai_repositories (id, name, url, host, sealed_private_key, public_key, key_fingerprint, created_at, updated_at) VALUES (50, 'shop', 'ssh://git@git.example.it:22/shop.git', 'git.example.it', ?, 'ssh-ed25519 AAAA', 'SHA256:x', 0, 0)",
     sealedText(keys.OLD, REPO_KEY, "ai:repo:50"));
+  await q("INSERT INTO ai_data_sources (id, name, host, database, login, sealed_password, created_at, updated_at) VALUES (60, 'orders', 'db.example.it', 'orders', 'planner', ?, 0, 0)",
+    sealedText(keys.OLD, "pw-orders", "ai:db:60"));
 }
 
 describe("keys-status and reseal on values sealed with older keys", () => {
@@ -75,9 +77,10 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       "ai_user_settings.sealed_key": { total: 2, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 1 },
       "ai_org_keys.sealed_key": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 0, SESSION_SECRET: 1, unreadable: 0 },
       "ai_repositories.sealed_private_key": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
+      "ai_data_sources.sealed_password": { total: 1, CREDENTIALS_KEY: 0, CREDENTIALS_KEY_OLD: 1, SESSION_SECRET: 0, unreadable: 0 },
     });
     expect(s.warnings.join("\n")).toMatch(/5 value\(s\) still open only with the key derived from SESSION_SECRET/);
-    expect(s.warnings.join("\n")).toMatch(/8 value\(s\) still need CREDENTIALS_KEY_OLD/);
+    expect(s.warnings.join("\n")).toMatch(/9 value\(s\) still need CREDENTIALS_KEY_OLD/);
     expect(s.warnings.join("\n")).toMatch(/4 value\(s\) open with no configured key/);
   });
 
@@ -98,6 +101,7 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       { column: "ai_user_settings.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [2] },
       { column: "ai_org_keys.sealed_key", current: 0, resealed: 1, changed: 0, unreadable: [] },
       { column: "ai_repositories.sealed_private_key", current: 0, resealed: 1, changed: 0, unreadable: [] },
+      { column: "ai_data_sources.sealed_password", current: 0, resealed: 1, changed: 0, unreadable: [] },
     ]);
     expect(await q("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id")).toEqual(before);
   });
@@ -119,6 +123,7 @@ describe("keys-status and reseal on values sealed with older keys", () => {
       ["ai_user_settings.sealed_key", 1, [2]],
       ["ai_org_keys.sealed_key", 1, []],
       ["ai_repositories.sealed_private_key", 1, []],
+      ["ai_data_sources.sealed_password", 1, []],
     ]);
     const conns = await q<{ id: number; encrypted_secret: string; webhook_secret: string | null; status: string }>("SELECT id, encrypted_secret, webhook_secret, status FROM connections ORDER BY id");
     for (const c of conns.filter((c) => [1, 2, 3, 4, 7].includes(c.id))) expect(openSecret(c.encrypted_secret, c.id)).toEqual({ plain: `t${c.id}`, fresh: true });
@@ -144,6 +149,8 @@ describe("keys-status and reseal on values sealed with older keys", () => {
     expect(openFor(org.sealed_key, "ai:org:40")).toBe("sk-ant-org-40");
     const [repo] = await q<{ sealed_private_key: string }>("SELECT sealed_private_key FROM ai_repositories WHERE id = 50");
     expect(openFor(repo.sealed_private_key, "ai:repo:50")).toBe(REPO_KEY);
+    const [data] = await q<{ sealed_password: string }>("SELECT sealed_password FROM ai_data_sources WHERE id = 60");
+    expect(openFor(data.sealed_password, "ai:db:60")).toBe("pw-orders");
 
     const s = await keysStatus(getDb());
     expect(s.columns.reduce((n, c) => n + c.CREDENTIALS_KEY_OLD + c.SESSION_SECRET, 0)).toBe(0);

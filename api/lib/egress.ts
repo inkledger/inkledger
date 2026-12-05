@@ -26,9 +26,9 @@ export function egressHost(input: string | URL | Request): string | null {
   return LOCAL.test(url.host) ? null : url.host.toLowerCase();
 }
 
-/** One call to `host`: its answer's status, or "error" when none came. */
-export function noteEgress(host: string, status: number | "error", now = Date.now()): void {
-  const failed = status === "error" || status >= 400;
+/** One call to `host`: its answer's status, "error" when none came, "connected" for a connection that isn't HTTP (a database). */
+export function noteEgress(host: string, status: number | "error" | "connected", now = Date.now()): void {
+  const failed = status === "error" || (typeof status === "number" && status >= 400);
   const t = pending.get(host);
   if (t) {
     t.calls++;

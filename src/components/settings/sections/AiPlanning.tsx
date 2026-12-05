@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
+import type { AiDataSourceView } from "@contracts/aiData";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
 import { dateFormat, t } from "@/i18n";
@@ -60,10 +61,11 @@ export function PlanningScopes() {
   const list = trpc.ai.scopes.list.useQuery();
   const candidates = trpc.ai.scopes.candidates.useQuery(undefined, { staleTime: 60_000 });
   const repos = trpc.ai.repos.list.useQuery();
+  const data = trpc.ai.dataSources.list.useQuery();
   const utils = trpc.useUtils();
   const [editing, setEditing] = useState<{ scope: AiScopeView | null } | null>(null);
   const [removing, setRemoving] = useState<{ scope: AiScopeView; name: string } | null>(null);
-  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.ai.repos.list.invalidate(), utils.aiPlanning.get.invalidate(), utils.aiPlanning.runs.invalidate()]);
+  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.ai.repos.list.invalidate(), utils.ai.dataSources.list.invalidate(), utils.aiPlanning.get.invalidate(), utils.aiPlanning.runs.invalidate()]);
   const remove = trpc.ai.scopes.delete.useMutation({
     onSuccess: () => {
       toast.success(t("settings.ai.scopes.removed"));
@@ -100,6 +102,7 @@ export function PlanningScopes() {
               t("settings.ai.scopes.globs", { count: s.denyGlobs.length }),
               s.linkedProjects.length ? t("settings.ai.scopes.linkedList", { keys: s.linkedProjects.join(", ") }) : null,
               s.repositoryIds.length ? t("settings.ai.scopes.repoCount", { count: s.repositoryIds.length }) : null,
+              s.dataSourceIds.length ? t("settings.ai.scopes.dataCount", { count: s.dataSourceIds.length }) : null,
               s.addendum ? t("settings.ai.scopes.hasRules") : null,
             ].filter(Boolean);
             return (
@@ -124,7 +127,7 @@ export function PlanningScopes() {
         </ul>
       )}
       {editing && candidates.data && (
-        <ScopeEditor scope={editing.scope} candidates={editing.scope ? candidates.data : free} allCandidates={candidates.data} repos={repos.data ?? null} onClose={() => setEditing(null)} onSaved={changed} />
+        <ScopeEditor scope={editing.scope} candidates={editing.scope ? candidates.data : free} allCandidates={candidates.data} repos={repos.data ?? null} data={data.data ?? null} onClose={() => setEditing(null)} onSaved={changed} />
       )}
       <AlertDialog open={removing !== null} onOpenChange={open => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -158,12 +161,15 @@ function ScopeEditor({
   candidates,
   allCandidates,
   repos,
+  data,
   onClose,
   onSaved,
 }: {
   scope: AiScopeView | null;
   /** The server's repositories; null while they load (the scope's own are then left as they are) */
   repos: readonly AiRepositoryView[] | null;
+  /** The server's databases; null while they load (the scope's own are then left as they are) */
+  data: readonly AiDataSourceView[] | null;
   /** The projects it may be set for (new: those without a scope yet). */
   candidates: readonly AiScopeCandidate[];
   allCandidates: readonly AiScopeCandidate[];
@@ -175,6 +181,7 @@ function ScopeEditor({
   const [addendum, setAddendum] = useState(scope?.addendum ?? "");
   const [linked, setLinked] = useState<string[]>(scope?.linkedProjects ?? []);
   const [reading, setReading] = useState<number[]>(scope?.repositoryIds ?? []);
+  const [querying, setQuerying] = useState<number[]>(scope?.dataSourceIds ?? []);
   const [error, setError] = useState<string | null>(null);
   const [badLines, setBadLines] = useState<number[]>([]);
   const guard = useDirtyClose(onClose);
@@ -205,7 +212,7 @@ function ScopeEditor({
   });
   const save = () => {
     if (!target) return;
-    upsert.mutate({ trackerType: target.trackerType, trackerBase: target.trackerBase, projectKey: target.projectKey, denyGlobs: linesOf(globs).map(l => l.text), addendum, linkedProjects: linked.filter(k => linkable.includes(k)), ...(repos ? { repositoryIds: reading.filter(id => repos.some(r => r.id === id)) } : {}) });
+    upsert.mutate({ trackerType: target.trackerType, trackerBase: target.trackerBase, projectKey: target.projectKey, denyGlobs: linesOf(globs).map(l => l.text), addendum, linkedProjects: linked.filter(k => linkable.includes(k)), ...(repos ? { repositoryIds: reading.filter(id => repos.some(r => r.id === id)) } : {}), ...(data ? { dataSourceIds: querying.filter(id => data.some(d => d.id === id)) } : {}) });
   };
   const globsError = badLines.length === 0 ? null : badLines.includes(0) ? t("settings.ai.scopes.globsTooMany") : t("settings.ai.scopes.globsBad", { lines: badLines.join(", ") });
   return (
@@ -335,6 +342,32 @@ function ScopeEditor({
                   ))
                 )}
                 <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.reposHint")}</p>
+              </fieldset>
+            )}
+            {data && (
+              <fieldset className="grid gap-1.5">
+                <legend className="mb-1 text-body-sm font-medium">{t("settings.ai.scopes.dataLabel")}</legend>
+                {data.length === 0 ? (
+                  <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.dataNone")}</p>
+                ) : (
+                  data.map(d => (
+                    <label key={d.id} className="flex items-start gap-2 text-body-sm">
+                      <Checkbox
+                        className="icon-first-line"
+                        checked={querying.includes(d.id)}
+                        onCheckedChange={on => {
+                          dirty();
+                          setQuerying(l => (on === true ? [...l.filter(x => x !== d.id), d.id] : l.filter(x => x !== d.id)));
+                        }}
+                      />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">
+                        {d.name}
+                        <span className="text-muted-foreground"> · {d.rowsEnabled ? t("settings.ai.data.rowsUpTo", { count: d.rowCap }) : t("settings.ai.data.schemaOnly")}{d.status !== "ok" ? ` · ${t(`settings.ai.data.status.${d.status}`)}` : ""}</span>
+                      </span>
+                    </label>
+                  ))
+                )}
+                <p className="text-caption text-muted-foreground">{t("settings.ai.scopes.dataHint")}</p>
               </fieldset>
             )}
           </div>
