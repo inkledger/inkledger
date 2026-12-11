@@ -191,6 +191,18 @@ pub(crate) fn trusted_url(url: &Url, profiles: &[String]) -> bool {
     }
 }
 
+/// A page the window may show: the app's own (in `tauri dev` served by the CLI's dev server,
+/// e.g. http://127.0.0.1:1430, which is no saved server) or a saved server's.
+fn trusted_page(app: &AppHandle, url: &Url) -> bool {
+    let dev = if tauri::is_dev() { app.config().build.dev_url.as_ref() } else { None };
+    is_dev_page(dev, url) || trusted_url(url, &saved_origins(app))
+}
+
+/// The dev server's page (same origin as the dev URL); never in a release build (no dev URL).
+fn is_dev_page(dev_url: Option<&Url>, url: &Url) -> bool {
+    dev_url.is_some_and(|d| d.origin() == url.origin())
+}
+
 fn saved_origins(app: &AppHandle) -> Vec<String> {
     profiles::load(app).list.into_iter().map(|p| p.url).collect()
 }
@@ -199,7 +211,7 @@ fn saved_origins(app: &AppHandle) -> Vec<String> {
 /// window some other way (a link to another tailnet host, a local port) gets nothing.
 pub(crate) fn ensure_trusted(app: &AppHandle, webview: &tauri::Webview) -> Result<(), String> {
     let url = webview.url().map_err(fault)?;
-    if trusted_url(&url, &saved_origins(app)) {
+    if trusted_page(app, &url) {
         Ok(())
     } else {
         Err(tr("err.untrusted_page").into())
@@ -223,7 +235,7 @@ pub(crate) fn native_scope(url: &Url) -> bool {
 fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("navigation-guard")
         .on_navigation(|webview, url| {
-            if trusted_url(url, &saved_origins(webview.app_handle())) {
+            if trusted_page(webview.app_handle(), url) {
                 return true;
             }
             if matches!(url.scheme(), "http" | "https") && !native_scope(url) {
@@ -887,6 +899,15 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn the_dev_server_page_is_the_apps_own_only_in_dev() {
+        let dev = tauri::Url::parse("http://127.0.0.1:1430/").unwrap();
+        let page = tauri::Url::parse("http://127.0.0.1:1430/index.html?error=x").unwrap();
+        assert!(super::is_dev_page(Some(&dev), &page));
+        assert!(!super::is_dev_page(Some(&dev), &tauri::Url::parse("http://127.0.0.1:3000/").unwrap()));
+        assert!(!super::is_dev_page(None, &page), "a release build has no dev server");
     }
 
     #[test]
