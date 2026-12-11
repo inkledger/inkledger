@@ -1,0 +1,59 @@
+# Status: agent access to issues (MCP through the native app)
+
+## Goal and done criteria
+A coding agent (Claude Code), in any project, can list issues by the search language and download
+them as Markdown, for every server the user linked in the native app. Read only.
+Done when: server key + API (B1-B2), Settings section (B3), `inkledger mcp` in the macOS app (B4)
+and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) work end to end on dev.
+
+## Constraints and out of scope
+- Read only; the one write is a key revoking itself (DELETE /api/agent/v1/key).
+- Keys only ever made by the native app when the user links a server; listed/revoked in Settings.
+- Out of scope: writes (comments, transitions), MCP on mobile, Windows and Linux.
+
+## Decisions
+- Agent key `ikl_ag_…`, hashed (agent_keys), per label (= linked origin): linking again replaces it.
+- Keys stop when revoked, when the account is off, while it must change its password, and on an
+  admin's (or the CLI's) password reset.
+- Routes run the app's own procedures through `appRouter.createCaller` (as the Outlook add-in):
+  same limits, same tracker errors; refusals keep their HTTP status.
+- Catalogue search by default (issues.list: open + mine unless the query says otherwise); live
+  search (issues.search) on request: at most 25 per tracker, unpaged, failed trackers named.
+- Attachments named by default; signed links (60 min) only when asked. A link already given stays
+  valid until it expires, even after the key is revoked.
+- The MCP server is the app binary itself (`inkledger mcp`, stdio), keys in the macOS Keychain;
+  builds get a stable local signature (B0) so the Keychain doesn't ask after each update.
+- MCP over hand-written JSON-RPC (initialize, tools/list, tools/call): three tools need no SDK;
+  the rmcp spike was skipped. `inkledger mcp` runs on every desktop build; without links (or off
+  macOS, where linking is refused) its tools say how to link.
+- A key travels only over HTTPS with a certificate the client checks (Tailscale), or plain http to
+  this machine: LAN servers (local CA, or http on the Wi-Fi) can't be linked.
+- No separate copy of the skill in ~/.claude/skills: installing the plugin at user scope makes it
+  available in every project.
+
+## Batches
+- [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
+- [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit
+- [x] B3 Settings › Agent access (list, revoke; link/unlink in the native app)
+- [ ] B0 stable macOS signing (with the user)
+- [~] B4 `inkledger mcp` (stdio, hand-written JSON-RPC, no rmcp) + link/unlink commands: built, unit-tested; Keychain and GUI link untested on a real app
+- [~] B5 plugin + marketplace drafted in studio/claude-plugins (gitignored), `claude plugin validate` passes; repo not created
+
+## Checks
+| Command | Scope | Result |
+| ------- | ----- | ------ |
+| vitest api/agent/agent.test.ts | agent API | 12 passed |
+| vitest authz-idor, audit-coverage, parity, gdpr, schema-drift, i18n, ops | B1 impact | passed (gdpr snapshot gains agent_keys) |
+| pnpm lint, pnpm check | all | passed |
+| e2e/agent-keys.test.mjs (PROVIDERS_READ_ONLY=1) | Settings section | 2 passed |
+| cargo test, cargo clippy --all-targets | src-tauri | 70 passed, clean |
+| `inkledger mcp` over stdio | handshake, tools/list, no link | answers as expected |
+| claude plugin validate | marketplace + plugin | passed (no icon: warning) |
+| claude -p --plugin-dir (IKL_APP_BIN = debug build) | plugin → app | tool answers "no server linked" |
+| cargo test --lib agent | linkable origins, ask_with on a loopback listener (path, query, bearer, 401/404/500, refused) | 6 passed |
+| vitest api/agent (reset through users.resetPassword; fails with the wiring removed) | B1 | 12 passed |
+| e2e/agent-keys.test.mjs | + native link: declined, store fails → revoked, linked, unlinked | 3 passed |
+| pnpm test | all | 1 failure: api/sync/giteaLostAnswer.test.ts, fails the same on clean HEAD |
+
+## Blockers and next action
+Waiting on the user: B0 signing certificate; a real link from the app (native dialog) to test Keychain + MCP end to end; OK to create inkledger/claude-plugins.
