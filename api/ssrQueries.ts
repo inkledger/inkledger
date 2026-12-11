@@ -3,7 +3,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { inferRouterOutputs } from "@trpc/server";
 import { eq } from "drizzle-orm";
 import type { AppRouter } from "./router";
-import { addDays, dayKey, startOfDay } from "@contracts/time";
+import { addDays, dayKey, startOfDay, startOfWeek } from "@contracts/time";
 import { timers } from "@db/schema";
 import { getDb } from "./queries/connection";
 import { timerId } from "@contracts/timerSplit";
@@ -55,6 +55,9 @@ export async function prefetchSSR(helpers: SSRHelpers, url: URL, mustChangePassw
     helpers.worklogs.list.prefetch(recent),
     helpers.todos.sessions.prefetch(period),
     helpers.weeks.status.prefetch({ week: dayKey(from) }),
+    // The Dashboard's planned time (its range: the last 14 days and this week). The timeline's holes wait
+    // for it: without it the first paint has none, and their line pushes the page down once it loads.
+    helpers.planned.list.prefetch({ from: addDays(today, -13).toISOString(), to: addDays(startOfWeek(today), 7).toISOString() }),
     ...common,
   ]);
   // Only the layouts the user customized: everyone else renders the bundled default, with no query.
