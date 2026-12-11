@@ -53,6 +53,10 @@
     "allow-ai-local-inspect",
     "allow-ai-local-run",
     "allow-ai-local-cancel",
-    "allow-ai-local-take"
+    "allow-ai-local-take",
+    "allow-agent-link-status",
+    "allow-agent-link-confirm",
+    "allow-agent-link-store",
+    "allow-agent-unlink"
   ]
 }

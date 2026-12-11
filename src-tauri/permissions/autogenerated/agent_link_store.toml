@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-link-store"
+description = "Enables the agent_link_store command without any pre-configured scope."
+commands.allow = ["agent_link_store"]
+
+[[permission]]
+identifier = "deny-agent-link-store"
+description = "Denies the agent_link_store command without any pre-configured scope."
+commands.deny = ["agent_link_store"]

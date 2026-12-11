@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-link-confirm"
+description = "Enables the agent_link_confirm command without any pre-configured scope."
+commands.allow = ["agent_link_confirm"]
+
+[[permission]]
+identifier = "deny-agent-link-confirm"
+description = "Denies the agent_link_confirm command without any pre-configured scope."
+commands.deny = ["agent_link_confirm"]

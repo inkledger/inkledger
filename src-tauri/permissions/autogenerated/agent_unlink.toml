@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-unlink"
+description = "Enables the agent_unlink command without any pre-configured scope."
+commands.allow = ["agent_unlink"]
+
+[[permission]]
+identifier = "deny-agent-unlink"
+description = "Denies the agent_unlink command without any pre-configured scope."
+commands.deny = ["agent_unlink"]

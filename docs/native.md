@@ -139,6 +139,25 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     output is capped and a call stops after 20 s. Without git the git tools are off.
   - `~/` is the home folder (`HOME`, or `USERPROFILE` on Windows).
 
+### Coding agents (MCP, macOS)
+
+Settings › Agent access › **Link to coding agents** lets a coding agent on this Mac read the
+user's issues on that server, read only (docs/work/agent-mcp.md):
+
+- After a native dialog the page makes a read-only agent key on its server (`agentKeys.create`);
+  the app keeps it in the login Keychain (service `io.github.inkledger.app.agent`, one item per
+  server origin) and lists the linked servers in `agent-links.json` in its data folder.
+- The same binary run as `inkledger mcp` is an MCP server on stdin/stdout (no window, no Tauri)
+  with three read-only tools: `list_accounts`, `search_issues`, `get_issue`. They call the
+  server's `/api/agent/v1` with the key; the agent never sees it.
+- The Claude Code plugin is in the `inkledger/claude-plugins` marketplace
+  (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); it
+  starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN` overrides it).
+- Unlink, removing the profile or signing out of the server in the app revokes the key
+  (`DELETE /api/agent/v1/key`) and drops it from the Keychain.
+- Unsigned builds: the Keychain knows the app by its build, so each new build asks once to read
+  the item. A stable signing identity avoids it.
+
 ## 3. Phones (Android and iPhone)
 
 A phone reaches the server only through Tailscale (`https://my-mac.<tailnet>.ts.net:47823`).

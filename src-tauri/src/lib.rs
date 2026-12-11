@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 #[cfg(desktop)]
+mod agent;
+#[cfg(desktop)]
 mod ai_local;
 #[cfg(desktop)]
 mod code;
@@ -57,7 +59,7 @@ fn is_local_host(host: &str) -> bool {
 
 /// A Mac on the same Wi-Fi (private address or Bonjour name): its HTTPS uses
 /// the local CA (lan.rs), which only the webview is asked to trust.
-fn on_lan(host: &str) -> bool {
+pub(crate) fn on_lan(host: &str) -> bool {
     host.ends_with(".local") || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private())
 }
 
@@ -327,10 +329,12 @@ fn rename_profile(app: AppHandle, url: String, name: String) -> Result<(), Strin
 fn remove_profile(app: AppHandle, url: String) -> Result<(), String> {
     let mut p = profiles::load(&app);
     p.remove(&url);
-    // Its consent to run Claude Code goes with it.
+    // Its consent to run Claude Code goes with it, and its agent link (the key revokes itself).
     #[cfg(desktop)]
     if let Ok(server) = parse_server(&url) {
-        ai_local::forget(&app, &server.origin().ascii_serialization());
+        let origin = server.origin().ascii_serialization();
+        ai_local::forget(&app, &origin);
+        tauri::async_runtime::spawn(async move { agent::unlink(&origin).await });
     }
     profiles::save(&app, &p)?;
     profiles_changed(&app);
@@ -361,7 +365,11 @@ fn forget_server(app: AppHandle, webview: tauri::Webview) -> Result<(), String> 
     let mut p = profiles::load(&app);
     p.remove(&profiles::key(&parse_server(url.as_str())?));
     #[cfg(desktop)]
-    ai_local::forget(&app, &url.origin().ascii_serialization());
+    {
+        let origin = url.origin().ascii_serialization();
+        ai_local::forget(&app, &origin);
+        tauri::async_runtime::spawn(async move { agent::unlink(&origin).await });
+    }
     profiles::save(&app, &p)?;
     profiles_changed(&app);
     main_window(&app)?.navigate(local_page(&app, "?change=1")).map_err(fault)
@@ -640,6 +648,12 @@ fn set_autostart(app: AppHandle, webview: tauri::Webview, enabled: bool) -> Resu
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// `inkledger mcp`: the MCP server coding agents start (agent.rs); no window, no Tauri.
+#[cfg(desktop)]
+pub fn run_mcp() {
+    agent::run_mcp();
+}
+
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(navigation_guard())
@@ -706,6 +720,14 @@ pub fn run() {
             ai_local::ai_local_cancel,
             #[cfg(desktop)]
             ai_local::ai_local_take,
+            #[cfg(desktop)]
+            agent::agent_link_status,
+            #[cfg(desktop)]
+            agent::agent_link_confirm,
+            #[cfg(desktop)]
+            agent::agent_link_store,
+            #[cfg(desktop)]
+            agent::agent_unlink,
         ]);
 
     // Desktop: one instance (opens maximized, tauri.conf.json), launch at login,

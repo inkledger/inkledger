@@ -40,6 +40,10 @@ fn main() {
         "ai_local_run",
         "ai_local_cancel",
         "ai_local_take",
+        "agent_link_status",
+        "agent_link_confirm",
+        "agent_link_store",
+        "agent_unlink",
     ];
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)))
         .expect("failed to run tauri-build");
