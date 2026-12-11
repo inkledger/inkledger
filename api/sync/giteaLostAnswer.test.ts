@@ -71,7 +71,10 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
   });
 
   it("a lost create of last week is adopted, not logged again; the twin logged by hand that minute stays its own", async () => {
-    const at = Date.parse("2026-11-10T09:00:00+01:00");
+    // Last week, 9:00 local: inside the 30 days the Gitea adapter reads back (a fixed date fell out of them).
+    const day = new Date();
+    day.setDate(day.getDate() - 7);
+    const at = day.setHours(9, 0, 0, 0);
     // Logged by hand on Gitea first (to the minute): the same length, the same minute.
     const twin = sim.time(sim.issues[0], { seconds: 1800, created: at });
     const made = await lost(at, 1800, "standup");
