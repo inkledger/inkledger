@@ -94,7 +94,7 @@
     "@radix-ui/react-tooltip": "1.4.1",
     "@tailwindcss/postcss": "^4.3.5",
     "@tauri-apps/cli": "^2.13.0",
-    "@types/better-sqlite3": "^7.6.13",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
