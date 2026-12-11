@@ -1136,9 +1136,17 @@ mod tests {
         let root = Root::new("app", PathBuf::from("/work/repo"), &j.deny).unwrap();
         let run_dir = RunDir::create(j.run_id).unwrap();
         let told = std::cell::RefCell::new(Vec::new());
-        let (obs, ..) = execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, channel(), Duration::from_secs(30), |calls, last| {
-            told.borrow_mut().push((calls, last.cloned()));
-        });
+        let (obs, ..) = execute(
+            &fake.bin(),
+            &j,
+            vec![(root, PathBuf::from("/work/repo"))],
+            &run_dir,
+            channel(),
+            Duration::from_secs(30),
+            |calls, last| {
+                told.borrow_mut().push((calls, last.cloned()));
+            },
+        );
         let told = told.into_inner();
         assert!(!told.is_empty());
         // Counted up one tell per change, each with the call that came last at that point.
