@@ -10,6 +10,9 @@ type Out = inferRouterOutputs<AppRouter>;
 type Fits<A extends B, B> = [A, B];
 
 export type InputsStillAccepted = [
+  Fits<FrozenIn["agentKeys.create"], In["agentKeys"]["create"]>,
+  Fits<FrozenIn["agentKeys.list"], In["agentKeys"]["list"]>,
+  Fits<FrozenIn["agentKeys.revoke"], In["agentKeys"]["revoke"]>,
   Fits<FrozenIn["ai.admin.get"], In["ai"]["admin"]["get"]>,
   Fits<FrozenIn["ai.admin.setBudgets"], In["ai"]["admin"]["setBudgets"]>,
   Fits<FrozenIn["ai.admin.setProviders"], In["ai"]["admin"]["setProviders"]>,
@@ -517,6 +520,9 @@ export type InputsStillAccepted = [
 ];
 
 export type OutputsStillRead = [
+  Fits<Out["agentKeys"]["create"], FrozenOut["agentKeys.create"]>,
+  Fits<Out["agentKeys"]["list"], FrozenOut["agentKeys.list"]>,
+  Fits<Out["agentKeys"]["revoke"], FrozenOut["agentKeys.revoke"]>,
   Fits<Out["ai"]["admin"]["get"], FrozenOut["ai.admin.get"]>,
   Fits<Out["ai"]["admin"]["setBudgets"], FrozenOut["ai.admin.setBudgets"]>,
   Fits<Out["ai"]["admin"]["setProviders"], FrozenOut["ai.admin.setProviders"]>,

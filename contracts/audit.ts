@@ -49,6 +49,10 @@ export const AUDIT_ACTIONS = {
   "sso.setEnforced": ["name", "enforced"],
   "sso.createScimToken": ["provider", "label"],
   "sso.revokeScimToken": ["provider", "label"],
+  // Agent keys (api/agent): a coding agent reading the user's issues
+  "agentKeys.create": ["label"],
+  "agentKeys.revoke": ["label"],
+  "agentKeys.revokeSelf": ["label"],
   "sso.accountCreated": ["username", "provider", "role", "permissions", "teams"],
   "sso.accessSynced": ["username", "provider", "role", "permissions", "teams"],
   // SCIM writes; a refused one (outcome "denied") keeps the status and scimType it was answered with

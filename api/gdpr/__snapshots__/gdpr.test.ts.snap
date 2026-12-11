@@ -366,6 +366,7 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
   ],
   "notExported": [
     "activity",
+    "agent_keys",
     "connection_sync",
     "invites",
     "issue_status_changes",

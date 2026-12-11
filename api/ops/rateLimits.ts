@@ -22,6 +22,8 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     sso: createRateLimiter(l.sso, l.windowMs, { name: "sso" }),
     /** SCIM provisioning, per token. */
     scim: createRateLimiter(l.scim, l.windowMs, { name: "scim" }),
+    /** The agent API (api/agent), per key. */
+    agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
     /** Exports (audit log, personal data), per account (exportWait). */
     export: createRateLimiter(l.export, l.windowMs, { name: "export" }),
   };

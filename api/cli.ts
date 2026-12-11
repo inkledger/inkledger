@@ -25,6 +25,7 @@ import { eq } from "drizzle-orm";
 import { users } from "@db/schema";
 import { closeDb, getDb, initDb } from "./queries/connection";
 import { signOutEverywhere, userByUsername } from "./queries/accounts";
+import { revokeAgentKeysOf } from "./agent/keys";
 import { releaseClosuresFrom } from "./modules/closures";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
@@ -52,6 +53,7 @@ async function resetPassword(username: string | undefined) {
     .set({ passwordHash: await hashPassword(password), mustChangePassword: 1, disabledAt: null, ...(sso ? { authSource: "local", breakGlass: 1 } : {}) })
     .where(eq(users.id, user.id));
   await signOutEverywhere(user.id);
+  await revokeAgentKeysOf(user.id);
   console.log(`Temporary password for "${user.username}": ${password}\nIt must be changed at the next sign-in.`);
   if (sso) console.log("Single sign-on: the account now keeps password sign-in as break-glass (Settings › Users to change it).");
   if (user.disabledAt) console.log("The account was turned off: it is on again (turn it off in Settings › Users if that is not what you meant).");

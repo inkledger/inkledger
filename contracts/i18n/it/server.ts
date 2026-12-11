@@ -353,6 +353,10 @@ export const server: Shape<typeof en> = {
     button: "Fissa in inkledger",
     buttonTip: "Fissa questa mail a una issue, a una TODO o alla lavagna",
   },
+  agent: {
+    keyNotFound: "Chiave agente non trovata",
+    badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",
+  },
   mails: {
     notFound: "Mail non trovata",
     badLink: "Non è un link apribile: incolla il link della mail in Outlook (https).",

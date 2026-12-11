@@ -127,7 +127,7 @@ describe("routes", { timeout: 60_000 }, () => {
 });
 
 describe("rate limits", () => {
-  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, export: 1 };
+  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, agent: 2, export: 1 };
 
   const ctx = (userId: number | null, remoteAddress?: string) => ({ user: userId === null ? null : { id: userId }, req: new Request("http://localhost/api/trpc/x"), remoteAddress, resHeaders: new Headers() });
 

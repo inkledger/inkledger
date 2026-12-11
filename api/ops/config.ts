@@ -29,6 +29,8 @@ export const opsConfig = {
     sso: positiveNumber(process.env.RATE_LIMIT_SSO, 30),
     /** SCIM provisioning calls, per token. */
     scim: positiveNumber(process.env.RATE_LIMIT_SCIM, 600),
+    /** Agent API calls (api/agent), per key (unknown keys too). */
+    agent: positiveNumber(process.env.RATE_LIMIT_AGENT, 300),
     /** Exports (audit, personal data), per account. */
     export: positiveNumber(process.env.RATE_LIMIT_EXPORT, 10),
   },

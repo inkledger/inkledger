@@ -48,6 +48,7 @@ import { chatRouter } from "./routers/chat";
 import { followsRouter } from "./routers/follows";
 import { aiRouter } from "./routers/ai";
 import { aiPlanningRouter } from "./routers/aiPlanning";
+import { agentKeysRouter } from "./routers/agentKeys";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -100,6 +101,7 @@ export const appRouter = createRouter({
   follows: followsRouter,
   ai: aiRouter,
   aiPlanning: aiPlanningRouter,
+  agentKeys: agentKeysRouter,
 });
 
 export type AppRouter = typeof appRouter;

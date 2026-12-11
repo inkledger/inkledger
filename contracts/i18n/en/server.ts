@@ -345,6 +345,10 @@ export const server = {
     button: "Pin to inkledger",
     buttonTip: "Pin this mail to an issue, a TODO or the pinboard",
   },
+  agent: {
+    keyNotFound: "Agent key not found",
+    badKey: "This agent key is not valid any more: link the server again in the inkledger app.",
+  },
   mails: {
     notFound: "Mail not found",
     badLink: "Not a link to open: paste the mail's Outlook link (https).",

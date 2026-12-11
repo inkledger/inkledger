@@ -43,6 +43,7 @@ import {
 import { hashPassword, temporaryPassword } from "../lib/password";
 import { erasedLabel } from "../lib/audit";
 import { eraseUser } from "../gdpr/erase";
+import { revokeAgentKeysOf } from "../agent/keys";
 import { assertFreeUsername, renameInput, renameValues, renameWrite } from "./auth";
 import { ssoEnforced } from "../sso/store";
 
@@ -373,7 +374,8 @@ export const usersRouter = createRouter({
     );
     if (done.length === 0) throw notAllowed();
     await signOutEverywhere(user.id);
-    // Links shared by whoever held the account stop too.
+    // Agent keys and links shared by whoever held the account stop too.
+    await revokeAgentKeysOf(user.id);
     await getDb().update(settings).set({ shareLinkGeneration: sql`${settings.shareLinkGeneration} + 1` }).where(eq(settings.userId, user.id));
     ctx.audit.set({ target: userTarget(user), after: { username: user.username } });
     return { password };

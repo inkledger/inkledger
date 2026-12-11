@@ -320,6 +320,7 @@ async function seedFor(userId: number, who: "ann" | "bob") {
   const client = (await one<{ id: number }>("INSERT INTO clients (user_id, name, created_at) VALUES (?, ?, 1) RETURNING id", userId, mark + n)).id;
   await q("INSERT INTO client_containers (client_id, container_id) VALUES (?, ?)", client, container);
   const query = (await one<{ id: number }>("INSERT INTO saved_queries (user_id, name, query, created_at) VALUES (?, ?, ?, 1) RETURNING id", userId, mark + n, mark)).id;
+  const agentKey = (await one<{ id: number }>("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, ?, 1) RETURNING id", userId, who + "-hash-" + n, mark + n)).id;
   const outbox = (await one<{ id: number }>("INSERT INTO outbox (user_id, connection_id, kind, issue_key, jira_worklog_id, comment, attempts, created_at) VALUES (?, ?, 'delete', ?, ?, ?, 3, 1) RETURNING id", userId, conn, key, worklogRemote, mark)).id;
   const notification = (await one<{ id: number }>("INSERT INTO notifications (user_id, connection_id, kind, issue_key, detail, dedupe, created_at) VALUES (?, ?, 'assigned', ?, ?, ?, 1) RETURNING id", userId, conn, key, mark, "n" + n)).id;
   const planned = (
@@ -365,7 +366,7 @@ async function seedFor(userId: number, who: "ann" | "bob") {
     JSON.stringify(plan),
   );
   const analysisRun = (await one<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, created_at) VALUES ('jira', ?, ?, ?, ?, ?, ?, ?, 'manual', 'simulator', 'queued', 1, 3) RETURNING id", "https://" + host, remoteId, key, mark, P, userId, conn)).id;
-  return { ...chat, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
+  return { ...chat, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, agentKey, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
 }
 type Ann = Awaited<ReturnType<typeof seedFor>>;
 
@@ -740,6 +741,7 @@ const CASES: Case[] = [
   { proc: "mails.checkGone", fields: ["id"], call: (c, a) => c.mails.checkGone({ id: a.mail }) },
   { proc: "mails.update", fields: ["id"], call: (c, a) => c.mails.update({ id: a.mail, subject: "mine" }) },
   { proc: "mails.remove", fields: ["id"], call: (c, a) => c.mails.remove({ id: a.mail }) },
+  { proc: "agentKeys.revoke", fields: ["id"], call: (c, a) => c.agentKeys.revoke({ id: a.agentKey }) },
   {
     proc: "mails.save",
     fields: ["exchangeId"],

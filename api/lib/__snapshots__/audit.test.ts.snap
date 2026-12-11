@@ -9,6 +9,24 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentKeys.create": {
+    "kept": [
+      "label",
+    ],
+    "redacted": 17,
+  },
+  "agentKeys.revoke": {
+    "kept": [
+      "label",
+    ],
+    "redacted": 17,
+  },
+  "agentKeys.revokeSelf": {
+    "kept": [
+      "label",
+    ],
+    "redacted": 17,
+  },
   "ai.admin.setBudgets": {
     "kept": [
       "orgUnitsMonth",

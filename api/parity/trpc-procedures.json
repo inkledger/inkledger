@@ -1,5 +1,17 @@
 [
   {
+    "path": "agentKeys.create",
+    "type": "mutation"
+  },
+  {
+    "path": "agentKeys.list",
+    "type": "query"
+  },
+  {
+    "path": "agentKeys.revoke",
+    "type": "mutation"
+  },
+  {
     "path": "ai.admin.get",
     "type": "query"
   },

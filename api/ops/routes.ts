@@ -83,6 +83,7 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
   // Single sign-on and SCIM: limited before they exist, so they never come unlimited.
   app.use("/api/sso/*", limitRoute(() => limiters().sso, addressOf));
   app.use("/scim/*", limitRoute(() => limiters().scim, (c) => bearerKey(c) ?? addressOf(c)));
+  app.use("/api/agent/*", limitRoute(() => limiters().agent, (c) => bearerKey(c) ?? addressOf(c)));
 
   setGauges({
     pool: poolStats,
