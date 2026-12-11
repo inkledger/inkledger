@@ -76,7 +76,8 @@
   --animate-accordion-down: accordion-down 0.2s ease-out;
   --animate-accordion-up: accordion-up 0.2s ease-out;
   /* backwards, never both: a fill held after the end keeps a transform, a composited layer over
-     the whole page, and macOS WebKit (the native app) then stops wheel-scrolling the scrollers in it. */
+     the whole page, and macOS WebKit (the native app) then stops wheel-scrolling the scrollers in it.
+     Its element takes contain: layout instead (AppLayout), the containing block the transform gave. */
   --animate-page-in: page-in 260ms cubic-bezier(.2,.8,.2,1) backwards;
   --animate-shimmer: shimmer 1.6s linear infinite;
   @keyframes accordion-down {
@@ -1188,6 +1189,9 @@ html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
     .stagger > * {
       /* backwards: the delay shows the start, nothing is held after the end (see --animate-page-in). */
       animation: stagger-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+      /* What the held transform gave and the page is laid out for: the box positioned children
+         take as theirs, before and after the entry alike (contain, not a transform: no layer). */
+      contain: layout;
     }
     .stagger > *:nth-child(2) {
       animation-delay: 30ms;

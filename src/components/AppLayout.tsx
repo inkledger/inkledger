@@ -858,7 +858,7 @@ export function AppLayout() {
                   <div
                     key={pageKey}
                     data-page-layer
-                    className="isolate motion-safe:animate-page-in lg:has-[[data-fill-page]]:flex lg:has-[[data-fill-page]]:min-h-0 lg:has-[[data-fill-page]]:flex-1 lg:has-[[data-fill-page]]:flex-col"
+                    className="isolate motion-safe:animate-page-in motion-safe:[contain:layout] lg:has-[[data-fill-page]]:flex lg:has-[[data-fill-page]]:min-h-0 lg:has-[[data-fill-page]]:flex-1 lg:has-[[data-fill-page]]:flex-col"
                   >
                     <Outlet />
                   </div>
