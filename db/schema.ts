@@ -1405,6 +1405,31 @@ export const mailAddinKeys = pgTable(
 );
 export type MarkdownNoteVersion = typeof markdownNoteVersions.$inferSelect;
 
+/**
+ * A read-only key an agent reads the user's issues with (api/agent): the native app keeps it
+ * in the Keychain, one per server it links. Only its hash is kept; revoked, it stays listed.
+ */
+export const agentKeys = pgTable(
+  "agent_keys",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** sha256 of the key: the key itself is shown once */
+    keyHash: text("key_hash").notNull(),
+    /** Who holds it ("inkledger app · <origin>"): a new key with the same label replaces the old one. */
+    label: text("label").notNull(),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    lastUsedAt: ms("last_used_at"),
+    revokedAt: ms("revoked_at"),
+  },
+  (t) => [uniqueIndex("uq_agent_keys_hash").on(t.keyHash), index("idx_agent_keys_user").on(t.userId)],
+);
+export type AgentKey = typeof agentKeys.$inferSelect;
+
 export const pinboards = pgTable(
   "pinboards",
   {
