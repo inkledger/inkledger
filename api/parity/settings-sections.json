@@ -103,6 +103,12 @@
       "permission": null
     },
     {
+      "id": "agents",
+      "nativeOnly": false,
+      "desktopOnly": false,
+      "permission": null
+    },
+    {
       "id": "links",
       "nativeOnly": false,
       "desktopOnly": false,

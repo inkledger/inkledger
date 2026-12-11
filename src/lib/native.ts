@@ -255,6 +255,31 @@ export type AiLocalCall = { tool: string; root: string; path: string; ok: boolea
 /** What the app tells the page while a run goes on (its calls so far, the newest one; older builds: none) and when it ends (only this server's). */
 export type AiLocalEvent = { origin: string; runId: number; calls: number; last?: AiLocalCall | null };
 
+/** Whether this app can hand this server's issues to a coding agent (macOS), and whether it does. */
+export type AgentLink = { supported: boolean; linked: boolean };
+
+export async function agentLinkStatus(): Promise<AgentLink | undefined> {
+  return invokeNative<AgentLink>("agent_link_status");
+}
+
+/**
+ * Asks the user in a native dialog to let coding agents on this computer read this server's
+ * issues: the label the key is made with when they say yes (this computer's name), null if not.
+ */
+export async function agentLinkConfirm(): Promise<string | null | undefined> {
+  return invokeNative<string | null>("agent_link_confirm");
+}
+
+/** Keeps the key just made for this server in the Keychain (only right after agentLinkConfirm). */
+export async function agentLinkStore(key: string): Promise<void> {
+  await invokeNative("agent_link_store", { key });
+}
+
+/** Unlinks this server: its key revokes itself on the server and leaves the Keychain. */
+export async function agentUnlink(): Promise<void> {
+  await invokeNative("agent_unlink");
+}
+
 export async function aiLocalDetect(): Promise<AiLocalStatus | undefined> {
   return invokeNative<AiLocalStatus>("ai_local_detect");
 }

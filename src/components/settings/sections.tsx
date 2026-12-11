@@ -26,6 +26,7 @@ import {
   ScrollText,
   KeyRound,
   Sparkles,
+  Bot,
   type LucideIcon,
 } from "lucide-react";
 import { CalendarClock } from "@/components/app/icons";
@@ -59,6 +60,7 @@ import { ServersSection } from "@/components/settings/sections/Servers";
 import { DevicesSection } from "@/components/settings/sections/Devices";
 import { LinksSection } from "@/components/settings/sections/Links";
 import { OutlookSection } from "@/components/settings/sections/Outlook";
+import { AgentAccessSection } from "@/components/settings/sections/AgentAccess";
 import { NetworkSection } from "@/components/settings/sections/Network";
 import { BackupSection } from "@/components/settings/sections/Backup";
 import { AuditSection } from "@/components/settings/sections/Audit";
@@ -320,6 +322,20 @@ export const CATEGORIES: SettingsCategory[] = [
       const a = trpc.mails.account.useQuery(undefined, { staleTime: 60_000 }).data;
       if (!a) return null;
       return a.account ? t("settings.categories.outlook.signedIn", { account: a.account.account }) : t("settings.categories.outlook.off");
+    },
+  },
+  {
+    id: "agents",
+    get label() { return t("settings.categories.agents.label"); },
+    get description() { return t("settings.categories.agents.description"); },
+    icon: Bot,
+    get keywords() { return t("settings.categories.agents.keywords"); },
+    Content: AgentAccessSection,
+    Summary: function AgentsSummary() {
+      const keys = trpc.agentKeys.list.useQuery(undefined, { staleTime: 60_000 }).data;
+      if (!keys) return null;
+      const live = keys.filter((k) => !k.revokedAt).length;
+      return live ? t("settings.categories.agents.linked", { count: live }) : t("settings.categories.agents.off");
     },
   },
   {
