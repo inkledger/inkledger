@@ -86,6 +86,9 @@ async function job(name, steps) {
 const sh = (step, script, env) => ["bash", ["-euo", "pipefail", "-c", script], { env }];
 
 /** Playwright's own Linux image, the version this repo pins: CI's system for the browser tests. */
+// As on GitHub's runners: the Node of its jobs (ci.yml), not the image's own, and a compiler (make,
+// g++) for a native module with no prebuilt binary to fetch (better-sqlite3 13.2.0 has none for Linux).
+const CI_NODE = () => readFileSync(join(work, ".github/workflows/ci.yml"), "utf8").match(/node-version: (\d+)/)?.[1] ?? "24";
 const LINUX_IMAGE = () => `mcr.microsoft.com/playwright:v${JSON.parse(readFileSync(join(work, "node_modules/playwright-core/package.json"), "utf8")).version}-noble`;
 
 /**
@@ -107,7 +110,7 @@ async function linuxShards(shards, env) {
 docker network create ${net} >/dev/null
 docker run -d --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
 until docker exec ${pg} pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
-docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >/dev/null 2>&1 && pnpm install --frozen-lockfile >/dev/null && { ${each} wait; }'
+docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && { apt-get update -qq && apt-get install -y -qq make g++ && npm i -g n && n -q ${CI_NODE()} && hash -r && node -v; } > /logs/install.log 2>&1 && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >> /logs/install.log 2>&1 && pnpm install --frozen-lockfile >> /logs/install.log 2>&1 && { ${each} wait; }'
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
