@@ -63,6 +63,13 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
     }
   };
 
+  /** That many days ago at that local time: inside the 30 days the Gitea adapter reads back, whatever today is (a fixed date falls out of them). */
+  const daysAgo = (n: number, h: number, m: number) => {
+    const day = new Date();
+    day.setDate(day.getDate() - n);
+    return day.setHours(h, m, 0, 0);
+  };
+
   afterEach(async () => {
     loseAnswer = false;
     for (const w of await caller.worklogs.list({ issueKey: key })) await caller.worklogs.delete({ id: w.id });
@@ -107,7 +114,7 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
   });
 
   it("a lost create deleted while queued: only its own entry goes, the twin logged by hand stays", async () => {
-    const at = Date.parse("2026-11-11T14:00:00+01:00");
+    const at = daysAgo(8, 14, 0);
     const twin = sim.time(sim.issues[0], { seconds: 900, created: at });
     const made = await lost(at, 900, "review");
     expect(there(at)).toHaveLength(2);
@@ -119,7 +126,7 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
   });
 
   it("an edit whose new entry landed with its answer lost: taken at the replay, the old one goes, the time once", async () => {
-    const at = Date.parse("2026-11-12T10:00:00+01:00");
+    const at = daysAgo(9, 10, 0);
     const made = await caller.worklogs.create({ issueKey: key, seconds: 1200, started: new Date(at).toISOString(), comment: "pairing" });
     const first = (await sinkOf(made.id))?.remote_id;
     expect(first).toMatch(/^\d+$/);
@@ -136,7 +143,7 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
     expect(await sinkOf(made.id)).toEqual({ remote_id: String(landed.id), state: "synced" });
   });
   it("a lost create read back by a sync before its replay is linked to its own entry, the twin read back beside it", async () => {
-    const at = Date.parse("2026-11-13T11:00:00+01:00");
+    const at = daysAgo(10, 11, 0);
     const twin = sim.time(sim.issues[0], { seconds: 2400, created: at });
     const made = await lost(at, 2400, "design");
     const [, ours] = there(at);
@@ -152,7 +159,7 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
   });
 
   it("a lost create deleted while queued, its delete held during a sync: only its own entry is kept out of reads, then deleted", async () => {
-    const at = Date.parse("2026-11-14T16:00:00+01:00");
+    const at = daysAgo(11, 16, 0);
     const twin = sim.time(sim.issues[0], { seconds: 300, created: at });
     const made = await lost(at, 300, "call");
     await caller.worklogs.delete({ id: made.id });
@@ -165,7 +172,7 @@ describe("gitea: a write whose answer was lost, beside a twin logged by hand", (
   });
 
   it("the comment stays here through syncs and edits: Gitea keeps none, and is never sent one", async () => {
-    const at = Date.parse("2026-11-16T09:30:00+01:00");
+    const at = daysAgo(12, 9, 30);
     const made = await caller.worklogs.create({ issueKey: key, seconds: 1800, started: new Date(at).toISOString(), comment: "standup notes" });
     expect(made.comment).toBe("standup notes");
     await caller.issues.syncConnection({ id: connId });
