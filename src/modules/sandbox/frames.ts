@@ -26,6 +26,7 @@ import { sidebar } from "@/hooks/useSidebar";
 import { createRateBuckets, createRpcPeer, RPC_VERSION, type HostMessage, type RateBuckets, type RpcPeer } from "./rpc";
 import { budgetOf, markStopped, watchFrame } from "./watchdog";
 import { createFrameBudget } from "./budget";
+import { createPaintClip } from "./paintClip";
 import { moduleSessions } from "./session";
 import { pageFocusBadge } from "./focusBadge";
 
@@ -46,6 +47,12 @@ const FIT_MAX_PX = 2000;
 const ROOM: Partial<Record<ViewSlot, { top: number; right: number; bottom: number; left: number }>> = {
   "mobile-dock": { top: 16, right: 8, bottom: 16, left: 16 },
 };
+
+/**
+ * Views drawn over the page (pointer-events: none over its content): each keeps its frame to where it
+ * paints (paintClip), or WebKit on macOS gives every wheel over the frame to it and the page never scrolls.
+ */
+const OVER_PAGE_SLOTS: readonly ViewSlot[] = ["page-overlay", "dashboard-overlay", "dashboard-perch", "panel-edge"];
 
 const budget = createFrameBudget();
 /** Each frame's peer, with its frame's window as last read (see openFrame). */
@@ -329,6 +336,8 @@ function openFrame(
       clipPath: `inset(${room.top}px ${room.right}px ${room.bottom}px ${room.left}px)`,
     });
   }
+  const over = role === "view" && OVER_PAGE_SLOTS.includes(slot);
+  const paintClip = over ? createPaintClip(clip => (iframe.style.clipPath = clip)) : null;
   // Its content's height, once a frame at most (no 150 px default).
   let sizeFrame = 0;
   let sizeNext = 0;
@@ -409,7 +418,7 @@ function openFrame(
       }
       const transfer = ready(peer);
       peer.send(
-        { v: RPC_VERSION, t: "init", role, moduleId: entry.id, slot: role === "view" ? slot : null, locale: locale(), capabilities: entry.capabilities, catalog: SURFACES, fit, ...(room ? { room } : {}) },
+        { v: RPC_VERSION, t: "init", role, moduleId: entry.id, slot: role === "view" ? slot : null, locale: locale(), capabilities: entry.capabilities, catalog: SURFACES, fit, ...(room ? { room } : {}), ...(over ? { over } : {}) },
         transfer,
       );
     },
@@ -424,6 +433,7 @@ function openFrame(
     },
     onUnmounted: () => onUnmounted?.(),
     onSize: resize,
+    onPaint: area => paintClip?.paint(area),
     settle: g => own?.settle(g) ?? null,
     onBeat: busy => watch?.beat(busy),
     onFlood: () => watch?.flood(),
@@ -478,6 +488,7 @@ function openFrame(
         onUnmounted = null;
         removePeer();
         own?.close();
+        paintClip?.dispose();
         served.dispose();
         caps.dispose();
         disposeApi();

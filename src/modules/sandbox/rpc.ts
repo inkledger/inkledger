@@ -27,6 +27,7 @@ const FLOOD_MESSAGES = [200, 400] as const;
 const FLOOD_BYTES = [8 * 1024 * 1024, 16 * 1024 * 1024] as const;
 
 const v = z.literal(RPC_VERSION);
+const px = z.number().min(0).max(100_000);
 /** Frame → host. */
 export const frameMessageSchema = z.discriminatedUnion("t", [
   z.object({ v, t: z.literal("ready") }).strict(),
@@ -35,6 +36,8 @@ export const frameMessageSchema = z.discriminatedUnion("t", [
   z.object({ v, t: z.literal("unmounted") }).strict(),
   // A slot sized by its content: the height (CSS px) of what the view holds.
   z.object({ v, t: z.literal("size"), h: z.number().min(0).max(100_000) }).strict(),
+  // Drawn over the page: the part of its frame (left, top, right, bottom, CSS px) where it shows something, null for none.
+  z.object({ v, t: z.literal("paint"), r: z.tuple([px, px, px, px]).nullable() }).strict(),
   // Twice a second, with the frame's own long-task time since the last one (the watchdog's).
   z.object({ v, t: z.literal("beat"), busy: z.number().min(0).max(60_000) }).strict(),
   z.object({ v, t: z.literal("failed"), reason: z.string().max(500) }).strict(),
@@ -67,6 +70,8 @@ export type HostMessage =
       fit: boolean;
       /** Room (CSS px) the frame has past its box on each side, e.g. for a shadow: the module's box keeps the slot's size. */
       room?: { top: number; right: number; bottom: number; left: number };
+      /** Drawn over the page: the view tells where it shows something (its frame is kept to that). */
+      over?: boolean;
     }
   | { v: typeof RPC_VERSION; t: "res"; id: number; ok: true; value: unknown }
   | { v: typeof RPC_VERSION; t: "res"; id: number; ok: false; error: string }
@@ -220,6 +225,7 @@ export type RpcPeerOptions = {
   onMounted?(): void;
   onUnmounted?(): void;
   onSize?(height: number): void;
+  onPaint?(area: readonly [number, number, number, number] | null): void;
   onBeat?(busyMs: number): void;
   onFailed?(reason: string): void;
   /** A message dropped: the frame sends more than the page may read (it is told once a message). */
@@ -306,6 +312,7 @@ export function createRpcPeer(o: RpcPeerOptions) {
     else if (msg.t === "mounted") o.onMounted?.();
     else if (msg.t === "unmounted") o.onUnmounted?.();
     else if (msg.t === "size") o.onSize?.(msg.h);
+    else if (msg.t === "paint") o.onPaint?.(msg.r);
     else if (msg.t === "beat") o.onBeat?.(msg.busy);
     else if (msg.t === "failed") o.onFailed?.(msg.reason);
     else {

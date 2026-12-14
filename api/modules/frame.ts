@@ -236,6 +236,60 @@ const views = (fn) => {
 
 // A slot sized by its content (settings, sidebar): the height of what the box holds (a scroller
 // filling it counts its scrolled content), told the host on each change, never the same twice.
+// Drawn over the page (the page overlay, the Dashboard's overlay and perch, the panel's edge): where it
+// shows something, told the host, which keeps its frame to that much of the window. WebKit on macOS gives
+// the wheel to a frame under the pointer whatever its pointer-events: under the rest of the frame the page
+// would never scroll. What paints: media (a canvas, a picture), text, a fill, a border, a shadow; inside an
+// svg the svg counts. Over PAINT_MAX_ELEMENTS elements it says the whole window (never cut what it draws,
+// and never a measure that costs a frame: it runs every frame while an animation does).
+const PAINT_MAX_ELEMENTS = 300;
+const MEDIA = new Set(["CANVAS", "IMG", "svg", "SVG", "VIDEO", "PICTURE", "IFRAME", "OBJECT", "EMBED"]);
+// Its alpha 0 (rgba(…, 0), rgb(… / 0), transparent): no fill.
+const clearColour = (c) => {
+  if (!c || c === "transparent") return true;
+  const inner = c.slice(c.indexOf("(") + 1, c.lastIndexOf(")"));
+  const alpha = inner.includes("/") ? inner.slice(inner.lastIndexOf("/") + 1) : inner.split(",").length === 4 ? inner.split(",")[3] : null;
+  return alpha !== null && parseFloat(alpha) === 0;
+};
+const paints = (el, s) => {
+  if (MEDIA.has(el.tagName)) return true;
+  if (!clearColour(s.backgroundColor) || s.backgroundImage !== "none" || s.boxShadow !== "none") return true;
+  if (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) return true;
+  if (parseFloat(s.borderTopWidth) + parseFloat(s.borderRightWidth) + parseFloat(s.borderBottomWidth) + parseFloat(s.borderLeftWidth) > 0) return true;
+  for (const n of Array.from(el.childNodes)) if (n.nodeType === 3 && n.textContent.trim()) return true;
+  for (const p of ["::before", "::after"]) { const c = getComputedStyle(el, p).content; if (c && c !== "none" && c !== "normal") return true; }
+  return false;
+};
+const paintedArea = () => {
+  let last = "", queued = false;
+  const measure = () => {
+    queued = false;
+    const all = document.body.getElementsByTagName("*");
+    const W = innerWidth, H = innerHeight;
+    let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    if (all.length > PAINT_MAX_ELEMENTS) { l = 0; t = 0; r = W; b = H; }
+    else for (const el of Array.from(all)) {
+      if (el.parentElement && el.parentElement.closest("svg")) continue;
+      const s = getComputedStyle(el);
+      if (s.display === "none" || s.visibility === "hidden" || s.visibility === "collapse" || Number(s.opacity) === 0) continue;
+      const k = el.getBoundingClientRect();
+      if (k.width <= 0 || k.height <= 0 || !paints(el, s)) continue;
+      l = Math.min(l, k.left); t = Math.min(t, k.top); r = Math.max(r, k.right); b = Math.max(b, k.bottom);
+    }
+    l = Math.max(0, Math.floor(l)); t = Math.max(0, Math.floor(t)); r = Math.min(W, Math.ceil(r)); b = Math.min(H, Math.ceil(b));
+    const area = r > l && b > t ? [l, t, r, b] : null;
+    const key = String(area);
+    if (key !== last) { last = key; send({ t: "paint", r: area }); }
+    // Moved by an animation (no mutation says so): again next frame while one runs.
+    if (document.getAnimations && document.getAnimations().some((a) => a.playState === "running")) queue(16);
+  };
+  // A timer, not a frame: a frame clipped down to a pixel may get no animation frames.
+  const queue = (ms) => { if (!queued) { queued = true; setTimeout(measure, ms || 0); } };
+  if (typeof MutationObserver === "function") new MutationObserver(() => queue()).observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+  addEventListener("resize", () => queue());
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => queue(), quiet);
+  queue();
+};
 const fitHeight = (box) => {
   let last = -1, queued = false;
   const tell = () => {
@@ -445,6 +499,7 @@ async function start(init, port) {
       const off = mount(box, host);
       if (typeof off === "function") unmount = off;
       if (init.fit) fitHeight(box);
+      if (init.over) paintedArea();
     }
     send({ t: "mounted" });
   } catch (e) {

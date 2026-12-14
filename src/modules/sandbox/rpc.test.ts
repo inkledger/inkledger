@@ -160,6 +160,20 @@ describe("framed module messages", () => {
     expect(p.receive({ source: frame, origin: "null", data: "ready" })).toEqual({ ok: false, why: "schema" });
   });
 
+  it("a view drawn over the page tells where it paints: four px or nothing, nothing else", () => {
+    const painted: unknown[] = [];
+    const p = createRpcPeer({ source: () => frame, post: () => {}, capabilities: [], methods: {}, buckets: createRateBuckets(), onPaint: a => painted.push(a) });
+    const paint = (r: unknown) => p.receive({ source: frame, origin: "null", data: { v: 1, t: "paint", r } });
+    expect(paint([10, 20, 110, 220])).toEqual({ ok: true });
+    expect(paint(null)).toEqual({ ok: true });
+    expect(painted).toEqual([[10, 20, 110, 220], null]);
+    expect(paint([10, 20, 110])).toEqual({ ok: false, why: "schema" });
+    expect(paint([-1, 0, 10, 10])).toEqual({ ok: false, why: "schema" });
+    expect(paint([0, 0, 10, 1e9])).toEqual({ ok: false, why: "schema" });
+    expect(paint("all")).toEqual({ ok: false, why: "schema" });
+    expect(painted).toHaveLength(2);
+  });
+
   it("answers an unknown method with an error, including the object's own keys", async () => {
     const { call, sent } = peer();
     expect(call("nope", [], 3)).toEqual({ ok: false, why: "unknown-method" });

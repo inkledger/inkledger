@@ -219,7 +219,8 @@ export const stoppedModules = {
 // ---- The page's watchdog: the ladder over real frames ----
 
 type Pause = "offscreen" | "hidden" | "ladder";
-type Watched = { moduleId: string; iframe: HTMLIFrameElement; frame: LadderFrame; pauses: Set<Pause> };
+/** `seen`: what is watched for being on screen (the frame's box, see watchFrame). */
+type Watched = { moduleId: string; iframe: HTMLIFrameElement; seen: Element; frame: LadderFrame; pauses: Set<Pause> };
 
 const watched = new Set<Watched>();
 const budgets = new Map<string, Set<(b: BudgetLevel) => void>>();
@@ -289,7 +290,7 @@ function start() {
     seen = new IntersectionObserver(
       entries => {
         for (const e of entries) {
-          const w = [...watched].find(x => x.iframe === e.target);
+          const w = [...watched].find(x => x.seen === e.target);
           if (!w) continue;
           if (e.isIntersecting) w.pauses.delete("offscreen");
           else w.pauses.add("offscreen");
@@ -337,7 +338,9 @@ export function watchFrame(moduleId: string, iframe: HTMLIFrameElement, role: "v
   if (watched.size === 0) start();
   const l = theLadder();
   killers.set(moduleId, kill);
-  const w: Watched = { moduleId, iframe, frame: l.frame(moduleId, role), pauses: new Set() };
+  // Its box, not the frame: a frame drawn over the page is clipped to what it paints (paintClip.ts), and
+  // an intersection counts the clip (a frame painting above the window would be paused, never to show again).
+  const w: Watched = { moduleId, iframe, seen: iframe.parentElement ?? iframe, frame: l.frame(moduleId, role), pauses: new Set() };
   watched.add(w);
   iframe.dataset.watch = l.step(moduleId);
   if (l.step(moduleId) === "paused") w.pauses.add("ladder");
@@ -346,14 +349,14 @@ export function watchFrame(moduleId: string, iframe: HTMLIFrameElement, role: "v
     w.frame.suspend(true);
   }
   apply(w);
-  if (role === "view") seen?.observe(iframe);
+  if (role === "view") seen?.observe(w.seen);
   return {
     beat: (busyMs: number) => w.frame.beat(busyMs),
     flood: () => w.frame.flood(),
     hostWork: (ms: number) => w.frame.hostWork(ms),
     dispose() {
       if (!watched.delete(w)) return;
-      seen?.unobserve(iframe);
+      seen?.unobserve(w.seen);
       w.frame.dispose();
       if (watched.size === 0) stop();
     },
