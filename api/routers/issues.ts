@@ -708,6 +708,10 @@ export const issuesRouter = createRouter({
           author: c.author.name || "—",
           // Me on this issue's connection.
           isMine: c.author.remoteId === conn.remoteAccountId,
+          // Mine, and the tracker lets its author change it.
+          editable: c.author.remoteId === conn.remoteAccountId && !!b.comments!.edit,
+          // The text to edit: as the tracker keeps it (Jira Server's wiki markup, written back as is), else its text.
+          source: (c.body.kind === "text" ? c.body.text : c.body.preview).trimEnd(),
           body: textOf(c.body),
           doc: toRichDoc(c.body),
           created: new Date(c.createdAt ?? 0).toISOString(),
@@ -719,6 +723,17 @@ export const issuesRouter = createRouter({
   addComment: protectedProcedure
     .input(z.object({ ...onConnection, key: issueKeyInput, text: z.string().trim().min(1).max(10_000) }))
     .mutation(({ ctx, input }) => addIssueComment(ctx.user, input.key, input.text, input.connectionId)),
+
+  /** My comment's text replaced on its tracker. */
+  editComment: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, commentId: z.string().min(1).max(200), text: z.string().trim().min(1).max(10_000) }))
+    .mutation(async ({ ctx, input }) => {
+      const { b, ref, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!b.comments?.edit) throw cannotManage(conn.type);
+      const edited = await providerCall(() => b.comments!.edit!(callMeta(), ref, input.commentId, markdown(input.text)));
+      await markSeen(ctx.user.id, input.key, conn.id);
+      return { id: edited.comment?.id ?? input.commentId };
+    }),
 
   /** Attachment metadata; content is served by GET /api/attachments/:id/:kind. */
   attachments: protectedProcedure

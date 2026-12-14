@@ -745,6 +745,16 @@ export interface TrackerProvider<
       comment: RemoteComment | null;
       warnings: ConversionWarning[];
     }>;
+    /** When capabilities.comments.edit: the comment's text replaced (my own; the service refuses another's it won't let me change) */
+    edit?(
+      x: CallContext<T, O>,
+      ref: IssueRef,
+      commentId: string,
+      body: Markdown
+    ): Promise<{
+      comment: RemoteComment | null;
+      warnings: ConversionWarning[];
+    }>;
   };
 
   /** Present when capabilities.description: the issue's body as its service keeps it (null: it has none). */
@@ -1055,7 +1065,7 @@ export type TrackerShape = {
     activities?: Op;
   };
   timeCounter?: { read?: Op; increment?: Op; decrement?: Op };
-  comments?: { list: Op; add?: Op };
+  comments?: { list: Op; add?: Op; edit?: Op };
   description?: Op;
   containers?: Op;
   containerFeed?: Op;

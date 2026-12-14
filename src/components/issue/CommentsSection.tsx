@@ -5,7 +5,7 @@ import { firstLine } from "@/lib/todoDay";
 import { toastError, errorText } from "@/lib/errorText";
 import { useState } from "react";
 import { surface } from "@/components/app/surface";
-import { Send } from "lucide-react";
+import { Pencil, Send } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { initials, relativeTime } from "@/lib/initials";
 import { ProjectAvatar } from "@/components/app/ProjectAvatar";
@@ -65,6 +65,19 @@ export function CommentsSection({
   });
   const submit = () => {
     if (text.trim() && !add.isPending) add.mutate({ ...where, text });
+  };
+  // My comment being changed, in place: its id and the text so far.
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const change = trpc.issues.editComment.useMutation({
+    onSuccess: () => {
+      setEditing(null);
+      toast.success(t("views.issue.comments.saved", { provider }));
+      void utils.issues.comments.invalidate({ key: issueKey });
+    },
+    onError: e => toastError(e),
+  });
+  const save = () => {
+    if (editing && editing.text.trim() && !change.isPending) change.mutate({ ...where, commentId: editing.id, text: editing.text });
   };
   const modifier = PALETTE_SHORTCUT.startsWith("⌘") ? "⌘" : "Ctrl";
 
@@ -149,17 +162,72 @@ export function CommentsSection({
                       {relativeTime(created, now)}
                       {c.edited && t("views.issue.comments.edited")}
                     </time>
-                    {connectionId && <span className="ml-auto" />}
+                    {(connectionId || c.editable) && <span className="ml-auto" />}
+                    {c.editable && editing?.id !== c.id && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7"
+                        aria-label={t("views.issue.comments.editLabel")}
+                        title={t("views.issue.comments.editLabel")}
+                        onClick={() => setEditing({ id: c.id, text: c.source })}
+                      >
+                        <Pencil className="h-4 w-4" />
+                        {t("views.issue.comments.edit")}
+                      </Button>
+                    )}
                     {connectionId && <DiscussButton issueKey={issueKey} connectionId={connectionId} comment={{ id: c.id, author: c.author, created: c.created, text: c.body }} />}
                     <MakeTodoButton
-                      className={cn("h-7", !connectionId && "ml-auto")}
+                      className={cn("h-7", !connectionId && !c.editable && "ml-auto")}
                       label={t("views.todos.fromCommentLabel")}
                       count={todosOf(c.id)}
                       initial={firstLine(c.body)}
                       link={{ issueKey, connectionId: connectionId ?? undefined, commentId: c.id, commentExcerpt: firstLine(c.body, 280) }}
                     />
                   </div>
-                  <RichText doc={c.doc} images={images} connectionId={connectionId} />
+                  {editing?.id === c.id ? (
+                    <form
+                      className="mt-2 grid gap-2"
+                      onSubmit={e => {
+                        e.preventDefault();
+                        save();
+                      }}
+                    >
+                      <label htmlFor={`${inputId}-edit-${c.id}`} className="sr-only">
+                        {t("views.issue.comments.editField")}
+                      </label>
+                      <Textarea
+                        id={`${inputId}-edit-${c.id}`}
+                        autoFocus
+                        rows={Math.min(12, Math.max(3, editing.text.split("\n").length + 1))}
+                        value={editing.text}
+                        onChange={e => setEditing({ id: c.id, text: e.target.value })}
+                        onKeyDown={e => {
+                          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                            e.preventDefault();
+                            save();
+                          } else if (e.key === "Escape" && !change.isPending) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditing(null);
+                          }
+                        }}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-caption text-muted-foreground">{t("views.issue.comments.editHint", { modifier })}</span>
+                        <div className="flex gap-2">
+                          <Button type="button" variant="ghost" size="sm" disabled={change.isPending} onClick={() => setEditing(null)}>
+                            {t("common.cancel")}
+                          </Button>
+                          <Button type="submit" size="sm" disabled={!editing.text.trim() || editing.text === c.source || change.isPending}>
+                            {change.isPending ? t("common.saving") : t("common.save")}
+                          </Button>
+                        </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <RichText doc={c.doc} images={images} connectionId={connectionId} />
+                  )}
                 </div>
               </li>
             );

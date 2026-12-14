@@ -19,7 +19,7 @@ type Issue = {
   components?: string[];
   updated: string;
   watchers: Set<string>;
-  comments: { id: string; body: unknown; created: string; author: string }[];
+  comments: { id: string; body: unknown; created: string; updated?: string; author: string }[];
   /** Its level: an epic (1), a standard issue (0, the default) or a sub-task (-1) */
   level?: 1 | 0 | -1;
   /** The key of the issue holding it: its epic, or a sub-task's parent */
@@ -303,6 +303,13 @@ export function jiraSimulator(
       const c = { id: String(++seq), body: body.body, created: new Date(tick()).toISOString(), author: me };
       i.comments.push(c);
       return json({ ...c, author: { accountId: me, displayName: me } }, 201);
+    }
+    if ((m = /^\/issue\/([^/]+)\/comment\/([^/]+)$/.exec(path)) && method === "PUT") {
+      const c = issues.get(decodeURIComponent(m[1]))?.comments.find((x) => x.id === decodeURIComponent(m![2]));
+      if (!c) return json({ errorMessages: ["Comment does not exist"] }, 404);
+      if (c.author !== me) return json({ errorMessages: ["You do not have permission to edit this comment"] }, 403);
+      Object.assign(c, { body: body.body, updated: new Date(tick()).toISOString() });
+      return json({ ...c, author: { accountId: me, displayName: me } });
     }
     if ((m = /^\/issue\/([^/]+)\/watchers$/.exec(path))) {
       const i = issues.get(decodeURIComponent(m[1]));

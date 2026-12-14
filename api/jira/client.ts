@@ -1121,6 +1121,14 @@ export async function addComment(creds: JiraCredentials, issueKey: string, text:
   });
 }
 
+/** The comment's text replaced (Jira lets its author, or who may edit all comments). */
+export async function editComment(creds: JiraCredentials, issueKey: string, commentId: string, text: string): Promise<JiraComment> {
+  return jiraFetch<JiraComment>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/comment/${encodeURIComponent(commentId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ body: encodeComment(creds, text) }),
+  });
+}
+
 // ---------- Attachments ----------
 
 export type JiraAttachment = {

@@ -277,6 +277,21 @@ export function trackerConformance<T extends TrackerType, O>(name: string, setup
       if (comment) expect((await b.comments.list(meta(), refOf(found.issue))).map((c) => c.id)).toContain(comment.id);
     });
 
+    it("edits its own comment when it says it can: the list gives the new text", async () => {
+      const { b, key, writable } = await bound();
+      if (!b.comments?.add || !b.comments.edit || !writable) return;
+      const found = await b.findIssue(meta(), { key });
+      if (found.kind !== "found") throw new Error("no issue");
+      const ref = refOf(found.issue);
+      const { comment } = await b.comments.add(meta(), ref, markdown("First words"), { idempotencyKey: "c-edit" });
+      if (!comment) return;
+      const { warnings } = await b.comments.edit(meta(), ref, comment.id, markdown("Second thoughts"));
+      for (const w of warnings) expect(w).not.toHaveProperty("serverDetail");
+      const after = (await b.comments.list(meta(), ref)).find((c) => c.id === comment.id);
+      const text = after && (after.body.kind === "text" ? after.body.text : after.body.preview);
+      expect(text).toContain("Second thoughts");
+    });
+
     it("stops when the caller cancels: a cancelled call fails as cancelled", async () => {
       const { b } = await bound();
       const ctl = new AbortController();

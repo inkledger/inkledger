@@ -140,6 +140,8 @@ export const commentsSchema = z.discriminatedUnion("mode", [
     writePreserves: uniqueArray(z.enum(MARKDOWN_FEATURES)),
     /** An idempotency key the service honours on add, or only inkledger's own de-duplication */
     idempotency: z.enum(["native", "local"]),
+    /** Its author may change a comment's text afterwards (absent: no) */
+    edit: z.boolean().optional(),
   }),
 ]);
 

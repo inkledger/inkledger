@@ -18,6 +18,7 @@ import {
   ISSUE_KEY_RE,
   JiraApiError,
   addComment,
+  editComment,
   addWorklog,
   deleteWorklog,
   doTransition,
@@ -65,7 +66,7 @@ export const jiraCapabilities: TrackerCapabilities = {
   searchText: true,
   query: "jql",
   // Cloud comments are ADF documents, Server ones wiki markup.
-  comments: { mode: "readWrite", formats: ["adf", "jira-wiki"], writePreserves: ["paragraph"], idempotency: "local" },
+  comments: { mode: "readWrite", formats: ["adf", "jira-wiki"], writePreserves: ["paragraph"], idempotency: "local", edit: true },
   description: true,
   containers: true,
   // A project's issues by JQL, on a simulator so far (verify: jira-container-feed)
@@ -596,6 +597,9 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     },
     async add(x, ref, body) {
       return { comment: toRemoteComment(await addComment(await credsOf(x), ref.key, body)), warnings: warningsFor(body) };
+    },
+    async edit(x, ref, id, body) {
+      return { comment: toRemoteComment(await editComment(await credsOf(x), ref.key, id, body)), warnings: warningsFor(body) };
     },
   },
 

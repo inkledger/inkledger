@@ -920,6 +920,10 @@
     "type": "mutation"
   },
   {
+    "path": "issues.editComment",
+    "type": "mutation"
+  },
+  {
     "path": "issues.favorites",
     "type": "query"
   },

@@ -35,6 +35,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
     });
   }
   if (url.includes("/issue/PRJ-1/comment") && method === "POST") return json({ id: "11", created: "x" }, 201);
+  if (url.endsWith("/issue/PRJ-1/comment/10") && method === "PUT") return json({ id: "10", created: "x", updated: "y" });
   if (url.includes("/issue/PRJ-1?fields=description")) {
     return json({
       fields: {
@@ -102,6 +103,17 @@ describe("Jira comments and attachments", () => {
     await caller.issues.addComment({ key: "PRJ-1", text: "New" });
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
     expect(JSON.parse(String((post?.[1] as RequestInit).body)).body.type).toBe("doc");
+  });
+
+  it("my comment is editable, and an edit replaces its text on Jira", async () => {
+    const [mine] = await caller.issues.comments({ key: "PRJ-1" });
+    expect(mine).toMatchObject({ editable: true, source: "Ciao" });
+    expect(await caller.issues.editComment({ key: "PRJ-1", commentId: "10", text: "Ciao a tutti" })).toEqual({ id: "10" });
+    const put = fetchMock.mock.calls.find(([, init]) => init?.method === "PUT");
+    expect(String(put?.[0])).toBe(`${SITE}/rest/api/3/issue/PRJ-1/comment/10`);
+    const sent = JSON.parse(String((put?.[1] as RequestInit).body)).body;
+    expect(sent.type).toBe("doc");
+    expect(JSON.stringify(sent)).toContain("Ciao a tutti");
   });
 
   it("returns the issue description as text", async () => {

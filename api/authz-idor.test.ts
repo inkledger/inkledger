@@ -408,6 +408,7 @@ const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number
   ["issues.description", (c, r) => c.issues.description(r)],
   ["issues.comments", (c, r) => c.issues.comments(r)],
   ["issues.addComment", (c, r) => c.issues.addComment({ ...r, text: "hi" })],
+  ["issues.editComment", (c, r) => c.issues.editComment({ ...r, commentId: "1", text: "hi" })],
   ["issues.attachments", (c, r) => c.issues.attachments(r)],
   ["issues.copyForAgent", (c, r) => c.issues.copyForAgent(r)],
   ["issues.analyzeCommand", (c, r) => c.issues.analyzeCommand(r)],

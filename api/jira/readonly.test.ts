@@ -25,6 +25,7 @@ describe("JIRA_READ_ONLY", () => {
     };
     await expect(client.getMyself(creds)).resolves.toMatchObject({ accountId: "a" });
     await expect(client.addComment(creds, "PRJ-1", "hello")).rejects.toThrow(/read-only/);
+    await expect(client.editComment(creds, "PRJ-1", "10", "hello")).rejects.toThrow(/read-only/);
     // the blocked call never reached the network
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

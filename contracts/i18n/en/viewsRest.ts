@@ -181,6 +181,11 @@ export const viewsRest = {
       empty: "No comments",
       you: "you",
       edited: " · edited",
+      edit: "Edit",
+      editLabel: "Edit your comment",
+      editField: "Your comment",
+      editHint: "{modifier} + Enter to save, Esc to cancel",
+      saved: "Comment updated on {provider}",
     },
     description: { empty: "No description on {provider}" },
     manage: {

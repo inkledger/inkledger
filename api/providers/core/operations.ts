@@ -17,7 +17,7 @@ export const TRACKER_GROUPS = {
   transitions: ["list", "apply"],
   worklogs: ["list", "get", "changed", "create", "update", "delete", "setDayTotal", "activities"],
   timeCounter: ["read", "increment", "decrement"],
-  comments: ["list", "add"],
+  comments: ["list", "add", "edit"],
   manage: ["assignable", "assign", "labelOptions", "setLabels", "create", "edit", "createTypes", "createFields"],
   people: ["search", "issuesOf"],
 } as const;

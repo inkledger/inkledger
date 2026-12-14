@@ -490,6 +490,11 @@ export const views: Shape<(typeof en)["views"]> = {
       empty: "Nessun commento",
       you: "tu",
       edited: " · modificato",
+      edit: "Modifica",
+      editLabel: "Modifica il tuo commento",
+      editField: "Il tuo commento",
+      editHint: "{modifier} + Invio per salvare, Esc per annullare",
+      saved: "Commento aggiornato su {provider}",
     },
     description: { empty: "Nessuna descrizione su {provider}" },
     manage: {

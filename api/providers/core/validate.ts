@@ -85,6 +85,7 @@ function trackerProblems(p: TrackerShape): Problems {
   const cm = group(out, "comments", p.comments, c.comments.mode !== "none");
   op(out, "comments.list", cm.list, c.comments.mode !== "none");
   op(out, "comments.add", cm.add, c.comments.mode === "readWrite");
+  op(out, "comments.edit", cm.edit, c.comments.mode === "readWrite" && c.comments.edit === true);
   op(out, "description", p.description, c.description);
   op(out, "containers", p.containers, c.containers);
   op(out, "containerFeed", p.containerFeed, c.containerFeed);
@@ -218,6 +219,7 @@ export function trackerProbeExceeds(d: TrackerCapabilities, probe: TrackerProbe)
       if (e.comments.mode === "readWrite" && d.comments.mode === "readWrite") {
         for (const f of e.comments.writePreserves) if (!d.comments.writePreserves.includes(f)) out.push(`comments.writePreserves[${f}]`);
         choice(out, "comments.idempotency", d.comments.idempotency, e.comments.idempotency, ["local"]);
+        if (e.comments.edit && !d.comments.edit) out.push("comments.edit");
       }
     }
   }

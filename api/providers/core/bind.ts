@@ -105,6 +105,17 @@ export type BoundTracker = {
       comment: RemoteComment | null;
       warnings: PublicConversionWarning[];
     }>;
+    edit?: (
+      m: CallMeta,
+      ...a: Parameters<
+        NonNullable<NonNullable<TrackerProvider["comments"]>["edit"]>
+      > extends [unknown, ...infer A]
+        ? A
+        : never
+    ) => Promise<{
+      comment: RemoteComment | null;
+      warnings: PublicConversionWarning[];
+    }>;
   };
 };
 
@@ -175,7 +186,7 @@ function checker<T extends TrackerType, O>(
 
 /** Server-only details never leave the binding (logged with the call's correlation id). */
 function scrub(name: string, r: unknown, m: CallMeta): unknown {
-  if (name !== "comments.add") return r;
+  if (name !== "comments.add" && name !== "comments.edit") return r;
   const out = r as {
     comment: RemoteComment | null;
     warnings: ConversionWarning[];
