@@ -1174,8 +1174,16 @@ mod tests {
         let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
         let owned = |q: Vec<(&str, String)>| q.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<Vec<_>>();
         assert_eq!(
-            owned(answers_query(&json!({ "key": "APP-1", "connectionId": 3, "since": "2026-11-02T09:00:00Z", "sinceMyLastPlan": true })).unwrap()),
-            owned(vec![("key", "APP-1".into()), ("connection", "3".into()), ("since", "2026-11-02T09:00:00Z".into()), ("sinceMyLastPlan", "1".into())])
+            owned(
+                answers_query(&json!({ "key": "APP-1", "connectionId": 3, "since": "2026-11-02T09:00:00Z", "sinceMyLastPlan": true }))
+                    .unwrap()
+            ),
+            owned(vec![
+                ("key", "APP-1".into()),
+                ("connection", "3".into()),
+                ("since", "2026-11-02T09:00:00Z".into()),
+                ("sinceMyLastPlan", "1".into())
+            ])
         );
         assert_eq!(owned(answers_query(&json!({ "id": id, "sinceMyLastPlan": false })).unwrap()), owned(vec![("plan", id.into())]));
         assert!(answers_query(&json!({})).unwrap_err().contains("\"key\""));

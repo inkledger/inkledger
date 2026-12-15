@@ -107,7 +107,9 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let connection = || -> Result<Option<u64>, String> {
         match take("connection") {
             None => Ok(None),
-            Some(v) => Ok(Some(v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--connection must be a connection id, not {v}"))?)),
+            Some(v) => {
+                Ok(Some(v.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--connection must be a connection id, not {v}"))?))
+            }
         }
     };
     Ok(match sub.as_str() {
@@ -426,16 +428,30 @@ mod tests {
 
     #[test]
     fn reads_answers_and_prints_the_answered_questions_as_json() {
-        let Command::Answers(a) =
-            parse(&args(&["answers", "--key", "APP-1", "--connection", "2", "--since", "2026-11-02T09:00:00Z", "--since-my-last-plan", "--timeout", "4"]))
-                .unwrap()
-        else {
+        let Command::Answers(a) = parse(&args(&[
+            "answers",
+            "--key",
+            "APP-1",
+            "--connection",
+            "2",
+            "--since",
+            "2026-11-02T09:00:00Z",
+            "--since-my-last-plan",
+            "--timeout",
+            "4",
+        ]))
+        .unwrap() else {
             panic!("not answers")
         };
         assert_eq!(a.timeout, Duration::from_secs(4));
         assert_eq!(
             answers_query(&a),
-            vec![("key", "APP-1".to_string()), ("connection", "2".into()), ("since", "2026-11-02T09:00:00Z".into()), ("sinceMyLastPlan", "1".into())]
+            vec![
+                ("key", "APP-1".to_string()),
+                ("connection", "2".into()),
+                ("since", "2026-11-02T09:00:00Z".into()),
+                ("sinceMyLastPlan", "1".into())
+            ]
         );
         let Command::Answers(a) = parse(&args(&["answers", "--key", "APP-1"])).unwrap() else { panic!("not answers") };
         assert_eq!((a.since_my_last_plan, a.since, a.timeout), (false, None, DEFAULT_TIMEOUT));
