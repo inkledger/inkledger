@@ -20,6 +20,8 @@ export type TrpcContext = {
   deviceId?: string;
   /** This page load (x-client-id): which of the user's open pages acted. */
   clientId?: string;
+  /** The agent key a call came with (api/agent): its audit events say so. */
+  agentKeyId?: number;
 };
 
 export function parseCookies(header: string | null): Record<string, string> {

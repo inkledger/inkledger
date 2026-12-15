@@ -12,6 +12,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "agentKeys.create": {
     "kept": [
       "label",
+      "scopes",
     ],
     "redacted": 17,
   },
@@ -1112,6 +1113,121 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     "kept": [
       "disabled",
       "username",
+    ],
+    "redacted": 17,
+  },
+  "work.classify": {
+    "kept": [
+      "issueKey",
+      "number",
+      "relation",
+      "restored",
+      "revisionOf",
+    ],
+    "redacted": 17,
+  },
+  "work.import": {
+    "kept": [
+      "created",
+      "issue",
+      "issueKey",
+      "unchanged",
+      "updated",
+    ],
+    "redacted": 17,
+  },
+  "work.move": {
+    "kept": [
+      "detached",
+      "from",
+      "number",
+      "to",
+    ],
+    "redacted": 17,
+  },
+  "work.plan.status": {
+    "kept": [
+      "by",
+      "change",
+      "implemented",
+      "issueKey",
+      "number",
+      "status",
+    ],
+    "redacted": 17,
+  },
+  "work.question.answer": {
+    "kept": [
+      "answered",
+      "issueKey",
+      "messageId",
+      "number",
+      "outcome",
+      "questionId",
+      "threadId",
+      "via",
+    ],
+    "redacted": 17,
+  },
+  "work.question.forward": {
+    "kept": [
+      "issueKey",
+      "messageId",
+      "number",
+      "questions",
+      "threadId",
+    ],
+    "redacted": 17,
+  },
+  "work.remove": {
+    "kept": [
+      "detached",
+      "issueKey",
+      "kind",
+      "number",
+    ],
+    "redacted": 17,
+  },
+  "work.savePlan": {
+    "kept": [
+      "issueKey",
+      "kind",
+      "number",
+      "outcome",
+      "status",
+    ],
+    "redacted": 17,
+  },
+  "work.saveResolution": {
+    "kept": [
+      "commits",
+      "issueKey",
+      "number",
+      "outcome",
+      "planId",
+    ],
+    "redacted": 17,
+  },
+  "work.setIssue": {
+    "kept": [
+      "fields",
+      "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "work.tags.add": {
+    "kept": [
+      "created",
+      "tag",
+      "teamId",
+    ],
+    "redacted": 17,
+  },
+  "work.update": {
+    "kept": [
+      "fields",
+      "issueKey",
+      "number",
     ],
     "redacted": 17,
   },

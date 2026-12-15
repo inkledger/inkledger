@@ -135,6 +135,8 @@ const uploadBody = bodyLimit({
   maxSize: UPLOAD_MAX_BYTES,
   onError: (c) => c.json({ error: t("server.attachments.tooLarge") }, 413),
 });
+// An issue's plans and resolutions imported at once (api/work/import.ts: up to 200 of them).
+const workImportBody = bodyLimit({ maxSize: 16 * 1024 * 1024, onError: (c) => c.json({ error: t("server.work.importTooLarge", { mb: 16 }) }, 413) });
 const moduleBody = bodyLimit({
   maxSize: BUNDLE_MAX_BYTES,
   onError: (c) => c.json({ ok: false, reason: "too-large" }, 413),
@@ -155,7 +157,9 @@ app.use((c, next) =>
     ? chatFileBody(c, next)
     : c.req.method === "POST" && c.req.path === `${MODULES_PATH}/upload`
       ? moduleBody(c, next)
-      : smallBody(c, next),
+      : c.req.method === "POST" && c.req.path === "/api/agent/v1/work/import"
+        ? workImportBody(c, next)
+        : smallBody(c, next),
 );
 
 /** The procedures a tRPC path names, or null for a path that doesn't decode (tRPC would throw on it). */

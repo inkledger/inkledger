@@ -174,6 +174,14 @@ const SKIPS: Record<string, string> = {
   "feedback.all userId": "a filter over everyone's feedback, readFeedback (the permission tests below)",
   "feedback.setStatus": "everyone's feedback, manageFeedback (the permission tests below)",
   "feedback.export filter.userId": "a filter: scope mine keeps to the caller's own whatever it names, scope all takes readFeedback (api/routers/feedback.test.ts)",
+  "work.list authorId": "a filter over the rows the caller may see, whatever it names (api/work/access.test.ts)",
+  "work.list teamId": "a filter over the rows the caller may see, whatever it names (api/work/access.test.ts)",
+  "work.tags.add teamId": "a team is the server's; adding a tag takes membership of it (api/work/router.test.ts)",
+  "work.savePlan sourceId": "the client's own name for the plan's source, compared with the caller's own plans only",
+  "work.savePlan session.id": "the caller's own Claude Code session, kept on their row and shown to them only",
+  "work.import items": "plans and resolutions the caller writes on an issue they hold, matched among their own rows only (api/work/import.test.ts)",
+  "work.import items[].session.id": "the caller's own Claude Code session, kept on their row and shown to them only",
+  "work.import items[].session.sourceId": "the client's own name for the item's source, kept on the caller's row and shown to them only",
 };
 /** Whole routers whose ids are keys under the caller's own (user, surface, device) scope. */
 const SKIPPED_ROUTERS: Record<string, string> = {
@@ -240,7 +248,17 @@ async function seedBob(bobId: number, tag = "bob") {
   const planned = (await one<{ id: string }>("INSERT INTO planned_entries (user_id, kind, starts_at, ends_at, note, created_at, updated_at) VALUES (?, 'travel', ?, ?, 'bob', 1, 1) RETURNING id", bobId, Date.parse("2026-10-20T09:00:00Z"), Date.parse("2026-10-20T10:00:00Z"))).id;
   await q("INSERT INTO timers (user_id, connection_id, issue_key, started_at, created_at, updated_at) VALUES (?, ?, 'BOB-1', 1, 1, 1)", bobId, conn);
   const chat = await chatSeed(bobId, "https://" + BOB_HOST, "1", "BOB-1", tag);
-  return { conn, sink, tempo, container, key: "BOB-1", bucket, board, pin, todo, issueNote, mail, note, idea, planned, ...chat };
+  // A plan of his on the issue (everyone seeded here holds it on the same tracker: numbered after theirs).
+  const work = (
+    await one<{ id: string }>(
+      "INSERT INTO issue_work (tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, plan_text, created_at, updated_at) SELECT 'jira', ?, '1', 'BOB-1', 'plan', coalesce(max(number), 0) + 1, ?, 'approved', ?, 1, 1 FROM issue_work WHERE tracker_base = ? AND remote_id = '1' AND kind = 'plan' RETURNING id",
+      "https://" + BOB_HOST,
+      bobId,
+      tag,
+      "https://" + BOB_HOST,
+    )
+  ).id;
+  return { conn, sink, tempo, container, key: "BOB-1", bucket, board, pin, todo, issueNote, mail, note, idea, planned, work, ...chat };
 }
 
 let seeds = 0;
@@ -365,8 +383,21 @@ async function seedFor(userId: number, who: "ann" | "bob") {
     conn,
     JSON.stringify(plan),
   );
+  // Issue work: a plan of theirs whose words hold the marker, with their session and an open question.
+  const work = (
+    await one<{ id: string }>(
+      "INSERT INTO issue_work (tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, plan_text, session_id, questions, created_at, updated_at) VALUES ('jira', ?, ?, ?, 'plan', 1, ?, 'approved', ?, ?, ?, 1, 1) RETURNING id",
+      "https://" + host,
+      remoteId,
+      key,
+      userId,
+      mark,
+      mark,
+      JSON.stringify([{ id: "q1", text: mark, askedBy: userId, askedAt: 1, answer: null, answeredBy: null, answeredAt: null }]),
+    )
+  ).id;
   const analysisRun = (await one<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, created_at) VALUES ('jira', ?, ?, ?, ?, ?, ?, ?, 'manual', 'simulator', 'queued', 1, 3) RETURNING id", "https://" + host, remoteId, key, mark, P, userId, conn)).id;
-  return { ...chat, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, agentKey, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
+  return { ...chat, work, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, agentKey, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
 }
 type Ann = Awaited<ReturnType<typeof seedFor>>;
 
@@ -447,6 +478,12 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["ideas.forIssue", (c, r) => c.ideas.forIssue(r)],
   ["mails.forIssue", (c, r) => c.mails.forIssue(r)],
   ["aiPlanning.get", (c, r) => c.aiPlanning.get(r)],
+  ["work.issue", (c, r) => c.work.issue(r)],
+  ["work.answers", (c, r) => c.work.answers(r)],
+  ["work.savePlan", (c, r) => c.work.savePlan({ ...r, text: "mine" })],
+  ["work.saveResolution", (c, r) => c.work.saveResolution({ ...r, commits: [] })],
+  ["work.setIssue", (c, r) => c.work.setIssue({ ...r, description: "mine" })],
+  ["work.import", (c, r) => c.work.import({ ...r, items: [{ kind: "plan", originalNumber: 90, status: "approved", planText: "mine", createdAt: "2026-01-01T00:00:00Z" }] })],
 ];
 
 const CASES: Case[] = [
@@ -463,6 +500,22 @@ const CASES: Case[] = [
   { proc: "aiPlanning.analyse", fields: ["connectionId", "issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key, connectionId: a.conn }), noOwner: "a run paid by the caller's policy (api/ai/planning/planning.test.ts)" },
   { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
+  // Issue work: a plan is changed by its author only, and seen by teammates holding the issue (Bob is neither)
+  { proc: "work.update", fields: ["id"], call: (c, a) => c.work.update({ id: a.work, topic: "mine" }) },
+  { proc: "work.classify", fields: ["id"], call: (c, a) => c.work.classify({ id: a.work, relation: "new" }) },
+  { proc: "work.remove", fields: ["id"], call: (c, a) => c.work.remove({ id: a.work }) },
+  { proc: "work.item", fields: ["id"], call: (c, a) => c.work.item({ id: a.work }) },
+  { proc: "work.answers", fields: ["planId"], call: (c, a) => c.work.answers({ planId: a.work }) },
+  // A question is answered by anyone who sees the row (a teammate, below): not by Bob, who doesn't
+  { proc: "work.answerQuestion", fields: ["id", "questionId"], call: (c, a) => c.work.answerQuestion({ id: a.work, questionId: "q1", answer: "mine" }), codes: ["NOT_FOUND"] },
+  { proc: "work.move", fields: ["id"], call: (c, a, b) => c.work.move({ id: a.work, issueKey: b.key, connectionId: b.conn }) },
+  { proc: "work.move", fields: ["connectionId", "issueKey"], call: (c, a, b) => c.work.move({ id: b.work, issueKey: a.key, connectionId: a.conn }) },
+  {
+    proc: "work.saveResolution",
+    fields: ["planId"],
+    call: (c, a, b) => c.work.saveResolution({ issueKey: b.key, connectionId: b.conn, planId: a.work, commits: [] }),
+    noOwner: "a plan of the same issue the caller sees (api/work/rules.test.ts, api/work/router.test.ts)",
+  },
   // Publishing: a done plan of an issue in the caller's own catalogue, written with their own connection (api/ai/planning/publish.test.ts)
   { proc: "aiPlanning.comment", fields: ["id"], call: (c, a) => c.aiPlanning.comment({ id: a.analysisRun }), noOwner: "a done plan only; the owner's own in api/ai/planning/publish.test.ts" },
   { proc: "aiPlanning.publish", fields: ["id"], call: (c, a) => c.aiPlanning.publish({ id: a.analysisRun }), noOwner: "a done plan written on the tracker; the owner's own in api/ai/planning/publish.test.ts" },
@@ -939,6 +992,37 @@ describe("the owner reaches his own (the refusals above are about the owner)", (
       const changed = [...(await snapshot())].some(([t, rows]) => !(t in MAY_CHANGE) && json(rows) !== json(before.get(t)));
       expect(answered || changed || fetched.length > 0, out.ok ? "answered: " + (json(out.value) ?? "").slice(0, 300) : String((out.error as Error).message)).toBe(true);
     }
+  });
+});
+
+describe("a teammate who sees a plan can't change it (issue work)", () => {
+  it("update, classify, move and remove are refused, the plan as it was", async () => {
+    const author = await account("member", []);
+    const mate = await account("member", []);
+    const team = (await one<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('Work mates', 1) RETURNING id")).id;
+    for (const id of [author.id, mate.id]) await q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", team, id);
+    const theirs = await seedFor(author.id, "ann");
+    // The teammate holds the same issue on their own connection to the same tracker: they see the plan.
+    const conn = await connection(mate.id, "jira", ANN_HOST, "mate-" + mate.id, jiraOptions("mate"));
+    await q("INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, project_key, project_name, url, synced_at) VALUES (?, ?, ?, ?, 'Shared', 'To Do', ?, 'Shared', 'u', 1)", mate.id, conn, theirs.remoteId, theirs.key, theirs.project);
+    const seen = await mate.caller.work.issue({ issueKey: theirs.key });
+    expect(seen.items.map((i) => [i.id, i.session])).toEqual([[theirs.work, null]]);
+    const before = await q("SELECT * FROM issue_work WHERE id = ?", theirs.work);
+    const id = theirs.work;
+    for (const call of [
+      () => mate.caller.work.update({ id, topic: "mine" }),
+      () => mate.caller.work.classify({ id, relation: "new" }),
+      () => mate.caller.work.move({ id, issueKey: theirs.key, connectionId: conn }),
+      () => mate.caller.work.remove({ id }),
+    ]) {
+      const out = await run(call);
+      expect.soft(out.ok ? "answered" : codeOf(out.error)).toBe("FORBIDDEN");
+    }
+    expect(await q("SELECT * FROM issue_work WHERE id = ?", theirs.work)).toEqual(before);
+    // Answering one of its questions is what a teammate may do (and only that).
+    const answered = await mate.caller.work.answerQuestion({ id, questionId: "q1", answer: "mine" });
+    expect(answered.item.questions[0]).toMatchObject({ id: "q1", answer: "mine", answeredBy: mate.id });
+    expect(await q("SELECT plan_text, topic, status FROM issue_work WHERE id = ?", theirs.work)).toEqual(before.map((r) => ({ plan_text: r.plan_text, topic: r.topic, status: r.status })));
   });
 });
 

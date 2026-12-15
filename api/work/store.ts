@@ -1,0 +1,685 @@
+// Issue work's rules (docs/work/issue-work.md): saving a plan (unchanged, updated, or a new number),
+// saying what it revises, editing it, saving a resolution with its commits, moving and removing,
+// what the team knows of the issue, and its tag vocabulary. Every read and change goes through
+// visibleTo (api/work/access.ts); only a row's author changes it, but for answering its open
+// questions (anyone who sees it: answerQuestion). Issues are anchored as
+// ai_analyses are, resolved from the caller's own catalogue by the router (never the tracker).
+import { createHash } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { issueWork, issueWorkIssues, issueWorkRemoved, issueWorkTags, teamMembers, teams, type IssueWork, type IssueWorkIssue } from "@db/schema";
+import { t } from "@contracts/i18n";
+import {
+  WORK_PAGE_SIZE,
+  WORK_TAG_MAX,
+  WORK_TAG_RE,
+  WORK_TAGS_MAX,
+  WORK_TEXT_MAX,
+  type IssueState,
+  type ResolutionSections,
+  type WorkCommit,
+  type WorkKind,
+  type WorkOutcome,
+  type WorkRelation,
+  type WorkStatus,
+  type WorkTagView,
+  type WorkUpdate,
+} from "@contracts/work";
+import { getDb, uniqueViolation } from "../queries/connection";
+import type { Anchor } from "../ai/planning/store";
+import { visibleTo } from "./access";
+import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./view";
+import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
+
+type Db = ReturnType<typeof getDb>;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type Exec = Db | Tx;
+
+/** An issue as work is anchored on it, with the key it has now. */
+export type WorkAnchor = Anchor & { issueKey: string };
+
+// ---------------------------------------------------------------------------
+// Pure rules.
+
+/** Text as compared and stored: LF line ends, no trailing spaces, no trailing blank lines. */
+export function normalize(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n+$/, "");
+}
+
+/** sha256 (hex) of the normalised text: two saves of the same plan hash the same. */
+export const hashOf = (text: string): string => createHash("sha256").update(normalize(text), "utf8").digest("hex");
+
+/** Refused past WORK_TEXT_MAX characters, with an explicit error. */
+export function assertText(text: string): void {
+  if (text.length > WORK_TEXT_MAX) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.tooLong", { max: WORK_TEXT_MAX }) });
+}
+
+/** At most WORK_TAGS_MAX tags, each lowercase letters, digits and dashes. */
+export const validTags = (tags: readonly string[]): boolean => tags.length <= WORK_TAGS_MAX && tags.every((tag) => tag.length > 0 && tag.length <= WORK_TAG_MAX && WORK_TAG_RE.test(tag));
+
+function assertTags(tags: readonly string[]): void {
+  if (!validTags(tags)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badTags", { max: WORK_TAGS_MAX }) });
+}
+
+/** Commits added to those kept, by hash: the merged list and the ones that were new. */
+export function mergeCommits(kept: readonly WorkCommit[], incoming: readonly WorkCommit[]): { merged: WorkCommit[]; added: WorkCommit[] } {
+  const seen = new Set(kept.map((c) => c.hash));
+  const added: WorkCommit[] = [];
+  for (const c of incoming) {
+    if (seen.has(c.hash)) continue;
+    seen.add(c.hash);
+    added.push(c);
+  }
+  return { merged: [...kept, ...added], added };
+}
+
+type StateRow = Pick<IssueWork, "id" | "kind" | "relation" | "status" | "planId">;
+
+/**
+ * Where an issue's work stands, as the vault's hub says it (by links, never by dates): an open plan
+ * is one not superseded that no resolution implements. None open (and some rows) is resolved; an
+ * open revision is reopened; else in progress. `resolved` adds the plans some resolution the caller
+ * can't see implements (resolvedPlans). Computed on read.
+ */
+export function issueState(rows: readonly StateRow[], resolved: ReadonlySet<string> = new Set()): IssueState {
+  if (rows.length === 0) return "none";
+  const implemented = new Set(rows.flatMap((r) => (r.kind === "resolution" && r.planId ? [r.planId] : [])));
+  const open = rows.filter((r) => r.kind === "plan" && r.status !== "superseded" && !implemented.has(r.id) && !resolved.has(r.id));
+  if (open.length === 0) return "resolved";
+  return open.some((r) => r.relation === "revision") ? "reopened" : "inProgress";
+}
+
+/** The status a plan goes back to when nothing supersedes it any more. */
+const restoredStatus = (row: Pick<IssueWork, "implemented">): WorkStatus => (row.implemented ? "done" : "approved");
+
+// ---------------------------------------------------------------------------
+// Reads.
+
+const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
+const notAuthor = () => new TRPCError({ code: "FORBIDDEN", message: t("server.work.notAuthor") });
+const badRevision = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badRevision") });
+const questionGone = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.questionNotFound") });
+const hasResolutionError = () => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.work.planHasResolution") });
+
+/** The row read again under its lock (FOR UPDATE), for a read-modify-write of its JSON lists. */
+async function locked(tx: Tx, id: string): Promise<IssueWork> {
+  const [row] = await tx.select().from(issueWork).where(eq(issueWork.id, id)).for("update");
+  if (!row) throw notFound();
+  return row;
+}
+
+/** A plan some resolution implements (anyone's, whether the caller sees it or not). */
+async function resolutionOf(db: Exec, planId: string): Promise<boolean> {
+  const [r] = await db
+    .select({ id: issueWork.id })
+    .from(issueWork)
+    .where(and(eq(issueWork.kind, "resolution"), eq(issueWork.planId, planId)))
+    .limit(1);
+  return r !== undefined;
+}
+
+/**
+ * A plan with a resolution stays where it is (PRECONDITION_FAILED): neither removed nor moved. Run
+ * with the plan locked (FOR UPDATE), so a resolution saved meanwhile (its plan_id takes a key-share
+ * lock on the plan) waits for this transaction.
+ */
+async function assertNoResolution(tx: Tx, row: IssueWork): Promise<void> {
+  if (row.kind === "plan" && (await resolutionOf(tx, row.id))) throw hasResolutionError();
+}
+
+const anchorIs = (a: Anchor): SQL => and(eq(issueWork.trackerType, a.trackerType), eq(issueWork.trackerBase, a.trackerBase), eq(issueWork.remoteId, a.remoteId)) as SQL;
+const sameAnchor = (r: Pick<IssueWork, "trackerType" | "trackerBase" | "remoteId">, a: Anchor) => r.trackerType === a.trackerType && r.trackerBase === a.trackerBase && r.remoteId === a.remoteId;
+const anchorOfRow = (r: IssueWork): WorkAnchor => ({ trackerType: r.trackerType, trackerBase: r.trackerBase, remoteId: r.remoteId, issueKey: r.issueKey });
+
+/** A row `userId` may see, else NOT_FOUND. */
+export async function visibleRow(db: Exec, userId: number, id: string): Promise<IssueWork> {
+  const [row] = await db.select().from(issueWork).where(and(eq(issueWork.id, id), visibleTo(userId))).limit(1);
+  if (!row) throw notFound();
+  return row;
+}
+
+/** A row of `userId`'s own: NOT_FOUND when they can't see it, FORBIDDEN when it's someone else's. */
+export async function ownRow(db: Exec, userId: number, id: string): Promise<IssueWork> {
+  const row = await visibleRow(db, userId, id);
+  if (row.authorId !== userId) throw notAuthor();
+  return row;
+}
+
+/** An issue's work `userId` may see, oldest first, and what the team knows of it. */
+export async function issueWorkOf(userId: number, anchor: Anchor): Promise<{ info: IssueWorkIssue | undefined; items: IssueWork[]; state: IssueState }> {
+  const [items, [info]] = await Promise.all([
+    getDb().select().from(issueWork).where(and(anchorIs(anchor), visibleTo(userId))).orderBy(asc(issueWork.createdAt), asc(issueWork.kind), asc(issueWork.number)),
+    getDb().select().from(issueWorkIssues).where(and(eq(issueWorkIssues.trackerType, anchor.trackerType), eq(issueWorkIssues.trackerBase, anchor.trackerBase), eq(issueWorkIssues.remoteId, anchor.remoteId))).limit(1),
+  ]);
+  const resolved = await resolvedPlans(items.filter((r) => r.kind === "plan").map((r) => r.id));
+  return { info, items, state: issueState(items, resolved) };
+}
+
+export type ListFilter = { authorId?: number; status?: WorkStatus; tag?: string; teamId?: number; cursor?: string };
+
+/** A cursor: the last row's change time and id. */
+const cursorOf = (r: Pick<IssueWork, "updatedAt" | "id">) => `${r.updatedAt.getTime()}_${r.id}`;
+function afterCursor(cursor: string): SQL | undefined {
+  const m = /^(\d+)_([0-9a-f-]{36})$/.exec(cursor);
+  if (!m) return undefined;
+  const at = new Date(Number(m[1]));
+  return or(lt(issueWork.updatedAt, at), and(eq(issueWork.updatedAt, at), lt(issueWork.id, m[2])));
+}
+
+/** A page of the plans and resolutions `userId` may see across issues, newest change first, and their authors. */
+export async function listWork(userId: number, f: ListFilter): Promise<{ rows: IssueWork[]; nextCursor: string | null; authorIds: number[] }> {
+  const visible = visibleTo(userId);
+  const parts: SQL[] = [visible];
+  if (f.authorId !== undefined) parts.push(eq(issueWork.authorId, f.authorId));
+  if (f.status) parts.push(eq(issueWork.status, f.status));
+  if (f.tag) parts.push(sql`${issueWork.tags}::jsonb ? ${f.tag}`);
+  if (f.teamId !== undefined) parts.push(inArray(issueWork.authorId, getDb().select({ id: teamMembers.userId }).from(teamMembers).where(eq(teamMembers.teamId, f.teamId))));
+  const after = f.cursor ? afterCursor(f.cursor) : undefined;
+  if (after) parts.push(after);
+  const [rows, authors] = await Promise.all([
+    getDb()
+      .select()
+      .from(issueWork)
+      .where(and(...parts))
+      .orderBy(desc(issueWork.updatedAt), desc(issueWork.id))
+      .limit(WORK_PAGE_SIZE + 1),
+    getDb().selectDistinct({ id: issueWork.authorId }).from(issueWork).where(visible),
+  ]);
+  const page = rows.slice(0, WORK_PAGE_SIZE);
+  const last = page.at(-1);
+  return { rows: page, nextCursor: rows.length > WORK_PAGE_SIZE && last ? cursorOf(last) : null, authorIds: authors.map((a) => a.id).filter((id): id is number => id !== null) };
+}
+
+// ---------------------------------------------------------------------------
+// Numbering: max + 1 over the issue's rows of a kind (everyone's), retried when another save took it.
+
+/** Tries at a number before giving up (each its own transaction: a unique violation aborts one). */
+export const NUMBER_ATTEMPTS = 3;
+
+/** The seam numbering goes through (a test makes it hand out a number already taken). */
+export const numbering = {
+  async next(db: Exec, anchor: Anchor, kind: WorkKind): Promise<number> {
+    const [{ n }] = await db
+      .select({ n: sql<number>`coalesce(max(${issueWork.number}), 0)::int + 1` })
+      .from(issueWork)
+      .where(and(anchorIs(anchor), eq(issueWork.kind, kind)));
+    return n;
+  },
+};
+
+/** `write` run in a transaction with the next number of a kind on an issue, again if it was taken meanwhile. */
+async function numbered<T>(anchor: Anchor, kind: WorkKind, write: (tx: Tx, number: number) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await getDb().transaction(async (tx) => write(tx, await numbering.next(tx, anchor, kind)));
+    } catch (e) {
+      if (!uniqueViolation(e)) throw e;
+      if (attempt >= NUMBER_ATTEMPTS) throw new TRPCError({ code: "CONFLICT", message: t("server.work.busy"), cause: e });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Links between plans.
+
+/** How a row other than the one asked about changed on the way. */
+export type SideChange = "superseded" | "restored" | "implemented" | "unlinked";
+
+/** A row (maybe someone else's) changed as a side effect, for the audit log. */
+export type SideEffect = { id: string; authorId: number | null; issueKey: string; number: number; status: WorkStatus; implemented: boolean; change: SideChange };
+
+const effectOf = (r: IssueWork, change: SideChange, patch: { status?: WorkStatus; implemented?: boolean } = {}): SideEffect => ({
+  id: r.id,
+  authorId: r.authorId,
+  issueKey: r.issueKey,
+  number: r.number,
+  status: patch.status ?? (r.status as WorkStatus),
+  implemented: patch.implemented ?? r.implemented,
+  change,
+});
+
+/** The plan `row` revised stops being superseded by it (status back to done or approved). */
+async function undoRevision(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> {
+  if (!row.revisionOf) return [];
+  const [prev] = await tx.select().from(issueWork).where(eq(issueWork.id, row.revisionOf)).limit(1);
+  if (!prev || prev.supersededBy !== row.id) return [];
+  const status = restoredStatus(prev);
+  await tx.update(issueWork).set({ supersededBy: null, status, updatedAt: now }).where(eq(issueWork.id, prev.id));
+  return [effectOf(prev, "restored", { status })];
+}
+
+/**
+ * Every link of `row` cut, as when it leaves its issue: the plan it revised restored, revisions of
+ * it unclassified, resolutions of it planless. Returns the rows touched besides it.
+ */
+async function detach(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> {
+  const restored = await undoRevision(tx, row, now);
+  const revisions = await tx.update(issueWork).set({ revisionOf: null, relation: "unclassified", updatedAt: now }).where(eq(issueWork.revisionOf, row.id)).returning();
+  const resolutions = await tx.update(issueWork).set({ planId: null, updatedAt: now }).where(eq(issueWork.planId, row.id)).returning();
+  return [...restored, ...[...revisions, ...resolutions].map((r) => effectOf(r, "unlinked"))];
+}
+
+// ---------------------------------------------------------------------------
+// Plans.
+
+export type SessionInput = { id?: string; title?: string; project?: string };
+export type SavePlanInput = { text: string; sourceId?: string; pending?: boolean; session?: SessionInput };
+export type Saved = { outcome: WorkOutcome; row: IssueWork };
+
+/** The session fields a save sets (the ones it was given). */
+function sessionPatch(input: SavePlanInput): Partial<Pick<IssueWork, "sessionId" | "sessionTitle" | "project" | "sourceId">> {
+  return {
+    ...(input.session?.id !== undefined ? { sessionId: input.session.id } : {}),
+    ...(input.session?.title !== undefined ? { sessionTitle: input.session.title } : {}),
+    ...(input.session?.project !== undefined ? { project: input.session.project } : {}),
+    ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
+  };
+}
+
+const differs = (row: IssueWork, patch: Partial<IssueWork>) => Object.entries(patch).some(([k, v]) => row[k as keyof IssueWork] !== v);
+
+/**
+ * A plan saved by `userId` on an issue. Only their own plans there count: the same text again is
+ * unchanged (a pending one approved by a save that isn't pending); the same source as their latest
+ * plan, not yet resolved, is that plan rewritten; anything else is a new plan, numbered after
+ * everyone's. The same text by someone else is a new plan of the caller's.
+ */
+export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePlanInput, now = new Date()): Promise<Saved> {
+  assertText(input.text);
+  const text = normalize(input.text);
+  const hash = hashOf(text);
+  const session = sessionPatch(input);
+  const mine = await getDb()
+    .select()
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
+    .orderBy(desc(issueWork.number));
+
+  const same = mine.find((r) => r.hash === hash);
+  if (same) {
+    const approve = same.status === "pending" && !input.pending;
+    const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}) };
+    if (!differs(same, patch)) return { outcome: "unchanged", row: same };
+    const [row] = await getDb()
+      .update(issueWork)
+      .set({ ...patch, updatedAt: now })
+      .where(eq(issueWork.id, same.id))
+      .returning();
+    return { outcome: approve ? "updated" : "unchanged", row };
+  }
+
+  const latest = mine.at(0);
+  if (input.sourceId !== undefined && latest && latest.sourceId === input.sourceId) {
+    const [resolved] = await getDb()
+      .select({ id: issueWork.id })
+      .from(issueWork)
+      .where(and(eq(issueWork.kind, "resolution"), eq(issueWork.planId, latest.id)))
+      .limit(1);
+    if (!resolved) {
+      const approve = latest.status === "pending" && !input.pending;
+      const [row] = await getDb()
+        .update(issueWork)
+        .set({ planText: text, hash, ...session, ...(approve ? { status: "approved" } : {}), updatedAt: now })
+        .where(eq(issueWork.id, latest.id))
+        .returning();
+      return { outcome: "updated", row };
+    }
+  }
+
+  const row = await numbered(anchor, "plan", async (tx, number) => {
+    const [first] = await tx
+      .select({ id: issueWork.id })
+      .from(issueWork)
+      .where(and(anchorIs(anchor), eq(issueWork.kind, "plan")))
+      .limit(1);
+    const [inserted] = await tx
+      .insert(issueWork)
+      .values({
+        trackerType: anchor.trackerType,
+        trackerBase: anchor.trackerBase,
+        remoteId: anchor.remoteId,
+        issueKey: anchor.issueKey,
+        kind: "plan",
+        number,
+        authorId: userId,
+        status: input.pending ? "pending" : "approved",
+        relation: first ? "unclassified" : "new",
+        planText: text,
+        hash,
+        sessionId: input.session?.id ?? null,
+        sessionTitle: input.session?.title ?? null,
+        project: input.session?.project ?? null,
+        sourceId: input.sourceId ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    return inserted;
+  });
+  return { outcome: "created", row };
+}
+
+export type ClassifyInput = { relation: "new" } | { revisionOf: string };
+
+/**
+ * What a plan of the caller's is: the issue's new direction, or a revision of another plan of the
+ * same issue (anyone's they can see), which it supersedes. Saying it again undoes the earlier link.
+ */
+export async function classify(userId: number, id: string, input: ClassifyInput, now = new Date()): Promise<{ row: IssueWork; effects: SideEffect[] }> {
+  return getDb().transaction(async (tx) => {
+    const row = await ownRow(tx, userId, id);
+    if (row.kind !== "plan") throw badRevision();
+    let other: IssueWork | null = null;
+    if ("revisionOf" in input) {
+      other = await visibleRow(tx, userId, input.revisionOf);
+      if (other.kind !== "plan" || other.id === row.id || other.revisionOf === row.id || !sameAnchor(other, row)) throw badRevision();
+    }
+    const effects = await undoRevision(tx, row, now);
+    let relation: WorkRelation = "new";
+    if (other) {
+      // Undoing may have just restored it: read it again before superseding it.
+      const [fresh] = await tx.select().from(issueWork).where(eq(issueWork.id, other.id)).limit(1);
+      await tx.update(issueWork).set({ supersededBy: row.id, status: "superseded", updatedAt: now }).where(eq(issueWork.id, other.id));
+      effects.push(effectOf(fresh ?? other, "superseded", { status: "superseded" }));
+      relation = "revision";
+    }
+    const [saved] = await tx
+      .update(issueWork)
+      .set({ relation, revisionOf: other?.id ?? null, updatedAt: now })
+      .where(eq(issueWork.id, row.id))
+      .returning();
+    return { row: saved, effects };
+  });
+}
+
+export type UpdatePatch = { topic?: string; tags?: string[]; summary?: string; revisionReason?: string; sections?: ResolutionSections; updates?: WorkUpdate[]; questions?: QuestionOps; keepOpen?: string[] };
+
+/** keepOpen is about a plan's questions only (a resolution's never close by a resolution). */
+const keepOpenPlanOnly = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenPlanOnly") });
+
+/**
+ * The caller's own plan or resolution, its words changed (never its plan text or session), and its
+ * open questions added or removed. In a transaction holding the row, as a teammate's answer may come
+ * at the same moment.
+ */
+export async function update(userId: number, id: string, patch: UpdatePatch, now = new Date()): Promise<{ row: IssueWork; fields: string[] }> {
+  if (patch.tags) assertTags(patch.tags);
+  for (const s of Object.values(patch.sections ?? {})) assertText(s);
+  return getDb().transaction(async (tx) => {
+    await ownRow(tx, userId, id);
+    return updateLocked(tx, await locked(tx, id), userId, patch, now);
+  });
+}
+
+async function updateLocked(tx: Tx, row: IssueWork, userId: number, patch: UpdatePatch, now: Date): Promise<{ row: IssueWork; fields: string[] }> {
+  if (patch.keepOpen !== undefined && row.kind !== "plan") throw keepOpenPlanOnly();
+  // Questions added or removed first, then the ones kept open set (exactly those given).
+  let questions = patch.questions !== undefined ? applyQuestionOps(questionsOf(row), patch.questions, userId, now) : undefined;
+  if (patch.keepOpen !== undefined) questions = keepOpenIn(questions ?? questionsOf(row), patch.keepOpen).questions;
+  const set: Partial<IssueWork> = {
+    ...(patch.topic !== undefined ? { topic: patch.topic } : {}),
+    ...(patch.tags !== undefined ? { tags: JSON.stringify(patch.tags) } : {}),
+    ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+    ...(patch.revisionReason !== undefined ? { revisionReason: patch.revisionReason } : {}),
+    ...(patch.sections !== undefined ? { sections: JSON.stringify(patch.sections) } : {}),
+    ...(patch.updates !== undefined ? { updates: JSON.stringify(patch.updates) } : {}),
+    ...(questions !== undefined ? { questions: JSON.stringify(questions) } : {}),
+  };
+  const fields = Object.keys(set).filter((k) => row[k as keyof IssueWork] !== set[k as keyof IssueWork]);
+  if (fields.length === 0) return { row, fields };
+  const [saved] = await tx
+    .update(issueWork)
+    .set({ ...set, updatedAt: now })
+    .where(eq(issueWork.id, row.id))
+    .returning();
+  return { row: saved, fields };
+}
+
+/**
+ * A question on a plan or resolution the caller sees (anyone's) answered, or opened again with a
+ * null answer (on a plan with a resolution, that also keeps it open): NOT_FOUND when they can't see
+ * the row or the question is gone. The same answer again is unchanged.
+ */
+export async function answerQuestion(userId: number, id: string, questionId: string, answer: string | null, now = new Date()): Promise<{ row: IssueWork; outcome: WorkOutcome; answered: boolean }> {
+  return getDb().transaction(async (tx) => {
+    await visibleRow(tx, userId, id);
+    const row = await locked(tx, id);
+    const resolved = row.kind === "plan" && (await resolutionOf(tx, row.id));
+    const out = answerIn(questionsOf(row), questionId, answer, userId, now, resolved);
+    if (!out) throw questionGone();
+    if (!out.changed) return { row, outcome: "unchanged" as const, answered: answer !== null };
+    const [saved] = await tx
+      .update(issueWork)
+      .set({ questions: JSON.stringify(out.questions), updatedAt: now })
+      .where(eq(issueWork.id, row.id))
+      .returning();
+    return { row: saved, outcome: "updated" as const, answered: answer !== null };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Resolutions.
+
+export type SaveResolutionInput = { planId?: string; commits: WorkCommit[]; sections?: ResolutionSections; keepOpen?: string[] };
+
+/**
+ * The plan's questions that stay open although it is now resolved, set (exactly those given) under
+ * the plan's lock. Whether it changed anything.
+ */
+async function keepOpenOnPlan(tx: Tx, planId: string, ids: readonly string[] | undefined, now: Date): Promise<boolean> {
+  if (ids === undefined) return false;
+  const plan = await locked(tx, planId);
+  const out = keepOpenIn(questionsOf(plan), ids);
+  if (!out.changed) return false;
+  await tx.update(issueWork).set({ questions: JSON.stringify(out.questions), updatedAt: now }).where(eq(issueWork.id, planId));
+  return true;
+}
+
+/** The plan a resolution implements is done (a superseded one stays superseded, marked implemented). */
+async function markImplemented(tx: Tx, plan: IssueWork, now: Date): Promise<SideEffect | null> {
+  const status: WorkStatus = plan.status === "superseded" ? "superseded" : "done";
+  if (plan.status === status && plan.implemented) return null;
+  await tx.update(issueWork).set({ status, implemented: true, updatedAt: now }).where(eq(issueWork.id, plan.id));
+  return effectOf(plan, "implemented", { status, implemented: true });
+}
+
+/**
+ * A resolution of the caller's: of the given plan, else the issue's latest plan not superseded that
+ * they can see, else planless. Their resolution of that plan already there gets the commits it
+ * hadn't (a dated update entry), else a new one is numbered; the plan becomes done.
+ */
+export async function saveResolution(userId: number, anchor: WorkAnchor, input: SaveResolutionInput, now = new Date()): Promise<Saved & { plan: IssueWork | null; effects: SideEffect[] }> {
+  for (const s of Object.values(input.sections ?? {})) assertText(s);
+  let plan: IssueWork | null = null;
+  if (input.planId !== undefined) {
+    plan = await visibleRow(getDb(), userId, input.planId);
+    if (plan.kind !== "plan" || !sameAnchor(plan, anchor)) throw notFound();
+  } else {
+    [plan = null] = await getDb()
+      .select()
+      .from(issueWork)
+      .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), ne(issueWork.status, "superseded"), visibleTo(userId)))
+      .orderBy(desc(issueWork.number))
+      .limit(1);
+  }
+  // Which of the plan's questions stay open is the plan's author's to say.
+  if (input.keepOpen !== undefined) {
+    if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenNoPlan") });
+    if (plan.authorId !== userId) throw new TRPCError({ code: "FORBIDDEN", message: t("server.work.keepOpenNotAuthor") });
+  }
+  const [existing] = await getDb()
+    .select()
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "resolution"), eq(issueWork.authorId, userId), plan ? eq(issueWork.planId, plan.id) : isNull(issueWork.planId)))
+    .orderBy(desc(issueWork.number))
+    .limit(1);
+
+  if (existing) {
+    const { merged, added } = mergeCommits(commitsOf(existing), input.commits);
+    const sections = input.sections !== undefined ? JSON.stringify({ ...sectionsOf(existing), ...input.sections }) : existing.sections;
+    const changed = added.length > 0 || sections !== existing.sections;
+    return getDb().transaction(async (tx) => {
+      const kept = plan ? await keepOpenOnPlan(tx, plan.id, input.keepOpen, now) : false;
+      const effect = plan ? await markImplemented(tx, plan, now) : null;
+      if (!changed) return { outcome: kept ? ("updated" as const) : ("unchanged" as const), row: existing, plan, effects: effect ? [effect] : [] };
+      const updates = added.length > 0 ? [...updatesOf(existing), { date: now.toISOString(), text: "", commits: added }] : updatesOf(existing);
+      const [row] = await tx
+        .update(issueWork)
+        .set({ commits: JSON.stringify(merged), updates: JSON.stringify(updates), sections, updatedAt: now })
+        .where(eq(issueWork.id, existing.id))
+        .returning();
+      return { outcome: "updated" as const, row, plan, effects: effect ? [effect] : [] };
+    });
+  }
+
+  return numbered(anchor, "resolution", async (tx, number) => {
+    const [row] = await tx
+      .insert(issueWork)
+      .values({
+        trackerType: anchor.trackerType,
+        trackerBase: anchor.trackerBase,
+        remoteId: anchor.remoteId,
+        issueKey: anchor.issueKey,
+        kind: "resolution",
+        number,
+        authorId: userId,
+        status: "done",
+        implemented: true,
+        relation: "new",
+        planId: plan?.id ?? null,
+        commits: JSON.stringify(mergeCommits([], input.commits).merged),
+        sections: JSON.stringify(input.sections ?? {}),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+    if (plan) await keepOpenOnPlan(tx, plan.id, input.keepOpen, now);
+    const effect = plan ? await markImplemented(tx, plan, now) : null;
+    return { outcome: "created" as const, row, plan, effects: effect ? [effect] : [] };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Moving and removing.
+
+/**
+ * The caller's own plan or resolution moved to another issue (they hold), numbered there. Its links
+ * are cut first (they were about the issue it leaves). A plan with a resolution stays
+ * (PRECONDITION_FAILED): the resolution is about this issue.
+ */
+export async function move(userId: number, id: string, target: WorkAnchor, now = new Date()): Promise<{ row: IssueWork; from: WorkAnchor; effects: SideEffect[] }> {
+  const row = await ownRow(getDb(), userId, id);
+  const from = anchorOfRow(row);
+  if (sameAnchor(row, target)) return { row, from, effects: [] };
+  return numbered(target, row.kind as WorkKind, async (tx, number) => {
+    await assertNoResolution(tx, await locked(tx, row.id));
+    const effects = await detach(tx, row, now);
+    let relation = row.relation;
+    if (row.kind === "plan") {
+      const [first] = await tx
+        .select({ id: issueWork.id })
+        .from(issueWork)
+        .where(and(anchorIs(target), eq(issueWork.kind, "plan")))
+        .limit(1);
+      relation = first ? "unclassified" : "new";
+    }
+    const [saved] = await tx
+      .update(issueWork)
+      .set({
+        trackerType: target.trackerType,
+        trackerBase: target.trackerBase,
+        remoteId: target.remoteId,
+        issueKey: target.issueKey,
+        number,
+        relation,
+        revisionOf: null,
+        supersededBy: null,
+        planId: null,
+        status: row.status === "superseded" ? restoredStatus(row) : row.status,
+        updatedAt: now,
+      })
+      .where(eq(issueWork.id, row.id))
+      .returning();
+    return { row: saved, from, effects };
+  });
+}
+
+/**
+ * The caller's own plan or resolution removed, its links cut first. A plan with a resolution
+ * (anyone's) stays (PRECONDITION_FAILED). One that came from an import leaves a mark
+ * (issue_work_removed), so importing the same notes again skips it.
+ */
+export async function remove(userId: number, id: string, now = new Date()): Promise<{ row: IssueWork; effects: SideEffect[] }> {
+  return getDb().transaction(async (tx) => {
+    await ownRow(tx, userId, id);
+    const row = await locked(tx, id);
+    await assertNoResolution(tx, row);
+    if (row.originalNumber !== null) {
+      await tx
+        .insert(issueWorkRemoved)
+        .values({ userId, trackerType: row.trackerType, trackerBase: row.trackerBase, remoteId: row.remoteId, kind: row.kind, originalNumber: row.originalNumber, removedAt: now })
+        .onConflictDoNothing();
+    }
+    const effects = await detach(tx, row, now);
+    await tx.delete(issueWork).where(eq(issueWork.id, row.id));
+    return { row, effects };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The issue and the tags.
+
+export type SetIssueInput = { description?: string; related?: string[]; verified?: boolean };
+
+/** What the team knows of an issue, set by anyone who holds it (the router resolved it from their catalogue). */
+export async function setIssue(userId: number, anchor: WorkAnchor, input: SetIssueInput, now = new Date()): Promise<{ row: IssueWorkIssue; fields: string[] }> {
+  if (input.description !== undefined) assertText(input.description);
+  const set = {
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.related !== undefined ? { related: JSON.stringify([...new Set(input.related)]) } : {}),
+    ...(input.verified !== undefined ? { verifiedAt: input.verified ? now : null } : {}),
+  };
+  const [row] = await getDb()
+    .insert(issueWorkIssues)
+    .values({ trackerType: anchor.trackerType, trackerBase: anchor.trackerBase, remoteId: anchor.remoteId, issueKey: anchor.issueKey, ...set, updatedBy: userId, updatedAt: now })
+    .onConflictDoUpdate({ target: [issueWorkIssues.trackerType, issueWorkIssues.trackerBase, issueWorkIssues.remoteId], set: { ...set, issueKey: anchor.issueKey, updatedBy: userId, updatedAt: now } })
+    .returning();
+  return { row, fields: Object.keys(set) };
+}
+
+/** The tag vocabularies of the caller's teams. */
+export async function tagsOf(userId: number): Promise<WorkTagView[]> {
+  const rows = await getDb()
+    .select({ teamId: issueWorkTags.teamId, teamName: teams.name, tag: issueWorkTags.tag, meaning: issueWorkTags.meaning })
+    .from(issueWorkTags)
+    .innerJoin(teams, eq(teams.id, issueWorkTags.teamId))
+    .innerJoin(teamMembers, and(eq(teamMembers.teamId, issueWorkTags.teamId), eq(teamMembers.userId, userId)))
+    .orderBy(asc(teams.name), asc(issueWorkTags.tag));
+  return rows;
+}
+
+/** A tag (and what it means) added to, or changed in, a team's vocabulary by one of its members. */
+export async function addTag(userId: number, teamId: number, tag: string, meaning: string, now = new Date()): Promise<{ created: boolean }> {
+  assertTags([tag]);
+  const [member] = await getDb()
+    .select({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+    .limit(1);
+  if (!member) throw new TRPCError({ code: "FORBIDDEN", message: t("server.work.notMember") });
+  const [had] = await getDb()
+    .select({ tag: issueWorkTags.tag })
+    .from(issueWorkTags)
+    .where(and(eq(issueWorkTags.teamId, teamId), eq(issueWorkTags.tag, tag)))
+    .limit(1);
+  await getDb()
+    .insert(issueWorkTags)
+    .values({ teamId, tag, meaning, createdBy: userId, createdAt: now })
+    .onConflictDoUpdate({ target: [issueWorkTags.teamId, issueWorkTags.tag], set: { meaning } });
+  return { created: !had };
+}

@@ -6,7 +6,7 @@ import {
   useNavigate,
   useParams,
 } from "react-router";
-import { ChevronLeft, Plus, Search, Trash2 } from "lucide-react";
+import { BrainCircuit, ChevronLeft, Plus, Search, Trash2 } from "lucide-react";
 import { BookOpen } from "@/components/app/icons";
 import {
   NOTE_FILTERS,
@@ -46,6 +46,7 @@ import { NoteActions } from "@/components/notes/NoteActions";
 import { SaveStatus } from "@/components/notes/SaveStatus";
 import { NoteDiary } from "@/components/notes/NoteDiary";
 import { NoteTrash } from "@/components/notes/NoteTrash";
+import { NoteWork } from "@/components/notes/NoteWork";
 import { ancestorIds, folderTarget } from "@/components/notes/treeModel";
 import { FolderView } from "@/components/notes/FolderView";
 import { newNotePath } from "@/components/notes/paths";
@@ -81,6 +82,8 @@ export default function NotesPage() {
   const isNew = location.pathname === "/notes/new";
   const isTrash = location.pathname === "/notes/trash";
   const isDiary = location.pathname === "/notes/diary";
+  // Notes › Work is its own area (other tables, its own tree and search): nothing of the notes' is read for it.
+  const isWork = location.pathname === "/notes/work";
   const params = useMemo(
     () => new URLSearchParams(location.search),
     [location.search]
@@ -100,7 +103,7 @@ export default function NotesPage() {
       ? { issueKey, connectionId }
       : null;
   const [{ q, filter }, setUrl] = useUrlFields(fields);
-  const tree = trpc.notes.tree.useQuery(undefined, { enabled: !isTrash });
+  const tree = trpc.notes.tree.useQuery(undefined, { enabled: !isTrash && !isWork });
   // `data:ieri`, `creata:7d`… read here, where the user's days are; the rest is words.
   const parsed = useMemo(() => parseNoteQuery(q.slice(0, NOTE_SEARCH_MAX), new Date()), [q]);
   const queryText = parsed.text;
@@ -108,7 +111,7 @@ export default function NotesPage() {
   const search = trpc.notes.search.useInfiniteQuery(
     { query: queryText, dates: parsed.dates, filter, limit: 30 },
     {
-      enabled: searching && !isTrash,
+      enabled: searching && !isTrash && !isWork,
       retry: false,
       getNextPageParam: last => last.nextCursor ?? undefined,
     }
@@ -208,6 +211,7 @@ export default function NotesPage() {
 
   if (isTrash) return <NoteTrash />;
   if (isDiary) return <NoteDiary />;
+  if (isWork) return <NoteWork />;
   if ((isNew || draftParam) && draftParam !== draftId) {
     const next = new URLSearchParams(location.search);
     next.set("draft", draftId);
@@ -285,6 +289,12 @@ export default function NotesPage() {
                     <Link to="/notes/diary">
                       <BookOpen />
                       {t("pages.notes.diary.title")}
+                    </Link>
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link to="/notes/work">
+                      <BrainCircuit />
+                      {t("pages.notes.work.title")}
                     </Link>
                   </Button>
                   <Button

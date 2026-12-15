@@ -380,6 +380,10 @@
     "type": "mutation"
   },
   {
+    "path": "chat.answerWork",
+    "type": "mutation"
+  },
+  {
     "path": "chat.candidates",
     "type": "query"
   },
@@ -390,6 +394,10 @@
   {
     "path": "chat.forIssue",
     "type": "query"
+  },
+  {
+    "path": "chat.forwardWork",
+    "type": "mutation"
   },
   {
     "path": "chat.leave",
@@ -457,6 +465,10 @@
   },
   {
     "path": "chat.unreadCount",
+    "type": "query"
+  },
+  {
+    "path": "chat.workCard",
     "type": "query"
   },
   {
@@ -1906,6 +1918,70 @@
   {
     "path": "weeks.status",
     "type": "query"
+  },
+  {
+    "path": "work.answerQuestion",
+    "type": "mutation"
+  },
+  {
+    "path": "work.answers",
+    "type": "query"
+  },
+  {
+    "path": "work.classify",
+    "type": "mutation"
+  },
+  {
+    "path": "work.import",
+    "type": "mutation"
+  },
+  {
+    "path": "work.issue",
+    "type": "query"
+  },
+  {
+    "path": "work.item",
+    "type": "query"
+  },
+  {
+    "path": "work.list",
+    "type": "query"
+  },
+  {
+    "path": "work.move",
+    "type": "mutation"
+  },
+  {
+    "path": "work.remove",
+    "type": "mutation"
+  },
+  {
+    "path": "work.savePlan",
+    "type": "mutation"
+  },
+  {
+    "path": "work.saveResolution",
+    "type": "mutation"
+  },
+  {
+    "path": "work.setIssue",
+    "type": "mutation"
+  },
+  {
+    "path": "work.tags.add",
+    "type": "mutation"
+  },
+  {
+    "path": "work.tags.list",
+    "type": "query"
+  },
+  {
+    "path": "work.tree",
+    "type": "query"
+  },
+  {
+    "path": "work.update",
+    "type": "mutation"
   },
   {
     "path": "workSchedule.days",

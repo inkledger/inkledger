@@ -249,6 +249,7 @@ export default function App() {
               <Route path="/notes/new" element={<NotesPage />} />
               <Route path="/notes/trash" element={<NotesPage />} />
               <Route path="/notes/diary" element={<NotesPage />} />
+              <Route path="/notes/work" element={<NotesPage />} />
               <Route path="/notes/:noteId" element={<NotesPage />} />
               <Route path="/reports" element={<ObservedPage surfaceId="reports"><Reports /></ObservedPage>} />
               <Route path="/team" element={<ObservedPage surfaceId="team"><Team /></ObservedPage>} />

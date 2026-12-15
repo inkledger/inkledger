@@ -14,6 +14,7 @@ import { IssueMails } from "@/components/mail/IssueMails";
 import { TodoList } from "@/components/todo/TodoList";
 import { LazySection } from "@/components/issue/LazySection";
 import { IssueChatSection } from "@/components/chat/IssueChat";
+import { IssueWorkSection } from "@/components/issue/IssueWorkSection";
 import { lazyPart } from "@/components/app/lazyPart";
 import { useAiAllowed } from "@/hooks/useAi";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
@@ -65,6 +66,8 @@ export function IssueTextSections({
           </PanelSection>
         </LazySection>
         {i.connectionId && <AiPlanning issueKey={i.key} connectionId={i.connectionId} lazy={lazy} />}
+        {/* Plans written with Claude Code and their resolutions (Notes › Work), beside the AI planning. */}
+        {i.connectionId && <IssueWorkSection issueKey={i.key} connectionId={i.connectionId} lazy={lazy} />}
         {chat && i.connectionId && (
           <LazySection lazy={lazy}>
             <PanelSection title={t("pages.chat.section")} className="border-b">

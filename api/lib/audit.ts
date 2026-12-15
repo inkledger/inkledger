@@ -30,7 +30,7 @@ import { dayKey } from "@contracts/time";
 export type AuditActor = { kind: AuditActorKind; userId?: number | null; label?: string };
 
 /** A request's context (a tRPC one, or a REST route's): who and from where. */
-export type AuditRequest = { req: Request; remoteAddress?: string; user?: Pick<User, "id" | "username" | "displayName"> | null };
+export type AuditRequest = { req: Request; remoteAddress?: string; user?: Pick<User, "id" | "username" | "displayName"> | null; agentKeyId?: number };
 
 export type AuditTarget = { type: string; id?: string | number | null; ownerUserId?: number | null };
 
@@ -142,9 +142,10 @@ const inFlight = new Set<Promise<unknown>>();
  * so two events at once never point at the same predecessor. Never throws: an event that
  * can't be written is said in the server's log (the action it records already happened).
  */
-async function write(actor: AuditActor, action: string, details: AuditDetails, from: Partial<Pick<Hashed, "ip" | "userAgentHash" | "requestId">> = {}): Promise<AuditEvent | null> {
+async function write(actor: AuditActor, action: string, details: AuditDetails, from: Partial<Pick<Hashed, "ip" | "userAgentHash" | "requestId">> = {}, via: Record<string, unknown> | null = null): Promise<AuditEvent | null> {
   const before = redact(action, details.before);
-  const after = redact(action, details.after);
+  const redacted = redact(action, details.after);
+  const after = via ? { ...redacted, ...via } : redacted;
   const row: Hashed = {
     at: Date.now(),
     actorUserId: actor.userId ?? null,
@@ -182,10 +183,13 @@ async function write(actor: AuditActor, action: string, details: AuditDetails, f
   return p;
 }
 
+/** A request made with an agent key (api/agent): which key, kept on its events beside what the action keeps. */
+const viaOf = (who: AuditRequest): Record<string, unknown> | null => (who.agentKeyId ? { via: "agentKey", agentKeyId: who.agentKeyId } : null);
+
 /** An event by whoever made the request (a signed-in user, or nobody yet: a failed sign-in). */
 export function record(who: AuditRequest, action: AuditAction, details: AuditDetails = {}): Promise<AuditEvent | null> {
   const actor: AuditActor = who.user ? { kind: "user", userId: who.user.id, label: userLabel(who.user) } : { kind: "user", userId: null, label: "" };
-  return write(actor, action, details, fromRequest(who));
+  return write(actor, action, details, fromRequest(who), viaOf(who));
 }
 
 /** The last time each read was recorded: a page refetching the same report writes one event, not one per refetch. */
@@ -218,7 +222,7 @@ export function recordAs(actor: AuditActor, who: AuditRequest, action: AuditActi
 /** The generic middleware's write: the procedure's path is its action (checked by the meta-test). */
 export function recordProcedure(who: AuditRequest, action: string, details: AuditDetails): Promise<AuditEvent | null> {
   const actor: AuditActor = who.user ? { kind: "user", userId: who.user.id, label: userLabel(who.user) } : { kind: "user" };
-  return write(actor, action, details, fromRequest(who));
+  return write(actor, action, details, fromRequest(who), viaOf(who));
 }
 
 /**

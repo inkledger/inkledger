@@ -2,7 +2,7 @@
 // issue section and the Runs list read them. One active run per issue whoever asks (a partial
 // unique index): a second request finds the first. Analyses are shared: anyone allowed who has
 // the issue in their own catalogue, on a live connection to its tracker, sees them.
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { aiAnalyses, aiUsageDaily, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
 import { ACTIVE_STATUSES, type AiAnalysisView, type AiRunView, type AnalysisStatus, type PlanningResult, type PlanningTriggerKind } from "@contracts/aiPlanning";
@@ -10,6 +10,7 @@ import type { PayMode } from "@contracts/ai";
 import { currentLocale } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { getDb } from "../../queries/connection";
+import { holdsAnchor } from "../../queries/catalogue";
 import { publish } from "../../lib/userEvents";
 import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
@@ -75,7 +76,7 @@ export async function viewersOf(anchor: Anchor): Promise<number[]> {
     .selectDistinct({ userId: issues.userId })
     .from(issues)
     .innerJoin(connections, eq(connections.id, issues.connectionId))
-    .where(and(eq(connections.type, anchor.trackerType), eq(connections.baseUrl, anchor.trackerBase), isNull(connections.archivedAt), eq(issues.remoteId, anchor.remoteId)));
+    .where(holdsAnchor(anchor));
   return rows.map((r) => r.userId);
 }
 

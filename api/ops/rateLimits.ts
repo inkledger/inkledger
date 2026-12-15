@@ -24,6 +24,8 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     scim: createRateLimiter(l.scim, l.windowMs, { name: "scim" }),
     /** The agent API (api/agent), per key. */
     agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
+    /** The agent API's writes (api/agent/work.ts), per key: a bucket of their own, apart from its reads. */
+    agentWrite: createRateLimiter(l.agentWrite, l.windowMs, { name: "agent_write" }),
     /** Exports (audit log, personal data), per account (exportWait). */
     export: createRateLimiter(l.export, l.windowMs, { name: "export" }),
   };

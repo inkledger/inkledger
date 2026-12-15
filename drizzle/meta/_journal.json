@@ -512,6 +512,34 @@
       "when": 1796984319552,
       "tag": "0072_agent_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797249247708,
+      "tag": "0073_issue_work",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797252228900,
+      "tag": "0074_agent_key_scopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797256829295,
+      "tag": "0075_issue_work_questions",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797263445893,
+      "tag": "0076_issue_work_removed",
+      "breakpoints": true
     }
   ]
 }

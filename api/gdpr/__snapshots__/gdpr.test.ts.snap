@@ -116,6 +116,10 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
       "rows": 1,
     },
     {
+      "name": "data/issue_work_removed.json",
+      "rows": 1,
+    },
+    {
       "name": "data/issues.json",
       "rows": 1,
     },
@@ -358,6 +362,10 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
     {
       "name": "ai_analyses.json",
       "rows": 2,
+    },
+    {
+      "name": "work.json",
+      "rows": 1,
     },
     {
       "name": "audit_events.json",

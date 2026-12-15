@@ -84,6 +84,10 @@
     "guard": "RequireAuth"
   },
   {
+    "path": "/notes/work",
+    "guard": "RequireAuth"
+  },
+  {
     "path": "/notifications",
     "guard": "RequireAuth"
   },

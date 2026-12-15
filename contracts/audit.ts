@@ -50,7 +50,7 @@ export const AUDIT_ACTIONS = {
   "sso.createScimToken": ["provider", "label"],
   "sso.revokeScimToken": ["provider", "label"],
   // Agent keys (api/agent): a coding agent reading the user's issues
-  "agentKeys.create": ["label"],
+  "agentKeys.create": ["label", "scopes"],
   "agentKeys.revoke": ["label"],
   "agentKeys.revokeSelf": ["label"],
   "sso.accountCreated": ["username", "provider", "role", "permissions", "teams"],
@@ -218,6 +218,19 @@ export const AUDIT_ACTIONS = {
   "aiPlanning.stop": ["issueKey", "status"],
   "aiPlanning.retry": ["issueKey", "outcome"],
   "aiPlanning.publish": ["issueKey", "version", "commentId"],
+  // Issue work (docs/work/issue-work.md): ids, keys and outcomes, never a plan's words
+  "work.savePlan": ["issueKey", "kind", "number", "outcome", "status"],
+  "work.classify": ["issueKey", "number", "relation", "revisionOf", "restored"],
+  "work.update": ["issueKey", "number", "fields"],
+  "work.saveResolution": ["issueKey", "number", "outcome", "planId", "commits"],
+  "work.move": ["from", "to", "number", "detached"],
+  "work.remove": ["issueKey", "kind", "number", "detached"],
+  "work.setIssue": ["issueKey", "fields"],
+  "work.tags.add": ["teamId", "tag", "created"],
+  "work.plan.status": ["issueKey", "number", "status", "implemented", "change", "by"],
+  "work.import": ["issueKey", "created", "updated", "unchanged", "issue"],
+  "work.question.answer": ["issueKey", "number", "questionId", "answered", "outcome", "via", "threadId", "messageId"],
+  "work.question.forward": ["issueKey", "number", "questions", "threadId", "messageId"],
   // The log itself
   "audit.export": ["format", "rows", "filters"],
   "audit.purge": ["deleted", "before", "retentionDays", "lastPurgedHash"],

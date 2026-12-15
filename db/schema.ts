@@ -1406,8 +1406,9 @@ export const mailAddinKeys = pgTable(
 export type MarkdownNoteVersion = typeof markdownNoteVersions.$inferSelect;
 
 /**
- * A read-only key an agent reads the user's issues with (api/agent): the native app keeps it
- * in the Keychain, one per server it links. Only its hash is kept; revoked, it stays listed.
+ * A key an agent reads the user's issues with (api/agent), and writes their issue work with when
+ * the user allowed it when linking: the native app keeps it in the Keychain, one per server it
+ * links. Only its hash is kept; revoked, it stays listed.
  */
 export const agentKeys = pgTable(
   "agent_keys",
@@ -1420,6 +1421,8 @@ export const agentKeys = pgTable(
     keyHash: text("key_hash").notNull(),
     /** Who holds it ("inkledger app · <origin>"): a new key with the same label replaces the old one. */
     label: text("label").notNull(),
+    /** JSON array of what it may do (api/agent/keys.ts AGENT_SCOPES): reading always, writing issue work when the user allowed it */
+    scopes: text("scopes").notNull().default('["read"]'),
     createdAt: ms("created_at")
       .notNull()
       .$defaultFn(() => new Date()),
@@ -3219,3 +3222,143 @@ export const aiAnalyses = pgTable(
 export type AiProjectScope = typeof aiProjectScopes.$inferSelect;
 export type AiRepository = typeof aiRepositories.$inferSelect;
 export type AiAnalysis = typeof aiAnalyses.$inferSelect;
+
+
+/**
+ * Issue work (docs/work/issue-work.md): the plans written with Claude Code for a tracker issue and
+ * the resolutions that implemented them, shared with teammates who hold the issue. Anchored like
+ * ai_analyses (the tracker and the issue's id there), so a moved issue keeps them. Numbered per
+ * issue and kind, whoever wrote them. Session fields are the author's own (never shown to others).
+ */
+export const issueWork = pgTable(
+  "issue_work",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    /** issues.jira_id on that tracker */
+    remoteId: text("remote_id").notNull(),
+    issueKey: text("issue_key").notNull(),
+    /** contracts/work.ts WORK_KINDS */
+    kind: text("kind").notNull(),
+    number: integer("number").notNull(),
+    /** Null once the author's account is erased */
+    authorId: integer("author_id").references(() => users.id, { onDelete: "set null" }),
+    /** contracts/work.ts WORK_STATUSES (a resolution is always done) */
+    status: text("status").notNull(),
+    /** The plan was implemented (stays true once superseded) */
+    implemented: boolean("implemented").notNull().default(false),
+    /** contracts/work.ts WORK_RELATIONS */
+    relation: text("relation").notNull().default("unclassified"),
+    revisionOf: uuid("revision_of").references((): AnyPgColumn => issueWork.id, { onDelete: "set null" }),
+    supersededBy: uuid("superseded_by").references((): AnyPgColumn => issueWork.id, { onDelete: "set null" }),
+    /** A resolution's plan */
+    planId: uuid("plan_id").references((): AnyPgColumn => issueWork.id, { onDelete: "set null" }),
+    topic: text("topic").notNull().default(""),
+    /** JSON array of tags */
+    tags: text("tags").notNull().default("[]"),
+    summary: text("summary").notNull().default(""),
+    revisionReason: text("revision_reason").notNull().default(""),
+    /** The plan's text, as the client sent it (system-managed) */
+    planText: text("plan_text").notNull().default(""),
+    /** JSON object: a resolution's sections (problem, cause, changes, files, verification, risks) */
+    sections: text("sections").notNull().default("{}"),
+    /** JSON array of {date, text, commits} */
+    updates: text("updates").notNull().default("[]"),
+    /** JSON array of {hash, repo, date, subject}, as the client sent them */
+    commits: text("commits").notNull().default("[]"),
+    /** JSON array of {id, text, askedBy, askedAt, answer, answeredBy, answeredAt} (contracts/work.ts WorkQuestion); user ids nulled on erasure */
+    questions: text("questions").notNull().default("[]"),
+    /** The author's Claude Code session (never shown to anyone else) */
+    sessionId: text("session_id"),
+    sessionTitle: text("session_title"),
+    project: text("project"),
+    sourceId: text("source_id"),
+    /** sha256 of the normalised plan text */
+    hash: text("hash"),
+    /** The number it had where it came from (an import) */
+    originalNumber: integer("original_number"),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    check("issue_work_kind", sql`${t.kind} IN ('plan','resolution')`),
+    check("issue_work_status", sql`${t.status} IN ('pending','approved','done','superseded')`),
+    check("issue_work_relation", sql`${t.relation} IN ('new','revision','unclassified')`),
+    uniqueIndex("uq_issue_work_number").on(t.trackerType, t.trackerBase, t.remoteId, t.kind, t.number),
+    index("idx_issue_work_author").on(t.authorId),
+    index("idx_issue_work_status").on(t.status),
+    index("idx_issue_work_updated").on(t.updatedAt),
+    index("idx_issue_work_revision_of").on(t.revisionOf),
+    index("idx_issue_work_superseded_by").on(t.supersededBy),
+    index("idx_issue_work_plan").on(t.planId),
+  ],
+);
+
+/** What the team knows of an issue besides its plans: one row per issue, anyone who holds it edits it. */
+export const issueWorkIssues = pgTable(
+  "issue_work_issues",
+  {
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    remoteId: text("remote_id").notNull(),
+    issueKey: text("issue_key").notNull(),
+    description: text("description").notNull().default(""),
+    /** JSON array of related issue keys */
+    related: text("related").notNull().default("[]"),
+    verifiedAt: ms("verified_at"),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.trackerType, t.trackerBase, t.remoteId] }), index("idx_issue_work_issues_updated_by").on(t.updatedBy)],
+);
+
+/** A team's tag vocabulary for issue work: each tag and what it means. */
+export const issueWorkTags = pgTable(
+  "issue_work_tags",
+  {
+    teamId: integer("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    tag: text("tag").notNull(),
+    meaning: text("meaning").notNull().default(""),
+    createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.tag] }), index("idx_issue_work_tags_created_by").on(t.createdBy)],
+);
+
+/**
+ * A plan or resolution its author removed that came from elsewhere (an import: it had an original
+ * number), so importing the same notes again skips it instead of bringing it back. The person's own
+ * (user_id: the author who removed it), gone with their account.
+ */
+export const issueWorkRemoved = pgTable(
+  "issue_work_removed",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    remoteId: text("remote_id").notNull(),
+    /** contracts/work.ts WORK_KINDS */
+    kind: text("kind").notNull(),
+    originalNumber: integer("original_number").notNull(),
+    removedAt: ms("removed_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.trackerType, t.trackerBase, t.remoteId, t.kind, t.originalNumber] }), check("issue_work_removed_kind", sql`${t.kind} IN ('plan','resolution')`)],
+);
+
+export type IssueWork = typeof issueWork.$inferSelect;
+export type IssueWorkIssue = typeof issueWorkIssues.$inferSelect;

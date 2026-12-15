@@ -22,6 +22,8 @@ export function SegmentedControl<T extends string>({
     icon?: React.ComponentType<{ className?: string }>;
     /** Counted by FlowMap where the caller says so (flowControlProps). */
     control?: FlowControlAttributes;
+    /** A count pill after the label (shown above 0); `label` is what it says aloud ("3 open questions"). */
+    badge?: { count: number; label: string };
   }[];
   /** Accessible name of the group */
   label: string;
@@ -53,7 +55,7 @@ export function SegmentedControl<T extends string>({
         move(e.currentTarget, n);
       }}
     >
-      {options.map(({ value: v, label: l, icon: Icon, control }, i) => {
+      {options.map(({ value: v, label: l, icon: Icon, control, badge }, i) => {
         const active = v === value;
         return (
           <button
@@ -61,6 +63,7 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
+            aria-label={badge && badge.count > 0 ? `${l}, ${badge.label}` : undefined}
             {...surface("control", { on: active })}
             {...control}
             // With no selection the first option keeps the group reachable.
@@ -77,6 +80,15 @@ export function SegmentedControl<T extends string>({
           >
             {Icon && <Icon className="h-4 w-4" />}
             {l}
+            {badge && badge.count > 0 && (
+              <span
+                aria-hidden
+                {...surface("chip")}
+                className={cn("min-w-4 rounded-full px-1 text-center text-2xs font-semibold leading-4 tabular", active ? "bg-card text-primary-strong" : "bg-primary-soft text-primary-strong")}
+              >
+                {badge.count}
+              </span>
+            )}
           </button>
         );
       })}

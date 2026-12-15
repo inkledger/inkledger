@@ -3,12 +3,13 @@
 // on it wait), its connections archived, then each table's rows of the person go, children
 // before the tables they point at, then the connections (their own rows cascade), then the
 // audit rows naming the person are pseudonymised, and the account goes last.
-import { and, count, eq, getTableName, inArray, isNull } from "drizzle-orm";
+import { and, count, eq, getTableName, inArray, isNull, or, sql } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
-import { aiAnalyses, connections, users } from "@db/schema";
+import { aiAnalyses, connections, issueWork, users } from "@db/schema";
 import type { getDb } from "../queries/connection";
 import { pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
+import { forgetPerson, parseQuestions } from "../work/questions";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
@@ -71,6 +72,12 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
     .update(aiAnalyses)
     .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: now, leaseUntil: null, nextAttemptAt: null })
     .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])));
+  // Issue work is shared: the person's plans and resolutions stay for their teammates, without their sessions (the author goes null with the account).
+  await tx.update(issueWork).set({ sessionId: null, sessionTitle: null, project: null, sourceId: null }).where(eq(issueWork.authorId, userId));
+  // Questions they asked or answered, on anyone's rows, stay with their words but without their id.
+  const named = (key: "askedBy" | "answeredBy") => sql`${issueWork.questions}::jsonb @> ${JSON.stringify([{ [key]: userId }])}::jsonb`;
+  const asked = await tx.select({ id: issueWork.id, questions: issueWork.questions }).from(issueWork).where(or(named("askedBy"), named("answeredBy"))).for("update");
+  for (const r of asked) await tx.update(issueWork).set({ questions: JSON.stringify(forgetPerson(parseQuestions(r.questions), userId)) }).where(eq(issueWork.id, r.id));
   const rows: Record<string, number> = {};
   for (const name of eraseOrder()) {
     const n = await deleteRows(tx, tableOf(name), "user_id", userId);

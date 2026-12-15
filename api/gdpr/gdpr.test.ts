@@ -18,6 +18,8 @@ const one = async <T = Row>(text: string, ...params: unknown[]): Promise<T> => (
 
 /** A string seeded into a person's row, findable in an export (and never in another's). */
 const mark = (uid: number) => `<<u${uid}>>`;
+/** A question on a plan, as issue_work.questions keeps it. */
+const question = (id: string, askedBy: number, answeredBy: number | null) => ({ id, text: `question ${id}`, askedBy, askedAt: 1, answer: answeredBy === null ? null : `answer ${id}`, answeredBy, answeredAt: answeredBy === null ? null : 2 });
 /** A secret seeded into a column that must never leave in an export (every one kept, to look for). */
 const sentinels: string[] = [];
 const sentinel = (uid: number, t: string, c: string) => {
@@ -36,6 +38,7 @@ const OVERRIDES: Record<string, Row> = {
   feedback_comments: { origin: "user" },
   ideas: { state: "raw" },
   issue_history_reads: { state: "pending" },
+  issue_work_removed: { kind: "plan" },
   mail_copies: { mode: "body", source: "eml" },
   mail_copy_reads: { via: "view" },
   mails: { source: "eml" },
@@ -219,6 +222,15 @@ beforeAll(async () => {
   await analysis(annId, await connOf(annId), "APP-3", "queued", null);
   await analysis(bobId, await connOf(bobId), "APP-4", "done", JSON.stringify({ summary: mark(bobId) }));
   await q("INSERT INTO ai_project_scopes (tracker_type, tracker_base, project_key, created_by, created_at, updated_at) VALUES ('jira', 'https://jira.example', 'APP', ?, 1, 1)", rootId);
+  // Issue work is shared (issue_work): Ann's plan, with her session, is exported as hers; Bob's isn't. The issue's shared notes and a team tag name her.
+  // Questions on them name who asked and answered: Ann asked on hers (Bob answered), and answered one on Root's.
+  const work = (by: number, n: number, questions: unknown[] = []) =>
+    q("INSERT INTO issue_work (tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, plan_text, session_id, session_title, project, source_id, questions, created_at, updated_at) VALUES ('jira', 'https://jira.example', 'APP-5-id', 'APP-5', 'plan', ?, ?, 'approved', ?, ?, ?, ?, ?, ?, 1, 1)", n, by, mark(by), `sess-${by}`, `title-${by}`, `proj-${by}`, `src-${by}`, JSON.stringify(questions));
+  await work(annId, 1, [question("a1", annId, bobId)]);
+  await work(bobId, 2);
+  await work(rootId, 3, [question("r1", rootId, annId), question("r2", rootId, null)]);
+  await q("INSERT INTO issue_work_issues (tracker_type, tracker_base, remote_id, issue_key, description, updated_by, updated_at) VALUES ('jira', 'https://jira.example', 'APP-5-id', 'APP-5', 'shared', ?, 1)", annId);
+  await q("INSERT INTO issue_work_tags (team_id, tag, meaning, created_by, created_at) VALUES (?, 'perf', 'shared', ?, 1)", globals.get("teams")!.id, annId);
   const { record, recordSystem, flushAudit } = await import("../lib/audit");
   const req = new Request("http://localhost/", { headers: { "user-agent": "test", "x-forwarded-for": "203.0.113.7" } });
   await record({ req, remoteAddress: "203.0.113.7", user: { id: annId, username: "ann", displayName: "Ann Example" } }, "auth.signIn", { target: { type: "user", id: annId, ownerUserId: annId }, after: { method: "password", username: "ann" } });
@@ -339,6 +351,11 @@ describe("exporting a person's data", () => {
     expect(events.filter((e) => e.actorUserId !== annId).map((e) => e.ip)).toEqual(events.filter((e) => e.actorUserId !== annId).map(() => null));
     expect(events.find((e) => e.action === "auth.signIn")?.ip).toBe("203.0.113.7");
     expect(files.get("data/worklogs.csv")).toMatch(/^id,uuid,user_id/);
+    // Her plans and resolutions, with her own session; not Bob's.
+    const work = JSON.parse(files.get("work.json")!) as Row[];
+    expect(work.map((w) => [w.author_id, w.plan_text, w.session_id])).toEqual([[annId, mark(annId), `sess-${annId}`]]);
+    // With its questions, as they are kept.
+    expect(JSON.parse(String(work[0].questions))).toEqual([expect.objectContaining({ id: "a1", askedBy: annId, answeredBy: bobId })]);
   });
 
   it("is anyone's own; someone else's takes exportUserData, and every one is recorded", async () => {
@@ -418,6 +435,18 @@ describe("erasing a person's data", () => {
       { issue_key: "APP-2", status: "done", error_code: null, requested_by: null, connection_id: null },
       { issue_key: "APP-3", status: "cancelled", error_code: "requesterGone", requested_by: null, connection_id: null },
     ]);
+    // Her plans stay for her teammates, nameless and without her session; Bob's keep his.
+    expect(await q("SELECT author_id, plan_text, session_id, session_title, project, source_id FROM issue_work WHERE issue_key = 'APP-5' ORDER BY number")).toEqual([
+      { author_id: null, plan_text: mark(annId), session_id: null, session_title: null, project: null, source_id: null },
+      { author_id: bobId, plan_text: mark(bobId), session_id: `sess-${bobId}`, session_title: `title-${bobId}`, project: `proj-${bobId}`, source_id: `src-${bobId}` },
+      { author_id: rootId, plan_text: mark(rootId), session_id: `sess-${rootId}`, session_title: `title-${rootId}`, project: `proj-${rootId}`, source_id: `src-${rootId}` },
+    ]);
+    // Questions she asked or answered, on anyone's row, keep their words without her id; the others' ids stay.
+    const questionsOf = async (n: number) => JSON.parse((await q<{ questions: string }>("SELECT questions FROM issue_work WHERE issue_key = 'APP-5' AND number = ?", n))[0].questions) as unknown;
+    expect(await questionsOf(1)).toEqual([{ ...question("a1", annId, bobId), askedBy: null }]);
+    expect(await questionsOf(3)).toEqual([{ ...question("r1", rootId, annId), answeredBy: null }, question("r2", rootId, null)]);
+    expect(await q("SELECT updated_by FROM issue_work_issues WHERE issue_key = 'APP-5'")).toEqual([{ updated_by: null }]);
+    expect(await q("SELECT created_by FROM issue_work_tags WHERE tag = 'perf'")).toEqual([{ created_by: null }]);
     for (const [n] of TABLES) if (n !== "audit_events") expect.soft(JSON.stringify(await bobsRows(n)), n).toBe(bobBefore.get(n));
   });
 
@@ -473,7 +502,7 @@ describe("erasing a person's data", () => {
 
 /** Bob's rows of a table: his by user_id, or by a parent row of his. */
 /** Shared tables (chats): a person's part is what they wrote or sent. */
-const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id", ai_analyses: "requested_by" };
+const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id", ai_analyses: "requested_by", issue_work: "author_id", issue_work_issues: "updated_by", issue_work_tags: "created_by" };
 
 async function bobsRows(n: string): Promise<Row[]> {
   const { USER_DATA } = await import("./policy");

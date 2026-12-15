@@ -4,7 +4,7 @@
 // ZIP stream as it goes. Tracker-side data is the tracker's to export.
 import { and, asc, eq, getTableColumns, getTableName, gt, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { aiAnalyses, auditEvents, chatFiles, chatMembers, chatMessages, chatThreads, connections, users } from "@db/schema";
+import { aiAnalyses, auditEvents, chatFiles, chatMembers, chatMessages, chatThreads, connections, issueWork, users } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { auditAbout, viewOf } from "../lib/audit";
 import { csvField } from "../auditExport";
@@ -127,6 +127,12 @@ async function aiAnalysesOf(userId: number) {
   return rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, plain(v)])));
 }
 
+/** The plans and resolutions the person wrote (shared table), their own session included. */
+async function workOf(userId: number) {
+  const rows = await getDb().select().from(issueWork).where(eq(issueWork.authorId, userId)).orderBy(asc(issueWork.createdAt), asc(issueWork.id));
+  return rows.map((r) => rowOf(issueWork, r, ["hash"]));
+}
+
 /** What an export holds, file by file (manifest.json), and what it leaves out and why. */
 export type ExportManifest = {
   format: "inkledger-user-export/1";
@@ -176,6 +182,10 @@ export async function* exportEntries(userId: number, now = new Date()): AsyncGen
   const analyses = await aiAnalysesOf(userId);
   files.push({ name: "ai_analyses.json", rows: analyses.length });
   yield { name: "ai_analyses.json", data: json(analyses) };
+
+  const work = await workOf(userId);
+  files.push({ name: "work.json", rows: work.length });
+  yield { name: "work.json", data: json(work) };
 
   const events = await auditOf(userId, [user.username ?? "", user.displayName, user.email]);
   files.push({ name: "audit_events.json", rows: events.length });

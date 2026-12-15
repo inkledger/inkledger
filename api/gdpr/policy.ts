@@ -160,6 +160,12 @@ export const USER_DATA: Record<string, TablePolicy> = {
   ai_scope_repositories: { kind: "global", reason: "which repositories each issue-planning scope reads" },
   ai_data_sources: { kind: "global", reason: "the databases issue planning reads (role passwords sealed; their creator set null with the account)" },
   ai_scope_data_sources: { kind: "global", reason: "which databases each issue-planning scope reads" },
+
+  // Issue work (docs/work/issue-work.md): plans and resolutions are shared with teammates who hold the issue
+  issue_work: { kind: "special", reason: "the plans and resolutions the person wrote (work.json), shared with teammates who hold the issue; erased, their session fields are blanked and the author set null, the words stay; their id as asker or answerer of a question (on anyone's row) is set null" },
+  issue_work_removed: { kind: "user", export: all },
+  issue_work_issues: { kind: "global", reason: "what a team knows of an issue (description, related issues), shared by everyone who holds it; who last changed it is set null with the account" },
+  issue_work_tags: { kind: "global", reason: "a team's tag vocabulary, the team's own; who added a tag is set null with the account" },
 };
 
 /** Columns whose name says they may hold a secret: an exported table must omit each one. */
