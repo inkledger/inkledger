@@ -43,7 +43,7 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
     remoteIds.length ? db.select().from(issueWorkIssues).where(inArray(issueWorkIssues.remoteId, remoteIds)) : [],
     remoteIds.length
       ? db
-          .select({ type: connections.type, base: connections.baseUrl, remoteId: issues.remoteId, key: issues.key, summary: issues.summary, connectionId: issues.connectionId })
+          .select({ type: connections.type, base: connections.baseUrl, remoteId: issues.remoteId, key: issues.key, summary: issues.summary, status: issues.status, connectionId: issues.connectionId })
           .from(issues)
           .innerJoin(connections, eq(connections.id, issues.connectionId))
           .where(and(eq(issues.userId, userId), isNull(connections.archivedAt), inArray(issues.remoteId, remoteIds)))
@@ -73,14 +73,17 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
     // The key a row was saved with may be an older one (a moved issue): the newest row's, else.
     const newest = group.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
     const items = group.map((r) => workView(r, userId, { names, resolved }, { full: false }));
+    const info = infoOf.get(k);
     return {
       id: treeIdOf(first),
       issueKey: own?.key ?? newest.issueKey,
       connectionId: own?.connectionId ?? null,
       title: own?.summary || null,
       state: issueState(group, resolved),
-      verifiedAt: infoOf.get(k)?.verifiedAt?.getTime() ?? null,
+      verifiedAt: info?.verifiedAt?.getTime() ?? null,
       openQuestions: items.reduce((n, i) => n + i.openQuestions, 0),
+      trackerStatus: own?.status || null,
+      updatedAt: Math.max(info?.updatedAt.getTime() ?? 0, ...items.map((i) => i.updatedAt)),
       items,
     };
   });

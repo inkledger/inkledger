@@ -179,6 +179,22 @@ each batch green on its own checks before the next starts.
   AlertDialog; off, with the reason, while a resolution shows; a 412 still shows as a toast); removed, the
   issue's note is selected.
 
+- Batch 7 (2026-12-15), tables and My work by scope:
+- Notes › Work has a Tree / Table layout (`layout=table` in the URL). The tables are the vault's Obsidian Base views
+  (src/components/notes/workTableModel.ts, pure; WorkTable.tsx): To check (issues not resolved, then plans pending or
+  not classified, grouped by type), Issues (every issue by state), Plans (every plan by status), Resolutions (no
+  grouping), By author (plans by author, a former member last), each with the Base's columns. They read the whole
+  tree, never the tree's view, Open/Resolved scope or filters (which the toolbar hides in Table). Groups go in their
+  own order (types issue then plan, states and statuses as declared, authors by name), not by the Base's words.
+  Sort by any column (`sort=col` or `-col`, within each group, ties by name); a row's name, a resolution's plan and
+  a revision's plan open the pane (`sel`, a history step). One `<table>` per view, a heading row per group; it
+  scrolls both ways in its own box (70dvh on a phone, the column's height beside the pane) under a sticky header.
+- `work.tree` issues gained `trackerStatus` (the caller's own catalogue row's status, null when not held) and
+  `updatedAt` (the latest of its rows' and its info's changes). Authors and tags of an issue are read from its rows.
+  An issue with info but no visible row is not in the tree, so not in the Issues table either.
+- My work follows the scope: with Resolved or All the caller's own rows on resolved issues count too (Open as
+  before); an empty My work under Resolved/All offers the All view.
+
 ## Batches
 - [x] 1 Foundations: schema + migration, contracts/work.ts, api/work/{store,access,view,schema}.ts,
   api/routers/work.ts mounted as `work`, audit actions and labels, i18n messages, GDPR policy/erase/export,
@@ -199,6 +215,9 @@ each batch green on its own checks before the next starts.
 - [x] 6 Removing plans (412 with a resolution, `issue_work_removed` 0076, import `skipped`), question states and
   `keepOpen`, `work.answers` (tRPC, REST, MCP `plan_answers`, CLI `work answers`), MCP `remove_work`; pane groups,
   grey folder count, "Closed by resolution" toggle, Remove plan (api/work/resolved.test.ts, e2e/issue-work.test.mjs)
+
+- [x] 7 Tables (Tree / Table layout, five Base views, sortable), `trackerStatus`/`updatedAt` on the tree, My work by
+  scope (workTableModel.test.ts, workTreeModel.test.ts, api/work/tree.test.ts, e2e/issue-work.test.mjs)
 
 ## Checks
 | Command | Scope | Result |
@@ -234,6 +253,9 @@ each batch green on its own checks before the next starts.
 | pnpm vitest run --hookTimeout=120000 api/work api/agent api/gdpr api/parity api/authz-idor.test.ts api/audit-coverage.test.ts api/i18n.test.ts contracts src/components/notes api/queries | batch 6 and neighbours | see the batch's report |
 | cargo test; cargo clippy -- -D warnings (src-tauri) | remove_work, plan_answers, keep_open bodies, 412 words, `work answers` | see the batch's report |
 | PROVIDERS_READ_ONLY=1 node --test e2e/issue-work.test.mjs e2e/agent-keys.test.mjs (after pnpm build) | closed questions grouped, toggle, grey count, Remove plan on/off | see the batch's report |
+
+| pnpm vitest run api/work/tree.test.ts api/parity contracts/i18n api/i18n.test.ts src/components/notes | batch 7 | 11 files, 56 passed |
+| PROVIDERS_READ_ONLY=1 node --test e2e/issue-work.test.mjs (after pnpm build) | the five tables, sort, pane, axe; phone 320 px (sideways in the box, sticky header); My work under Resolved | 8 passed |
 
 ## Blocks and next action
 - Batch 6: not committed (as asked). The plugin's hook (issue-plans) must call `work answers` before `save-plan`

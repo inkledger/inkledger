@@ -402,3 +402,150 @@ test("Notes › Work: an author removes a plan without a resolution; one with a 
     }
   });
 });
+
+/** The tables' extra rows: Mario's plan on DEMO-104 waiting for a decision (pending, not classified), with his session. */
+const P4 = "00000000-0000-4000-8000-00000000a006";
+const seedTables = cookies => async db => {
+  await seedWork(cookies)(db);
+  const now = Date.now();
+  await db.q(
+    `INSERT INTO issue_work (id, tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, implemented, relation, topic, tags, summary, plan_text, sections, session_id, session_title, questions, created_at, updated_at)
+     SELECT ?, 'jira', base_url, 'DEMO-104', 'DEMO-104', 'plan', 2, 1, 'pending', false, 'unclassified', 'Retry budget', '["import"]', '', 'Another take', '{}', 'sess-mario-2', 'Retry budget', '[]', ?, ? FROM connections WHERE id = 1`,
+    P4, now, now,
+  );
+};
+/** The table view's menu and its table. */
+const tableMenu = page => page.getByRole("combobox", { name: "Table", exact: true });
+const layout = (page, name) => page.getByRole("radiogroup", { name: "Layout" }).getByRole("radio", { name, exact: true });
+async function pickTable(page, name) {
+  await tableMenu(page).click();
+  await page.getByRole("option", { name, exact: true }).click();
+  return page.getByRole("table", { name });
+}
+/** Where screenshots of each table go, when asked for (never in CI). */
+const SHOTS = process.env.WORK_TABLE_SHOTS ?? "";
+const shot = async (page, name) => {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: false });
+};
+
+test("Notes › Work's tables: the vault's Base views over every issue, rows opening the pane, sortable, kept in the URL", { timeout: 600_000 }, async () => {
+  const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
+  await withApp({ seed: seedTables(cookies) }, async ({ page, base }) => {
+    // The tree by default (Open issues); Table switches the layout and starts on To check.
+    await page.goto(base + "/notes/work");
+    await layout(page, "Table").click();
+    await page.waitForURL(url => url.searchParams.get("layout") === "table");
+    assert.equal(await page.getByRole("radiogroup", { name: "Issues" }).count(), 0, "the tree's Open/Resolved filter is the tree's");
+    const check = page.getByRole("table", { name: "To check" });
+    // Issues not resolved, then plans waiting for a decision (whatever the issue).
+    await check.getByRole("row", { name: /^Issue \(1\)/ }).waitFor();
+    await check.getByRole("button", { name: "DEMO-104", exact: true }).waitFor();
+    await check.getByRole("row", { name: /^Plan \(1\)/ }).waitFor();
+    await check.getByRole("row", { name: /DEMO-104 Plan 2.*Pending.*Not classified/ }).waitFor();
+    assert.equal(await check.getByRole("button", { name: /^DEMO-101/ }).count(), 0, "a resolved issue isn't to check");
+    await shot(page, "1-da-controllare");
+
+    // Issues: every one, the resolved included (as the Base: no Open default), grouped by state.
+    const issues = await pickTable(page, "Issues");
+    await page.waitForURL(url => url.searchParams.get("table") === "issues");
+    await issues.getByRole("row", { name: /^In progress \(1\)/ }).waitFor();
+    await issues.getByRole("row", { name: /^Resolved \(1\)/ }).waitFor();
+    await issues.getByRole("row", { name: /^DEMO-101 Test task number 1.*Resolved/ }).waitFor();
+    for (const name of ["Name", "Title", "Verified", "Status", "Tracker status", "Authors", "Tags", "Updated"]) await issues.getByRole("columnheader", { name, exact: true }).waitFor();
+    await issues.getByRole("row", { name: /^DEMO-101.*Giulia Bianchi, Mario Rossi.*perf/ }).waitFor();
+    await shot(page, "2-issue");
+
+    // Plans: grouped by status; Mario's own sessions only (resume command to copy), Giulia's none.
+    const plans = await pickTable(page, "Plans");
+    for (const name of [/^Pending \(1\)/, /^Approved \(1\)/, /^Done \(1\)/, /^Superseded \(1\)/]) await plans.getByRole("row", { name }).waitFor();
+    await plans.getByRole("row", { name: /^DEMO-101 Plan 1.*Export speed.*Mario Rossi.*Speed up export/ }).getByRole("button", { name: "Copy command" }).waitFor();
+    assert.equal(await plans.getByRole("row", { name: /^DEMO-101 Plan 2/ }).getByRole("button", { name: "Copy command" }).count(), 0);
+    await plans.getByRole("row", { name: /^DEMO-101 Plan 2.*Revision/ }).getByRole("button", { name: "Plan 1", exact: true }).waitFor();
+    await shot(page, "3-piani");
+
+    // Sorting by a column: kept in the URL, the header says so.
+    const date = plans.getByRole("columnheader", { name: "Date" });
+    await date.getByRole("button").click();
+    await page.waitForURL(url => url.searchParams.get("sort") === "date");
+    assert.equal(await date.getAttribute("aria-sort"), "ascending");
+    await date.getByRole("button").click();
+    await page.waitForURL(url => url.searchParams.get("sort") === "-date");
+    assert.equal(await date.getAttribute("aria-sort"), "descending");
+
+    // Resolutions: the plan each implements, a link opening it in the pane.
+    const resolutions = await pickTable(page, "Resolutions");
+    await page.waitForURL(url => url.searchParams.get("table") === "resolutions" && !url.searchParams.has("sort"));
+    await resolutions.getByRole("button", { name: "DEMO-101 Resolution 1" }).waitFor();
+    await shot(page, "4-risoluzioni");
+    await resolutions.getByRole("button", { name: "Plan 2", exact: true }).click();
+    await page.waitForURL(url => url.searchParams.get("sel") === P2);
+    const pane = page.getByRole("region", { name: "Document" });
+    await pane.getByRole("heading", { name: "Plan 2", exact: true }).waitFor();
+    // A row's name opens it too; Back goes to the one before.
+    await resolutions.getByRole("button", { name: "DEMO-101 Resolution 1" }).click();
+    await page.waitForURL(url => url.searchParams.get("sel") === R1);
+    await pane.getByRole("heading", { name: "Resolution 1", exact: true }).waitFor();
+    assert.equal(await resolutions.getByRole("button", { name: "DEMO-101 Resolution 1" }).getAttribute("aria-current"), "true");
+    await page.goBack();
+    await pane.getByRole("heading", { name: "Plan 2", exact: true }).waitFor();
+
+    // By author: plans grouped by author.
+    const authors = await pickTable(page, "By author");
+    await authors.getByRole("row", { name: /^Giulia Bianchi \(2\)/ }).waitFor();
+    await authors.getByRole("row", { name: /^Mario Rossi \(2\)/ }).waitFor();
+    await page.goto(`${base}/notes/work?layout=table&table=authors`);
+    await page.getByRole("table", { name: "By author" }).getByRole("row", { name: /^Giulia Bianchi \(2\)/ }).waitFor();
+    await shot(page, "5-per-autore");
+    await atRest(page);
+    await settled(page);
+    await page.evaluate(AXE);
+    const found = await page.evaluate(async () =>
+      (await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } })).violations
+        .filter(v => v.impact === "serious" || v.impact === "critical")
+        .map(v => `${v.id}: ${v.nodes.slice(0, 3).map(n => n.target.join(" ")).join(" | ")}`),
+    );
+    assert.deepEqual(found, []);
+
+    // Back to the tree: its views and filters return.
+    await layout(page, "Tree").click();
+    await page.getByRole("tree", { name: "Plans and resolutions" }).waitFor();
+    await page.getByRole("radiogroup", { name: "Issues" }).waitFor();
+  });
+});
+
+test("Notes › Work's tables on a phone: sideways inside the table, its header stays on top, the page never sideways", { timeout: 600_000 }, async () => {
+  const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
+  const many = cookies => async db => {
+    await seedTables(cookies)(db);
+    const now = Date.now();
+    for (let n = 3; n < 23; n++)
+      await db.q(
+        `INSERT INTO issue_work (id, tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, implemented, relation, topic, tags, summary, plan_text, sections, questions, created_at, updated_at)
+         SELECT ?, 'jira', base_url, 'DEMO-104', 'DEMO-104', 'plan', ?, 1, 'approved', false, 'revision', 'Step ' || ?, '[]', '', 'x', '{}', '[]', ?, ? FROM connections WHERE id = 1`,
+        `00000000-0000-4000-8000-0000000b00${String(n).padStart(2, "0")}`, n, String(n), now, now,
+      );
+  };
+  await withApp({ seed: many(cookies), viewport: { width: 320, height: 720 } }, async ({ page, base }) => {
+    await page.goto(base + "/notes/work?layout=table&table=plans");
+    const table = page.getByRole("table", { name: "Plans" });
+    await table.getByRole("button", { name: "DEMO-104 Plan 22" }).waitFor();
+    const box = await table.evaluate(t => {
+      const scroller = t.parentElement;
+      const head = t.querySelector("th");
+      scroller.scrollTop = 400;
+      return { wide: scroller.scrollWidth - scroller.clientWidth, top: scroller.getBoundingClientRect().top, head: head.getBoundingClientRect().top, scrolled: scroller.scrollTop };
+    });
+    assert.ok(box.wide > 0, "the table scrolls sideways inside its box");
+    assert.ok(box.scrolled > 0, "its rows scroll under the header");
+    assert.ok(Math.abs(box.head - box.top) <= 1, `the header stays on top: ${box.head} vs ${box.top}`);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `horizontal overflow: ${overflow}`);
+    await shot(page, "6-piani-telefono");
+    // A row opens the pane alone, with a way back.
+    await table.getByRole("button", { name: "DEMO-104 Plan 2", exact: true }).click();
+    await page.getByRole("region", { name: "Document" }).getByRole("heading", { name: "Plan 2", exact: true }).waitFor();
+    assert.equal(await table.isVisible(), false, "the pane takes the screen");
+    await page.goBack();
+    await table.getByRole("button", { name: "DEMO-104 Plan 2", exact: true }).waitFor();
+  });
+});

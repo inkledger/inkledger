@@ -193,6 +193,10 @@ export type WorkTreeIssue = {
   verifiedAt: number | null;
   /** Open questions over its rows */
   openQuestions: number;
+  /** Its status on the tracker, from the caller's own catalogue row (null: not held any more) */
+  trackerStatus: string | null;
+  /** The latest change to its rows or to what is known of it (ms) */
+  updatedAt: number;
   items: WorkItemView[];
 };
 

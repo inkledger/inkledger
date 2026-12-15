@@ -49,6 +49,10 @@ describe("work.tree", () => {
     expect(app1).toMatchObject({ title: "Export is slow", state: "resolved" });
     expect(app1?.connectionId).toBeGreaterThan(0);
     expect(app1?.verifiedAt).not.toBeNull();
+    // The tracker's status from the caller's own catalogue row; updated = the latest change to its rows or info.
+    expect(app1?.trackerStatus).toBe("To Do");
+    expect(app1?.updatedAt).toBeGreaterThanOrEqual(Math.max(...(app1?.items ?? []).map((i) => i.updatedAt)));
+    expect(app1?.updatedAt).toBeGreaterThanOrEqual(app1?.verifiedAt ?? 0);
     expect(app1?.items.map((i) => i.id)).toEqual([plan, resolution]);
     expect(tree.issues.find((i) => i.issueKey === "APP-2")).toMatchObject({ state: "inProgress" });
     expect(tree.authors).toEqual([{ id: author.id, name: "Author" }]);
@@ -97,7 +101,7 @@ describe("work.tree", () => {
   it("an author who lost the issue still has the folder, by the key it was saved with, without a connection", async () => {
     await q("DELETE FROM issues WHERE user_id = ? AND key = 'APP-2'", author.id);
     const app2 = (await author.c.work.tree()).issues.find((i) => i.items.some((x) => x.id === lone));
-    expect(app2).toMatchObject({ issueKey: "APP-2", connectionId: null, title: null });
+    expect(app2).toMatchObject({ issueKey: "APP-2", connectionId: null, title: null, trackerStatus: null });
   });
 });
 

@@ -39,7 +39,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   updatedAt: 0,
   ...over,
 });
-const issue = (over: Partial<WorkTreeIssue>): WorkTreeIssue => ({ id: `f${++seq}`, issueKey: "APP-1", connectionId: 1, title: null, state: "inProgress", verifiedAt: null, openQuestions: 0, items: [], ...over });
+const issue = (over: Partial<WorkTreeIssue>): WorkTreeIssue => ({ id: `f${++seq}`, issueKey: "APP-1", connectionId: 1, title: null, state: "inProgress", verifiedAt: null, openQuestions: 0, trackerStatus: null, updatedAt: 0, items: [], ...over });
 
 const p1 = item({ number: 1, status: "superseded", tags: ["perf"], topic: "Export" });
 const p2 = item({ number: 2, relation: "revision", revisionOf: p1.id, authorId: 2, authorName: "Bob", status: "done", implemented: true, summary: "Cache it" });
