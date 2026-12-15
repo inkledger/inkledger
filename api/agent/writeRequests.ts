@@ -27,15 +27,15 @@ export type AgentWritePayload = AgentWriteAsk & { agentKeyId: number; agentLabel
 /** The request as the agent reads it back. */
 export type AgentWriteStatus = {
   requestId: string;
-  status: "pending" | "done" | "rejected" | "expired" | "revoked" | "unknown";
+  status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown";
   issueKey: string;
   write: "comment" | "transition";
   /** Set when the user approved: the comment's id, or the status reached. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
   edited?: boolean;
-  /** The last try failed and the request waits again: why. */
-  lastError?: string;
+  /** Why it failed (failed: the tracker refused it, nothing written; unknown: it may have been written). */
+  error?: string;
 };
 
 const parse = (v: string): Record<string, unknown> => {
@@ -88,10 +88,12 @@ export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
   const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write: p.write === "transition" ? ("transition" as const) : ("comment" as const) };
-  if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending", ...(typeof r.lastError === "string" ? { lastError: r.lastError } : {}) };
+  if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
   if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : "unknown" };
   if (r.choice === "approved") {
+    const out = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
+    if (out.failed === "failed" || out.failed === "unknown") return { ...base, status: out.failed, error: typeof out.error === "string" ? out.error : "" };
     const result = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
     return { ...base, status: "done", result, edited: r.edited === true };
   }
@@ -194,6 +196,8 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
         after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, transitionId: p.transitionId, toStatus: p.toStatus, to: moved.to },
       });
+      // After a status change by an agent (transition_issue, advance_issue): the one hook point
+      // for what follows a move (e.g. automatic time tracking stopping on a closed issue).
       return { to: moved.to };
     },
   };
@@ -225,16 +229,24 @@ export async function approveAgentWrite(
         .from(agentKeys)
         .where(and(eq(agentKeys.id, p.agentKeyId), eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
       if (!key) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.agentWrites.keyRevoked") });
-      if (p.write === "comment") {
-        const text = edit.text?.trim() ? edit.text : p.text;
-        edited = text.trim() !== p.text.trim();
-        const r: Record<string, unknown> = { ...(await run.comment(p, text)) };
+      // From here the tracker is asked: a failure ends the request, never opens it again (a
+      // timeout may come after the tracker wrote it, and a second approval would write twice).
+      try {
+        if (p.write === "comment") {
+          const text = edit.text?.trim() ? edit.text : p.text;
+          edited = text.trim() !== p.text.trim();
+          const r: Record<string, unknown> = { ...(await run.comment(p, text)) };
+          return r;
+        }
+        const r: Record<string, unknown> = { ...(await run.transition(p)) };
+        return r;
+      } catch (e) {
+        const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT"].includes(e.code);
+        const r: Record<string, unknown> = { failed: refused ? "failed" : "unknown", error: e instanceof Error ? e.message : String(e) };
         return r;
       }
-      const r: Record<string, unknown> = { ...(await run.transition(p)) };
-      return r;
     },
-    (r) => ({ result: r, edited }),
+    (r) => ({ result: r, edited: edited && !("failed" in r) }),
   );
   const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
   const p = parse(d?.payload ?? "{}");

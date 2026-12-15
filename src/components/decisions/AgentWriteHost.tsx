@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { toast } from "sonner";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../api/router";
 
@@ -43,7 +44,7 @@ export function AgentWriteHost() {
 
   return (
     <>
-      {shown && <AgentWriteDialog key={`${shown.id}:${shown.revision}`} d={shown} onLater={() => setLater(s => new Set([...s, shown.id]))} />}
+      {shown && <AgentWriteDialog key={shown.id} d={shown} onLater={() => setLater(s => new Set([...s, shown.id]))} />}
       {!shown && waiting.length > 0 && (
         <div {...surface("menu")} role="status" aria-live="polite" className="fixed inset-x-4 bottom-3 z-50 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-3 rounded-full border bg-warning-soft px-4 py-1.5 text-body-sm shadow-sm">
           <Bot className="h-4 w-4 shrink-0 text-warning" aria-hidden />
@@ -60,14 +61,20 @@ export function AgentWriteHost() {
 function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
   const utils = trpc.useUtils();
   const done = () => void utils.decisions.list.invalidate();
-  const approve = trpc.decisions.approveAgentWrite.useMutation({ onSettled: done });
+  const approve = trpc.decisions.approveAgentWrite.useMutation({
+    onSettled: done,
+    onSuccess: s => {
+      if (s.status === "failed") toast.error(t("ui.agentWrite.failed", { error: s.error ?? "" }));
+      else if (s.status === "unknown") toast.warning(t("ui.agentWrite.unknown", { error: s.error ?? "" }));
+    },
+  });
   const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });
   const p = d.payload;
   const isComment = p.write === "comment";
   const asked = str(p.text);
   const [text, setText] = useState(asked);
   const busy = d.state === "resolving" || approve.isPending || reject.isPending;
-  const failed = approve.error?.message ?? reject.error?.message ?? str(d.resolution.lastError);
+  const failed = approve.error?.message ?? reject.error?.message;
   const key = str(p.issueKey);
   const agent = str(p.agentLabel, t("ui.agentWrite.anAgent"));
   return (

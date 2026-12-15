@@ -532,6 +532,8 @@ export const ui: Shape<(typeof en)["ui"]> = {
     waiting: "{count} scritture di agenti in attesa",
     notifyTitle: "Un agente chiede di scrivere",
     notifyBody: "Su {key}: apri inkledger per approvare o rifiutare",
+    failed: "Il tracker l'ha rifiutata, non è stato scritto niente: {error}",
+    unknown: "Il tracker non ha dato una risposta chiara: controlla sulla issue se è stata scritta ({error})",
   },
   decisions: {
     loggedElsewhere: "Registrato su {device}",

@@ -17,6 +17,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   if (url.includes("/comment?")) return json({ comments: [], total: 0 });
   // The tracker writes (issueWrite.ts), on TRK-* issues only.
   if (url.includes("/issue/NOPE-")) return new Response(JSON.stringify({ errorMessages: ["Issue does not exist"] }), { status: 404 });
+  if (url.includes("/issue/TRK-500/comment") && (init?.method ?? "GET").toUpperCase() === "POST") return new Response("upstream down", { status: 502 });
   if (url.includes("/issue/TRK-")) {
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.includes("/transitions") && method === "GET")
@@ -477,6 +478,23 @@ describe("writing on the tracker through the agent API", () => {
     expect(await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "done", result: { to: "Fatto" } });
     const none = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", toStatus: "Nowhere" });
     expect(none.status).toBe(400);
+  });
+
+  it("a write that fails on the tracker ends there: never open again, never written twice", async () => {
+    await issue(fay.userId, fay.conn, "TRK-500", { summary: "Flaky tracker" });
+    const asked = await ask("/issue/comment", { key: "TRK-500", text: "Forse scritto" });
+    const d = await open(asked.requestId);
+    const tries = () => fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/issue/TRK-500/comment") && (i?.method ?? "").toUpperCase() === "POST").length;
+    const before = tries();
+    const ended = await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision });
+    expect(["failed", "unknown"]).toContain(ended.status);
+    expect(tries()).toBeGreaterThan(before);
+    const after = tries();
+    expect((await statusOf(asked.requestId)).status).toBe(ended.status);
+    const now = (await fay.caller.decisions.list()).find((x) => x.id === d.id);
+    expect(now?.state ?? "gone").not.toBe("open");
+    await expect(fay.caller.decisions.approveAgentWrite({ id: d.id, revision: now?.revision ?? d.revision })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(tries()).toBe(after);
   });
 
   it("rejected, nothing is written and the agent reads rejected", async () => {

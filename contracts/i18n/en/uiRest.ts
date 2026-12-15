@@ -172,6 +172,8 @@ export const uiRest = {
     waiting: "{count} agent write(s) waiting for you",
     notifyTitle: "A coding agent asks to write",
     notifyBody: "On {key}: open inkledger to approve or reject it",
+    failed: "The tracker refused it, nothing was written: {error}",
+    unknown: "No clear answer from the tracker: check on the issue whether it was written ({error})",
   },
   issueActions: {
     copied: "{what} copied",
