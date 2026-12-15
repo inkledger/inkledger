@@ -290,7 +290,21 @@ export function NoteWork() {
                   open={open}
                   empty={
                     data?.issues.length && url.view === "mine" && !narrowed ? (
-                      <EmptyState art="inbox" title={t("pages.notes.work.noMine")} message={t("pages.notes.work.noMineText")} />
+                      url.state === "open" ? (
+                        <EmptyState art="inbox" title={t("pages.notes.work.noMine")} message={t("pages.notes.work.noMineText")} />
+                      ) : (
+                        // Resolved or All: none of the caller's own rows there; everyone's may be (All shows them).
+                        <EmptyState
+                          art="inbox"
+                          title={t("pages.notes.work.noMineScope")}
+                          message={t("pages.notes.work.noMineScopeText")}
+                          action={
+                            <Button variant="outline" size="sm" onClick={() => setUrl({ view: "all" })}>
+                              {t("pages.notes.work.showAll")}
+                            </Button>
+                          }
+                        />
+                      )
                     ) : data?.issues.length && filtering ? (
                       <EmptyState title={t("pages.notes.work.noMatch")} message={t("pages.notes.work.noMatchText")} />
                     ) : (

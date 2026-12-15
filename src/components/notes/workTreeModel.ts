@@ -68,11 +68,17 @@ function haystack(issue: WorkTreeIssue, item: WorkItemView, labels: WorkLabels):
 }
 
 /**
- * My work, on an issue the caller wrote rows in: their own rows while the issue isn't resolved, anyone's
- * plan waiting for a decision (pending or not classified), and their plans with questions still open.
+ * My work, on an issue the caller wrote rows in: their own rows while the issue isn't resolved (with the
+ * Resolved or All scope, on a resolved issue too: the issues they worked on), anyone's plan waiting for
+ * a decision (pending or not classified), and their plans with questions still open.
  */
-export const myWork = (issue: Pick<WorkTreeIssue, "state">, item: Pick<WorkItemView, "kind" | "authorId" | "status" | "relation" | "openQuestions">, me: number): boolean =>
-  (item.authorId === me && issue.state !== "resolved") ||
+export const myWork = (
+  issue: Pick<WorkTreeIssue, "state">,
+  item: Pick<WorkItemView, "kind" | "authorId" | "status" | "relation" | "openQuestions">,
+  me: number,
+  scope: WorkScope = "open"
+): boolean =>
+  (item.authorId === me && (issue.state !== "resolved" || scope !== "open")) ||
   (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified")) ||
   (item.kind === "plan" && item.authorId === me && item.openQuestions > 0);
 
@@ -87,7 +93,7 @@ export function keptItems(tree: Pick<WorkTreeView, "teams">, issue: WorkTreeIssu
   // My work: issues the caller wrote rows in, read over every row (not the kept ones).
   const mine = f.view === "mine" && me !== null && issue.items.some((i) => i.authorId === me);
   return issue.items.filter((item) => {
-    if (f.view === "mine" && !(mine && myWork(issue, item, me ?? -1))) return false;
+    if (f.view === "mine" && !(mine && myWork(issue, item, me ?? -1, scope))) return false;
     if (f.view === "plans" && item.kind !== "plan") return false;
     if (f.view === "resolutions" && item.kind !== "resolution") return false;
     if (f.view === "check" && !toCheck(issue, item)) return false;

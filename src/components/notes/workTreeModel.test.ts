@@ -151,7 +151,7 @@ describe("Notes › Work's issue state filter and My work", () => {
     expect(questionCount(openQuestionGroups(t2, { ...none, state: "all" }, labels))).toBe(1);
   });
 
-  it("My work: my rows on open issues, anyone's undecided plans where I wrote, my plans asking; newest first", () => {
+  it("My work: my rows on the scope's issues (open: not resolved), anyone's undecided plans where I wrote, my plans asking; newest first", () => {
     const mineOld = item({ issueKey: "APP-20", authorId: 1, updatedAt: 10 });
     const theirsPending = item({ issueKey: "APP-20", number: 2, authorId: 2, status: "pending", updatedAt: 5 });
     const theirsApproved = item({ issueKey: "APP-20", number: 3, authorId: 2, updatedAt: 50 });
@@ -170,7 +170,13 @@ describe("Notes › Work's issue state filter and My work", () => {
     };
     const mine = (state: WorkFilters["state"]) => flatten(buildWorkTree(t3, { ...none, view: "mine", me: 1, state }, labels)).map(n => (n.kind === "item" ? n.item.id : n.label));
     expect(mine("open")).toEqual(["APP-21", "issue note", mineNew.id, "APP-20", "issue note", mineOld.id, theirsPending.id]);
-    expect(mine("all")).toEqual(["APP-21", "issue note", mineNew.id, "APP-20", "issue note", mineOld.id, theirsPending.id, "APP-23", "issue note", askingOnResolved.id]);
+    // Resolved and All: the issues I worked on, my own rows on resolved ones included.
+    expect(mine("resolved")).toEqual(["APP-23", "issue note", doneOnResolved.id, askingOnResolved.id]);
+    expect(mine("all")).toEqual(["APP-21", "issue note", mineNew.id, "APP-20", "issue note", mineOld.id, theirsPending.id, "APP-23", "issue note", doneOnResolved.id, askingOnResolved.id]);
+    // A resolved issue where I wrote nothing stays out of My work (the page then points to All).
+    const theirs: WorkTreeView = { ...tree, issues: [issue({ issueKey: "APP-24", state: "resolved", items: [item({ issueKey: "APP-24", authorId: 2, status: "done" })] })] };
+    expect(buildWorkTree(theirs, { ...none, view: "mine", me: 1, state: "resolved" }, labels)).toEqual([]);
+    expect(buildWorkTree(theirs, { ...none, view: "all", me: 1, state: "resolved" }, labels).map(n => n.label)).toEqual(["APP-24"]);
     expect(buildWorkTree(t3, { ...none, view: "mine", me: null }, labels)).toEqual([]);
   });
 });
