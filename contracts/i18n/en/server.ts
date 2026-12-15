@@ -374,6 +374,10 @@ export const server = {
     button: "Pin to inkledger",
     buttonTip: "Pin this mail to an issue, a TODO or the pinboard",
   },
+  statusPolicies: {
+    unknownStatus: "That status isn't one of this tracker's.",
+    notFound: "No such rule.",
+  },
   agentWrites: {
     notOne: "This question is not an agent's write.",
     notFound: "No such request to write (it was asked by another account, or is long gone).",

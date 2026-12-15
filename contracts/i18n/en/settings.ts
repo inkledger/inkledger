@@ -309,6 +309,11 @@ export const settings = {
       keywords: "repository repositories repo git path folder code agent claude analyse analyze codebase",
       summary: "{count} projects with code",
     },
+    statusPolicies: {
+      label: "Status advance",
+      description: "Which status each situation (work started, fix pushed, verified…) moves an issue to when a coding agent asks.",
+      keywords: "status statuses advance move transition situation rules team agent workflow",
+    },
     estimates: {
       label: "Estimates",
       description: "How long your issues likely take: which statuses count as work, and whose history is read.",
@@ -858,6 +863,7 @@ export const settings = {
       manageFeedback: "Feedback: answer, change state, share",
       viewOthersIssues: "Board: other people's issues (oversight)",
       useAi: "AI features (as their AI policy allows)",
+      manageTeamPolicies: "Status advance: the team's rules",
     },
   },
   teams: {
@@ -1002,6 +1008,10 @@ export const settings = {
         create: "Linked a server to a coding agent",
         revoke: "Revoked an agent key",
         revokeSelf: "Unlinked a server from a coding agent",
+      },
+      statusPolicies: {
+        setTeam: "Set a team rule for moving issues on",
+        removeTeam: "Removed a team rule for moving issues on",
       },
       agentIssues: {
         comment: "A coding agent commented on an issue",
@@ -1477,6 +1487,28 @@ export const settings = {
       notAllowed: "Not allowed on this computer",
       allow: "Allow access",
       allowFor: "Allow access to {path}",
+    },
+  },
+  statusPolicies: {
+    title: "Status advance",
+    description: "When a coding agent says what happened to an issue, it moves to the status set here. Nothing moves by itself, and you approve every move in inkledger.",
+    forTracker: "Rules for {name}",
+    mine: "Mine",
+    situation: "Situation",
+    project: "Project",
+    allProjects: "Every project",
+    none: "—",
+    backward: "Allow going back",
+    precedence: "Your own rules come first, then your teams'. A project's rule beats the one for every project. Team columns are set by the team's lead.",
+    situations: {
+      started: "Work started",
+      needsInfo: "Waiting for information",
+      fixCommitted: "Fix committed",
+      fixPushed: "Fix pushed",
+      inTest: "In test",
+      verified: "Verified",
+      reopened: "Reopened",
+      wontFix: "Won't fix",
     },
   },
   estimates: {

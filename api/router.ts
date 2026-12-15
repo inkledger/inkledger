@@ -1,4 +1,5 @@
 import { decisionsRouter } from "./routers/decisions";
+import { statusPoliciesRouter } from "./routers/statusPolicies";
 import { createRouter, publicQuery } from "./middleware";
 import { authRouter } from "./routers/auth";
 import { issuesRouter } from "./routers/issues";
@@ -59,6 +60,7 @@ export const appRouter = createRouter({
   stats: statsRouter,
   timers: timersRouter,
   decisions: decisionsRouter,
+  statusPolicies: statusPoliciesRouter,
   settings: settingsRouter,
   reports: reportsRouter,
   outbox: outboxRouter,

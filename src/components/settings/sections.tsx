@@ -28,6 +28,7 @@ import {
   Sparkles,
   Bot,
   type LucideIcon,
+  Workflow,
 } from "lucide-react";
 import { CalendarClock } from "@/components/app/icons";
 import { formatDuration, startOfWeek } from "@contracts/time";
@@ -50,6 +51,7 @@ import { WorkspaceSection } from "@/components/settings/sections/Workspace";
 import { PinboardSection } from "@/components/settings/sections/Pinboard";
 import { TodosSection } from "@/components/settings/sections/Todos";
 import { EstimatesSection } from "@/components/settings/sections/Estimates";
+import { StatusPoliciesSection } from "@/components/settings/sections/StatusPolicies";
 import { RepositoriesSection } from "@/components/settings/sections/Repositories";
 import { useTodoSurfaces } from "@/hooks/useTodoPanel";
 import { usePinboardSurfaces } from "@/hooks/usePinboardPanel";
@@ -294,6 +296,15 @@ export const CATEGORIES: SettingsCategory[] = [
       const s = trpc.estimates.historyStates.useQuery(undefined, { staleTime: 60_000 }).data;
       return s ? t("settings.estimates.state.available", { count: s.available }) : null;
     },
+  },
+  {
+    id: "statusPolicies",
+    get label() { return t("settings.categories.statusPolicies.label"); },
+    get description() { return t("settings.categories.statusPolicies.description"); },
+    icon: Workflow,
+    get keywords() { return t("settings.categories.statusPolicies.keywords"); },
+    Content: StatusPoliciesSection,
+    Summary: () => null,
   },
   {
     id: "repositories",

@@ -152,6 +152,40 @@ export const roleAssignments = pgTable(
 );
 
 /**
+ * Which status of a tracker each situation (work started, fix pushed, verified…) moves an issue
+ * to (contracts/statusPolicies.ts): a person's own rule, or a team's set by its lead. By tracker
+ * (type + base URL, as issue work anchors issues: connections are each person's), for one
+ * project or every one (project_key null). Read on request only: nothing moves by itself.
+ */
+export const statusPolicies = pgTable(
+  "status_policies",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
+    teamId: integer("team_id").references(() => teams.id, { onDelete: "cascade" }),
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    projectKey: text("project_key"),
+    situation: text("situation").notNull(),
+    targetStatusId: text("target_status_id").notNull(),
+    targetStatusName: text("target_status_name").notNull(),
+    allowBackward: boolean("allow_backward").notNull().default(false),
+    updatedBy: integer("updated_by").references(() => users.id, { onDelete: "set null" }),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    check("status_policies_one", sql`(${t.userId} IS NULL) <> (${t.teamId} IS NULL)`),
+    check("status_policies_situation", sql`${t.situation} IN ('started','needsInfo','fixCommitted','fixPushed','inTest','verified','reopened','wontFix')`),
+    uniqueIndex("uq_status_policies").on(sql`coalesce(${t.userId}, 0)`, sql`coalesce(${t.teamId}, 0)`, t.trackerType, t.trackerBase, sql`coalesce(${t.projectKey}, '')`, t.situation),
+    index("idx_status_policies_team").on(t.teamId),
+    index("idx_status_policies_updated_by").on(t.updatedBy),
+  ],
+);
+export type StatusPolicy = typeof statusPolicies.$inferSelect;
+
+/**
  * A module offered (Settings › Store, manageStore) to one person or one team: it shows in
  * their Store and they buy or request it for themselves (the licence is theirs, they pay).
  * A team's offer reaches its members as they are when they look. contracts/accounts.ts.

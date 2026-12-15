@@ -71,7 +71,9 @@ function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
   const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });
   const p = d.payload;
   const isComment = p.write === "comment";
-  const asked = str(p.text);
+  // A comment to write: the request itself, or the one after a move (advance_issue).
+  const asked = isComment ? str(p.text) : str(p.comment);
+  const hasText = isComment || asked !== "";
   const [text, setText] = useState(asked);
   const busy = d.state === "resolving" || approve.isPending || reject.isPending;
   const failed = approve.error?.message ?? reject.error?.message;
@@ -87,15 +89,14 @@ function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
             {str(p.issueTitle) && <span className="mt-1 block truncate text-foreground">{str(p.issueTitle)}</span>}
           </DialogDescription>
         </DialogHeader>
-        {isComment ? (
+        {!isComment && <p className="text-body">{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
+        {hasText && (
           <div className="grid gap-1.5">
             <label htmlFor={`agent-write-${d.id}`} className="text-body-sm text-muted-foreground">
               {t("ui.agentWrite.textLabel")}
             </label>
             <Textarea id={`agent-write-${d.id}`} value={text} onChange={e => setText(e.target.value)} disabled={busy} rows={12} className="text-body-sm" />
           </div>
-        ) : (
-          <p className="text-body">{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>
         )}
         <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.everyone")}</p>
         {failed && (
@@ -111,8 +112,8 @@ function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
             {t("ui.agentWrite.reject")}
           </Button>
           <Button
-            onClick={() => approve.mutate({ id: d.id, revision: d.revision, ...(isComment && text.trim() !== asked.trim() ? { text } : {}) })}
-            disabled={busy || (isComment && !text.trim())}
+            onClick={() => approve.mutate({ id: d.id, revision: d.revision, ...(hasText && text.trim() !== asked.trim() ? { text } : {}) })}
+            disabled={busy || (hasText && !text.trim())}
           >
             {isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
           </Button>

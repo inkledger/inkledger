@@ -45,6 +45,7 @@ const OVERRIDES: Record<string, Row> = {
   markdown_note_versions: { origin: "auto" },
   markdown_notes: { kind: "note" },
   module_offers: { team_id: null },
+  status_policies: { team_id: null, situation: "started" },
   planned_entries: { kind: "travel", starts_at: 1, ends_at: 2 },
   project_status_areas: { area: "active" },
   team_members: { role: "member" },

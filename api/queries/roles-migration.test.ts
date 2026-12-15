@@ -85,6 +85,11 @@ describe("0052 keeps every server's access as it was", () => {
       .filter((r) => (JSON.parse(r.permissions) as string[]).includes("viewOthersIssues"))
       .map((r) => r.key);
     expect(oversight).toEqual(["team-lead", "auditor"]);
+    // 0077: team status rules go to team leads (owners hold every permission by themselves).
+    const policies77 = (await client.query<{ key: string; permissions: string }>("SELECT key, permissions FROM roles ORDER BY id")).rows
+      .filter((r) => (JSON.parse(r.permissions) as string[]).includes("manageTeamPolicies"))
+      .map((r) => r.key);
+    expect(policies77).toEqual(["team-lead"]);
     // 0066: the AI features go to owners and IT admins with their policies seeded; members (and anyone before) don't get them.
     const ai = (await client.query<{ key: string; permissions: string }>("SELECT key, permissions FROM roles ORDER BY id")).rows
       .filter((r) => (JSON.parse(r.permissions) as string[]).includes("useAi"))

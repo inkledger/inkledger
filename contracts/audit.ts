@@ -60,6 +60,9 @@ export const AUDIT_ACTIONS = {
   "agentIssues.request": ["issueKey", "connectionId", "write", "requestId", "toStatus"],
   "agentIssues.approve": ["issueKey", "write", "requestId", "agentKeyId", "edited"],
   "agentIssues.reject": ["issueKey", "write", "requestId", "agentKeyId"],
+  // A team's status advance rules (Settings › Status advance), set by its lead
+  "statusPolicies.setTeam": ["teamId", "trackerType", "projectKey", "situation", "targetStatusName", "allowBackward"],
+  "statusPolicies.removeTeam": ["teamId", "trackerType", "projectKey", "situation", "targetStatusName"],
   "sso.accountCreated": ["username", "provider", "role", "permissions", "teams"],
   "sso.accessSynced": ["username", "provider", "role", "permissions", "teams"],
   // SCIM writes; a refused one (outcome "denied") keeps the status and scimType it was answered with

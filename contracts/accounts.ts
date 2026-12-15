@@ -27,6 +27,9 @@
  * layout planner, the Desk's chat; issue planning and the chat agent later), each only as
  * far as the account's AI policy allows (docs/work/ai-layer.md §2). Helpers that call no
  * model (copy a prompt, paste an answer back) stay open to everyone.
+ * manageTeamPolicies: which status each situation (fix pushed, verified…) moves the team's
+ * issues to (contracts/statusPolicies.ts); held by team leads for their teams. Everyone sets
+ * their own rules, which come first.
  */
 export const PERMISSIONS = [
   "manageUsers",
@@ -49,6 +52,7 @@ export const PERMISSIONS = [
   "manageFeedback",
   "viewOthersIssues",
   "useAi",
+  "manageTeamPolicies",
 ] as const;
 
 /** What a new account may do unless the admin says otherwise: nothing beyond its own work, no modules. */

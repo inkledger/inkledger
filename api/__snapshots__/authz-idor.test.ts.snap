@@ -835,6 +835,20 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "statusPolicies.removeTeam": {
+    "auditor": "deny",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
+  "statusPolicies.setTeam": {
+    "auditor": "deny",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
   "store.assign": {
     "auditor": "deny",
     "it-admin": "allow",

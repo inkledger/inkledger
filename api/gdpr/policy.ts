@@ -73,6 +73,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   issue_history_reads: { kind: "user", export: all },
   issue_closures: { kind: "user", export: all },
   work_statuses: { kind: "user", export: all },
+  status_policies: { kind: "user", export: all },
   sync_state: { kind: "user", export: all },
 
   // Time

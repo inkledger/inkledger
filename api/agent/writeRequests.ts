@@ -19,7 +19,19 @@ export const AGENT_WRITE_TTL_MS = 24 * 3_600_000;
 
 export type AgentWriteAsk =
   | { write: "comment"; issueKey: string; connectionId?: number; text: string }
-  | { write: "transition"; issueKey: string; connectionId?: number; transitionId: string; transitionName: string; toStatus: string; fields?: Record<string, unknown> };
+  | {
+      write: "transition";
+      issueKey: string;
+      connectionId?: number;
+      transitionId: string;
+      transitionName: string;
+      toStatus: string;
+      fields?: Record<string, unknown>;
+      /** Asked as a situation (advance_issue, contracts/statusPolicies.ts): which one. */
+      situation?: string;
+      /** A comment written after the move (advance_issue), on approval too. */
+      comment?: string;
+    };
 
 /** What the question carries: the write, who asked (the key) and what the issue is. */
 export type AgentWritePayload = AgentWriteAsk & { agentKeyId: number; agentLabel: string; issueTitle: string };
@@ -49,7 +61,7 @@ const parse = (v: string): Record<string, unknown> => {
 
 /** One open request per key and write: the same one asked again is the open one, never a second. */
 const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
-  const what = ask.write === "comment" ? { t: ask.text } : { id: ask.transitionId, f: ask.fields ?? null };
+  const what = ask.write === "comment" ? { t: ask.text } : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
   return `${AGENT_WRITE}:${keyId}:${hash}`;
 };
@@ -151,7 +163,7 @@ function payloadOf(d: Decision): AgentWritePayload {
 /** What approving runs: the app's procedures as the user, through the key that asked (so its events say so). */
 export type AgentWriteRunner = {
   comment: (p: AgentWritePayload, text: string) => Promise<{ commentId: string }>;
-  transition: (p: AgentWritePayload) => Promise<{ to: string }>;
+  transition: (p: AgentWritePayload) => Promise<{ to: string; commentId?: string; commentError?: string }>;
 };
 
 /** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
@@ -198,7 +210,18 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
       });
       // After a status change by an agent (transition_issue, advance_issue): the one hook point
       // for what follows a move (e.g. automatic time tracking stopping on a closed issue).
-      return { to: moved.to };
+      if (!p.comment?.trim()) return { to: moved.to };
+      // The comment after the move: its failure leaves the move done, and says so.
+      try {
+        const added = await (await asKey(p)).issues.addComment({ key: p.issueKey, text: p.comment, ...(p.connectionId ? { connectionId: p.connectionId } : {}) });
+        await record(keyWho(p), "agentIssues.comment", {
+          target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+          after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, commentId: added.id },
+        });
+        return { to: moved.to, commentId: added.id };
+      } catch (e) {
+        return { to: moved.to, commentError: e instanceof Error ? e.message : String(e) };
+      }
     },
   };
 }
@@ -238,7 +261,9 @@ export async function approveAgentWrite(
           const r: Record<string, unknown> = { ...(await run.comment(p, text)) };
           return r;
         }
-        const r: Record<string, unknown> = { ...(await run.transition(p)) };
+        const comment = p.comment && edit.text?.trim() ? edit.text : p.comment;
+        edited = comment !== undefined && p.comment !== undefined && comment.trim() !== p.comment.trim();
+        const r: Record<string, unknown> = { ...(await run.transition({ ...p, ...(comment !== undefined ? { comment } : {}) })) };
         return r;
       } catch (e) {
         const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT"].includes(e.code);

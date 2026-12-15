@@ -220,6 +220,10 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
       "rows": 1,
     },
     {
+      "name": "data/status_policies.json",
+      "rows": 1,
+    },
+    {
       "name": "data/sync_state.json",
       "rows": 1,
     },

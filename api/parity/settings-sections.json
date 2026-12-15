@@ -91,6 +91,12 @@
       "permission": null
     },
     {
+      "id": "statusPolicies",
+      "nativeOnly": false,
+      "desktopOnly": false,
+      "permission": null
+    },
+    {
       "id": "repositories",
       "nativeOnly": false,
       "desktopOnly": true,

@@ -309,6 +309,11 @@ export const settings: Shape<typeof en> = {
       keywords: "repository repo git percorso cartella codice agente claude analizza codebase",
       summary: "{count} progetti con codice",
     },
+    statusPolicies: {
+      label: "Avanzamento stati",
+      description: "In quale stato va una issue per ogni situazione (lavoro iniziato, fix pubblicato, verificato…) quando lo chiede un agente.",
+      keywords: "stato stati avanzamento sposta transizione situazione regole team agente workflow",
+    },
     estimates: {
       label: "Stime",
       description: "Quanto ci mettono di solito le tue issue: quali stati contano come lavoro e di quali è letto lo storico.",
@@ -858,6 +863,7 @@ export const settings: Shape<typeof en> = {
       manageFeedback: "Feedback: rispondere, cambiare stato, condividere",
       viewOthersIssues: "Board: issue di altre persone (supervisione)",
       useAi: "Funzioni AI (come consente la loro policy AI)",
+      manageTeamPolicies: "Avanzamento stati: le regole del team",
     },
   },
   teams: {
@@ -1002,6 +1008,10 @@ export const settings: Shape<typeof en> = {
         create: "Ha collegato un server a un agente di programmazione",
         revoke: "Ha revocato una chiave agente",
         revokeSelf: "Ha scollegato un server da un agente di programmazione",
+      },
+      statusPolicies: {
+        setTeam: "Ha impostato una regola di avanzamento stati del team",
+        removeTeam: "Ha tolto una regola di avanzamento stati del team",
       },
       agentIssues: {
         comment: "Un agente di programmazione ha commentato una issue",
@@ -1604,6 +1614,28 @@ export const settings: Shape<typeof en> = {
       notAllowed: "Non permessa su questo computer",
       allow: "Permetti l'accesso",
       allowFor: "Permetti l'accesso a {path}",
+    },
+  },
+  statusPolicies: {
+    title: "Avanzamento stati",
+    description: "Quando un agente dice cosa è successo a una issue, la sposta nello stato scelto qui. Non si muove niente da solo, e ogni spostamento lo approvi tu in inkledger.",
+    forTracker: "Regole di {name}",
+    mine: "Mie",
+    situation: "Situazione",
+    project: "Progetto",
+    allProjects: "Tutti i progetti",
+    none: "—",
+    backward: "Permetti di tornare indietro",
+    precedence: "Contano prima le tue regole, poi quelle dei tuoi team. La regola di un progetto vince su quella per tutti i progetti. Le colonne dei team le imposta il responsabile del team.",
+    situations: {
+      started: "Lavoro iniziato",
+      needsInfo: "In attesa di informazioni",
+      fixCommitted: "Fix committato",
+      fixPushed: "Fix pubblicato",
+      inTest: "In test",
+      verified: "Verificato",
+      reopened: "Riaperta",
+      wontFix: "Non si fa",
     },
   },
   estimates: {

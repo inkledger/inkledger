@@ -1684,6 +1684,26 @@
     "type": "query"
   },
   {
+    "path": "statusPolicies.list",
+    "type": "query"
+  },
+  {
+    "path": "statusPolicies.removeMine",
+    "type": "mutation"
+  },
+  {
+    "path": "statusPolicies.removeTeam",
+    "type": "mutation"
+  },
+  {
+    "path": "statusPolicies.setMine",
+    "type": "mutation"
+  },
+  {
+    "path": "statusPolicies.setTeam",
+    "type": "mutation"
+  },
+  {
     "path": "store.assign",
     "type": "mutation"
   },

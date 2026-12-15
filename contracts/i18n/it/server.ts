@@ -382,6 +382,10 @@ export const server: Shape<typeof en> = {
     button: "Fissa in inkledger",
     buttonTip: "Fissa questa mail a una issue, a una TODO o alla lavagna",
   },
+  statusPolicies: {
+    unknownStatus: "Questo stato non è tra quelli del tracker.",
+    notFound: "Regola non trovata.",
+  },
   agentWrites: {
     notOne: "Questa domanda non è una scrittura di un agente.",
     notFound: "Nessuna richiesta di scrittura con questo id (è di un altro account, o è stata eliminata).",

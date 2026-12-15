@@ -961,6 +961,27 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "statusPolicies.removeTeam": {
+    "kept": [
+      "projectKey",
+      "situation",
+      "targetStatusName",
+      "teamId",
+      "trackerType",
+    ],
+    "redacted": 17,
+  },
+  "statusPolicies.setTeam": {
+    "kept": [
+      "allowBackward",
+      "projectKey",
+      "situation",
+      "targetStatusName",
+      "teamId",
+      "trackerType",
+    ],
+    "redacted": 17,
+  },
   "store.assign": {
     "kept": [
       "count",

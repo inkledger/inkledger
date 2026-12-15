@@ -22,7 +22,7 @@ const id = z.number().int().positive();
 const ownConnection = (userId: number, connectionId: number) => baseOwnConnection(userId, connectionId, t("server.issues.notFound"));
 
 /** A connection's statuses, each with whether it counts as work and whether that is the default (R-3.14). */
-async function listWorkStatuses(userId: number, connectionId: number) {
+export async function listWorkStatuses(userId: number, connectionId: number) {
   const conn = await ownConnection(userId, connectionId);
   const b = boundTracker(conn);
   // What the tracker lists now, then what this server has seen (a status deleted since still has its choice); the tracker unreachable: what was seen.

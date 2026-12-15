@@ -425,7 +425,17 @@ const TRACKER_WRITE_NOTE: &str = "It writes on the issue's tracker itself, in th
 
 /// The tools that only read (readOnlyHint), the others write the user's issue work.
 #[cfg(test)]
-const READ_TOOLS: &[&str] = &["list_accounts", "search_issues", "get_issue", "list_work", "get_work_issue", "plan_answers", "list_transitions", "write_status"];
+const READ_TOOLS: &[&str] = &[
+    "list_accounts",
+    "search_issues",
+    "get_issue",
+    "list_work",
+    "get_work_issue",
+    "plan_answers",
+    "list_transitions",
+    "write_status",
+    "preview_advance",
+];
 
 fn tools() -> Value {
     let account = json!({ "type": "string", "description": "Which linked inkledger server: its address (e.g. http://localhost:3000) or its name, as list_accounts shows. May be left out when only one is linked." });
@@ -661,6 +671,23 @@ fn tools() -> Value {
             "description": format!("How a write on the tracker asked before (add_comment, transition_issue) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day) or revoked (the link was removed). {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "requestId": { "type": "string", "description": "The requestId add_comment or transition_issue answered." } }, "required": ["requestId"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "preview_advance",
+            "description": format!("Which status a situation moves an issue to by the user's and their teams' rules (set in the inkledger app, Settings › Status advance), and by which transition: advance.kind move (with the transition), already, noRule, conflict, backward, noTransition, needsFields or choose, with why in a sentence when it isn't move. Nothing is written. Situations: started (work begun), needsInfo (waiting for the reporter), fixCommitted, fixPushed (on the shared branch), inTest, verified, reopened, wontFix. {DATA_NOTE}"),
+            "inputSchema": { "type": "object", "properties": { "account": account, "key": key, "connectionId": connection, "situation": { "type": "string", "enum": ["started", "needsInfo", "fixCommitted", "fixPushed", "inTest", "verified", "reopened", "wontFix"] } }, "required": ["key", "situation"], "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "advance_issue",
+            "description": format!("Moves an issue to the status its situation maps to by the user's and their teams' rules (what preview_advance shows), with an optional comment written after the move. Only when the rules pick one transition (else it says why and nothing is asked). Done, the result has the status reached and the comment's id. {TRACKER_WRITE_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": { "account": account, "key": key, "connectionId": connection, "situation": { "type": "string", "enum": ["started", "needsInfo", "fixCommitted", "fixPushed", "inTest", "verified", "reopened", "wontFix"] }, "comment": { "type": "string", "description": "A comment to write after the move, as Markdown, in the tracker's language." } },
+                "required": ["key", "situation"],
+                "additionalProperties": false
+            },
+            "annotations": tracker_writes
         }
     ])
 }
@@ -1031,6 +1058,25 @@ async fn call(name: &str, args: &Value) -> Said {
             }
             Ok(body) => request_write(&links, s("account"), "issue/transition", body).await,
         },
+        "preview_advance" => match (pick(&links, s("account")), s("key").filter(|k| !k.trim().is_empty()), s("situation")) {
+            (Err(e), _, _) => Err(e),
+            (_, None, _) => Err("\"key\" is required.".into()),
+            (_, _, None) => Err("\"situation\" is required.".into()),
+            (Ok(l), Some(key), Some(sit)) => {
+                let mut q = vec![("key", key.to_string()), ("situation", sit.to_string())];
+                if let Some(c) = args.get("connectionId").and_then(Value::as_u64) {
+                    q.push(("connectionId", c.to_string()));
+                }
+                ask(l, "issue/advance", &q).await.map(|v| json!({ "account": l.origin, "result": v }))
+            }
+        },
+        "advance_issue" => match tracker_body(args, &["situation", "comment"]) {
+            Err(e) => Err(e),
+            Ok(body) if body.get("situation").and_then(Value::as_str).is_none() => {
+                Err("\"situation\" is required: preview_advance lists them.".into())
+            }
+            Ok(body) => request_write(&links, s("account"), "issue/advance", body).await,
+        },
         "write_status" => match (pick(&links, s("account")), s("requestId").and_then(|r| work_id(&json!({ "id": r })).ok())) {
             (Err(e), _) => Err(e),
             (_, None) => Err("\"requestId\" is required: the one add_comment or transition_issue answered.".into()),
@@ -1057,7 +1103,7 @@ pub async fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "inkledger", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment and transition_issue write on the tracker itself (list_transitions reads what a move may be): {TRACKER_WRITE_NOTE} {DATA_NOTE}")
+                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue and advance_issue write on the tracker itself (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation): {TRACKER_WRITE_NOTE} {DATA_NOTE}")
             }))
         }
         "ping" => ok(json!({})),
@@ -1181,7 +1227,9 @@ mod tests {
                 "list_transitions",
                 "add_comment",
                 "transition_issue",
-                "write_status"
+                "write_status",
+                "preview_advance",
+                "advance_issue"
             ]
         );
         for t in tools {
@@ -1537,14 +1585,27 @@ mod tests {
     #[test]
     fn a_tracker_write_waits_for_the_users_answer_in_the_app() {
         let id = "0f8fad5b-d9cb-469f-a165-70867728950e";
-        let pending: &'static str = Box::leak(format!(r#"{{"requestId":"{id}","status":"pending","issueKey":"APP-3","write":"comment"}}"#).into_boxed_str());
-        let done: &'static str = Box::leak(format!(r#"{{"requestId":"{id}","status":"done","issueKey":"APP-3","write":"comment","result":{{"commentId":"10500"}}}}"#).into_boxed_str());
+        let pending: &'static str =
+            Box::leak(format!(r#"{{"requestId":"{id}","status":"pending","issueKey":"APP-3","write":"comment"}}"#).into_boxed_str());
+        let done: &'static str = Box::leak(
+            format!(r#"{{"requestId":"{id}","status":"done","issueKey":"APP-3","write":"comment","result":{{"commentId":"10500"}}}}"#)
+                .into_boxed_str(),
+        );
         let (origin, req) = serve_seq(vec![("200 OK", pending), ("200 OK", pending), ("200 OK", done)]);
         let link = Link { origin, name: "Dev".into(), write: true, issues: true };
         let key = format!("ikl_ag_{}", "k".repeat(43));
         // As request_write does, with the key in hand: asked, then read until the user answered.
         let said = block(async {
-            let mut said = send_with(&link, &key, reqwest::Method::POST, "issue/comment", &[], Some(&json!({ "key": "APP-3", "text": "Fatto" })), DEFAULT_TIMEOUT).await?;
+            let mut said = send_with(
+                &link,
+                &key,
+                reqwest::Method::POST,
+                "issue/comment",
+                &[],
+                Some(&json!({ "key": "APP-3", "text": "Fatto" })),
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
             while said["status"] == "pending" {
                 said = send_with(&link, &key, reqwest::Method::GET, &format!("issue/write/{id}"), &[], None, DEFAULT_TIMEOUT).await?;
             }
@@ -1571,8 +1632,12 @@ mod tests {
             ("transition_issue", json!({ "key": "APP-3", "transitionId": "31", "toStatus": "Done" }), "one of them"),
             ("list_transitions", json!({ "key": " " }), "\"key\" is required"),
             ("write_status", json!({ "requestId": "x" }), "\"requestId\" is required"),
+            ("advance_issue", json!({ "key": "APP-3" }), "\"situation\" is required"),
+            ("preview_advance", json!({ "key": "APP-3" }), "\"situation\" is required"),
         ] {
-            let r = block(handle(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": name, "arguments": args } }))).unwrap();
+            let r =
+                block(handle(&json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": name, "arguments": args } })))
+                    .unwrap();
             assert_eq!(r["result"]["isError"], true, "{name}");
             let text = r["result"]["content"][0]["text"].as_str().unwrap();
             // With no server linked on the test machine, the link is what's missing first for some.

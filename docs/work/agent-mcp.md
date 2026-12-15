@@ -74,6 +74,8 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
   asked through MCP elicitation instead (Claude Code's dialog): replaced so every client, OS and
   device asks the same way, in the app.
 
+- 2026-12-15: status advance (Phase 2, migration 0077 `status_policies`): per tracker (type + base URL, connections are personal), rules by situation, personal and per team (permission `manageTeamPolicies`, team-lead gets it, scoped to their teams); precedence user+project > user > team+project > team, teams disagreeing = conflict, never a guess. Agent: GET/POST `issue/advance`, MCP `preview_advance` / `advance_issue`; the move (and its optional comment) is one approval request; a failed comment after a done move is reported, never retried. Nothing moves by itself.
+
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
 - [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit

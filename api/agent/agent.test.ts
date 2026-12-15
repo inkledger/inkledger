@@ -497,6 +497,30 @@ describe("writing on the tracker through the agent API", () => {
     expect(tries()).toBe(after);
   });
 
+  it("advance: no rule says why; a rule picks the transition, asked once with its comment, done as move then comment", async () => {
+    await issue(fay.userId, fay.conn, "TRK-7", { summary: "Advance me" });
+    const none = await get("/issue/advance?key=TRK-7&situation=fixPushed", readKey);
+    expect(none.status, await none.clone().text()).toBe(200);
+    expect(await body(none)).toMatchObject({ advance: { kind: "noRule" }, why: expect.stringContaining("Status advance") });
+    const [{ base_url: base, type }] = await q<{ base_url: string; type: string }>("SELECT base_url, type FROM connections WHERE id = ?", fay.conn);
+    await q("INSERT INTO status_policies (user_id, tracker_type, tracker_base, situation, target_status_id, target_status_name, allow_backward, updated_by, updated_at) VALUES (?, ?, ?, 'fixPushed', '3', 'Fatto', false, ?, 1)", fay.userId, type, base, fay.userId);
+    const preview = await body<{ advance: { kind: string; transition?: { id: string } } }>(await get("/issue/advance?key=TRK-7&situation=fixPushed", readKey));
+    expect(preview.advance).toMatchObject({ kind: "move", transition: { id: "31" } });
+    expect((await send("POST", "/issue/advance", readKey, { key: "TRK-7", situation: "fixPushed" })).status).toBe(403);
+    expect((await send("POST", "/issue/advance", trackerKey, { key: "TRK-7", situation: "verified" })).status).toBe(409);
+    const before = posted();
+    const asked = await ask("/issue/advance", { key: "TRK-7", situation: "fixPushed", comment: "Fix pubblicato" });
+    expect(asked).toMatchObject({ status: "pending", write: "transition" });
+    expect(posted()).toBe(before);
+    const d = await open(asked.requestId);
+    expect(d.payload).toMatchObject({ transitionId: "31", situation: "fixPushed", comment: "Fix pubblicato" });
+    const done = await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision, text: "Fix pubblicato, corretto" });
+    expect(done).toMatchObject({ status: "done", result: { commentId: "10500" }, edited: true });
+    expect(posted()).toBe(before + 2);
+    const sent = fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith("/issue/TRK-7/comment") && (i?.method ?? "").toUpperCase() === "POST").at(-1);
+    expect(String(sent?.[1]?.body)).toContain("corretto");
+  });
+
   it("rejected, nothing is written and the agent reads rejected", async () => {
     const asked = await ask("/issue/comment", { key: "TRK-1", text: "Da rifiutare" });
     const d = await open(asked.requestId);

@@ -963,6 +963,7 @@ export const issuesRouter = createRouter({
         id: tr.id,
         name: tr.name,
         toStatus: tr.to.name,
+        toStatusId: tr.to.id,
         toCategory: tr.to.category,
         requirements: tr.requirements,
         executable: executable(tr),
