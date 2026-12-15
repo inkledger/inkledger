@@ -8,10 +8,18 @@
 //   pnpm ci:local -- --ref <rev>  another commit
 //   pnpm ci:local -- --slow       pages 4x slower (flaky-test hunt)
 //   pnpm ci:local -- --host       browser tests on this Mac instead of Linux (quicker, less like CI)
-//   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards
+//   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards (and skip the clean-up)
+//   pnpm ci:local -- --cargo-cache  the Rust build in the repo's src-tauri/target (kept: quicker next time)
 //   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
+//
+// Clean-up, always (passed, failed or stopped with Ctrl-C), but with --keep: the run leaves the machine as
+// it found it. It removes the copy (and its Rust build, made in the copy unless --cargo-cache), the
+// containers, networks and images the run made (all labelled ikl.ci-local=<sha>), the Docker build cache
+// the run added (the cache entries that were not there when it started), the logs of older runs (the 5
+// newest kept, this one among them), then trims the Colima VM's disk (fstrim) so the Mac gets the space
+// back, and prints how much it freed. Images it only pulled (Playwright's, Postgres) stay: they are reused.
 import { spawn, execFileSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./freePort.mjs";
@@ -28,6 +36,10 @@ const stampDir = join(commonDir, "ci-local");
 const logs = join(stampDir, `logs-${short}`);
 // Under the repo (gitignored), not the system temp: Docker on a Mac shares only the home folder.
 const work = join(REPO, ".claude/worktrees", `ci-local-${short}`);
+/** On everything Docker the run makes, so the clean-up finds it (and only it). */
+const LABEL = `ikl.ci-local=${short}`;
+/** The Rust build: in the copy (gone with it), or the repo's own (kept) with --cargo-cache. */
+const cargoTarget = () => (flag("--cargo-cache") ? join(REPO, "src-tauri/target") : join(work, "src-tauri/target"));
 mkdirSync(logs, { recursive: true });
 
 // A full run needs room for a clean install, the Rust build and the Docker image: a disk that fills
@@ -107,10 +119,10 @@ async function linuxShards(shards, env) {
     .join(" ");
   process.stdout.write(`▶ e2e (Linux, ${shards} shards)\n`);
   await run("e2e-linux", "bash", ["-c", `${down}
-docker network create ${net} >/dev/null
-docker run -d --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
+docker network create --label ${LABEL} ${net} >/dev/null
+docker run -d --label ${LABEL} --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
 until docker exec ${pg} pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
-docker run --rm --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && { apt-get update -qq && apt-get install -y -qq make g++ && npm i -g n && n -q ${CI_NODE()} && hash -r && node -v; } > /logs/install.log 2>&1 && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >> /logs/install.log 2>&1 && pnpm install --frozen-lockfile >> /logs/install.log 2>&1 && { ${each} wait; }'
+docker run --rm --label ${LABEL} --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && { apt-get update -qq && apt-get install -y -qq make g++ && npm i -g n && n -q ${CI_NODE()} && hash -r && node -v; } > /logs/install.log 2>&1 && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >> /logs/install.log 2>&1 && pnpm install --frozen-lockfile >> /logs/install.log 2>&1 && { ${each} wait; }'
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
@@ -126,8 +138,67 @@ ${down}`]);
   }
 }
 
+/** A command's output, or "" when it fails or isn't there (the clean-up goes on whatever is missing). */
+function quiet(command, commandArgs) {
+  try {
+    return execFileSync(command, commandArgs, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return "";
+  }
+}
+const idsOf = text => [...new Set(text.split("\n").map(s => s.trim()).filter(Boolean))];
+const freeBytes = () => {
+  const { bavail, bsize } = statfsSync(REPO);
+  return bavail * bsize;
+};
+/** The Docker build cache entries there before the run: any other one at the end is the run's. */
+let cacheBefore = null;
+let swept = false;
+
+/** The clean-up (see the header): everything this run made, then the VM's disk trimmed. Once. */
+function sweep() {
+  if (swept) return;
+  swept = true;
+  const before = freeBytes();
+  const containers = idsOf(quiet("docker", ["ps", "-aq", "--filter", `label=${LABEL}`]));
+  if (containers.length) quiet("docker", ["rm", "-f", ...containers]);
+  const networks = idsOf(quiet("docker", ["network", "ls", "-q", "--filter", `label=${LABEL}`]));
+  if (networks.length) quiet("docker", ["network", "rm", ...networks]);
+  const images = idsOf(quiet("docker", ["images", "-aq", "--filter", `label=${LABEL}`]));
+  if (images.length) quiet("docker", ["rmi", "-f", ...images]);
+  if (cacheBefore) {
+    const added = idsOf(quiet("docker", ["buildx", "du", "--format", "{{.ID}}"])).filter(id => !cacheBefore.has(id));
+    // A filter per entry (they add up), a few hundred at a time.
+    for (let i = 0; i < added.length; i += 200) quiet("docker", ["buildx", "prune", "-f", ...added.slice(i, i + 200).flatMap(id => ["--filter", `id=${id}`])]);
+  }
+  quiet("git", ["-C", REPO, "worktree", "remove", "--force", work]);
+  rmSync(work, { recursive: true, force: true });
+  quiet("git", ["-C", REPO, "worktree", "prune"]);
+  // Older runs' logs: the 5 newest kept (this run's always).
+  const old = readdirSync(stampDir)
+    .filter(name => name.startsWith("logs-") && join(stampDir, name) !== logs)
+    .map(name => ({ path: join(stampDir, name), at: statSync(join(stampDir, name)).mtimeMs }))
+    .sort((a, b) => b.at - a.at)
+    .slice(4);
+  for (const o of old) rmSync(o.path, { recursive: true, force: true });
+  // Colima's disk image only shrinks once the VM says which blocks are free.
+  // (status answers, with its JSON, only while the VM runs).
+  if (quiet("colima", ["status", "--json"]).includes('"docker_socket"')) quiet("colima", ["ssh", "--", "sudo", "fstrim", "-a"]);
+  const freed = (freeBytes() - before) / 1024 ** 3;
+  console.log(`Clean-up: ${containers.length} containers, ${images.length} images, the run's build cache, the copy and ${old.length} old logs removed; ${freed >= 0 ? `${freed.toFixed(1)} GB freed` : "nothing freed"} (${(freeBytes() / 1024 ** 3).toFixed(1)} GB free).`);
+}
+
+// Stopped by hand: cleaned up all the same (--keep aside).
+for (const signal of ["SIGINT", "SIGTERM"])
+  process.on(signal, () => {
+    if (!flag("--keep")) sweep();
+    process.exit(130);
+  });
+
 async function main() {
   console.log(`ci:local ${short} (logs: ${logs})`);
+  // (None when Docker doesn't answer: then no cache entry is taken for the run's.)
+  if (quiet("docker", ["version", "--format", "{{.Server.Version}}"]).trim()) cacheBefore = new Set(idsOf(quiet("docker", ["buildx", "du", "--format", "{{.ID}}"])));
   // A run stopped halfway left its copy registered: drop it first.
   try {
     execFileSync("git", ["worktree", "remove", "--force", work], { cwd: REPO, stdio: "ignore" });
@@ -176,14 +247,14 @@ async function main() {
     const names = { net: `ikl-ci-${short}`, db: `ikl-ci-db-${short}`, app: `ikl-ci-app-${short}`, forecast: `ikl-ci-forecast-${short}` };
     const cleanup = `docker rm -f ${names.app} ${names.db} ${names.forecast} >/dev/null 2>&1 || true; docker network rm ${names.net} >/dev/null 2>&1 || true`;
     await Promise.all([
-      job("native", [["cargo", ["fmt", "--check"], { cwd: join(work, "src-tauri") }], ["cargo", ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: join(REPO, "src-tauri/target") } }], ["cargo", ["test", "--locked"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: join(REPO, "src-tauri/target") } }]]),
+      job("native", [["cargo", ["fmt", "--check"], { cwd: join(work, "src-tauri") }], ["cargo", ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: cargoTarget() } }], ["cargo", ["test", "--locked"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: cargoTarget() } }]]),
       job("docker", [
         sh("docker", `${cleanup}
-docker build -t ${tag} .
-docker network create ${names.net}
-docker run -d --name ${names.db} --network ${names.net} -e POSTGRES_USER=inkledger -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=inkledger postgres:17-alpine
+docker build --label ${LABEL} -t ${tag} .
+docker network create --label ${LABEL} ${names.net}
+docker run -d --label ${LABEL} --name ${names.db} --network ${names.net} -e POSTGRES_USER=inkledger -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=inkledger postgres:17-alpine
 for _ in {1..30}; do docker exec ${names.db} pg_isready -U inkledger && break; sleep 1; done
-docker run -d --name ${names.app} --network ${names.net} -p 127.0.0.1:${appPort}:47823 \\
+docker run -d --label ${LABEL} --name ${names.app} --network ${names.net} -p 127.0.0.1:${appPort}:47823 \\
   -e DATABASE_URL=postgres://inkledger:ci@${names.db}:5432/inkledger -e SESSION_SECRET="$(openssl rand -hex 32)" \\
   -e INKLEDGER_ADMIN_PASSWORD="$(openssl rand -hex 16)" -e PROVIDERS_READ_ONLY=1 -e STORE_URL=off -e WEATHER=off -e SYNC_INTERVAL_MIN=0 ${tag}
 for _ in {1..60}; do curl -fs http://127.0.0.1:${appPort}/api/health && break; sleep 1; done
@@ -193,11 +264,11 @@ curl -fs -H 'accept: text/html' http://127.0.0.1:${appPort}/login | grep -q 'id=
 curl -fs http://127.0.0.1:${appPort}/offline.html | grep -q '<div id="root"></div>'
 docker exec ${names.db} psql -U inkledger -d inkledger -Atc "select count(*) from drizzle.__drizzle_migrations" | grep -qv '^0$'
 docker exec ${names.app} sh -c 'PGPASSWORD=ci pg_dump -h ${names.db} -U inkledger -Fc inkledger > /tmp/ci.dump && test -s /tmp/ci.dump'
-docker build --target runner -t ${runnerTag} .
+docker build --label ${LABEL} --target runner -t ${runnerTag} .
 node scripts/runner-image-check.mjs ${runnerTag} ${tag}
-docker build --target test ml/forecast
-docker build -t inkledger-forecast:ci-local ml/forecast
-docker run -d --name ${names.forecast} -p 127.0.0.1:${forecastPort}:8601 -e FORECAST_FAKE=1 inkledger-forecast:ci-local
+docker build --label ${LABEL} --target test ml/forecast
+docker build --label ${LABEL} -t inkledger-forecast:ci-local ml/forecast
+docker run -d --label ${LABEL} --name ${names.forecast} -p 127.0.0.1:${forecastPort}:8601 -e FORECAST_FAKE=1 inkledger-forecast:ci-local
 for _ in {1..60}; do curl -fs http://127.0.0.1:${forecastPort}/health && break; sleep 1; done
 curl -fs http://127.0.0.1:${forecastPort}/health | grep -q '"up":true'
 for _ in {1..30}; do curl -fs http://127.0.0.1:${forecastPort}/ready && break; sleep 1; done
@@ -207,9 +278,7 @@ curl -fs -X POST http://127.0.0.1:${forecastPort}/forecast -H 'content-type: app
     ]);
     return results.every(r => r.ok);
   } finally {
-    if (!flag("--keep")) {
-      execFileSync("git", ["worktree", "remove", "--force", work], { cwd: REPO, stdio: "ignore" });
-    }
+    if (!flag("--keep")) sweep();
   }
 }
 
