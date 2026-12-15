@@ -107,10 +107,12 @@ export async function reconcile(userId: number, now = new Date()) {
       typeof p.issueKey === "string" &&
       typeof p.connectionId === "number" &&
       (await db.select({ id: timers.id }).from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey)))).length === 0;
+    // A tracker write cut off in flight may have been written: never asked again, said as unknown.
+    const agentWrite = d.kind === "agent-write";
     const [next] = await db
       .update(decisions)
       .set({
-        ...(timerGone ? { state: "obsolete", resolution: JSON.stringify({ reason: "logged" }) } : { state: "open", resolution: JSON.stringify({ lastError: "interrupted" }) }),
+        ...(agentWrite ? { state: "obsolete", resolution: JSON.stringify({ reason: "unknown" }) } : timerGone ? { state: "obsolete", resolution: JSON.stringify({ reason: "logged" }) } : { state: "open", resolution: JSON.stringify({ lastError: "interrupted" }) }),
         busyBy: null,
         busyUntil: null,
         revision: sql`${decisions.revision} + 1`,
@@ -132,6 +134,7 @@ export async function purgeDecisions(now = Date.now()) {
 /** The user's open questions, and the ones answered in the last few seconds (to say "decided elsewhere"). */
 export async function listDecisions(userId: number): Promise<DecisionView[]> {
   await reconcile(userId);
+  await (await import("../agent/writeRequests")).endStaleAgentWrites(userId);
   const since = new Date(Date.now() - 15_000);
   const rows = await getDb()
     .select()

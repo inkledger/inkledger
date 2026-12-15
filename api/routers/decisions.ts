@@ -8,6 +8,7 @@ import { askTimerLogIn, dismiss, listDecisions, patchDraft } from "../decisions/
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { act, epochOf, whoOf } from "./timers";
+import { agentWriteRunner, approveAgentWrite, rejectAgentWrite } from "../agent/writeRequests";
 
 const ref = { id: z.uuid(), revision: z.number().int().nonnegative() };
 
@@ -44,6 +45,23 @@ export const decisionsRouter = createRouter({
         w.client,
       );
     }),
+
+  /**
+   * An agent's write on a tracker, approved (the comment's text may be changed first): written
+   * once, as the user, by the app's own procedure through the key that asked.
+   */
+  approveAgentWrite: protectedProcedure
+    .input(z.object({ ...ref, text: z.string().trim().min(1).max(10_000).optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const w = whoOf(ctx);
+      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
+    }),
+
+  /** An agent's write on a tracker, rejected: nothing is written. */
+  rejectAgentWrite: protectedProcedure.input(z.object(ref)).mutation(({ ctx, input }) => {
+    const w = whoOf(ctx);
+    return rejectAgentWrite(ctx, input, { client: w.client, label: w.label });
+  }),
 
   dismiss: protectedProcedure.input(z.object(ref)).mutation(async ({ ctx, input }) => {
     const w = whoOf(ctx);

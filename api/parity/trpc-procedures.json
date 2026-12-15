@@ -560,6 +560,10 @@
     "type": "query"
   },
   {
+    "path": "decisions.approveAgentWrite",
+    "type": "mutation"
+  },
+  {
     "path": "decisions.askTimerLog",
     "type": "mutation"
   },
@@ -573,6 +577,10 @@
   },
   {
     "path": "decisions.patchDraft",
+    "type": "mutation"
+  },
+  {
+    "path": "decisions.rejectAgentWrite",
     "type": "mutation"
   },
   {

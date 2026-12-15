@@ -12,7 +12,9 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - Reads by default; writes only issue work (/api/agent/v1/work, scope work:write) with a key the
   user allowed to write, plus a key revoking itself (DELETE /api/agent/v1/key).
 - Keys only ever made by the native app when the user links a server; listed/revoked in Settings.
-- Out of scope: writes to the trackers (comments, transitions), MCP on mobile and Linux. Windows is
+- Writes to the trackers (a comment, a transition) only with the scope issues:write, and only once
+  the user approves each in the app (since 2026-12-15).
+- Out of scope: MCP on mobile and Linux. Windows is
   supported (Credential Manager, `IKL_APP_BIN`: docs/native.md, Coding agents).
 
 ## Decisions
@@ -58,6 +60,20 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
   &plan=&since=&sinceMyLastPlan=1), `keep_open` on `update_work` and `save_resolution` (sent as `keepOpen`);
   `inkledger work answers` (CLI, same route); `work import` lines carry a fourth count, skipped.
 
+- 2026-12-15, tracker writes: scope `issues:write` (a third native dialog when linking). POST
+  /api/agent/v1/issue/comment and /issue/transition never write at once: the issue, the text and the
+  transition are checked (4xx at once, nothing waits), then the write is held as a question to the
+  user (decisions, kind "agent-write", api/agent/writeRequests.ts) shown on every page and device
+  by AgentWriteHost: approve (the comment's text may be changed), reject or later. The first answer
+  wins (decisions' claim under id + revision); approving runs issues.addComment / issues.transition
+  through the key that asked (audit via agentKey, never the text) after checking the key is still
+  live. Open requests end as expired after 24 h and as revoked when their key is; one cut off while
+  being written ends as unknown, never asked again. GET /issue/write/:id (any key of the user, no
+  write bucket) says how a request ended; the MCP tools wait up to INKLEDGER_MCP_WRITE_WAIT (120 s)
+  for it, then answer pending with its requestId (write_status reads it later). The first version
+  asked through MCP elicitation instead (Claude Code's dialog): replaced so every client, OS and
+  device asks the same way, in the app.
+
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
 - [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit
@@ -67,6 +83,8 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - [x] W1 (2026-12-14) scopes and write routes: agent_keys.scopes, 403 per scope, write bucket, audit via agentKey, /api/agent/v1/work/* (issue-work batch 2)
 - [x] W2 (2026-12-14) native link asks about writing, Settings shows scopes and Link again; MCP write tools; `inkledger work` CLI (issue-work batch 3)
 - [x] B5 (2026-12-15) plugin + marketplace published in the public repo `inkledger/claude-plugins` (`/plugin marketplace add inkledger/claude-plugins`), `claude plugin validate` passes
+- [x] T1 (2026-12-15) tracker writes: scope issues:write, list_transitions / add_comment / transition_issue
+- [x] T2 (2026-12-15) tracker writes approved in the app (AgentWriteHost), write_status; elicitation removed
 
 ## Checks
 | Command | Scope | Result |

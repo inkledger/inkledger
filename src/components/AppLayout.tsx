@@ -122,6 +122,7 @@ const IssueHistoryDialog = lazyPart(() => import("@/components/issue/IssueHistor
 const CommandPalette = lazyPart(() => import("@/components/CommandPalette").then(m => m.CommandPalette), QUIET);
 const TimerLogHost = lazyPart(() => import("@/components/TimerLogHost").then(m => m.TimerLogHost), QUIET);
 const DecisionHost = lazyPart(() => import("@/components/decisions/DecisionHost").then(m => m.DecisionHost), QUIET);
+const AgentWriteHost = lazyPart(() => import("@/components/decisions/AgentWriteHost").then(m => m.AgentWriteHost), QUIET);
 const MakeTodoHost = lazyPart(() => import("@/components/todo/MakeTodo").then(m => m.MakeTodoHost), QUIET);
 
 /** Opens the focus view; shown only while a timer exists. */
@@ -894,7 +895,7 @@ export function AppLayout() {
         <Screensaver />
         <LiveTitle />
         <ShortcutsDialog />
-        <WorkspaceInteractionBoundary><TimerLogHost /><DecisionHost /></WorkspaceInteractionBoundary>
+        <WorkspaceInteractionBoundary><TimerLogHost /><DecisionHost /><AgentWriteHost /></WorkspaceInteractionBoundary>
         <NotificationCenter />
         <PinboardWidget />
         <TodoWidget />

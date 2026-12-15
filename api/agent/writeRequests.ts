@@ -1,0 +1,265 @@
+// What an agent asks to write on a tracker (a comment, a move to another status), held as a
+// question to the user (api/decisions/store.ts, kind "agent-write") until they approve it in the
+// app: every page and device of theirs shows it, the first answer wins and nothing is written
+// twice. Checked when asked (the issue, the text, the transition) so a wrong request never waits,
+// and run on approval by the app's own procedure, which checks again: the key may be revoked, the
+// issue moved on, in between. The comment's text lives only in the question, purged with it.
+import { createHash } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { agentKeys, decisions, type Decision, type User } from "@db/schema";
+import { t } from "@contracts/i18n";
+import { getDb } from "../queries/connection";
+import { record, type AuditRequest } from "../lib/audit";
+import { answer, told, type Actor } from "../decisions/store";
+
+export const AGENT_WRITE = "agent-write";
+/** How long a request waits for the user before it ends unanswered. */
+export const AGENT_WRITE_TTL_MS = 24 * 3_600_000;
+
+export type AgentWriteAsk =
+  | { write: "comment"; issueKey: string; connectionId?: number; text: string }
+  | { write: "transition"; issueKey: string; connectionId?: number; transitionId: string; transitionName: string; toStatus: string; fields?: Record<string, unknown> };
+
+/** What the question carries: the write, who asked (the key) and what the issue is. */
+export type AgentWritePayload = AgentWriteAsk & { agentKeyId: number; agentLabel: string; issueTitle: string };
+
+/** The request as the agent reads it back. */
+export type AgentWriteStatus = {
+  requestId: string;
+  status: "pending" | "done" | "rejected" | "expired" | "revoked" | "unknown";
+  issueKey: string;
+  write: "comment" | "transition";
+  /** Set when the user approved: the comment's id, or the status reached. */
+  result?: Record<string, unknown>;
+  /** The user changed the text before approving it. */
+  edited?: boolean;
+  /** The last try failed and the request waits again: why. */
+  lastError?: string;
+};
+
+const parse = (v: string): Record<string, unknown> => {
+  try {
+    const o: unknown = JSON.parse(v);
+    return typeof o === "object" && o !== null && !Array.isArray(o) ? (o as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+};
+
+/** One open request per key and write: the same one asked again is the open one, never a second. */
+const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
+  const what = ask.write === "comment" ? { t: ask.text } : { id: ask.transitionId, f: ask.fields ?? null };
+  const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
+  return `${AGENT_WRITE}:${keyId}:${hash}`;
+};
+
+/**
+ * Holds the write as a question to the user, on every page of theirs; the open one when the same
+ * write is asked again. Checked by the caller before (issue, text, transition).
+ */
+export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId: number }, ask: AgentWriteAsk, issueTitle: string): Promise<AgentWriteStatus> {
+  const db = getDb();
+  const userId = who.user.id;
+  const [key] = await db.select({ label: agentKeys.label }).from(agentKeys).where(eq(agentKeys.id, who.agentKeyId));
+  const dedupeKey = dedupeOf(who.agentKeyId, ask);
+  const payload: AgentWritePayload = { ...ask, agentKeyId: who.agentKeyId, agentLabel: key?.label ?? "", issueTitle };
+  const made = await db.transaction(async (tx) => {
+    const [open] = await tx
+      .select()
+      .from(decisions)
+      .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])));
+    if (open) return { d: open, fresh: false };
+    const [d] = await tx.insert(decisions).values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel }).returning();
+    return { d, fresh: true };
+  });
+  if (made.fresh) {
+    told(userId, made.d);
+    await record(who, "agentIssues.request", {
+      target: { type: "issue", id: ask.issueKey, ownerUserId: userId },
+      after: { issueKey: ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null },
+    });
+  }
+  return statusOf(made.d);
+}
+
+/** A request as the agent reads it. */
+export function statusOf(d: Decision): AgentWriteStatus {
+  const p = parse(d.payload);
+  const r = parse(d.resolution);
+  const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write: p.write === "transition" ? ("transition" as const) : ("comment" as const) };
+  if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending", ...(typeof r.lastError === "string" ? { lastError: r.lastError } : {}) };
+  if (d.state === "expired") return { ...base, status: "expired" };
+  if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : "unknown" };
+  if (r.choice === "approved") {
+    const result = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
+    return { ...base, status: "done", result, edited: r.edited === true };
+  }
+  return { ...base, status: "rejected" };
+}
+
+/** The user's request by id, as the agent reads it (null: not theirs, or gone). */
+export async function agentWriteStatus(userId: number, id: string): Promise<AgentWriteStatus | null> {
+  await endStaleAgentWrites(userId);
+  const [d] = await getDb()
+    .select()
+    .from(decisions)
+    .where(and(eq(decisions.id, id), eq(decisions.userId, userId), eq(decisions.kind, AGENT_WRITE)));
+  return d ? statusOf(d) : null;
+}
+
+/**
+ * Open requests that can't be approved any more end, with why, on every page: past their wait
+ * (expired), or asked by a key revoked since (an unlinked server, a key replaced by linking again).
+ */
+export async function endStaleAgentWrites(userId: number, now = Date.now()): Promise<void> {
+  const db = getDb();
+  const open = await db
+    .select()
+    .from(decisions)
+    .where(and(eq(decisions.userId, userId), eq(decisions.kind, AGENT_WRITE), eq(decisions.state, "open")));
+  if (open.length === 0) return;
+  const live = new Set(
+    (await db.select({ id: agentKeys.id }).from(agentKeys).where(and(eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)))).map((k) => k.id),
+  );
+  for (const d of open) {
+    const p = parse(d.payload);
+    const end = d.createdAt.getTime() < now - AGENT_WRITE_TTL_MS ? "expired" : !live.has(Number(p.agentKeyId)) ? "revoked" : null;
+    if (!end) continue;
+    const [next] = await db
+      .update(decisions)
+      .set({
+        state: end === "expired" ? "expired" : "obsolete",
+        resolution: JSON.stringify({ reason: end, at: now }),
+        revision: d.revision + 1,
+        updatedAt: new Date(now),
+      })
+      .where(and(eq(decisions.id, d.id), eq(decisions.state, "open"), eq(decisions.revision, d.revision)))
+      .returning();
+    if (next) told(userId, next);
+  }
+}
+
+/** The request's own payload, refused when the decision isn't one. */
+function payloadOf(d: Decision): AgentWritePayload {
+  if (d.kind !== AGENT_WRITE) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
+  return parse(d.payload) as unknown as AgentWritePayload;
+}
+
+/** What approving runs: the app's procedures as the user, through the key that asked (so its events say so). */
+export type AgentWriteRunner = {
+  comment: (p: AgentWritePayload, text: string) => Promise<{ commentId: string }>;
+  transition: (p: AgentWritePayload) => Promise<{ to: string }>;
+};
+
+/** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
+type IssuesCaller = {
+  issues: {
+    addComment(i: { key: string; text: string; connectionId?: number }): Promise<{ id: string }>;
+    transition(i: { key: string; transitionId: string; connectionId?: number; fields?: never }): Promise<{ to: string }>;
+  };
+};
+
+/** The procedures' context, as a tRPC request has it. */
+type CallerCtx = AuditRequest & { user: User; resHeaders: Headers; sessionId: string | null };
+
+/**
+ * What approving runs, for the request's context: the app's own procedures through the key that
+ * asked (so what they record says so), and the event of the write itself (never the text).
+ */
+export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
+  const asKey = async (p: AgentWritePayload): Promise<IssuesCaller> => {
+    const { appRouter } = (await import("../router")) as unknown as { appRouter: { createCaller(c: CallerCtx): IssuesCaller } };
+    return appRouter.createCaller({ ...ctx, agentKeyId: p.agentKeyId });
+  };
+  const keyWho = (p: AgentWritePayload): AuditRequest => ({ req: ctx.req, remoteAddress: ctx.remoteAddress, user: ctx.user, agentKeyId: p.agentKeyId });
+  return {
+    comment: async (p, text) => {
+      const added = await (await asKey(p)).issues.addComment({ key: p.issueKey, text, ...(p.connectionId ? { connectionId: p.connectionId } : {}) });
+      await record(keyWho(p), "agentIssues.comment", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, commentId: added.id },
+      });
+      return { commentId: added.id };
+    },
+    transition: async (p) => {
+      if (p.write !== "transition") throw new TRPCError({ code: "BAD_REQUEST" });
+      const moved = await (await asKey(p)).issues.transition({
+        key: p.issueKey,
+        transitionId: p.transitionId,
+        ...(p.connectionId ? { connectionId: p.connectionId } : {}),
+        ...(p.fields ? { fields: p.fields as never } : {}),
+      });
+      await record(keyWho(p), "agentIssues.transition", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, transitionId: p.transitionId, toStatus: p.toStatus, to: moved.to },
+      });
+      return { to: moved.to };
+    },
+  };
+}
+
+/**
+ * Approved on one page: written once, as the user. The text may have been changed before (then
+ * that text goes out). Refused when the key that asked is revoked meanwhile: the request ends.
+ */
+export async function approveAgentWrite(
+  who: AuditRequest & { user: User },
+  ref: { id: string; revision: number },
+  edit: { text?: string },
+  by: Actor,
+  run: AgentWriteRunner,
+): Promise<AgentWriteStatus> {
+  const userId = who.user.id;
+  await endStaleAgentWrites(userId);
+  let edited = false;
+  const result = await answer(
+    userId,
+    ref,
+    by,
+    "approved",
+    async (d) => {
+      const p = payloadOf(d);
+      const [key] = await getDb()
+        .select({ id: agentKeys.id })
+        .from(agentKeys)
+        .where(and(eq(agentKeys.id, p.agentKeyId), eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
+      if (!key) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.agentWrites.keyRevoked") });
+      if (p.write === "comment") {
+        const text = edit.text?.trim() ? edit.text : p.text;
+        edited = text.trim() !== p.text.trim();
+        const r: Record<string, unknown> = { ...(await run.comment(p, text)) };
+        return r;
+      }
+      const r: Record<string, unknown> = { ...(await run.transition(p)) };
+      return r;
+    },
+    (r) => ({ result: r, edited }),
+  );
+  const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
+  const p = parse(d?.payload ?? "{}");
+  const issueKey = typeof p.issueKey === "string" ? p.issueKey : "";
+  await record(who, "agentIssues.approve", {
+    target: { type: "issue", id: issueKey, ownerUserId: userId },
+    after: { issueKey: p.issueKey ?? null, write: p.write ?? null, requestId: ref.id, agentKeyId: p.agentKeyId ?? null, edited },
+  });
+  return d ? statusOf(d) : { requestId: ref.id, status: "done", issueKey, write: "comment", result, edited };
+}
+
+/** Rejected on one page: nothing is written, the agent reads "rejected". */
+export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: { id: string; revision: number }, by: Actor): Promise<AgentWriteStatus> {
+  const userId = who.user.id;
+  let p: AgentWritePayload | null = null;
+  await answer(userId, ref, by, "rejected", async (d) => {
+    p = payloadOf(d);
+    return {};
+  });
+  const asked = p as AgentWritePayload | null;
+  await record(who, "agentIssues.reject", {
+    target: { type: "issue", id: asked?.issueKey ?? "", ownerUserId: userId },
+    after: { issueKey: asked?.issueKey ?? null, write: asked?.write ?? null, requestId: ref.id, agentKeyId: asked?.agentKeyId ?? null },
+  });
+  const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
+  return statusOf(d);
+}
+

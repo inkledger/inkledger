@@ -374,6 +374,12 @@ export const server = {
     button: "Pin to inkledger",
     buttonTip: "Pin this mail to an issue, a TODO or the pinboard",
   },
+  agentWrites: {
+    notOne: "This question is not an agent's write.",
+    notFound: "No such request to write (it was asked by another account, or is long gone).",
+    keyRevoked: "The agent that asked this is not linked any more (its key was revoked): nothing was written.",
+    needsFields: "This transition asks for fields: {fields}. Give them in fields, or move the issue on its tracker.",
+  },
   agent: {
     keyNotFound: "Agent key not found",
     badKey: "This agent key is not valid any more: link the server again in the inkledger app.",

@@ -174,6 +174,8 @@ const SKIPS: Record<string, string> = {
   "pinboard.unpinIssue connectionId": "picks among the pins of the board, checked first",
   "decisions.patchDraft id": "read and written under (id, user_id) in decisions/store.ts patchDraft",
   "decisions.dismiss id": "claimed under (id, user_id, revision) in decisions/store.ts answer",
+  "decisions.approveAgentWrite id": "claimed under (id, user_id, revision) in decisions/store.ts answer (api/agent/writeRequests.ts); tested in api/agent/agent.test.ts",
+  "decisions.rejectAgentWrite id": "claimed under (id, user_id, revision) in decisions/store.ts answer (api/agent/writeRequests.ts); tested in api/agent/agent.test.ts",
   "decisions.askTimerLog issueKey": "the caller's own connection (issueConnection) and timer (user_id filter)",
   "decisions.askTimerLog connectionId": "the caller's own connection (issueConnection) and timer (user_id filter)",
   "worklogs.create decision.id": "claimed under (id, user_id, revision) in decisions/store.ts answer",

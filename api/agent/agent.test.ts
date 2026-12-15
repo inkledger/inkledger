@@ -16,6 +16,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   if (url.includes("?fields=attachment")) return json({ fields: { attachment: [{ id: "10001", filename: "shot.png", mimeType: "image/png", size: 4 }] } });
   if (url.includes("/comment?")) return json({ comments: [], total: 0 });
   // The tracker writes (issueWrite.ts), on TRK-* issues only.
+  if (url.includes("/issue/NOPE-")) return new Response(JSON.stringify({ errorMessages: ["Issue does not exist"] }), { status: 404 });
   if (url.includes("/issue/TRK-")) {
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.includes("/transitions") && method === "GET")
@@ -423,20 +424,103 @@ describe("writing on the tracker through the agent API", () => {
     expect(posted()).toBe(before);
   });
 
-  it("comments and moves the issue as its owner, and the audit names the key, never the text", async () => {
-    const commented = await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "Verificato: fix in 55b4360e0be" });
-    expect(commented.status).toBe(200);
-    expect(await body(commented)).toEqual({ key: "TRK-1", commentId: "10500" });
-    const moved = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", transitionId: "31" });
-    expect(moved.status).toBe(200);
-    expect(await body(moved)).toMatchObject({ moved: "TRK-1", to: "Fatto" });
+  type Status = { requestId: string; status: string; issueKey: string; write: string; result?: Record<string, unknown>; edited?: boolean };
+  const ask = async (path: string, b: unknown, key = trackerKey) => {
+    const res = await send("POST", path, key, b);
+    expect(res.status, await res.clone().text()).toBe(200);
+    return body<Status>(res);
+  };
+  const statusOf = async (id: string, key = trackerKey) => body<Status>(await get(`/issue/write/${id}`, key));
+  const open = async (id: string) => (await fay.caller.decisions.list()).find((d) => d.id === id)!;
+
+  it("a write is only asked: the user sees it on every page, nothing reaches the tracker until approved", async () => {
+    const before = posted();
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Verificato: fix in 55b4360e0be" });
+    expect(asked).toMatchObject({ status: "pending", issueKey: "TRK-1", write: "comment" });
+    expect(posted()).toBe(before);
+    const d = await open(asked.requestId);
+    expect(d).toMatchObject({ kind: "agent-write", state: "open", payload: { issueKey: "TRK-1", text: "Verificato: fix in 55b4360e0be", agentLabel: "tracker", issueTitle: "On the tracker" } });
+    // The same write asked again is the same request, never a second.
+    expect((await ask("/issue/comment", { key: "TRK-1", text: "Verificato: fix in 55b4360e0be" })).requestId).toBe(asked.requestId);
+    expect((await statusOf(asked.requestId)).status).toBe("pending");
+  });
+
+  it("approved once, it is written as the user: a second approval is refused, the audit names the key, never the text", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Testo dell'agente" });
+    const d = await open(asked.requestId);
+    const before = posted();
+    const done = await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision, text: "Testo corretto a mano" });
+    expect(done).toMatchObject({ status: "done", result: { commentId: "10500" }, edited: true });
+    expect(posted()).toBe(before + 1);
+    const sent = fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith("/issue/TRK-1/comment") && (i?.method ?? "").toUpperCase() === "POST").at(-1);
+    expect(String(sent?.[1]?.body)).toContain("Testo corretto a mano");
+    await expect(fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(posted()).toBe(before + 1);
+    expect(await statusOf(asked.requestId)).toMatchObject({ status: "done", result: { commentId: "10500" }, edited: true });
     const { flushAudit } = await import("../lib/audit");
     await flushAudit();
     const events = await q<{ action: string; after: string }>("SELECT action, after FROM audit_events WHERE action LIKE 'agentIssues.%' AND actor_user_id = ? ORDER BY id", fay.userId);
-    expect(events.map((e) => e.action)).toEqual(["agentIssues.comment", "agentIssues.transition"]);
-    expect(JSON.parse(events[0].after)).toMatchObject({ issueKey: "TRK-1", commentId: "10500", via: "agentKey" });
-    expect(JSON.parse(events[1].after)).toMatchObject({ issueKey: "TRK-1", transitionId: "31", to: "Fatto", via: "agentKey" });
-    expect(events[0].after).not.toContain("Verificato");
+    const actions = events.map((e) => e.action);
+    expect(actions).toContain("agentIssues.request");
+    expect(actions).toContain("agentIssues.comment");
+    expect(actions).toContain("agentIssues.approve");
+    const comment = events.find((e) => e.action === "agentIssues.comment")!;
+    expect(JSON.parse(comment.after)).toMatchObject({ issueKey: "TRK-1", commentId: "10500", via: "agentKey" });
+    expect(JSON.parse(events.find((e) => e.action === "agentIssues.approve")!.after)).toMatchObject({ edited: true });
+    for (const e of events) expect(e.after).not.toMatch(/Verificato|Testo/);
+  });
+
+  it("a move is checked when asked (the transition offered now) and done on approval", async () => {
+    const asked = await ask("/issue/transition", { key: "TRK-1", toStatus: "fatto" });
+    expect((await open(asked.requestId)).payload).toMatchObject({ transitionId: "31", toStatus: "Fatto", transitionName: "Fatto" });
+    const d = await open(asked.requestId);
+    expect(await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "done", result: { to: "Fatto" } });
+    const none = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", toStatus: "Nowhere" });
+    expect(none.status).toBe(400);
+  });
+
+  it("rejected, nothing is written and the agent reads rejected", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Da rifiutare" });
+    const d = await open(asked.requestId);
+    const before = posted();
+    expect(await fay.caller.decisions.rejectAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "rejected" });
+    expect(posted()).toBe(before);
+    expect((await statusOf(asked.requestId)).status).toBe("rejected");
+  });
+
+  it("someone else neither reads nor approves another's request", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Solo mia" });
+    const d = await open(asked.requestId);
+    const other = await signedIn("gus@x.it");
+    await expect(other.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const otherKey = (await other.caller.agentKeys.create({ label: "gus", scopes: ["read", "issues:write"] })).key;
+    expect((await get(`/issue/write/${asked.requestId}`, otherKey)).status).toBe(404);
+    expect((await open(asked.requestId)).state).toBe("open");
+  });
+
+  it("a request whose key is revoked ends as revoked, and is never written", async () => {
+    const k = await fay.caller.agentKeys.create({ label: "short-lived", scopes: ["read", "issues:write"] });
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Prima della revoca" }, k.key);
+    const d = await open(asked.requestId);
+    await fay.caller.agentKeys.revoke({ id: k.id });
+    const before = posted();
+    await expect(fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(posted()).toBe(before);
+    expect((await statusOf(asked.requestId)).status).toBe("revoked");
+  });
+
+  it("a write on an issue that doesn't exist is refused at once, and nothing waits", async () => {
+    const before = (await fay.caller.decisions.list()).length;
+    const res = await send("POST", "/issue/comment", trackerKey, { key: "NOPE-1", text: "Non esiste" });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(res.status).toBeLessThan(500);
+    expect((await fay.caller.decisions.list()).length).toBe(before);
+  });
+
+  it("a request not answered in a day expires", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Dimenticata" });
+    await q("UPDATE decisions SET created_at = ? WHERE id = ?", Date.now() - 25 * 3_600_000, asked.requestId);
+    expect((await statusOf(asked.requestId)).status).toBe("expired");
   });
 
   it("a write that doesn't fit is a 400 said in a sentence, before the tracker is asked", async () => {
@@ -457,10 +541,14 @@ describe("writing on the tracker through the agent API", () => {
     const kept = g.__iklLimiters;
     g.__iklLimiters = makeLimiters({ ...opsConfig.rateLimit, agentWrite: 1 });
     try {
-      expect((await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "uno" })).status).toBe(200);
+      const first = await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "uno" });
+      expect(first.status).toBe(200);
       const refused = await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "due" });
       expect(refused.status).toBe(429);
       expect((await get("/issue/transitions?key=TRK-1", trackerKey)).status).toBe(200);
+      // Reading how a request is never takes from the bucket: the agent waits by asking.
+      const id = (await body<{ requestId: string }>(first)).requestId;
+      for (let i = 0; i < 3; i++) expect((await get(`/issue/write/${id}`, trackerKey)).status).toBe(200);
     } finally {
       g.__iklLimiters = kept;
     }

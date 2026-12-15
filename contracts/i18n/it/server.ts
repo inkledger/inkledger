@@ -382,6 +382,12 @@ export const server: Shape<typeof en> = {
     button: "Fissa in inkledger",
     buttonTip: "Fissa questa mail a una issue, a una TODO o alla lavagna",
   },
+  agentWrites: {
+    notOne: "Questa domanda non è una scrittura di un agente.",
+    notFound: "Nessuna richiesta di scrittura con questo id (è di un altro account, o è stata eliminata).",
+    keyRevoked: "L'agente che l'ha chiesta non è più collegato (la sua chiave è stata revocata): non è stato scritto niente.",
+    needsFields: "Questa transizione chiede dei campi: {fields}. Passali in fields, oppure sposta la issue sul suo tracker.",
+  },
   agent: {
     keyNotFound: "Chiave agente non trovata",
     badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",

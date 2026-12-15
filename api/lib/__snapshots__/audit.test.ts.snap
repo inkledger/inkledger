@@ -9,11 +9,40 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.approve": {
+    "kept": [
+      "agentKeyId",
+      "edited",
+      "issueKey",
+      "requestId",
+      "write",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.comment": {
     "kept": [
       "commentId",
       "connectionId",
       "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.reject": {
+    "kept": [
+      "agentKeyId",
+      "issueKey",
+      "requestId",
+      "write",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.request": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "requestId",
+      "toStatus",
+      "write",
     ],
     "redacted": 17,
   },
