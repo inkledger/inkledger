@@ -2182,13 +2182,18 @@ mod tests {
     #[test]
     fn log_work_sends_the_time_by_the_servers_names_and_says_what_is_missing() {
         let body = log_work_body(&json!({ "account": "x", "issue_key": "APP-3", "connection_id": 2, "start": "2026-12-15T14:20", "end": "2026-12-15T15:32", "comment": "Plan" })).unwrap();
-        assert_eq!(body, json!({ "issueKey": "APP-3", "connectionId": 2, "start": "2026-12-15T14:20", "end": "2026-12-15T15:32", "comment": "Plan" }));
+        assert_eq!(
+            body,
+            json!({ "issueKey": "APP-3", "connectionId": 2, "start": "2026-12-15T14:20", "end": "2026-12-15T15:32", "comment": "Plan" })
+        );
         let body = log_work_body(&json!({ "issue_key": "APP-3", "start": "2026-12-15T14:20", "duration": 4320 })).unwrap();
         assert_eq!(body["duration"], 4320);
         assert!(log_work_body(&json!({ "start": "2026-12-15T14:20", "duration": "1h" })).unwrap_err().contains("issue_key"));
         assert!(log_work_body(&json!({ "issue_key": "APP-3", "duration": "1h" })).unwrap_err().contains("start"));
         assert!(log_work_body(&json!({ "issue_key": "APP-3", "start": "x" })).unwrap_err().contains("one of them"));
-        assert!(log_work_body(&json!({ "issue_key": "APP-3", "start": "x", "end": "y", "duration": "1h" })).unwrap_err().contains("one of them"));
+        assert!(log_work_body(&json!({ "issue_key": "APP-3", "start": "x", "end": "y", "duration": "1h" }))
+            .unwrap_err()
+            .contains("one of them"));
     }
 
     #[test]
