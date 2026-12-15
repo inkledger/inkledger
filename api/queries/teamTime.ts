@@ -1,8 +1,9 @@
 // What the team report reads about each account besides its worklogs: how
 // fresh its time is (the trackers it imports time from) and its work
 // schedules (the target its hours are judged against). Read only.
-import { and, inArray, isNull } from "drizzle-orm";
-import { connections, connectionSync, workDayOverrides, workSchedules, type Connection } from "@db/schema";
+import { and, eq, gt, inArray, isNull, lt } from "drizzle-orm";
+import { connections, connectionSync, plannedEntries, workDayOverrides, workSchedules, type Connection } from "@db/schema";
+import type { PlannedInterval } from "@contracts/planned";
 import { needsReconnect } from "@contracts/sync";
 import { EPOCH_DAY, type DayOverrides, type ScheduleVersion } from "@contracts/workSchedule";
 import { normalizeWorkSchedule, type WorkDay } from "@contracts/workScheduleSchema";
@@ -94,6 +95,18 @@ export async function scheduleVersionsOf(userIds: number[]): Promise<Map<number,
     if (!versions.some((v) => v.validFrom === EPOCH_DAY)) out.set(id, await listScheduleVersions(id));
     else versions.sort((a, b) => a.validFrom.localeCompare(b.validFrom));
   }
+  return out;
+}
+
+/** Each account's vacation over [from, to), as bare intervals: work and travel never change a target, and nobody else reads their notes. */
+export async function vacationsOf(userIds: number[], from: Date, to: Date): Promise<Map<number, PlannedInterval[]>> {
+  const out = new Map<number, PlannedInterval[]>(userIds.map((id) => [id, []]));
+  if (userIds.length === 0) return out;
+  const rows = await getDb()
+    .select({ userId: plannedEntries.userId, startsAt: plannedEntries.startsAt, endsAt: plannedEntries.endsAt })
+    .from(plannedEntries)
+    .where(and(inArray(plannedEntries.userId, userIds), eq(plannedEntries.kind, "vacation"), lt(plannedEntries.startsAt, to), gt(plannedEntries.endsAt, from)));
+  for (const r of rows) out.get(r.userId)?.push({ kind: "vacation", startsAt: r.startsAt, endsAt: r.endsAt });
   return out;
 }
 

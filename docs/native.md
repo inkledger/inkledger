@@ -212,6 +212,11 @@ user's issues on that server and, when the user allows it, write their plans and
   `${XDG_CACHE_HOME:-~/.cache}/inkledger/sessions`, Windows `%LOCALAPPDATA%\inkledger\sessions`;
   `start_tracking` with a `session` creates it, the plugin's hooks touch it, files older than a day go
   when the heartbeat starts.
+- Time read tool (scope `read`): `list_worklogs` (`from`, `to` as YYYY-MM-DD, today by default, at
+  most 31 days; `issue_key`, `connection_id` narrow the listed worklogs and timers, never the gaps) →
+  `GET worklogs?from=&to=&issueKey=&connectionId=`: per day the hours, expected and logged seconds,
+  the worklogs, the timers' time not logged yet and the gaps (working time nothing covers yet, as local
+  HH:MM), in the server's time zone.
 - `inkledger work` is the same calls from a shell or a hook, with the same linked server
   (`--account` as the tools' `account`) and Keychain key:
   - `inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S]

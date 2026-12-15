@@ -1,4 +1,4 @@
-import { addDays, dayKey, hhmm, startOfDay } from "./time";
+import { addDays, dayKey, hhmm, onMinute, startOfDay } from "./time";
 import { breakSpans, workBounds, type WorkSchedule } from "./workSchedule";
 import { t } from "./i18n";
 
@@ -49,6 +49,19 @@ const MINUTE = 60_000;
 const endMs = (s: Block) => s.start.getTime() + s.seconds * 1000;
 const floorMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
 const ceilMinute = (ms: number) => Math.ceil(ms / MINUTE) * MINUTE;
+
+/**
+ * The time a timer took on the day, as a block: its runs are not stored, so the tracked time is
+ * taken as the stretch right before its stop (or before `serverNow` while running), on the
+ * server's moments rounded to the minute as its log will be (a timer started where another
+ * stopped begins right where that one's block ends). Null when it took no time.
+ */
+export function timerBlock(t: { trackedFrom: Date | string; pausedAt: Date | string | null; serverNow: Date | string; elapsedSeconds: number }): Block | null {
+  if (t.elapsedSeconds <= 0) return null;
+  const start = onMinute(new Date(t.trackedFrom).getTime());
+  const end = onMinute(new Date(t.pausedAt ?? t.serverNow).getTime());
+  return end > start ? { start: new Date(start), seconds: (end - start) / 1000 } : null;
+}
 
 /** The occupied items `block` would cover (beyond the tolerance). */
 export function overlapping(block: Block, occupied: Occupied[], exceptId?: string): Occupied[] {

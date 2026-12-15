@@ -224,16 +224,18 @@ export function effectiveTargetSecondsBetween(
 
 /**
  * Working time not covered by `logged` (worklogs and live timers), up to
- * `now` on today: every hole of at least a minute (Jira's minimum).
+ * `now` on today: every hole of at least a minute (Jira's minimum). With
+ * `planned`, its vacation is not working time (effectiveWorkSpans).
  */
 export function missingSpans(
   day: Date,
   schedule: WorkSchedule,
   logged: TimeSpan[],
   now: Date,
+  planned: import("./planned").PlannedInterval[] = [],
 ): TimeSpan[] {
   const out: TimeSpan[] = [];
-  for (const w of workSpans(day, schedule)) {
+  for (const w of effectiveWorkSpans(day, schedule, planned)) {
     const end = new Date(Math.min(w.start.getTime() + w.seconds * 1000, now.getTime()));
     if (end <= w.start) continue;
     out.push(...findGaps(logged, w.start, end, 1));

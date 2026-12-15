@@ -454,6 +454,7 @@ const READ_TOOLS: &[&str] = &[
     "suggest_issue_placement",
     "preview_advance",
     "tracking_status",
+    "list_worklogs",
 ];
 
 fn tools() -> Value {
@@ -839,6 +840,22 @@ fn tools() -> Value {
             "description": format!("What this session tracks (tracking: each timer's issue, state, elapsedSeconds, owner, ownerLabel, live) and the agent timers of this project left orphaned by a session that went quiet (orphaned): a resumed session takes one back by calling start_tracking for its issue, after telling the user. {TIMER_SESSION_NOTE} Needs the time tracking permission chosen when linking. {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "session": session }, "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "list_worklogs",
+            "description": format!("The user's time, day by day (today when no day is given; at most 31 days): each day's working hours (start, end, breaks, null on a day off), expectedSeconds (after vacation), loggedSeconds, the worklogs (issueKey, summary, start and end as local HH:MM, seconds, comment, sync: synced, pending, failed, conflict or local), the timers' time not logged yet (timers), and the gaps: working time no worklog or timer covers yet (start, end, seconds; breaks and the time after now left out), with unloggedSeconds. Use it to say what is logged and what is missing (\"2h15 unlogged today, 14:20–16:35\") and to pick the time for log_work. issue_key lists that issue's worklogs and timers only; the gaps always count all of the day's time. Times and days are the server's local ones (timeZone). {DATA_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The first day, YYYY-MM-DD (default today)." },
+                    "to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The last day, included, YYYY-MM-DD (default the first)." },
+                    "issue_key": key,
+                    "connection_id": connection
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
         }
     ])
 }
@@ -940,12 +957,26 @@ async fn send_with_roots(
             Err(format!("The key for {} is not valid any more: link it again in the inkledger app (Settings › Agent access).", link.origin))
         }
         403 if said.is_empty() => Err(format!(
-            "The link to {} can only read: link it again in the inkledger app (Settings › Agent access) and allow writing plans and resolutions.",
+            "The link to {} isn't allowed to do this: in the inkledger app, open Settings › Agent access › Link again, and allow what this tool needs.",
             link.origin
         )),
         404 if said.is_empty() => Err(format!("{} has no agent API: update the inkledger server.", link.origin)),
         _ => Err(if said.is_empty() { format!("{} answered HTTP {status}.", link.origin) } else { said }),
     }
+}
+
+/// list_worklogs' arguments as the query of GET worklogs: the days, the issue and its connection.
+pub fn worklogs_query(args: &Value) -> Vec<(&'static str, String)> {
+    let mut q = Vec::new();
+    for (arg, name) in [("from", "from"), ("to", "to"), ("issue_key", "issueKey")] {
+        if let Some(v) = args.get(arg).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
+            q.push((name, v.to_string()));
+        }
+    }
+    if let Some(c) = args.get("connection_id").and_then(Value::as_u64) {
+        q.push(("connectionId", c.to_string()));
+    }
+    q
 }
 
 /// A tool's arguments as the server's body: the account and the given keys left out, `key` named `issueKey`.
@@ -1289,6 +1320,10 @@ async fn call(name: &str, args: &Value) -> Said {
             (Ok(l), Some(id)) => ask(l, &format!("issue/write/{id}"), &[]).await.map(|v| json!({ "account": l.origin, "result": v })),
         },
         "start_tracking" | "stop_tracking" | "tracking_status" => tracking_call(name, &links, args).await,
+        "list_worklogs" => match pick(&links, s("account")) {
+            Err(e) => Err(e),
+            Ok(l) => ask(l, "worklogs", &worklogs_query(args)).await.map(|v| json!({ "account": l.origin, "result": v })),
+        },
         other => Err(format!("Unknown tool {other}.")),
     };
     match out {
@@ -1770,7 +1805,8 @@ mod tests {
                 "advance_issue",
                 "start_tracking",
                 "stop_tracking",
-                "tracking_status"
+                "tracking_status",
+                "list_worklogs"
             ]
         );
         for t in tools {
@@ -2019,7 +2055,7 @@ mod tests {
         assert!(said.contains("can only read"), "{said}");
         let (origin, _) = serve_once("403 Forbidden", "");
         let said = block(send_with(&link(origin), &key, reqwest::Method::PATCH, "work/x", &[], None, DEFAULT_TIMEOUT)).unwrap_err();
-        assert!(said.contains("allow writing plans and resolutions"), "{said}");
+        assert!(said.contains("Settings › Agent access › Link again"), "{said}");
     }
 
     #[test]
@@ -2091,6 +2127,13 @@ mod tests {
         let said = block(send_with(&link, &key, reqwest::Method::DELETE, "work/x", &[], Some(&json!({})), DEFAULT_TIMEOUT)).unwrap_err();
         assert_eq!(said, "This plan has a resolution");
         assert!(req.recv().unwrap().starts_with("DELETE /api/agent/v1/work/x HTTP/1.1"));
+    }
+
+    #[test]
+    fn list_worklogs_asks_the_days_and_the_issue_by_the_servers_names() {
+        let q = worklogs_query(&json!({ "account": "x", "from": "2026-12-15", "to": " ", "issue_key": "APP-3", "connection_id": 4 }));
+        assert_eq!(q, vec![("from", "2026-12-15".to_string()), ("issueKey", "APP-3".to_string()), ("connectionId", "4".to_string())]);
+        assert!(worklogs_query(&json!({})).is_empty());
     }
 
     #[test]

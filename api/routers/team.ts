@@ -5,36 +5,23 @@
 // day. Read only; nothing here changes anyone's time.
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, gt, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { containers, issues, plannedEntries, users, worklogs } from "@db/schema";
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
+import { containers, issues, users, worklogs } from "@db/schema";
 import { addDays, dayKey, parseDayKey } from "@contracts/time";
 import { effectiveTargetSeconds, expectedSeconds, scheduleFor } from "@contracts/workSchedule";
-import type { PlannedInterval } from "@contracts/planned";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { recordRead } from "../lib/audit";
 import { membersOf, scopeOf, type Account } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { issueOfWorklog } from "../queries/worklogScope";
-import { dayOverridesOf, scheduleVersionsOf, timeFreshness } from "../queries/teamTime";
+import { dayOverridesOf, scheduleVersionsOf, timeFreshness, vacationsOf as vacations } from "../queries/teamTime";
 import { issueIdentity, projectGroup, rangeOf, worklogProjectKey } from "./reports";
 
 const view = permProcedure("viewTeamTime");
 
 /** How many projects and issues one account's period lists. */
 const TOP = 5;
-
-/** Vacation only: work and travel never change a target, and nobody else reads their notes. */
-async function vacations(userIds: number[], from: Date, to: Date): Promise<Map<number, PlannedInterval[]>> {
-  const out = new Map<number, PlannedInterval[]>(userIds.map((id) => [id, []]));
-  if (userIds.length === 0) return out;
-  const rows = await getDb()
-    .select({ userId: plannedEntries.userId, startsAt: plannedEntries.startsAt, endsAt: plannedEntries.endsAt })
-    .from(plannedEntries)
-    .where(and(inArray(plannedEntries.userId, userIds), eq(plannedEntries.kind, "vacation"), lt(plannedEntries.startsAt, to), gt(plannedEntries.endsAt, from)));
-  for (const r of rows) out.get(r.userId)?.push({ kind: "vacation", startsAt: r.startsAt, endsAt: r.endsAt });
-  return out;
-}
 
 /**
  * Whose time the reader may see: everyone's (viewTeamTime on the whole server), else the

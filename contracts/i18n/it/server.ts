@@ -404,9 +404,9 @@ export const server: Shape<typeof en> = {
   agent: {
     keyNotFound: "Chiave agente non trovata",
     badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",
-    noScope: "Questa chiave agente può solo leggere: ricollega il server dall'app inkledger e consenti la scrittura di piani e risoluzioni.",
-    noIssuesScope: "Questa chiave agente non può scrivere sul tracker: ricollega il server dall'app inkledger e consenti commenti e cambi di stato.",
-    noTimerScope: "Questa chiave agente non può gestire i tuoi timer: ricollega il server dall'app inkledger e consenti il tracciamento del tempo.",
+    noScope: "Questa chiave agente può solo leggere: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti la scrittura di piani e risoluzioni.",
+    noIssuesScope: "Questa chiave agente non può scrivere sul tracker: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti commenti e cambi di stato sul tracker.",
+    noTimerScope: "Questa chiave agente non può tracciare né registrare il tuo tempo: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti la registrazione del tempo sulle tue issue.",
     badBody: "Il corpo della richiesta deve essere un oggetto JSON.",
   },
   mails: {

@@ -91,7 +91,7 @@ describe("a coding agent's timers", () => {
   it("needs the timer scope", async () => {
     const res = await post("/timers/track", readKey, { issueKey: "PRJ-1", session: S1 });
     expect(res.status).toBe(403);
-    expect((await body<{ error: string }>(res)).error).toMatch(/timers/);
+    expect((await body<{ error: string }>(res)).error).toMatch(/Settings › Agent access › Link again, and allow tracking time/);
   });
 
   it("starts with nothing else running, labelled as the session's, and the user's pages see it", async () => {
