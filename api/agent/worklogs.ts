@@ -198,20 +198,29 @@ export function worklogAsk(b: z.output<typeof logBody>): { started: Date; second
 }
 
 /**
- * The user's changes to the time on the card (start, duration, comment), checked as the agent's
- * request was before anything is answered: refused, the request stays open for them to fix it.
+ * Time to log as the user approves it (the card's changes to start, duration and comment, or as
+ * asked), checked again before anything is answered (a week closed, a worklog logged over it since):
+ * refused, the request stays open for them to fix it. Undefined for a request that is not time to log
+ * (and no change given), and when nothing was changed.
  */
-export async function worklogEditOf(user: User, id: string, change: WorklogEdit): Promise<WorklogEdit> {
+export async function worklogEditOf(user: User, id: string, change: WorklogEdit | undefined): Promise<WorklogEdit | undefined> {
   const [d] = await getDb()
     .select({ payload: decisions.payload })
     .from(decisions)
     .where(and(eq(decisions.id, id), eq(decisions.userId, user.id), eq(decisions.kind, AGENT_WRITE)));
-  if (!d) throw new TRPCError({ code: "NOT_FOUND", message: t("server.agentWrites.notFound") });
-  const p: unknown = JSON.parse(d.payload);
-  if (!p || typeof p !== "object" || !("write" in p) || p.write !== "worklog") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
-  const started = new Date(onMinute(new Date(change.started).getTime()));
-  await checkWorklogTime(user.id, started, change.seconds);
-  return { started: started.toISOString(), seconds: change.seconds, comment: change.comment };
+  if (!d) {
+    if (change) throw new TRPCError({ code: "NOT_FOUND", message: t("server.agentWrites.notFound") });
+    return undefined;
+  }
+  const p = JSON.parse(d.payload) as Partial<AgentWorklogAsk> | null;
+  if (p?.write !== "worklog") {
+    if (change) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
+    return undefined;
+  }
+  const chosen = change ?? { started: p.started ?? "", seconds: p.seconds ?? 0, comment: p.comment ?? "" };
+  const started = new Date(onMinute(new Date(chosen.started).getTime()));
+  await checkWorklogTime(user.id, started, chosen.seconds);
+  return change ? { started: started.toISOString(), seconds: change.seconds, comment: change.comment } : undefined;
 }
 
 export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>): void {

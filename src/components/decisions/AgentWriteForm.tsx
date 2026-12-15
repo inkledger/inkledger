@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
@@ -120,28 +121,24 @@ function WorklogFields({ d, a, size }: { d: AgentWriteView; a: AgentWriteAnswer;
   return (
     <div className="grid gap-2">
       <p className={cn(text, "text-muted-foreground")}>{t("ui.agentWrite.worklogDay", { day: formatDate(day, "long") })}</p>
-      <div className="flex flex-wrap items-end gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-1.5">
-          <label htmlFor={`agent-write-start-${d.id}`} className="text-body-sm text-muted-foreground">
-            {t("ui.agentWrite.worklogStart")}
-          </label>
-          <Input id={`agent-write-start-${d.id}`} type="time" value={a.startClock} onChange={e => a.setStartClock(e.target.value)} disabled={a.busy} className="w-32" />
+          <Label htmlFor={`agent-write-start-${d.id}`}>{t("ui.agentWrite.worklogStart")}</Label>
+          <Input id={`agent-write-start-${d.id}`} type="time" value={a.startClock} onChange={e => a.setStartClock(e.target.value)} disabled={a.busy} aria-invalid={!a.time || !!overlap || undefined} />
         </div>
         <div className="grid gap-1.5">
-          <label htmlFor={`agent-write-duration-${d.id}`} className="text-body-sm text-muted-foreground">
-            {t("ui.agentWrite.worklogDuration")}
-          </label>
+          <Label htmlFor={`agent-write-duration-${d.id}`}>{t("ui.agentWrite.worklogDuration")}</Label>
           <Input
             id={`agent-write-duration-${d.id}`}
+            placeholder="1h 15m"
             value={a.durationText}
             onChange={e => a.setDurationText(e.target.value)}
             disabled={a.busy}
-            aria-invalid={!a.time}
-            className="w-32"
+            aria-invalid={!a.time || undefined}
           />
         </div>
-        {a.time && <p className="pb-2 text-body-sm text-muted-foreground tabular">{t("ui.agentWrite.worklogUntil", { time: hhmm(new Date(a.time.start.getTime() + a.time.seconds * 1000)) })}</p>}
       </div>
+      {a.time && <p className="text-body-sm text-muted-foreground tabular">{t("ui.agentWrite.worklogUntil", { time: hhmm(new Date(a.time.start.getTime() + a.time.seconds * 1000)) })}</p>}
       {!a.time && (
         <p role="alert" className="text-body-sm text-destructive">
           {t("ui.agentWrite.worklogBadTime")}

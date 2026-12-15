@@ -72,7 +72,8 @@ export const decisionsRouter = createRouter({
       const w = whoOf(ctx);
       // Changed in the dialog: checked first, so a refusal leaves the request open.
       const create = input.create ? await createEditOf(ctx, input.id, input.create) : undefined;
-      const worklog = input.worklog ? await worklogEditOf(ctx.user, input.id, input.worklog) : undefined;
+      // Time to log: checked again as it will be logged (changed or not), so a refusal leaves it open.
+      const worklog = await worklogEditOf(ctx.user, input.id, input.worklog);
       return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text, title: input.title, description: input.description, create, worklog }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
     }),
 

@@ -228,6 +228,26 @@ describe("a coding agent asking to log time", () => {
     expect(day.days[0].worklogs.map((w) => [w.start, w.end])).toEqual([["09:00", "10:00"], ["10:00", "11:00"]]);
   });
 
+  it("approved as asked: logged as asked; with the comment emptied on the card: logged without one", async () => {
+    const asked = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", start: `${MONDAY}T12:00`, duration: "30m", comment: "Fix" }));
+    const done = await bob.caller.decisions.approveAgentWrite({ id: asked.requestId, revision: await revisionOf(asked.requestId) });
+    expect(done).toMatchObject({ status: "done", edited: false, result: { seconds: 1800 } });
+    const second = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", start: `${MONDAY}T12:30`, duration: "15m", comment: "Docs" }));
+    const emptied = await bob.caller.decisions.approveAgentWrite({ id: second.requestId, revision: await revisionOf(second.requestId), worklog: { started: new Date(at("12:30")).toISOString(), seconds: 900, comment: "" } });
+    expect(emptied).toMatchObject({ status: "done", edited: true });
+    const [row] = await q<{ comment: string }>("SELECT comment FROM worklogs WHERE user_id = ? AND started = ?", bob.userId, at("12:30"));
+    expect(row.comment).toBe("");
+  });
+
+  it("approved as asked after its week was closed: refused, the request stays open", async () => {
+    const asked = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", start: `${MONDAY}T15:00`, duration: "30m" }));
+    const { startOfWeek, weekStartKey } = await import("@contracts/time");
+    await q("INSERT INTO week_locks (user_id, week_start, closed_at) VALUES (?, ?, ?)", bob.userId, weekStartKey(startOfWeek(new Date(at("15:00")))), Date.now());
+    await expect(bob.caller.decisions.approveAgentWrite({ id: asked.requestId, revision: await revisionOf(asked.requestId) })).rejects.toThrow();
+    expect((await body<Asked>(await get(`/issue/write/${asked.requestId}`, timeKey))).status).toBe("pending");
+    await q("DELETE FROM week_locks WHERE user_id = ?", bob.userId);
+  });
+
   it("rejected, nothing is logged", async () => {
     const posted = jiraPosts.length;
     const asked = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", start: `${MONDAY}T16:00`, duration: "30m" }));
