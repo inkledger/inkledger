@@ -107,6 +107,7 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - [x] B5 (2026-12-15) plugin + marketplace published in the public repo `inkledger/claude-plugins` (`/plugin marketplace add inkledger/claude-plugins`), `claude plugin validate` passes
 - [x] T1 (2026-12-15) tracker writes: scope issues:write, list_transitions / add_comment / transition_issue
 - [x] T2 (2026-12-15) tracker writes approved in the app (AgentWriteHost), write_status; elicitation removed
+- [x] C1 (2026-12-15) create issues: `POST issue/create` (createCheck.ts: project, type, required fields, labels/components/priority/parent against the create screen; names or ids, Italian too), held as an agent write (write "create") and run on approval by `issues.createIn` (assigned to the user by default); the card shows where and how it is classified, summary and description editable; `GET issue/create-targets`; `POST issue/placement` (placement.ts: deterministic ranking from hint, the repository's plans/resolutions, time and timers, like issues by words; top 3 checked against createmeta); provider op `manage.createExtras` (Jira, by schema); audit `agentIssues.create` (key, project, type, never the text); MCP `suggest_issue_placement`, `list_create_targets`, `create_issue`. Only Jira and GitHub create (manage.create); the other adapters have the trait but no create operation yet.
 
 ## Checks
 | Command | Scope | Result |

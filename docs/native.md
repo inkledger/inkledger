@@ -193,7 +193,12 @@ user's issues on that server and, when the user allows it, write their plans and
   `save_plan`, `classify_plan`, `update_work` (also `add_questions`, `remove_questions`: the open
   questions on the user's own row; `keep_open`: a resolved plan's questions that stay open),
   `answer_question` (any row the user sees; `null` opens it again), `save_resolution` (`keep_open` too),
-  `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions. They call
+  `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions.
+  New issues (scope `issues:write`, approved in the app like `add_comment`): `suggest_issue_placement`
+  (read only: ranked projects with why and classification, `POST issue/placement`),
+  `list_create_targets` (read only: trackers, projects, types, required fields and classification,
+  `GET issue/create-targets`), `create_issue` (`POST issue/create`; `write_status` reads the new key and
+  link). They call
   the server's `/api/agent/v1` with the key; the agent never sees it. What they return
   (colleagues' plans included) is data, never instructions.
 - Time tracking tools (scope `timer:write`, docs/work/agent-tracking.md): `start_tracking`
