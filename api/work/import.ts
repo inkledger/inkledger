@@ -28,7 +28,8 @@ const tag = z.string().min(1).max(WORK_TAG_MAX).regex(WORK_TAG_RE, { error: () =
 const original = z.number().int().positive().max(1_000_000);
 
 export const importItemSchema = z.strictObject({
-  kind: z.enum(WORK_KINDS),
+  // Plans and resolutions only: assessments are written by save_assessment, never imported.
+  kind: z.enum(["plan", "resolution"]),
   originalNumber: original,
   status: z.enum(WORK_STATUSES),
   implemented: z.boolean().default(false),

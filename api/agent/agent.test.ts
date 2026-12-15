@@ -233,6 +233,7 @@ describe("issue work through the agent API", () => {
     const writes: [string, string][] = [
       ["POST", "/work/plan"],
       ["POST", "/work/resolution"],
+      ["POST", "/work/assessment"],
       ["PUT", "/work/issue"],
       ["POST", "/work/import"],
       ["POST", `/work/${ID}/classify`],
@@ -249,6 +250,18 @@ describe("issue work through the agent API", () => {
     expect((await q("SELECT 1 FROM issue_work WHERE issue_key LIKE 'WRK-%'")).length).toBe(0);
     // Reading is a read key's own.
     expect((await get("/work?issue=WRK-1", readKey)).status).toBe(200);
+  });
+
+  it("an assessment is saved by a write key and read only when its kind is asked, by batch", async () => {
+    // Eve's key (a teammate's): Dan's key's own events stay those the next case counts.
+    const res = await send("POST", "/work/assessment", eveKey, { issueKey: "WRK-2", batch: "Triage 15/12", sections: { verdict: "needsInfo", comment: "Servono dati" } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await body(res)).toMatchObject({ outcome: "created", item: { kind: "assessment", batch: "Triage 15/12" } });
+    expect((await body<{ items: unknown[] }>(await get("/work?issue=WRK-2", readKey))).items).toEqual([]);
+    expect((await body<{ items: { kind: string }[] }>(await get("/work?issue=WRK-2&kinds=plan,assessment", readKey))).items.map((i) => i.kind)).toEqual(["assessment"]);
+    expect((await body<{ items: { issueKey: string }[] }>(await get("/work/list?kinds=assessment&batch=triage%2015%2F12", readKey))).items.map((i) => i.issueKey)).toEqual(["WRK-2"]);
+    expect((await get("/work?issue=WRK-2&kinds=nope", readKey)).status).toBe(400);
+    await q("DELETE FROM issue_work WHERE issue_key = 'WRK-2'");
   });
 
   it("a write key saves, reads, changes and removes; the events name the key", async () => {

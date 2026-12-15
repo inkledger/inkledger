@@ -28,7 +28,7 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
   const read = await db
     .select(lean)
     .from(issueWork)
-    .where(and(visibleTo(userId), inArray(issueWork.kind, [...kinds])))
+    .where(visibleTo(userId))
     .orderBy(desc(issueWork.updatedAt), desc(issueWork.id))
     .limit(WORK_TREE_MAX + 1);
   const truncated = read.length > WORK_TREE_MAX;
@@ -67,12 +67,13 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
     if (g) g.push(r);
     else groups.set(k, [r]);
   }
-  const out: WorkTreeIssue[] = [...groups.entries()].map(([k, group]) => {
+  const out: WorkTreeIssue[] = [...groups.entries()].filter(([, group]) => group.some((r) => kinds.includes(r.kind as WorkKind))).map(([k, group]) => {
     const first = group[0];
     const own = heldOf.get(k);
     // The key a row was saved with may be an older one (a moved issue): the newest row's, else.
     const newest = group.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
-    const items = group.map((r) => workView(r, userId, { ...people, resolved }, { full: false }));
+    // Where the issue stands reads every row (plans and resolutions); the rows shown are the kinds asked.
+    const items = group.filter((r) => kinds.includes(r.kind as WorkKind)).map((r) => workView(r, userId, { ...people, resolved }, { full: false }));
     const info = infoOf.get(k);
     return {
       id: treeIdOf(first),

@@ -41,6 +41,12 @@ describe("assessments", () => {
     await ann.c.work.savePlan({ issueKey: "TRI-2", text: "Fix it" });
     await ann.c.work.saveAssessment({ issueKey: "TRI-2", batch: "B1", sections: { verdict: "notResolved" } });
     expect((await ann.c.work.issue({ issueKey: "TRI-2", kinds: ["plan", "assessment"] })).state).toBe("inProgress");
+    expect((await ann.c.work.issue({ issueKey: "TRI-2", kinds: ["assessment"] })).state).toBe("inProgress");
+    const tri2 = (await ann.c.work.tree({ kinds: ["assessment"] })).issues.find((i) => i.issueKey === "TRI-2");
+    expect(tri2).toMatchObject({ state: "inProgress", items: [expect.objectContaining({ kind: "assessment" })] });
+    // An import never brings an assessment (it has no batch).
+    // @ts-expect-error not a kind an import takes
+    await expect(ann.c.work.import({ issueKey: "TRI-2", items: [{ kind: "assessment", originalNumber: 1, status: "done", createdAt: "2026-01-01T00:00:00Z" }] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("the same author and batch (any case) rewrite it; another batch or another author is another", async () => {
