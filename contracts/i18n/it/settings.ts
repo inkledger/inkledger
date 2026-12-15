@@ -1016,6 +1016,7 @@ export const settings: Shape<typeof en> = {
       agentIssues: {
         comment: "Un agente di programmazione ha commentato una issue",
         transition: "Un agente di programmazione ha cambiato lo stato di una issue",
+        create: "Un agente di programmazione ha creato una issue",
         request: "Un agente di programmazione ha chiesto di scrivere su una issue",
         approve: "Ha approvato una scrittura di un agente su una issue",
         reject: "Ha rifiutato una scrittura di un agente su una issue",

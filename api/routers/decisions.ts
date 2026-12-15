@@ -8,7 +8,8 @@ import { askTimerLogIn, dismiss, listDecisions, patchDraft } from "../decisions/
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { act, epochOf, whoOf } from "./timers";
-import { agentWriteRunner, approveAgentWrite, rejectAgentWrite } from "../agent/writeRequests";
+import { agentWriteRunner, approveAgentWrite, createEditOf, rejectAgentWrite } from "../agent/writeRequests";
+import { createChange } from "../agent/createCheck";
 
 const ref = { id: z.uuid(), revision: z.number().int().nonnegative() };
 
@@ -51,10 +52,21 @@ export const decisionsRouter = createRouter({
    * once, as the user, by the app's own procedure through the key that asked.
    */
   approveAgentWrite: protectedProcedure
-    .input(z.object({ ...ref, text: z.string().trim().min(1).max(10_000).optional() }))
+    .input(
+      z.object({
+        ...ref,
+        text: z.string().trim().min(1).max(10_000).optional(),
+        /** A new issue's: its summary, its description (may be emptied), where and how it is classified */
+        title: z.string().trim().min(1).max(500).optional(),
+        description: z.string().max(10_000).optional(),
+        create: createChange.optional(),
+      }),
+    )
     .mutation(async ({ ctx, input }) => {
       const w = whoOf(ctx);
-      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
+      // Changed in the dialog: checked first, so a refusal leaves the request open.
+      const create = input.create ? await createEditOf(ctx, input.id, input.create) : undefined;
+      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text, title: input.title, description: input.description, create }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
     }),
 
   /** An agent's write on a tracker, rejected: nothing is written. */

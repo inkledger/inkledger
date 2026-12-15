@@ -36,7 +36,7 @@ export function AgentWriteHost() {
     for (const d of pending) {
       if (known.current.has(d.id)) continue;
       known.current.add(d.id);
-      if (document.visibilityState !== "visible") void showBrowserNotification(t("ui.agentWrite.notifyTitle"), { body: t("ui.agentWrite.notifyBody", { key: str(d.payload.issueKey) }), tag: `ikl-agent-write-${d.id}` });
+      if (document.visibilityState !== "visible") void showBrowserNotification(t("ui.agentWrite.notifyTitle"), { body: t("ui.agentWrite.notifyBody", { key: d.payload.write === "create" ? str(d.payload.project) : str(d.payload.issueKey) }), tag: `ikl-agent-write-${d.id}` });
     }
   }, [list, pending]);
 

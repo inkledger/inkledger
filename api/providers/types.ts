@@ -136,6 +136,13 @@ export type IssueDraft = {
   fields?: Record<string, FieldValue>;
 };
 
+/**
+ * What can classify a new issue beyond the fields its type requires: its labels, components,
+ * priority and parent (an epic), each an optional field of the create screen with its role. Labels
+ * go out as IssueDraft.labels, the others as IssueDraft.fields by their id.
+ */
+export type CreateExtra = FieldReq & { role: "labels" | "components" | "priority" | "parent" };
+
 /** An issue type a new issue can have in a container (Jira: Task, Bug…). */
 export type IssueTypeOption = { id: string; name: string };
 
@@ -847,6 +854,12 @@ export interface TrackerProvider<
       container: ContainerHint,
       type: string
     ): Promise<FieldReq[]>;
+    /** manage.types: the optional fields that classify a new issue of `type` (CreateExtra), [] when its create screen has none */
+    createExtras?(
+      x: CallContext<T, O>,
+      container: ContainerHint,
+      type: string
+    ): Promise<CreateExtra[]>;
   };
 
   /** Present when capabilities.watch. */
@@ -1079,6 +1092,7 @@ export type TrackerShape = {
     edit?: Op;
     createTypes?: Op;
     createFields?: Op;
+    createExtras?: Op;
   };
   watch?: Op;
   history?: Op;

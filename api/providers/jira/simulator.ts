@@ -41,6 +41,10 @@ const FIELDS = [
   { id: EPIC_LINK, name: "Epic Link", custom: true, schema: { type: "any", custom: "com.pyxis.greenhopper.jira:gh-epic-link", customId: 10008 } },
   { id: EPIC_NAME, name: "Epic Name", custom: true, schema: { type: "string", custom: "com.pyxis.greenhopper.jira:gh-epic-label", customId: 10011 } },
 ];
+/** The types a new issue can have, and a project's components, on the create screen. */
+const CREATE_TYPES = [{ id: "10000", name: "Epic" }, { id: "10001", name: "Task" }, { id: "10002", name: "Sub-task", subtask: true }];
+const COMPONENTS = [{ id: "201", name: "API" }, { id: "202", name: "UI" }];
+const PRIORITIES = [{ id: "1", name: "Highest" }, { id: "2", name: "High" }, { id: "3", name: "Medium" }, { id: "4", name: "Low" }, { id: "5", name: "Lowest" }];
 type Worklog = { id: string; issueId: string; timeSpentSeconds: number; started: string; comment: unknown; author: string; updated: number };
 
 const STATUSES = [
@@ -61,6 +65,8 @@ export function jiraSimulator(
     server?: boolean;
     /** The most issues a search page gives (Jira caps maxResults on its own too) */
     pageSize?: number;
+    /** The site's priorities on the create screen, highest first (a localized site names them in its language) */
+    priorities?: { id: string; name: string }[];
   } = {},
 ) {
   const server = o.deployment === "server" || o.server === true;
@@ -246,6 +252,12 @@ export function jiraSimulator(
             : [...issues.values()].filter((i) => !/assignee/.test(jql) || i.assignee === me);
       return answer(found);
     }
+    // Creating: a project's types (Epic, Task, Sub-task), each type's create screen, then POST /issue.
+    if ((m = /^\/issue\/createmeta\/([^/]+)\/issuetypes(?:\/([^/]+))?$/.exec(path)) && method === "GET") {
+      if (!m[2]) return json({ isLast: true, values: CREATE_TYPES });
+      return json({ isLast: true, values: createScreen(m[2]) });
+    }
+    if (path === "/issue" && method === "POST") return createIssue(body.fields as Record<string, unknown> | undefined);
     if ((m = /^\/issue\/([^/]+)$/.exec(path))) {
       const i = issues.get(decodeURIComponent(m[1]));
       return i ? json({ ...view(i), changelog: { histories: i.histories } }) : json({ errorMessages: ["Issue does not exist"] }, 404);
@@ -319,6 +331,49 @@ export function jiraSimulator(
       return json(undefined, 204);
     }
     return json({ errorMessages: [`simulator: ${method} ${path} not handled`] }, 501);
+  }
+
+  const priorities = o.priorities ?? PRIORITIES;
+  /** A type's create screen: summary, labels, components, priority, the epic (Cloud's parent, Server's Epic Link); an epic's Epic Name on Server. */
+  function createScreen(typeId: string) {
+    const f = (fieldId: string, name: string, schema: Record<string, string>, more: Record<string, unknown> = {}) => ({ fieldId, name, required: false, schema, ...more });
+    return [
+      f("summary", "Summary", { type: "string", system: "summary" }, { required: true }),
+      f("issuetype", "Issue Type", { type: "issuetype", system: "issuetype" }, { required: true }),
+      f("labels", "Labels", { type: "array", items: "string", system: "labels" }),
+      f("components", "Components", { type: "array", items: "component", system: "components" }, { allowedValues: COMPONENTS }),
+      f("priority", "Priority", { type: "priority", system: "priority" }, { hasDefaultValue: true, allowedValues: priorities }),
+      ...(typeId === "10000"
+        ? server
+          ? [f(EPIC_NAME, "Epic Name", { type: "string", custom: "com.pyxis.greenhopper.jira:gh-epic-label" }, { required: true })]
+          : []
+        : [server ? f(EPIC_LINK, "Epic Link", { type: "any", custom: "com.pyxis.greenhopper.jira:gh-epic-link" }) : f("parent", "Parent", { type: "issuelink", system: "parent" })]),
+    ];
+  }
+  /** POST /issue: refused as Jira does when a field isn't on the type's screen, or a value isn't one of its own. */
+  function createIssue(fields: Record<string, unknown> | undefined) {
+    const project = (fields?.project as { key?: string } | undefined)?.key;
+    const type = (fields?.issuetype as { id?: string } | undefined)?.id;
+    if (!fields || !project || !type || !CREATE_TYPES.some((t) => t.id === type)) return json({ errors: { issuetype: "valid issue type is required" } }, 400);
+    const screen = new Set(createScreen(type).map((f) => f.fieldId));
+    const errors = Object.fromEntries(Object.keys(fields).filter((k) => !["project", "assignee", "description"].includes(k) && !screen.has(k)).map((k) => [k, `Field '${k}' cannot be set. It is not on the appropriate screen, or unknown.`]));
+    const comps = ((fields.components as { id?: string }[] | undefined) ?? []).map((c) => COMPONENTS.find((k) => k.id === c.id));
+    if (comps.some((c) => !c)) errors.components = "Component not found";
+    const prio = fields.priority ? priorities.find((p) => p.id === (fields.priority as { id?: string }).id) : undefined;
+    if (fields.priority && !prio) errors.priority = "Priority not found";
+    const parentKey = server ? (fields[EPIC_LINK] as string | undefined) : (fields.parent as { key?: string } | undefined)?.key;
+    if (parentKey && !issues.has(parentKey)) errors[server ? EPIC_LINK : "parent"] = "Issue does not exist";
+    if (Object.keys(errors).length > 0) return json({ errorMessages: [], errors }, 400);
+    const n = [...issues.keys()].filter((k) => k.startsWith(`${project}-`)).length + 1;
+    const assignee = fields.assignee as { accountId?: string; name?: string } | undefined;
+    const i = add(`${project}-${n}`, typeof fields.summary === "string" ? fields.summary : "", STATUSES[0], (server ? assignee?.name : assignee?.accountId) ?? null);
+    i.labels = (fields.labels as string[] | undefined) ?? [];
+    i.components = comps.flatMap((c) => (c ? [c.name] : []));
+    if (prio) i.priority = prio.name;
+    if (type === "10000") i.level = 1;
+    if (parentKey) i.parent = parentKey;
+    if (fields.description !== undefined) i.description = fields.description;
+    return json({ id: i.id, key: i.key, self: `${site}/rest/api/${server ? 2 : 3}/issue/${i.id}` }, 201);
   }
 
   /** The issue goes to a status (by id), its changelog recording it. */

@@ -18,7 +18,7 @@ export const TRACKER_GROUPS = {
   worklogs: ["list", "get", "changed", "create", "update", "delete", "setDayTotal", "activities"],
   timeCounter: ["read", "increment", "decrement"],
   comments: ["list", "add", "edit"],
-  manage: ["assignable", "assign", "labelOptions", "setLabels", "create", "edit", "createTypes", "createFields"],
+  manage: ["assignable", "assign", "labelOptions", "setLabels", "create", "edit", "createTypes", "createFields", "createExtras"],
   people: ["search", "issuesOf"],
 } as const;
 

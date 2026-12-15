@@ -385,6 +385,13 @@ export const server = {
     notFound: "No such request to write (it was asked by another account, or is long gone).",
     keyRevoked: "The agent that asked this is not linked any more (its key was revoked): nothing was written.",
     needsFields: "This transition asks for fields: {fields}. Give them in fields, or move the issue on its tracker.",
+    noProject: "{project} is not a project you can create issues in on {tracker}: list_create_targets says which are.",
+    noType: "\"{type}\" is not an issue type of this project. Its types: {types}.",
+    createNeedsFields: "This issue type asks for fields: {fields}. Give them in fields (list_create_targets with the type says what each takes), or create the issue on its tracker.",
+    noFields: "This tracker asks for no fields beyond the summary and the description: leave fields out.",
+    noClassification: "{tracker} has no {what} for a new issue in {project} (its create screen doesn't offer it): leave it out.",
+    noOption: "{what}: {values} is not one of its values ({options}).",
+    badParent: "{parent} is not an issue key (APP-12).",
   },
   agent: {
     keyNotFound: "Agent key not found",

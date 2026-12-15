@@ -450,6 +450,8 @@ const READ_TOOLS: &[&str] = &[
     "plan_answers",
     "list_transitions",
     "write_status",
+    "list_create_targets",
+    "suggest_issue_placement",
     "preview_advance",
     "tracking_status",
 ];
@@ -718,9 +720,66 @@ fn tools() -> Value {
         },
         {
             "name": "write_status",
-            "description": format!("How a write on the tracker asked before (add_comment, transition_issue) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day) or revoked (the link was removed). {DATA_NOTE}"),
+            "description": format!("How a write on the tracker asked before (add_comment, transition_issue, create_issue) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day) or revoked (the link was removed). {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "requestId": { "type": "string", "description": "The requestId add_comment or transition_issue answered." } }, "required": ["requestId"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "list_create_targets",
+            "description": format!("Where the user can create an issue: each tracker connection that can (connectionId, tracker, its projects, the ones the user has issues in first, and whether it asks for a type), and the ones that can't, with why. With connectionId and project, the types that project offers too; with a type as well, the fields it asks for and the labels, components, priorities and parents it can be classified with. Read it (or suggest_issue_placement) before create_issue. {DATA_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "connectionId": connection,
+                    "project": { "type": "string", "description": "A project's key or name, to list its issue types." },
+                    "type": { "type": "string", "description": "An issue type's name or id, to list the fields it asks for." }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "suggest_issue_placement",
+            "description": format!("Where a new issue should go and how to classify it, before create_issue: candidates ranked from the user's own data in inkledger (the projects they work, log time and plan in, the projects of issues planned from this repository, similar issues and how those are classified), each with connectionId, project, type, labels, components, priority, parent and why. Nothing is written. Call it first, propose the top candidate to the user with its why, and create only what they agree to. {DATA_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "summary": { "type": "string", "description": "The new issue's title." },
+                    "description": { "type": "string", "description": "What was asked, as Markdown." },
+                    "repo": { "type": "string", "description": "The repository or project directory the session works in (its folder name or git remote)." },
+                    "hint": { "type": "string", "description": "Anything the user said about where it goes (a project, a client, a tracker)." },
+                    "connectionId": connection
+                },
+                "required": ["summary"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "create_issue",
+            "description": format!("Creates an issue on a tracker, as the user: for work asked before any issue existed (e.g. an analyst's request), so its time, plans and resolutions have a home. Use suggest_issue_placement or list_create_targets first for the connectionId, project, type and classification. The summary and description in the tracker's language; the description in Markdown. Done, the result has the new issue's key and link: then the session can track time, plan and resolve on it. {TRACKER_WRITE_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "connectionId": { "type": "integer", "description": "The tracker connection to create on (from suggest_issue_placement or list_create_targets)." },
+                    "project": { "type": "string", "description": "The project's key." },
+                    "type": { "type": "string", "description": "The issue type's name or id, when the tracker asks for one." },
+                    "summary": { "type": "string", "description": "The issue's title." },
+                    "description": { "type": "string", "description": "The issue's description, as Markdown." },
+                    "labels": { "type": "array", "items": { "type": "string" } },
+                    "components": { "type": "array", "items": { "type": "string" } },
+                    "priority": { "type": "string", "description": "A priority's name, as the tracker has it." },
+                    "parent": { "type": "string", "description": "The parent or epic's key, where the tracker has one." },
+                    "fields": { "type": "object", "description": "Values for other fields the type asks for, by field id (from list_create_targets)." },
+                    "assignToMe": { "type": "boolean", "description": "Assign the new issue to the user." }
+                },
+                "required": ["connectionId", "project", "summary"],
+                "additionalProperties": false
+            },
+            "annotations": tracker_writes
         },
         {
             "name": "preview_advance",
@@ -982,6 +1041,13 @@ pub fn update_body(args: &Value) -> Value {
 }
 
 /// A tracker write's body: the issue (key, connectionId) and the named fields given.
+/// The body of create_issue and suggest_issue_placement: the arguments as given, without "account".
+fn create_body(args: &Value) -> Value {
+    let mut body = args.as_object().cloned().unwrap_or_default();
+    body.remove("account");
+    Value::Object(body)
+}
+
 fn tracker_body(args: &Value, fields: &[&str]) -> Result<Value, String> {
     let key = args.get("key").and_then(Value::as_str).filter(|k| !k.trim().is_empty()).ok_or("\"key\" is required.")?;
     let mut body = serde_json::Map::new();
@@ -1183,6 +1249,40 @@ async fn call(name: &str, args: &Value) -> Said {
             }
             Ok(body) => request_write(&links, s("account"), "issue/advance", body).await,
         },
+        "list_create_targets" => match pick(&links, s("account")) {
+            Err(e) => Err(e),
+            Ok(l) => {
+                let mut q = Vec::new();
+                if let Some(c) = args.get("connectionId").and_then(Value::as_u64) {
+                    q.push(("connectionId", c.to_string()));
+                }
+                for f in ["project", "type"] {
+                    if let Some(v) = s(f).filter(|v| !v.trim().is_empty()) {
+                        q.push((f, v.to_string()));
+                    }
+                }
+                ask(l, "issue/create-targets", &q).await.map(|v| json!({ "account": l.origin, "result": v }))
+            }
+        },
+        "suggest_issue_placement" => match (pick(&links, s("account")), s("summary").filter(|v| !v.trim().is_empty())) {
+            (Err(e), _) => Err(e),
+            (_, None) => Err("\"summary\" is required: the new issue's title.".into()),
+            (Ok(l), Some(_)) => send(l, Method::POST, "issue/placement", &[], Some(&create_body(args)), DEFAULT_TIMEOUT)
+                .await
+                .map(|v| json!({ "account": l.origin, "result": v })),
+        },
+        "create_issue" => {
+            let body = create_body(args);
+            if body.get("connectionId").and_then(Value::as_u64).is_none() {
+                Err("\"connectionId\" is required: suggest_issue_placement or list_create_targets gives it.".into())
+            } else if body.get("project").and_then(Value::as_str).is_none_or(|p| p.trim().is_empty()) {
+                Err("\"project\" is required: the project's key.".into())
+            } else if body.get("summary").and_then(Value::as_str).is_none_or(|p| p.trim().is_empty()) {
+                Err("\"summary\" is required: the issue's title.".into())
+            } else {
+                request_write(&links, s("account"), "issue/create", body).await
+            }
+        }
         "write_status" => match (pick(&links, s("account")), s("requestId").and_then(|r| work_id(&json!({ "id": r })).ok())) {
             (Err(e), _) => Err(e),
             (_, None) => Err("\"requestId\" is required: the one add_comment or transition_issue answered.".into()),
@@ -1210,7 +1310,7 @@ pub async fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "inkledger", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue and advance_issue write on the tracker itself (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation): {TRACKER_WRITE_NOTE} {DATA_NOTE}")
+                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue, advance_issue and create_issue write on the tracker itself (for a new issue, suggest_issue_placement first says where it goes and how to classify it) (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation): {TRACKER_WRITE_NOTE} {DATA_NOTE}")
             }))
         }
         "ping" => ok(json!({})),
@@ -1663,6 +1763,9 @@ mod tests {
                 "add_comment",
                 "transition_issue",
                 "write_status",
+                "list_create_targets",
+                "suggest_issue_placement",
+                "create_issue",
                 "preview_advance",
                 "advance_issue",
                 "start_tracking",

@@ -916,6 +916,10 @@
     "type": "mutation"
   },
   {
+    "path": "issues.createExtras",
+    "type": "query"
+  },
+  {
     "path": "issues.createFields",
     "type": "query"
   },

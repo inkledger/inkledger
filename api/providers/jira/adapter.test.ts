@@ -383,3 +383,37 @@ describe("jira: what an issue is tied to", () => {
     await expect(b.relations!(meta(), { remoteId: "999", key: "APP-999" }, 10)).rejects.toMatchObject({ kind: "notFound" });
   });
 });
+
+describe("jira: a new issue's classification (create screen)", () => {
+  it("Cloud: labels, components, priority and parent offered by role, and sent as Jira takes them", async () => {
+    const { sim, conn } = simulated();
+    sim.add("APP-9", "Reporting");
+    sim.relate.epic("APP-9");
+    const b = bindTracker(jiraProvider, conn);
+    const project = { remoteId: "APP", key: "APP" };
+    expect(await b.manage!.createTypes!(meta(), project)).toEqual([{ id: "10000", name: "Epic" }, { id: "10001", name: "Task" }]);
+    const extras = await b.manage!.createExtras!(meta(), project, "10001");
+    expect(extras.map((e) => [e.id, e.role, e.type])).toEqual([["labels", "labels", "multiChoice"], ["components", "components", "multiChoice"], ["priority", "priority", "choice"], ["parent", "parent", "text"]]);
+    const made = await b.manage!.create!(meta(), project, { title: "Export CSV", type: "10001", labels: ["export"], fields: { components: ["201"], priority: "2", parent: "APP-9" } });
+    const i = sim.issues.get(made.key)!;
+    expect(i).toMatchObject({ summary: "Export CSV", labels: ["export"], components: ["API"], priority: "High", parent: "APP-9" });
+  });
+
+  it("Server, Italian: priorities by their Italian names, the epic by its Epic Link; a value the screen refuses is said", async () => {
+    const sim = jiraSimulator("https://jira.acme-sim.it", "mrossi", { deployment: "server", priorities: [{ id: "1", name: "Bloccante" }, { id: "3", name: "Media" }, { id: "5", name: "Minore" }] });
+    sim.add("GEO-1", "SPAGNA");
+    sim.relate.epic("GEO-1");
+    vi.stubGlobal("fetch", sim.fetch);
+    const b = bindTracker(jiraProvider, { ...simulatedConn(sim), options: { deployment: "server", authType: "basic", username: "mrossi" } });
+    const project = { remoteId: "GEO", key: "GEO" };
+    const extras = await b.manage!.createExtras!(meta(), project, "10001");
+    expect(extras.find((e) => e.role === "priority")).toMatchObject({ options: [{ id: "1", name: "Bloccante" }, { id: "3", name: "Media" }, { id: "5", name: "Minore" }] });
+    const link = extras.find((e) => e.role === "parent")!;
+    expect(link.id).toMatch(/^customfield_/);
+    const made = await b.manage!.create!(meta(), project, { title: "Traduzioni", type: "10001", fields: { priority: "1", [link.id]: "GEO-1" } });
+    expect(sim.issues.get(made.key)).toMatchObject({ priority: "Bloccante", parent: "GEO-1" });
+    // An Epic's screen asks for its Epic Name: required, so never among the extras.
+    expect((await b.manage!.createExtras!(meta(), project, "10000")).map((e) => e.role)).toEqual(["labels", "components", "priority"]);
+    await expect(b.manage!.create!(meta(), project, { title: "X", type: "10001", fields: { [link.id]: "GEO-404" } })).rejects.toBeInstanceOf(ProviderError);
+  });
+});

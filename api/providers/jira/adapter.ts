@@ -55,7 +55,7 @@ import { ProviderError } from "../core/errors";
 import { secretOf } from "../core/context";
 import { trimTrailingSlash } from "../core/http";
 import { markdownWarnings } from "../core/richtext/toHtml";
-import type { Assignee, CallContext, FieldReq, FieldValue, IssueLink, RelatedIssue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
+import type { Assignee, CallContext, CreateExtra, FieldReq, FieldValue, IssueLink, RelatedIssue, RemoteBody, RemoteComment, RemoteIssue, RemoteStatus, RemoteWorklog, TrackerProvider, WorklogInput } from "../types";
 import type { JiraTransitionField } from "../../jira/client";
 
 export const jiraCapabilities: TrackerCapabilities = {
@@ -319,6 +319,35 @@ function createRequirements(fields: JiraCreateField[]): FieldReq[] {
     .map((f) => ({ ...requirementOf(f.fieldId, f), ...(f.schema?.custom === EPIC_NAME ? { fillWith: "title" as const } : {}) }));
 }
 
+/** Jira Software's Epic Link (Server, and older Cloud sites): the epic a new issue goes under, by key. */
+const EPIC_LINK = "com.pyxis.greenhopper.jira:gh-epic-link";
+
+/**
+ * What classifies a new issue on its create screen, beyond what it requires: labels, components,
+ * priority, parent (Cloud's parent, or the Epic Link). Known by each field's schema, never by its
+ * name (a localized site names them in its language).
+ */
+function createExtrasOf(fields: JiraCreateField[]): CreateExtra[] {
+  const required = new Set(createRequirements(fields).map((r) => r.id));
+  return fields.flatMap((f): CreateExtra[] => {
+    if (required.has(f.fieldId)) return [];
+    const base = { id: f.fieldId, name: f.name ?? f.fieldId, required: false };
+    const sys = f.schema?.system;
+    // Labels are free words: the options are only the ones known (the caller adds them).
+    if (sys === "labels") return [{ ...base, role: "labels", type: "multiChoice", options: [] }];
+    if (sys === "components" && f.allowedValues?.length) return [{ ...requirementOf(f.fieldId, f), required: false, role: "components" }];
+    if (sys === "priority" && f.allowedValues?.length) return [{ ...requirementOf(f.fieldId, f), required: false, role: "priority" }];
+    if (sys === "parent" || f.schema?.custom === EPIC_LINK) return [{ ...base, role: "parent", type: "text", multiline: false }];
+    return [];
+  });
+}
+
+/** A classifying value as Jira takes it: the parent by its key, the rest as any field of its kind. */
+function extraValue(extra: CreateExtra, v: FieldValue, deployment: "cloud" | "server"): unknown {
+  if (extra.role === "parent" && typeof v === "string") return extra.id === "parent" ? { key: v } : v;
+  return jiraValue(extra, v, deployment);
+}
+
 export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
   role: "tracker",
   type: "jira",
@@ -492,6 +521,9 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     async createFields(x, container, type) {
       return createRequirements(await fetchCreateFields(await credsOf(x), container.key, type));
     },
+    async createExtras(x, container, type) {
+      return createExtrasOf(await fetchCreateFields(await credsOf(x), container.key, type));
+    },
     async create(x, container, draft) {
       const creds = await credsOf(x);
       // Jira asks for a type: the one chosen, else a task, else the first it offers.
@@ -499,11 +531,20 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
       const type = draft.type ?? (offered.find((t) => /^(task|attività)$/i.test(t.name)) ?? offered[0])?.id;
       if (!type) throw new ProviderError("invalid", `No issue type can be created in ${container.key}`);
       // The type's own fields (Epic Name…), in each field's form: the create screen says which.
+      // Its classification (components, priority, parent) too, each by its role.
       let extra: Record<string, unknown> = {};
       if (draft.fields && Object.keys(draft.fields).length > 0) {
-        const reqs = new Map(createRequirements(await fetchCreateFields(creds, container.key, type)).map((r) => [r.id, r]));
-        extra = Object.fromEntries(Object.entries(draft.fields).map(([id, v]) => [id, jiraValue(reqs.get(id), v, x.conn.options.deployment)]));
+        const screen = await fetchCreateFields(creds, container.key, type);
+        const reqs = new Map(createRequirements(screen).map((r) => [r.id, r]));
+        const extras = new Map(createExtrasOf(screen).map((r) => [r.id, r]));
+        extra = Object.fromEntries(
+          Object.entries(draft.fields).map(([id, v]) => {
+            const e = extras.get(id);
+            return [id, e ? extraValue(e, v, x.conn.options.deployment) : jiraValue(reqs.get(id), v, x.conn.options.deployment)];
+          }),
+        );
       }
+      if (draft.labels?.length) extra.labels = draft.labels;
       const created = await createIssue(creds, {
         projectKey: container.key,
         issueTypeId: type,

@@ -583,6 +583,7 @@ const CASES: Case[] = [
   { proc: "issues.searchOn", fields: ["connectionId"], call: (c, a) => c.issues.searchOn({ connectionId: a.conn, query: "xy" }) },
   { proc: "issues.createTypes", fields: ["connectionId"], call: (c, a) => c.issues.createTypes({ connectionId: a.conn, container: a.project }) },
   { proc: "issues.createFields", fields: ["connectionId"], call: (c, a) => c.issues.createFields({ connectionId: a.conn, container: a.project, type: "Task" }) },
+  { proc: "issues.createExtras", fields: ["connectionId"], call: (c, a) => c.issues.createExtras({ connectionId: a.conn, container: a.project, type: "Task" }) },
   { proc: "issues.createIn", fields: ["connectionId"], call: (c, a) => c.issues.createIn({ connectionId: a.conn, container: a.project, title: "x" }) },
   { proc: "issues.locate", fields: ["connectionId", "key", "remoteId"], call: (c, a) => c.issues.locate({ connectionId: a.conn, key: a.key, remoteId: a.remoteId }), expect: "noLeak", sees: (v) => v !== null },
   { proc: "issues.reorderFavorites", fields: ["keys", "items", "items[].key", "items[].connectionId"], call: (c, a, b) => c.issues.reorderFavorites({ keys: [b.key, a.key], items: [{ key: b.key, connectionId: b.conn }, on(a)] }), expect: "noLeak" },

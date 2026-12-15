@@ -1,4 +1,4 @@
-// What an agent asks to write on a tracker (a comment, a move to another status), held as a
+// What an agent asks to write on a tracker (a comment, a move to another status, a new issue), held as a
 // question to the user (api/decisions/store.ts, kind "agent-write") until they approve it in the
 // app: every page and device of theirs shows it, the first answer wins and nothing is written
 // twice. Checked when asked (the issue, the text, the transition) so a wrong request never waits,
@@ -13,6 +13,7 @@ import { getDb } from "../queries/connection";
 import { record, type AuditRequest } from "../lib/audit";
 import { answer, told, type Actor } from "../decisions/store";
 import { afterIssueChange } from "./timers";
+import type { CreateChange } from "./createCheck";
 
 export const AGENT_WRITE = "agent-write";
 /** How long a request waits for the user before it ends unanswered. */
@@ -32,7 +33,39 @@ export type AgentWriteAsk =
       situation?: string;
       /** A comment written after the move (advance_issue), on approval too. */
       comment?: string;
-    };
+    }
+  | AgentCreateAsk;
+
+/** A new issue (create_issue, api/agent/issueCreate.ts, checked by api/agent/createCheck.ts): issueKey is "" until it is made. */
+export type AgentCreateAsk = {
+  write: "create";
+  issueKey: "";
+  connectionId: number;
+  /** The project (container) key it goes to, its name and the tracker's, as the dialog shows them. */
+  project: string;
+  projectName: string;
+  trackerLabel: string;
+  /** The issue type's id and name, where the tracker asks for one. */
+  type?: string;
+  typeName?: string;
+  summary: string;
+  /** Markdown, "" for none. */
+  description: string;
+  /** The fields its type requires, by id. */
+  fields?: Record<string, FieldInput>;
+  /** Its classification, as the create screen offers it (ids, with the names shown). */
+  labels?: string[];
+  components?: { id: string; name: string }[];
+  priority?: { id: string; name: string };
+  /** The parent's (epic's) key. */
+  parent?: string;
+  /** The create screen's field ids for components, priority and parent. */
+  extraIds?: { components?: string; priority?: string; parent?: string };
+  assignToMe: boolean;
+};
+
+/** A value for a field a new issue's type asks for, as issues.createIn takes it. */
+export type FieldInput = string | number | string[] | { date: string } | { user: string };
 
 /** What the question carries: the write, who asked (the key) and what the issue is. */
 export type AgentWritePayload = AgentWriteAsk & { agentKeyId: number; agentLabel: string; issueTitle: string };
@@ -42,8 +75,8 @@ export type AgentWriteStatus = {
   requestId: string;
   status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown";
   issueKey: string;
-  write: "comment" | "transition";
-  /** Set when the user approved: the comment's id, or the status reached. */
+  write: "comment" | "transition" | "create";
+  /** Set when the user approved: the comment's id, the status reached, or the new issue's key and url. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
   edited?: boolean;
@@ -62,7 +95,12 @@ const parse = (v: string): Record<string, unknown> => {
 
 /** One open request per key and write: the same one asked again is the open one, never a second. */
 const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
-  const what = ask.write === "comment" ? { t: ask.text } : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
+  const what =
+    ask.write === "comment"
+      ? { t: ask.text }
+      : ask.write === "create"
+        ? { p: ask.project, ty: ask.type ?? null, s: ask.summary, d: ask.description, f: ask.fields ?? null, a: ask.assignToMe, l: ask.labels ?? null, c: ask.components?.map((x) => x.id) ?? null, pr: ask.priority?.id ?? null, pa: ask.parent ?? null }
+        : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
   return `${AGENT_WRITE}:${keyId}:${hash}`;
 };
@@ -89,8 +127,9 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
   if (made.fresh) {
     told(userId, made.d);
     await record(who, "agentIssues.request", {
-      target: { type: "issue", id: ask.issueKey, ownerUserId: userId },
-      after: { issueKey: ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null },
+      // A new issue has no key yet: its project names where it goes.
+      target: { type: "issue", id: ask.write === "create" ? ask.project : ask.issueKey, ownerUserId: userId },
+      after: { issueKey: ask.write === "create" ? ask.project : ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null },
     });
   }
   return statusOf(made.d);
@@ -100,7 +139,8 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
 export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
-  const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write: p.write === "transition" ? ("transition" as const) : ("comment" as const) };
+  const write: AgentWriteStatus["write"] = p.write === "transition" || p.write === "create" ? p.write : "comment";
+  const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write };
   if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
   if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : "unknown" };
@@ -108,7 +148,9 @@ export function statusOf(d: Decision): AgentWriteStatus {
     const out = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
     if (out.failed === "failed" || out.failed === "unknown") return { ...base, status: out.failed, error: typeof out.error === "string" ? out.error : "" };
     const result = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
-    return { ...base, status: "done", result, edited: r.edited === true };
+    // A new issue: its key, now that it has one.
+    const issueKey = write === "create" && typeof result.key === "string" ? result.key : base.issueKey;
+    return { ...base, issueKey, status: "done", result, edited: r.edited === true };
   }
   return { ...base, status: "rejected" };
 }
@@ -161,10 +203,45 @@ function payloadOf(d: Decision): AgentWritePayload {
   return parse(d.payload) as unknown as AgentWritePayload;
 }
 
+/**
+ * The user's changes to a new issue in the dialog (another project, type, classification), checked
+ * as the agent's request was (createCheck.ts) before anything is answered: refused, the request
+ * stays open for them to fix it.
+ */
+export async function createEditOf(ctx: CallerCtx, id: string, change: CreateChange): Promise<AgentCreateAsk> {
+  const [d] = await getDb()
+    .select()
+    .from(decisions)
+    .where(and(eq(decisions.id, id), eq(decisions.userId, ctx.user.id), eq(decisions.kind, AGENT_WRITE)));
+  if (!d) throw new TRPCError({ code: "NOT_FOUND", message: t("server.agentWrites.notFound") });
+  const p = payloadOf(d);
+  if (p.write !== "create") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
+  const cleared = (v: string | undefined, kept: string | undefined) => (v === undefined ? kept : v.trim() ? v : undefined);
+  const list = (v: string[] | undefined, kept: string[] | undefined) => (v === undefined ? kept : v.length > 0 ? v : undefined);
+  const input = {
+    connectionId: p.connectionId,
+    project: change.project ?? p.project,
+    type: change.type ?? (change.project && change.project !== p.project ? undefined : p.type),
+    summary: p.summary,
+    labels: list(change.labels, p.labels),
+    components: list(change.components, p.components?.map((x) => x.id)),
+    priority: cleared(change.priority, p.priority?.id),
+    parent: cleared(change.parent, p.parent),
+    fields: change.fields ?? p.fields,
+    assignToMe: p.assignToMe,
+  };
+  const { appRouter } = await import("../router");
+  const { checkCreate } = await import("./createCheck");
+  const checked = await checkCreate(appRouter.createCaller(ctx), ctx.user, input);
+  if (!checked.ok) throw new TRPCError({ code: "BAD_REQUEST", message: checked.error });
+  return checked.ask;
+}
+
 /** What approving runs: the app's procedures as the user, through the key that asked (so its events say so). */
 export type AgentWriteRunner = {
   comment: (p: AgentWritePayload, text: string) => Promise<{ commentId: string }>;
   transition: (p: AgentWritePayload) => Promise<{ to: string; commentId?: string; commentError?: string }>;
+  create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number }>;
 };
 
 /** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
@@ -172,6 +249,17 @@ type IssuesCaller = {
   issues: {
     addComment(i: { key: string; text: string; connectionId?: number }): Promise<{ id: string }>;
     transition(i: { key: string; transitionId: string; connectionId?: number; fields?: never }): Promise<{ to: string }>;
+    createIn(i: {
+      connectionId: number;
+      container: string;
+      title: string;
+      body?: string;
+      labels?: string[];
+      type?: string;
+      fields?: Record<string, FieldInput>;
+      assignToMe?: boolean;
+    }): Promise<{ key: string; connectionId: number }>;
+    get(i: { key: string; connectionId?: number }): Promise<{ url?: string | null } | null>;
   };
 };
 
@@ -183,11 +271,11 @@ type CallerCtx = AuditRequest & { user: User; resHeaders: Headers; sessionId: st
  * asked (so what they record says so), and the event of the write itself (never the text).
  */
 export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
-  const asKey = async (p: AgentWritePayload): Promise<IssuesCaller> => {
+  const asKey = async (p: { agentKeyId: number }): Promise<IssuesCaller> => {
     const { appRouter } = (await import("../router")) as unknown as { appRouter: { createCaller(c: CallerCtx): IssuesCaller } };
     return appRouter.createCaller({ ...ctx, agentKeyId: p.agentKeyId });
   };
-  const keyWho = (p: AgentWritePayload): AuditRequest => ({ req: ctx.req, remoteAddress: ctx.remoteAddress, user: ctx.user, agentKeyId: p.agentKeyId });
+  const keyWho = (p: { agentKeyId: number }): AuditRequest => ({ req: ctx.req, remoteAddress: ctx.remoteAddress, user: ctx.user, agentKeyId: p.agentKeyId });
   return {
     comment: async (p, text) => {
       const added = await (await asKey(p)).issues.addComment({ key: p.issueKey, text, ...(p.connectionId ? { connectionId: p.connectionId } : {}) });
@@ -224,6 +312,37 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         return { to: moved.to, commentError: e instanceof Error ? e.message : String(e) };
       }
     },
+    create: async (p) => {
+      const caller = await asKey(p);
+      // The classification goes out as the create screen's own fields, by their ids.
+      const ids = p.extraIds ?? {};
+      const fields: Record<string, FieldInput> = {
+        ...p.fields,
+        ...(p.components?.length && ids.components ? { [ids.components]: p.components.map((x) => x.id) } : {}),
+        ...(p.priority && ids.priority ? { [ids.priority]: p.priority.id } : {}),
+        ...(p.parent && ids.parent ? { [ids.parent]: p.parent } : {}),
+      };
+      const made = await caller.issues.createIn({
+        connectionId: p.connectionId,
+        container: p.project,
+        title: p.summary,
+        ...(p.description.trim() ? { body: p.description } : {}),
+        ...(p.type ? { type: p.type } : {}),
+        ...(Object.keys(fields).length > 0 ? { fields } : {}),
+        ...(p.labels?.length ? { labels: p.labels } : {}),
+        assignToMe: p.assignToMe,
+      });
+      await record(keyWho(p), "agentIssues.create", {
+        target: { type: "issue", id: made.key, ownerUserId: ctx.user.id },
+        after: { issueKey: made.key, connectionId: made.connectionId, project: p.project, type: p.typeName ?? p.type ?? null },
+      });
+      // Its link, as the catalogue now has it: made, the issue is never asked for again here.
+      const url = await caller.issues
+        .get({ key: made.key, connectionId: made.connectionId })
+        .then((i) => (typeof i?.url === "string" ? i.url : null))
+        .catch(() => null);
+      return { key: made.key, url, connectionId: made.connectionId };
+    },
   };
 }
 
@@ -234,7 +353,7 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
 export async function approveAgentWrite(
   who: AuditRequest & { user: User },
   ref: { id: string; revision: number },
-  edit: { text?: string },
+  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk },
   by: Actor,
   run: AgentWriteRunner,
 ): Promise<AgentWriteStatus> {
@@ -262,6 +381,17 @@ export async function approveAgentWrite(
           const r: Record<string, unknown> = { ...(await run.comment(p, text)) };
           return r;
         }
+        if (p.write === "create") {
+          // As the user left it in the dialog: the summary, the description (emptied too), and
+          // where and how it is classified (checked again by the caller: createCheck.ts).
+          const chosen: AgentCreateAsk = edit.create ?? p;
+          const summary = edit.title?.trim() ? edit.title.trim() : p.summary;
+          const description = edit.description ?? (edit.text?.trim() ? edit.text : p.description);
+          const asked = JSON.stringify(classified(p));
+          edited = summary !== p.summary.trim() || description.trim() !== p.description.trim() || JSON.stringify(classified(chosen)) !== asked;
+          const r: Record<string, unknown> = { ...(await run.create({ ...chosen, summary, description, agentKeyId: p.agentKeyId })) };
+          return r;
+        }
         const comment = p.comment && edit.text?.trim() ? edit.text : p.comment;
         edited = comment !== undefined && p.comment !== undefined && comment.trim() !== p.comment.trim();
         const r: Record<string, unknown> = { ...(await run.transition({ ...p, ...(comment !== undefined ? { comment } : {}) })) };
@@ -276,16 +406,20 @@ export async function approveAgentWrite(
   );
   const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
   const p = parse(d?.payload ?? "{}");
-  const issueKey = typeof p.issueKey === "string" ? p.issueKey : "";
+  // A new issue: its key once made, else the project it was to go to.
+  const issueKey = (d ? statusOf(d).issueKey : "") || (typeof p.issueKey === "string" ? p.issueKey : "") || (typeof p.project === "string" ? p.project : "");
   await record(who, "agentIssues.approve", {
     target: { type: "issue", id: issueKey, ownerUserId: userId },
-    after: { issueKey: p.issueKey ?? null, write: p.write ?? null, requestId: ref.id, agentKeyId: p.agentKeyId ?? null, edited },
+    after: { issueKey: issueKey || null, write: p.write ?? null, requestId: ref.id, agentKeyId: p.agentKeyId ?? null, edited },
   });
   // Answered (written or not): an agent timer on the issue may be done now (closed, no comment left
   // waiting). Checked after the answer, never failing it (api/agent/timers.ts).
   if (issueKey) await afterIssueChange(userId, typeof p.connectionId === "number" ? p.connectionId : undefined, issueKey);
   return d ? statusOf(d) : { requestId: ref.id, status: "done", issueKey, write: "comment", result, edited };
 }
+
+/** Where and how a new issue is classified: what the user may change in the dialog. */
+const classified = (a: AgentCreateAsk) => [a.connectionId, a.project, a.type ?? null, a.fields ?? null, a.labels ?? null, a.components?.map((x) => x.id) ?? null, a.priority?.id ?? null, a.parent ?? null];
 
 /** Rejected on one page: nothing is written, the agent reads "rejected". */
 export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: { id: string; revision: number }, by: Actor): Promise<AgentWriteStatus> {
@@ -296,9 +430,10 @@ export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: 
     return {};
   });
   const asked = p as AgentWritePayload | null;
+  const issueKey = asked?.write === "create" ? asked.project : (asked?.issueKey ?? "");
   await record(who, "agentIssues.reject", {
-    target: { type: "issue", id: asked?.issueKey ?? "", ownerUserId: userId },
-    after: { issueKey: asked?.issueKey ?? null, write: asked?.write ?? null, requestId: ref.id, agentKeyId: asked?.agentKeyId ?? null },
+    target: { type: "issue", id: issueKey, ownerUserId: userId },
+    after: { issueKey: issueKey || null, write: asked?.write ?? null, requestId: ref.id, agentKeyId: asked?.agentKeyId ?? null },
   });
   // A comment no longer waiting may have been all an agent timer's auto-stop waited for.
   if (asked?.issueKey) await afterIssueChange(userId, asked.connectionId, asked.issueKey);

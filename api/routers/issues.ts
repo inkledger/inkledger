@@ -21,7 +21,7 @@ import { providerCall } from "../providers/trpc";
 import { assertFields, assertTransitionFields, executable } from "../providers/core/fields";
 import { localDate, markdown } from "@contracts/values";
 import { randomUUID } from "node:crypto";
-import type { FieldValue, RemoteBody, RemoteIssue } from "../providers/types";
+import type { CreateExtra, FieldValue, RemoteBody, RemoteIssue } from "../providers/types";
 import { env } from "../lib/env";
 import { parseStringList } from "../lib/json";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
@@ -124,11 +124,42 @@ async function containersOf(conn: Connection, b: NonNullable<ReturnType<typeof b
   return (await getDb().select({ key: containers.key, name: containers.name }).from(containers).where(eq(containers.connectionId, conn.id))).map((c) => ({ key: c.key, name: c.name ?? c.key }));
 }
 
+/**
+ * What classifies a new issue in a container (labels, components, priority, parent), as its
+ * tracker's create screen says (for `type`, where it asks for one), or only labels where the
+ * tracker manages labels. Labels offer the ones the user's issues there already have (most used
+ * first), with the tracker's own.
+ */
+async function createExtrasOf(userId: number, conn: Connection, b: NonNullable<ReturnType<typeof boundTracker>>, container: string, type: string | undefined): Promise<CreateExtra[]> {
+  const hint = { remoteId: container, key: container };
+  const rows = await getDb()
+    .select({ labels: issues.labels })
+    .from(issues)
+    .where(and(eq(issues.userId, userId), eq(issues.connectionId, conn.id), eq(issues.projectKey, container)));
+  const counts = new Map<string, number>();
+  for (const r of rows) for (const l of parseStringList(r.labels)) counts.set(l, (counts.get(l) ?? 0) + 1);
+  const known = [...counts].sort((a, z2) => z2[1] - a[1] || a[0].localeCompare(z2[0])).map(([l]) => l);
+  const labelsField = (name: string, own: string[]): CreateExtra => ({
+    id: "labels",
+    name,
+    required: false,
+    role: "labels",
+    type: "multiChoice",
+    options: [...new Set([...known, ...own])].slice(0, 200).map((l) => ({ id: l, name: l })),
+  });
+  if (b.manage?.createExtras && type) {
+    const extras = await providerCall(() => b.manage!.createExtras!(callMeta(), hint, type));
+    return extras.map((e) => (e.role === "labels" ? labelsField(e.name, e.type === "multiChoice" ? e.options.map((o) => o.name) : []) : e));
+  }
+  if (b.manage?.labelOptions) return [labelsField("Labels", await providerCall(() => b.manage!.labelOptions!(callMeta(), hint)))];
+  return [];
+}
+
 /** Field values as the providers take them: dates as local dates. */
-const fieldValues = (raw: Record<string, z.infer<typeof fieldValueInput>> | undefined): Record<string, FieldValue> =>
+export const fieldValues = (raw: Record<string, z.infer<typeof fieldValueInput>> | undefined): Record<string, FieldValue> =>
   Object.fromEntries(Object.entries(raw ?? {}).map(([id, v]) => [id, typeof v === "object" && !Array.isArray(v) && "date" in v ? { date: localDate(v.date) } : v]));
 
-const fieldValueInput = z.union([
+export const fieldValueInput = z.union([
   z.string().max(10_000),
   z.number(),
   z.array(z.string().max(200)).max(100),
@@ -912,6 +943,16 @@ export const issuesRouter = createRouter({
       return providerCall(() => b.manage!.createFields!(callMeta(), { remoteId: input.container, key: input.container }, input.type));
     }),
 
+  /** What can classify a new issue in a container beyond its required fields (labels, components, priority, parent), where its tracker says. */
+  createExtras: protectedProcedure
+    .input(z.object({ connectionId: z.number().int().positive(), container: z.string().min(1).max(200), type: z.string().min(1).max(100).optional() }))
+    .query(async ({ ctx, input }) => {
+      const conn = await ownConnection(ctx.user.id, input.connectionId);
+      const b = boundTracker(conn);
+      if (!b?.manage?.create) return [];
+      return createExtrasOf(ctx.user.id, conn, b, input.container, input.type);
+    }),
+
   /** A new issue in a container of a connection (a Jira project, a GitHub repository), then into the catalogue. */
   createIn: protectedProcedure
     .input(
@@ -938,7 +979,9 @@ export const issuesRouter = createRouter({
       const container = { remoteId: input.container, key: input.container };
       const fields = fieldValues(input.fields);
       const asked = input.type && b.manage.createFields ? await providerCall(() => b.manage!.createFields!(callMeta(), container, input.type!)) : [];
-      await providerCall(async () => assertFields(input.title, asked, fields));
+      // Its classification too (components, priority, parent), where the create screen has them; labels go as labels.
+      const extras = input.type && b.manage.createExtras && Object.keys(fields).some((id) => !asked.some((r) => r.id === id)) ? await createExtrasOf(ctx.user.id, conn, b, input.container, input.type) : [];
+      await providerCall(async () => assertFields(input.title, [...asked, ...extras.filter((e) => e.role !== "labels" && !asked.some((r) => r.id === e.id))], fields));
       const created = await providerCall(() =>
         b.manage!.create!(callMeta(), { remoteId: input.container, key: input.container }, {
           title: input.title,

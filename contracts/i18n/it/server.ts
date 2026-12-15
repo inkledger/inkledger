@@ -393,6 +393,13 @@ export const server: Shape<typeof en> = {
     notFound: "Nessuna richiesta di scrittura con questo id (è di un altro account, o è stata eliminata).",
     keyRevoked: "L'agente che l'ha chiesta non è più collegato (la sua chiave è stata revocata): non è stato scritto niente.",
     needsFields: "Questa transizione chiede dei campi: {fields}. Passali in fields, oppure sposta la issue sul suo tracker.",
+    noProject: "{project} non è un progetto in cui puoi creare issue su {tracker}: list_create_targets dice quali sono.",
+    noType: "\"{type}\" non è un tipo di issue di questo progetto. I suoi tipi: {types}.",
+    createNeedsFields: "Questo tipo di issue chiede dei campi: {fields}. Passali in fields (list_create_targets con il tipo dice cosa accetta ciascuno), oppure crea la issue sul suo tracker.",
+    noFields: "Questo tracker non chiede campi oltre a titolo e descrizione: ometti fields.",
+    noClassification: "{tracker} non ha {what} per una nuova issue in {project} (la sua schermata di creazione non lo offre): omettilo.",
+    noOption: "{what}: {values} non è tra i suoi valori ({options}).",
+    badParent: "{parent} non è la chiave di una issue (APP-12).",
   },
   agent: {
     keyNotFound: "Chiave agente non trovata",

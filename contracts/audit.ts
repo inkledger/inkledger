@@ -56,6 +56,8 @@ export const AUDIT_ACTIONS = {
   // What an agent key wrote on a tracker as the user (api/agent/issueWrite.ts): never the comment's text
   "agentIssues.comment": ["issueKey", "connectionId", "commentId"],
   "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],
+  // A new issue: its key, where and of which type, never its summary or description
+  "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
   // A write an agent asked for, held until the user approves or rejects it in the app (api/agent/writeRequests.ts)
   "agentIssues.request": ["issueKey", "connectionId", "write", "requestId", "toStatus"],
   "agentIssues.approve": ["issueKey", "write", "requestId", "agentKeyId", "edited"],

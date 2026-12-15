@@ -2,6 +2,9 @@
 //! app as in the browser). The local page (ui/index.html) asks for its
 //! address on first run, and whenever the server can't be reached.
 
+// The MCP server's tool list (agent.rs tools()) is one json! literal, deeper than the default 128.
+#![recursion_limit = "256"]
+
 use std::time::Duration;
 
 #[cfg(desktop)]
