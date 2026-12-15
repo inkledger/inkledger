@@ -12,7 +12,8 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - Reads by default; writes only issue work (/api/agent/v1/work, scope work:write) with a key the
   user allowed to write, plus a key revoking itself (DELETE /api/agent/v1/key).
 - Keys only ever made by the native app when the user links a server; listed/revoked in Settings.
-- Out of scope: writes to the trackers (comments, transitions), MCP on mobile, Windows and Linux.
+- Out of scope: writes to the trackers (comments, transitions), MCP on mobile and Linux. Windows is
+  supported (Credential Manager, `IKL_APP_BIN`: docs/native.md, Coding agents).
 
 ## Decisions
 - Agent key `ikl_ag_…`, hashed (agent_keys), per label (= linked origin): linking again replaces it.
@@ -65,7 +66,7 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - [~] B4 `inkledger mcp` (stdio, hand-written JSON-RPC, no rmcp) + link/unlink commands: built, unit-tested; Keychain and GUI link untested on a real app
 - [x] W1 (2026-12-14) scopes and write routes: agent_keys.scopes, 403 per scope, write bucket, audit via agentKey, /api/agent/v1/work/* (issue-work batch 2)
 - [x] W2 (2026-12-14) native link asks about writing, Settings shows scopes and Link again; MCP write tools; `inkledger work` CLI (issue-work batch 3)
-- [~] B5 plugin + marketplace drafted in studio/claude-plugins (gitignored), `claude plugin validate` passes; repo not created
+- [x] B5 (2026-12-15) plugin + marketplace published in the public repo `inkledger/claude-plugins` (`/plugin marketplace add inkledger/claude-plugins`), `claude plugin validate` passes
 
 ## Checks
 | Command | Scope | Result |

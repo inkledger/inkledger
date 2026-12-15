@@ -186,17 +186,45 @@ user's issues on that server and, when the user allows it, write their plans and
     counts from the user's latest plan on the issue, so a hook asks before saving a new one) and exits 0, or
     prints an error line on stderr and exits 1 (2 for a wrong command line).
 - The Claude Code plugin is in the `inkledger/claude-plugins` marketplace
-  (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); it
-  starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN` overrides it).
+  (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); on
+  macOS it starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN`
+  overrides it).
+- **Windows:** the plugin starts the app from `IKL_APP_BIN`, so set that user environment variable
+  to the installed app and restart Claude Code. The NSIS installer installs for the current user,
+  by default in `%LOCALAPPDATA%\inkledger\inkledger.exe`. Keys are kept in the Windows Credential
+  Manager (a generic credential per server origin, target `<origin>.io.github.inkledger.app.agent`)
+  instead of the macOS Keychain; everything else (the dialogs, `agent-links.json`, `inkledger mcp`,
+  `inkledger work`) is the same.
 - Unlink, removing the profile or signing out of the server in the app revokes the key
-  (`DELETE /api/agent/v1/key`) and drops it from the Keychain.
-- Unsigned builds: the Keychain knows the app by its build, so each new build asks once to read
+  (`DELETE /api/agent/v1/key`) and drops it from the credential store (Keychain or Credential Manager).
+- Unsigned macOS builds: the Keychain knows the app by its build, so each new build asks once to read
   the item. A stable signing identity avoids it: make a self-signed code-signing certificate once
   (Keychain Access › Certificate Assistant › Create a Certificate, type "Code Signing", or
   `openssl` with `extendedKeyUsage=codeSigning` imported with `security import ... -T /usr/bin/codesign`
   and trusted with `security add-trusted-cert -p codeSign`), then build with
   `APPLE_SIGNING_IDENTITY="<its name>" pnpm dist --mac`. Tauri signs the .app and the .dmg with it;
   it is not notarized, so the first launch still asks once.
+
+### Windows (local cross-build)
+
+CI builds the Windows installer on a Windows runner for a version tag. To make one locally on a
+Mac (or any Linux/macOS host) with Docker, `scripts/dist-windows.sh` cross-compiles it:
+
+```sh
+scripts/dist-windows.sh              # NSIS installer in release/<version>/inkledger_<version>_x64-setup.exe
+scripts/dist-windows.sh OUT.exe      # the same, copied to OUT.exe
+scripts/dist-windows.sh --check      # cargo check + clippy for x86_64-pc-windows-msvc only
+```
+
+- **Image:** built from `scripts/windows/Dockerfile` (Rust, `cargo-xwin` with the MSVC CRT and
+  Windows SDK, LLVM, NSIS, `tauri-cli`). Caches and build output stay in named Docker volumes
+  (`inkledger-windows-*`), so later builds are fast and `src-tauri/target` never mixes with
+  Windows objects.
+- **colima** is enough for Docker, but it shares only the home folder with its VM: the checkout
+  must be under `$HOME`.
+- **No frontend build:** the app's own page is `src-tauri/ui`, the rest comes from the server.
+- **Not in `pnpm dist`:** the installer is not added to `manifest.json` or `SHA256SUMS`.
+- **Unsigned:** Windows SmartScreen warns on the first launch (More info → Run anyway).
 
 ## 3. Phones (Android and iPhone)
 

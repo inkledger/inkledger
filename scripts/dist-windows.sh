@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Cross-builds the Windows x64 desktop app (NSIS installer) on this Mac or any Linux/macOS host with
 # Docker (colima is enough): the image in scripts/windows/Dockerfile has Rust, cargo-xwin (the MSVC
-# CRT and Windows SDK), LLVM and NSIS. docs/native.md, Windows.
+# CRT and Windows SDK), LLVM and NSIS. See docs/native.md, "Windows (local cross-build)".
 #
 #   scripts/dist-windows.sh [OUT.exe]   build and copy the installer to OUT.exe
 #                                       (default release/<version>/inkledger_<version>_x64-setup.exe)
 #   scripts/dist-windows.sh --check     cargo check + clippy for x86_64-pc-windows-msvc only
 #
-# `pnpm dist --windows` runs this and adds the installer to release/<version>/manifest.json and
-# SHA256SUMS like the other platforms. No frontend build: the app's own page is src-tauri/ui (static,
+# Run it directly (there is no pnpm script for it, and pnpm dist does not call it): the installer is
+# not added to release/<version>/manifest.json or SHA256SUMS. With colima the checkout must be under
+# $HOME, the only folder it shares with the VM by default. No frontend build: the app's own page is src-tauri/ui (static,
 # tauri.conf.json frontendDist, no beforeBuildCommand), the rest comes from the server. Unsigned.
 set -euo pipefail
 
