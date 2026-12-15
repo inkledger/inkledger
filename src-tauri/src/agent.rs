@@ -1356,7 +1356,7 @@ mod tests {
         let key = format!("ikl_ag_{}", "k".repeat(43));
         // By its IP, as https://10.39.10.131:3443 is reached on the office network.
         let (origin, root, served) = serve_tls(&["localhost"], "127.0.0.1".parse().unwrap());
-        let link = Link { origin: origin.clone(), name: "Office".into(), write: false };
+        let link = Link { origin: origin.clone(), name: "Office".into(), write: false, issues: false };
 
         // Its CA unknown to this computer: no link, and the key never goes out.
         assert_eq!(block(check_trust(&origin)).unwrap_err(), trf("agent.untrusted_cert", &[("server", &origin)]));
