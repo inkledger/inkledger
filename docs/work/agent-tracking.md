@@ -51,8 +51,8 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 | claude plugin validate (marketplace + plugin) | plugin 1.3.0 | passed |
 
 ## Blockers and next action
-Batches 1-5 done on top of feat/issue-work ff71ab28 (migration 0079_agent_tracking), uncommitted: waiting for the
-user's OK to commit, then pnpm ci:local. Not yet seen on screen: widget window in the signed app (focus-less show on macOS),
+Batches 1-5 done on top of feat/issue-work ff71ab28 (migration 0079_agent_tracking), committed with the user's OK and landed on release/0.3.0
+(fast-forward). ci:local not run (paused machine-wide until 0.3.0); run it before any push of main. Not yet seen on screen: widget window in the signed app (focus-less show on macOS),
 version gate (tray timers + widget need the app at 0.3.0).
 
 | pnpm check / lint (after rebase on 5c48dfe4) | all | green |
@@ -70,3 +70,4 @@ version gate (tray timers + widget need the app at 0.3.0).
 | vitest api/agent api/routers/timers* todo* api/queries/timerRuns api/decisions; pnpm check; pnpm lint | neighbours | 137 passed; green; green |
 | vitest of every claimTimerSeconds / Log time consumer (worklogs, timeWrites, jira-gate, decisions, sync, idor, …) | 17 files | 898 passed |
 | pnpm build + e2e agent-keys (PROVIDERS_READ_ONLY=1) | key linked with timer:write shows "Track time" | 3 passed |
+| on release/0.3.0 f22c8433: check, lint, vitest (touched + parity/gdpr/audit/migrations/work), cargo 117/clippy/fmt, build, smoke, e2e agent-tracking/timer-stack/widget/agent-keys/decisions/issue-work | targeted, under the heavy-job lock | green |
