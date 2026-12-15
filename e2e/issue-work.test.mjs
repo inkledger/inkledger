@@ -98,6 +98,13 @@ test("Notes › Work: teammates see the same plans, an outsider doesn't, the aut
     await views(page).filter({ hasText: "My work" }).waitFor();
     assert.equal(await scope(page, "Open").getAttribute("aria-checked"), "true");
     await page.getByText("Nothing to do").first().waitFor();
+    // Resolved: the issues he worked on, his plan on the resolved DEMO-101 included.
+    await scope(page, "Resolved").click();
+    await page.waitForURL(url => url.searchParams.get("state") === "resolved");
+    await tree.getByRole("treeitem", { name: /^DEMO-101/ }).waitFor();
+    await scope(page, "Open").click();
+    await page.waitForURL(url => !url.searchParams.has("state"));
+    await page.getByText("Nothing to do").first().waitFor();
     // All the rows, still open issues only: DEMO-104 (Giulia's open plan), not the resolved DEMO-101.
     await pickView(page, "All");
     await page.waitForURL(url => url.searchParams.get("view") === "all");
