@@ -6,11 +6,16 @@ import type {
 } from "@contracts/work";
 import type { WorkLabels } from "./workTreeModel";
 import {
+  authorFullName,
+  authorOf,
   COLUMNS_OF,
   DEFAULT_SORT,
   formatSort,
+  issueAuthorNames,
+  issueAuthors,
   parseSort,
   rowName,
+  sortValue,
   tableRows,
   workTable,
   type TableGroup,
@@ -33,6 +38,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   trackerBase: "https://tracker.example",
   authorId: 1,
   authorName: "Ann",
+  authorUsername: "ann",
   status: "approved",
   implemented: false,
   relation: "new",
@@ -87,6 +93,7 @@ const p2 = item({
   revisionOf: p1.id,
   authorId: 2,
   authorName: "Bob",
+  authorUsername: "bob",
   status: "done",
   createdAt: 2,
 });
@@ -98,6 +105,7 @@ const r1 = item({
   status: "done",
   authorId: 2,
   authorName: "Bob",
+  authorUsername: "bob",
   createdAt: 3,
 });
 const app10 = issue({
@@ -178,11 +186,38 @@ describe("Notes › Work's tables (the vault's Base views)", () => {
     ).toBe(true);
   });
 
-  it("By author: plans grouped by author name, a former member last", () => {
+  it("By author: plans grouped by author username, a former member last", () => {
     expect(shape(workTable(tree, "authors", DEFAULT_SORT, labels))).toEqual([
-      ["Ann", ["APP-2 plan 1", "APP-4 plan 3", "APP-10 plan 1"]],
-      ["Bob", ["APP-10 plan 2"]],
+      ["ann", ["APP-2 plan 1", "APP-4 plan 3", "APP-10 plan 1"]],
+      ["bob", ["APP-10 plan 2"]],
       ["former", ["APP-3 plan 1"]],
+    ]);
+  });
+
+  it("shows authors by username (else their name), the full name kept for a tooltip", () => {
+    expect(authorOf(p2, labels)).toBe("bob");
+    expect(authorFullName(p2)).toBe("Bob");
+    expect(authorOf(item({ authorUsername: null }), labels)).toBe("Ann");
+    expect(authorOf(orphan, labels)).toBe("former");
+    expect(authorFullName(orphan)).toBeUndefined();
+    expect(issueAuthors(app10, labels)).toEqual(["ann", "bob"]);
+    expect(issueAuthorNames(app10, labels)).toEqual(["Ann", "Bob"]);
+    expect(sortValue({ id: p2.id, issue: app10, item: p2 }, "author", labels)).toBe("bob");
+  });
+
+it("orders rows inside a group by name by default, keys and numbers naturally", () => {
+    const at = (key: string, n: number) => item({ issueKey: key, number: n });
+    const rows = [at("DEMO-10", 1), at("DEMO-9", 10), at("DEMO-9", 9), at("DEMO-9", 2)];
+    const t: Pick<WorkTreeView, "issues"> = {
+      issues: ["DEMO-10", "DEMO-9"].map(k =>
+        issue({ issueKey: k, items: rows.filter(r => r.issueKey === k) })
+      ),
+    };
+    expect(shape(workTable(t, "plans", DEFAULT_SORT, labels))).toEqual([
+      ["approved", ["DEMO-9 plan 2", "DEMO-9 plan 9", "DEMO-9 plan 10", "DEMO-10 plan 1"]],
+    ]);
+    expect(shape(workTable(t, "issues", DEFAULT_SORT, labels))).toEqual([
+      ["inProgress", ["DEMO-9", "DEMO-10"]],
     ]);
   });
 
@@ -201,7 +236,7 @@ describe("Notes › Work's tables (the vault's Base views)", () => {
       labels
     );
     expect(shape(byDate)[0]).toEqual([
-      "Ann",
+      "ann",
       ["APP-10 plan 1", "APP-2 plan 1", "APP-4 plan 3"],
     ]);
   });

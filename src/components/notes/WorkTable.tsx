@@ -13,7 +13,9 @@ import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
 import { itemLabel, STATE_TONE, STATUS_TONE } from "./workTreeModel";
 import {
+  authorFullName,
   authorOf,
+  issueAuthorNames,
   issueAuthors,
   issueTags,
   rowName,
@@ -142,9 +144,13 @@ export function WorkTable({
           ? t(`pages.notes.work.relations.${item.relation}`)
           : null;
       case "authors":
-        return item
-          ? authorOf(item, labels)
-          : issueAuthors(issue, labels).join(", ");
+        return item ? (
+          <span title={authorFullName(item)}>{authorOf(item, labels)}</span>
+        ) : (
+          <span title={issueAuthorNames(issue, labels).join(", ")}>
+            {issueAuthors(issue, labels).join(", ")}
+          </span>
+        );
       case "tags": {
         const tags = item ? item.tags : issueTags(issue);
         return tags.length ? (
@@ -158,7 +164,9 @@ export function WorkTable({
       case "topic":
         return item?.topic;
       case "author":
-        return item ? authorOf(item, labels) : null;
+        return item ? (
+          <span title={authorFullName(item)}>{authorOf(item, labels)}</span>
+        ) : null;
       case "session":
         return item?.session?.title;
       case "resume":
@@ -228,6 +236,12 @@ export function WorkTable({
               <th
                 scope="rowgroup"
                 colSpan={columns.length}
+                // An author's group: their full name on hover (the heading shows the username).
+                title={
+                  group.by === "author" && group.rows[0]?.item
+                    ? authorFullName(group.rows[0].item)
+                    : undefined
+                }
                 className="bg-muted/50 px-3 py-1.5 text-left text-caption font-medium text-muted-foreground"
               >
                 {groupLabel(group)}{" "}

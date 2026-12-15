@@ -47,13 +47,21 @@ export function sectionsOf(row: Pick<IssueWork, "sections">): ResolutionSections
   return out;
 }
 
-/** The names of rows' authors (display name, else username). */
-export async function authorNames(ids: readonly (number | null)[]): Promise<Map<number, string>> {
+/** The people rows name: their names (display name, else username) and the usernames they have. */
+export type People = { names: Map<number, string>; usernames: Map<number, string> };
+
+export async function authorPeople(ids: readonly (number | null)[]): Promise<People> {
   const wanted = [...new Set(ids.filter((id): id is number => id !== null))];
-  if (wanted.length === 0) return new Map();
+  if (wanted.length === 0) return { names: new Map(), usernames: new Map() };
   const rows = await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, wanted));
-  return new Map(rows.map((u) => [u.id, u.name || u.username || ""]));
+  return {
+    names: new Map(rows.map((u) => [u.id, u.name || u.username || ""])),
+    usernames: new Map(rows.flatMap((u): [number, string][] => (u.username ? [[u.id, u.username]] : []))),
+  };
 }
+
+/** The names of rows' authors (display name, else username). */
+export const authorNames = async (ids: readonly (number | null)[]): Promise<Map<number, string>> => (await authorPeople(ids)).names;
 
 /**
  * The plans among `ids` that some resolution implements (anyone's, seen by the caller or not: a
@@ -69,13 +77,13 @@ export async function resolvedPlans(ids: readonly string[]): Promise<Set<string>
   return new Set(rows.map((r) => r.id).filter((id): id is string => id !== null));
 }
 
-/** What a view of rows needs besides them: the names it shows, and which plans have a resolution. */
-export type ViewContext = { names: ReadonlyMap<number, string>; resolved: ReadonlySet<string> };
+/** What a view of rows needs besides them: the names (and authors' usernames) it shows, and which plans have a resolution. */
+export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string> };
 
 /** The context for a view of `rows` (and of these other people's names). */
 export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = []): Promise<ViewContext> {
-  const [names, resolved] = await Promise.all([authorNames([...peopleOf(rows), ...otherPeople]), resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id))]);
-  return { names, resolved };
+  const [people, resolved] = await Promise.all([authorPeople([...peopleOf(rows), ...otherPeople]), resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id))]);
+  return { ...people, resolved };
 }
 
 /** A row is a plan with a resolution (a resolution's own questions never close by it). */
@@ -95,6 +103,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
     trackerBase: row.trackerBase,
     authorId: row.authorId,
     authorName: row.authorId === null ? null : (names.get(row.authorId) ?? null),
+    authorUsername: row.authorId === null ? null : (ctx.usernames.get(row.authorId) ?? null),
     status: row.status as WorkStatus,
     implemented: row.implemented,
     relation: row.relation as WorkRelation,

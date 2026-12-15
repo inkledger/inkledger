@@ -15,6 +15,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   trackerBase: "https://tracker.example",
   authorId: 1,
   authorName: "Ann",
+  authorUsername: "ann",
   status: "approved",
   implemented: false,
   relation: "new",
@@ -42,8 +43,8 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
 const issue = (over: Partial<WorkTreeIssue>): WorkTreeIssue => ({ id: `f${++seq}`, issueKey: "APP-1", connectionId: 1, title: null, state: "inProgress", verifiedAt: null, openQuestions: 0, trackerStatus: null, updatedAt: 0, items: [], ...over });
 
 const p1 = item({ number: 1, status: "superseded", tags: ["perf"], topic: "Export" });
-const p2 = item({ number: 2, relation: "revision", revisionOf: p1.id, authorId: 2, authorName: "Bob", status: "done", implemented: true, summary: "Cache it" });
-const r1 = item({ kind: "resolution", number: 1, planId: p2.id, status: "done", authorId: 2, authorName: "Bob" });
+const p2 = item({ number: 2, relation: "revision", revisionOf: p1.id, authorId: 2, authorName: "Bob", authorUsername: "bob", status: "done", implemented: true, summary: "Cache it" });
+const r1 = item({ kind: "resolution", number: 1, planId: p2.id, status: "done", authorId: 2, authorName: "Bob", authorUsername: "bob" });
 const p1b = { ...p1, supersededBy: p2.id };
 const app1 = issue({ issueKey: "APP-10", title: "Export is slow", state: "resolved", items: [r1, p2, p1b] });
 const pending = item({ issueKey: "APP-2", status: "pending", relation: "unclassified" });
@@ -101,7 +102,7 @@ describe("Notes › Work's tree", () => {
   it("Open questions: the unanswered ones of the rows the filters keep, by folder then row; the search reads them", () => {
     const question = (text: string, answeredAt: number | null = null): WorkQuestionView => ({ id: text, text, askedBy: 1, askedAt: 0, answer: answeredAt === null ? null : "yes", answeredBy: answeredAt === null ? null : 2, answeredAt, askedByName: "Ann", answeredByName: null });
     const asked = item({ issueKey: "APP-3", number: 2, questions: [question("Which cache?"), question("Done already?", 5)], openQuestions: 1 });
-    const also = item({ issueKey: "APP-3", number: 1, authorId: 2, authorName: "Bob", questions: [question("Keep the old export?")], openQuestions: 1 });
+    const also = item({ issueKey: "APP-3", number: 1, authorId: 2, authorName: "Bob", authorUsername: "bob", questions: [question("Keep the old export?")], openQuestions: 1 });
     const app3 = issue({ issueKey: "APP-3", title: "Questions", items: [asked, also] });
     const all: WorkTreeView = { ...tree, issues: [...tree.issues, app3] };
     const groups = openQuestionGroups(all, { ...none, view: "plans" }, labels);

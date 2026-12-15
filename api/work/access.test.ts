@@ -47,7 +47,7 @@ describe("seeing issue work", () => {
   it("a teammate holding the issue sees it, without the author's session", async () => {
     const view = await mate.c.work.issue({ issueKey: "APP-1" });
     expect(view.items.map((i) => i.id)).toEqual([planId]);
-    expect(view.items[0]).toMatchObject({ planText: "Plan of the author", authorName: "Author", session: null });
+    expect(view.items[0]).toMatchObject({ planText: "Plan of the author", authorName: "Author", authorUsername: expect.stringMatching(/^Author\d+$/), session: null });
     expect(JSON.stringify(view)).not.toMatch(/sess-1|Session title|src-1/);
     const page = await mate.c.work.list({});
     expect(page.items.map((i) => i.id)).toEqual([planId]);
@@ -93,6 +93,6 @@ describe("seeing issue work", () => {
     expect(await ids(mate)).toContain(theirs.item.id);
     expect(await listed(mateNoIssue)).not.toContain(theirs.item.id);
     const [seen] = (await outsider.c.work.issue({ issueKey: "APP-1" })).items.filter((i) => i.id === theirs.item.id);
-    expect(seen).toMatchObject({ authorId: null, authorName: null, session: null });
+    expect(seen).toMatchObject({ authorId: null, authorName: null, authorUsername: null, session: null });
   });
 });

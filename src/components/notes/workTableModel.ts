@@ -93,7 +93,7 @@ export const GROUP_OF: Record<WorkTable, GroupBy> = {
   authors: "author",
 };
 
-/** A group: its value ("issue"/"plan", a state, a status, an author's name; "" without grouping). */
+/** A group: its value ("issue"/"plan", a state, a status, an author's username; "" without grouping). */
 export type TableGroup = {
   id: string;
   by: GroupBy;
@@ -133,7 +133,7 @@ export const rowName = (
     ? `${row.issue.issueKey} ${itemLabel(row.item, labels)}`
     : row.issue.issueKey;
 
-/** The issue's authors (by name, once each) and tags, over its rows. */
+/** The issue's authors (by username, once each) and tags, over its rows. */
 export const issueAuthors = (
   issue: WorkTreeIssue,
   labels: Pick<WorkLabels, "formerMember">
@@ -141,6 +141,15 @@ export const issueAuthors = (
   [...new Set(issue.items.map(i => authorOf(i, labels)))].sort(
     collator.compare
   );
+/** The full names behind the issue's authors, in the same order (for a tooltip). */
+export const issueAuthorNames = (
+  issue: WorkTreeIssue,
+  labels: Pick<WorkLabels, "formerMember">
+): string[] =>
+  issueAuthors(issue, labels).map(shown => {
+    const i = issue.items.find(x => authorOf(x, labels) === shown);
+    return (i && authorFullName(i)) ?? shown;
+  });
 export const issueTags = (issue: WorkTreeIssue): string[] =>
   [...new Set(issue.items.flatMap(i => i.tags))].sort();
 
@@ -150,13 +159,19 @@ export const rowOf = (
   id: string | null
 ): WorkItemView | null =>
   id ? (issue.items.find(i => i.id === id) ?? null) : null;
+/** An author as the tables show them: their username (else their name), a former member once the account is gone. */
 export const authorOf = (
-  item: Pick<WorkItemView, "authorId" | "authorName">,
+  item: Pick<WorkItemView, "authorId" | "authorName" | "authorUsername">,
   labels: Pick<WorkLabels, "formerMember">
 ): string =>
   item.authorId === null
     ? labels.formerMember
-    : item.authorName || labels.formerMember;
+    : item.authorUsername || item.authorName || labels.formerMember;
+/** The author's full name, for a tooltip (undefined: none, the account is gone). */
+export const authorFullName = (
+  item: Pick<WorkItemView, "authorId" | "authorName">
+): string | undefined =>
+  (item.authorId !== null && item.authorName) || undefined;
 
 /** The value a column sorts by (raw: times as ms, states in their order), never the words shown. */
 export function sortValue(
@@ -266,7 +281,7 @@ function groupValue(row: TableRow, by: GroupBy, labels: WorkLabels): string {
   }
 }
 
-/** Groups in ascending order: the issue type before the plan, states and statuses in their own order, authors by name (a former member last). */
+/** Groups in ascending order: the issue type before the plan, states and statuses in their own order, authors by username (a former member last). */
 function groupOrder(
   by: GroupBy,
   a: string,

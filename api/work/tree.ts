@@ -10,7 +10,7 @@ import { WORK_TREE_MAX, type WorkTreeIssue, type WorkTreeTeam, type WorkTreeView
 import { getDb } from "../queries/connection";
 import { visibleTo } from "./access";
 import { issueState } from "./store";
-import { authorNames, peopleOf, resolvedPlans, tagsOf, workView } from "./view";
+import { authorPeople, peopleOf, resolvedPlans, tagsOf, workView } from "./view";
 
 type Anchored = { trackerType: string; trackerBase: string; remoteId: string };
 
@@ -39,7 +39,7 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.kind.localeCompare(b.kind) || a.number - b.number);
   const remoteIds = [...new Set(rows.map((r) => r.remoteId))];
   const authorIds = [...new Set(rows.map((r) => r.authorId).filter((id): id is number => id !== null))];
-  const [infos, held, names, mine, resolved] = await Promise.all([
+  const [infos, held, people, mine, resolved] = await Promise.all([
     remoteIds.length ? db.select().from(issueWorkIssues).where(inArray(issueWorkIssues.remoteId, remoteIds)) : [],
     remoteIds.length
       ? db
@@ -50,7 +50,7 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
           .orderBy(asc(issues.connectionId))
       : [],
     // Names for the views: the authors, and who asked and answered questions (not authors for the selector).
-    authorNames([...authorIds, ...peopleOf(rows)]),
+    authorPeople([...authorIds, ...peopleOf(rows)]),
     db.select({ id: teams.id, name: teams.name }).from(teamMembers).innerJoin(teams, eq(teams.id, teamMembers.teamId)).where(eq(teamMembers.userId, userId)).orderBy(asc(teams.name)),
     resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)),
   ]);
@@ -72,7 +72,7 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
     const own = heldOf.get(k);
     // The key a row was saved with may be an older one (a moved issue): the newest row's, else.
     const newest = group.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
-    const items = group.map((r) => workView(r, userId, { names, resolved }, { full: false }));
+    const items = group.map((r) => workView(r, userId, { ...people, resolved }, { full: false }));
     const info = infoOf.get(k);
     return {
       id: treeIdOf(first),
@@ -91,7 +91,7 @@ export async function workTree(userId: number): Promise<WorkTreeView> {
   const teamList: WorkTreeTeam[] = mine.map((m) => ({ id: m.id, name: m.name, memberIds: memberRows.filter((r) => r.teamId === m.id).map((r) => r.userId) }));
   return {
     issues: out,
-    authors: authorIds.map((id) => ({ id, name: names.get(id) ?? "" })).sort((a, b) => a.name.localeCompare(b.name)),
+    authors: authorIds.map((id) => ({ id, name: people.names.get(id) ?? "" })).sort((a, b) => a.name.localeCompare(b.name)),
     tags: [...new Set(rows.flatMap((r) => tagsOf(r)))].sort(),
     teams: teamList,
     truncated,

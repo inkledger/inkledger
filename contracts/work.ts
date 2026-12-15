@@ -99,6 +99,8 @@ export type WorkItemView = {
   authorId: number | null;
   /** null: the author's account is gone */
   authorName: string | null;
+  /** The author's inkledger username (null: none chosen yet, or the account is gone) */
+  authorUsername: string | null;
   status: WorkStatus;
   implemented: boolean;
   relation: WorkRelation;

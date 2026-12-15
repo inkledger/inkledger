@@ -457,13 +457,17 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     await issues.getByRole("row", { name: /^Resolved \(1\)/ }).waitFor();
     await issues.getByRole("row", { name: /^DEMO-101 Test task number 1.*Resolved/ }).waitFor();
     for (const name of ["Name", "Title", "Verified", "Status", "Tracker status", "Authors", "Tags", "Updated"]) await issues.getByRole("columnheader", { name, exact: true }).waitFor();
-    await issues.getByRole("row", { name: /^DEMO-101.*Giulia Bianchi, Mario Rossi.*perf/ }).waitFor();
+    // Authors by username, their full names on hover.
+    const authorsCell = issues.getByRole("row", { name: /^DEMO-101.*gbianchi, mrossi.*perf/ });
+    await authorsCell.getByTitle("Giulia Bianchi, Mario Rossi").waitFor();
     await shot(page, "2-issues");
 
     // Plans: grouped by status; Mario's own sessions only (resume command to copy), Giulia's none.
     const plans = await pickTable(page, "Plans");
     for (const name of [/^Pending \(1\)/, /^Approved \(1\)/, /^Done \(1\)/, /^Superseded \(1\)/]) await plans.getByRole("row", { name }).waitFor();
-    await plans.getByRole("row", { name: /^DEMO-101 Plan 1.*Export speed.*Mario Rossi.*Speed up export/ }).getByRole("button", { name: "Copy command" }).waitFor();
+    const plan1 = plans.getByRole("row", { name: /^DEMO-101 Plan 1.*Export speed.*mrossi.*Speed up export/ });
+    await plan1.getByRole("button", { name: "Copy command" }).waitFor();
+    await plan1.getByTitle("Mario Rossi", { exact: true }).waitFor();
     assert.equal(await plans.getByRole("row", { name: /^DEMO-101 Plan 2/ }).getByRole("button", { name: "Copy command" }).count(), 0);
     await plans.getByRole("row", { name: /^DEMO-101 Plan 2.*Revision/ }).getByRole("button", { name: "Plan 1", exact: true }).waitFor();
     await shot(page, "3-plans");
@@ -496,10 +500,11 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
 
     // By author: plans grouped by author.
     const authors = await pickTable(page, "By author");
-    await authors.getByRole("row", { name: /^Giulia Bianchi \(2\)/ }).waitFor();
-    await authors.getByRole("row", { name: /^Mario Rossi \(2\)/ }).waitFor();
+    await authors.getByRole("row", { name: /^gbianchi \(2\)/ }).waitFor();
+    await authors.getByRole("row", { name: /^mrossi \(2\)/ }).waitFor();
+    assert.equal(await authors.getByRole("rowheader", { name: /^mrossi/ }).getAttribute("title"), "Mario Rossi");
     await page.goto(`${base}/notes/work?layout=table&table=authors`);
-    await page.getByRole("table", { name: "By author" }).getByRole("row", { name: /^Giulia Bianchi \(2\)/ }).waitFor();
+    await page.getByRole("table", { name: "By author" }).getByRole("row", { name: /^gbianchi \(2\)/ }).waitFor();
     await shot(page, "5-by-author");
     await atRest(page);
     await settled(page);
@@ -534,6 +539,10 @@ test("Notes › Work's tables on a phone: sideways inside the table, its header 
     await page.goto(base + "/notes/work?layout=table&table=plans");
     const table = page.getByRole("table", { name: "Plans" });
     await table.getByRole("button", { name: "DEMO-104 Plan 22" }).waitFor();
+    // Inside a group, rows by name with numbers in their order: Plan 9 before Plan 10.
+    const names = await table.getByRole("button", { name: /^DEMO-104 Plan \d+$/ }).allTextContents();
+    assert.ok(names.indexOf("DEMO-104 Plan 9") < names.indexOf("DEMO-104 Plan 10"), names.join(" | "));
+    assert.ok(names.indexOf("DEMO-104 Plan 9") >= 0);
     const box = await table.evaluate(t => {
       const scroller = t.parentElement;
       const head = t.querySelector("th");

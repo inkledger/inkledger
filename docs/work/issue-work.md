@@ -185,13 +185,17 @@ each batch green on its own checks before the next starts.
   not classified, grouped by type), Issues (every issue by state), Plans (every plan by status), Resolutions (no
   grouping), By author (plans by author, a former member last), each with the Base's columns. They read the whole
   tree, never the tree's view, Open/Resolved scope or filters (which the toolbar hides in Table). Groups go in their
-  own order (types issue then plan, states and statuses as declared, authors by name), not by the Base's words.
-  Sort by any column (`sort=col` or `-col`, within each group, ties by name); a row's name, a resolution's plan and
+  own order (types issue then plan, states and statuses as declared, authors by username), not by the Base's words.
+  Rows inside a group go by name by default (key, then number, naturally: DEMO-9 before DEMO-10). Sort by any column
+  (`sort=col` or `-col`, within each group, ties by name); a row's name, a resolution's plan and
   a revision's plan open the pane (`sel`, a history step). One `<table>` per view, a heading row per group; it
   scrolls both ways in its own box (70dvh on a phone, the column's height beside the pane) under a sticky header.
 - `work.tree` issues gained `trackerStatus` (the caller's own catalogue row's status, null when not held) and
   `updatedAt` (the latest of its rows' and its info's changes). Authors and tags of an issue are read from its rows.
   An issue with info but no visible row is not in the tree, so not in the Issues table either.
+- Follow-up: the tables show authors by username (`WorkItemView.authorUsername`, the account's inkledger username;
+  null when none was chosen or the account is gone, then the display name), the full name as the cell's or group
+  heading's tooltip. The tree, the pane and the issue page keep the display name.
 - My work follows the scope: with Resolved or All the caller's own rows on resolved issues count too (Open as
   before); an empty My work under Resolved/All offers the All view.
 
