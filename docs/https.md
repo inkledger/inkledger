@@ -63,4 +63,6 @@ Copy `data/https/ca.crt` (only the `.crt`, never `ca.key`):
 - **macOS**: the `security add-trusted-cert` line above.
 - **Phones**: Settings → Devices in the app installs a CA of its own ([native.md](native.md)).
 
+The inkledger desktop app needs it too, to link coding agents to the server (Settings › Agent access): it checks the certificate against the system's trusted roots, read again at each call.
+
 Earlier versions kept the files in `data/outlook-https`: the script moves them to `data/https` the first time it runs.

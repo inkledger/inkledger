@@ -146,16 +146,17 @@ pub fn is_agent_key(key: &str) -> bool {
         .is_some_and(|rest| (40..=64).contains(&rest.len()) && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-/// Whether a key may travel to this origin: HTTPS with a certificate the client can check
-/// (Tailscale, a public name), or plain http on this machine. Not a LAN server: its certificate
-/// is a local CA's that only the webview was told to trust, and over plain http on the Wi-Fi
-/// anyone on it could read the key.
+/// Whether a key may travel to this origin: HTTPS, or plain http on this machine. Over HTTPS
+/// the certificate is always checked (client_for), against the public roots and the ones this
+/// computer trusts: a LAN server's local CA counts once it is installed in the system, the
+/// same store the webview opens the server with (and the page made the key over). Never plain
+/// http on the network: anyone on it could read the key.
 pub fn linkable(origin: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(origin) else { return false };
     let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
     let loopback = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
     match url.scheme() {
-        "https" => !crate::on_lan(&host),
+        "https" => true,
         "http" => loopback,
         _ => false,
     }
@@ -164,10 +165,78 @@ pub fn linkable(origin: &str) -> bool {
 /// An HTTP client for a server: certificates always checked, no redirects (the key stays
 /// with the origin it was made for).
 fn client_for(origin: &str, timeout: Duration) -> Result<reqwest::Client, String> {
+    client_with(origin, timeout, &[])
+}
+
+/// client_for, also trusting these roots (tests: a CA the system doesn't know).
+fn client_with(origin: &str, timeout: Duration, roots: &[reqwest::Certificate]) -> Result<reqwest::Client, String> {
     if !linkable(origin) {
-        return Err(format!("{origin} can't be linked: only a server over HTTPS (Tailscale) or on this computer can."));
+        return Err(format!("{origin} can't be linked: only a server over HTTPS or on this computer can."));
     }
-    reqwest::Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none()).build().map_err(fault)
+    let builder = reqwest::Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none());
+    roots.iter().fold(builder, |b, root| b.add_root_certificate(root.clone())).build().map_err(fault)
+}
+
+/// What was wrong with the server's certificate, when that is why the connection failed.
+#[derive(Debug, PartialEq)]
+enum BadCert {
+    /// Signed by a CA this computer doesn't trust: a LAN server whose CA isn't installed.
+    UnknownCa,
+    /// Trusted, but not for this name or address, or out of its dates.
+    NotValid,
+}
+
+fn bad_cert(e: &reqwest::Error) -> Option<BadCert> {
+    /// This error, what it wraps and what caused it. An io::Error's source() skips the error it
+    /// wraps (hyper's connect error is io(Other, io(InvalidData, rustls))), so get_ref() too.
+    fn find(err: &(dyn std::error::Error + 'static)) -> Option<BadCert> {
+        if let Some(rustls::Error::InvalidCertificate(why)) = err.downcast_ref::<rustls::Error>() {
+            return Some(if matches!(why, rustls::CertificateError::UnknownIssuer) { BadCert::UnknownCa } else { BadCert::NotValid });
+        }
+        err.downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+            .and_then(|inner| find(inner))
+            .or_else(|| err.source().and_then(find))
+    }
+    find(e)
+}
+
+/// Why a call to a server got no answer, in words for the agent (English, as the tools speak).
+fn unreachable(origin: &str, e: &reqwest::Error) -> String {
+    match bad_cert(e) {
+        Some(BadCert::UnknownCa) => format!(
+            "This computer doesn't trust the certificate of {origin}: install the server's CA (ca.crt) among the system's trusted root authorities."
+        ),
+        Some(BadCert::NotValid) => format!(
+            "The certificate of {origin} isn't valid for that address (another name or IP, or out of date): link the server by a name or address its certificate covers."
+        ),
+        None => format!("{origin} can't be reached ({}): is the server running?", if e.is_timeout() { "no answer" } else { "connection failed" }),
+    }
+}
+
+/// Before a link: the server answers over a certificate this computer trusts, else no key is made
+/// (one the agent could never use).
+async fn check_trust(origin: &str) -> Result<(), String> {
+    check_trust_with(origin, &[]).await
+}
+
+async fn check_trust_with(origin: &str, roots: &[reqwest::Certificate]) -> Result<(), String> {
+    let client = client_with(origin, Duration::from_secs(6), roots)?;
+    let Err(e) = client.get(format!("{origin}/api/health")).send().await else { return Ok(()) };
+    Err(match bad_cert(&e) {
+        Some(BadCert::UnknownCa) => trf("agent.untrusted_cert", &[("server", origin)]),
+        Some(BadCert::NotValid) => trf("agent.cert_not_valid", &[("server", origin)]),
+        None => {
+            let why = if e.is_timeout() {
+                tr("err.no_response")
+            } else if e.is_connect() {
+                tr("err.refused")
+            } else {
+                tr("err.network")
+            };
+            reqwest::Url::parse(origin).map(|url| crate::unreachable_message(&url, why)).unwrap_or_else(|_| why.to_string())
+        }
+    })
 }
 
 /// Unlinks a server: its key revokes itself there (best effort: the server may be gone), then
@@ -234,6 +303,7 @@ pub async fn agent_link_confirm(app: tauri::AppHandle, webview: tauri::Webview) 
     if !linkable(&origin) {
         return Err(tr("agent.not_linkable").into());
     }
+    check_trust(&origin).await?;
     let ok = crate::code::confirm(&app, tr("agent.confirm_title").to_string(), trf("agent.confirm_body", &[("server", &origin)])).await?;
     if !ok {
         return Ok(None);
@@ -577,18 +647,26 @@ pub(crate) async fn send_with(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let client = client_for(&link.origin, timeout)?;
+    send_with_roots(link, key, method, path, query, body, timeout, &[]).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_with_roots(
+    link: &Link,
+    key: &str,
+    method: reqwest::Method,
+    path: &str,
+    query: &[(&str, String)],
+    body: Option<&Value>,
+    timeout: Duration,
+    roots: &[reqwest::Certificate],
+) -> Result<Value, String> {
+    let client = client_with(&link.origin, timeout, roots)?;
     let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).bearer_auth(key).query(query);
     if let Some(b) = body {
         req = req.json(b);
     }
-    let res = req.send().await.map_err(|e| {
-        format!(
-            "{} can't be reached ({}): is the server running?",
-            link.origin,
-            if e.is_timeout() { "no answer" } else { "connection failed" }
-        )
-    })?;
+    let res = req.send().await.map_err(|e| unreachable(&link.origin, &e))?;
     let status = res.status().as_u16();
     let body: Value = res.json().await.unwrap_or(Value::Null);
     let said = body.get("error").and_then(Value::as_str).unwrap_or("").to_string();
@@ -989,13 +1067,92 @@ mod tests {
         assert!(linkable("http://localhost:3000"));
         assert!(linkable("http://127.0.0.1:47823"));
         assert!(linkable("http://[::1]:3000"));
+        assert!(linkable("https://192.168.1.20:3443"), "a LAN server over HTTPS: its certificate is checked");
+        assert!(linkable("https://my-mac.local:47843"));
         assert!(!linkable("http://mac.tail1.ts.net"), "plain http off this machine");
-        assert!(!linkable("http://192.168.1.20:3000"));
-        assert!(!linkable("https://192.168.1.20:47843"), "a LAN server's local CA");
-        assert!(!linkable("https://my-mac.local:47843"));
+        assert!(!linkable("http://192.168.1.20:3000"), "plain http on the network");
+        assert!(!linkable("http://my-mac.local:3000"));
         assert!(!linkable("ftp://x"));
         assert!(!linkable("not a url"));
-        assert!(client_for("https://192.168.1.20:47843", DEFAULT_TIMEOUT).is_err());
+        assert!(client_for("http://192.168.1.20:3000", DEFAULT_TIMEOUT).is_err());
+    }
+
+    /// A LAN server over HTTPS with its own CA, as the Docker stack's :3443: one HTTPS answer per
+    /// connection; the count is of requests that got past TLS (where a key would be read).
+    fn serve_tls(names: &[&str], ip: std::net::IpAddr) -> (String, reqwest::Certificate, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let ca = crate::lan::create_ca("Test").unwrap();
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let (cert, key) = crate::lan::issue_server_cert(&ca, &names, &[ip]).unwrap();
+        let acceptor = crate::lan::tls_acceptor(&cert, &key, &ca.cert_pem).unwrap();
+        let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = served.clone();
+        std::thread::spawn(move || {
+            block(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                loop {
+                    let Ok((tcp, _)) = listener.accept().await else { return };
+                    let Ok(mut tls) = acceptor.accept(tcp).await else { continue };
+                    let mut buf = [0u8; 4096];
+                    if tls.read(&mut buf).await.unwrap_or(0) > 0 {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        let _ = tls
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                            )
+                            .await;
+                        let _ = tls.shutdown().await;
+                    }
+                }
+            })
+        });
+        let root = reqwest::Certificate::from_pem(ca.cert_pem.as_bytes()).unwrap();
+        let host = match ip {
+            std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            v4 => v4.to_string(),
+        };
+        (format!("https://{host}:{port}"), root, served)
+    }
+
+    #[test]
+    fn a_lan_server_is_linked_only_over_a_certificate_this_computer_trusts() {
+        use std::sync::atomic::Ordering;
+        let key = format!("ikl_ag_{}", "k".repeat(43));
+        // By its IP, as https://10.39.10.131:3443 is reached on the office network.
+        let (origin, root, served) = serve_tls(&["localhost"], "127.0.0.1".parse().unwrap());
+        let link = Link { origin: origin.clone(), name: "Office".into(), write: false };
+
+        // Its CA unknown to this computer: no link, and the key never goes out.
+        assert_eq!(block(check_trust(&origin)).unwrap_err(), trf("agent.untrusted_cert", &[("server", &origin)]));
+        let said = block(ask_with(&link, &key, "me", &[])).unwrap_err();
+        assert!(said.contains("doesn't trust the certificate") && said.contains("install the server's CA"), "{said}");
+        assert_eq!(served.load(Ordering::SeqCst), 0, "no request got past TLS");
+
+        // Its CA trusted, but reached by a name the certificate doesn't cover (as an IP the DHCP
+        // gave since): said as such, not as a CA to install, and still no request gets through.
+        let (by_ip, wrong_root, wrong_served) = serve_tls(&["office.example"], "127.0.0.1".parse().unwrap());
+        let wrong = by_ip.replace("127.0.0.1", "localhost");
+        assert_eq!(
+            block(check_trust_with(&wrong, std::slice::from_ref(&wrong_root))).unwrap_err(),
+            trf("agent.cert_not_valid", &[("server", &wrong)])
+        );
+        assert_eq!(wrong_served.load(Ordering::SeqCst), 0);
+
+        // Its CA trusted: the link is checked and the call goes through.
+        block(check_trust_with(&origin, std::slice::from_ref(&root))).unwrap();
+        let got = block(send_with_roots(&link, &key, reqwest::Method::GET, "me", &[], None, DEFAULT_TIMEOUT, &[root])).unwrap();
+        assert_eq!(got, json!({}));
+        assert_eq!(served.load(Ordering::SeqCst), 2);
+
+        // Nothing listening: said as unreachable, not as a certificate.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gone = format!("https://127.0.0.1:{closed}");
+        let said = block(check_trust(&gone)).unwrap_err();
+        assert_eq!(said, crate::unreachable_message(&reqwest::Url::parse(&gone).unwrap(), tr("err.refused")));
     }
 
     #[test]

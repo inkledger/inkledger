@@ -123,7 +123,7 @@ pub(crate) async fn reachable(server: &Url) -> Result<(), String> {
 
 /// Why a server can't be reached, with the hint that fits it: Tailscale only
 /// for Tailscale names; a server on this machine just has to be running.
-fn unreachable_message(server: &Url, why: &str) -> String {
+pub(crate) fn unreachable_message(server: &Url, why: &str) -> String {
     let host = server.host_str().unwrap_or_default();
     let place = match server.port() {
         Some(p) => format!("{host}:{p}"),

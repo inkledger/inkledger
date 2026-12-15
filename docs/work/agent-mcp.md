@@ -29,8 +29,14 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - MCP over hand-written JSON-RPC (initialize, tools/list, tools/call): three tools need no SDK;
   the rmcp spike was skipped. `inkledger mcp` runs on every desktop build; without links (or off
   macOS, where linking is refused) its tools say how to link.
-- A key travels only over HTTPS with a certificate the client checks (Tailscale), or plain http to
-  this machine: LAN servers (local CA, or http on the Wi-Fi) can't be linked.
+- A key travels only over HTTPS with a certificate the client checks, or plain http to this
+  machine. Never plain http on the network.
+- 2026-12-15, LAN over HTTPS: an office network without Tailscale must work. A LAN server over
+  HTTPS (the Docker stack's `:3443`, its local CA) links once its CA is installed in the system:
+  the client checks certificates against the public roots and the system's (reqwest
+  `rustls-tls-native-roots`), the same store the webview opens the server with and the page makes
+  the key over. Before the dialogs the app asks `/api/health` over that client, so a CA not
+  installed is said (agent.untrusted_cert) before any key is made; the agent's calls say it too.
 - No separate copy of the skill in ~/.claude/skills: installing the plugin at user scope makes it
   available in every project.
 

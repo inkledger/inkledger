@@ -311,7 +311,7 @@ pub fn status(state: &LanState) -> LanStatus {
     state.0.lock().ok().and_then(|g| g.as_ref().map(|r| r.status.clone())).unwrap_or_else(|| stopped(None))
 }
 
-fn tls_acceptor(cert_pem: &str, key_pem: &str, ca_pem: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
+pub(crate) fn tls_acceptor(cert_pem: &str, key_pem: &str, ca_pem: &str) -> Result<tokio_rustls::TlsAcceptor, String> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let chain = vec![
         CertificateDer::from(pem_der(cert_pem).ok_or_else(|| tr("lan.bad_cert").to_string())?),

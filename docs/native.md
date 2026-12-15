@@ -139,9 +139,9 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     output is capped and a call stops after 20 s. Without git the git tools are off.
   - `~/` is the home folder (`HOME`, or `USERPROFILE` on Windows).
 
-### Coding agents (MCP, macOS)
+### Coding agents (MCP, macOS and Windows)
 
-Settings › Agent access › **Link to coding agents** lets a coding agent on this Mac read the
+Settings › Agent access › **Link to coding agents** lets a coding agent on this computer read the
 user's issues on that server and, when the user allows it, write their plans and resolutions
 (docs/work/agent-mcp.md, docs/work/issue-work.md):
 
@@ -152,6 +152,11 @@ user's issues on that server and, when the user allows it, write their plans and
   lists the linked servers, with whether writing was allowed, in `agent-links.json` in its data
   folder. **Link again** asks both questions again: the new key replaces (revokes) the old one, the
   way to allow or withdraw writing later. Settings lists each key with what it may do.
+- Which servers can be linked: one over HTTPS, or one on this computer over http. A server on the
+  office network over HTTPS (`https://<name or IP>:3443`, the Docker stack's local CA) links once
+  that CA is installed in the system ([https.md](https.md#trusting-the-ca-on-other-machines)): the app
+  checks the certificate against the public roots and the system's, before making any key, and
+  says so when the CA is missing. Plain http on the network is never linked.
 - The same binary run as `inkledger mcp` is an MCP server on stdin/stdout (no window, no Tauri).
   Read tools: `list_accounts` (with each link's scopes), `search_issues`, `get_issue`,
   `list_work`, `get_work_issue`, `plan_answers` (the answers to an issue's or a plan's questions, `since`

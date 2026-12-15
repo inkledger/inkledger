@@ -25,6 +25,10 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   written since it joined. Members who don't use AI are told it is there, see that it wrote but not
   what, and can send it away; its lines are plain text and never published on the tracker.
 
+### Changed
+- Coding agents can link to a server on the office network over HTTPS (its own CA, no Tailscale) once
+  that CA is installed on the computer; the app says so before linking when it isn't.
+
 ## 0.2.0 — 2026-12-04
 
 ### Added
