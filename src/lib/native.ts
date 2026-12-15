@@ -56,7 +56,7 @@ export function onNativeEvent<T>(event: string, cb: (payload: T) => void): () =>
 export type NativeCommandName = "toggle" | "stop" | "quick-start" | "pause";
 /**
  * What `native-command` carries: a bare name (the shortcuts, the focus timer's items: the page picks
- * the timer), or one aimed at a timer of the menu bar's list (`tray-timer-<n>-pause|stop`, apps that
+ * the timer), or one aimed at a timer of the menu bar's list (`tray-timer-<gen>-<n>-pause|stop`, apps that
  * have set_tray_timers).
  */
 export type NativeCommand = NativeCommandName | { cmd: NativeCommandName; issueKey?: string; connectionId?: number };

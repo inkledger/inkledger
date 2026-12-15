@@ -95,7 +95,11 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
 - The window opens maximized; closing it leaves inkledger in the menu bar (click the Dock icon or
   press ⌥⇧J to reopen it, "Quit inkledger" in the menu to exit).
 - **Menu bar:** the running timer (h:mm, ❚❚ when paused) with Pause/Resume, Stop and log…,
-  Start timer…
+  Start timer…; with two or more timers, a submenu per running one (its items carry the menu's
+  generation, so a click in a popup left open while the list changed does nothing). **Windows**
+  (system tray): the app icon in colour (the black template glyph is macOS only), the clock and
+  +N in the tooltip ("inkledger — KEY 1:05 +1", no text beside tray icons there), left click
+  opens the window, right click the menu.
 - **Floating widget** (`src-tauri/src/widget.rs`, off by default): a small always-on-top window
   (label `widget`) showing the open server's `/widget` page: every timer and, one at a time, the
   alerts waiting for an answer. Turned on and off from the menu bar ("Floating widget") or
@@ -107,15 +111,23 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     (profiles, connect) it closes; a proxy's sign-in page on the way leaves it as it is.
   - **Window:** 340×440 at first, at the primary screen's top right; resizable from 300×220 to
     560×900; no decorations (the page's header is the drag region, `data-tauri-drag-region`), on
-    every Space, out of the Dock/taskbar. Moved or resized, its frame (logical pixels) is
-    remembered; at start a frame whose screen is gone goes back to the default place, one partly
-    off screen is moved inside. ⌘W on it only hides it.
+    every Space (macOS; Windows has no such setting), out of the Dock/taskbar. Moved or resized,
+    its frame is remembered in desktop coordinates: points on macOS, pixels on Windows, where
+    screens of different scale sit side by side in pixels (sizes and margins are clamped in the
+    chosen screen's own logical pixels; a frame saved in the older per-screen logical format is
+    read into the new one). At start a frame whose screen is gone goes back to the default place,
+    one partly off screen is moved inside. Windows keeps the undecorated shadow: tao counts its
+    hidden borders when reading and setting the frame, so it doesn't drift between starts. ⌘W
+    (Alt+F4) on it only hides it.
   - **Showing:** the page decides (`widget_show`, `widget_hide`, `widget_attention` for a new
-    alert). Shown without taking the keyboard: the window is made unable to become key just for
-    the show, so macOS orders it front without making it key and Windows shows it without
-    activating it; it floats above other apps' windows (always on top), and a click on it acts at
-    once (`accept_first_mouse`) and focuses it as usual. No bouncing Dock icon. Not checked on
-    screen yet; macOS full-screen Spaces of other apps are not covered.
+    alert). Shown without taking the keyboard. macOS: made unable to become key just for the
+    show, so it is ordered front without becoming key; a click on it acts at once
+    (`accept_first_mouse`, macOS only) and focuses it as usual. Windows: shown and hidden with
+    the system's calls (SetWindowPos topmost with SWP_NOACTIVATE, ShowWindow hide), never tao's,
+    whose show activates the window; tao then takes the widget for hidden, so nothing may change
+    its window flags afterwards (no maximize: not maximizable there). It floats above other apps'
+    windows (always on top). No bouncing Dock icon. Not checked on screen yet (Windows: no
+    activation, mixed-scale placement); macOS full-screen Spaces of other apps are not covered.
   - **Permissions:** `capabilities/widget.json` (window `widget` only, the same pages as
     `remote.json`): events, dragging, `native_info`, `show_window` (open the app from an alert)
     and the widget's own commands; nothing else of the app. Saved servers outside that scope get

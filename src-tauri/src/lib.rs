@@ -755,16 +755,18 @@ pub fn run_timer(args: Vec<String>) -> i32 {
 
 /// The release exe is a GUI-subsystem program (main.rs): it starts without a console. Started with
 /// pipes (a plugin, a hook, `$(...)`, PowerShell output captured) its stdout is the pipe and nothing
-/// changes; typed in cmd or PowerShell it has no stdout at all, so it borrows the console of the
-/// shell that started it, when there is one, for its answer line and errors (docs/native.md, Windows).
+/// changes; typed in cmd or PowerShell it has no stdout or no stderr (only one redirected), so it
+/// borrows the console of the shell that started it, when there is one, for its answer line and
+/// errors (docs/native.md, Windows).
 #[cfg(windows)]
 fn attach_console() {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
     // SAFETY: neither call takes pointers; a failed attach (no parent console) leaves things as they were.
     unsafe {
-        let out = GetStdHandle(STD_OUTPUT_HANDLE);
-        if out.is_null() || out == INVALID_HANDLE_VALUE {
+        // Either one missing (stdout piped but errors typed into the shell, or the other way round).
+        let missing = |h: windows_sys::Win32::Foundation::HANDLE| h.is_null() || h == INVALID_HANDLE_VALUE;
+        if missing(GetStdHandle(STD_OUTPUT_HANDLE)) || missing(GetStdHandle(STD_ERROR_HANDLE)) {
             AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }

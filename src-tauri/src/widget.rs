@@ -25,7 +25,10 @@ const MARGIN: f64 = 16.0;
 /// How much of a remembered frame must fall on a screen for it to be kept there.
 const MIN_VISIBLE: f64 = 48.0;
 
-/// A rectangle in logical pixels (a window frame or a screen's work area).
+/// A rectangle in desktop coordinates (a window frame or a screen's work area): pixels on
+/// Windows, where screens of different scale sit side by side in pixels, logical points
+/// elsewhere (macOS: every screen shares one space of points). Dividing each screen's pixels by its own
+/// scale, as tao's "logical" does, overlaps or gaps screens of mixed scale on Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f64,
@@ -35,10 +38,31 @@ pub struct Rect {
 }
 
 impl Rect {
+    fn scaled(&self, k: f64) -> Rect {
+        Rect { x: self.x * k, y: self.y * k, width: self.width * k, height: self.height * k }
+    }
+
     fn overlap(&self, other: &Rect) -> (f64, f64) {
         let w = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
         let h = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
         (w.max(0.0), h.max(0.0))
+    }
+}
+
+/// A screen's work area in desktop coordinates, and how many desktop units one logical pixel
+/// is on it: its scale on Windows, where the desktop is in pixels, 1 elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub rect: Rect,
+    pub unit: f64,
+}
+
+/// Desktop units per logical pixel on a screen of this scale.
+fn unit(scale: f64) -> f64 {
+    if cfg!(windows) {
+        scale
+    } else {
+        1.0
     }
 }
 
@@ -48,14 +72,45 @@ impl Rect {
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub enabled: bool,
-    /// Where the user left it (logical pixels), if they ever moved or resized it.
+    /// The older format of the frame: each screen's pixels divided by its own scale. Read (see
+    /// `saved_frame`), no longer written.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<Rect>,
+    /// Where the user left it (desktop coordinates), if they ever moved or resized it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Rect>,
 }
 
 impl Settings {
     fn from_value(v: Option<serde_json::Value>) -> Settings {
         v.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
+}
+
+/// The area that shows most of `r` (at least `min` logical pixels each way), the earlier one
+/// (the primary screen first) on a tie.
+fn most_of<'a>(r: &Rect, areas: &'a [Area], to: impl Fn(&Area) -> Rect, min: f64) -> Option<&'a Area> {
+    areas
+        .iter()
+        .map(|a| (a, r.overlap(&to(a)), min * a.unit))
+        .filter(|(_, (w, h), m)| *w >= *m && *h >= *m)
+        .fold(None, |best: Option<(&Area, f64)>, (a, (w, h), _)| match best {
+            Some((_, b)) if b >= w * h => best,
+            _ => Some((a, w * h)),
+        })
+        .map(|(a, _)| a)
+}
+
+/// The remembered frame in desktop coordinates. One in the older format is taken to the screen
+/// whose old space shows most of it (on Windows those spaces overlap with mixed scales: the
+/// primary screen wins a tie) and scaled by that screen's unit; with no such screen it is kept
+/// as it is (macOS: the old format already was points) and placed as one whose screen is gone.
+pub fn saved_frame(settings: &Settings, areas: &[Area]) -> Option<Rect> {
+    settings.bounds.or_else(|| {
+        let old = settings.frame?;
+        let area = most_of(&old, areas, |a| a.rect.scaled(1.0 / a.unit), f64::MIN_POSITIVE);
+        Some(area.map_or(old, |a| old.scaled(a.unit)))
+    })
 }
 
 pub fn load(app: &AppHandle) -> Settings {
@@ -73,47 +128,60 @@ fn clamp(v: f64, lo: f64, hi: f64) -> f64 {
     v.max(lo).min(hi.max(lo))
 }
 
-/// Where the widget opens: the remembered frame on the screen that shows most of it, sized
-/// within the limits and moved fully inside that screen's work area; otherwise (never placed,
-/// or its screen is gone) the top right of the first area (the primary screen). No area known:
-/// the remembered frame as it is, or None (the system places it).
-pub fn placement(saved: Option<Rect>, areas: &[Rect]) -> Option<Rect> {
-    let size = |r: Option<Rect>| {
-        let (w, h) = r.map(|r| (r.width, r.height)).unwrap_or(DEFAULT_SIZE);
-        (clamp(w, MIN_SIZE.0, MAX_SIZE.0), clamp(h, MIN_SIZE.1, MAX_SIZE.1))
+/// Where the widget opens (desktop coordinates): the remembered frame on the screen that shows
+/// most of it, sized within the limits (in that screen's logical pixels) and moved fully inside
+/// its work area; otherwise (never placed, or its screen is gone) the top right of the first area
+/// (the primary screen). No area known: the remembered frame as it is, or None (the system
+/// places it).
+pub fn placement(saved: Option<Rect>, areas: &[Area]) -> Option<Rect> {
+    let size = |u: f64| {
+        let (w, h) = saved.map(|r| (r.width, r.height)).unwrap_or((DEFAULT_SIZE.0 * u, DEFAULT_SIZE.1 * u));
+        (clamp(w, MIN_SIZE.0 * u, MAX_SIZE.0 * u), clamp(h, MIN_SIZE.1 * u, MAX_SIZE.1 * u))
     };
-    let (w, h) = size(saved);
-    let on_screen = saved.and_then(|s| {
-        areas
-            .iter()
-            .map(|a| (a, s.overlap(a)))
-            .filter(|(_, (ow, oh))| *ow >= MIN_VISIBLE && *oh >= MIN_VISIBLE)
-            .max_by(|(_, x), (_, y)| (x.0 * x.1).total_cmp(&(y.0 * y.1)))
-            .map(|(a, _)| (*a, s))
-    });
-    let (area, x, y) = match (on_screen, areas.first()) {
-        (Some((a, s)), _) => (a, s.x, s.y),
-        (None, Some(a)) => (*a, a.x + a.width - w - MARGIN, a.y + MARGIN),
-        (None, None) => return saved.map(|s| Rect { x: s.x, y: s.y, width: w, height: h }),
+    let on_screen = saved.and_then(|s| most_of(&s, areas, |a| a.rect, MIN_VISIBLE).map(|a| (*a, s)));
+    let (area, x, y, (w, h)) = match (on_screen, areas.first()) {
+        (Some((a, s)), _) => (a.rect, s.x, s.y, size(a.unit)),
+        (None, Some(a)) => {
+            let (w, h) = size(a.unit);
+            (a.rect, a.rect.x + a.rect.width - w - MARGIN * a.unit, a.rect.y + MARGIN * a.unit, (w, h))
+        }
+        (None, None) => {
+            let (w, h) = size(1.0);
+            return saved.map(|s| Rect { x: s.x, y: s.y, width: w, height: h });
+        }
     };
     let (w, h) = (w.min(area.width), h.min(area.height));
     Some(Rect { x: clamp(x, area.x, area.x + area.width - w), y: clamp(y, area.y, area.y + area.height - h), width: w, height: h })
 }
 
-/// The screens' work areas in logical pixels, the primary one first.
-fn work_areas(app: &AppHandle) -> Vec<Rect> {
-    let logical = |m: &tauri::Monitor| {
+/// Pixels as tao reports them to desktop coordinates: on Windows they already are the
+/// desktop's; elsewhere (macOS, Linux) tao's pixels are logical points times the scale (of the
+/// screen, or of the window).
+fn desktop(v: f64, scale: f64) -> f64 {
+    if cfg!(windows) {
+        v
+    } else {
+        v / scale
+    }
+}
+
+/// The screens' work areas, the primary one first.
+fn work_areas(app: &AppHandle) -> Vec<Area> {
+    let area = |m: &tauri::Monitor| {
         let a = m.work_area();
         let s = m.scale_factor();
-        Rect {
-            x: f64::from(a.position.x) / s,
-            y: f64::from(a.position.y) / s,
-            width: f64::from(a.size.width) / s,
-            height: f64::from(a.size.height) / s,
+        Area {
+            rect: Rect {
+                x: desktop(f64::from(a.position.x), s),
+                y: desktop(f64::from(a.position.y), s),
+                width: desktop(f64::from(a.size.width), s),
+                height: desktop(f64::from(a.size.height), s),
+            },
+            unit: unit(s),
         }
     };
-    let primary = app.primary_monitor().ok().flatten().map(|m| logical(&m));
-    let others = app.available_monitors().unwrap_or_default().iter().map(logical).filter(|r| Some(*r) != primary).collect::<Vec<_>>();
+    let primary = app.primary_monitor().ok().flatten().map(|m| area(&m));
+    let others = app.available_monitors().unwrap_or_default().iter().map(area).filter(|a| Some(*a) != primary).collect::<Vec<_>>();
     primary.into_iter().chain(others).collect()
 }
 
@@ -139,10 +207,14 @@ pub enum Target {
     Passing,
 }
 
-fn create(app: &AppHandle, origin: &Url, frame: Option<Rect>) -> tauri::Result<WebviewWindow> {
+fn create(app: &AppHandle, origin: &Url, settings: &Settings) -> tauri::Result<WebviewWindow> {
     let url = origin.join("widget").map_err(tauri::Error::InvalidUrl)?;
-    let place = placement(frame, &work_areas(app));
-    let (w, h) = place.map(|r| (r.width, r.height)).unwrap_or(DEFAULT_SIZE);
+    let areas = work_areas(app);
+    let place = placement(saved_frame(settings, &areas), &areas);
+    // macOS/Linux: desktop coordinates are logical, the builder takes them as they are. Windows:
+    // pixels, the window is placed once built (still hidden), see below.
+    let mac = !cfg!(windows);
+    let (w, h) = place.filter(|_| mac).map(|r| (r.width, r.height)).unwrap_or(DEFAULT_SIZE);
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
         .title("inkledger")
         .inner_size(w, h)
@@ -157,14 +229,44 @@ fn create(app: &AppHandle, origin: &Url, frame: Option<Rect>) -> tauri::Result<W
         .focused(false)
         // Hidden until the page has something to show (widget_show / widget_attention).
         .visible(false)
-        // A click on it while another app is in front acts at once (answer an alert).
+        // A click on it while another app is in front acts at once (answer an alert). macOS
+        // only, like visible_on_all_workspaces: on Windows any click on it acts at once anyway.
         .accept_first_mouse(true)
         .disable_drag_drop_handler();
+    // Windows: no maximize (double click on the drag region, snap): a maximize would go through
+    // tao's window flags, which take the natively shown widget for hidden (see `native`).
+    #[cfg(windows)]
+    let builder = builder.maximizable(false);
     let builder = match place {
-        Some(r) => builder.position(r.x, r.y),
-        None => builder,
+        Some(r) if mac => builder.position(r.x, r.y),
+        _ => builder,
     };
-    builder.build()
+    let window = builder.build()?;
+    if let (Some(r), false) = (place, mac) {
+        // Position first: a move onto a screen of another scale resizes the window (DPI change),
+        // the size after it is then exact; the position again in case that resize moved it.
+        // Outer position and inner size, as `remember_frame` reads them: with the undecorated
+        // shadow on Windows tao counts its hidden borders both ways, so the frame doesn't drift.
+        let at = tauri::PhysicalPosition::new(r.x.round() as i32, r.y.round() as i32);
+        let _ = window.set_position(at);
+        let _ = window.set_size(tauri::PhysicalSize::new(r.width.round() as u32, r.height.round() as u32));
+        let _ = window.set_position(at);
+    }
+    #[cfg(windows)]
+    {
+        // ⌘W/Alt+F4 only hides it (lib.rs prevents the close; its window.hide() is tao's and a
+        // no-op on the natively shown widget).
+        let app = app.clone();
+        window.on_window_event(move |e| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                if let Some(w) = widget(&app) {
+                    let _ = hide_quietly(&w);
+                }
+            }
+        });
+    }
+    Ok(window)
 }
 
 /// Brings the widget to the reconciled state: on/off, and on the main window's server. Off
@@ -189,13 +291,13 @@ fn sync(app: &AppHandle) {
                 Some(_) if same => {}
                 // Another profile: the same window on the new server, hidden until its page decides.
                 Some(w) => {
-                    let _ = w.hide();
+                    let _ = hide_quietly(&w);
                     match origin.join("widget") {
                         Ok(url) if w.navigate(url.clone()).is_ok() => set_origin(Some(key)),
                         _ => set_origin(None),
                     }
                 }
-                None => match create(app, &origin, settings.frame) {
+                None => match create(app, &origin, &settings) {
                     Ok(_) => set_origin(Some(key)),
                     Err(e) => eprintln!("[widget] not created: {e}"),
                 },
@@ -227,22 +329,24 @@ pub fn toggle(app: &AppHandle) {
     }
 }
 
-/// Moved or resized by the user: remembered in logical pixels for the next start.
+/// Moved or resized by the user: remembered in desktop coordinates for the next start (outer
+/// position, inner size). `is_visible` is the system's (IsWindowVisible on Windows), right for
+/// the natively shown widget too.
 pub fn remember_frame(window: &tauri::Window) {
     let (Ok(pos), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else { return };
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return;
     }
     let frame = Rect {
-        x: f64::from(pos.x) / scale,
-        y: f64::from(pos.y) / scale,
-        width: f64::from(size.width) / scale,
-        height: f64::from(size.height) / scale,
+        x: desktop(f64::from(pos.x), scale),
+        y: desktop(f64::from(pos.y), scale),
+        width: desktop(f64::from(size.width), scale),
+        height: desktop(f64::from(size.height), scale),
     };
     let app = window.app_handle();
     let settings = load(app);
-    if settings.frame != Some(frame) {
-        let _ = save(app, &Settings { frame: Some(frame), ..settings });
+    if settings.bounds != Some(frame) || settings.frame.is_some() {
+        let _ = save(app, &Settings { bounds: Some(frame), frame: None, ..settings });
     }
 }
 
@@ -253,8 +357,9 @@ pub fn forget_window() {
 
 /// Shows the widget in front of every window, other apps' too (it floats), without taking the
 /// keyboard: made unable to become the key window just for the show (macOS orders it front
-/// without making it key, Windows shows it without activating it), then able again, so a click
-/// on it focuses it as usual.
+/// without making it key), then able again, so a click on it focuses it as usual. Windows: see
+/// `native`.
+#[cfg(not(windows))]
 fn show_quietly(w: &WebviewWindow) -> Result<(), String> {
     if w.is_focused().unwrap_or(false) {
         return w.show().map_err(fault);
@@ -263,6 +368,47 @@ fn show_quietly(w: &WebviewWindow) -> Result<(), String> {
     let shown = w.show().map_err(fault);
     let _ = w.set_focusable(true);
     shown
+}
+
+#[cfg(not(windows))]
+fn hide_quietly(w: &WebviewWindow) -> Result<(), String> {
+    w.hide().map_err(fault)
+}
+
+#[cfg(windows)]
+use native::{hide_quietly, show_quietly};
+
+/// Windows: shown and hidden by the system's calls, never by tao's. tao's show is ShowWindow
+/// (SW_SHOW), which activates the window (only the window's creation shows it without, and that
+/// marker is cleared once built), and every later change of its flags on a visible window shows
+/// it again the same way: so a focusable toggle around the show would take the keyboard. tao
+/// keeps believing the widget hidden: nothing may change its flags afterwards (no
+/// set_focusable, set_always_on_top, maximize), or tao hides it (SW_HIDE). Async variants: the
+/// reconcile runs off the window's thread.
+#[cfg(windows)]
+mod native {
+    use super::{fault, WebviewWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, ShowWindowAsync, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+    };
+
+    /// On top of the topmost band, shown, not activated (a click on it activates it as usual).
+    pub fn show_quietly(w: &WebviewWindow) -> Result<(), String> {
+        let hwnd = w.hwnd().map_err(fault)?.0;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+        // SAFETY: a live window handle of this process; the call only reads its arguments.
+        if unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags) } == 0 {
+            return Err(fault(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    pub fn hide_quietly(w: &WebviewWindow) -> Result<(), String> {
+        let hwnd = w.hwnd().map_err(fault)?.0;
+        // SAFETY: as above. The result is the previous visibility, not an error.
+        unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+        Ok(())
+    }
 }
 
 fn widget(app: &AppHandle) -> Option<WebviewWindow> {
@@ -300,7 +446,10 @@ pub fn widget_attention(app: AppHandle, webview: tauri::Webview) -> Result<(), S
     crate::ensure_trusted(&app, &webview)?;
     let Some(w) = widget(&app) else { return Ok(()) };
     show_quietly(&w)?;
-    w.set_always_on_top(true).map_err(fault)
+    // Windows: show_quietly already put it on top; tao's call must not touch its flags.
+    #[cfg(not(windows))]
+    w.set_always_on_top(true).map_err(fault)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -316,17 +465,22 @@ pub fn widget_show(app: AppHandle, webview: tauri::Webview) -> Result<(), String
 pub fn widget_hide(app: AppHandle, webview: tauri::Webview) -> Result<(), String> {
     crate::ensure_trusted(&app, &webview)?;
     match widget(&app) {
-        Some(w) => w.hide().map_err(fault),
+        Some(w) => hide_quietly(&w),
         None => Ok(()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{placement, Rect, Settings, DEFAULT_SIZE, MARGIN, MAX_SIZE, MIN_SIZE};
+    use super::{placement, saved_frame, Area, Rect, Settings, DEFAULT_SIZE, MARGIN, MAX_SIZE, MIN_SIZE};
 
     fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
         Rect { x, y, width, height }
+    }
+
+    /// Screens of scale 1 (or macOS, where the desktop is in points).
+    fn one(rects: &[Rect]) -> Vec<Area> {
+        rects.iter().map(|&rect| Area { rect, unit: 1.0 }).collect()
     }
 
     #[test]
@@ -334,7 +488,7 @@ mod tests {
         assert_eq!(Settings::from_value(None), Settings::default());
         assert!(!Settings::default().enabled, "off until the user turns it on");
         let s = Settings::from_value(Some(serde_json::json!({ "enabled": true })));
-        assert_eq!(s, Settings { enabled: true, frame: None });
+        assert_eq!(s, Settings { enabled: true, ..Settings::default() });
         let s = Settings::from_value(Some(serde_json::json!({
             "enabled": false, "frame": { "x": 10.0, "y": 20.0, "width": 340.0, "height": 440.0 }, "later": 1
         })));
@@ -342,17 +496,18 @@ mod tests {
         // Damaged: read as never set, not an error.
         assert_eq!(Settings::from_value(Some(serde_json::json!("on"))), Settings::default());
         assert_eq!(Settings::from_value(Some(serde_json::json!({ "enabled": "yes" }))), Settings::default());
-        // Round trip, camelCase.
-        let s = Settings { enabled: true, frame: Some(r(1.0, 2.0, 3.0, 4.0)) };
+        // Round trip, camelCase; the older frame is not written again.
+        let s = Settings { enabled: true, frame: None, bounds: Some(r(1.0, 2.0, 3.0, 4.0)) };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["enabled"], true);
+        assert!(v.get("frame").is_none());
         assert_eq!(Settings::from_value(Some(v)), s);
     }
 
     #[test]
     fn first_placement_is_the_primary_screens_top_right() {
         let screens = [r(0.0, 25.0, 1440.0, 875.0), r(1440.0, 0.0, 1920.0, 1080.0)];
-        let p = placement(None, &screens).unwrap();
+        let p = placement(None, &one(&screens)).unwrap();
         assert_eq!(p, r(1440.0 - DEFAULT_SIZE.0 - MARGIN, 25.0 + MARGIN, DEFAULT_SIZE.0, DEFAULT_SIZE.1));
         assert_eq!(placement(None, &[]), None, "no screen known: the system places it");
     }
@@ -361,45 +516,101 @@ mod tests {
     fn a_remembered_frame_stays_where_it_was() {
         let screens = [r(0.0, 25.0, 1440.0, 875.0), r(1440.0, 0.0, 1920.0, 1080.0)];
         let on_second = r(2000.0, 300.0, 360.0, 500.0);
-        assert_eq!(placement(Some(on_second), &screens), Some(on_second));
+        assert_eq!(placement(Some(on_second), &one(&screens)), Some(on_second));
     }
 
     #[test]
     fn a_frame_half_off_screen_is_moved_inside() {
         let screen = [r(0.0, 25.0, 1440.0, 875.0)];
-        assert_eq!(placement(Some(r(1300.0, 800.0, 340.0, 440.0)), &screen), Some(r(1100.0, 460.0, 340.0, 440.0)));
-        assert_eq!(placement(Some(r(-200.0, 0.0, 340.0, 440.0)), &screen), Some(r(0.0, 25.0, 340.0, 440.0)));
+        assert_eq!(placement(Some(r(1300.0, 800.0, 340.0, 440.0)), &one(&screen)), Some(r(1100.0, 460.0, 340.0, 440.0)));
+        assert_eq!(placement(Some(r(-200.0, 0.0, 340.0, 440.0)), &one(&screen)), Some(r(0.0, 25.0, 340.0, 440.0)));
         // Across two screens: kept on the one showing most of it.
         let two = [r(0.0, 0.0, 1000.0, 800.0), r(1000.0, 0.0, 1000.0, 800.0)];
-        assert_eq!(placement(Some(r(900.0, 100.0, 340.0, 440.0)), &two), Some(r(1000.0, 100.0, 340.0, 440.0)));
+        assert_eq!(placement(Some(r(900.0, 100.0, 340.0, 440.0)), &one(&two)), Some(r(1000.0, 100.0, 340.0, 440.0)));
     }
 
     #[test]
     fn a_frame_on_a_screen_now_gone_goes_back_to_the_primary() {
         let laptop = [r(0.0, 25.0, 1440.0, 875.0)];
         let was_on_external = r(2500.0, 200.0, 340.0, 440.0);
-        let p = placement(Some(was_on_external), &laptop).unwrap();
+        let p = placement(Some(was_on_external), &one(&laptop)).unwrap();
         assert_eq!(p, r(1440.0 - 340.0 - MARGIN, 25.0 + MARGIN, 340.0, 440.0));
         // A sliver on screen (under the minimum) counts as gone.
         let sliver = r(1420.0, 100.0, 340.0, 440.0);
-        assert_eq!(placement(Some(sliver), &laptop).unwrap().x, 1440.0 - 340.0 - MARGIN);
+        assert_eq!(placement(Some(sliver), &one(&laptop)).unwrap().x, 1440.0 - 340.0 - MARGIN);
     }
 
     #[test]
     fn the_size_stays_within_limits_and_the_screen() {
         let screen = [r(0.0, 0.0, 1440.0, 900.0)];
-        let tiny = placement(Some(r(100.0, 100.0, 50.0, 50.0)), &screen).unwrap();
+        let tiny = placement(Some(r(100.0, 100.0, 50.0, 50.0)), &one(&screen)).unwrap();
         assert_eq!((tiny.width, tiny.height), MIN_SIZE);
-        let huge = placement(Some(r(100.0, 100.0, 5000.0, 5000.0)), &screen).unwrap();
+        let huge = placement(Some(r(100.0, 100.0, 5000.0, 5000.0)), &one(&screen)).unwrap();
         assert_eq!((huge.width, huge.height), (MAX_SIZE.0, MAX_SIZE.1.min(900.0)));
         assert_eq!(huge.y, 0.0, "moved up to fit");
         let small_screen = [r(0.0, 0.0, 800.0, 200.0)];
-        let p = placement(Some(r(10.0, 10.0, 340.0, 440.0)), &small_screen).unwrap();
+        let p = placement(Some(r(10.0, 10.0, 340.0, 440.0)), &one(&small_screen)).unwrap();
         assert_eq!((p.width, p.height, p.y), (340.0, 200.0, 0.0));
     }
 
     #[test]
     fn without_screens_the_frame_is_kept_but_sized_within_limits() {
         assert_eq!(placement(Some(r(5.0, 6.0, 100.0, 2000.0)), &[]), Some(r(5.0, 6.0, MIN_SIZE.0, MAX_SIZE.1)));
+    }
+    /// Windows, mixed scales: the 1x primary (1920×1040 work area) and a 2x screen on its right
+    /// (3840×2080 pixels), side by side in pixels.
+    fn mixed() -> Vec<Area> {
+        vec![Area { rect: r(0.0, 0.0, 1920.0, 1040.0), unit: 1.0 }, Area { rect: r(1920.0, 0.0, 3840.0, 2080.0), unit: 2.0 }]
+    }
+
+    #[test]
+    fn mixed_scales_keep_and_clamp_the_frame_in_pixels() {
+        let areas = mixed();
+        // Left on the 2x screen: reopens there, as it was.
+        let on_second = r(4000.0, 600.0, 680.0, 880.0);
+        assert_eq!(placement(Some(on_second), &areas), Some(on_second));
+        // Limits in that screen's logical pixels: 300×220 is 600×440 there.
+        let small = placement(Some(r(4000.0, 600.0, 400.0, 300.0)), &areas).unwrap();
+        assert_eq!((small.width, small.height), (MIN_SIZE.0 * 2.0, MIN_SIZE.1 * 2.0));
+        // Across the edge, mostly on the 2x screen: moved fully onto it, in pixels.
+        assert_eq!(placement(Some(r(1800.0, 100.0, 680.0, 880.0)), &areas), Some(r(1920.0, 100.0, 680.0, 880.0)));
+        // Mostly on the 1x primary: moved inside it, the size kept within its limits.
+        assert_eq!(placement(Some(r(1700.0, 100.0, 340.0, 440.0)), &areas), Some(r(1580.0, 100.0, 340.0, 440.0)));
+        // Off the right edge of the 2x screen: moved back inside it, not onto the primary.
+        assert_eq!(placement(Some(r(5500.0, 1900.0, 680.0, 880.0)), &areas), Some(r(5080.0, 1200.0, 680.0, 880.0)));
+        // The minimum visible part counts in the screen's logical pixels: 60 px is 30 there, a
+        // sliver: back to the primary's top right, sized within its limits.
+        let sliver = r(5700.0, 100.0, 680.0, 880.0);
+        assert_eq!(placement(Some(sliver), &areas), Some(r(1920.0 - MAX_SIZE.0 - MARGIN, MARGIN, MAX_SIZE.0, 880.0)));
+    }
+
+    #[test]
+    fn first_placement_on_a_scaled_primary_is_in_its_pixels() {
+        let areas = [Area { rect: r(0.0, 0.0, 3840.0, 2080.0), unit: 2.0 }];
+        let p = placement(None, &areas).unwrap();
+        assert_eq!(p, r(3840.0 - DEFAULT_SIZE.0 * 2.0 - MARGIN * 2.0, MARGIN * 2.0, DEFAULT_SIZE.0 * 2.0, DEFAULT_SIZE.1 * 2.0));
+    }
+
+    #[test]
+    fn an_older_frame_is_read_into_desktop_coordinates() {
+        let areas = mixed();
+        // The 2x screen's old space was (960, 0, 1920, 1040): a frame left on its right half
+        // (only there) is that screen's pixels times 2.
+        let old = Settings { enabled: true, frame: Some(r(2400.0, 300.0, 340.0, 440.0)), bounds: None };
+        assert_eq!(saved_frame(&old, &areas), Some(r(4800.0, 600.0, 680.0, 880.0)));
+        // Where the old spaces overlap the primary wins (unit 1: unchanged).
+        let both = Settings { frame: Some(r(1000.0, 100.0, 340.0, 440.0)), ..old.clone() };
+        assert_eq!(saved_frame(&both, &areas), Some(r(1000.0, 100.0, 340.0, 440.0)));
+        // On no screen: kept, placement then treats its screen as gone.
+        let gone = Settings { frame: Some(r(9000.0, 0.0, 340.0, 440.0)), ..old.clone() };
+        assert_eq!(saved_frame(&gone, &areas), Some(r(9000.0, 0.0, 340.0, 440.0)));
+        // The new format wins over the old one; none at all reads as never placed.
+        let new = Settings { bounds: Some(r(1.0, 2.0, 600.0, 500.0)), ..old.clone() };
+        assert_eq!(saved_frame(&new, &areas), Some(r(1.0, 2.0, 600.0, 500.0)));
+        assert_eq!(saved_frame(&Settings::default(), &areas), None);
+        // macOS-like (every unit 1): the old frame already was desktop coordinates.
+        let mac = one(&[r(0.0, 25.0, 1440.0, 875.0)]);
+        let f = Settings { frame: Some(r(100.0, 100.0, 340.0, 440.0)), ..old };
+        assert_eq!(saved_frame(&f, &mac), Some(r(100.0, 100.0, 340.0, 440.0)));
     }
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::i18n::tr;
@@ -51,6 +51,11 @@ struct Inner {
     at: Option<Instant>,
     /// The list the CURRENT menu was built from: a click resolves against what the user saw.
     menu: Vec<TrayLine>,
+    /// The generation of the CURRENT menu; per-timer ids carry it, so a click in a popup that was
+    /// open while the menu was replaced (Windows keeps it) is ignored.
+    menu_gen: u64,
+    /// The last generation handed out: one per menu built, never reused.
+    gen_seq: u64,
 }
 
 #[derive(Default)]
@@ -75,6 +80,17 @@ fn title(lines: &[TrayLine], since_report: Duration) -> Option<String> {
     Some(s)
 }
 
+/// The hover text. Off macOS the title is not drawn (Windows has no text beside tray icons), so the
+/// clock and the +N go here: "inkledger — KEY 1:05 +1".
+fn tooltip(lines: &[TrayLine], since_report: Duration, with_clock: bool) -> String {
+    let Some(first) = lines.first() else { return "inkledger".into() };
+    let key: String = first.issue_key.chars().take(40).collect();
+    match title(lines, since_report).filter(|_| with_clock) {
+        Some(t) => format!("inkledger — {key} {t}"),
+        None => format!("inkledger — {key}"),
+    }
+}
+
 /// "KEY · label" or "KEY". Both cut: a page's text, shown in a native menu.
 fn describe(l: &TrayLine) -> String {
     let key: String = l.issue_key.chars().take(40).collect();
@@ -84,7 +100,7 @@ fn describe(l: &TrayLine) -> String {
     }
 }
 
-fn menu(app: &AppHandle, lines: &[TrayLine]) -> tauri::Result<Menu<tauri::Wry>> {
+fn menu(app: &AppHandle, lines: &[TrayLine], gen: u64) -> tauri::Result<Menu<tauri::Wry>> {
     let status = lines.first().map(describe).unwrap_or_else(|| tr("tray.none").into());
     let has = !lines.is_empty();
     let running = lines.first().is_some_and(|l| l.running);
@@ -100,9 +116,9 @@ fn menu(app: &AppHandle, lines: &[TrayLine]) -> tauri::Result<Menu<tauri::Wry>> 
     menu.append(&MenuItem::with_id(app, "tray-stop", tr("tray.stop"), has, None::<&str>)?)?;
     if lines.len() >= 2 {
         for (n, l) in lines.iter().enumerate().filter(|(_, l)| l.running) {
-            let pause = MenuItem::with_id(app, format!("tray-timer-{n}-pause"), tr("tray.pause"), true, None::<&str>)?;
-            let stop = MenuItem::with_id(app, format!("tray-timer-{n}-stop"), tr("tray.stop"), true, None::<&str>)?;
-            menu.append(&Submenu::with_id_and_items(app, format!("tray-timer-{n}"), describe(l), true, &[&pause, &stop])?)?;
+            let pause = MenuItem::with_id(app, format!("tray-timer-{gen}-{n}-pause"), tr("tray.pause"), true, None::<&str>)?;
+            let stop = MenuItem::with_id(app, format!("tray-timer-{gen}-{n}-stop"), tr("tray.stop"), true, None::<&str>)?;
+            menu.append(&Submenu::with_id_and_items(app, format!("tray-timer-{gen}-{n}"), describe(l), true, &[&pause, &stop])?)?;
         }
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -119,20 +135,24 @@ fn menu(app: &AppHandle, lines: &[TrayLine]) -> tauri::Result<Menu<tauri::Wry>> 
 fn refresh(app: &AppHandle, rebuild_menu: bool) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let state = app.state::<TrayState>();
-    let (lines, since) = match state.0.lock() {
-        Ok(g) => (g.lines.clone(), g.at.map(|a| a.elapsed()).unwrap_or_default()),
-        Err(_) => (Vec::new(), Duration::ZERO),
+    let (lines, since, gen) = match state.0.lock() {
+        Ok(mut g) => {
+            if rebuild_menu {
+                g.gen_seq += 1;
+            }
+            (g.lines.clone(), g.at.map(|a| a.elapsed()).unwrap_or_default(), g.gen_seq)
+        }
+        Err(_) => (Vec::new(), Duration::ZERO, 0),
     };
     let _ = tray.set_title(title(&lines, since));
-    let _ = tray.set_tooltip(Some(match lines.first() {
-        Some(l) => format!("inkledger — {}", l.issue_key.chars().take(40).collect::<String>()),
-        None => "inkledger".into(),
-    }));
+    let _ = tray.set_tooltip(Some(tooltip(&lines, since, cfg!(not(target_os = "macos")))));
     if rebuild_menu {
-        if let Ok(m) = menu(app, &lines) {
+        if let Ok(m) = menu(app, &lines, gen) {
             let _ = tray.set_menu(Some(m));
+            // Until both are stored, a click on the new menu finds an older generation and is ignored.
             if let Ok(mut g) = state.0.lock() {
                 g.menu = lines;
+                g.menu_gen = gen;
             }
         }
     }
@@ -172,15 +192,27 @@ impl TimerAction {
     }
 }
 
-/// `timer-<n>-pause|stop` (after the "tray-" strip): the timer's index in the menu's list.
-fn timer_item(id: &str) -> Option<(usize, TimerAction)> {
-    let (n, action) = id.strip_prefix("timer-")?.split_once('-')?;
+/// `timer-<gen>-<n>-pause|stop` (after the "tray-" strip): the menu's generation and the timer's
+/// index in that menu's list.
+fn timer_item(id: &str) -> Option<(u64, usize, TimerAction)> {
+    let (gen, rest) = id.strip_prefix("timer-")?.split_once('-')?;
+    let (n, action) = rest.split_once('-')?;
     let action = match action {
         "pause" => TimerAction::Pause,
         "stop" => TimerAction::Stop,
         _ => return None,
     };
-    Some((n.parse().ok()?, action))
+    Some((gen.parse().ok()?, n.parse().ok()?, action))
+}
+
+/// The timer a per-timer item names, if it comes from the current menu (`gen`): an item of a
+/// replaced menu may point at another timer by now, so it does nothing.
+fn resolve_timer(menu: &[TrayLine], gen: u64, id: &str) -> Option<(TrayLine, TimerAction)> {
+    let (item_gen, n, action) = timer_item(id)?;
+    if item_gen != gen {
+        return None;
+    }
+    Some((menu.get(n)?.clone(), action))
 }
 
 /// What a per-timer item tells the page.
@@ -194,9 +226,8 @@ struct TimerCommand {
 
 /// A per-timer item: resolved against the list the menu was built from, not a newer push.
 fn timer_command(app: &AppHandle, id: &str) {
-    let Some((n, action)) = timer_item(id) else { return };
-    let line = app.state::<TrayState>().0.lock().ok().and_then(|g| g.menu.get(n).cloned());
-    let Some(line) = line else { return };
+    let resolved = app.state::<TrayState>().0.lock().ok().and_then(|g| resolve_timer(&g.menu, g.menu_gen, id));
+    let Some((line, action)) = resolved else { return };
     if action == TimerAction::Stop {
         show_main(app);
     }
@@ -211,7 +242,7 @@ enum Choice<'a> {
     Quit,
     /// toggle, stop, quick-start: for the page.
     Command(&'a str),
-    /// timer-<n>-pause|stop.
+    /// timer-<gen>-<n>-pause|stop.
     Timer(&'a str),
     /// The "Floating widget" check item.
     Widget,
@@ -267,14 +298,30 @@ pub fn set_tray_timers(app: AppHandle, state: State<TrayState>, timers: Vec<Tray
     store(&app, &state, timers);
 }
 
+/// macOS tints the black template glyph to the menu bar. Elsewhere a template is not a thing and the
+/// glyph would be near-invisible on a dark taskbar: the app's own icon (the glyph on its light tile).
+#[cfg(target_os = "macos")]
+const TRAY_ICON: &[u8] = include_bytes!("../icons/tray.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON: &[u8] = include_bytes!("../icons/32x32.png");
+
 pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
-    let icon = Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+    let icon = Image::from_bytes(TRAY_ICON)?;
     let tray = TrayIconBuilder::with_id("main")
         .icon(icon)
-        .icon_as_template(true)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("inkledger")
-        .menu(&menu(app, &[])?)
-        .show_menu_on_left_click(true)
+        .menu(&menu(app, &[], 0)?)
+        // Windows users expect a left click to open the window, the menu on the right click.
+        .show_menu_on_left_click(!cfg!(windows))
+        .on_tray_icon_event(|tray, event| {
+            // Click comes for the press and the release: the release only, or it shows twice.
+            if cfg!(windows) {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    show_main(tray.app_handle());
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             // Only this menu's items: app-menu events may reach here too.
             let Some(id) = event.id().as_ref().strip_prefix("tray-") else { return };
@@ -301,7 +348,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
 
 #[cfg(test)]
 mod tests {
-    use super::{choice, clock, menu_changed, timer_item, title, Choice, TimerAction, TrayLine};
+    use super::{choice, clock, menu_changed, resolve_timer, timer_item, title, tooltip, Choice, TimerAction, TrayLine};
     use std::time::Duration;
 
     fn line(key: &str, running: bool, elapsed: f64) -> TrayLine {
@@ -360,7 +407,7 @@ mod tests {
         assert_eq!(choice("toggle"), Choice::Command("toggle"));
         assert_eq!(choice("quick-start"), Choice::Command("quick-start"));
         assert_eq!(choice("widget"), Choice::Widget);
-        assert_eq!(choice("timer-2-stop"), Choice::Timer("timer-2-stop"));
+        assert_eq!(choice("timer-3-2-stop"), Choice::Timer("timer-3-2-stop"));
         // The Server submenu's items are not taken by any other branch.
         assert_eq!(choice("profile:http://localhost:3000"), Choice::Server("profile:http://localhost:3000"));
         assert_eq!(choice("change-server"), Choice::Server("change-server"));
@@ -369,11 +416,42 @@ mod tests {
 
     #[test]
     fn timer_items_parse() {
-        assert_eq!(timer_item("timer-0-pause"), Some((0, TimerAction::Pause)));
-        assert_eq!(timer_item("timer-12-stop"), Some((12, TimerAction::Stop)));
-        for bad in ["timer-x-stop", "timer-1-resume", "timer-1", "timer--stop", "timer-1-pause-x", "toggle", "timer-"] {
+        assert_eq!(timer_item("timer-0-0-pause"), Some((0, 0, TimerAction::Pause)));
+        assert_eq!(timer_item("timer-7-12-stop"), Some((7, 12, TimerAction::Stop)));
+        for bad in [
+            "timer-1-x-stop",
+            "timer-x-1-stop",
+            "timer-1-1-resume",
+            "timer-1-1",
+            "timer-1-stop",
+            "timer-1--stop",
+            "timer-1-1-pause-x",
+            "toggle",
+            "timer-",
+        ] {
             assert_eq!(timer_item(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_click_in_a_replaced_menu_does_nothing() {
+        let menu = [line("A", true, 0.0), line("B", true, 0.0)];
+        let (l, action) = resolve_timer(&menu, 4, "timer-4-1-stop").unwrap();
+        assert_eq!((l.issue_key.as_str(), action), ("B", TimerAction::Stop));
+        assert_eq!(resolve_timer(&menu, 4, "timer-3-1-stop"), None, "older menu");
+        assert_eq!(resolve_timer(&menu, 4, "timer-5-1-stop"), None, "menu not stored yet");
+        assert_eq!(resolve_timer(&menu, 4, "timer-4-2-pause"), None, "out of range");
+    }
+
+    #[test]
+    fn the_tooltip_carries_the_clock_where_no_title_shows() {
+        let z = Duration::ZERO;
+        assert_eq!(tooltip(&[], z, true), "inkledger");
+        let l = [line("APP-1", true, 3_900.0), line("APP-2", true, 0.0)];
+        assert_eq!(tooltip(&l, z, true), "inkledger — APP-1 1:05 +1");
+        assert_eq!(tooltip(&l, z, false), "inkledger — APP-1");
+        let long = [line(&"K".repeat(200), false, 0.0)];
+        assert!(tooltip(&long, z, true).encode_utf16().count() < 128, "Windows keeps 128 UTF-16 units");
     }
 
     #[test]
