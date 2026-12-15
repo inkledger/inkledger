@@ -497,7 +497,9 @@ fn tools() -> Value {
                     "author": { "type": "integer" },
                     "status": { "type": "string", "enum": ["pending", "approved", "done", "superseded"] },
                     "tag": { "type": "string" },
-                    "cursor": { "type": "string" }
+                    "cursor": { "type": "string" },
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["plan", "resolution", "assessment"] }, "description": "Which kinds to read: plans and resolutions when not given; add assessment to read assessments (triage verdicts written in a batch)." },
+                    "batch": { "type": "string", "description": "Only the assessments of this batch (with kinds including assessment)." }
                 },
                 "additionalProperties": false
             },
@@ -506,7 +508,7 @@ fn tools() -> Value {
         {
             "name": "get_work_issue",
             "description": format!("An issue's work in inkledger: what the team knows of it (description, related issues, verified), its plans and resolutions with their text, links, status and questions (each with its id, text, who asked, and the answer or null while open; openQuestions counts the open ones), oldest first, and where it stands (none, inProgress, resolved, reopened). Session fields are shown to their author only. {DATA_NOTE}"),
-            "inputSchema": { "type": "object", "properties": { "account": account, "key": key, "connectionId": connection }, "required": ["key"], "additionalProperties": false },
+            "inputSchema": { "type": "object", "properties": { "account": account, "key": key, "connectionId": connection, "kinds": { "type": "array", "items": { "type": "string", "enum": ["plan", "resolution", "assessment"] }, "description": "Which kinds to read: plans and resolutions when not given; add assessment to read assessments (triage verdicts written in a batch)." } }, "required": ["key"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
         {
@@ -613,6 +615,36 @@ fn tools() -> Value {
                 "additionalProperties": false
             },
             "annotations": writes(true, false)
+        },
+        {
+            "name": "save_assessment",
+            "description": format!("Saves the user's assessment of an issue in a batch (a triage of many issues at once): verdict (resolved, partial, notResolved, needsInfo), evidence (what it rests on: commits, code read, tests), next (what is left), situation (what it calls for on the tracker, as preview_advance names them) and comment (the comment proposed for the tracker, in its language: nothing is written there by this). One per issue for each batch: saved again, it is rewritten. It never changes where the issue's plans stand. Shown to the team in inkledger's Work area (By batch). {WRITE_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "key": key,
+                    "connectionId": connection,
+                    "batch": { "type": "string", "description": "The batch's name, the same for every issue of the triage (e.g. \"Triage clothing 2026-12-15\")." },
+                    "sections": {
+                        "type": "object",
+                        "properties": {
+                            "verdict": { "type": "string", "enum": ["resolved", "partial", "notResolved", "needsInfo"] },
+                            "evidence": { "type": "string" },
+                            "next": { "type": "string" },
+                            "situation": { "type": "string", "enum": ["started", "needsInfo", "fixCommitted", "fixPushed", "inTest", "verified", "reopened", "wontFix"] },
+                            "comment": { "type": "string" }
+                        },
+                        "required": ["verdict"],
+                        "additionalProperties": false
+                    },
+                    "topic": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["key", "batch", "sections"],
+                "additionalProperties": false
+            },
+            "annotations": writes(false, true)
         },
         {
             "name": "set_issue_info",
@@ -912,7 +944,16 @@ fn issue_query(args: &Value) -> Result<Vec<(&'static str, String)>, String> {
     if let Some(c) = args.get("connectionId").and_then(Value::as_u64) {
         q.push(("connectionId", c.to_string()));
     }
+    if let Some(k) = kinds_of(args) {
+        q.push(("kinds", k));
+    }
     Ok(q)
+}
+
+/// The kinds asked (an array of names) as the query's comma list, when given.
+fn kinds_of(args: &Value) -> Option<String> {
+    let kinds: Vec<&str> = args.get("kinds")?.as_array()?.iter().filter_map(Value::as_str).collect();
+    (!kinds.is_empty()).then(|| kinds.join(","))
 }
 
 /// A write to the linked server `account` names, its answer with the server it went to.
@@ -992,10 +1033,13 @@ async fn call(name: &str, args: &Value) -> Said {
                 if let Some(a) = args.get("author").and_then(Value::as_u64) {
                     q.push(("author", a.to_string()));
                 }
-                for k in ["status", "tag", "cursor"] {
+                for k in ["status", "tag", "cursor", "batch"] {
                     if let Some(v) = s(k) {
                         q.push((k, v.to_string()));
                     }
+                }
+                if let Some(k) = kinds_of(args) {
+                    q.push(("kinds", k));
                 }
                 ask(l, "work/list", &q).await.map(|v| json!({ "account": l.origin, "result": v }))
             }
@@ -1006,6 +1050,7 @@ async fn call(name: &str, args: &Value) -> Said {
         },
         "save_plan" => write(Method::POST, "work/plan".into(), body_of(args, &[])).await,
         "save_resolution" => write(Method::POST, "work/resolution".into(), resolution_body(args)).await,
+        "save_assessment" => write(Method::POST, "work/assessment".into(), body_of(args, &[])).await,
         "remove_work" => match work_id(args) {
             Err(e) => Err(e),
             Ok(id) => write(Method::DELETE, format!("work/{id}"), json!({})).await,
@@ -1222,6 +1267,7 @@ mod tests {
                 "update_work",
                 "answer_question",
                 "save_resolution",
+                "save_assessment",
                 "set_issue_info",
                 "remove_work",
                 "list_transitions",

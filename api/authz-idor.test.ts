@@ -195,6 +195,9 @@ const SKIPS: Record<string, string> = {
   "work.tags.add teamId": "a team is the server's; adding a tag takes membership of it (api/work/router.test.ts)",
   "work.savePlan sourceId": "the client's own name for the plan's source, compared with the caller's own plans only",
   "work.savePlan session.id": "the caller's own Claude Code session, kept on their row and shown to them only",
+  "work.saveAssessment batch": "a batch's name the caller types: compared with the caller's own assessments only",
+  "work.saveAssessment session.id": "the caller's own Claude Code session, kept on their row and shown to them only",
+  "work.list batch": "a batch's name, a filter over the rows the caller already sees (visibleTo)",
   "work.import items": "plans and resolutions the caller writes on an issue they hold, matched among their own rows only (api/work/import.test.ts)",
   "work.import items[].session.id": "the caller's own Claude Code session, kept on their row and shown to them only",
   "work.import items[].session.sourceId": "the client's own name for the item's source, kept on the caller's row and shown to them only",
@@ -498,6 +501,7 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["work.answers", (c, r) => c.work.answers(r)],
   ["work.savePlan", (c, r) => c.work.savePlan({ ...r, text: "mine" })],
   ["work.saveResolution", (c, r) => c.work.saveResolution({ ...r, commits: [] })],
+  ["work.saveAssessment", (c, r) => c.work.saveAssessment({ ...r, batch: "b", sections: { verdict: "partial" } })],
   ["work.setIssue", (c, r) => c.work.setIssue({ ...r, description: "mine" })],
   ["work.import", (c, r) => c.work.import({ ...r, items: [{ kind: "plan", originalNumber: 90, status: "approved", planText: "mine", createdAt: "2026-01-01T00:00:00Z" }] })],
 ];

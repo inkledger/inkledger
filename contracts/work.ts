@@ -3,8 +3,14 @@
 // reads of them. Plain types and constants only (no zod on the client); the server's schemas are
 // api/work/schema.ts.
 
-export const WORK_KINDS = ["plan", "resolution"] as const;
+export const WORK_KINDS = ["plan", "resolution", "assessment"] as const;
 export type WorkKind = (typeof WORK_KINDS)[number];
+/**
+ * What a read returns when the caller doesn't say: plans and resolutions. An assessment (a verdict
+ * on an issue, written in a batch) comes only to callers that ask for it, so a client that doesn't
+ * know the kind never meets one.
+ */
+export const DEFAULT_WORK_KINDS: readonly WorkKind[] = ["plan", "resolution"];
 
 /** A plan's life ("pending": not approved yet); a resolution is always "done". */
 export const WORK_STATUSES = ["pending", "approved", "done", "superseded"] as const;
@@ -22,6 +28,21 @@ export type IssueState = (typeof ISSUE_STATES)[number];
 export const RESOLUTION_SECTIONS = ["problem", "cause", "changes", "files", "verification", "risks"] as const;
 export type ResolutionSection = (typeof RESOLUTION_SECTIONS)[number];
 export type ResolutionSections = Partial<Record<ResolutionSection, string>>;
+
+/**
+ * An assessment: a verdict on an issue, one per author and batch (a triage of many issues at once),
+ * with what it rests on, what is left, the situation it calls for (contracts/statusPolicies.ts) and
+ * the comment proposed for the tracker. Never changes where the issue's work stands.
+ */
+export const ASSESSMENT_VERDICTS = ["resolved", "partial", "notResolved", "needsInfo"] as const;
+export type AssessmentVerdict = (typeof ASSESSMENT_VERDICTS)[number];
+export const ASSESSMENT_SECTIONS = ["verdict", "evidence", "next", "situation", "comment"] as const;
+export type AssessmentSection = (typeof ASSESSMENT_SECTIONS)[number];
+export type AssessmentSections = Partial<Record<AssessmentSection, string>>;
+/** A row's sections: a resolution's or an assessment's (by its kind; a plan has none). */
+export type WorkSections = ResolutionSections & AssessmentSections;
+/** The longest batch name. */
+export const WORK_BATCH_MAX = 100;
 
 /** The longest plan text, section or description kept (as a note's body). */
 export const WORK_TEXT_MAX = 65_000;
@@ -113,7 +134,9 @@ export type WorkItemView = {
   revisionReason: string;
   /** "" in a cross-issue list (read the issue for it) */
   planText: string;
-  sections: ResolutionSections;
+  sections: WorkSections;
+  /** An assessment's batch (null for plans and resolutions) */
+  batch: string | null;
   updates: WorkUpdate[];
   commits: WorkCommit[];
   /** Its questions, oldest first, answered ones included */

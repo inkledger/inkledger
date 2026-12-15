@@ -76,6 +76,8 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 
 - 2026-12-15: status advance (Phase 2, migration 0077 `status_policies`): per tracker (type + base URL, connections are personal), rules by situation, personal and per team (permission `manageTeamPolicies`, team-lead gets it, scoped to their teams); precedence user+project > user > team+project > team, teams disagreeing = conflict, never a guess. Agent: GET/POST `issue/advance`, MCP `preview_advance` / `advance_issue`; the move (and its optional comment) is one approval request; a failed comment after a done move is reported, never retried. Nothing moves by itself.
 
+- 2026-12-15: assessments (Phase 3, migration 0078): `issue_work.kind = 'assessment'` with a `batch` (unique per issue, author and lower(batch)), sections verdict/evidence/next/situation/comment; status done, never counted in an issue's state; reads return them only when `kinds` asks (old clients never see the kind); Notes › Work view "By batch"; agent `POST work/assessment`, MCP `save_assessment`, `kinds`/`batch` on `list_work` and `get_work_issue`. Nothing reaches the tracker from an assessment: its comment goes through add_comment and the app's approval.
+
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
 - [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit

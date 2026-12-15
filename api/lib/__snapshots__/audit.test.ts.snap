@@ -1256,6 +1256,17 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "work.saveAssessment": {
+    "kept": [
+      "batch",
+      "issueKey",
+      "number",
+      "outcome",
+      "situation",
+      "verdict",
+    ],
+    "redacted": 17,
+  },
   "work.savePlan": {
     "kept": [
       "issueKey",

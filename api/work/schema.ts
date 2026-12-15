@@ -1,7 +1,8 @@
 // Issue work's inputs, checked on the server (contracts/work.ts holds the plain types the page reads).
 import { z } from "zod";
 import { t } from "@contracts/i18n";
-import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_LINE_MAX, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
+import { ASSESSMENT_VERDICTS, RESOLUTION_SECTIONS, WORK_BATCH_MAX, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
+import { SITUATIONS } from "@contracts/statusPolicies";
 import { issueKeyInput } from "../lib/inputs";
 
 const workId = z.uuid();
@@ -28,6 +29,32 @@ export const questionOpsSchema = z.strictObject({
 /** An issue the caller holds, by key (and connection when they hold it on several). */
 export const issueRef = { issueKey: issueKeyInput, connectionId: z.number().int().positive().optional() };
 export const issueInput = z.strictObject(issueRef);
+
+/** Which kinds a read returns (contracts/work.ts DEFAULT_WORK_KINDS when not said). */
+export const kindsInput = z.array(z.enum(WORK_KINDS)).min(1).max(WORK_KINDS.length).optional();
+/** An issue's work, with the kinds asked. */
+export const issueViewInput = z.strictObject({ ...issueRef, kinds: kindsInput });
+/** Notes › Work's tree, with the kinds asked (none given: no input at all, as before). */
+export const treeInput = z.strictObject({ kinds: kindsInput }).optional();
+
+/** An assessment's batch: trimmed, compared without case. */
+export const batchInput = z.string().trim().min(1).max(WORK_BATCH_MAX);
+export const assessmentSectionsSchema = z.strictObject({
+  verdict: z.enum(ASSESSMENT_VERDICTS),
+  evidence: longText.optional(),
+  next: longText.optional(),
+  situation: z.enum(SITUATIONS).optional(),
+  comment: longText.optional(),
+});
+/** An assessment saved in a batch: the same author and batch on the issue rewrite it. */
+export const saveAssessmentInput = z.strictObject({
+  ...issueRef,
+  batch: batchInput,
+  sections: assessmentSectionsSchema,
+  topic: line.optional(),
+  tags: z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) }).optional(),
+  session: z.strictObject({ id: short.optional(), title: short.optional(), project: short.optional() }).optional(),
+});
 
 export const savePlanInput = z.strictObject({
   ...issueRef,
@@ -78,6 +105,8 @@ export const listInput = z
     tag: tag.optional(),
     teamId: z.number().int().positive().optional(),
     cursor: z.string().max(100).optional(),
+    kinds: kindsInput,
+    batch: batchInput.optional(),
   })
   .default({});
 

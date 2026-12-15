@@ -13,12 +13,12 @@ import { record, type AuditRequest } from "../lib/audit";
 import { issueConnection } from "../providers/connections";
 import { anchorOf, issueRowOf } from "../ai/planning/store";
 import { getDb } from "../queries/connection";
-import { addTag, answerQuestion, classify, issueWorkOf, listWork, move, remove, saveResolution, savePlan, setIssue, tagsOf, update, visibleRow, type SideEffect, type WorkAnchor } from "../work/store";
+import { addTag, answerQuestion, classify, issueWorkOf, listWork, move, remove, saveAssessment, saveResolution, savePlan, setIssue, tagsOf, update, visibleRow, type SideEffect, type WorkAnchor } from "../work/store";
 import { workTree } from "../work/tree";
 import { importInput, importWork } from "../work/import";
 import { issueInfoView, viewContext, workView, workViews } from "../work/view";
 import { answersInput, answersOf } from "../work/answers";
-import { answerQuestionInput, classifyInput, issueInput, itemInput, listInput, moveInput, removeInput, saveResolutionInput, savePlanInput, setIssueInput, tagAddInput, updateInput } from "../work/schema";
+import { answerQuestionInput, classifyInput, issueViewInput, itemInput, listInput, moveInput, removeInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, tagAddInput, treeInput, updateInput } from "../work/schema";
 
 /** The caller's own issue for a key, as work anchors it, else NOT_FOUND. */
 export async function workAnchorOf(userId: number, input: { issueKey: string; connectionId?: number }): Promise<WorkAnchor> {
@@ -43,9 +43,9 @@ async function recordEffects(ctx: AuditRequest, by: string, effects: readonly Si
 
 export const workRouter = createRouter({
   /** An issue's work the caller may see, what the team knows of it, and where it stands. */
-  issue: protectedProcedure.input(issueInput).query(async ({ ctx, input }): Promise<WorkIssueView> => {
+  issue: protectedProcedure.input(issueViewInput).query(async ({ ctx, input }): Promise<WorkIssueView> => {
     const anchor = await workAnchorOf(ctx.user.id, input);
-    const { info, items, state } = await issueWorkOf(ctx.user.id, anchor);
+    const { info, items, state } = await issueWorkOf(ctx.user.id, anchor, input.kinds);
     return { info: issueInfoView(anchor.issueKey, info), items: await workViews(items, ctx.user.id), state };
   }),
 
@@ -62,7 +62,7 @@ export const workRouter = createRouter({
   }),
 
   /** Notes › Work's tree: every row the caller sees, grouped by issue, without plan text (api/work/tree.ts). */
-  tree: protectedProcedure.query(({ ctx }): Promise<WorkTreeView> => workTree(ctx.user.id)),
+  tree: protectedProcedure.input(treeInput).query(({ ctx, input }): Promise<WorkTreeView> => workTree(ctx.user.id, input?.kinds)),
 
   /** One plan or resolution the caller sees, in full (its author reads it even without the issue). */
   item: protectedProcedure.input(itemInput).query(async ({ ctx, input }): Promise<WorkItemView> => {
@@ -125,6 +125,17 @@ export const workRouter = createRouter({
       after: { issueKey: anchor.issueKey, number: out.row.number, outcome: out.outcome, planId: out.plan?.id ?? null, commits: input.commits.length, ...(input.keepOpen !== undefined ? { keepOpen: input.keepOpen.length } : {}) },
     });
     await recordEffects(ctx, "work.saveResolution", out.effects, ctx.user.id);
+    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
+  }),
+
+  /** An assessment of the issue in a batch (a triage): the caller's own of that batch rewritten, else created. */
+  saveAssessment: protectedProcedure.input(saveAssessmentInput).mutation(async ({ ctx, input }) => {
+    const anchor = await workAnchorOf(ctx.user.id, input);
+    const out = await saveAssessment(ctx.user.id, anchor, { batch: input.batch, sections: input.sections, topic: input.topic, tags: input.tags, session: input.session });
+    await record(ctx, "work.saveAssessment", {
+      target: target(out.row),
+      after: { issueKey: anchor.issueKey, number: out.row.number, outcome: out.outcome, batch: out.row.batch, verdict: input.sections.verdict, situation: input.sections.situation ?? null },
+    });
     return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
   }),
 

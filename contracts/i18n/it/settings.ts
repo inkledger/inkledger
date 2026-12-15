@@ -1122,6 +1122,7 @@ export const settings: Shape<typeof en> = {
         classify: "Ha indicato cosa rivede un piano",
         update: "Ha modificato un piano o una risoluzione",
         saveResolution: "Ha salvato una risoluzione per una issue",
+        saveAssessment: "Ha salvato una valutazione di una issue (in un batch)",
         move: "Ha spostato un piano o una risoluzione su un'altra issue",
         remove: "Ha rimosso un piano o una risoluzione",
         setIssue: "Ha modificato ciò che il team sa di una issue",

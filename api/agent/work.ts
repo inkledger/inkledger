@@ -7,20 +7,29 @@
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
-import { WORK_STATUSES } from "@contracts/work";
+import { WORK_KINDS, WORK_STATUSES } from "@contracts/work";
 import { issueKeyInput } from "../lib/inputs";
-import { answerQuestionInput, classifyInput, moveInput, saveResolutionInput, savePlanInput, setIssueInput, updateInput } from "../work/schema";
+import { answerQuestionInput, classifyInput, moveInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, updateInput } from "../work/schema";
 import { importInput } from "../work/import";
 import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
 
 const WORK = `${AGENT_BASE}/work`;
 
-const issueQuery = z.object({ issue: issueKeyInput, connectionId: z.coerce.number().int().positive().optional() });
+/** kinds=plan,assessment: which kinds to read (plans and resolutions when not said). */
+const kindsQuery = z
+  .string()
+  .max(100)
+  .transform((s) => s.split(",").map((k) => k.trim()).filter(Boolean))
+  .pipe(z.array(z.enum(WORK_KINDS)).min(1))
+  .optional();
+const issueQuery = z.object({ issue: issueKeyInput, connectionId: z.coerce.number().int().positive().optional(), kinds: kindsQuery });
 const listQuery = z.object({
   author: z.coerce.number().int().positive().optional(),
   status: z.enum(WORK_STATUSES).optional(),
   tag: z.string().max(40).optional(),
   cursor: z.string().max(100).optional(),
+  kinds: kindsQuery,
+  batch: z.string().trim().min(1).max(100).optional(),
 });
 
 const answersQuery = z.object({
@@ -56,7 +65,7 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
     asOwner(c, async (user, keyId) => {
       const p = issueQuery.safeParse(c.req.query());
       if (!p.success) return bad(c, p.error);
-      return answer(c, await callerFor(c, user, keyId).work.issue({ issueKey: p.data.issue, connectionId: p.data.connectionId }));
+      return answer(c, await callerFor(c, user, keyId).work.issue({ issueKey: p.data.issue, connectionId: p.data.connectionId, ...(p.data.kinds ? { kinds: p.data.kinds } : {}) }));
     }),
   );
 
@@ -85,6 +94,7 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
   );
 
   app.post(`${WORK}/plan`, (c) => write(c, savePlanInput, (caller, input) => caller.work.savePlan(input)));
+  app.post(`${WORK}/assessment`, (c) => write(c, saveAssessmentInput, (caller, input) => caller.work.saveAssessment(input)));
   app.post(`${WORK}/resolution`, (c) => write(c, saveResolutionInput, (caller, input) => caller.work.saveResolution(input)));
   app.put(`${WORK}/issue`, (c) => write(c, setIssueInput, (caller, input) => caller.work.setIssue(input)));
   app.post(`${WORK}/import`, (c) => write(c, importInput, (caller, input) => caller.work.import(input)));

@@ -2,7 +2,7 @@
 // view per row, the author's session left out for anyone else (api/work/access.ts sessionFor).
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schema";
-import { questionState, RESOLUTION_SECTIONS, type ResolutionSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
+import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { sessionFor } from "./access";
 import { parseQuestions, questionPeople } from "./questions";
@@ -37,10 +37,11 @@ function questionViews(row: Pick<IssueWork, "questions">, names: ReadonlyMap<num
   return questionsOf(row).map((q) => ({ ...q, askedByName: name(q.askedBy), answeredByName: name(q.answeredBy) }));
 }
 
-export function sectionsOf(row: Pick<IssueWork, "sections">): ResolutionSections {
+/** A row's sections, those of its kind only (an assessment's, else a resolution's). */
+export function sectionsOf(row: Pick<IssueWork, "sections"> & Partial<Pick<IssueWork, "kind">>): WorkSections {
   const raw = parsed(row.sections, isRecord, {});
-  const out: ResolutionSections = {};
-  for (const k of RESOLUTION_SECTIONS) {
+  const out: WorkSections = {};
+  for (const k of row.kind === "assessment" ? ASSESSMENT_SECTIONS : RESOLUTION_SECTIONS) {
     const v = raw[k];
     if (typeof v === "string") out[k] = v;
   }
@@ -116,6 +117,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
     revisionReason: row.revisionReason,
     planText: o.full === false ? "" : row.planText,
     sections: sectionsOf(row),
+    batch: row.batch,
     updates: updatesOf(row),
     commits: commitsOf(row),
     questions,

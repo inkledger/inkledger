@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, getTableColumns, inArray, isNull } from "drizzle-orm";
 import { connections, issues, issueWork, issueWorkIssues, teamMembers, teams, type IssueWork } from "@db/schema";
-import { WORK_TREE_MAX, type WorkTreeIssue, type WorkTreeTeam, type WorkTreeView } from "@contracts/work";
+import { DEFAULT_WORK_KINDS, WORK_TREE_MAX, type WorkKind, type WorkTreeIssue, type WorkTreeTeam, type WorkTreeView } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { visibleTo } from "./access";
 import { issueState } from "./store";
@@ -23,12 +23,12 @@ const { planText, ...lean } = getTableColumns(issueWork);
 void planText;
 
 /** The tree `userId` sees: issues with their rows (oldest first), their authors, tags and the caller's teams. */
-export async function workTree(userId: number): Promise<WorkTreeView> {
+export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFAULT_WORK_KINDS): Promise<WorkTreeView> {
   const db = getDb();
   const read = await db
     .select(lean)
     .from(issueWork)
-    .where(visibleTo(userId))
+    .where(and(visibleTo(userId), inArray(issueWork.kind, [...kinds])))
     .orderBy(desc(issueWork.updatedAt), desc(issueWork.id))
     .limit(WORK_TREE_MAX + 1);
   const truncated = read.length > WORK_TREE_MAX;

@@ -3,7 +3,7 @@
 // view, filters and search, and the links between a plan, its revisions and its resolutions.
 import { questionState, type IssueState, type WorkItemView, type WorkQuestionView, type WorkStatus, type WorkTreeIssue, type WorkTreeView } from "@contracts/work";
 
-export const WORK_VIEWS = ["mine", "all", "check", "questions", "author", "plans", "resolutions"] as const;
+export const WORK_VIEWS = ["mine", "all", "check", "questions", "author", "plans", "resolutions", "batches"] as const;
 export type WorkView = (typeof WORK_VIEWS)[number];
 
 /** Which issues the page shows by their work's state: not resolved (the default), resolved, or all. */
@@ -35,6 +35,9 @@ const listedQuestions = (item: Pick<WorkItemView, "questions" | "hasResolution">
 export type WorkLabels = {
   plan: (n: number) => string;
   resolution: (n: number) => string;
+  assessment: (n: number) => string;
+  /** An assessment's folder when it has no batch (never, but a label is owed) */
+  noBatch: string;
   issueNote: string;
   formerMember: string;
 };
@@ -44,6 +47,7 @@ export const noteTarget = (issue: Pick<WorkTreeIssue, "id">) => `i:${issue.id}`;
 
 export type WorkNode =
   | { kind: "author"; id: string; label: string; children: WorkNode[] }
+  | { kind: "batch"; id: string; label: string; children: WorkNode[] }
   | { kind: "issue"; id: string; label: string; target: string; issue: WorkTreeIssue; children: WorkNode[] }
   | { kind: "note"; id: string; label: string; target: string; issue: WorkTreeIssue }
   | { kind: "item"; id: string; label: string; target: string; issue: WorkTreeIssue; item: WorkItemView };
@@ -51,20 +55,21 @@ export type WorkNode =
 /** A folder's name, as the commit message inkledger copies: "KEY Summary", or the key alone. */
 export const folderName = (issue: Pick<WorkTreeIssue, "issueKey" | "title">) => (issue.title ? `${issue.issueKey} ${issue.title}` : issue.issueKey);
 
-export const itemLabel = (item: Pick<WorkItemView, "kind" | "number">, labels: Pick<WorkLabels, "plan" | "resolution">) =>
-  item.kind === "plan" ? labels.plan(item.number) : labels.resolution(item.number);
+export const itemLabel = (item: Pick<WorkItemView, "kind" | "number">, labels: Pick<WorkLabels, "plan" | "resolution" | "assessment">) => labels[item.kind](item.number);
 
-const byNumber = (a: WorkItemView, b: WorkItemView) => (a.kind === b.kind ? a.number - b.number : a.kind === "plan" ? -1 : 1);
+/** Plans, then resolutions, then assessments; by number within a kind. */
+const KIND_ORDER: Record<WorkItemView["kind"], number> = { plan: 0, resolution: 1, assessment: 2 };
+const byNumber = (a: WorkItemView, b: WorkItemView) => (a.kind === b.kind ? a.number - b.number : KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** A plan or resolution someone should look at: the issue isn't resolved, or a plan waits for a decision. */
 export const toCheck = (issue: Pick<WorkTreeIssue, "state">, item: Pick<WorkItemView, "kind" | "status" | "relation">): boolean =>
-  issue.state !== "resolved" || (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified"));
+  item.kind !== "assessment" && (issue.state !== "resolved" || (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified")));
 
 /** The words a search looks in: the issue's key and title, the row's name, topic, summary, tags, author and open questions. */
 function haystack(issue: WorkTreeIssue, item: WorkItemView, labels: WorkLabels): string {
   const open = item.questions.filter((q) => questionState(q, item.hasResolution) === "open").map((q) => q.text);
-  return [issue.issueKey, issue.title ?? "", itemLabel(item, labels), item.topic, item.summary, item.tags.join(" "), item.authorName ?? "", ...open].join(" ").toLocaleLowerCase();
+  return [issue.issueKey, issue.title ?? "", itemLabel(item, labels), item.topic, item.summary, item.batch ?? "", item.tags.join(" "), item.authorName ?? "", ...open].join(" ").toLocaleLowerCase();
 }
 
 /**
@@ -78,7 +83,7 @@ export const myWork = (
   me: number,
   scope: WorkScope = "open"
 ): boolean =>
-  (item.authorId === me && (issue.state !== "resolved" || scope !== "open")) ||
+  (item.kind !== "assessment" && item.authorId === me && (issue.state !== "resolved" || scope !== "open")) ||
   (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified")) ||
   (item.kind === "plan" && item.authorId === me && item.openQuestions > 0);
 
@@ -96,6 +101,7 @@ export function keptItems(tree: Pick<WorkTreeView, "teams">, issue: WorkTreeIssu
     if (f.view === "mine" && !(mine && myWork(issue, item, me ?? -1, scope))) return false;
     if (f.view === "plans" && item.kind !== "plan") return false;
     if (f.view === "resolutions" && item.kind !== "resolution") return false;
+    if (f.view === "batches" && item.kind !== "assessment") return false;
     if (f.view === "check" && !toCheck(issue, item)) return false;
     if (f.view === "questions" && listedQuestions(item, f.closed === true).length === 0) return false;
     if (f.author !== null && item.authorId !== f.author) return false;
@@ -140,6 +146,31 @@ export function buildWorkTree(tree: WorkTreeView, f: WorkFilters, labels: WorkLa
       .map((x) => ({ at: latest(x.items), node: folder(x.issue, x.items, labels, "", newest) }))
       .sort((a, b) => b.at - a.at || byName(a.node, b.node))
       .map((x) => x.node);
+  }
+  if (f.view === "batches") {
+    // A folder per batch (newest first), holding its issues: one assessment each, by author.
+    const batches = new Map<string, { label: string; at: number }>();
+    for (const { items } of kept)
+      for (const item of items) {
+        const label = item.batch ?? labels.noBatch;
+        const key = label.toLocaleLowerCase();
+        batches.set(key, { label: batches.get(key)?.label ?? label, at: Math.max(batches.get(key)?.at ?? 0, item.updatedAt) });
+      }
+    return [...batches.entries()]
+      .sort(([, a], [, b]) => b.at - a.at || collator.compare(a.label, b.label))
+      .map(([key, b]): WorkNode => {
+        const prefix = `b:${key}/`;
+        return {
+          kind: "batch",
+          id: prefix,
+          label: b.label,
+          children: kept
+            .map((x) => ({ issue: x.issue, items: x.items.filter((i) => (i.batch ?? labels.noBatch).toLocaleLowerCase() === key) }))
+            .filter((x) => x.items.length > 0)
+            .map((x) => folder(x.issue, x.items, labels, prefix))
+            .sort(byName),
+        };
+      });
   }
   if (f.view !== "author") return kept.map((x) => folder(x.issue, x.items, labels, "")).sort(byName);
   const authors = new Map<string, { label: string; id: number | null }>();
@@ -189,7 +220,7 @@ export function flatten(nodes: readonly WorkNode[]): WorkNode[] {
 /** The ids of the folders leading to the first row that opens `target` (to reveal it), or null when it isn't drawn. */
 export function pathTo(nodes: readonly WorkNode[], target: string): string[] | null {
   for (const n of nodes) {
-    if (n.kind !== "author" && n.kind !== "issue" && n.target === target) return [];
+    if (n.kind !== "author" && n.kind !== "batch" && n.kind !== "issue" && n.target === target) return [];
     if ("children" in n) {
       const below = pathTo(n.children, target);
       if (below) return [n.id, ...below];

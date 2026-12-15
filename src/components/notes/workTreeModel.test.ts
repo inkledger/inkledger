@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkItemView, WorkQuestionView, WorkTreeIssue, WorkTreeView } from "@contracts/work";
 import { buildWorkTree, flatten, folderName, keptItems, latestPlan, linksOf, locate, noteTarget, openQuestionGroups, pathTo, questionCount, toCheck, type WorkFilters, type WorkLabels } from "./workTreeModel";
 
-const labels: WorkLabels = { plan: n => `plan ${n}`, resolution: n => `resolution ${n}`, issueNote: "issue note", formerMember: "former" };
+const labels: WorkLabels = { plan: n => `plan ${n}`, resolution: n => `resolution ${n}`, assessment: n => `assessment ${n}`, noBatch: "no batch", issueNote: "issue note", formerMember: "former" };
 const none: WorkFilters = { view: "all", author: null, status: null, tag: null, team: null, q: "" };
 
 let seq = 0;
@@ -28,6 +28,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   revisionReason: "",
   planText: "",
   sections: {},
+  batch: null,
   updates: [],
   commits: [],
   questions: [],

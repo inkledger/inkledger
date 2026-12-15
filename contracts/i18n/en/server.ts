@@ -83,6 +83,8 @@ export const server = {
     screenshotNotImage: "The screenshot must be a PNG, JPEG or WebP image.",
   },
   work: {
+    assessmentSections: "An assessment is saved again with save_assessment (its own sections).",
+    assessmentThere: "That issue already has your assessment of this batch.",
     notFound: "That plan or resolution is gone, or you can't see it.",
     notAuthor: "Only its author can change a plan or resolution.",
     tooLong: "That text is longer than {max} characters.",

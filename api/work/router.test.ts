@@ -52,6 +52,7 @@ const MUTATIONS: Record<string, (c: Caller["work"], s: { plan: string }) => Prom
   "work.classify": (c, s) => c.classify({ id: s.plan, relation: "new" }),
   // On another issue: the plan moved and removed below has no resolution (one with a resolution stays).
   "work.saveResolution": (c) => c.saveResolution({ issueKey: "APP-3", commits: [{ hash: "abc123", repo: "app", date: "2026-11-02", subject: "fix" }] }),
+  "work.saveAssessment": (c) => c.saveAssessment({ issueKey: "APP-2", batch: "Triage", sections: { verdict: "partial", comment: "Ann's plan" } }),
   "work.setIssue": (c) => c.setIssue({ issueKey: "APP-1", description: "What we know", related: ["APP-2"], verified: true }),
   "work.tags.add": (c) => c.tags.add({ teamId, tag: "perf", meaning: "Performance" }),
   "work.move": (c, s) => c.move({ id: s.plan, issueKey: "APP-2" }),
@@ -76,7 +77,7 @@ describe("auditing issue work", () => {
       const mark = await lastId();
       const out = await call(ann.c.work, s);
       if (action === "work.savePlan") s.plan = (out as { item: { id: string } }).item.id;
-      const rowId = action === "work.saveResolution" ? (out as { item: { id: string } }).item.id : s.plan;
+      const rowId = action === "work.saveResolution" || action === "work.saveAssessment" ? (out as { item: { id: string } }).item.id : s.plan;
       const events = await eventsSince(mark, action);
       expect.soft(events, action).toHaveLength(1);
       expect.soft(events[0], action).toMatchObject({ actor_user_id: ann.id, outcome: "ok" });

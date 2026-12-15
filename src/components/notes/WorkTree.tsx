@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { BadgeCheck, ChevronDown, ChevronRight, FileCheck2, FileText, Folder, FolderOpen, MessageCircleQuestion, NotebookText, User } from "lucide-react";
+import { BadgeCheck, ChevronDown, ChevronRight, FileCheck2, FileText, Folder, FolderOpen, MessageCircleQuestion, NotebookText, User, Layers, ClipboardCheck } from "lucide-react";
 import { Chip } from "@/components/app/Chip";
 import { surface } from "@/components/app/surface";
 import { cn } from "@/lib/utils";
@@ -56,7 +56,7 @@ export function WorkTree({
   /** The rows on screen, top to bottom (closed branches' rows are not drawn). */
   const visible = () => [...(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])].map(el => el.dataset.id ?? "");
   const activate = (node: WorkNode) => {
-    if (node.kind === "author") return toggle(node.id);
+    if (node.kind === "author" || node.kind === "batch") return toggle(node.id);
     if (node.kind === "issue") {
       // A folder's row opens and closes it, like a file manager's; beside the tree its issue note shows
       // too (on a phone the pane would cover the tree: Enter, or its "Issue note" row, opens it there).
@@ -99,7 +99,7 @@ export function WorkTree({
       case "Enter":
       case " ":
         event.preventDefault();
-        if (node.kind === "author") return toggle(node.id);
+        if (node.kind === "author" || node.kind === "batch") return toggle(node.id);
         return open(node.target);
     }
     // Type-ahead: the next row whose name starts with what was typed.
@@ -121,9 +121,23 @@ export function WorkTree({
     const isOpen = expanded.has(node.id);
     // One row stands for what is open (an issue note shows under each of its authors in By author).
     const active = node.id === selectedRow;
-    const folderish = node.kind === "author" || node.kind === "issue";
+    const folderish = node.kind === "author" || node.kind === "batch" || node.kind === "issue";
     const Icon =
-      node.kind === "author" ? User : node.kind === "issue" ? (isOpen ? FolderOpen : Folder) : node.kind === "note" ? NotebookText : node.item.kind === "resolution" ? FileCheck2 : FileText;
+      node.kind === "author"
+        ? User
+        : node.kind === "batch"
+          ? Layers
+          : node.kind === "issue"
+            ? isOpen
+              ? FolderOpen
+              : Folder
+            : node.kind === "note"
+              ? NotebookText
+              : node.item.kind === "resolution"
+                ? FileCheck2
+                : node.item.kind === "assessment"
+                  ? ClipboardCheck
+                  : FileText;
     const state = node.kind === "issue" ? t(`pages.notes.work.states.${node.issue.state}`) : null;
     const verified = node.kind === "issue" && node.issue.verifiedAt !== null;
     // None open but some asked (answered, or closed by a resolution): their count, in grey.

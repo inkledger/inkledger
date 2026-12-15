@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useBack } from "@/hooks/useNavHistory";
 import { ChevronLeft, Search } from "lucide-react";
-import { WORK_STATUSES, WORK_TREE_MAX, type WorkStatus } from "@contracts/work";
+import { WORK_KINDS, WORK_STATUSES, WORK_TREE_MAX, type WorkStatus } from "@contracts/work";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlFields } from "@/hooks/useUrlState";
@@ -66,7 +66,7 @@ export function NoteWork() {
   // rows in the tree pushes entries of this same page, and "back" must still lead there, not to Notes.
   const opener = useBack();
   const [origin] = useState(() => (opener && opener.path.split("?")[0] !== "/notes" ? { path: opener.path, label: opener.label } : null));
-  const tree = trpc.work.tree.useQuery(undefined, { retry: false });
+  const tree = trpc.work.tree.useQuery({ kinds: [...WORK_KINDS] }, { retry: false });
   const searchRef = useRef<HTMLInputElement>(null);
   const labels = workLabels();
   const me = useAuth().user?.id ?? null;

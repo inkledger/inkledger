@@ -1122,6 +1122,7 @@ export const settings = {
         classify: "Said what a plan revises",
         update: "Edited a plan or resolution",
         saveResolution: "Saved a resolution for an issue",
+        saveAssessment: "Saved an assessment of an issue (a batch)",
         move: "Moved a plan or resolution to another issue",
         remove: "Removed a plan or resolution",
         setIssue: "Edited what the team knows of an issue",

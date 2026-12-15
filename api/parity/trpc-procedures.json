@@ -1984,6 +1984,10 @@
     "type": "mutation"
   },
   {
+    "path": "work.saveAssessment",
+    "type": "mutation"
+  },
+  {
     "path": "work.savePlan",
     "type": "mutation"
   },

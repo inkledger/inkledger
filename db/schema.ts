@@ -3312,6 +3312,8 @@ export const issueWork = pgTable(
     hash: text("hash"),
     /** The number it had where it came from (an import) */
     originalNumber: integer("original_number"),
+    /** An assessment's batch (a triage of many issues), shared like tags; null for plans and resolutions */
+    batch: text("batch"),
     createdAt: ms("created_at")
       .notNull()
       .$defaultFn(() => new Date()),
@@ -3320,7 +3322,8 @@ export const issueWork = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
-    check("issue_work_kind", sql`${t.kind} IN ('plan','resolution')`),
+    check("issue_work_kind", sql`${t.kind} IN ('plan','resolution','assessment')`),
+    check("issue_work_batch", sql`(${t.kind} = 'assessment') = (${t.batch} IS NOT NULL)`),
     check("issue_work_status", sql`${t.status} IN ('pending','approved','done','superseded')`),
     check("issue_work_relation", sql`${t.relation} IN ('new','revision','unclassified')`),
     uniqueIndex("uq_issue_work_number").on(t.trackerType, t.trackerBase, t.remoteId, t.kind, t.number),
@@ -3330,6 +3333,8 @@ export const issueWork = pgTable(
     index("idx_issue_work_revision_of").on(t.revisionOf),
     index("idx_issue_work_superseded_by").on(t.supersededBy),
     index("idx_issue_work_plan").on(t.planId),
+    // One assessment per author and batch on an issue (the batch compared without case).
+    uniqueIndex("uq_issue_work_assessment").on(t.trackerType, t.trackerBase, t.remoteId, t.authorId, sql`lower(${t.batch})`).where(sql`${t.kind} = 'assessment'`),
   ],
 );
 

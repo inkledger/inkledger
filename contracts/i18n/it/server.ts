@@ -83,6 +83,8 @@ export const server: Shape<typeof en> = {
     notASink: "Quella connessione non è un registro del tempo.",
   },
   work: {
+    assessmentSections: "Una valutazione si salva di nuovo con save_assessment (ha le sue sezioni).",
+    assessmentThere: "Quella issue ha già una tua valutazione di questo batch.",
     notFound: "Quel piano o quella risoluzione non c'è più, o non puoi vederlo.",
     notAuthor: "Solo l'autore può modificare un piano o una risoluzione.",
     tooLong: "Il testo supera i {max} caratteri.",

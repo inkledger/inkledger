@@ -1,7 +1,11 @@
 import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { BadgeCheck, ExternalLink as ExternalIcon, Info } from "lucide-react";
-import { questionState, RESOLUTION_SECTIONS, WORK_LINE_MAX, type WorkCommit, type WorkItemView, type WorkQuestionView, type WorkTreeIssue, type WorkUpdate } from "@contracts/work";
+import { ASSESSMENT_VERDICTS, questionState, RESOLUTION_SECTIONS, WORK_LINE_MAX, type AssessmentVerdict, type WorkCommit, type WorkItemView, type WorkQuestionView, type WorkTreeIssue, type WorkUpdate } from "@contracts/work";
+import { SITUATIONS, type Situation } from "@contracts/statusPolicies";
+
+const isVerdict = (v: string): v is AssessmentVerdict => (ASSESSMENT_VERDICTS as readonly string[]).includes(v);
+const isSituation = (v: string): v is Situation => (SITUATIONS as readonly string[]).includes(v);
 import type { RichDoc } from "@contracts/richtext";
 // The notes' own Markdown reading (pure, no server code): a plan reads as a note does.
 import { fromMarkdown } from "@contracts/richtextMarkdown";
@@ -256,7 +260,11 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
   const labels = workLabels();
   const links = linksOf(item, issue);
   const resume = item.session?.id ? `claude --resume ${item.session.id}` : null;
-  const sections = RESOLUTION_SECTIONS.flatMap(key => (item.sections[key]?.trim() ? [{ key, text: item.sections[key] ?? "" }] : []));
+  // An assessment's verdict and situation are words of a list (shown as properties); its other sections as text.
+  const sectionKeys = item.kind === "assessment" ? (["evidence", "next", "comment"] as const) : RESOLUTION_SECTIONS;
+  const sections = sectionKeys.flatMap(key => (item.sections[key]?.trim() ? [{ key, text: item.sections[key] ?? "" }] : []));
+  const verdict = item.kind === "assessment" ? item.sections.verdict : undefined;
+  const situation = item.kind === "assessment" ? item.sections.situation : undefined;
   const linkRows: { label: string; rows: WorkItemView[] }[] = [
     { label: t("pages.notes.work.revises"), rows: links.revises ? [links.revises] : [] },
     { label: t("pages.notes.work.revisedBy"), rows: links.revisedBy },
@@ -292,6 +300,9 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
             </Chip>
           </Property>
           {item.kind === "plan" && <Property label={t("pages.notes.work.relation")}>{t(`pages.notes.work.relations.${item.relation}`)}</Property>}
+          {verdict && <Property label={t("pages.notes.work.sections.verdict")}>{isVerdict(verdict) ? t(`pages.notes.work.verdicts.${verdict}`) : verdict}</Property>}
+          {situation && <Property label={t("pages.notes.work.sections.situation")}>{isSituation(situation) ? t(`settings.statusPolicies.situations.${situation}`) : situation}</Property>}
+          {item.batch && <Property label={t("pages.notes.work.batch")}>{item.batch}</Property>}
           <Property label={t("pages.notes.work.author")}>{item.authorName ?? t("pages.notes.work.formerMember")}</Property>
           {item.tags.length > 0 && (
             <Property label={t("pages.notes.work.tags")}>

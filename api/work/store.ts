@@ -10,12 +10,14 @@ import { and, asc, desc, eq, inArray, isNull, lt, ne, or, sql, type SQL } from "
 import { issueWork, issueWorkIssues, issueWorkRemoved, issueWorkTags, teamMembers, teams, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { t } from "@contracts/i18n";
 import {
+  DEFAULT_WORK_KINDS,
   WORK_PAGE_SIZE,
   WORK_TAG_MAX,
   WORK_TAG_RE,
   WORK_TAGS_MAX,
   WORK_TEXT_MAX,
   type IssueState,
+  type AssessmentSections,
   type ResolutionSections,
   type WorkCommit,
   type WorkKind,
@@ -86,7 +88,9 @@ type StateRow = Pick<IssueWork, "id" | "kind" | "relation" | "status" | "planId"
  * open revision is reopened; else in progress. `resolved` adds the plans some resolution the caller
  * can't see implements (resolvedPlans). Computed on read.
  */
-export function issueState(rows: readonly StateRow[], resolved: ReadonlySet<string> = new Set()): IssueState {
+export function issueState(all: readonly StateRow[], resolved: ReadonlySet<string> = new Set()): IssueState {
+  // An assessment says what someone found, never where the work stands.
+  const rows = all.filter((r) => r.kind !== "assessment");
   if (rows.length === 0) return "none";
   const implemented = new Set(rows.flatMap((r) => (r.kind === "resolution" && r.planId ? [r.planId] : [])));
   const open = rows.filter((r) => r.kind === "plan" && r.status !== "superseded" && !implemented.has(r.id) && !resolved.has(r.id));
@@ -151,16 +155,16 @@ export async function ownRow(db: Exec, userId: number, id: string): Promise<Issu
 }
 
 /** An issue's work `userId` may see, oldest first, and what the team knows of it. */
-export async function issueWorkOf(userId: number, anchor: Anchor): Promise<{ info: IssueWorkIssue | undefined; items: IssueWork[]; state: IssueState }> {
+export async function issueWorkOf(userId: number, anchor: Anchor, kinds: readonly WorkKind[] = DEFAULT_WORK_KINDS): Promise<{ info: IssueWorkIssue | undefined; items: IssueWork[]; state: IssueState }> {
   const [items, [info]] = await Promise.all([
     getDb().select().from(issueWork).where(and(anchorIs(anchor), visibleTo(userId))).orderBy(asc(issueWork.createdAt), asc(issueWork.kind), asc(issueWork.number)),
     getDb().select().from(issueWorkIssues).where(and(eq(issueWorkIssues.trackerType, anchor.trackerType), eq(issueWorkIssues.trackerBase, anchor.trackerBase), eq(issueWorkIssues.remoteId, anchor.remoteId))).limit(1),
   ]);
   const resolved = await resolvedPlans(items.filter((r) => r.kind === "plan").map((r) => r.id));
-  return { info, items, state: issueState(items, resolved) };
+  return { info, items: items.filter((r) => kinds.includes(r.kind as WorkKind)), state: issueState(items, resolved) };
 }
 
-export type ListFilter = { authorId?: number; status?: WorkStatus; tag?: string; teamId?: number; cursor?: string };
+export type ListFilter = { authorId?: number; status?: WorkStatus; tag?: string; teamId?: number; cursor?: string; kinds?: readonly WorkKind[]; batch?: string };
 
 /** A cursor: the last row's change time and id. */
 const cursorOf = (r: Pick<IssueWork, "updatedAt" | "id">) => `${r.updatedAt.getTime()}_${r.id}`;
@@ -173,8 +177,9 @@ function afterCursor(cursor: string): SQL | undefined {
 
 /** A page of the plans and resolutions `userId` may see across issues, newest change first, and their authors. */
 export async function listWork(userId: number, f: ListFilter): Promise<{ rows: IssueWork[]; nextCursor: string | null; authorIds: number[] }> {
-  const visible = visibleTo(userId);
+  const visible = and(visibleTo(userId), inArray(issueWork.kind, [...(f.kinds ?? DEFAULT_WORK_KINDS)])) as SQL;
   const parts: SQL[] = [visible];
+  if (f.batch !== undefined) parts.push(sql`lower(${issueWork.batch}) = lower(${f.batch.trim()})`);
   if (f.authorId !== undefined) parts.push(eq(issueWork.authorId, f.authorId));
   if (f.status) parts.push(eq(issueWork.status, f.status));
   if (f.tag) parts.push(sql`${issueWork.tags}::jsonb ? ${f.tag}`);
@@ -418,6 +423,8 @@ export async function update(userId: number, id: string, patch: UpdatePatch, now
 
 async function updateLocked(tx: Tx, row: IssueWork, userId: number, patch: UpdatePatch, now: Date): Promise<{ row: IssueWork; fields: string[] }> {
   if (patch.keepOpen !== undefined && row.kind !== "plan") throw keepOpenPlanOnly();
+  // An assessment's sections are its own shape: saved again through saveAssessment.
+  if (patch.sections !== undefined && row.kind === "assessment") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.assessmentSections") });
   // Questions added or removed first, then the ones kept open set (exactly those given).
   let questions = patch.questions !== undefined ? applyQuestionOps(questionsOf(row), patch.questions, userId, now) : undefined;
   if (patch.keepOpen !== undefined) questions = keepOpenIn(questions ?? questionsOf(row), patch.keepOpen).questions;
@@ -576,6 +583,7 @@ export async function move(userId: number, id: string, target: WorkAnchor, now =
   const row = await ownRow(getDb(), userId, id);
   const from = anchorOfRow(row);
   if (sameAnchor(row, target)) return { row, from, effects: [] };
+  if (row.kind === "assessment" && (await assessmentOf(getDb(), target, row.authorId, row.batch ?? ""))) throw assessmentThere();
   return numbered(target, row.kind as WorkKind, async (tx, number) => {
     await assertNoResolution(tx, await locked(tx, row.id));
     const effects = await detach(tx, row, now);
@@ -629,6 +637,69 @@ export async function remove(userId: number, id: string, now = new Date()): Prom
     await tx.delete(issueWork).where(eq(issueWork.id, row.id));
     return { row, effects };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Assessments.
+
+export type SaveAssessmentInput = { batch: string; sections: AssessmentSections & { verdict: string }; topic?: string; tags?: string[]; session?: SessionInput };
+
+const assessmentThere = () => new TRPCError({ code: "CONFLICT", message: t("server.work.assessmentThere") });
+
+/** The author's assessment of a batch on an issue (the batch compared without case). */
+async function assessmentOf(db: Exec, anchor: Anchor, authorId: number | null, batch: string): Promise<IssueWork | undefined> {
+  if (authorId === null) return undefined;
+  const [row] = await db
+    .select()
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "assessment"), eq(issueWork.authorId, authorId), sql`lower(${issueWork.batch}) = lower(${batch})`))
+    .limit(1);
+  return row;
+}
+
+/**
+ * An assessment by `userId` on an issue, in a batch: the same author and batch there rewrite it
+ * (unchanged when nothing differs), else a new one, numbered after the issue's assessments. Never
+ * touches the issue's plans or where its work stands. Two saves at once: the unique index keeps
+ * one, the other reads it and rewrites it.
+ */
+export async function saveAssessment(userId: number, anchor: WorkAnchor, input: SaveAssessmentInput, now = new Date()): Promise<Saved> {
+  for (const v of Object.values(input.sections)) if (typeof v === "string") assertText(v);
+  if (input.tags) assertTags(input.tags);
+  const batch = input.batch.trim();
+  const sections = JSON.stringify(Object.fromEntries(Object.entries(input.sections).filter(([, v]) => typeof v === "string" && v !== "")));
+  const fields = (): Partial<IssueWork> => ({
+    sections,
+    ...(input.topic !== undefined ? { topic: input.topic } : {}),
+    ...(input.tags !== undefined ? { tags: JSON.stringify(input.tags) } : {}),
+    ...sessionPatch({ text: "", session: input.session }),
+  });
+  for (let attempt = 1; ; attempt++) {
+    const existing = await assessmentOf(getDb(), anchor, userId, batch);
+    if (existing) {
+      const patch = { ...fields(), issueKey: anchor.issueKey };
+      if (!differs(existing, patch)) return { outcome: "unchanged", row: existing };
+      const [saved] = await getDb()
+        .update(issueWork)
+        .set({ ...patch, updatedAt: now })
+        .where(eq(issueWork.id, existing.id))
+        .returning();
+      return { outcome: "updated", row: saved };
+    }
+    try {
+      const row = await numbered(anchor, "assessment", async (tx, number) => {
+        const [saved] = await tx
+          .insert(issueWork)
+          .values({ ...anchor, kind: "assessment", number, authorId: userId, status: "done", relation: "new", batch, ...fields(), createdAt: now, updatedAt: now })
+          .returning();
+        return saved;
+      });
+      return { outcome: "created", row };
+    } catch (e) {
+      // Another save of the same batch won the race: read it and rewrite it.
+      if (!(e instanceof TRPCError && e.code === "CONFLICT") || attempt >= 2) throw e;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

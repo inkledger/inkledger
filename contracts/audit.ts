@@ -233,6 +233,7 @@ export const AUDIT_ACTIONS = {
   "work.classify": ["issueKey", "number", "relation", "revisionOf", "restored"],
   "work.update": ["issueKey", "number", "fields"],
   "work.saveResolution": ["issueKey", "number", "outcome", "planId", "commits"],
+  "work.saveAssessment": ["issueKey", "number", "outcome", "batch", "verdict", "situation"],
   "work.move": ["from", "to", "number", "detached"],
   "work.remove": ["issueKey", "kind", "number", "detached"],
   "work.setIssue": ["issueKey", "fields"],
