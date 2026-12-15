@@ -7,6 +7,8 @@ use std::time::Duration;
 #[cfg(desktop)]
 mod agent;
 #[cfg(desktop)]
+mod agent_cli;
+#[cfg(desktop)]
 mod ai_local;
 #[cfg(desktop)]
 mod code;
@@ -221,7 +223,8 @@ pub(crate) fn ensure_trusted(app: &AppHandle, webview: &tauri::Webview) -> Resul
 }
 
 /// Pages the remote capability gives native commands to (capabilities/remote.json):
-/// Tailscale names and this machine's ports.
+/// Tailscale names and this machine's ports. Other saved HTTPS servers get the same at
+/// runtime (grant_saved), so a page has native commands when either says so (has_native).
 pub(crate) fn native_scope(url: &Url) -> bool {
     match url.host_str() {
         Some(h) if url.scheme() == "https" && h.ends_with(".ts.net") => true,
@@ -240,7 +243,7 @@ fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             if trusted_page(webview.app_handle(), url) {
                 return true;
             }
-            if matches!(url.scheme(), "http" | "https") && !native_scope(url) {
+            if matches!(url.scheme(), "http" | "https") && !has_native(url) {
                 return true;
             }
             if matches!(url.scheme(), "http" | "https" | "mailto") {
@@ -250,6 +253,56 @@ fn navigation_guard() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             false
         })
         .build()
+}
+
+/// The app's config, icons and capabilities (one expansion: it embeds Info.plist on macOS).
+fn context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
+/// capabilities/remote.json, read again for the servers it can't name.
+const REMOTE_CAPABILITY: &str = include_str!("../capabilities/remote.json");
+
+/// Origins given capabilities/remote.json's commands at runtime in this run (none removed:
+/// Tauri can't, and a page no longer saved isn't trusted and leaves the window).
+static GRANTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A saved server remote.json can't name (any HTTPS host but Tailscale's): it needs a
+/// runtime grant. Plain http elsewhere than this machine never gets native commands.
+fn needs_grant(url: &Url) -> bool {
+    url.scheme() == "https" && !native_scope(url)
+}
+
+/// Whether a page gets native commands: remote.json's scope or a runtime grant.
+fn has_native(url: &Url) -> bool {
+    native_scope(url) || GRANTED.lock().is_ok_and(|g| g.contains(&url.origin().ascii_serialization()))
+}
+
+/// remote.json for one more origin: the same windows and permissions, that origin only.
+fn server_capability(id: &str, origin: &str) -> tauri::ipc::CapabilityBuilder {
+    let remote: serde_json::Value = serde_json::from_str(REMOTE_CAPABILITY).expect("capabilities/remote.json");
+    let strings = |key: &str| -> Vec<String> {
+        remote[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+    };
+    let cap = tauri::ipc::CapabilityBuilder::new(id).remote(origin.to_string()).windows(strings("windows"));
+    strings("permissions").into_iter().fold(cap, |cap, p| cap.permission(p))
+}
+
+/// Gives every saved HTTPS server outside remote.json's scope (a company name, not *.ts.net)
+/// the commands remote.json gives, as it does on Tailscale: at start and when one is added.
+fn grant_saved(app: &AppHandle) {
+    let Ok(mut granted) = GRANTED.lock() else { return };
+    for origin in saved_origins(app) {
+        let Ok(url) = Url::parse(&origin) else { continue };
+        let origin = url.origin().ascii_serialization();
+        if !needs_grant(&url) || granted.contains(&origin) {
+            continue;
+        }
+        match app.add_capability(server_capability(&format!("server-{}", granted.len()), &origin)) {
+            Ok(()) => granted.push(origin),
+            Err(e) => eprintln!("[acl] {origin}: {e}"),
+        }
+    }
 }
 
 fn main_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
@@ -297,6 +350,7 @@ async fn open_url(app: &AppHandle, raw: &str, name: Option<&str>) -> Result<(), 
     p.upsert(&server, name);
     profiles::save(app, &p)?;
     profiles_changed(app);
+    grant_saved(app);
     main_window(app)?.navigate(server).map_err(fault)
 }
 
@@ -647,6 +701,31 @@ fn set_autostart(app: AppHandle, webview: tauri::Webview, enabled: bool) -> Resu
     result
 }
 
+/// `inkledger work …`: issue work from a shell (agent_cli.rs); no window, no Tauri. The exit code.
+#[cfg(desktop)]
+pub fn run_work(args: Vec<String>) -> i32 {
+    #[cfg(windows)]
+    attach_console();
+    agent_cli::run(args)
+}
+
+/// The release exe is a GUI-subsystem program (main.rs): it starts without a console. Started with
+/// pipes (a plugin, a hook, `$(...)`, PowerShell output captured) its stdout is the pipe and nothing
+/// changes; typed in cmd or PowerShell it has no stdout at all, so it borrows the console of the
+/// shell that started it, when there is one, for its answer line and errors (docs/native.md, Windows).
+#[cfg(windows)]
+fn attach_console() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE};
+    // SAFETY: neither call takes pointers; a failed attach (no parent console) leaves things as they were.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// `inkledger mcp`: the MCP server coding agents start (agent.rs); no window, no Tauri.
 #[cfg(desktop)]
@@ -751,6 +830,7 @@ pub fn run() {
         })
         .setup(|app| {
             i18n::init(app.handle());
+            grant_saved(app.handle());
             app.set_menu(app_menu(app.handle())?)?;
             app.on_menu_event(|app, event| match event.id().as_ref().strip_prefix("app-") {
                 Some("back") => history_step(app, true),
@@ -785,10 +865,11 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.setup(|app| {
         i18n::init(app.handle());
+        grant_saved(app.handle());
         Ok(())
     });
 
-    let app = builder.build(tauri::generate_context!()).expect("error while building inkledger");
+    let app = builder.build(context()).expect("error while building inkledger");
     app.run(|_app, _event| {
         // Quitting: a planning run is stopped with its program.
         #[cfg(desktop)]
@@ -807,7 +888,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{native_scope, parse_server, trusted_url};
+    use super::{native_scope, needs_grant, parse_server, trusted_url};
 
     /// Every command build.rs declares is granted to the server's page by capabilities/remote.json, and nothing else is.
     #[test]
@@ -886,6 +967,43 @@ mod tests {
             "https://localhost:3000/",
         ] {
             assert!(!scope(no), "{no}");
+        }
+    }
+
+    /// remote.json's commands resolve for a saved server's origin at runtime (Tauri panics if not).
+    #[test]
+    fn a_saved_server_gets_the_remote_capability() {
+        use tauri::Manager;
+        let app = tauri::test::mock_builder().build(super::context()).unwrap();
+        app.add_capability(super::server_capability("server-0", "https://ikl.example.com")).unwrap();
+    }
+
+    /// A saved server's runtime grant covers its origin's pages, nothing else.
+    #[test]
+    fn a_granted_server_gets_only_its_own_origin() {
+        use std::str::FromStr;
+        use tauri::utils::acl::RemoteUrlPattern;
+        let url = |u: &str| Url::parse(u).unwrap();
+        for (origin, yes, no) in [
+            ("https://ikl.example.com", "https://ikl.example.com/settings?x=1#y", "https://ikl.example.com:8443/"),
+            ("https://host.example:47823", "https://host.example:47823/x", "https://host.example/x"),
+            ("https://192.168.1.20:47843", "https://192.168.1.20:47843/", "http://192.168.1.20:47843/"),
+        ] {
+            let pattern = RemoteUrlPattern::from_str(origin).unwrap();
+            assert!(pattern.test(&url(yes)), "{origin} ∌ {yes}");
+            assert!(!pattern.test(&url(no)), "{origin} ∋ {no}");
+            assert!(!pattern.test(&url("https://evil.example/")), "{origin}");
+            assert!(!pattern.test(&url(&format!("https://evil.example/{origin}"))), "{origin}");
+        }
+        // Tailscale and this machine are remote.json's own; plain http elsewhere gets nothing.
+        for (u, grant) in [
+            ("https://ikl.example.com/", true),
+            ("https://my-mac.tail1.ts.net/", false),
+            ("http://localhost:3000/", false),
+            ("http://ikl.example.com/", false),
+            ("http://[::1]:3000/", false),
+        ] {
+            assert_eq!(needs_grant(&url(u)), grant, "{u}");
         }
     }
 

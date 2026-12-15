@@ -11,6 +11,11 @@ const seed = async db => {
   await db.q("INSERT INTO agent_keys (user_id, key_hash, label, created_at, last_used_at) VALUES (1, ?, 'inkledger app · Studio Mac', ?, ?)", hash(KEY), Date.now() - 86_400_000, Date.now());
   await db.q("INSERT INTO agent_keys (user_id, key_hash, label, created_at, revoked_at) VALUES (1, ?, 'inkledger app · Old Mac', 1, ?)", hash("ikl_ag_" + "b".repeat(43)), Date.now() - 3_600_000);
 };
+/** And a key allowed to write, with a long label: its scope shows beside Revoke. */
+const seedWrite = async db => {
+  await seed(db);
+  await db.q("INSERT INTO agent_keys (user_id, key_hash, label, scopes, created_at) VALUES (1, ?, 'inkledger app · A rather long computer name for a phone', '[\"read\",\"work:write\"]', ?)", hash("ikl_ag_" + "c".repeat(43)), Date.now());
+};
 
 test("agent access: linking is the app's, keys listed, one revoked after asking", () =>
   withApp({ viewport: { width: 1280, height: 800 }, seed }, async ({ page, base }) => {
@@ -21,7 +26,7 @@ test("agent access: linking is the app's, keys listed, one revoked after asking"
     const keys = page.getByRole("region", { name: "Agent keys" });
     await keys.getByText("inkledger app · Studio Mac").waitFor();
     await atRest(page);
-    await page.getByText("Link it from the inkledger app on your Mac: open this page there.").waitFor();
+    await page.getByText("Link it from the inkledger app on your computer: open this page there.").waitFor();
     assert.equal(await page.getByRole("button", { name: "Link to coding agents" }).count(), 0, "no link button in a browser");
     await keys.getByText("Revoked", { exact: true }).waitFor();
 
@@ -39,17 +44,18 @@ test("agent access: linking is the app's, keys listed, one revoked after asking"
   }));
 
 test("agent access at 320 px: the rows fit", () =>
-  withApp({ viewport: { width: 320, height: 720 }, seed }, async ({ page, base }) => {
+  withApp({ viewport: { width: 320, height: 720 }, seed: seedWrite }, async ({ page, base }) => {
     await page.goto(base + "/settings/agents");
     await page.getByRole("region", { name: "Agent keys" }).getByText("inkledger app · Studio Mac").waitFor();
+    await page.getByRole("region", { name: "Agent keys" }).getByText("Reads, writes plans", { exact: true }).waitFor();
     await atRest(page);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll");
   }));
 
 /**
  * The desktop app on a Mac: agent_link_* answer as the app would. The test sets window.__decline
- * (the user says no) or window.__storeFails (the Keychain refuses); window.__stored keeps what the
- * app was handed.
+ * (the user says no), window.__write (they allow writing too) or window.__storeFails (the Keychain
+ * refuses); window.__stored keeps what the app was handed.
  */
 const desktop = context =>
   context.addInitScript(() => {
@@ -59,8 +65,9 @@ const desktop = context =>
       core: {
         invoke: async (cmd, args) => {
           if (cmd === "native_info") return { version: "1.0.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] };
-          if (cmd === "agent_link_status") return { supported: true, linked: window.__linked };
-          if (cmd === "agent_link_confirm") return window.__decline ? null : "inkledger app · Test Mac";
+          if (cmd === "agent_link_status") return { supported: true, linked: window.__linked, write: window.__linked && !!window.__write };
+          // An app from before scopes answers the label alone; one with them, the label and the scopes chosen.
+          if (cmd === "agent_link_confirm") return window.__decline ? null : window.__write ? { label: "inkledger app · Test Mac", scopes: ["read", "work:write"] } : "inkledger app · Test Mac";
           if (cmd === "agent_link_store") {
             // As Tauri does: the command's text, not an Error.
             if (window.__storeFails) throw "The Keychain refused the key";
@@ -105,8 +112,8 @@ test("agent access in the app: declined, a key the app couldn't keep is revoked,
     // Linked: the app got the very key the server made.
     await page.evaluate(() => (window.__storeFails = false));
     await link.click();
-    await page.getByText("Linked: coding agents on this Mac can read your issues", { exact: true }).waitFor();
-    await linkGroup.getByRole("status").filter({ hasText: "Linked: coding agents on this Mac can read your issues on this server." }).waitFor();
+    await page.getByText("Linked: coding agents on this computer can read your issues", { exact: true }).waitFor();
+    await linkGroup.getByRole("status").filter({ hasText: "Linked: coding agents on this computer can read your issues on this server." }).waitFor();
     await atRest(page);
     assert.deepEqual(await live(), ["inkledger app · Test Mac"]);
     const [stored] = await page.evaluate(() => window.__stored);
@@ -117,6 +124,22 @@ test("agent access in the app: declined, a key the app couldn't keep is revoked,
     await keys.getByRole("button", { name: "Revoke" }).waitFor();
     assert.equal(await keys.getByText("inkledger app · Test Mac").count(), 2);
     assert.equal(await keys.getByText("Revoked", { exact: true }).count(), 1);
+    await keys.getByText("Read only", { exact: true }).waitFor();
+
+    // Linked again, writing allowed this time: the new key replaces the old one.
+    await page.evaluate(() => (window.__write = true));
+    const remade = answered(page, "agentKeys.create");
+    await linkGroup.getByRole("button", { name: "Link again" }).click();
+    await remade;
+    await linkGroup.getByRole("status").filter({ hasText: "save plans and resolutions" }).waitFor();
+    await atRest(page);
+    const scopes = await db.q("SELECT scopes FROM agent_keys WHERE revoked_at IS NULL");
+    assert.deepEqual(scopes.map(r => JSON.parse(r.scopes)), [["read", "work:write"]], "one live key, writing allowed");
+    await keys.getByText("Reads, writes plans", { exact: true }).waitFor();
+    assert.equal(await keys.getByText("Revoked", { exact: true }).count(), 2, "the read-only key was revoked");
+    const [, rewritten] = await page.evaluate(() => window.__stored);
+    const meNow = await page.request.get(base + "/api/agent/v1/me", { headers: { authorization: `Bearer ${rewritten}` } });
+    assert.deepEqual((await meNow.json()).scopes, ["read", "work:write"]);
 
     // Unlinked: the app is told, the page says so.
     await linkGroup.getByRole("button", { name: "Unlink" }).click();

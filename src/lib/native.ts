@@ -255,22 +255,32 @@ export type AiLocalCall = { tool: string; root: string; path: string; ok: boolea
 /** What the app tells the page while a run goes on (its calls so far, the newest one; older builds: none) and when it ends (only this server's). */
 export type AiLocalEvent = { origin: string; runId: number; calls: number; last?: AiLocalCall | null };
 
-/** Whether this app can hand this server's issues to a coding agent (macOS), and whether it does. */
-export type AgentLink = { supported: boolean; linked: boolean };
+/** Whether this app can hand this server's issues to a coding agent (macOS, Windows), whether it does, and with writing allowed. */
+export type AgentLink = { supported: boolean; linked: boolean; write?: boolean };
+
+/** What an agent key may do: read, or also write plans and resolutions (api/agent/keys.ts). */
+export type AgentScopes = ["read"] | ["read", "work:write"];
+/** What the user said yes to in the app's dialogs: the key's label and scopes. */
+export type AgentLinkChoice = { label: string; scopes: AgentScopes };
 
 export async function agentLinkStatus(): Promise<AgentLink | undefined> {
   return invokeNative<AgentLink>("agent_link_status");
 }
 
 /**
- * Asks the user in a native dialog to let coding agents on this computer read this server's
- * issues: the label the key is made with when they say yes (this computer's name), null if not.
+ * Asks the user in native dialogs to let coding agents on this computer read this server's issues,
+ * then whether they may also write plans and resolutions: the label the key is made with (this
+ * computer's name) and its scopes when they say yes to reading, null if not.
  */
-export async function agentLinkConfirm(): Promise<string | null | undefined> {
-  return invokeNative<string | null>("agent_link_confirm");
+export async function agentLinkConfirm(): Promise<AgentLinkChoice | null | undefined> {
+  const said = await invokeNative<string | { label: string; scopes: string[] } | null>("agent_link_confirm");
+  // An app from before scopes answers the label alone: read only.
+  if (typeof said === "string") return { label: said, scopes: ["read"] };
+  if (!said) return said;
+  return { label: said.label, scopes: said.scopes.includes("work:write") ? ["read", "work:write"] : ["read"] };
 }
 
-/** Keeps the key just made for this server in the Keychain (only right after agentLinkConfirm). */
+/** Keeps the key just made for this server in the system's credential store (only right after agentLinkConfirm). */
 export async function agentLinkStore(key: string): Promise<void> {
   await invokeNative("agent_link_store", { key });
 }

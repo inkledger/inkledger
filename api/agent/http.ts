@@ -1,0 +1,82 @@
+// What every agent API route shares (docs/work/agent-mcp.md): the key's owner found from the
+// bearer key (401 when it doesn't open, 403 when it lacks the scope a route needs), the app's own
+// procedures called as that owner (appRouter.createCaller, as the Outlook add-in does), and a
+// refusal said with its own HTTP status in the user's words.
+import type { Context } from "hono";
+import type { HttpBindings } from "@hono/node-server";
+import { TRPCError } from "@trpc/server";
+import { getHTTPStatusCodeFromError } from "@trpc/server/http";
+import type { User } from "@db/schema";
+import { t } from "@contracts/i18n";
+import { appRouter } from "../router";
+import { ProviderError } from "../providers/core/errors";
+import { providerTrpcError } from "../providers/trpc";
+import { limiters } from "../ops/rateLimits";
+import { agentKeyUser, type AgentScope } from "./keys";
+
+export type C = Context<{ Bindings: HttpBindings }>;
+export const AGENT_BASE = "/api/agent/v1";
+
+const noStore = { "cache-control": "no-store" };
+export const answer = (c: C, data: unknown, status: 200 | 400 = 200) => c.json(data as object, status, noStore);
+
+/** A validation error's first issues as a sentence ("items.0.kind: Invalid option"), not a JSON dump. */
+function issuesText(cause: unknown): string | null {
+  const issues = cause && typeof cause === "object" && "issues" in cause && Array.isArray(cause.issues) ? (cause.issues as { path?: unknown[]; message?: string }[]) : null;
+  if (!issues?.length) return null;
+  return issues
+    .slice(0, 3)
+    .map((i) => (i.path?.length ? `${i.path.join(".")}: ` : "") + (i.message ?? ""))
+    .join("; ");
+}
+
+/** The error a procedure ended with, as an HTTP answer in the user's words. */
+export function refused(c: C, e: unknown): Response {
+  const err = e instanceof ProviderError ? providerTrpcError(e) : e;
+  if (!(err instanceof TRPCError)) throw e;
+  const message = (err.code === "BAD_REQUEST" && issuesText(err.cause)) || err.message;
+  return c.json({ error: message }, getHTTPStatusCodeFromError(err) as 400, noStore);
+}
+
+type Run = (user: User, keyId: number, scopes: AgentScope[]) => Promise<Response>;
+
+/**
+ * Runs `fn` as the key's owner: 401 when the key doesn't open, 403 when it lacks the scope asked
+ * (before anything is read of the request), then, for a write, the key's own write bucket (429).
+ */
+export function asOwner(c: C, fn: Run): Promise<Response>;
+export function asOwner(c: C, need: AgentScope, fn: Run): Promise<Response>;
+export async function asOwner(c: C, a: AgentScope | Run, b?: Run): Promise<Response> {
+  const [need, fn] = typeof a === "function" ? [null, a] : [a, b];
+  if (!fn) throw new Error("asOwner: no handler");
+  const who = await agentKeyUser(c.req.header("authorization"));
+  if (!who) {
+    c.header("WWW-Authenticate", 'Bearer realm="inkledger-agent"');
+    return c.json({ error: t("server.agent.badKey") }, 401, noStore);
+  }
+  if (need && !who.scopes.includes(need)) return c.json({ error: t("server.agent.noScope") }, 403, noStore);
+  if (need === "work:write") {
+    const wait = limiters().agentWrite.hit(`k:${who.keyId}`);
+    if (wait > 0) {
+      c.header("Retry-After", String(wait));
+      return c.json({ error: t("server.rateLimit.tooMany", { count: wait }) }, 429, noStore);
+    }
+  }
+  try {
+    return await fn(who.user, who.keyId, who.scopes);
+  } catch (e) {
+    return refused(c, e);
+  }
+}
+
+/** The app's procedures as the key's owner; what they record says which key it was. */
+export const callerFor = (c: C, user: User, keyId?: number) =>
+  appRouter.createCaller({ req: c.req.raw, resHeaders: new Headers(), user, sessionId: null, remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress, agentKeyId: keyId });
+
+/** A request's JSON object body, or null when it isn't one. */
+export async function bodyOf(c: C): Promise<Record<string, unknown> | null> {
+  const v: unknown = await c.req.json().catch(() => null);
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
+
+export const badBody = (c: C) => c.json({ error: t("server.agent.badBody") }, 400, noStore);

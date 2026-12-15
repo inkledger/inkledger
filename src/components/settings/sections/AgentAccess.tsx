@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Bot, Unlink } from "lucide-react";
+import { Bot, RefreshCw, Unlink } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { Button } from "@/components/ui/button";
@@ -25,9 +25,11 @@ import { agentLinkConfirm, agentLinkStatus, agentLinkStore, agentUnlink, isNativ
 import { t } from "@/i18n";
 
 /**
- * Settings → Agent access (docs/work/agent-mcp.md): a coding agent on the user's Mac reads their
- * issues through the inkledger app (MCP), with a read-only key the app keeps in the Keychain.
- * Linking happens only in the app; every key is listed here and can be revoked from anywhere.
+ * Settings → Agent access (docs/work/agent-mcp.md): a coding agent on the user's computer reads their
+ * issues through the inkledger app (MCP), and writes their plans and resolutions when the user
+ * allowed it when linking, with a key the app keeps in the system's credential store. Linking happens only in the
+ * app (again, to change that choice: the new key replaces the old); every key is listed here with
+ * what it may do and can be revoked from anywhere.
  */
 export function AgentAccessSection() {
   return (
@@ -54,14 +56,17 @@ function LinkGroup() {
   };
   const link = useMutation({
     mutationFn: async () => {
-      const label = await agentLinkConfirm();
-      if (!label) return false;
-      const made = await create.mutateAsync({ label });
+      const choice = await agentLinkConfirm();
+      if (!choice) return false;
+      const relinking = status.data?.linked === true;
+      const made = await create.mutateAsync({ label: choice.label, scopes: choice.scopes });
       try {
         await agentLinkStore(made.key);
       } catch (e) {
-        // Not kept: the key must not outlive the attempt.
+        // Not kept: the key must not outlive the attempt. Linking again revoked the old key already:
+        // the app lets it go too, so it doesn't say linked with a key that no longer opens.
         await revoke.mutateAsync({ id: made.id }).catch(() => undefined);
+        if (relinking) await agentUnlink().catch(() => undefined);
         throw e;
       }
       return true;
@@ -94,14 +99,20 @@ function LinkGroup() {
       ) : (
         <div className="grid max-w-prose gap-3">
           <p className="text-body-sm" role="status">
-            {status.data.linked ? t("settings.agents.isLinked") : t("settings.agents.notLinked")}
+            {!status.data.linked ? t("settings.agents.notLinked") : status.data.write ? t("settings.agents.isLinkedWrite") : t("settings.agents.isLinked")}
           </p>
           <div className="flex flex-wrap gap-2">
             {status.data.linked ? (
-              <Button variant="outline" onClick={() => unlink.mutate()} disabled={unlink.isPending}>
-                <Unlink />
-                {t("settings.agents.unlink")}
-              </Button>
+              <>
+                <Button variant="outline" onClick={() => link.mutate()} disabled={link.isPending || unlink.isPending}>
+                  <RefreshCw />
+                  {t("settings.agents.relink")}
+                </Button>
+                <Button variant="outline" onClick={() => unlink.mutate()} disabled={unlink.isPending || link.isPending}>
+                  <Unlink />
+                  {t("settings.agents.unlink")}
+                </Button>
+              </>
             ) : (
               <Button onClick={() => link.mutate()} disabled={link.isPending}>
                 <Bot />
@@ -109,6 +120,7 @@ function LinkGroup() {
               </Button>
             )}
           </div>
+          {status.data.linked && <p className="text-caption text-muted-foreground">{t("settings.agents.relinkHint")}</p>}
           <p className="text-caption text-muted-foreground">{t("settings.agents.plugin")}</p>
         </div>
       )}
@@ -154,9 +166,14 @@ function KeysGroup() {
                 k.revokedAt ? (
                   <Chip tone="neutral">{t("settings.agents.revokedChip")}</Chip>
                 ) : (
-                  <Button variant="ghost" size="sm" onClick={() => setAsking({ id: k.id, label: k.label })} disabled={revoke.isPending}>
-                    {t("settings.agents.revoke")}
-                  </Button>
+                  <>
+                    <Chip variant="dot" tone={k.scopes.includes("work:write") ? "info" : "neutral"}>
+                      {k.scopes.includes("work:write") ? t("settings.agents.scopeWrite") : t("settings.agents.scopeRead")}
+                    </Chip>
+                    <Button variant="ghost" size="sm" onClick={() => setAsking({ id: k.id, label: k.label })} disabled={revoke.isPending}>
+                      {t("settings.agents.revoke")}
+                    </Button>
+                  </>
                 )
               }
             />

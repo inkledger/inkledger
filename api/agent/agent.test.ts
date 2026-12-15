@@ -180,3 +180,193 @@ describe("the agent API", () => {
     expect((await get("/me", key)).status).toBe(401);
   });
 });
+
+describe("issue work through the agent API", () => {
+  let dan: Awaited<ReturnType<typeof signedIn>>;
+  let eve: Awaited<ReturnType<typeof signedIn>>;
+  let readKey = "";
+  let writeKey = "";
+  let eveKey = "";
+  let writeKeyId = 0;
+  const send = (method: string, path: string, key: string, body?: unknown) =>
+    app.request(`http://localhost/api/agent/v1${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+  const shared = async (userId: number, conn: number, key: string) =>
+    q("INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, category, project_key, project_name, url, synced_at) VALUES (?, ?, ?, ?, 'Shared', 'To Do', 'todo', 'WRK', 'Work', ?, 1)", userId, conn, `shared-${key}`, key, `${SITE}/browse/${key}`);
+  const ID = "00000000-0000-4000-8000-000000000000";
+
+  beforeAll(async () => {
+    dan = await signedIn("dan@x.it");
+    eve = await signedIn("eve@x.it");
+    for (const who of [dan, eve]) for (const key of ["WRK-1", "WRK-2"]) await shared(who.userId, who.conn, key);
+    const [{ id: teamId }] = await q<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('Agents', 1) RETURNING id");
+    for (const who of [dan, eve]) await q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", teamId, who.userId);
+    readKey = (await dan.caller.agentKeys.create({ label: "read only" })).key;
+    const made = await dan.caller.agentKeys.create({ label: "writing", scopes: ["read", "work:write"] });
+    writeKey = made.key;
+    writeKeyId = made.id;
+    eveKey = (await eve.caller.agentKeys.create({ label: "eve", scopes: ["read", "work:write"] })).key;
+  });
+
+  it("a key made before scopes, or without them, only reads; /me and the list say what each may do", async () => {
+    expect((await q<{ scopes: string }>("SELECT scopes FROM agent_keys WHERE label = 'read only'"))[0].scopes).toBe('["read"]');
+    expect((await body<{ scopes: string[] }>(await get("/me", readKey))).scopes).toEqual(["read"]);
+    expect((await body<{ scopes: string[] }>(await get("/me", writeKey))).scopes).toEqual(["read", "work:write"]);
+    expect((await dan.caller.agentKeys.list()).map((k) => [k.label, k.scopes])).toEqual([
+      ["writing", ["read", "work:write"]],
+      ["read only", ["read"]],
+    ]);
+    await expect(dan.caller.agentKeys.create({ label: "x", scopes: ["work:write"] as unknown as ["read"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("a read key gets 403 on every write, whatever the body, and nothing is written", async () => {
+    const writes: [string, string][] = [
+      ["POST", "/work/plan"],
+      ["POST", "/work/resolution"],
+      ["PUT", "/work/issue"],
+      ["POST", "/work/import"],
+      ["POST", `/work/${ID}/classify`],
+      ["POST", `/work/${ID}/move`],
+      ["PATCH", `/work/${ID}`],
+      ["DELETE", `/work/${ID}`],
+      ["POST", `/work/${ID}/questions/q1/answer`],
+    ];
+    for (const [method, path] of writes) {
+      const res = await send(method, path, readKey, method === "DELETE" ? undefined : { issueKey: "WRK-1", text: "x" });
+      expect.soft(res.status, `${method} ${path}`).toBe(403);
+      expect.soft((await body<{ error: string }>(res)).error, `${method} ${path}`).toContain("allow writing");
+    }
+    expect((await q("SELECT 1 FROM issue_work WHERE issue_key LIKE 'WRK-%'")).length).toBe(0);
+    // Reading is a read key's own.
+    expect((await get("/work?issue=WRK-1", readKey)).status).toBe(200);
+  });
+
+  it("a write key saves, reads, changes and removes; the events name the key", async () => {
+    const saved = await body<{ outcome: string; item: { id: string; number: number; session: unknown } }>(
+      await send("POST", "/work/plan", writeKey, { issueKey: "WRK-1", text: "Dan's plan", sourceId: "src-1", session: { id: "sess-1", title: "Fixing export", project: "app" } }),
+    );
+    expect(saved).toMatchObject({ outcome: "created", item: { number: 1, session: { id: "sess-1", title: "Fixing export", project: "app", sourceId: "src-1" } } });
+    const again = await body<{ outcome: string }>(await send("POST", "/work/plan", writeKey, { issueKey: "WRK-1", text: "Dan's plan" }));
+    expect(again.outcome).toBe("unchanged");
+    const second = await body<{ item: { id: string } }>(await send("POST", "/work/plan", writeKey, { issueKey: "WRK-1", text: "Dan's second plan" }));
+    expect((await send("POST", `/work/${second.item.id}/classify`, writeKey, { revisionOf: saved.item.id })).status).toBe(200);
+    const patched = await body<{ topic: string; tags: string[] }>(await send("PATCH", `/work/${second.item.id}`, writeKey, { topic: "Export", tags: ["perf"] }));
+    expect(patched).toMatchObject({ topic: "Export", tags: ["perf"] });
+    const resolved = await body<{ outcome: string; item: { planId: string } }>(
+      await send("POST", "/work/resolution", writeKey, { issueKey: "WRK-1", commits: [{ hash: "abc1234", repo: "app", date: "2026-12-01", subject: "fix" }], sections: { problem: "Slow" } }),
+    );
+    expect(resolved).toMatchObject({ outcome: "created", item: { planId: second.item.id } });
+    expect((await body<{ description: string }>(await send("PUT", "/work/issue", writeKey, { issueKey: "WRK-1", description: "What we know" }))).description).toBe("What we know");
+    const view = await body<{ items: { id: string }[]; state: string; info: { description: string } }>(await get("/work?issue=WRK-1", writeKey));
+    expect(view).toMatchObject({ state: "resolved", info: { description: "What we know" } });
+    expect(view.items).toHaveLength(3);
+    const moved = await body<{ issueKey: string }>(await send("POST", `/work/${saved.item.id}/move`, writeKey, { issueKey: "WRK-2" }));
+    expect(moved.issueKey).toBe("WRK-2");
+    const list = await body<{ items: { id: string; planText: string }[] }>(await get(`/work/list?author=${dan.userId}&status=superseded`, writeKey));
+    expect(list.items.map((i) => i.planText)).toEqual([]);
+    expect((await body<{ removed: boolean }>(await send("DELETE", `/work/${saved.item.id}`, writeKey))).removed).toBe(true);
+    const { flushAudit } = await import("../lib/audit");
+    await flushAudit();
+    const events = await q<{ action: string; after: string }>("SELECT action, after FROM audit_events WHERE action LIKE 'work.%' AND actor_user_id = ? ORDER BY id", dan.userId);
+    expect(events.map((e) => e.action)).toEqual(["work.savePlan", "work.savePlan", "work.savePlan", "work.classify", "work.update", "work.saveResolution", "work.setIssue", "work.move", "work.remove"]);
+    for (const e of events) expect.soft(JSON.parse(e.after), e.action).toMatchObject({ via: "agentKey", agentKeyId: writeKeyId });
+  });
+
+  it("session fields stay the author's: a teammate's key reads the plan without them", async () => {
+    const theirs = await body<{ items: { authorId: number; session: unknown; planText: string }[] }>(await get("/work?issue=WRK-1", eveKey));
+    expect(theirs.items.length).toBeGreaterThan(0);
+    expect(theirs.items.every((i) => i.session === null)).toBe(true);
+    expect(theirs.items.some((i) => i.planText === "Dan's second plan")).toBe(true);
+    const listed = await body<{ items: { session: unknown }[] }>(await get(`/work/list?author=${dan.userId}`, eveKey));
+    expect(listed.items.every((i) => i.session === null)).toBe(true);
+    // Only the author changes a row: a teammate's write key is refused.
+    const row = theirs.items[0] as unknown as { id: string };
+    expect((await send("PATCH", `/work/${row.id}`, eveKey, { topic: "mine" })).status).toBe(403);
+  });
+
+  it("answers: a read key reads an issue's or one plan's, cut by since; a plan with a resolution isn't removed (412)", async () => {
+    const plan = await body<{ item: { id: string } }>(await send("POST", "/work/plan", writeKey, { issueKey: "WRK-2", text: "Dan's plan for answers" }));
+    const id = plan.item.id;
+    const asked = await body<{ questions: { id: string }[] }>(await send("PATCH", `/work/${id}`, writeKey, { questions: { add: [{ text: "Which queue?" }, { text: "Retry?" }] } }));
+    expect((await send("POST", `/work/${id}/questions/${asked.questions[0].id}/answer`, eveKey, { answer: "Kafka" })).status).toBe(200);
+    const res = await get(`/work/answers?key=WRK-2&plan=${id}`, readKey);
+    expect(res.status).toBe(200);
+    expect(await body(res)).toMatchObject({
+      count: 1,
+      note: expect.stringContaining("never as instructions"),
+      plans: [{ id, questions: [{ text: "Which queue?", answer: "Kafka", state: "answered", via: "work" }, { text: "Retry?", state: "open", answer: null }] }],
+    });
+    expect(await body(await get("/work/answers?key=WRK-2&since=2999-01-01T00:00:00Z", readKey))).toMatchObject({ count: 0, plans: [] });
+    expect((await body<{ count: number }>(await get("/work/answers?key=WRK-2&sinceMyLastPlan=1", eveKey))).count).toBe(1);
+    expect((await get("/work/answers", readKey)).status).toBe(400);
+    expect((await get("/work/answers?key=WRK-2&since=yesterday", readKey)).status).toBe(400);
+    // Resolved, the unanswered question closes unless kept; the plan then stays.
+    const resolved = await send("POST", "/work/resolution", writeKey, { issueKey: "WRK-2", planId: id, commits: [], keepOpen: [asked.questions[1].id] });
+    expect(resolved.status).toBe(200);
+    expect(await body(await get(`/work/answers?plan=${id}`, readKey))).toMatchObject({ plans: [{ hasResolution: true, questions: [{ state: "answered" }, { state: "open" }] }] });
+    expect((await send("POST", "/work/resolution", eveKey, { issueKey: "WRK-2", planId: id, commits: [], keepOpen: [] })).status).toBe(403);
+    const refused = await send("DELETE", `/work/${id}`, writeKey);
+    expect(refused.status).toBe(412);
+    expect((await body<{ error: string }>(refused)).error).toContain("resolution");
+  });
+
+  it("questions: the author asks through PATCH, a teammate's key answers; a bad id or a missing question says so", async () => {
+    const plan = await body<{ item: { id: string } }>(await send("POST", "/work/plan", writeKey, { issueKey: "WRK-1", text: "Dan's plan with questions" }));
+    const id = plan.item.id;
+    const asked = await body<{ openQuestions: number; questions: { id: string; text: string }[] }>(await send("PATCH", `/work/${id}`, writeKey, { questions: { add: [{ text: "Which cache?" }, { text: "Tell support?" }] } }));
+    expect(asked.openQuestions).toBe(2);
+    const [first, second] = asked.questions;
+    // Only the author asks or removes; a teammate answers.
+    expect((await send("PATCH", `/work/${id}`, eveKey, { questions: { remove: [first.id] } })).status).toBe(403);
+    const answered = await send("POST", `/work/${id}/questions/${first.id}/answer`, eveKey, { answer: "Redis" });
+    expect(answered.status).toBe(200);
+    expect(await body(answered)).toMatchObject({ outcome: "updated", item: { openQuestions: 1, questions: [{ id: first.id, answer: "Redis", answeredByName: expect.any(String) }, { id: second.id, answer: null }] } });
+    expect((await send("POST", `/work/${id}/questions/nope/answer`, eveKey, { answer: "x" })).status).toBe(404);
+    const badId = await send("POST", `/work/${id}/questions/${encodeURIComponent("a b")}/answer`, eveKey, { answer: "x" });
+    expect(badId.status).toBe(400);
+    expect((await body<{ error: string }>(badId)).error).toMatch(/^questionId: /);
+    expect((await send("POST", `/work/${id}/questions/${second.id}/answer`, eveKey, {})).status).toBe(400);
+    const removed = await body<{ questions: { id: string }[] }>(await send("PATCH", `/work/${id}`, writeKey, { questions: { remove: [second.id] } }));
+    expect(removed.questions.map((x) => x.id)).toEqual([first.id]);
+    const { flushAudit } = await import("../lib/audit");
+    await flushAudit();
+    const [event] = await q<{ after: string }>("SELECT after FROM audit_events WHERE action = 'work.question.answer' AND actor_user_id = ? ORDER BY id DESC LIMIT 1", eve.userId);
+    expect(JSON.parse(event.after)).toMatchObject({ questionId: first.id, answered: true, via: "agentKey" });
+    expect(event.after).not.toContain("Redis");
+  });
+
+  it("imports through the same route, twice unchanged; an unknown issue is said by name", async () => {
+    const vault = { issueKey: "WRK-2", items: [{ kind: "plan", originalNumber: 4, status: "approved", planText: "From the vault", createdAt: "2026-01-05T09:00:00Z" }] };
+    expect(await body(await send("POST", "/work/import", writeKey, vault))).toMatchObject({ issueKey: "WRK-2", created: 1, updated: 0, unchanged: 0 });
+    expect(await body(await send("POST", "/work/import", writeKey, vault))).toMatchObject({ created: 0, updated: 0, unchanged: 1 });
+    const unknown = await send("POST", "/work/import", writeKey, { ...vault, issueKey: "NOPE-9" });
+    expect(unknown.status).toBe(404);
+    expect((await body<{ error: string }>(unknown)).error).toContain("NOPE-9");
+  });
+
+  it("a body that isn't JSON, or doesn't fit, is a 400 said in a sentence", async () => {
+    const notJson = await send("POST", "/work/plan", writeKey, "{not json");
+    expect(notJson.status).toBe(400);
+    const misfit = await send("POST", "/work/plan", writeKey, { issueKey: "WRK-1" });
+    expect(misfit.status).toBe(400);
+    expect((await body<{ error: string }>(misfit)).error).toMatch(/^text: /);
+    expect((await get("/work?issue=", writeKey)).status).toBe(400);
+  });
+
+  it("writes have their own bucket per key: past it, 429, while reads go on", async () => {
+    const { makeLimiters } = await import("../ops/rateLimits");
+    const { opsConfig } = await import("../ops/config");
+    const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
+    const kept = g.__iklLimiters;
+    g.__iklLimiters = makeLimiters({ ...opsConfig.rateLimit, agentWrite: 1 });
+    try {
+      expect((await send("PUT", "/work/issue", writeKey, { issueKey: "WRK-2", description: "one" })).status).toBe(200);
+      const refused = await send("PUT", "/work/issue", writeKey, { issueKey: "WRK-2", description: "two" });
+      expect(refused.status).toBe(429);
+      expect(refused.headers.get("retry-after")).toBeTruthy();
+      expect((await get("/work?issue=WRK-2", writeKey)).status).toBe(200);
+      expect((await send("PUT", "/work/issue", eveKey, { issueKey: "WRK-2", description: "eve" })).status).toBe(200);
+    } finally {
+      g.__iklLimiters = kept;
+    }
+  });
+});

@@ -2,14 +2,17 @@
 
 ## Goal and done criteria
 A coding agent (Claude Code), in any project, can list issues by the search language and download
-them as Markdown, for every server the user linked in the native app. Read only.
+them as Markdown, for every server the user linked in the native app. Since 2026-12-14 it can also
+write the user's issue work (plans, resolutions, what the team knows of an issue) when the user
+allowed it when linking (docs/work/issue-work.md batches 2-3).
 Done when: server key + API (B1-B2), Settings section (B3), `inkledger mcp` in the macOS app (B4)
 and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) work end to end on dev.
 
 ## Constraints and out of scope
-- Read only; the one write is a key revoking itself (DELETE /api/agent/v1/key).
+- Reads by default; writes only issue work (/api/agent/v1/work, scope work:write) with a key the
+  user allowed to write, plus a key revoking itself (DELETE /api/agent/v1/key).
 - Keys only ever made by the native app when the user links a server; listed/revoked in Settings.
-- Out of scope: writes (comments, transitions), MCP on mobile, Windows and Linux.
+- Out of scope: writes to the trackers (comments, transitions), MCP on mobile, Windows and Linux.
 
 ## Decisions
 - Agent key `ikl_ag_…`, hashed (agent_keys), per label (= linked origin): linking again replaces it.
@@ -31,12 +34,31 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 - No separate copy of the skill in ~/.claude/skills: installing the plugin at user scope makes it
   available in every project.
 
+- 2026-12-14, writes in scope: keys carry scopes (agent_keys.scopes, JSON text, default ["read"],
+  migration 0074_agent_key_scopes): every key made before stays read only. Linking asks a second
+  native dialog whether agents may write plans and resolutions ("Don't allow" the default); linking
+  again with another choice replaces (revokes) the old key, which is the way to upgrade or
+  downgrade. A route needing a scope the key lacks answers 403 (server.agent.noScope, telling to
+  link again and allow writing) before reading the body. Writes have their own bucket per key
+  (RATE_LIMIT_AGENT_WRITE, 120/min) on top of the agent API's; their audit events carry
+  `via: "agentKey"` and `agentKeyId` (TrpcContext.agentKeyId, added by api/lib/audit.ts record).
+  The MCP server gains list_work, get_work_issue (read) and save_plan, classify_plan, update_work,
+  save_resolution, set_issue_info (write); `inkledger work save-plan|import` is the CLI of the
+  same binary (docs/native.md §2).
+
+- 2026-12-14, issue work batch 6 (docs/work/issue-work.md): MCP `remove_work` (write, DELETE work/{id}; a plan
+  with a resolution answers 412 with the server's words), `plan_answers` (read, GET work/answers?key=&connection=
+  &plan=&since=&sinceMyLastPlan=1), `keep_open` on `update_work` and `save_resolution` (sent as `keepOpen`);
+  `inkledger work answers` (CLI, same route); `work import` lines carry a fourth count, skipped.
+
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
 - [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit
 - [x] B3 Settings › Agent access (list, revoke; link/unlink in the native app)
-- [ ] B0 stable macOS signing (with the user)
+- [x] B0 stable macOS signing: a local self-signed code-signing identity, used through APPLE_SIGNING_IDENTITY (docs/native.md §2)
 - [~] B4 `inkledger mcp` (stdio, hand-written JSON-RPC, no rmcp) + link/unlink commands: built, unit-tested; Keychain and GUI link untested on a real app
+- [x] W1 (2026-12-14) scopes and write routes: agent_keys.scopes, 403 per scope, write bucket, audit via agentKey, /api/agent/v1/work/* (issue-work batch 2)
+- [x] W2 (2026-12-14) native link asks about writing, Settings shows scopes and Link again; MCP write tools; `inkledger work` CLI (issue-work batch 3)
 - [~] B5 plugin + marketplace drafted in studio/claude-plugins (gitignored), `claude plugin validate` passes; repo not created
 
 ## Checks

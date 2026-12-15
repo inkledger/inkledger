@@ -1,0 +1,1 @@
+ALTER TABLE "agent_keys" ADD COLUMN "scopes" text DEFAULT '["read"]' NOT NULL;

@@ -7,5 +7,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return inkledger_lib::run_mcp();
     }
+    // A script or hook saving issue work (`inkledger work save-plan|import …`): one answer, an exit code.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if std::env::args().nth(1).as_deref() == Some("work") {
+        std::process::exit(inkledger_lib::run_work(std::env::args().skip(2).collect()));
+    }
     inkledger_lib::run()
 }

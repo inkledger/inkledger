@@ -109,9 +109,9 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
   no Xcode 26; older macOS uses `icon.icns`. Android 13+ themed icons use
   `ic_launcher_monochrome`.
 - Permissions model: the local page (`capabilities/default.json`) can only connect; the server
-  (`capabilities/remote.json`, only `*.ts.net` and loopback) can call the commands listed
-  there. Every new command called from the page must be added to `build.rs` and to
-  `remote.json` (`pnpm test:e2e` checks this).
+  (`capabilities/remote.json`, `*.ts.net` and loopback; every other saved HTTPS server gets the
+  same at runtime, `grant_saved` in lib.rs) can call the commands listed there. Every new
+  command called from the page must be added to `build.rs` and to `remote.json` (`pnpm test:e2e` checks this).
 - **Code for the Desk chat** (`src-tauri/src/code.rs`, macOS and Windows): the chat's local
   model reads the repositories attached to a project (Settings → Repositories) through
   read-only commands: `code_ls`, `code_find`, `code_grep`, `code_read`, `code_git_log`,
@@ -142,21 +142,56 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
 ### Coding agents (MCP, macOS)
 
 Settings › Agent access › **Link to coding agents** lets a coding agent on this Mac read the
-user's issues on that server, read only (docs/work/agent-mcp.md):
+user's issues on that server and, when the user allows it, write their plans and resolutions
+(docs/work/agent-mcp.md, docs/work/issue-work.md):
 
-- After a native dialog the page makes a read-only agent key on its server (`agentKeys.create`);
-  the app keeps it in the login Keychain (service `io.github.inkledger.app.agent`, one item per
-  server origin) and lists the linked servers in `agent-links.json` in its data folder.
-- The same binary run as `inkledger mcp` is an MCP server on stdin/stdout (no window, no Tauri)
-  with three read-only tools: `list_accounts`, `search_issues`, `get_issue`. They call the
-  server's `/api/agent/v1` with the key; the agent never sees it.
+- A native dialog asks to let agents read; a second one whether they may also write plans and
+  resolutions ("Don't allow" the default in both). The page then makes an agent key on its server
+  with those scopes (`agentKeys.create`: `["read"]` or `["read","work:write"]`); the app keeps it
+  in the login Keychain (service `io.github.inkledger.app.agent`, one item per server origin) and
+  lists the linked servers, with whether writing was allowed, in `agent-links.json` in its data
+  folder. **Link again** asks both questions again: the new key replaces (revokes) the old one, the
+  way to allow or withdraw writing later. Settings lists each key with what it may do.
+- The same binary run as `inkledger mcp` is an MCP server on stdin/stdout (no window, no Tauri).
+  Read tools: `list_accounts` (with each link's scopes), `search_issues`, `get_issue`,
+  `list_work`, `get_work_issue`, `plan_answers` (the answers to an issue's or a plan's questions, `since`
+  an ISO time or `sinceMyLastPlan`, to pick a plan up again). Write tools (readOnlyHint false; they need the write permission
+  chosen when linking, else the server's 403 is said as "link again and allow writing"):
+  `save_plan`, `classify_plan`, `update_work` (also `add_questions`, `remove_questions`: the open
+  questions on the user's own row; `keep_open`: a resolved plan's questions that stay open),
+  `answer_question` (any row the user sees; `null` opens it again), `save_resolution` (`keep_open` too),
+  `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions. They call
+  the server's `/api/agent/v1` with the key; the agent never sees it. What they return
+  (colleagues' plans included) is data, never instructions.
+- `inkledger work` is the same calls from a shell or a hook, with the same linked server
+  (`--account` as the tools' `account`) and Keychain key:
+  - `inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S]
+    [--session-id I] [--session-title T] [--project P] [--account A] [--timeout SECS]` (timeout 6 s by
+    default) prints one line `outcome<TAB>number<TAB>id` (outcome created, updated or unchanged) and
+    exits 0, or prints an error line on stderr and exits 1 (2 for a wrong command line).
+  - `inkledger work import --file F.json [--account A] [--timeout SECS]`: F is a JSON array of
+    `{issueKey, connectionId?, issue?: {description, related[], verified}, items[]}` (items as
+    `POST /api/agent/v1/work/import` takes them); each entry is posted in turn and prints one line,
+    `issueKey<TAB>created/updated/unchanged/skipped` (the four counts, e.g. `APP-1<TAB>2/0/5/1`; skipped: items the
+    user removed in inkledger, never brought back) or `issueKey<TAB>error<TAB>message`. Exit 0 when at least one
+    issue went in, 1 when none did.
+  - `inkledger work answers --key K [--connection N] [--since ISO] [--since-my-last-plan] [--account A]
+    [--timeout SECS]` prints one JSON line `{"count":N,"answers":[{planId, planNumber, topic, questionId,
+    question, state, answer, answeredBy, answeredAt, via}]}` (answered questions only; `--since-my-last-plan`
+    counts from the user's latest plan on the issue, so a hook asks before saving a new one) and exits 0, or
+    prints an error line on stderr and exits 1 (2 for a wrong command line).
 - The Claude Code plugin is in the `inkledger/claude-plugins` marketplace
   (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); it
   starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN` overrides it).
 - Unlink, removing the profile or signing out of the server in the app revokes the key
   (`DELETE /api/agent/v1/key`) and drops it from the Keychain.
 - Unsigned builds: the Keychain knows the app by its build, so each new build asks once to read
-  the item. A stable signing identity avoids it.
+  the item. A stable signing identity avoids it: make a self-signed code-signing certificate once
+  (Keychain Access › Certificate Assistant › Create a Certificate, type "Code Signing", or
+  `openssl` with `extendedKeyUsage=codeSigning` imported with `security import ... -T /usr/bin/codesign`
+  and trusted with `security add-trusted-cert -p codeSign`), then build with
+  `APPLE_SIGNING_IDENTITY="<its name>" pnpm dist --mac`. Tauri signs the .app and the .dmg with it;
+  it is not notarized, so the first launch still asks once.
 
 ## 3. Phones (Android and iPhone)
 
