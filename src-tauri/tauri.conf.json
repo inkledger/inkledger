@@ -41,6 +41,11 @@
       "files": {
         "Resources/Assets.car": "icons/Assets.car"
       }
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
     }
   }
 }

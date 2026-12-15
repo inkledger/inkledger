@@ -189,11 +189,14 @@ user's issues on that server and, when the user allows it, write their plans and
   (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); on
   macOS it starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN`
   overrides it).
-- **Windows:** the plugin starts the app from `IKL_APP_BIN`, so set that user environment variable
-  to the installed app and restart Claude Code. The NSIS installer installs for the current user,
-  by default in `%LOCALAPPDATA%\inkledger\inkledger.exe`. Keys are kept in the Windows Credential
-  Manager (a generic credential per server origin, target `<origin>.io.github.inkledger.app.agent`)
-  instead of the macOS Keychain; everything else (the dialogs, `agent-links.json`, `inkledger mcp`,
+- **Windows:** the plugin starts the app from `IKL_APP_BIN`. The NSIS installer installs for the
+  current user, by default in `%LOCALAPPDATA%\inkledger\inkledger.exe`, and sets that user
+  environment variable (`HKCU\Environment`) to the installed app (`src-tauri/windows/hooks.nsh`):
+  restart Claude Code after installing, since running programs keep their old environment. A value
+  already set to another path is kept, and the uninstaller removes the variable only when it names
+  that install (updates keep it; after an update into another folder set it again). Set it by hand only for a portable or custom setup. Keys are kept
+  in the Windows Credential Manager (a generic credential per server origin, target
+  `<origin>.io.github.inkledger.app.agent`) instead of the macOS Keychain; everything else (the dialogs, `agent-links.json`, `inkledger mcp`,
   `inkledger work`) is the same.
 - Unlink, removing the profile or signing out of the server in the app revokes the key
   (`DELETE /api/agent/v1/key`) and drops it from the credential store (Keychain or Credential Manager).
