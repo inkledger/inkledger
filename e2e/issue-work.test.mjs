@@ -178,6 +178,11 @@ test("Notes › Work: teammates see the same plans, an outsider doesn't, the aut
       assert.equal(await folder(luca).getByRole("treeitem", { name: /^DEMO-101/ }).count(), 0);
       const direct = await luca.evaluate(async id => (await fetch(`/api/trpc/work.item?input=${encodeURIComponent(JSON.stringify({ json: { id } }))}`)).status, P1);
       assert.equal(direct, 404);
+      // My work under Resolved: he wrote nothing on a resolved issue, so the page offers the All view.
+      await luca.goto(base + "/notes/work?state=resolved");
+      await luca.getByText("None of your work here").waitFor();
+      await luca.getByRole("button", { name: "Show All" }).click();
+      await luca.waitForURL(url => url.searchParams.get("view") === "all" && url.searchParams.get("state") === "resolved");
     } finally {
       await gCtx.close();
       await lCtx.close();
@@ -443,7 +448,7 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     await check.getByRole("row", { name: /^Plan \(1\)/ }).waitFor();
     await check.getByRole("row", { name: /DEMO-104 Plan 2.*Pending.*Not classified/ }).waitFor();
     assert.equal(await check.getByRole("button", { name: /^DEMO-101/ }).count(), 0, "a resolved issue isn't to check");
-    await shot(page, "1-da-controllare");
+    await shot(page, "1-to-check");
 
     // Issues: every one, the resolved included (as the Base: no Open default), grouped by state.
     const issues = await pickTable(page, "Issues");
@@ -453,7 +458,7 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     await issues.getByRole("row", { name: /^DEMO-101 Test task number 1.*Resolved/ }).waitFor();
     for (const name of ["Name", "Title", "Verified", "Status", "Tracker status", "Authors", "Tags", "Updated"]) await issues.getByRole("columnheader", { name, exact: true }).waitFor();
     await issues.getByRole("row", { name: /^DEMO-101.*Giulia Bianchi, Mario Rossi.*perf/ }).waitFor();
-    await shot(page, "2-issue");
+    await shot(page, "2-issues");
 
     // Plans: grouped by status; Mario's own sessions only (resume command to copy), Giulia's none.
     const plans = await pickTable(page, "Plans");
@@ -461,7 +466,7 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     await plans.getByRole("row", { name: /^DEMO-101 Plan 1.*Export speed.*Mario Rossi.*Speed up export/ }).getByRole("button", { name: "Copy command" }).waitFor();
     assert.equal(await plans.getByRole("row", { name: /^DEMO-101 Plan 2/ }).getByRole("button", { name: "Copy command" }).count(), 0);
     await plans.getByRole("row", { name: /^DEMO-101 Plan 2.*Revision/ }).getByRole("button", { name: "Plan 1", exact: true }).waitFor();
-    await shot(page, "3-piani");
+    await shot(page, "3-plans");
 
     // Sorting by a column: kept in the URL, the header says so.
     const date = plans.getByRole("columnheader", { name: "Date" });
@@ -476,7 +481,7 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     const resolutions = await pickTable(page, "Resolutions");
     await page.waitForURL(url => url.searchParams.get("table") === "resolutions" && !url.searchParams.has("sort"));
     await resolutions.getByRole("button", { name: "DEMO-101 Resolution 1" }).waitFor();
-    await shot(page, "4-risoluzioni");
+    await shot(page, "4-resolutions");
     await resolutions.getByRole("button", { name: "Plan 2", exact: true }).click();
     await page.waitForURL(url => url.searchParams.get("sel") === P2);
     const pane = page.getByRole("region", { name: "Document" });
@@ -495,7 +500,7 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
     await authors.getByRole("row", { name: /^Mario Rossi \(2\)/ }).waitFor();
     await page.goto(`${base}/notes/work?layout=table&table=authors`);
     await page.getByRole("table", { name: "By author" }).getByRole("row", { name: /^Giulia Bianchi \(2\)/ }).waitFor();
-    await shot(page, "5-per-autore");
+    await shot(page, "5-by-author");
     await atRest(page);
     await settled(page);
     await page.evaluate(AXE);
@@ -540,7 +545,7 @@ test("Notes › Work's tables on a phone: sideways inside the table, its header 
     assert.ok(Math.abs(box.head - box.top) <= 1, `the header stays on top: ${box.head} vs ${box.top}`);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, `horizontal overflow: ${overflow}`);
-    await shot(page, "6-piani-telefono");
+    await shot(page, "6-plans-phone");
     // A row opens the pane alone, with a way back.
     await table.getByRole("button", { name: "DEMO-104 Plan 2", exact: true }).click();
     await page.getByRole("region", { name: "Document" }).getByRole("heading", { name: "Plan 2", exact: true }).waitFor();

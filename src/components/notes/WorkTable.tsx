@@ -195,7 +195,6 @@ export function WorkTable({
       // Its own scroller both ways: sideways for the columns, down for the rows under a header that stays.
       containerClassName="!mt-0 !pt-0 max-h-[70dvh] overflow-auto overscroll-x-contain lg:max-h-none lg:min-h-0 lg:flex-1"
       className="w-max min-w-full"
-      data-scroll-key="notes-work-table"
     >
       <thead>
         <TableHeaderRow>
@@ -227,7 +226,7 @@ export function WorkTable({
           {group.by !== "none" && (
             <tr>
               <th
-                scope="colgroup"
+                scope="rowgroup"
                 colSpan={columns.length}
                 className="bg-muted/50 px-3 py-1.5 text-left text-caption font-medium text-muted-foreground"
               >

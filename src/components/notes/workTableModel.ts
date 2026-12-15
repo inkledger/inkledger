@@ -231,7 +231,7 @@ export function tableRows(
     );
   switch (table) {
     case "check":
-      // tipo == issue && stato != risolta, or tipo == piano && (relazione == da-classificare || stato == in-attesa)
+      // Issues not resolved, or plans not classified or pending (the Base's filter).
       return [
         ...issueRows(i => i.state !== "resolved"),
         ...itemRows(
