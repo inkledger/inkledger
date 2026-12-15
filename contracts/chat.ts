@@ -3,6 +3,7 @@
 // and the limits both sides check. Shared by the page and the API (no zod here: the page's first
 // load carries this; the API's checks are in contracts/chatSchemas.ts).
 import type { RichDoc } from "./richtext";
+import type { QuestionState } from "./work";
 
 /** A thread is open, or resolved (the question had its answer); a new message opens it again. */
 export const CHAT_THREAD_STATES = ["open", "resolved"] as const;
@@ -52,12 +53,30 @@ export const CHAT_REFS_MAX = 10;
 /**
  * A card in a message (contracts/chatSchemas.ts checks one): an issue as its sender saw it (the
  * reader may not have it imported), a worklog its author chose to show (date, time and words,
- * nothing else of theirs), or a tracker comment quoted ("Discuss in chat").
+ * nothing else of theirs), a tracker comment quoted ("Discuss in chat"), or a plan's open questions
+ * forwarded by someone who sees the plan (Notes › Work, "Send to chat"; only the server writes these:
+ * api/chat/workForward.ts). A "work" card with `answerTo` is a member's answer to that one question,
+ * sent as a reply to the card that asked it.
  */
 export type ChatRef =
   | { kind: "issue"; key: string; title: string; status: string; category: string }
   | { kind: "worklog"; key: string; date: string; seconds: number; comment: string }
-  | { kind: "comment"; key: string; commentId: string; author: string; created: string; excerpt: string };
+  | { kind: "comment"; key: string; commentId: string; author: string; created: string; excerpt: string }
+  | { kind: "work"; id: string; number: number; issueKey: string; topic: string; questions: ChatWorkQuestion[]; answerTo?: string };
+
+/** A forwarded question as its card keeps it: its state when it was sent (the card reads it again when shown). */
+export type ChatWorkQuestion = { id: string; text: string; state: QuestionState };
+
+/**
+ * A work card as a member reads it now (chat.workCard): each question's state today ("gone": no
+ * longer on the plan, or the plan removed), who answered it, and whether the reader may open the
+ * plan itself (Notes › Work: the plan's own visibility; chat members may answer without it).
+ */
+export type ChatWorkCardView = {
+  planId: string;
+  canOpen: boolean;
+  questions: { id: string; state: QuestionState | "gone"; answeredByName: string | null; answeredAt: number | null }[];
+};
 
 /** What a system line says happened. */
 export type ChatSystemEvent =

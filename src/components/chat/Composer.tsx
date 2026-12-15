@@ -266,7 +266,7 @@ export function Composer({
           {refs.map((r, i) => (
             <li key={`r${i}`} {...surface("chip")} className="flex min-w-0 max-w-full items-center gap-1 rounded-md border bg-card pl-2 text-caption">
               {r.kind === "issue" ? <Hash className="h-3.5 w-3.5 shrink-0" aria-hidden /> : r.kind === "worklog" ? <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <FileText className="h-3.5 w-3.5 shrink-0" aria-hidden />}
-              <span className="truncate">{r.kind === "issue" ? `${r.key} · ${r.title}` : r.kind === "worklog" ? `${r.key} · ${formatDuration(r.seconds)}` : r.excerpt}</span>
+              <span className="truncate">{r.kind === "issue" ? `${r.key} · ${r.title}` : r.kind === "worklog" ? `${r.key} · ${formatDuration(r.seconds)}` : r.kind === "comment" ? r.excerpt : r.topic}</span>
               <Button type="button" variant="ghost" size="icon-sm" aria-label={t("pages.chat.composer.removeCard")} title={t("pages.chat.composer.removeCard")} onClick={() => setRefs((list) => list.filter((_, j) => j !== i))}>
                 <X className="h-3.5 w-3.5" />
               </Button>

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_KEEP_MAX, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES } from "@contracts/chat";
-import { chatRefs } from "@contracts/chatSchemas";
+import { chatSendRefs } from "@contracts/chatSchemas";
+import { WORK_LINE_MAX, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX } from "@contracts/work";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { issueKeyInput } from "../lib/inputs";
 import { record } from "../lib/audit";
@@ -30,10 +31,14 @@ import {
   unreadCount,
 } from "../chat/store";
 import { ask as aiAsk, hostsOf, join as aiJoin, leaveAi, setHost as aiSetHost } from "../chat/ai";
+import { answerWork, forwardWork, workCards } from "../chat/workForward";
 
 const id = z.number().int().positive();
 const onIssue = { connectionId: id, key: issueKeyInput };
 const people = z.array(id).min(1).max(CHAT_MEMBERS_MAX - 1);
+const nonce = z.string().min(8).max(64).regex(/^[\w-]+$/);
+const questionId = z.string().regex(WORK_QUESTION_ID_RE);
+const workTarget = (row: { id: string; authorId: number | null }) => ({ type: "issueWork", id: row.id, ownerUserId: row.authorId });
 
 /**
  * Chats about an issue between teammates (the Chat tab of Notifications, an issue's Chat
@@ -84,7 +89,7 @@ export const chatRouter = createRouter({
       z.object({
         threadId: id,
         body: z.string().max(CHAT_BODY_MAX),
-        refs: chatRefs.default([]),
+        refs: chatSendRefs.default([]),
         fileIds: z.array(id).max(CHAT_FILES_PER_MESSAGE).default([]),
         replyToId: id.optional(),
         clientNonce: z.string().min(8).max(64).regex(/^[\w-]+$/),
@@ -195,6 +200,44 @@ export const chatRouter = createRouter({
       ctx.audit.set({ target: { type: "chat_thread", id: input.threadId }, after: { runId: out.id } });
       return out;
     }),
+
+  /**
+   * A plan's open questions (some, or all) into a chat the caller is in, as a card (api/chat/workForward.ts):
+   * only by someone who sees the plan.
+   */
+  forwardWork: protectedProcedure
+    .input(
+      z.object({
+        threadId: id,
+        planId: z.uuid(),
+        questionIds: z.array(questionId).min(1).max(WORK_QUESTIONS_MAX).optional(),
+        note: z.string().max(CHAT_BODY_MAX).default(""),
+        clientNonce: nonce,
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      throttle(CHAT_LIMITS.send, String(ctx.user.id));
+      // No origin: the reply reaches the caller's own page too (this mutation isn't the thread's own send).
+      const out = await forwardWork(ctx.user.id, input);
+      await record(ctx, "work.question.forward", { target: workTarget(out.row), after: { issueKey: out.row.issueKey, number: out.row.number, questions: out.count, threadId: input.threadId, messageId: out.message.id } });
+      return out.message;
+    }),
+
+  /** One question of a work card answered by a member of the chat, as their reply to the card. */
+  answerWork: protectedProcedure
+    .input(z.object({ messageId: id, planId: z.uuid(), questionId, answer: z.string().trim().min(1).max(WORK_LINE_MAX), clientNonce: nonce }))
+    .mutation(async ({ ctx, input }) => {
+      throttle(CHAT_LIMITS.send, String(ctx.user.id));
+      const out = await answerWork(ctx.user.id, input);
+      await record(ctx, "work.question.answer", {
+        target: workTarget(out.row),
+        after: { issueKey: out.row.issueKey, number: out.row.number, questionId: input.questionId, answered: true, outcome: out.outcome, via: "chat", threadId: out.reply.threadId, messageId: out.reply.id },
+      });
+      return out.reply;
+    }),
+
+  /** A message's work cards as they stand now (each question's state, who answered). */
+  workCard: protectedProcedure.input(z.object({ messageId: id })).query(({ ctx, input }) => workCards(ctx.user.id, input.messageId)),
 
   /** Messages with this text in the caller's chats. */
   search: protectedProcedure.input(z.object({ q: z.string().trim().min(CHAT_SEARCH_MIN).max(200) })).query(({ ctx, input }) => search(ctx.user.id, input.q)),

@@ -27,6 +27,7 @@ import { invalidateChats } from "./chatLive";
 import type { PendingMessage, ThreadMessages } from "./useThreadMessages";
 import { AiAvatar } from "./ChatAi";
 import { aiSystemText, mayAskAi, useChatAiAllowed } from "./chatAiText";
+import { WorkCard } from "./WorkCard";
 
 /** Lines of one author within this long read as one group (one name, one avatar). */
 const GROUP_MS = 5 * 60_000;
@@ -353,7 +354,7 @@ function Message({
         ) : (
           <>
             {m.doc ? <RichText doc={m.doc} images={new Map()} variant="text" collapseAfter={1600} connectionId={thread.issue.connectionId} /> : null}
-            {m.refs.length > 0 && <Cards refs={m.refs} thread={thread} />}
+            {m.refs.length > 0 && <Cards refs={m.refs} messageId={m.id} thread={thread} />}
             {m.files.length > 0 && <Files files={m.files} onOpen={(i) => onOpenFile(m.files, i)} />}
           </>
         )}
@@ -408,20 +409,21 @@ function Pending({ p, self, members, onRetry, onDiscard }: { p: PendingMessage; 
   );
 }
 
-/** Cards in a message: an issue, a worklog, a tracker comment, as their sender saw them. */
-function Cards({ refs, thread }: { refs: ChatRef[]; thread: ChatThreadView }) {
+/** Cards in a message: an issue, a worklog, a tracker comment, as their sender saw them; a plan's questions, as they stand now. */
+function Cards({ refs, messageId, thread }: { refs: ChatRef[]; messageId: number; thread: ChatThreadView }) {
   return (
     <ul className="grid grid-cols-[minmax(0,1fr)] gap-1.5 @m:grid-cols-[repeat(auto-fill,minmax(16rem,1fr))]">
       {refs.map((r, i) => (
         <li key={i} {...surface("card")} className="min-w-0 rounded-lg border bg-card p-2.5">
-          <Card r={r} thread={thread} />
+          <Card r={r} messageId={messageId} thread={thread} />
         </li>
       ))}
     </ul>
   );
 }
 
-function Card({ r, thread }: { r: ChatRef; thread: ChatThreadView }) {
+function Card({ r, messageId, thread }: { r: ChatRef; messageId: number; thread: ChatThreadView }) {
+  if (r.kind === "work") return <WorkCard r={r} messageId={messageId} thread={thread} />;
   if (r.kind === "issue") {
     const href = thread.issue.connectionId ? issuePath({ key: r.key, connectionId: thread.issue.connectionId }) : null;
     const body = (
