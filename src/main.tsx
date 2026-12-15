@@ -39,9 +39,14 @@ window.addEventListener("vite:preloadError", event => {
 });
 
 installNativeShell();
+// The floating widget (/widget, the native app's always-on-top window) is no page of the shell: no
+// FlowMap, no palette, no service worker of its own.
+const widget = window.location.pathname.startsWith("/widget");
 // Before anything can be clicked: FlowMap counts the first clicks too, made before its layout loads.
-holdClicksFromStart();
-holdCommandPaletteShortcut();
+if (!widget) {
+  holdClicksFromStart();
+  holdCommandPaletteShortcut();
+}
 const ssr = readSSRState();
 
 // The chosen language's texts before the first paint (English is in the bundle; another one
@@ -84,7 +89,7 @@ const render = () => {
 
 // Installable app (PWA). Only in production: the dev server must stay uncached.
 // Not in the native app: its window loads the server live, no offline shell.
-if (import.meta.env.PROD && !isNative() && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && !isNative() && !widget && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register(serviceWorkerUrl(pageBuild()));
   });

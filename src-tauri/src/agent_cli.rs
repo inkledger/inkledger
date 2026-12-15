@@ -13,12 +13,19 @@
 //!   `{"count":N,"answers":[{planId, planNumber, topic, questionId, question, state, answer, answeredBy, answeredAt, via}]}`
 //!   (answered questions only). --since-my-last-plan counts from the user's latest plan on the issue: ask before
 //!   saving a new one. Exit 0, or 1 with an error line on stderr.
+//!
+//! `inkledger timer …` (run_timer), for the inkledger plugin's hooks (docs/work/agent-tracking.md):
+//! - `timer status --session ID [--project NAME] [--account A]`: the timers the session tracks and the
+//!   agent timers of the project left orphaned, one plain-text line each, nothing when there are none.
+//!   Exit 0 also when no server is linked or answers (silent); 2 for a usage error.
+//! - `timer activity-dir`: the folder of the sessions' activity files (the hooks touch the same files
+//!   the MCP server reads); exit 1 when there is no home folder.
 
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::agent::{load_links, pick, send, DEFAULT_TIMEOUT};
+use crate::agent::{activity_dir, current_project, load_links, pick, send, status_query, valid_session, DEFAULT_TIMEOUT};
 
 /// How long save-plan waits for the server unless told (it runs in a hook: quick or not at all).
 const SAVE_PLAN_TIMEOUT: u64 = 6;
@@ -352,6 +359,115 @@ pub fn run(args: Vec<String>) -> i32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// inkledger timer …: the agent timers for the plugin's hooks (quick, and silent when it can't say)
+
+/// How long timer status waits for the server (a SessionStart hook: quick or not at all).
+const TIMER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+const TIMER_USAGE: &str = "usage: inkledger timer status --session ID [--project NAME] [--account A]\n       inkledger timer activity-dir";
+
+#[derive(Debug, PartialEq)]
+pub struct TimerStatus {
+    pub session: String,
+    pub project: Option<String>,
+    pub account: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum TimerCommand {
+    Status(TimerStatus),
+    ActivityDir,
+}
+
+/// The command line after `timer`, or what is wrong with it.
+pub fn parse_timer(args: &[String]) -> Result<TimerCommand, String> {
+    let (sub, rest) = args.split_first().ok_or_else(|| TIMER_USAGE.to_string())?;
+    match sub.as_str() {
+        "activity-dir" if rest.is_empty() => Ok(TimerCommand::ActivityDir),
+        "activity-dir" => Err(format!("timer activity-dir takes no argument\n{TIMER_USAGE}")),
+        "status" => {
+            let mut opts: Map<String, Value> = Map::new();
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                let name = a.strip_prefix("--").ok_or_else(|| format!("unexpected argument {a}\n{TIMER_USAGE}"))?;
+                if !["session", "project", "account"].contains(&name) {
+                    return Err(format!("unknown option --{name} for timer status\n{TIMER_USAGE}"));
+                }
+                let v = it.next().ok_or_else(|| format!("--{name} needs a value\n{TIMER_USAGE}"))?;
+                opts.insert(name.into(), Value::String(v.clone()));
+            }
+            let take = |k: &str| opts.get(k).and_then(Value::as_str).map(str::to_string);
+            let session = take("session").ok_or_else(|| format!("--session is required\n{TIMER_USAGE}"))?;
+            if !valid_session(&session) {
+                return Err(format!("--session must be a session id (8-64 letters, digits, - or _), not {session}"));
+            }
+            Ok(TimerCommand::Status(TimerStatus { session, project: take("project"), account: take("account") }))
+        }
+        other => Err(format!("unknown command timer {other}\n{TIMER_USAGE}")),
+    }
+}
+
+/// Seconds as hours and minutes ("1h 05m").
+fn elapsed(secs: u64) -> String {
+    format!("{}h {:02}m", secs / 3600, secs % 3600 / 60)
+}
+
+/// timer status' lines: the session's timers, then the project's orphaned ones; none when there are none.
+pub fn status_lines(answer: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for (kind, list) in [("tracking", "tracking"), ("orphaned", "orphaned")] {
+        for t in answer.get(list).and_then(Value::as_array).into_iter().flatten() {
+            let s = |k: &str| t.get(k).and_then(Value::as_str).map(one_line).unwrap_or_default();
+            let connection = t.get("connectionId").and_then(Value::as_u64).map(|c| format!(" [connection {c}]")).unwrap_or_default();
+            let secs = t.get("elapsedSeconds").and_then(Value::as_u64).unwrap_or(0);
+            out.push(format!("{kind} {}{connection}: {}, {}, {}", s("issueKey"), s("state"), elapsed(secs), s("ownerLabel")));
+        }
+    }
+    out
+}
+
+async fn timer_status(t: TimerStatus) -> Result<Vec<String>, String> {
+    let links = load_links();
+    let link = pick(&links, t.account.as_deref())?;
+    let project = t.project.unwrap_or_else(current_project);
+    let answer = send(link, reqwest::Method::GET, "timers", &status_query(&t.session, &project), None, TIMER_STATUS_TIMEOUT).await?;
+    Ok(status_lines(&answer))
+}
+
+/// Runs `inkledger timer …` with the arguments after `timer`: the process's exit code.
+pub fn run_timer(args: Vec<String>) -> i32 {
+    let cmd = match parse_timer(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("inkledger timer: {e}");
+            return 2;
+        }
+    };
+    match cmd {
+        TimerCommand::ActivityDir => match activity_dir() {
+            Some(d) => {
+                println!("{}", d.display());
+                0
+            }
+            None => {
+                eprintln!("inkledger timer activity-dir: the home folder can't be found");
+                1
+            }
+        },
+        // Silent when it can't say: a hook adds nothing rather than an error.
+        TimerCommand::Status(t) => {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return 0 };
+            if let Ok(lines) = rt.block_on(timer_status(t)) {
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+            0
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +594,43 @@ mod tests {
         assert!(import_entries("[]").is_err());
         assert!(import_entries(r#"{"issueKey":"A-1"}"#).is_err());
         assert!(import_entries("nope").is_err());
+    }
+
+    #[test]
+    fn reads_timer_status_and_activity_dir() {
+        assert_eq!(
+            parse_timer(&args(&["status", "--session", "5d0f9c2e-1b7a", "--project", "jtt", "--account", "Dev"])).unwrap(),
+            TimerCommand::Status(TimerStatus { session: "5d0f9c2e-1b7a".into(), project: Some("jtt".into()), account: Some("Dev".into()) })
+        );
+        assert_eq!(
+            parse_timer(&args(&["status", "--session", "abcdefgh"])).unwrap(),
+            TimerCommand::Status(TimerStatus { session: "abcdefgh".into(), project: None, account: None })
+        );
+        assert_eq!(parse_timer(&args(&["activity-dir"])).unwrap(), TimerCommand::ActivityDir);
+        assert!(parse_timer(&args(&[])).is_err());
+        assert!(parse_timer(&args(&["activity-dir", "x"])).is_err());
+        assert!(parse_timer(&args(&["status"])).unwrap_err().contains("--session is required"));
+        assert!(parse_timer(&args(&["status", "--session", "../../etc"])).unwrap_err().contains("--session"));
+        assert!(parse_timer(&args(&["status", "--session"])).unwrap_err().contains("needs a value"));
+        assert!(parse_timer(&args(&["status", "--session", "abcdefgh", "--key", "A-1"])).unwrap_err().contains("unknown option --key"));
+        assert!(parse_timer(&args(&["start"])).unwrap_err().contains("unknown command"));
+        assert_eq!(run_timer(args(&["status", "--session", "bad"])), 2);
+    }
+
+    #[test]
+    fn timer_status_prints_one_line_per_timer_and_nothing_when_none() {
+        let answer = json!({
+            "tracking": [{ "issueKey": "APP-1", "connectionId": 2, "state": "running", "elapsedSeconds": 3900, "owner": "agent", "ownerLabel": "Claude Code · jtt", "live": true }],
+            "orphaned": [{ "issueKey": "APP-2", "connectionId": 2, "state": "running", "elapsedSeconds": 59, "owner": "agent", "ownerLabel": "Claude Code\n· jtt", "live": false }]
+        });
+        assert_eq!(
+            status_lines(&answer),
+            [
+                "tracking APP-1 [connection 2]: running, 1h 05m, Claude Code · jtt",
+                "orphaned APP-2 [connection 2]: running, 0h 00m, Claude Code · jtt"
+            ]
+        );
+        assert!(status_lines(&json!({ "tracking": [], "orphaned": [] })).is_empty());
+        assert!(status_lines(&json!({ "error": "x" })).is_empty());
     }
 }

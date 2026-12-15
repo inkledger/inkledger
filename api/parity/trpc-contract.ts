@@ -5,7 +5,7 @@ type Rec1 = ({ alt?: string | undefined; name?: string | undefined; t: "image"; 
 type Rec2 = ({ c: Rec2; t: "em" } | { c: Rec2; t: "link"; url: string } | { c: Rec2; t: "strike" } | { c: Rec2; t: "strong" } | { id?: string | undefined; name: string; t: "mention" } | { name: string; t: "attachment" } | { t: "br" } | { t: "code"; v: string } | { t: "emoji"; v: string } | { t: "text"; v: string })[];
 
 export interface FrozenIn {
-  "agentKeys.create": { label: string; scopes?: ("issues:write" | "read" | "work:write")[] | undefined };
+  "agentKeys.create": { label: string; scopes?: ("issues:write" | "read" | "timer:write" | "work:write")[] | undefined };
   "agentKeys.list": void;
   "agentKeys.revoke": { id: number };
   "ai.admin.get": void;
@@ -543,8 +543,8 @@ export interface FrozenIn {
 }
 
 export interface FrozenOut {
-  "agentKeys.create": { id: number; key: string; scopes: ("issues:write" | "read" | "work:write")[] };
-  "agentKeys.list": { createdAt: Date; id: number; label: string; lastUsedAt: Date | null; revokedAt: Date | null; scopes: ("issues:write" | "read" | "work:write")[] }[];
+  "agentKeys.create": { id: number; key: string; scopes: ("issues:write" | "read" | "timer:write" | "work:write")[] };
+  "agentKeys.list": { createdAt: Date; id: number; label: string; lastUsedAt: Date | null; revokedAt: Date | null; scopes: ("issues:write" | "read" | "timer:write" | "work:write")[] }[];
   "agentKeys.revoke": { ok: true };
   "ai.admin.get": { budgets: { orgUnitsMonth: null | number; runsPerUserDay: null | number; unitsPerOrgKeyMonth: null | number; unitsPerUserMonth: null | number }; effective: { claude: { effort: "high" | "low" | "max" | "medium" | "xhigh"; enabled: boolean; model: "claude-haiku-5-5" | "claude-opus-5-5" | "claude-sonnet-5-5" }; ollama: { allowPublic: boolean; chatModel: string; enabled: boolean; model: string; refusal: "public" | "unreachable" | "unresolved" | "unset" | null; url: null | string } }; enabled: boolean; orgMonthUnits: number; providers: { claude?: undefined | { effort: "high" | "low" | "max" | "medium" | "xhigh"; enabled: boolean; model: "claude-haiku-5-5" | "claude-opus-5-5" | "claude-sonnet-5-5" }; ollama: { chatModel?: string | undefined; enabled: boolean; model?: string | undefined; url?: string | undefined } } };
   "ai.admin.setBudgets": { budgets: { orgUnitsMonth: null | number; runsPerUserDay: null | number; unitsPerOrgKeyMonth: null | number; unitsPerUserMonth: null | number } };
@@ -994,7 +994,7 @@ export interface FrozenOut {
   "teams.setMember": { ok: boolean };
   "timers.discard": { epoch: number; ok: boolean };
   "timers.heartbeat": { epoch: number; owned: boolean };
-  "timers.list": { connectionId: number; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
+  "timers.list": { byAgent: null | { label: string; live: boolean }; connectionId: number; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
   "timers.move": { epoch: number; merged: boolean; note: string; ok: boolean; running: boolean; seconds: number; toLog: number; total: number };
   "timers.pause": { epoch: number; ok: boolean };
   "timers.setNote": { epoch: number; ok: boolean };

@@ -19,8 +19,8 @@ import { issueId } from "@/lib/issues";
 import { useWorkSchedule } from "@/hooks/useWorkSchedule";
 import { t } from "@/i18n";
 import { workedSeconds } from "@/lib/worked";
-import { focusTimer, runningTimers } from "@/lib/timerFocus";
-import { RunningTimerRows } from "@/components/TimerControls";
+import { userFocusTimer } from "@/lib/timerFocus";
+import { TimerStack } from "@/components/TimerStack";
 
 type PipApi = {
   requestWindow(opts: { width: number; height: number }): Promise<Window>;
@@ -29,10 +29,13 @@ const pipApi = (): PipApi | null =>
   (globalThis as { documentPictureInPicture?: PipApi })
     .documentPictureInPicture ?? null;
 
-/** The timer worth focusing on: the running one, else the latest paused. */
+/**
+ * The timer worth focusing on: the user's own running one, else their latest paused (a coding agent's
+ * only when the user has none); every other timer is in the stack under it.
+ */
 function useFocusTimer() {
   const { timers } = useTimers();
-  return focusTimer(timers) ?? null;
+  return userFocusTimer(timers) ?? null;
 }
 
 /**
@@ -68,8 +71,8 @@ export function FocusMode() {
     const api = pipApi();
     if (!api || pip) return;
     try {
-      // Tall enough for every running timer (the focused one big, the others a row each), up to a point.
-      const others = Math.max(0, runningTimers(timers).length - 1);
+      // Tall enough for every timer (the focused one big, the others a folder's tab each), up to a point.
+      const others = Math.max(0, timers.length - 1);
       const win = await api.requestWindow({ width: 340, height: Math.min(132 + others * 40, 360) });
       copyStyles(document, win.document);
       win.addEventListener("pagehide", () => setPip(null));
@@ -107,6 +110,9 @@ export function FocusMode() {
 
 function FocusOverlay({ onPip }: { onPip?: () => void }) {
   const timer = useFocusTimer();
+  const { timers, fetchedAt } = useTimers();
+  // Every other timer (a coding agent's included), as the stack of folders under the focused one.
+  const others = timers.filter(tm => tm !== timer);
   const issues = trpc.issues.all.useQuery(undefined, { staleTime: 60_000 });
   // By identity: the same key may be on two trackers.
   const summary = timer && issues.data?.find(i => issueId(i) === issueId(timer))?.summary;
@@ -135,9 +141,20 @@ function FocusOverlay({ onPip }: { onPip?: () => void }) {
         </div>
       </div>
 
-      <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 pb-10">
+      {/* With other timers, three rows: the big card in the middle one, held where it is (the rows above and
+          under it share the room, never by what the stack holds), the stack at the top of the last one,
+          scrolling inside it: opening a folder moves nothing above it (docs/design-system.md, TimerStack). */}
+      <div
+        className={cn(
+          "flex-1 gap-4 overflow-y-auto px-4 pb-10",
+          timer && others.length > 0
+            ? "grid grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto_minmax(8.5rem,1fr)] justify-items-center"
+            : "flex flex-col items-center justify-center-safe",
+        )}
+      >
         {timer ? (
-          <div className="w-full max-w-xl rounded-2xl shadow-sm" {...surface("card", { elevation: 2, role: "wrap" })}>
+          <>
+          <div className={cn("w-full max-w-xl rounded-2xl shadow-sm", others.length > 0 && "row-start-2")} {...surface("card", { elevation: 2, role: "wrap" })}>
             <div className="overflow-hidden rounded-2xl border bg-card" {...surfaceFace()}>
             <div className={cn("grain h-28", coverClass(timer.issueKey))} />
             <div className="-mt-10 grid justify-items-center gap-5 px-6 pb-8 text-center">
@@ -162,6 +179,8 @@ function FocusOverlay({ onPip }: { onPip?: () => void }) {
             </div>
             </div>
           </div>
+          {others.length > 0 && <TimerStack timers={others} fetchedAt={fetchedAt} className="row-start-3 w-full max-w-xl" listClassName="max-h-full" />}
+          </>
         ) : (
           <div className="grid justify-items-center gap-3 text-center">
             <p className="font-display text-title">{t("ui.focus.noTimer")}</p>
@@ -349,8 +368,9 @@ function GoalRing({ timerId }: { timerId: string }) {
 function MiniPlayer({ onClose }: { onClose: () => void }) {
   const timer = useFocusTimer();
   const { timers, fetchedAt } = useTimers();
-  // Timers side by side: every one reachable from here, its issue a click away in the app's window.
-  const others = runningTimers(timers).filter(tm => tm !== timer);
+  // Timers side by side: every other one (paused and a coding agent's included) as the stack of
+  // folders, its issue a click away in the app's window.
+  const others = timers.filter(tm => tm !== timer);
   const elapsed = useElapsed(
     timer?.state ?? "paused",
     timer?.elapsedSeconds ?? 0,
@@ -380,9 +400,7 @@ function MiniPlayer({ onClose }: { onClose: () => void }) {
       </div>
       <FocusActions issueKey={timer.issueKey} connectionId={timer.connectionId} compact />
       {others.length > 0 && (
-        <ul aria-label={t("ui.timer.alsoRunning")} className="grid min-h-0 grid-cols-[minmax(0,1fr)] overflow-y-auto border-t pt-1">
-          <RunningTimerRows timers={others} onOpen={() => window.focus()} />
-        </ul>
+        <TimerStack timers={others} fetchedAt={fetchedAt} onOpen={() => window.focus()} className="min-h-0 border-t pt-1" listClassName="max-h-full" />
       )}
     </div>
   );

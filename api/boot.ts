@@ -58,6 +58,7 @@ import { purgeWorkspace } from "./workspace/purge";
 import { ollamaRefusal } from "./ai/providers/ollama";
 import { ollamaConfig } from "./ai/settings";
 import { startSyncScheduler } from "./syncScheduler";
+import { sweepAgentTimers } from "./agent/timers";
 import { startPlanningWorker, stopPlanningWorker } from "./ai/planning/worker";
 import { purgeAi } from "./ai/planning/store";
 import { settleInFlightSyncs } from "./sync/orchestrator";
@@ -283,7 +284,7 @@ void ollamaConfig()
 
 // Background Jira sync. In dev the module is re-evaluated on reload: keep a
 // single scheduler per process.
-const g = globalThis as { __iklStopSync?: () => Promise<void>; __iklStopGone?: () => Promise<void>; __iklStopPlanning?: () => Promise<void> };
+const g = globalThis as { __iklStopSync?: () => Promise<void>; __iklStopGone?: () => Promise<void>; __iklStopPlanning?: () => Promise<void>; __iklStopAgentTimers?: () => Promise<void> };
 void g.__iklStopSync?.();
 g.__iklStopSync = startSyncScheduler(env.syncIntervalMin);
 // Pinned mails deleted in Outlook, looked for daily (docs/work/ideas/mail-copies.md R-1.11); not on test servers' short lives.
@@ -292,6 +293,14 @@ if (env.syncIntervalMin > 0) g.__iklStopGone = startGoneCheck();
 // Issue planning paid by this server (docs/work/ai-layer.md §7): runs left running are taken back, then what waits runs.
 void g.__iklStopPlanning?.();
 g.__iklStopPlanning = stopPlanningWorker;
+// Coding agents' timers (docs/work/agent-tracking.md): stopped once the work is done even with no
+// session left to notice (an issue closed by hand on its tracker, arriving with the sync).
+void g.__iklStopAgentTimers?.();
+if (env.syncIntervalMin > 0) {
+  const sweeping = setInterval(() => void sweepAgentTimers().catch((e: unknown) => console.warn(`[agent-timers] ${String(e)}`)), 5 * 60_000);
+  sweeping.unref();
+  g.__iklStopAgentTimers = () => Promise.resolve(clearInterval(sweeping));
+}
 void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
 
 if (env.isProduction || env.serveBuild) {

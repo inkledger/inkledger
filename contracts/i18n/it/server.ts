@@ -399,6 +399,7 @@ export const server: Shape<typeof en> = {
     badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",
     noScope: "Questa chiave agente può solo leggere: ricollega il server dall'app inkledger e consenti la scrittura di piani e risoluzioni.",
     noIssuesScope: "Questa chiave agente non può scrivere sul tracker: ricollega il server dall'app inkledger e consenti commenti e cambi di stato.",
+    noTimerScope: "Questa chiave agente non può gestire i tuoi timer: ricollega il server dall'app inkledger e consenti il tracciamento del tempo.",
     badBody: "Il corpo della richiesta deve essere un oggetto JSON.",
   },
   mails: {

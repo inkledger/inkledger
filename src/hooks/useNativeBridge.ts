@@ -1,5 +1,5 @@
 import { toastError } from "@/lib/errorText";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { trpc } from "@/lib/trpc";
 import { useTimers } from "@/hooks/useTimers";
 import { useStartTimer } from "@/hooks/useStartTimer";
@@ -7,17 +7,40 @@ import { quickStart } from "@/lib/quickStart";
 import { issueId } from "@/lib/issues";
 import {
   isNative,
+  nativeCommandOf,
+  nativeInfo,
   onNativeEvent,
   setProfileInfo,
   setTrayTimer,
+  setTrayTimers,
+  TRAY_TIMERS_SINCE,
+  versionAtLeast,
   type NativeCommand,
+  type TrayLine,
   type TrayTimer,
 } from "@/lib/native";
 import { useAuth } from "@/hooks/useAuth";
 import { useTrackerSites } from "@/hooks/useConnections";
 import { toast } from "sonner";
 import { t } from "@/i18n";
-import { focusTimer } from "@/lib/timerFocus";
+import { stackTimers, userFocusTimer } from "@/lib/timerFocus";
+
+type ListedTimer = { issueKey: string; connectionId: number; state: string; elapsedSeconds: number; byAgent?: { label: string; live: boolean } | null };
+
+/**
+ * The menu bar's list (apps with set_tray_timers): every timer in the stack's order, the user's focus
+ * first (the title and ⌥⇧P), each said by who runs it (a coding agent) or by its issue's summary.
+ */
+export function trayLines(timers: readonly ListedTimer[], summaryOf: (t: ListedTimer) => string | null, sinceFetchSeconds: number): TrayLine[] {
+  return timers.map(tm => ({
+    issueKey: tm.issueKey,
+    connectionId: tm.connectionId,
+    label: tm.byAgent ? (tm.byAgent.live ? tm.byAgent.label : t("ui.timer.agentOrphaned", { agent: tm.byAgent.label })) : summaryOf(tm),
+    // As of now, not of the last fetch: the menu bar ticks from here.
+    elapsedSeconds: tm.elapsedSeconds + (tm.state === "running" ? sinceFetchSeconds : 0),
+    running: tm.state === "running",
+  }));
+}
 
 /**
  * The native app's menu bar and global shortcuts, wired to the same timer
@@ -35,19 +58,38 @@ export function useNativeBridge() {
     enabled: native,
   });
 
-  // Timers side by side: the tray shows (and pauses) the one started last.
-  const current = focusTimer(timers);
+  // Timers side by side: the tray shows (and ⌥⇧P pauses) the user's own focus, never a coding agent's
+  // timer while the user has one; apps that list them all get every timer (set_tray_timers).
+  const current = userFocusTimer(timers);
+  const [lists, setLists] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!native) return;
+    // An app from before the list (or one that does not say its version) keeps the single timer.
+    void nativeInfo()
+      .then(info => setLists(!!info && versionAtLeast(info.version, TRAY_TIMERS_SINCE)))
+      .catch(() => setLists(false));
+  }, [native]);
+  const stack = stackTimers(timers);
+  const summaryOf = (tm: ListedTimer) =>
+    // By identity: the same key may be on two trackers.
+    issues.data?.find(i => issueId(i) === issueId(tm))?.summary ?? null;
 
   const summary = current
     ? // By identity: the same key may be on two trackers.
       (issues.data?.find(i => issueId(i) === issueId(current))?.summary ?? null)
     : null;
-  const trayKey = current
-    ? `${current.issueKey}|${current.state}|${current.elapsedSeconds}|${current.state === "running" ? timerState.fetchedAt : 0}|${summary}`
-    : "none";
+  const trayKey = lists
+    ? `${stack.map(tm => `${issueId(tm)}|${tm.state}|${tm.elapsedSeconds}|${tm.byAgent?.live ?? "-"}|${summaryOf(tm)}`).join(" ")}|${stack.some(tm => tm.state === "running") ? timerState.fetchedAt : 0}`
+    : current
+      ? `${current.issueKey}|${current.state}|${current.elapsedSeconds}|${current.state === "running" ? timerState.fetchedAt : 0}|${summary}`
+      : "none";
 
   useEffect(() => {
-    if (!native) return;
+    if (!native || lists === null) return;
+    if (lists) {
+      void setTrayTimers(trayLines(stack, summaryOf, Math.max(0, Date.now() - timerState.fetchedAt) / 1000));
+      return;
+    }
     const tray: TrayTimer | null = current
       ? {
           issueKey: current.issueKey,
@@ -62,7 +104,7 @@ export function useNativeBridge() {
     void setTrayTimer(tray);
     // Only when what the menu bar shows changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [native, trayKey]);
+  }, [native, lists, trayKey]);
 
   // Who is signed in on this server: the profiles list shows it.
   const { user } = useAuth();
@@ -87,15 +129,25 @@ export function useNativeBridge() {
   });
 
   // The handler sees the latest timer without re-subscribing.
-  const latest = useRef({ current, start, pause, stop });
+  const latest = useRef({ current, timers, start, pause, stop });
   useEffect(() => {
-    latest.current = { current, start, pause, stop };
+    latest.current = { current, timers, start, pause, stop };
   });
 
   useEffect(() => {
     if (!native) return;
-    return onNativeEvent<NativeCommand>("native-command", cmd => {
-      const { current, start, pause, stop } = latest.current;
+    return onNativeEvent<NativeCommand>("native-command", payload => {
+      const { current, timers, start, pause, stop } = latest.current;
+      const { cmd, issueKey, connectionId } = nativeCommandOf(payload);
+      // A line of the menu bar's list: that timer, by identity (gone meanwhile: nothing).
+      if (issueKey !== undefined) {
+        const target = timers.find(tm => tm.issueKey === issueKey && (connectionId === undefined || tm.connectionId === connectionId));
+        if (!target) return;
+        const on = { issueKey: target.issueKey, connectionId: target.connectionId };
+        if (cmd === "pause" && target.state === "running") pause.mutate(on);
+        else if (cmd === "stop") stop.mutate(on);
+        return;
+      }
       if (cmd === "quick-start") quickStart.set(true);
       else if (!current) {
         if (cmd === "toggle") quickStart.set(true);

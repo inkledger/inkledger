@@ -114,5 +114,9 @@
   {
     "path": "/todos",
     "guard": "RequireAuth"
+  },
+  {
+    "path": "/widget",
+    "guard": null
   }
 ]

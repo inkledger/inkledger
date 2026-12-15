@@ -32,7 +32,7 @@ import { t } from "@/i18n";
 import { issuePath, issueId } from "@/lib/issues";
 import { surface } from "@/components/app/surface";
 import { useFlowControlProps } from "@/lib/workspace/instrumentation";
-import { focusTimer, runningTimers } from "@/lib/timerFocus";
+import { agentTimerText, runningTimers, userFocusTimer } from "@/lib/timerFocus";
 
 /** Live ticking elapsed time, "h:mm:ss". */
 export function TickingElapsed({
@@ -66,6 +66,8 @@ export function TimerControls({
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
   const [confirmingTakeOver, setConfirmingTakeOver] = useState(false);
   const owner = timer?.ownerLabel || t("ui.timer.anotherDevice");
+  // A coding agent's timer: normal controls, and who runs it.
+  const agent = agentTimerText(timer);
 
   return (
     <div
@@ -90,6 +92,11 @@ export function TimerControls({
             fetchedAt={fetchedAt}
             className={running ? "text-foreground" : "text-warning"}
           />
+        </span>
+      )}
+      {agent && (
+        <span title={agent} className={cn("mr-1.5 min-w-0 max-w-40 truncate text-caption", timer?.byAgent?.live ? "text-muted-foreground" : "text-warning")}>
+          {agent}
         </span>
       )}
       {heldElsewhere ? (
@@ -251,6 +258,12 @@ export function TimerWhere({ issueKey, connectionId, className }: { issueKey: st
           </p>
           <p className="text-muted-foreground">{t("ui.timer.elsewhereHint")}</p>
         </>
+      ) : timer.byAgent ? (
+        // A coding agent's session gone quiet: the timer runs on, the user stops it when the work is done.
+        <>
+          <p className="font-medium">{agentTimerText(timer)}</p>
+          <p className="text-muted-foreground">{t("ui.timer.agentOrphanedHint")}</p>
+        </>
       ) : (
         <p>
           {t("ui.timer.orphaned", {
@@ -270,7 +283,7 @@ export function TimerWhere({ issueKey, connectionId, className }: { issueKey: st
 export function ActiveTimerChip({ className }: { className?: string }) {
   const { timers, fetchedAt } = useTimers();
   const working = useTodoWorking();
-  const timer = focusTimer(timers);
+  const timer = userFocusTimer(timers);
   const shadow = working.data && !working.data.linked && timer?.state !== "running" ? working.data : null;
   if (shadow)
     return (
@@ -312,6 +325,15 @@ export function ActiveTimerChip({ className }: { className?: string }) {
         elapsedSeconds={timer.elapsedSeconds}
         fetchedAt={fetchedAt}
       />
+      {timer.byAgent && (
+        // A coding agent runs it: who (and whether its session went quiet), so the user never mistakes it for theirs.
+        <span
+          title={agentTimerText(timer) ?? undefined}
+          className={cn("min-w-0 truncate text-caption font-normal", timer.byAgent.live ? "text-muted-foreground" : "text-warning")}
+        >
+          {agentTimerText(timer)}
+        </span>
+      )}
     </Link>
   );
 }
@@ -323,7 +345,7 @@ export function ActiveTimerChip({ className }: { className?: string }) {
  */
 export function OtherRunningTimers({ max = 2, className }: { max?: number; className?: string }) {
   const { timers } = useTimers();
-  const focus = focusTimer(timers);
+  const focus = userFocusTimer(timers);
   const running = runningTimers(timers);
   const others = running.filter(tm => tm !== focus);
   if (others.length === 0) return null;
@@ -390,12 +412,12 @@ export type QuickControlsPart = "all" | "main" | "more";
 
 export function ActiveTimerQuickControls({ compact = false, part = "all" }: { compact?: boolean; part?: QuickControlsPart }) {
   const { timers } = useTimers();
-  const shown = focusTimer(timers);
+  const shown = userFocusTimer(timers);
   if (!shown) return null;
   return <QuickControls key={issueId(shown)} issueKey={shown.issueKey} connectionId={shown.connectionId} compact={compact} part={part} />;
 }
 
-function QuickControls({ issueKey, connectionId, compact, part }: { issueKey: string; connectionId: number; compact: boolean; part: QuickControlsPart }) {
+export function QuickControls({ issueKey, connectionId, compact, part }: { issueKey: string; connectionId: number; compact: boolean; part: QuickControlsPart }) {
   // Only what it draws: reading `fetchedAt` would re-render it on every poll.
   const { running, pending, heldElsewhere, pause, start, stop, move, discard } = useTimerActions(issueKey, connectionId);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
@@ -474,7 +496,7 @@ function QuickControls({ issueKey, connectionId, compact, part }: { issueKey: st
 /** Note of the timer shown in the chip (running first, else latest paused). */
 export function ActiveTimerNote({ className }: { className?: string }) {
   const { timers } = useTimers();
-  const timer = focusTimer(timers);
+  const timer = userFocusTimer(timers);
   if (!timer) return null;
   return (
     <TimerNote
@@ -535,13 +557,14 @@ export function TimerRing({
  */
 export function ActiveTimerRailPlayer({ extra }: { extra?: React.ReactNode }) {
   const { timers, fetchedAt } = useTimers();
-  const timer = focusTimer(timers);
+  const timer = userFocusTimer(timers);
   const elapsed = useElapsed(timer?.state ?? "paused", timer?.elapsedSeconds ?? 0, fetchedAt);
   if (!timer) return null;
   const running = timer.state === "running";
   const hms = formatHMS(elapsed);
   // Timers side by side: how many more run beside it (their rows in the player).
-  const more = Math.max(0, runningTimers(timers).length - 1);
+  // The shown one may be the user's paused timer beside a coding agent's running one.
+  const more = runningTimers(timers).filter(tm => tm !== timer).length;
   const label = `${t(running ? "ui.timer.activeOnLabel" : "ui.timer.pausedOnLabel", { key: timer.issueKey, time: hms })}${more > 0 ? `, ${t("ui.timer.moreRunning", { count: more })}` : ""}`;
   return (
     <Popover>

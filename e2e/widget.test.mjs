@@ -1,0 +1,319 @@
+// The floating widget (src/pages/Widget.tsx, route /widget): the native app's always-on-top window, a page
+// outside the app's shell. One alert at a time, the oldest first, "+N waiting" for the others (a coding
+// agent's write to approve, a stopped timer to log, a coding agent's quiet timer: src/lib/alertQueue.ts);
+// answered here or elsewhere, the next one comes to the front; with none, the timer stack. The native app is
+// mocked (mockNative): the commands the page sends its window are recorded.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AXE, atRest, mockNative, painted, settled, start, waitFor, withApp } from "./harness.mjs";
+import { LOOKS, lookName, still } from "./visual-sweep.mjs";
+import { scanGeometry } from "./geometry.mjs";
+
+const MIN = 60_000;
+const NATIVE = { native_info: { version: "0.3.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] } };
+
+/** The user's DEMO-101 running, a coding agent's DEMO-103 running with its session quiet (lease past). */
+async function seedTimers(db) {
+  const now = Date.now();
+  await db.q("INSERT INTO settings (user_id, idle_minutes) VALUES (1, 0) ON CONFLICT (user_id) DO UPDATE SET idle_minutes = 0");
+  const timer = (key, startedAt, device, label, lease) =>
+    db.q(
+      "INSERT INTO timers (user_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, owner_device, owner_label, lease_until, created_at, updated_at) VALUES (1, ?, 'running', ?, 0, NULL, '', ?, ?, ?, ?, ?)",
+      key, startedAt, device, label, lease, startedAt, startedAt,
+    );
+  await timer("DEMO-101", now - 5 * MIN, null, "", null);
+  await timer("DEMO-103", now - 30 * MIN, "agent-1-ef567890", "Claude Code · docs", now - 20 * MIN);
+}
+
+/** Two writes of a coding agent waiting (its key live, or the server ends them as revoked): a comment, then a move with a comment. */
+async function seedWrites(db, count = 2) {
+  const now = Date.now();
+  const [{ id: keyId }] = await db.q(
+    "INSERT INTO agent_keys (user_id, key_hash, label, scopes, created_at) VALUES (1, ?, 'inkledger app · Test Mac', '[\"read\",\"issues:write\"]', ?) RETURNING id",
+    "widget-test-key", now,
+  );
+  const writes = [
+    { write: "comment", issueKey: "DEMO-101", connectionId: 1, text: "Fixed in the login form.", issueTitle: "Login fails" },
+    { write: "transition", issueKey: "DEMO-102", connectionId: 1, transitionId: "31", transitionName: "Done", toStatus: "Done", comment: "Released.", issueTitle: "Release notes" },
+  ].slice(0, count);
+  for (const [i, w] of writes.entries()) {
+    const at = now - (5 - i) * MIN;
+    await db.q(
+      "INSERT INTO decisions (user_id, kind, dedupe_key, state, payload, created_label, created_at, updated_at) VALUES (1, 'agent-write', ?, 'open', ?, 'Claude Code', ?, ?)",
+      "agent-write:" + keyId + ":" + i, JSON.stringify({ ...w, agentKeyId: keyId, agentLabel: "Claude Code" }), at, at,
+    );
+  }
+}
+
+const seedAll = async db => {
+  await seedTimers(db);
+  await seedWrites(db);
+};
+
+const calls = page => page.evaluate(() => window.__nativeCalls ?? []);
+const count = async (page, cmd) => (await calls(page)).filter(([c]) => c === cmd).length;
+
+async function openWidget(page, base) {
+  await page.goto(base + "/widget");
+  await page.waitForLoadState("load");
+  await atRest(page);
+}
+
+test("/widget is drawn without the app's shell, the alert in front and the others counted", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    // No shell: no sidebar, no tab bar, no skip link, no main panel of the app.
+    assert.equal(await page.locator('[data-anchor="sidebar"]').count(), 0, "no sidebar");
+    assert.equal(await page.locator("#main").count(), 0, "no app panel");
+    assert.equal(await page.getByRole("link", { name: /skip/i }).count(), 0, "no skip link");
+    // One alert at a time: the other write and the quiet timer wait.
+    assert.equal(await page.getByRole("heading", { level: 2 }).count(), 1, "one alert");
+    await page.getByRole("status").filter({ hasText: "+2 waiting" }).waitFor();
+    // The header moves the window.
+    assert.equal(await page.locator("header[data-tauri-drag-region]").count(), 1);
+    await waitFor(async () => (await count(page, "widget_attention")) === 1, "the window asked forward once");
+  }));
+
+test("answering here or on another page brings the next alert; none left, the stack shows", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    // Answered here.
+    await page.getByRole("button", { name: "Reject" }).click();
+    await page.getByRole("heading", { name: "Move DEMO-102?" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "+1 waiting" }).waitFor();
+    // The move's comment is there to read and change.
+    assert.equal(await page.getByLabel(/The comment/).inputValue(), "Released.");
+    await waitFor(async () => (await count(page, "widget_attention")) === 2, "the window asked forward for the new alert");
+
+    // Answered on the app's own page: the widget moves on by itself.
+    const main = await context.newPage();
+    try {
+      await main.goto(base + "/");
+      const dialog = main.getByRole("dialog", { name: "Move DEMO-102?" });
+      await dialog.waitFor();
+      await dialog.getByRole("button", { name: "Reject" }).click();
+      await dialog.waitFor({ state: "detached" });
+    } finally {
+      await main.close();
+    }
+    await page.getByRole("heading", { name: "Claude Code · docs went quiet on DEMO-103" }).waitFor();
+    assert.equal(await page.getByText(/waiting$/).count(), 0, "nothing else waits");
+    await waitFor(async () => (await count(page, "widget_attention")) === 3, "the window asked forward for the quiet timer");
+
+    // Kept running (this window only): the stack, every timer in it.
+    await page.getByRole("button", { name: "Keep running" }).click();
+    const stack = page.locator('section[aria-label="Timers"]');
+    await stack.waitFor();
+    const tabs = stack.locator("[data-folder-tab]");
+    await tabs.filter({ hasText: "DEMO-101" }).waitFor();
+    await tabs.filter({ hasText: /DEMO-103.*session quiet/ }).waitFor();
+    assert.equal(await count(page, "widget_hide"), 0, "timers run: never hidden");
+    assert.ok((await count(page, "widget_show")) >= 1, "shown while timers run");
+  }));
+
+test("Later puts a write at the back of this window's queue, and it does not ask forward again", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await page.getByRole("button", { name: "Later" }).click();
+    await page.getByRole("heading", { name: "Move DEMO-102?" }).waitFor();
+    await page.getByRole("button", { name: "Later" }).click();
+    await page.getByRole("heading", { name: /went quiet on DEMO-103/ }).waitFor();
+    await page.getByRole("button", { name: "Keep running" }).click();
+    // Back to the first one put off: in front again, not news.
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "+1 waiting" }).waitFor();
+    await painted(page);
+    assert.equal(await count(page, "widget_attention"), 3, "one call per new alert, none for one coming back");
+  }));
+
+test("with nothing waiting and no timer running, the widget hides itself", () =>
+  withApp({ viewport: { width: 340, height: 440 } }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await openWidget(page, base);
+    await page.getByText("No timer and nothing waiting for you.").waitFor();
+    await waitFor(async () => (await count(page, "widget_hide")) === 1, "the window hidden");
+    assert.equal(await count(page, "widget_attention"), 0);
+    assert.equal(await count(page, "widget_show"), 0);
+  }));
+
+test("an issue's link in the widget brings the app's window forward and leaves the widget where it is", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedTimers }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await openWidget(page, base);
+    await page.getByRole("button", { name: "Keep running" }).click();
+    await page.getByRole("link", { name: "Open DEMO-101" }).click();
+    await waitFor(async () => (await count(page, "show_window")) === 1, "the app's window brought forward");
+    assert.equal(new URL(page.url()).pathname, "/widget", "the widget stays the widget");
+  }));
+
+test("at its smallest (300×220) the alert's buttons stay on screen and nothing scrolls sideways", () =>
+  withApp({ viewport: { width: 300, height: 220 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await settled(page);
+    const m = await page.evaluate(() => {
+      const names = ["Later", "Reject", "Publish"];
+      const off = [...document.querySelectorAll("button")]
+        .filter(b => names.includes(b.textContent.trim()))
+        .map(b => ({ name: b.textContent.trim(), r: b.getBoundingClientRect() }))
+        .filter(({ r }) => r.top < -0.5 || r.bottom > window.innerHeight + 0.5 || r.left < -0.5 || r.right > window.innerWidth + 0.5)
+        .map(({ name }) => name);
+      return { off, buttons: document.querySelectorAll("button").length, width: document.documentElement.scrollWidth };
+    });
+    assert.deepEqual(m.off, [], "buttons off screen: " + m.off.join(", "));
+    assert.ok(m.width <= 300, "no sideways scroll (" + m.width + ")");
+  }));
+
+const axeScan = page =>
+  page.evaluate(async () => {
+    const result = await axe.run(document.body, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+    return result.violations
+      .filter(v => v.impact === "serious" || v.impact === "critical")
+      .map(v => v.id + " (" + v.impact + "): " + v.help + " — " + v.nodes.slice(0, 3).map(n => n.target.join(" ")).join(" | "));
+  });
+
+test("the widget's alert has no serious or critical accessibility violation", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await settled(page);
+    await page.evaluate(AXE);
+    const found = await axeScan(page);
+    assert.deepEqual(found, [], found.join("\n"));
+  }));
+
+test("the widget's stack has no serious or critical accessibility violation", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedTimers }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("button", { name: "Keep running" }).click();
+    await page.locator('section[aria-label="Timers"] [data-folder-tab]').first().waitFor();
+    await settled(page);
+    await page.evaluate(AXE);
+    const found = await axeScan(page);
+    assert.deepEqual(found, [], found.join("\n"));
+  }));
+
+/** A stopped timer (DEMO-104, 20 min) whose time asks to be logged. */
+async function seedTimerLog(db) {
+  const now = Date.now();
+  await db.q(
+    "INSERT INTO timers (user_id, connection_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, 1, 'DEMO-104', 'paused', ?, 1200, ?, '', ?, ?)",
+    now - 60 * MIN, now - MIN, now - 60 * MIN, now - MIN,
+  );
+  await db.q(
+    "INSERT INTO decisions (user_id, kind, dedupe_key, state, payload, created_label, created_at, updated_at) VALUES (1, 'timer-log', 'timer-log:1:DEMO-104', 'open', ?, 'Test', ?, ?)",
+    JSON.stringify({ issueKey: "DEMO-104", connectionId: 1, seconds: 1200, end: new Date(now - MIN).toISOString() }), now - MIN, now - MIN,
+  );
+}
+
+test("a stopped timer to log: Log time… brings the app's window, Later puts it off as the app does", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedTimerLog }, async ({ page, context, base, db }) => {
+    await mockNative(context, NATIVE);
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Log time on DEMO-104" }).waitFor();
+    await page.getByText(/20 min/).first().waitFor();
+    await page.getByRole("button", { name: "Log time…" }).click();
+    await waitFor(async () => (await count(page, "show_window")) === 1, "the app's window brought forward");
+    await page.getByRole("button", { name: "Later" }).click();
+    await page.locator('section[aria-label="Timers"]').waitFor();
+    const [d] = await db.q("SELECT state FROM decisions WHERE kind = 'timer-log'");
+    assert.equal(d.state, "resolved", "put off everywhere, as the app's Later");
+    await waitFor(async () => (await count(page, "widget_hide")) === 1, "nothing runs: hidden");
+  }));
+
+// Geometry (docs/design-system.md §4.5) of the widget at 340×440, in every look and both densities: the alert
+// (a move with its comment), the quiet timer's alert and the stack. A reduced matrix on CI, as timer-stack's.
+const full = process.env.SWEEP === "full" || !process.env.CI;
+const MATRIX = full
+  ? LOOKS.map(look => ({ look, densities: ["compact", "comfortable"] }))
+  : [
+      { look: LOOKS.find(([v, c, s]) => v === "standard" && c === "normal" && s === "light"), densities: ["compact"] },
+      { look: LOOKS.find(([v, c, s]) => v === "standard" && c === "high" && s === "dark"), densities: ["comfortable"] },
+    ];
+
+for (const { look, densities } of MATRIX) {
+  test("geometry of the widget: " + lookName(look), { timeout: 600_000 }, async () => {
+    const app = await start({ seed: seedAll, viewport: { width: 340, height: 440 }, env: { RATE_LIMIT: "off" } });
+    try {
+      const { page, context, base, db } = app;
+      const [variant, contrast, scheme] = look;
+      await mockNative(context, NATIVE);
+      await db.q("INSERT INTO settings (user_id, theme_variant, theme_contrast) VALUES (1, ?, ?) ON CONFLICT (user_id) DO UPDATE SET theme_variant = EXCLUDED.theme_variant, theme_contrast = EXCLUDED.theme_contrast", variant, contrast);
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const problems = [];
+      const measure = async (density, what) => {
+        await still(page);
+        for (const f of await page.evaluate(scanGeometry)) problems.push(density + " " + what + ": " + f.kind + ' "' + f.text + '" ' + (f.sig ?? "") + " " + (f.detail ?? ""));
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth);
+        if (wide > 340) problems.push(density + " " + what + ": the page is " + wide + " px wide");
+      };
+      for (const density of densities) {
+        await page.addInitScript(([d, v, c]) => {
+          localStorage.setItem("ikl-density", d);
+          localStorage.setItem("ikl-appearance", JSON.stringify({ variant: v, contrast: c }));
+        }, [density, variant, contrast]);
+        await openWidget(page, base);
+        // Put off here (this window only): every kind of alert in turn, then the stack.
+        await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+        await page.getByRole("button", { name: "Later" }).click();
+        await page.getByRole("heading", { name: "Move DEMO-102?" }).waitFor();
+        await measure(density, "move");
+        await page.getByRole("button", { name: "Later" }).click();
+        await page.getByRole("heading", { name: /went quiet on DEMO-103/ }).waitFor();
+        await measure(density, "quiet");
+        await page.getByRole("button", { name: "Keep running" }).click();
+        await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+        await measure(density, "comment");
+      }
+      const unique = [...new Set(problems)];
+      assert.deepEqual(unique, [], unique.join("\n"));
+    } finally {
+      await app.stop();
+    }
+  });
+}
+
+test("geometry of the widget's stack (no alert), both densities", { timeout: 600_000 }, async () => {
+  const app = await start({ seed: seedTimers, viewport: { width: 340, height: 440 }, env: { RATE_LIMIT: "off" } });
+  try {
+    const { page, context, base } = app;
+    await mockNative(context, NATIVE);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const problems = [];
+    for (const density of ["compact", "comfortable"]) {
+      await page.addInitScript(d => localStorage.setItem("ikl-density", d), density);
+      await openWidget(page, base);
+      await page.getByRole("button", { name: "Keep running" }).click();
+      const tabs = page.locator('section[aria-label="Timers"] [data-folder-tab]');
+      await tabs.first().waitFor();
+      for (let i = 0; i < (await tabs.count()); i++) {
+        if ((await tabs.nth(i).getAttribute("aria-expanded")) === "false") {
+          await tabs.nth(i).click();
+          await waitFor(async () => (await tabs.nth(i).getAttribute("aria-expanded")) === "true", "the folder open");
+        }
+      }
+      await still(page);
+      for (const f of await page.evaluate(scanGeometry)) problems.push(density + ": " + f.kind + ' "' + f.text + '" ' + (f.sig ?? "") + " " + (f.detail ?? ""));
+      const m = await page.evaluate(() => ({ wide: document.documentElement.scrollWidth }));
+      if (m.wide > 340) problems.push(density + ": the page is " + m.wide + " px wide");
+    }
+    const unique = [...new Set(problems)];
+    assert.deepEqual(unique, [], unique.join("\n"));
+  } finally {
+    await app.stop();
+  }
+});

@@ -12,5 +12,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("work") {
         std::process::exit(inkledger_lib::run_work(std::env::args().skip(2).collect()));
     }
+    // A Claude Code hook asking which issue timers a session left (`inkledger timer status|activity-dir`).
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if std::env::args().nth(1).as_deref() == Some("timer") {
+        std::process::exit(inkledger_lib::run_timer(std::env::args().skip(2).collect()));
+    }
     inkledger_lib::run()
 }

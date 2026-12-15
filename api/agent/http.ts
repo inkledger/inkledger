@@ -40,13 +40,21 @@ export function refused(c: C, e: unknown): Response {
 
 type Run = (user: User, keyId: number, scopes: AgentScope[]) => Promise<Response>;
 
+/** What a key lacking a scope is told (link the server again and allow it). */
+const NO_SCOPE = {
+  read: "server.agent.noScope",
+  "work:write": "server.agent.noScope",
+  "issues:write": "server.agent.noIssuesScope",
+  "timer:write": "server.agent.noTimerScope",
+} as const satisfies Record<AgentScope, string>;
+
 /**
  * Runs `fn` as the key's owner: 401 when the key doesn't open, 403 when it lacks the scope asked
  * (before anything is read of the request), then, for a write, the key's own write bucket (429).
  */
 export function asOwner(c: C, fn: Run): Promise<Response>;
-export function asOwner(c: C, need: AgentScope, fn: Run): Promise<Response>;
-export async function asOwner(c: C, a: AgentScope | Run, b?: Run): Promise<Response> {
+export function asOwner(c: C, need: AgentScope, fn: Run, o?: { bucket?: boolean }): Promise<Response>;
+export async function asOwner(c: C, a: AgentScope | Run, b?: Run, o: { bucket?: boolean } = {}): Promise<Response> {
   const [need, fn] = typeof a === "function" ? [null, a] : [a, b];
   if (!fn) throw new Error("asOwner: no handler");
   const who = await agentKeyUser(c.req.header("authorization"));
@@ -54,9 +62,10 @@ export async function asOwner(c: C, a: AgentScope | Run, b?: Run): Promise<Respo
     c.header("WWW-Authenticate", 'Bearer realm="inkledger-agent"');
     return c.json({ error: t("server.agent.badKey") }, 401, noStore);
   }
-  if (need && !who.scopes.includes(need)) return c.json({ error: t(need === "issues:write" ? "server.agent.noIssuesScope" : "server.agent.noScope") }, 403, noStore);
-  // Every write, of issue work or on a tracker, takes from the key's one write bucket.
-  if (need && need !== "read") {
+  if (need && !who.scopes.includes(need)) return c.json({ error: t(NO_SCOPE[need]) }, 403, noStore);
+  // Every write, of issue work or on a tracker, takes from the key's one write bucket (not a
+  // timer heartbeat: a session renews its lease every half minute, a write it is not).
+  if (need && need !== "read" && o.bucket !== false) {
     const wait = limiters().agentWrite.hit(`k:${who.keyId}`);
     if (wait > 0) {
       c.header("Retry-After", String(wait));

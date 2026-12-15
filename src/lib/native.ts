@@ -53,7 +53,18 @@ export function onNativeEvent<T>(event: string, cb: (payload: T) => void): () =>
 }
 
 /** Commands from the menu bar and the global shortcuts. */
-export type NativeCommand = "toggle" | "stop" | "quick-start";
+export type NativeCommandName = "toggle" | "stop" | "quick-start" | "pause";
+/**
+ * What `native-command` carries: a bare name (the shortcuts, the focus timer's items: the page picks
+ * the timer), or one aimed at a timer of the menu bar's list (`tray-timer-<n>-pause|stop`, apps that
+ * have set_tray_timers).
+ */
+export type NativeCommand = NativeCommandName | { cmd: NativeCommandName; issueKey?: string; connectionId?: number };
+
+/** Either form as one shape. */
+export function nativeCommandOf(payload: NativeCommand): { cmd: NativeCommandName; issueKey?: string; connectionId?: number } {
+  return typeof payload === "string" ? { cmd: payload } : payload;
+}
 
 export type TrayTimer = {
   issueKey: string;
@@ -65,6 +76,64 @@ export type TrayTimer = {
 /** The timer the menu bar shows (null: none). */
 export async function setTrayTimer(timer: TrayTimer | null): Promise<void> {
   await invokeNative("set_tray_state", { timer });
+}
+
+/** One line of the menu bar's list: `label` says who runs it ("Claude Code · project") or what it is. */
+export type TrayLine = {
+  issueKey: string;
+  connectionId: number;
+  label: string | null;
+  elapsedSeconds: number;
+  running: boolean;
+};
+
+/** The first app version with set_tray_timers (the menu bar lists every timer); older apps get set_tray_state. */
+export const TRAY_TIMERS_SINCE = "0.3.0";
+
+/** `version` (the app's, "x.y.z") is at least `since`. */
+export function versionAtLeast(version: string, since: string): boolean {
+  const parts = (v: string) => v.split(/[.+-]/).slice(0, 3).map(n => Number.parseInt(n, 10) || 0);
+  const [a, b] = [parts(version), parts(since)];
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return true;
+}
+
+/** Every timer for the menu bar, the one its title shows (and ⌥⇧P acts on) first. */
+export async function setTrayTimers(timers: TrayLine[]): Promise<void> {
+  await invokeNative("set_tray_timers", { timers });
+}
+
+/**
+ * The floating widget (a window of its own, label "widget", on the route /widget): always in front,
+ * it shows every timer and one alert at a time (src/pages/Widget.tsx). The first app version with it;
+ * older apps have none of these commands.
+ */
+export const WIDGET_SINCE = "0.3.0";
+
+/** Whether the user turned the widget on (kept by the app) and whether its window exists now. */
+export type WidgetStatus = { enabled: boolean; open: boolean };
+
+/** Turns the widget on (its window is made, hidden until it has something to show) or off (closed). */
+export async function setWidgetEnabled(enabled: boolean): Promise<void> {
+  await invokeNative("set_widget_enabled", { enabled });
+}
+
+export async function widgetStatus(): Promise<WidgetStatus | undefined> {
+  return invokeNative<WidgetStatus>("widget_status");
+}
+
+/** A new alert in front: the widget shows itself above the other apps, without taking the keyboard. */
+export async function widgetAttention(): Promise<void> {
+  await invokeNative("widget_attention");
+}
+
+/** The widget's window on screen (timers run) or off it (nothing to show): asked by the widget's own page. */
+export async function widgetShow(): Promise<void> {
+  await invokeNative("widget_show");
+}
+
+export async function widgetHide(): Promise<void> {
+  await invokeNative("widget_hide");
 }
 
 /** A system notification through the app (Notification Center). */
@@ -261,8 +330,11 @@ export type AiLocalEvent = { origin: string; runId: number; calls: number; last?
  */
 export type AgentLink = { supported: boolean; linked: boolean; write?: boolean; issues?: boolean };
 
-/** What an agent key may do: read always, and also write plans and resolutions and/or write on the tracker (api/agent/keys.ts). */
-export type AgentScope = "read" | "work:write" | "issues:write";
+/**
+ * What an agent key may do: read always, and also write plans and resolutions, write on the tracker
+ * and/or run the user's timers (track time) (api/agent/keys.ts).
+ */
+export type AgentScope = "read" | "work:write" | "issues:write" | "timer:write";
 export type AgentScopes = AgentScope[];
 /** What the user said yes to in the app's dialogs: the key's label and scopes. */
 export type AgentLinkChoice = { label: string; scopes: AgentScopes };
@@ -283,7 +355,7 @@ export async function agentLinkConfirm(): Promise<AgentLinkChoice | null | undef
   if (typeof said === "string") return { label: said, scopes: ["read"] };
   if (!said) return said;
   // Read first, then the known scopes said yes to, in the server's order.
-  const known: AgentScope[] = ["work:write", "issues:write"];
+  const known: AgentScope[] = ["work:write", "issues:write", "timer:write"];
   return { label: said.label, scopes: ["read", ...known.filter((s) => said.scopes.includes(s))] };
 }
 

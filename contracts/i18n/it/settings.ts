@@ -1020,6 +1020,11 @@ export const settings: Shape<typeof en> = {
         approve: "Ha approvato una scrittura di un agente su una issue",
         reject: "Ha rifiutato una scrittura di un agente su una issue",
       },
+      agentTimers: {
+        track: "Un agente di programmazione ha iniziato a tracciare il tempo su una issue",
+        release: "Un agente di programmazione ha smesso di tracciare una issue",
+        autoStop: "Il timer di un agente si è fermato a lavoro concluso",
+      },
       scim: {
         createUser: "Ha creato un account via SCIM",
         replaceUser: "Ha aggiornato un account SCIM",

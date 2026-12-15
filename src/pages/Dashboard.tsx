@@ -78,7 +78,7 @@ import { PeriodNav } from "@/components/app/PeriodNav";
 import { PanelSection } from "@/components/app/Panel";
 import { Link } from "react-router";
 import { ErrorState } from "@/components/app/States";
-import { ActiveTimerQuickControls, TickingElapsed, TimerRing } from "@/components/TimerControls";
+import { ActiveTimerQuickControls, QuickControls, TickingElapsed, TimerRing } from "@/components/TimerControls";
 import { QuickLog } from "@/components/QuickLog";
 import {
   DayTimeline,
@@ -103,7 +103,7 @@ import { gapNeighbours } from "@/lib/gapCuts";
 import { placePendingTimers } from "@/lib/pendingTimers";
 import { useAskTimerLog } from "@/hooks/useAskTimerLog";
 import { topIssueTotals } from "@/lib/issueTotals";
-import { focusTimer, runningTimers } from "@/lib/timerFocus";
+import { runningTimers, userFocusTimer } from "@/lib/timerFocus";
 import { freshData } from "@/lib/queryState";
 
 const periodOptions = (): { value: PeriodKind; label: string; icon: typeof Sun; control: FlowControlAttributes }[] => [
@@ -167,19 +167,20 @@ function useDashboardLayout() {
   };
 }
 
-/** Pause and stop on the running block: one element, so the timeline's renders never redraw it. */
-const LIVE_CONTROLS = <ActiveTimerQuickControls compact />;
 
 /**
- * The header's timer: the running one, else the last paused, with its time,
- * paused, resumed or stopped from here (a stop asks to log, as everywhere).
+ * The header's timer: the user's running one, else their last paused (a coding agent's only when the
+ * user has none), with its time, paused, resumed or stopped from here (a stop asks to log, as
+ * everywhere). The others are counted beside it; every one of them is in the stack of folders.
  */
 function HeaderTimer() {
   const { timers, fetchedAt } = useTimers();
   const askTimerLog = useAskTimerLog();
-  const timer = focusTimer(timers);
+  const timer = userFocusTimer(timers);
   if (!timer) return null;
   const running = timer.state === "running";
+  // How many more run beside it (a coding agent's included; the shown one may be paused).
+  const more = runningTimers(timers).filter(tm => tm !== timer).length;
   const toLog = timers
     .filter(tm => tm.state !== "running" && tm.pausedAt && tm.elapsedSeconds > 0)
     .sort((a, b) => new Date(a.pausedAt ?? 0).getTime() - new Date(b.pausedAt ?? 0).getTime());
@@ -192,9 +193,9 @@ function HeaderTimer() {
         {running && <span className="sr-only">{t("pages.dashboard.timerRunning", { key: timer.issueKey })}</span>}
         <TickingElapsed state={timer.state} elapsedSeconds={timer.elapsedSeconds} fetchedAt={fetchedAt} className={running ? undefined : "text-warning"} />
         {/* Timers side by side: how many more run beside it (their rows in the timers sheet). */}
-        {runningTimers(timers).length > 1 && (
+        {more > 0 && (
           <span className="text-caption text-muted-foreground tabular" title={t("ui.timer.alsoRunning")}>
-            {t("ui.timer.moreRunning", { count: runningTimers(timers).length - 1 })}
+            {t("ui.timer.moreRunning", { count: more })}
           </span>
         )}
         <ActiveTimerQuickControls />
@@ -476,9 +477,18 @@ function DashboardContent() {
     start: new Date(w.started),
     seconds: w.timeSpentSeconds,
   }));
-  // Timers side by side: one live block each, in lanes; the one started last first (its Pause / Stop sit on it).
+  // Timers side by side: one live block each, in lanes; the user's own (else the one started last) carries
+  // its Pause / Stop, never a coding agent's while the user runs one.
   const runningNow = runningTimers(timers);
-  const running = runningNow[0];
+  const running = userFocusTimer(runningNow);
+  // One element per timer, so the timeline's renders never redraw it.
+  const liveKey = running ? issueId(running) : null;
+  const liveControls = useMemo(
+    () => (running ? <QuickControls key={liveKey} issueKey={running.issueKey} connectionId={running.connectionId} compact part="all" /> : undefined),
+    // Only when the timer it acts on changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [liveKey]
+  );
   if (range.kind === "day" && range.isCurrent) {
     for (const tm of runningNow) {
       // Approximation: a running timer is drawn as ending now.
@@ -817,7 +827,7 @@ function DashboardContent() {
                   openHole={hoursEdit.draft ? null : openHole}
                   floor={<ModuleSlot id="dashboard-perch" />}
                   todoSpans={todoSpans}
-                  liveControls={running ? LIVE_CONTROLS : undefined}
+                  liveControls={liveControls}
                   liveControlsFor="live"
                   liveRow={range.isCurrent}
                   onPending={logPending}

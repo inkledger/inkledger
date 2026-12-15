@@ -12,6 +12,7 @@ import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { record, type AuditRequest } from "../lib/audit";
 import { answer, told, type Actor } from "../decisions/store";
+import { afterIssueChange } from "./timers";
 
 export const AGENT_WRITE = "agent-write";
 /** How long a request waits for the user before it ends unanswered. */
@@ -280,6 +281,9 @@ export async function approveAgentWrite(
     target: { type: "issue", id: issueKey, ownerUserId: userId },
     after: { issueKey: p.issueKey ?? null, write: p.write ?? null, requestId: ref.id, agentKeyId: p.agentKeyId ?? null, edited },
   });
+  // Answered (written or not): an agent timer on the issue may be done now (closed, no comment left
+  // waiting). Checked after the answer, never failing it (api/agent/timers.ts).
+  if (issueKey) await afterIssueChange(userId, typeof p.connectionId === "number" ? p.connectionId : undefined, issueKey);
   return d ? statusOf(d) : { requestId: ref.id, status: "done", issueKey, write: "comment", result, edited };
 }
 
@@ -296,6 +300,8 @@ export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: 
     target: { type: "issue", id: asked?.issueKey ?? "", ownerUserId: userId },
     after: { issueKey: asked?.issueKey ?? null, write: asked?.write ?? null, requestId: ref.id, agentKeyId: asked?.agentKeyId ?? null },
   });
+  // A comment no longer waiting may have been all an agent timer's auto-stop waited for.
+  if (asked?.issueKey) await afterIssueChange(userId, asked.connectionId, asked.issueKey);
   const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
   return statusOf(d);
 }

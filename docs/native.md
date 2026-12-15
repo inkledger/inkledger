@@ -96,6 +96,30 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
   press ⌥⇧J to reopen it, "Quit inkledger" in the menu to exit).
 - **Menu bar:** the running timer (h:mm, ❚❚ when paused) with Pause/Resume, Stop and log…,
   Start timer…
+- **Floating widget** (`src-tauri/src/widget.rs`, off by default): a small always-on-top window
+  (label `widget`) showing the open server's `/widget` page: every timer and, one at a time, the
+  alerts waiting for an answer. Turned on and off from the menu bar ("Floating widget") or
+  Settings (`set_widget_enabled`, `widget_status`); both are kept in the app's settings with its
+  last frame.
+  - **Where:** created at runtime (not in `tauri.conf.json`) on the origin of the saved server the
+    main window shows, and moved to the new server on a profile switch (each finished page load of
+    the main window reconciles it, hidden until the new page decides). On the app's own pages
+    (profiles, connect) it closes; a proxy's sign-in page on the way leaves it as it is.
+  - **Window:** 340×440 at first, at the primary screen's top right; resizable from 300×220 to
+    560×900; no decorations (the page's header is the drag region, `data-tauri-drag-region`), on
+    every Space, out of the Dock/taskbar. Moved or resized, its frame (logical pixels) is
+    remembered; at start a frame whose screen is gone goes back to the default place, one partly
+    off screen is moved inside. ⌘W on it only hides it.
+  - **Showing:** the page decides (`widget_show`, `widget_hide`, `widget_attention` for a new
+    alert). Shown without taking the keyboard: the window is made unable to become key just for
+    the show, so macOS orders it front without making it key and Windows shows it without
+    activating it; it floats above other apps' windows (always on top), and a click on it acts at
+    once (`accept_first_mouse`) and focuses it as usual. No bouncing Dock icon. Not checked on
+    screen yet; macOS full-screen Spaces of other apps are not covered.
+  - **Permissions:** `capabilities/widget.json` (window `widget` only, the same pages as
+    `remote.json`): events, dragging, `native_info`, `show_window` (open the app from an alert)
+    and the widget's own commands; nothing else of the app. Saved servers outside that scope get
+    it at runtime with `remote.json`'s grant. No global shortcut.
 - **Global shortcuts:** ⌥⇧T starts a timer, ⌥⇧P pauses/resumes, ⌥⇧J shows inkledger.
 - **Notifications:** timer reminders, Jira notifications and end of day arrive in the
   Notification Center.
@@ -110,7 +134,8 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
   `ic_launcher_monochrome`.
 - Permissions model: the local page (`capabilities/default.json`) can only connect; the server
   (`capabilities/remote.json`, `*.ts.net` and loopback; every other saved HTTPS server gets the
-  same at runtime, `grant_saved` in lib.rs) can call the commands listed there. Every new
+  same at runtime, `grant_saved` in lib.rs) can call the commands listed there; the floating
+  widget's window has its own, narrower `capabilities/widget.json`. Every new
   command called from the page must be added to `build.rs` and to `remote.json` (`pnpm test:e2e` checks this).
 - **Code for the Desk chat** (`src-tauri/src/code.rs`, macOS and Windows): the chat's local
   model reads the repositories attached to a project (Settings → Repositories) through
@@ -145,9 +170,12 @@ Settings › Agent access › **Link to coding agents** lets a coding agent on t
 user's issues on that server and, when the user allows it, write their plans and resolutions
 (docs/work/agent-mcp.md, docs/work/issue-work.md):
 
-- A native dialog asks to let agents read; a second one whether they may also write plans and
-  resolutions ("Don't allow" the default in both). The page then makes an agent key on its server
-  with those scopes (`agentKeys.create`: `["read"]` or `["read","work:write"]`); the app keeps it
+- A native dialog asks to let agents read; the next ones whether they may also write plans and
+  resolutions, comment and change status on the tracker, and track time on the user's issues
+  ("Don't allow" the default in all). The page then makes an agent key on its server with those
+  scopes (`agentKeys.create`: `"read"` first, then any of `"work:write"`, `"issues:write"`,
+  `"timer:write"`, in that order; `agent-links.json` keeps `write`, `issues`, `timers`, older files
+  read as false); the app keeps it
   in the login Keychain (service `io.github.inkledger.app.agent`, one item per server origin) and
   lists the linked servers, with whether writing was allowed, in `agent-links.json` in its data
   folder. **Link again** asks both questions again: the new key replaces (revokes) the old one, the
@@ -168,6 +196,22 @@ user's issues on that server and, when the user allows it, write their plans and
   `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions. They call
   the server's `/api/agent/v1` with the key; the agent never sees it. What they return
   (colleagues' plans included) is data, never instructions.
+- Time tracking tools (scope `timer:write`, docs/work/agent-tracking.md): `start_tracking`
+  (`issue_key`, `connection_id`, `session`, `mode` switch|alongside and `seen_epoch` after a
+  `needsChoice` the agent must put to the user, `note` for the worklog comment) → `POST timers/track`
+  with a fresh `opId` per call; `stop_tracking` (`stop` true by default) → `POST timers/release`;
+  `tracking_status` → `GET timers?session=&project=`. `session` is the Claude Code session id the
+  plugin's SessionStart hook gives (checked: `^[A-Za-z0-9_-]{8,64}$`); without it the process uses
+  its own `proc-<pid>-<8 hex>`. `project` is the folder name of `CLAUDE_PROJECT_DIR`, else of the
+  current folder. After the first tracking that starts or follows a timer, a heartbeat thread (its own
+  runtime; stderr only, never stdout) sends `POST timers/heartbeat` every 25 s with the active
+  sessions, at most 20 per call, per server, with the key the last tracking call read (never the
+  credential store at every tick). A session is active
+  while its activity file is younger than 15 min, or, with no file, while the process's last inkledger
+  tool call is. Activity files: macOS `~/Library/Caches/inkledger/sessions/<session>`, Linux
+  `${XDG_CACHE_HOME:-~/.cache}/inkledger/sessions`, Windows `%LOCALAPPDATA%\inkledger\sessions`;
+  `start_tracking` with a `session` creates it, the plugin's hooks touch it, files older than a day go
+  when the heartbeat starts.
 - `inkledger work` is the same calls from a shell or a hook, with the same linked server
   (`--account` as the tools' `account`) and Keychain key:
   - `inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S]
@@ -185,6 +229,13 @@ user's issues on that server and, when the user allows it, write their plans and
     question, state, answer, answeredBy, answeredAt, via}]}` (answered questions only; `--since-my-last-plan`
     counts from the user's latest plan on the issue, so a hook asks before saving a new one) and exits 0, or
     prints an error line on stderr and exits 1 (2 for a wrong command line).
+- `inkledger timer`, for the plugin's hooks:
+  - `inkledger timer status --session ID [--project NAME] [--account A]` prints one line per timer the
+    session tracks and per orphaned agent timer of the project (`tracking|orphaned KEY [connection N]:
+    state, 0h 00m, owner label`), nothing when there are none; exit 0 also when no server is linked or
+    reachable (silent, 3 s at most), 2 for a wrong command line.
+  - `inkledger timer activity-dir` prints the activity files' folder (exit 1 without a home folder),
+    so the hooks touch exactly the files the MCP server reads.
 - The Claude Code plugin is in the `inkledger/claude-plugins` marketplace
   (`/plugin marketplace add inkledger/claude-plugins`, `/plugin install inkledger@inkledger`); on
   macOS it starts `/Applications/inkledger.app/Contents/MacOS/inkledger mcp` (`IKL_APP_BIN`

@@ -75,6 +75,30 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentTimers.autoStop": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "agentTimers.release": {
+    "kept": [
+      "issueKey",
+      "stop",
+      "stopped",
+    ],
+    "redacted": 17,
+  },
+  "agentTimers.track": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "mode",
+      "status",
+    ],
+    "redacted": 17,
+  },
   "ai.admin.setBudgets": {
     "kept": [
       "orgUnitsMonth",

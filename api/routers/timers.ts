@@ -6,14 +6,14 @@ import { TRPCError } from "@trpc/server";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
-import { connections, issues, timerOps, timers, todos, worklogs, type Timer } from "@db/schema";
+import { agentTracking, connections, issues, timerOps, timers, todos, worklogs, type Timer } from "@db/schema";
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { publish } from "../lib/userEvents";
 import { askTimerLogIn, endTimerLogIn, openTimerLogIn, told } from "../decisions/store";
 import type { Decision } from "@db/schema";
 import { TimerConflictError } from "../lib/timerConflict";
-import { TIMER_LEASE_MS } from "@contracts/timerLock";
+import { TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { deviceLabel } from "@contracts/device";
 import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
 import { assertNoOverlap } from "../queries/overlap";
@@ -83,8 +83,16 @@ export function whoOf(ctx: { user: { id: number }; deviceId?: string; clientId?:
 /** A running timer whose owner still renews its lease. */
 const leaseLive = (t: Timer, now: Date) => t.state === "running" && !!t.ownerDevice && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
 
-/** Another device controls this running timer right now. */
-export const heldElsewhere = (t: Timer, w: Who, now: Date) => leaseLive(t, now) && t.ownerDevice !== w.device;
+/**
+ * Another device controls this running timer right now. A coding agent's timer
+ * is never held from the user's own devices: they pause, stop or switch it as
+ * their own (it stays the agent's); only another agent session must take it over.
+ */
+export const heldElsewhere = (t: Timer, w: Who, now: Date) =>
+  leaseLive(t, now) && t.ownerDevice !== w.device && !(isAgentDevice(t.ownerDevice) && !isAgentDevice(w.device));
+
+/** A coding agent controls this running timer right now (its session is active). */
+export const heldByAgent = (t: Timer, now: Date) => leaseLive(t, now) && isAgentDevice(t.ownerDevice);
 
 /** The timer as owned by `w` from now (no device: nobody owns it, nothing to lock). */
 const ownedBy = (w: Who, now: Date) =>
@@ -160,7 +168,43 @@ export async function epochOf(tx: Tx | Db, userId: number): Promise<number> {
 
 /** Remove the (stopped) timer of an issue once its time has been logged. */
 async function clearPausedTimer(db: Db | Tx, userId: number, connectionId: number, issueKey: string) {
-  await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused")));
+  const gone = await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused"))).returning({ id: timers.id });
+  if (gone.length > 0) await forgetTracking(db, { userId, connectionId, issueKey });
+}
+
+/** The coding-agent sessions following a timer (agent_tracking, api/agent/timers.ts). */
+const trackingOf = (ref: TimerRef) =>
+  and(eq(agentTracking.userId, ref.userId), eq(agentTracking.connectionId, ref.connectionId), eq(agentTracking.issueKey, ref.issueKey));
+
+/** A timer gone (logged, discarded, dropped by a switch): the sessions that followed it stop following it. */
+async function forgetTracking(db: Db | Tx, ref: TimerRef) {
+  await db.delete(agentTracking).where(trackingOf(ref));
+}
+
+/**
+ * A timer moved to another issue (by the user, or its key renamed on the tracker): the sessions
+ * that followed it follow it there. A session that already followed the new issue keeps its row.
+ */
+export async function renameTracking(db: Db | Tx, userId: number, from: Omit<TimerRef, "userId">, to: Omit<TimerRef, "userId">) {
+  await db.execute(sql`
+    delete from agent_tracking a
+    where a.user_id = ${userId} and a.connection_id = ${from.connectionId} and a.issue_key = ${from.issueKey}
+      and exists (select 1 from agent_tracking b where b.user_id = a.user_id and b.connection_id = ${to.connectionId} and b.issue_key = ${to.issueKey} and b.session_id = a.session_id)`);
+  await db.update(agentTracking).set({ connectionId: to.connectionId, issueKey: to.issueKey }).where(trackingOf({ userId, ...from }));
+}
+
+/** Tracking rows no timer backs any more (a timer gone another way): dropped (one user's, or everyone's). */
+export async function dropStaleTracking(db: Db | Tx, userId?: number) {
+  await db.execute(sql`
+    delete from agent_tracking a
+    where ${userId === undefined ? sql`true` : sql`a.user_id = ${userId}`}
+      and not exists (select 1 from timers t where t.user_id = a.user_id and t.connection_id = a.connection_id and t.issue_key = a.issue_key)`);
+}
+
+/** When the sessions following a timer were last active: the latest of their rows, none when no session follows it. */
+async function lastSeenOf(db: Db | Tx, ref: TimerRef): Promise<Date | undefined> {
+  const rows = await db.select({ lastSeen: agentTracking.lastSeen }).from(agentTracking).where(trackingOf(ref));
+  return rows.length > 0 ? new Date(Math.max(...rows.map((r) => r.lastSeen.getTime()))) : undefined;
 }
 
 /** Less than this left on a stopped timer once logged is rounding (whole minutes), never kept. */
@@ -296,16 +340,20 @@ export async function pauseTimer(db: Db | Tx, t: Timer, now: Date): Promise<numb
   return epoch;
 }
 
-/** Timer ops are answered again on a retry for a day, then forgotten; runs and shares a month after their log. */
+/**
+ * Timer ops are answered again on a retry for a day, then forgotten; runs and shares a month after
+ * their log; agent tracking rows once no timer backs them.
+ */
 export async function purgeTimerOps(now = Date.now()) {
   await getDb().delete(timerOps).where(lt(timerOps.createdAt, new Date(now - 86_400_000)));
   await pruneOldRuns(getDb(), new Date(now));
+  await dropStaleTracking(getDb());
 }
 
 const issueInput = { issueKey: issueKeyInput, connectionId: connectionInput };
 
 /** One timer of the user, under the lock: its row, or nothing. */
-async function rowOf(tx: Tx, userId: number, connectionId: number, issueKey: string) {
+export async function rowOf(tx: Tx, userId: number, connectionId: number, issueKey: string) {
   return (await tx.select().from(timers).where(timerOf(userId, connectionId, issueKey)).limit(1))[0];
 }
 
@@ -388,6 +436,7 @@ export async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: D
   if (switched.seconds === 0) {
     await endLinkedSessionOf(tx, o.userId, now, o);
     await tx.delete(timers).where(eq(timers.id, o.id));
+    await forgetTracking(tx, refOf(o));
     await discardRuns(tx, refOf(o));
     await pruneRuns(tx, o.userId, now);
     return { switched: null, gone: o.epoch + 1 };
@@ -432,7 +481,8 @@ export async function startTimerIn(
   userId: number,
   connectionId: number,
   issueKey: string,
-  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean },
+  /** keepTodo: a coding agent's start leaves the TODO the user works on alone (the user's focus is theirs). */
+  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean; keepTodo?: boolean },
   now: Date,
   decided: Decided = () => undefined,
 ) {
@@ -462,8 +512,11 @@ export async function startTimerIn(
     }
   }
   const startedAt = from ?? (running.length === 0 ? await joinedStart(tx, userId, now) : now);
-  // An issue timer takes the focus: a TODO worked on without one stops where this starts.
-  await endSession(tx, userId, startedAt, false);
+  // An issue timer takes the focus: a TODO worked on without one stops where this starts
+  // (not when a coding agent starts one: the user's own focus is not the agent's to end).
+  // Asymmetric on purpose: the user's start of a TODO without an issue (todos.startWork) or a
+  // switch does pause the agent's timer, as any other (one focus, the user's).
+  if (!opts.keepTodo) await endSession(tx, userId, startedAt, false);
   // A switch pauses every other running timer; alongside they run on.
   const others = mode === "switch" ? running.filter((o) => !isTarget(o)) : [];
   const switchedFromAll: SwitchedFrom[] = [];
@@ -478,6 +531,12 @@ export async function startTimerIn(
   }
   const switchedFrom = switchedFromAll.at(-1) ?? null;
   const existing = await rowOf(tx, userId, connectionId, issueKey);
+  if (existing?.state === "running" && heldByAgent(existing, now) && !isAgentDevice(w.device)) {
+    // A coding agent runs it: the user's Play leaves it the agent's (the time is the same, once).
+    const epoch = gone > existing.epoch ? Math.max(existing.epoch + 1, gone) : existing.epoch;
+    if (epoch !== existing.epoch) await tx.update(timers).set({ epoch, updatedAt: now }).where(eq(timers.id, existing.id));
+    return { ok: true, switchedFrom, switchedFromAll, tookOver: false, epoch: Math.max(epoch, await epochOf(tx, userId)) };
+  }
   if (existing?.state === "running") {
     // Already running: this device takes control (or renews it); the time is untouched.
     tookOver ||= heldElsewhere(existing, w, now);
@@ -507,6 +566,36 @@ export async function startTimerIn(
     });
   }
   return { ok: true, switchedFrom, switchedFromAll, tookOver, epoch: Math.max(await epochOf(tx, userId), gone) };
+}
+
+/**
+ * Stops a timer inside the user's lock (its checks done by the caller): paused,
+ * and every page of the user asked to log it until one does. `end`: where its
+ * time ends when not now (a coding agent's timer orphaned since its session
+ * went quiet: the log proposes the session's last activity, the user decides).
+ */
+export async function stopIn(tx: Tx, t: Timer, now: Date, w: Who, decided: Decided, end?: Date) {
+  const elapsed = elapsedSeconds(t, now);
+  const cut = t.state === "running" && end && end.getTime() < now.getTime() ? Math.max(0, elapsed - Math.floor((now.getTime() - end.getTime()) / 1000)) : elapsed;
+  // Already paused: its time ended at the pause, not now.
+  const { end: stoppedAt, seconds } = stopSpan(t.state === "running" ? (end && end.getTime() < now.getTime() ? end : now) : (t.pausedAt ?? t.updatedAt), cut);
+  const epoch = t.state === "running" ? await pauseTimer(tx, t, now) : t.epoch;
+  const paused = await rowOf(tx, t.userId, t.connectionId, t.issueKey);
+  const d = paused ? await openTimerLogIn(tx, paused, { end: stoppedAt, seconds }, { client: w.client, label: w.label }) : null;
+  decided(d);
+  return { seconds, note: t.note, stoppedAt, epoch, decision: d ? { id: d.id, revision: d.revision } : null };
+}
+
+/** A coding agent's heartbeat: renews the lease of every timer its session (`device`) runs. */
+export async function renewLease(userId: number, device: string, now = new Date()): Promise<number> {
+  return withTimerLock(userId, async (tx) => {
+    const mine = await tx
+      .update(timers)
+      .set({ leaseUntil: new Date(now.getTime() + TIMER_LEASE_MS) })
+      .where(and(eq(timers.userId, userId), eq(timers.state, "running"), eq(timers.ownerDevice, device)))
+      .returning({ id: timers.id });
+    return mine.length;
+  });
 }
 
 export const timersRouter = createRouter({
@@ -558,8 +647,10 @@ export const timersRouter = createRouter({
         ownerLabel: t.ownerLabel,
         /** This device controls it */
         ownedHere,
-        /** Another device controls it now: act only by taking over */
-        heldElsewhere: live && !ownedHere,
+        /** Another device controls it now: act only by taking over (never a coding agent's: the user acts on it as their own) */
+        heldElsewhere: live && !ownedHere && !isAgentDevice(t.ownerDevice),
+        /** A coding agent's timer (a Claude Code session): its label, and whether the session is active (else orphaned) */
+        byAgent: isAgentDevice(t.ownerDevice) ? { label: t.ownerLabel, live } : null,
         /** Its owner went silent (slept, closed, offline): running, and free to take */
         orphaned: t.state === "running" && !!t.ownerDevice && !live && !ownedHere,
         /** Last heartbeat's lease end (the owner was last heard a lease before) */
@@ -650,17 +741,14 @@ export const timersRouter = createRouter({
    * (worklogs.create with fromTimer), so cancelling the log loses nothing.
    */
   stop: protectedProcedure.input(z.object({ ...issueInput, ...control })).mutation(async ({ ctx, input }) => {
-    return onTimer(ctx, input, async (tx, t, { now, w, conn, decided }) => {
+    return onTimer(ctx, input, async (tx, t, { now, w, decided }) => {
       if (!t) return { found: false as const, seconds: 0, note: "", stoppedAt: null, epoch: await epochOf(tx, ctx.user.id) };
       if (t.state === "running") mayAct(t, w, now, input);
-      // Already paused: its time ended at the pause, not now.
-      const { end: stoppedAt, seconds } = stopSpan(t.state === "running" ? now : (t.pausedAt ?? t.updatedAt), elapsedSeconds(t, now));
-      const epoch = t.state === "running" ? await pauseTimer(tx, t, now) : t.epoch;
-      // Stopped (not just paused): every page of the user asks to log it, until one does.
-      const paused = await rowOf(tx, ctx.user.id, conn.id, input.issueKey);
-      const d = paused ? await openTimerLogIn(tx, paused, { end: stoppedAt, seconds }, { client: w.client, label: w.label }) : null;
-      decided(d);
-      return { found: true as const, seconds, note: t.note, stoppedAt, epoch, decision: d ? { id: d.id, revision: d.revision } : null };
+      // A coding agent's timer orphaned (its session went quiet): its log proposes the sessions'
+      // last activity as the end, never before this run began (the user decides at Log time).
+      const seen = t.state === "running" && isAgentDevice(t.ownerDevice) && !leaseLive(t, now) ? await lastSeenOf(tx, refOf(t)) : undefined;
+      const r = await stopIn(tx, t, now, w, decided, seen && new Date(Math.max(seen.getTime(), t.startedAt.getTime())));
+      return { found: true as const, seconds: r.seconds, note: r.note, stoppedAt: r.stoppedAt, epoch: r.epoch, decision: r.decision };
     });
   }),
 
@@ -737,6 +825,7 @@ export const timersRouter = createRouter({
         await closeRun(tx, refOf(a), now);
         if (b) await closeRun(tx, refOf(b), now);
         await renameRuns(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey }, { connectionId: to.id, issueKey: input.toIssueKey });
+        await renameTracking(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey }, { connectionId: to.id, issueKey: input.toIssueKey });
         if (running) await openRun(tx, target, now);
         if (!b) {
           await tx
@@ -821,6 +910,7 @@ export const timersRouter = createRouter({
       mayAct(t, w, now, input);
       if (t.state === "running") await endLinkedSessionOf(tx, ctx.user.id, now, t);
       await tx.delete(timers).where(eq(timers.id, t.id));
+      await forgetTracking(tx, refOf(t));
       // Nothing left to log: its question ends everywhere.
       decided(await endTimerLogIn(tx, ctx.user.id, t.connectionId, t.issueKey, "discarded", { client: w.client, label: w.label }));
       // Its time never happened: the time it ran with others is theirs alone.

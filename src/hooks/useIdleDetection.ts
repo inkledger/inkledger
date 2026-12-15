@@ -6,6 +6,15 @@ import { useTimers } from "@/hooks/useTimers";
 import { isNative, onNativeEvent, showNativeWindow } from "@/lib/native";
 import { runningTimers } from "@/lib/timerFocus";
 
+/**
+ * The running timers time away from this device leaves (newest first): not one another device runs
+ * (away from here says nothing of it), and not a coding agent's (the user away is not Claude stopped:
+ * the agent works on, its own session decides when its timer goes quiet).
+ */
+export function awayTimers<T extends { state: string; runningSince: Date | null; pausedAt: Date | null; heldElsewhere?: boolean; byAgent?: { live: boolean } | null }>(timers: readonly T[]): T[] {
+  return runningTimers(timers).filter(t => !t.heldElsewhere && !t.byAgent);
+}
+
 /** `alsoOn`: the other timers this device ran beside it (timers side by side): the time away leaves them too. */
 export type AwayPeriod = { issueKey: string; connectionId?: number; seconds: number; since: Date; alsoOn: { issueKey: string; connectionId: number }[] };
 
@@ -70,8 +79,7 @@ export function useIdleDetection(): {
   const settings = trpc.settings.get.useQuery();
   const threshold = settings.data?.idleMinutes ?? 10;
   const { timers } = useTimers();
-  // Away from this device says nothing of a timer another device runs.
-  const mine = runningTimers(timers).filter(t => !t.heldElsewhere);
+  const mine = awayTimers(timers);
   const running = mine[0];
   const runningKey = running?.issueKey ?? null;
   const runningConnection = running?.connectionId;

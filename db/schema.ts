@@ -1467,6 +1467,46 @@ export const agentKeys = pgTable(
 );
 export type AgentKey = typeof agentKeys.$inferSelect;
 
+/**
+ * Which coding-agent sessions follow an issue's timer (docs/work/agent-tracking.md): one row per
+ * session and issue. The timer itself is the `timers` row (owned by the session's device); this
+ * says who else follows it, so it stops only when no active session is left, and what auto-stop
+ * compares against (the resolution must come after `startedAt`). Rows the timer no longer backs
+ * (logged, discarded, moved) are dropped when read.
+ */
+export const agentTracking = pgTable(
+  "agent_tracking",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    connectionId: integer("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    issueKey: text("issue_key").notNull(),
+    /** The Claude Code session id (or one per MCP process when no hook gives it) */
+    sessionId: text("session_id").notNull(),
+    keyId: integer("key_id")
+      .notNull()
+      .references(() => agentKeys.id, { onDelete: "cascade" }),
+    /** The session's project folder name (shown as "Claude Code · <project>") */
+    project: text("project").notNull().default(""),
+    startedAt: ms("started_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    /** The session's last heartbeat while active: past AGENT_IDLE_MS it is quiet */
+    lastSeen: ms("last_seen")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.connectionId, t.issueKey, t.sessionId] }),
+    index("idx_agent_tracking_connection").on(t.connectionId),
+    index("idx_agent_tracking_key").on(t.keyId),
+  ],
+);
+export type AgentTracking = typeof agentTracking.$inferSelect;
+
 export const pinboards = pgTable(
   "pinboards",
   {

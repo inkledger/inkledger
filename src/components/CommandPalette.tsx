@@ -62,7 +62,7 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { formatQuery, parseQuery } from "@contracts/query";
 import { newDraftId } from "@/components/notes/drafts";
 import { emitWorkspaceSearch } from "@/lib/workspace/searchEvents";
-import { focusTimer } from "@/lib/timerFocus";
+import { agentTimerText, userFocusTimer } from "@/lib/timerFocus";
 
 /**
  * Global ⌘K palette: jump to any issue, navigate, sync, toggle theme.
@@ -416,21 +416,25 @@ function useAddToDeskEntry(pathname: string, onDone: () => void): Entry | null {
 }
 
 /**
- * The timer at hand (running, else the last paused): its own commands, as its buttons have them:
- * pause or resume, stop and log (the usual log dialog, with its issue and time), move to another
- * issue. Keyboard first, from any page. None while another device holds it.
+ * The timer at hand (the user's own, running, else the last paused; a coding agent's only when the
+ * user has none): its own commands, as its buttons have them: pause or resume, stop and log (the
+ * usual log dialog, with its issue and time), move to another issue. Keyboard first, from any page.
+ * None while another device holds it. An agent's timer says whose it is in each label.
  */
 function useTimerEntries(onDone: () => void): Entry[] {
   const { timers } = useTimers();
-  const current = focusTimer(timers);
+  const current = userFocusTimer(timers);
+  const agent = agentTimerText(current);
   const issueKey = current?.issueKey ?? "";
   const { move, pause, start, stop, running, paused, heldElsewhere } = useTimerActions(issueKey, current?.connectionId);
   if (!current || heldElsewhere) return [];
-  const item = (id: string, label: string, icon: ReactNode, act: () => void) =>
-    entry(`timer:${id}`, label, <>{icon} {label}</>, () => {
+  const item = (id: string, text: string, icon: ReactNode, act: () => void) => {
+    const label = agent ? `${text} · ${agent}` : text;
+    return entry(`timer:${id}`, label, <>{icon} {label}</>, () => {
       onDone();
       act();
     });
+  };
   return [
     ...(running ? [item("pause", t("ui.timer.pauseFor", { key: issueKey }), <Pause className="mr-2 h-4 w-4" />, pause)] : []),
     ...(paused ? [item("resume", t("ui.timer.resumeFor", { key: issueKey }), <Play className="mr-2 h-4 w-4" />, start)] : []),

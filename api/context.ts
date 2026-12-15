@@ -7,6 +7,7 @@ import { readSessionCookie, sessionCookie } from "./lib/session";
 import { env } from "./lib/env";
 import { holds, withAccess, type Account } from "./queries/accounts";
 import type { Permission } from "@contracts/accounts";
+import { isAgentDevice } from "@contracts/timerLock";
 
 export type TrpcContext = {
   req: Request;
@@ -101,7 +102,9 @@ export async function createContext(
   if (user && sessionId && cookie && expiresAt) {
     await renewIfHalfSpent(opts, sessionId, cookie, expiresAt);
   }
-  const device = idHeader(opts.req, "x-device-id");
+  // A page never acts as a coding agent's session: agent-… ids are the agent API's own (api/agent/timers.ts).
+  const header = idHeader(opts.req, "x-device-id");
+  const device = header && !isAgentDevice(header) ? header : undefined;
   return {
     req: opts.req,
     resHeaders: opts.resHeaders,

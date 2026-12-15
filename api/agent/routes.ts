@@ -18,6 +18,7 @@ import { AGENT_BASE, answer, asOwner, callerFor } from "./http";
 import { registerAgentWorkRoutes } from "./work";
 import { registerAgentIssueWriteRoutes } from "./issueWrite";
 import { registerAgentAdvanceRoutes } from "./advance";
+import { registerAgentTimerRoutes } from "./timers";
 
 export { AGENT_BASE } from "./http";
 /** Attachment links an agent asks for last this long (a revoked key doesn't stop a link already given). */
@@ -146,4 +147,5 @@ export function registerAgentRoutes(app: Hono<{ Bindings: HttpBindings }>): void
   registerAgentWorkRoutes(app);
   registerAgentIssueWriteRoutes(app);
   registerAgentAdvanceRoutes(app);
+  registerAgentTimerRoutes(app);
 }

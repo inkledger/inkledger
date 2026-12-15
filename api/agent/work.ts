@@ -12,6 +12,7 @@ import { issueKeyInput } from "../lib/inputs";
 import { answerQuestionInput, classifyInput, moveInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, updateInput } from "../work/schema";
 import { importInput } from "../work/import";
 import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
+import { afterIssueChange } from "./timers";
 
 const WORK = `${AGENT_BASE}/work`;
 
@@ -47,14 +48,14 @@ const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.p
  * id (and question id) put in it, is checked against the procedure's own input (a sentence back when
  * it doesn't fit).
  */
-function write<S extends z.ZodType>(c: C, schema: S, run: (caller: ReturnType<typeof callerFor>, input: z.output<S>) => Promise<unknown>, o: { id?: boolean; questionId?: boolean; body?: boolean } = {}): Promise<Response> {
+function write<S extends z.ZodType>(c: C, schema: S, run: (caller: ReturnType<typeof callerFor>, input: z.output<S>, userId: number) => Promise<unknown>, o: { id?: boolean; questionId?: boolean; body?: boolean } = {}): Promise<Response> {
   return asOwner(c, "work:write", async (user, keyId) => {
     const body = o.body === false ? {} : await bodyOf(c);
     if (!body) return badBody(c);
     const path = { ...(o.id ? { id: c.req.param("id") ?? "" } : {}), ...(o.questionId ? { questionId: c.req.param("qid") ?? "" } : {}) };
     const p = schema.safeParse({ ...body, ...path });
     if (!p.success) return bad(c, p.error);
-    return answer(c, await run(callerFor(c, user, keyId), p.data));
+    return answer(c, await run(callerFor(c, user, keyId), p.data, user.id));
   });
 }
 
@@ -95,7 +96,14 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
 
   app.post(`${WORK}/plan`, (c) => write(c, savePlanInput, (caller, input) => caller.work.savePlan(input)));
   app.post(`${WORK}/assessment`, (c) => write(c, saveAssessmentInput, (caller, input) => caller.work.saveAssessment(input)));
-  app.post(`${WORK}/resolution`, (c) => write(c, saveResolutionInput, (caller, input) => caller.work.saveResolution(input)));
+  app.post(`${WORK}/resolution`, (c) =>
+    write(c, saveResolutionInput, async (caller, input, userId) => {
+      const out = await caller.work.saveResolution(input);
+      // A resolution with commits may be what an agent timer's auto-stop waited for (api/agent/timers.ts).
+      await afterIssueChange(userId, input.connectionId, input.issueKey);
+      return out;
+    }),
+  );
   app.put(`${WORK}/issue`, (c) => write(c, setIssueInput, (caller, input) => caller.work.setIssue(input)));
   app.post(`${WORK}/import`, (c) => write(c, importInput, (caller, input) => caller.work.import(input)));
   app.post(`${WORK}/:id/classify`, (c) => write(c, classifyInput, (caller, input) => caller.work.classify(input), { id: true }));

@@ -39,6 +39,7 @@ const load = {
   info: () => withEnglish(import("@/pages/Info")),
   feedback: () => withEnglish(import("@/pages/FeedbackPage")),
   install: () => withEnglish(import("@/pages/Install")),
+  widget: () => withEnglish(import("@/pages/Widget")),
 };
 
 // The page asked for starts downloading at once, beside the session check (not after it): its
@@ -63,6 +64,7 @@ const FIRST: [RegExp, keyof typeof load][] = [
   [/^\/settings/, "settings"],
   [/^\/info/, "info"],
   [/^\/feedback/, "feedback"],
+  [/^\/widget\/?$/, "widget"],
 ];
 
 /**
@@ -124,6 +126,7 @@ const NotFound = page(() => load.notFound().then(m => m.default));
 const Info = page(() => load.info().then(m => m.default));
 const FeedbackPage = page(() => load.feedback().then(m => m.default));
 const Install = page(() => load.install().then(m => m.default));
+const Widget = page(() => load.widget().then(m => m.default));
 
 const PAGES: Record<keyof typeof load, { load: () => Promise<unknown> }[]> = {
   login: [Login],
@@ -147,6 +150,7 @@ const PAGES: Record<keyof typeof load, { load: () => Promise<unknown> }[]> = {
   info: [Info],
   feedback: [FeedbackPage],
   install: [Install],
+  widget: [Widget],
 };
 
 // The page asked for, downloading at once beside the session check (not after it), and the
@@ -230,6 +234,8 @@ export default function App() {
             {/* Public: a new device opens it before any login. */}
             <Route path="/install" element={<Install />} />
             <Route path="/invite/:token" element={<Invite />} />
+            {/* The native app's floating widget: outside the shell, it checks the session itself. */}
+            <Route path="/widget" element={<Widget />} />
             <Route element={<GuestOnly />}>
               <Route path="/login" element={<Login />} />
             </Route>

@@ -9,9 +9,14 @@ import {
   openSystemSettings,
   requestNotificationPermission,
   setAutostart,
+  setWidgetEnabled,
+  versionAtLeast,
+  WIDGET_SINCE,
+  widgetStatus,
   type NativeInfo,
   type NativePermission,
   type SettingsPane,
+  type WidgetStatus,
 } from "@/lib/native";
 import { useNativeInfo } from "@/hooks/useNativeInfo";
 import { Kbd } from "@/components/app/Kbd";
@@ -109,6 +114,8 @@ export function PermissionsSection() {
         </SettingsGroup>
       )}
 
+      {info?.desktop && versionAtLeast(info.version, WIDGET_SINCE) && <FloatingWidget />}
+
       <SettingsGroup
         id="permissions-system"
         title={t("settings.permissions.systemTitle")}
@@ -192,6 +199,31 @@ export function PermissionsSection() {
         {info && <PermissionsGuide platform={info.platform} />}
       </SettingsGroup>
     </>
+  );
+}
+
+/** The floating widget (apps from WIDGET_SINCE): on or off, kept by the app; it shows itself when something needs it. */
+function FloatingWidget() {
+  const [status, setStatus] = useState<WidgetStatus | null>(null);
+  useEffect(() => {
+    void widgetStatus()
+      .then(s => setStatus(s ?? null))
+      .catch((e: unknown) => toastError(e));
+  }, []);
+  const toggle = async (enabled: boolean) => {
+    try {
+      await setWidgetEnabled(enabled);
+      setStatus(s => ({ open: s?.open ?? false, enabled }));
+    } catch (e) {
+      toast.error(t("ui.widget.settingFailed", { error: failureText(e) }));
+    }
+  };
+  return (
+    <SettingsGroup id="permissions-widget" title={t("ui.widget.setting")} keywords={t("ui.widget.settingKeywords")}>
+      <SettingsRow label={t("ui.widget.settingShow")} htmlFor="floating-widget" inline hint={t("ui.widget.settingHint")}>
+        <Switch id="floating-widget" checked={status?.enabled ?? false} disabled={status === null} onCheckedChange={v => void toggle(v)} />
+      </SettingsRow>
+    </SettingsGroup>
   );
 }
 

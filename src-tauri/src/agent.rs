@@ -36,6 +36,8 @@ const READ: &str = "read";
 const WORK_WRITE: &str = "work:write";
 /// Commenting on issues and moving them on their tracker, as the user (a separate choice).
 const ISSUES_WRITE: &str = "issues:write";
+/// Starting and stopping the user's timers on issues the agent works on (a separate choice).
+const TIMER_WRITE: &str = "timer:write";
 
 // ---------------------------------------------------------------------------
 // Linked servers: the file and the credential store
@@ -53,6 +55,9 @@ pub struct Link {
     /// The user allowed commenting and changing status on the tracker when linking (older files: no).
     #[serde(default)]
     pub issues: bool,
+    /// The user allowed starting and stopping their timers when linking (older files: no).
+    #[serde(default)]
+    pub timers: bool,
 }
 
 /// The app's data folder, the same with or without Tauri (Tauri's app_data_dir for IDENTIFIER).
@@ -261,13 +266,14 @@ pub async fn unlink(origin: &str) {
 // The page's commands (desktop app)
 
 /// Whether this app can link (macOS, Windows), whether this server is linked, with writing issue
-/// work allowed, and with writing on the tracker allowed.
+/// work allowed, with writing on the tracker allowed, and with tracking time allowed.
 #[derive(Serialize)]
 pub struct AgentLink {
     supported: bool,
     linked: bool,
     write: bool,
     issues: bool,
+    timers: bool,
 }
 
 /// What the user said yes to: the key's label and the scopes it is made with.
@@ -277,8 +283,9 @@ pub struct LinkChoice {
     scopes: Vec<&'static str>,
 }
 
-/// The scopes of a key, by whether writing issue work, and writing on the tracker, were allowed.
-pub fn scopes_for(write: bool, issues: bool) -> Vec<&'static str> {
+/// The scopes of a key, by whether writing issue work, writing on the tracker, and tracking time
+/// were allowed (in the server's order: api/agent/keys.ts AGENT_SCOPES).
+pub fn scopes_for(write: bool, issues: bool, timers: bool) -> Vec<&'static str> {
     let mut s = vec![READ];
     if write {
         s.push(WORK_WRITE);
@@ -286,12 +293,16 @@ pub fn scopes_for(write: bool, issues: bool) -> Vec<&'static str> {
     if issues {
         s.push(ISSUES_WRITE);
     }
+    if timers {
+        s.push(TIMER_WRITE);
+    }
     s
 }
 
-/// The origin the user said yes to, when, and whether writing issue work and on the tracker too:
-/// the next key stored must be for it.
-static CONFIRMED: Mutex<Option<(String, Instant, bool, bool)>> = Mutex::new(None);
+/// The origin the user said yes to, when, and whether writing issue work, on the tracker and
+/// tracking time too: the next key stored must be for it.
+static CONFIRMED: Mutex<Option<Confirmed>> = Mutex::new(None);
+type Confirmed = (String, Instant, bool, bool, bool);
 
 #[tauri::command]
 pub fn agent_link_status(webview: tauri::Webview) -> Result<AgentLink, String> {
@@ -304,12 +315,14 @@ pub fn agent_link_status(webview: tauri::Webview) -> Result<AgentLink, String> {
         linked,
         write: linked && link.as_ref().is_some_and(|l| l.write),
         issues: linked && link.as_ref().is_some_and(|l| l.issues),
+        timers: linked && link.as_ref().is_some_and(|l| l.timers),
     })
 }
 
 /// Asks the user (native dialogs, "Don't allow" the default) to let coding agents on this
 /// computer read this server's issues, then whether they may also write plans and resolutions,
-/// then whether they may also comment and change status on the tracker in the user's name.
+/// then whether they may also comment and change status on the tracker in the user's name, then
+/// whether they may also start and stop the user's timers on the issues they work on.
 /// The label and scopes for the key when they say yes to reading, None if not.
 #[tauri::command]
 pub async fn agent_link_confirm(app: tauri::AppHandle, webview: tauri::Webview) -> Result<Option<LinkChoice>, String> {
@@ -331,8 +344,11 @@ pub async fn agent_link_confirm(app: tauri::AppHandle, webview: tauri::Webview) 
     let issues =
         crate::code::confirm(&app, tr("agent.confirm_issues_title").to_string(), trf("agent.confirm_issues_body", &[("server", &origin)]))
             .await?;
-    *CONFIRMED.lock().map_err(fault)? = Some((origin, Instant::now(), write, issues));
-    Ok(Some(LinkChoice { label: format!("inkledger app · {}", computer_name()), scopes: scopes_for(write, issues) }))
+    let timers =
+        crate::code::confirm(&app, tr("agent.confirm_timers_title").to_string(), trf("agent.confirm_timers_body", &[("server", &origin)]))
+            .await?;
+    *CONFIRMED.lock().map_err(fault)? = Some((origin, Instant::now(), write, issues, timers));
+    Ok(Some(LinkChoice { label: format!("inkledger app · {}", computer_name()), scopes: scopes_for(write, issues, timers) }))
 }
 
 /// Keeps the key the page just made, for the server the user said yes to a moment ago.
@@ -340,8 +356,8 @@ pub async fn agent_link_confirm(app: tauri::AppHandle, webview: tauri::Webview) 
 pub fn agent_link_store(app: tauri::AppHandle, webview: tauri::Webview, key: String) -> Result<(), String> {
     let origin = crate::code::origin_of(&webview)?;
     let confirmed = CONFIRMED.lock().map_err(fault)?.take();
-    let (write, issues) = match confirmed {
-        Some((o, at, write, issues)) if o == origin && at.elapsed() < CONFIRM_TTL => (write, issues),
+    let (write, issues, timers) = match confirmed {
+        Some((o, at, write, issues, timers)) if o == origin && at.elapsed() < CONFIRM_TTL => (write, issues, timers),
         _ => return Err(tr("agent.not_confirmed").into()),
     };
     if !is_agent_key(&key) {
@@ -353,7 +369,7 @@ pub fn agent_link_store(app: tauri::AppHandle, webview: tauri::Webview, key: Str
     keep_key(&origin, &key)?;
     let name = crate::profiles::load(&app).list.into_iter().find(|p| p.url == origin).map(|p| p.name).unwrap_or_else(|| origin.clone());
     let mut links: Vec<Link> = load_links().into_iter().filter(|l| l.origin != origin).collect();
-    links.push(Link { origin, name, write, issues });
+    links.push(Link { origin, name, write, issues, timers });
     save_links(&links)
 }
 
@@ -435,6 +451,7 @@ const READ_TOOLS: &[&str] = &[
     "list_transitions",
     "write_status",
     "preview_advance",
+    "tracking_status",
 ];
 
 fn tools() -> Value {
@@ -449,13 +466,14 @@ fn tools() -> Value {
         "properties": { "problem": { "type": "string" }, "cause": { "type": "string" }, "changes": { "type": "string" }, "files": { "type": "string" }, "verification": { "type": "string" }, "risks": { "type": "string" } },
         "additionalProperties": false
     });
+    let session = json!({ "type": "string", "pattern": "^[A-Za-z0-9_-]{8,64}$", "description": "This Claude Code session's id, as the inkledger plugin's SessionStart hook gives it in your context. Left out: one id for this MCP server's process." });
     let writes = |idempotent: bool, destructive: bool| json!({ "readOnlyHint": false, "idempotentHint": idempotent, "destructiveHint": destructive, "openWorldHint": false });
     // On the tracker: seen by everyone there, and not taken back by this app.
     let tracker_writes = json!({ "readOnlyHint": false, "idempotentHint": false, "destructiveHint": true, "openWorldHint": true });
     json!([
         {
             "name": "list_accounts",
-            "description": format!("The inkledger servers linked in the inkledger app on this computer, with who is signed in on each, what the link may do (scopes: read, work:write, issues:write) and the trackers it reads. {DATA_NOTE}"),
+            "description": format!("The inkledger servers linked in the inkledger app on this computer, with who is signed in on each, what the link may do (scopes: read, work:write, issues:write, timer:write) and the trackers it reads. {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
@@ -720,6 +738,48 @@ fn tools() -> Value {
                 "additionalProperties": false
             },
             "annotations": tracker_writes
+        },
+        // Agent timers (the block "Agent timers" below).
+        {
+            "name": "start_tracking",
+            "description": format!("Starts tracking time on an issue in inkledger for this session: call it when you start actually working on the issue (not when only reading it). Answers a status: started or running (the issue's timer counts for this session); following (the user's own timer, or another active session's, already runs on it: followed, not taken); paused (the user paused or stopped this issue's timer: never resume it, tell the user, don't retry); needsChoice (other timers run, listed in running): you MUST ask the user, never choose yourself, between Switch (pause what runs) and Parallel (run beside it; only when parallelAllowed is true), then call again with mode (switch or alongside) and seen_epoch set to the epoch answered. note is the worklog's comment, in the tracker's language (the language of the issue and its comments). When the session goes quiet for 15 minutes the timer is left to the user, still counting (calling this again takes it back); when the issue's work is done (resolution with commits saved, issue closed, no comment of yours waiting) it stops and the user confirms the time in the app: nothing is logged by itself. {TIMER_SESSION_NOTE} {TIMER_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "issue_key": key,
+                    "connection_id": connection,
+                    "session": session,
+                    "mode": { "type": "string", "enum": ["switch", "alongside"], "description": "Only after needsChoice, as the user chose: switch pauses the other timers, alongside runs beside them." },
+                    "seen_epoch": { "type": "integer", "minimum": 0, "description": "The epoch needsChoice answered, with mode." },
+                    "note": { "type": "string", "maxLength": 500, "description": "What is being done, for the worklog's comment the user reviews when logging the time, in the tracker's language (the language of the issue and its comments)." }
+                },
+                "required": ["issue_key"],
+                "additionalProperties": false
+            },
+            "annotations": writes(false, false)
+        },
+        {
+            "name": "stop_tracking",
+            "description": format!("Stops tracking for this session: one issue (issue_key) or every issue it tracks. With stop (the default) the issue's timer stops when no other active session follows it, and the user confirms the time in the inkledger app (nothing is logged by itself); stop=false only lets it go (another active session following it takes it, else it stays the user's, still counting). Answers released and stopped. {TIMER_SESSION_NOTE} {TIMER_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "session": session,
+                    "issue_key": key,
+                    "connection_id": connection,
+                    "stop": { "type": "boolean", "description": "Stop the timer (default true), or only let it go (false)." }
+                },
+                "additionalProperties": false
+            },
+            "annotations": writes(true, false)
+        },
+        {
+            "name": "tracking_status",
+            "description": format!("What this session tracks (tracking: each timer's issue, state, elapsedSeconds, owner, ownerLabel, live) and the agent timers of this project left orphaned by a session that went quiet (orphaned): a resumed session takes one back by calling start_tracking for its issue, after telling the user. {TIMER_SESSION_NOTE} Needs the time tracking permission chosen when linking. {DATA_NOTE}"),
+            "inputSchema": { "type": "object", "properties": { "account": account, "session": session }, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
         }
     ])
 }
@@ -966,6 +1026,7 @@ async fn call(name: &str, args: &Value) -> Said {
     use reqwest::Method;
     let s = |k: &str| args.get(k).and_then(Value::as_str);
     let links = load_links();
+    note_tool_call();
     let write = |method: Method, path: String, body: Value| write_call(&links, s("account"), method, path, body);
     let out = match name {
         "list_accounts" => {
@@ -1127,6 +1188,7 @@ async fn call(name: &str, args: &Value) -> Said {
             (_, None) => Err("\"requestId\" is required: the one add_comment or transition_issue answered.".into()),
             (Ok(l), Some(id)) => ask(l, &format!("issue/write/{id}"), &[]).await.map(|v| json!({ "account": l.origin, "result": v })),
         },
+        "start_tracking" | "stop_tracking" | "tracking_status" => tracking_call(name, &links, args).await,
         other => Err(format!("Unknown tool {other}.")),
     };
     match out {
@@ -1192,6 +1254,333 @@ pub fn run_mcp() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Agent timers (docs/work/agent-tracking.md): start_tracking, stop_tracking, tracking_status, and
+// the heartbeat that keeps an active session's timers its own. A session is active while its
+// activity file (touched by the inkledger plugin's hooks on every prompt and tool) is younger than
+// AGENT_IDLE, or, without a file (no hooks), while this process's last inkledger tool call is.
+
+const TIMER_NOTE: &str = "Tracking needs the permission to write timers (track time on the user's issues) the user chose when linking the server in the inkledger app; without it the tool says so.";
+const TIMER_SESSION_NOTE: &str = "session: the Claude Code session id the inkledger plugin's SessionStart hook put in your context (use the same one for every tracking call); left out, this MCP server's process has its own, and the session then counts as active only while inkledger tools are called.";
+/// contracts/timerLock.ts: AGENT_IDLE_MS, TIMER_HEARTBEAT_MS (the server's lease is 90 s).
+const AGENT_IDLE: Duration = Duration::from_secs(15 * 60);
+const TIMER_HEARTBEAT: Duration = Duration::from_secs(25);
+/// A heartbeat that can't get through in time is skipped: the next one is 25 s away.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
+/// The server takes at most this many sessions per heartbeat.
+const HEARTBEAT_MAX: usize = 20;
+/// Activity files older than this are removed when the heartbeat starts.
+const ACTIVITY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The server's limit on a project's name (UTF-16 units, as JavaScript counts).
+const PROJECT_MAX: usize = 60;
+
+/// A session id as the hooks give it and the server takes it, so also a safe file name.
+pub(crate) fn valid_session(s: &str) -> bool {
+    (8..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Random bytes as lowercase hex (the system's random source; the clock and pid if it fails).
+fn random_hex(bytes: usize) -> String {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut buf = vec![0u8; bytes];
+    if SystemRandom::new().fill(&mut buf).is_err() {
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+            ^ u128::from(std::process::id());
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = (seed >> ((i % 16) * 8)) as u8;
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// This process's own session id, for calls that give none: "proc-<pid>-<8 random hex>".
+fn process_session() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| format!("proc-{}-{}", std::process::id(), random_hex(4)))
+}
+
+/// The project a session works in, as its timers' label names it: the folder name of
+/// CLAUDE_PROJECT_DIR, else of the current folder, at most PROJECT_MAX long.
+pub(crate) fn project_of(var: impl Fn(&str) -> Option<OsString>, cwd: Option<PathBuf>) -> String {
+    let dir = var("CLAUDE_PROJECT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or(cwd);
+    let name = dir.as_deref().and_then(std::path::Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut units = 0;
+    name.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= PROJECT_MAX
+        })
+        .collect()
+}
+
+pub(crate) fn current_project() -> String {
+    project_of(|name| std::env::var_os(name), std::env::current_dir().ok())
+}
+
+/// The folder of the sessions' activity files, the same for the hooks (which ask
+/// "inkledger timer activity-dir") and this server: macOS ~/Library/Caches/inkledger/sessions,
+/// Windows %LOCALAPPDATA%\inkledger\sessions, elsewhere XDG_CACHE_HOME (else ~/.cache)/inkledger/sessions.
+pub(crate) fn activity_dir_on(os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = match os {
+        "windows" => set("LOCALAPPDATA").or_else(|| set("USERPROFILE").map(|p| p.join("AppData").join("Local"))),
+        "macos" => set("HOME").map(|h| h.join("Library").join("Caches")),
+        _ => set("XDG_CACHE_HOME").or_else(|| set("HOME").map(|h| h.join(".cache"))),
+    };
+    base.map(|b| b.join("inkledger").join("sessions"))
+}
+
+pub(crate) fn activity_dir() -> Option<PathBuf> {
+    activity_dir_on(std::env::consts::OS, |name| std::env::var_os(name))
+}
+
+/// Creates or touches a session's activity file (its id checked: never a path).
+fn touch_activity(dir: &std::path::Path, session: &str) -> std::io::Result<()> {
+    if !valid_session(session) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a session id"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(session))?;
+    f.set_modified(std::time::SystemTime::now())
+}
+
+/// Whether a session is active: its activity file is younger than AGENT_IDLE, or, without one,
+/// the last inkledger tool call is.
+fn session_active(dir: Option<&std::path::Path>, session: &str, last_call: Instant, now: Instant, wall: std::time::SystemTime) -> bool {
+    let touched = dir.filter(|_| valid_session(session)).and_then(|d| d.join(session).metadata().ok()).and_then(|m| m.modified().ok());
+    match touched {
+        // A file from the future (a clock moved back) counts as fresh.
+        Some(t) => wall.duration_since(t).map_or(true, |age| age < AGENT_IDLE),
+        None => now.saturating_duration_since(last_call) < AGENT_IDLE,
+    }
+}
+
+/// A session this process tracks for: the server it went to and the last inkledger tool call.
+#[derive(Clone, Debug)]
+struct Tracked {
+    origin: String,
+    last_call: Instant,
+}
+
+static TRACKED: Mutex<std::collections::BTreeMap<String, Tracked>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Every inkledger tool call is activity for the sessions without an activity file.
+fn note_tool_call() {
+    if let Ok(mut t) = TRACKED.lock() {
+        let now = Instant::now();
+        t.values_mut().for_each(|s| s.last_call = now);
+    }
+}
+
+/// The active sessions to send, per server, at most HEARTBEAT_MAX a heartbeat.
+fn active_sessions(
+    tracked: &std::collections::BTreeMap<String, Tracked>,
+    dir: Option<&std::path::Path>,
+    now: Instant,
+    wall: std::time::SystemTime,
+) -> std::collections::BTreeMap<String, Vec<Vec<String>>> {
+    let mut by_origin: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for (id, t) in tracked {
+        if session_active(dir, id, t.last_call, now, wall) {
+            by_origin.entry(t.origin.clone()).or_default().push(id.clone());
+        }
+    }
+    by_origin.into_iter().map(|(o, ids)| (o, ids.chunks(HEARTBEAT_MAX).map(<[String]>::to_vec).collect())).collect()
+}
+
+/// Activity files older than ACTIVITY_MAX_AGE: their sessions are not coming back.
+fn remove_stale_activity(dir: &std::path::Path, wall: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let old =
+            e.metadata().ok().filter(std::fs::Metadata::is_file).and_then(|m| m.modified().ok()).and_then(|t| wall.duration_since(t).ok());
+        if valid_session(&name.to_string_lossy()) && old.is_some_and(|age| age > ACTIVITY_MAX_AGE) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The key each server's last tracking call used: the heartbeat reads it here, never from the
+/// credential store at every tick. A tool call reads the store afresh (a link made again replaces it).
+static KEYS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
+
+fn remember_key(origin: &str, key: &str) {
+    if let Ok(mut keys) = KEYS.lock() {
+        keys.insert(origin.to_string(), key.to_string());
+    }
+}
+
+fn heartbeat_key(origin: &str) -> Option<String> {
+    KEYS.lock().ok()?.get(origin).cloned()
+}
+
+/// A call for the tracking tools, its key kept for the heartbeat.
+async fn send_tracking(
+    link: &Link,
+    method: reqwest::Method,
+    path: &str,
+    query: &[(&str, String)],
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let key = key_of(&link.origin).ok_or_else(|| {
+        format!(
+            "{} has no key in this computer's credential store: link it again in the inkledger app (Settings › Agent access).",
+            link.origin
+        )
+    })?;
+    remember_key(&link.origin, &key);
+    send_with(link, &key, method, path, query, body, DEFAULT_TIMEOUT).await
+}
+
+/// Starts the heartbeat thread once per process: its own runtime (run_mcp's is blocked on stdin
+/// between messages), a tick every TIMER_HEARTBEAT. It never writes to stdout (the MCP channel).
+fn start_heartbeat() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("inkledger-heartbeat".into()).spawn(|| {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    eprintln!("inkledger mcp: no heartbeat ({e})");
+                    return;
+                }
+            };
+            if let Some(dir) = activity_dir() {
+                remove_stale_activity(&dir, std::time::SystemTime::now());
+            }
+            loop {
+                std::thread::sleep(TIMER_HEARTBEAT);
+                rt.block_on(heartbeat_tick());
+            }
+        });
+        if let Err(e) = spawned {
+            eprintln!("inkledger mcp: no heartbeat ({e})");
+        }
+    });
+}
+
+/// One heartbeat: the active sessions sent to their servers (the lock not held while sending).
+async fn heartbeat_tick() {
+    let snapshot = match TRACKED.lock() {
+        Ok(t) => t.clone(),
+        Err(_) => return,
+    };
+    let dir = activity_dir();
+    for (origin, batches) in active_sessions(&snapshot, dir.as_deref(), Instant::now(), std::time::SystemTime::now()) {
+        let Some(key) = heartbeat_key(&origin) else { continue };
+        let link = Link { origin: origin.clone(), name: String::new(), write: false, issues: false, timers: true };
+        for sessions in batches {
+            let body = json!({ "sessions": sessions });
+            match send_with(&link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(&body), HEARTBEAT_TIMEOUT).await {
+                Ok(v) => {
+                    if let Some(stopped) = v.get("stopped").and_then(Value::as_array).filter(|s| !s.is_empty()) {
+                        eprintln!("inkledger mcp: stopped, the work being done: {}", Value::Array(stopped.clone()));
+                    }
+                }
+                Err(e) => eprintln!("inkledger mcp: heartbeat to {origin}: {e}"),
+            }
+        }
+    }
+}
+
+/// The session a tracking call names (checked), or this process's; and whether it was given.
+fn session_arg(args: &Value) -> Result<(String, bool), String> {
+    match args.get("session").filter(|v| !v.is_null()) {
+        None => Ok((process_session().to_string(), false)),
+        Some(v) => match v.as_str().map(str::trim) {
+            Some(s) if valid_session(s) => Ok((s.to_string(), true)),
+            _ => Err("\"session\" must be the session id from your context (8-64 letters, digits, - or _), or left out.".into()),
+        },
+    }
+}
+
+/// start_tracking's arguments as the body of POST timers/track.
+pub fn track_body(args: &Value, session: &str, project: &str, op_id: &str) -> Result<Value, String> {
+    let key = args.get("issue_key").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).ok_or("\"issue_key\" is required.")?;
+    let mut body = json!({ "issueKey": key, "session": session, "project": project, "opId": op_id });
+    if let Some(c) = args.get("connection_id").and_then(Value::as_u64) {
+        body["connectionId"] = json!(c);
+    }
+    match args.get("mode").filter(|v| !v.is_null()) {
+        None => {}
+        Some(m) if m == "switch" || m == "alongside" => body["mode"] = m.clone(),
+        Some(_) => return Err("\"mode\" is switch or alongside, as the user chose after needsChoice.".into()),
+    }
+    if let Some(e) = args.get("seen_epoch").and_then(Value::as_u64) {
+        body["seenEpoch"] = json!(e);
+    }
+    if let Some(n) = args.get("note").and_then(Value::as_str).filter(|n| !n.trim().is_empty()) {
+        body["note"] = json!(n);
+    }
+    Ok(body)
+}
+
+/// stop_tracking's arguments as the body of POST timers/release (stop unless said otherwise).
+pub fn release_body(args: &Value, session: &str) -> Value {
+    let mut body = json!({ "session": session, "stop": args.get("stop").and_then(Value::as_bool).unwrap_or(true) });
+    if let Some(k) = args.get("issue_key").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()) {
+        body["issueKey"] = json!(k);
+    }
+    if let Some(c) = args.get("connection_id").and_then(Value::as_u64) {
+        body["connectionId"] = json!(c);
+    }
+    body
+}
+
+/// The query of GET timers: the session and its project.
+pub fn status_query(session: &str, project: &str) -> Vec<(&'static str, String)> {
+    vec![("session", session.to_string()), ("project", project.to_string())]
+}
+
+/// The tracking tools: the arguments checked before any server is asked.
+async fn tracking_call(name: &str, links: &[Link], args: &Value) -> Result<Value, String> {
+    use reqwest::Method;
+    let (session, given) = session_arg(args)?;
+    let project = current_project();
+    let account = args.get("account").and_then(Value::as_str);
+    let said = |l: &Link, v: Value| json!({ "account": l.origin, "session": session, "result": v });
+    match name {
+        "start_tracking" => {
+            let body = track_body(args, &session, &project, &random_hex(16))?;
+            let l = pick(links, account)?;
+            let v = send_tracking(l, Method::POST, "timers/track", &[], Some(&body)).await?;
+            if matches!(v.get("status").and_then(Value::as_str), Some("started" | "running" | "following")) {
+                // The hooks keep a given session's file fresh from now on (they skip a session without
+                // one); without hooks there is none and the session is active while tools are called.
+                if given {
+                    if let Some(dir) = activity_dir() {
+                        if let Err(e) = touch_activity(&dir, &session) {
+                            eprintln!("inkledger mcp: activity file: {e}");
+                        }
+                    }
+                }
+                if let Ok(mut t) = TRACKED.lock() {
+                    t.insert(session.clone(), Tracked { origin: l.origin.clone(), last_call: Instant::now() });
+                }
+                start_heartbeat();
+            }
+            Ok(said(l, v))
+        }
+        "stop_tracking" => {
+            let body = release_body(args, &session);
+            let l = pick(links, account)?;
+            let v = send_tracking(l, Method::POST, "timers/release", &[], Some(&body)).await?;
+            if body.get("issueKey").is_none() {
+                if let Ok(mut t) = TRACKED.lock() {
+                    t.remove(&session);
+                }
+            }
+            Ok(said(l, v))
+        }
+        _ => {
+            let l = pick(links, account)?;
+            let v = send_tracking(l, Method::GET, "timers", &status_query(&session, &project), None).await?;
+            Ok(said(l, v))
+        }
+    }
+}
+
 /// For the tests: the tools' names.
 #[cfg(test)]
 fn tool_names() -> Vec<String> {
@@ -1207,8 +1596,8 @@ mod tests {
 
     fn links() -> Vec<Link> {
         vec![
-            Link { origin: "http://localhost:3000".into(), name: "Dev".into(), write: false, issues: false },
-            Link { origin: "https://mac.tail1.ts.net".into(), name: "Work".into(), write: true, issues: false },
+            Link { origin: "http://localhost:3000".into(), name: "Dev".into(), write: false, issues: false, timers: false },
+            Link { origin: "https://mac.tail1.ts.net".into(), name: "Work".into(), write: true, issues: false, timers: false },
         ]
     }
 
@@ -1275,7 +1664,10 @@ mod tests {
                 "transition_issue",
                 "write_status",
                 "preview_advance",
-                "advance_issue"
+                "advance_issue",
+                "start_tracking",
+                "stop_tracking",
+                "tracking_status"
             ]
         );
         for t in tools {
@@ -1356,7 +1748,7 @@ mod tests {
         let key = format!("ikl_ag_{}", "k".repeat(43));
         // By its IP, as https://10.39.10.131:3443 is reached on the office network.
         let (origin, root, served) = serve_tls(&["localhost"], "127.0.0.1".parse().unwrap());
-        let link = Link { origin: origin.clone(), name: "Office".into(), write: false, issues: false };
+        let link = Link { origin: origin.clone(), name: "Office".into(), write: false, issues: false, timers: false };
 
         // Its CA unknown to this computer: no link, and the key never goes out.
         assert_eq!(block(check_trust(&origin)).unwrap_err(), trf("agent.untrusted_cert", &[("server", &origin)]));
@@ -1484,7 +1876,7 @@ mod tests {
     #[test]
     fn asks_the_agent_api_with_the_key_and_reads_its_answers() {
         let key = format!("ikl_ag_{}", "k".repeat(43));
-        let link = |origin: String| Link { origin, name: "Dev".into(), write: false, issues: false };
+        let link = |origin: String| Link { origin, name: "Dev".into(), write: false, issues: false, timers: false };
         let (origin, req) = serve_once("200 OK", r#"{"rows":[]}"#);
         let q = [("q", "@me updated:7d".to_string()), ("live", "1".to_string())];
         assert_eq!(block(ask_with(&link(origin), &key, "issues", &q)).unwrap(), json!({ "rows": [] }));
@@ -1507,7 +1899,7 @@ mod tests {
     #[test]
     fn writes_send_their_body_and_a_read_link_is_told_how_to_write() {
         let key = format!("ikl_ag_{}", "k".repeat(43));
-        let link = |origin: String| Link { origin, name: "Dev".into(), write: true, issues: false };
+        let link = |origin: String| Link { origin, name: "Dev".into(), write: true, issues: false, timers: false };
         let (origin, req) = serve_once("200 OK", r#"{"outcome":"created"}"#);
         let body = body_of(&json!({ "account": "Dev", "key": "APP-1", "text": "Plan", "pending": true }), &[]);
         let got = block(send_with(&link(origin), &key, reqwest::Method::POST, "work/plan", &[], Some(&body), DEFAULT_TIMEOUT)).unwrap();
@@ -1554,10 +1946,12 @@ mod tests {
             json!({ "issueKey": "APP-2", "planId": "p", "keepOpen": ["q2"] })
         );
         assert_eq!(resolution_body(&json!({ "key": "APP-2" })), json!({ "issueKey": "APP-2" }));
-        assert_eq!(scopes_for(false, false), ["read"]);
-        assert_eq!(scopes_for(true, false), ["read", "work:write"]);
-        assert_eq!(scopes_for(false, true), ["read", "issues:write"]);
-        assert_eq!(scopes_for(true, true), ["read", "work:write", "issues:write"]);
+        assert_eq!(scopes_for(false, false, false), ["read"]);
+        assert_eq!(scopes_for(true, false, false), ["read", "work:write"]);
+        assert_eq!(scopes_for(false, true, false), ["read", "issues:write"]);
+        assert_eq!(scopes_for(true, true, false), ["read", "work:write", "issues:write"]);
+        assert_eq!(scopes_for(false, false, true), ["read", "timer:write"]);
+        assert_eq!(scopes_for(true, true, true), ["read", "work:write", "issues:write", "timer:write"]);
     }
 
     #[test]
@@ -1590,7 +1984,7 @@ mod tests {
     fn a_412_says_the_servers_own_words() {
         let key = format!("ikl_ag_{}", "k".repeat(43));
         let (origin, req) = serve_once("412 Precondition Failed", r#"{"error":"This plan has a resolution"}"#);
-        let link = Link { origin, name: "Dev".into(), write: true, issues: false };
+        let link = Link { origin, name: "Dev".into(), write: true, issues: false, timers: false };
         let said = block(send_with(&link, &key, reqwest::Method::DELETE, "work/x", &[], Some(&json!({})), DEFAULT_TIMEOUT)).unwrap_err();
         assert_eq!(said, "This plan has a resolution");
         assert!(req.recv().unwrap().starts_with("DELETE /api/agent/v1/work/x HTTP/1.1"));
@@ -1638,7 +2032,7 @@ mod tests {
                 .into_boxed_str(),
         );
         let (origin, req) = serve_seq(vec![("200 OK", pending), ("200 OK", pending), ("200 OK", done)]);
-        let link = Link { origin, name: "Dev".into(), write: true, issues: true };
+        let link = Link { origin, name: "Dev".into(), write: true, issues: true, timers: false };
         let key = format!("ikl_ag_{}", "k".repeat(43));
         // As request_write does, with the key in hand: asked, then read until the user answered.
         let said = block(async {
@@ -1715,5 +2109,222 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(r["result"]["isError"], true);
+    }
+
+    // Agent timers
+
+    #[test]
+    fn lists_the_tracking_tools_with_their_schemas() {
+        let all = tools();
+        let tool = |name: &str| all.as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap();
+        let start = tool("start_tracking");
+        let props = start["inputSchema"]["properties"].as_object().unwrap();
+        let mut names: Vec<&str> = props.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["account", "connection_id", "issue_key", "mode", "note", "seen_epoch", "session"]);
+        assert_eq!(start["inputSchema"]["required"], json!(["issue_key"]));
+        assert_eq!(props["mode"]["enum"], json!(["switch", "alongside"]));
+        assert_eq!(start["annotations"]["readOnlyHint"], false);
+        let said = start["description"].as_str().unwrap();
+        for words in
+            ["MUST ask the user", "never choose yourself", "seen_epoch", "never resume it", "tracker's language", "Switch", "Parallel"]
+        {
+            assert!(said.contains(words), "start_tracking says {words}");
+        }
+        let stop = tool("stop_tracking");
+        let mut names: Vec<&str> = stop["inputSchema"]["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["account", "connection_id", "issue_key", "session", "stop"]);
+        assert!(stop["inputSchema"].get("required").is_none());
+        let status = tool("tracking_status");
+        assert_eq!(status["annotations"]["readOnlyHint"], true);
+        assert_eq!(status["inputSchema"]["properties"]["session"]["pattern"], "^[A-Za-z0-9_-]{8,64}$");
+    }
+
+    #[test]
+    fn tracking_arguments_become_the_servers_camel_case_body() {
+        let body = track_body(
+            &json!({ "account": "Dev", "issue_key": " APP-7 ", "connection_id": 2, "mode": "switch", "seen_epoch": 41, "note": "Rifattorizzo il login" }),
+            "sess-12345678",
+            "jtt",
+            "op-1234567890",
+        )
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({ "issueKey": "APP-7", "connectionId": 2, "session": "sess-12345678", "project": "jtt", "mode": "switch", "seenEpoch": 41, "note": "Rifattorizzo il login", "opId": "op-1234567890" })
+        );
+        assert_eq!(
+            track_body(&json!({ "issue_key": "APP-7", "note": "  " }), "sess-12345678", "", "op-1234567890").unwrap(),
+            json!({ "issueKey": "APP-7", "session": "sess-12345678", "project": "", "opId": "op-1234567890" })
+        );
+        assert!(track_body(&json!({}), "sess-12345678", "", "o").unwrap_err().contains("issue_key"));
+        assert!(track_body(&json!({ "issue_key": "A-1", "mode": "both" }), "sess-12345678", "", "o").unwrap_err().contains("mode"));
+        assert_eq!(release_body(&json!({ "account": "Dev" }), "sess-12345678"), json!({ "session": "sess-12345678", "stop": true }));
+        assert_eq!(
+            release_body(&json!({ "issue_key": "APP-7", "connection_id": 3, "stop": false }), "sess-12345678"),
+            json!({ "session": "sess-12345678", "issueKey": "APP-7", "connectionId": 3, "stop": false })
+        );
+        let owned: Vec<(String, String)> = status_query("sess-12345678", "jtt").into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        assert_eq!(owned, [("session".to_string(), "sess-12345678".to_string()), ("project".into(), "jtt".into())]);
+        // Two calls never share an opId (the server replays an opId's answer).
+        assert_ne!(random_hex(16), random_hex(16));
+        assert_eq!(random_hex(16).len(), 32);
+    }
+
+    #[test]
+    fn a_session_id_is_checked_and_a_process_has_its_own() {
+        for ok in ["5d0f9c2e-1b7a-4c1e-9f00-123456789abc", "abcdefgh", "a_b-C_d-9"] {
+            assert!(valid_session(ok), "{ok}");
+        }
+        for bad in ["short", "../../etc/passwd", "a b c d e f", "sess/12345678", &"x".repeat(65), "sessione-è-12345"] {
+            assert!(!valid_session(bad), "{bad}");
+        }
+        let own = process_session();
+        assert!(own.starts_with(&format!("proc-{}-", std::process::id())) && valid_session(own), "{own}");
+        assert_eq!(process_session(), own, "one id per process");
+        assert_eq!(session_arg(&json!({})).unwrap(), (own.to_string(), false));
+        assert_eq!(session_arg(&json!({ "session": "abcdefgh-1" })).unwrap(), ("abcdefgh-1".to_string(), true));
+        assert!(session_arg(&json!({ "session": "../x/12345678" })).is_err());
+        assert!(session_arg(&json!({ "session": 12345678 })).is_err());
+        // Checked before any server is asked.
+        for (name, args) in [
+            ("start_tracking", json!({ "issue_key": "APP-1", "session": "../../x" })),
+            ("stop_tracking", json!({ "session": "bad" })),
+            ("tracking_status", json!({ "session": "a/b/c/d/e" })),
+        ] {
+            let r =
+                block(handle(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": name, "arguments": args } })))
+                    .unwrap();
+            assert_eq!(r["result"]["isError"], true, "{name}");
+            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("\"session\""), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_project_is_the_claude_project_folder_or_the_current_one() {
+        let env = |v: Option<&'static str>| move |name: &str| (name == "CLAUDE_PROJECT_DIR").then_some(v).flatten().map(OsString::from);
+        assert_eq!(project_of(env(Some("/Users/me/projects/jtt")), Some(PathBuf::from("/tmp/other"))), "jtt");
+        assert_eq!(project_of(env(None), Some(PathBuf::from("/tmp/other"))), "other");
+        assert_eq!(project_of(env(Some("")), Some(PathBuf::from("/tmp/other"))), "other");
+        assert_eq!(project_of(env(None), None), "");
+        let long: &'static str = Box::leak(format!("/p/{}", "é".repeat(70)).into_boxed_str());
+        assert_eq!(project_of(env(Some(long)), None).chars().count(), 60);
+    }
+
+    #[test]
+    fn the_activity_folder_is_the_users_cache_on_each_os() {
+        let env =
+            |pairs: Vec<(&'static str, &'static str)>| move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| OsString::from(p.1));
+        assert_eq!(
+            activity_dir_on("macos", env(vec![("HOME", "/Users/someone")])),
+            Some(PathBuf::from("/Users/someone/Library/Caches/inkledger/sessions"))
+        );
+        assert_eq!(
+            activity_dir_on("linux", env(vec![("HOME", "/home/someone"), ("XDG_CACHE_HOME", "/var/cache/someone")])),
+            Some(PathBuf::from("/var/cache/someone/inkledger/sessions"))
+        );
+        assert_eq!(
+            activity_dir_on("linux", env(vec![("HOME", "/home/someone")])),
+            Some(PathBuf::from("/home/someone/.cache/inkledger/sessions"))
+        );
+        let local = r"C:\Users\someone\AppData\Local";
+        assert_eq!(
+            activity_dir_on("windows", env(vec![("LOCALAPPDATA", local), ("HOME", "/c/Users/someone")])),
+            Some(PathBuf::from(local).join("inkledger").join("sessions"))
+        );
+        assert_eq!(activity_dir_on("windows", env(vec![("HOME", "/c/Users/someone")])), None);
+        assert_eq!(activity_dir_on("macos", env(vec![])), None);
+    }
+
+    /// A fresh folder of its own under the system's temp folder.
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("inkledger-test-{name}-{}-{}", std::process::id(), random_hex(4)));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn age(dir: &std::path::Path, session: &str, by: Duration) {
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(session)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - by).unwrap();
+    }
+
+    #[test]
+    fn a_session_is_active_by_its_activity_file_or_else_its_last_tool_call() {
+        let dir = temp_dir("activity");
+        let (t0, wall) = (Instant::now(), std::time::SystemTime::now());
+        let later = t0 + Duration::from_secs(20 * 60);
+        touch_activity(&dir, "fresh-session").unwrap();
+        age(&dir, "stale-session", Duration::from_secs(16 * 60));
+        assert!(dir.join("fresh-session").is_file());
+        // The file decides when there is one, whatever the last tool call.
+        assert!(session_active(Some(&dir), "fresh-session", t0, later, wall));
+        assert!(!session_active(Some(&dir), "stale-session", t0, t0, wall));
+        // Without a file: the last inkledger tool call.
+        assert!(session_active(Some(&dir), "proc-1-abcdef01", t0, t0 + Duration::from_secs(14 * 60), wall));
+        assert!(!session_active(Some(&dir), "proc-1-abcdef01", t0, later, wall));
+        assert!(session_active(None, "fresh-session", t0, t0, wall));
+        assert!(touch_activity(&dir, "../escape-1").is_err());
+
+        let tracked: std::collections::BTreeMap<String, Tracked> = [
+            ("fresh-session", "http://localhost:3000", t0),
+            ("stale-session", "http://localhost:3000", t0),
+            ("proc-1-abcdef01", "https://mac.tail1.ts.net", t0),
+        ]
+        .into_iter()
+        .map(|(id, origin, last_call)| (id.to_string(), Tracked { origin: origin.into(), last_call }))
+        .collect();
+        let sent = active_sessions(&tracked, Some(&dir), t0 + Duration::from_secs(60), wall);
+        assert_eq!(sent.get("http://localhost:3000"), Some(&vec![vec!["fresh-session".to_string()]]));
+        assert_eq!(sent.get("https://mac.tail1.ts.net"), Some(&vec![vec!["proc-1-abcdef01".to_string()]]));
+        assert!(!active_sessions(&tracked, Some(&dir), later, wall).contains_key("https://mac.tail1.ts.net"));
+        // At most HEARTBEAT_MAX sessions a heartbeat.
+        let many: std::collections::BTreeMap<String, Tracked> =
+            (0..45).map(|i| (format!("proc-{i:04}-x"), Tracked { origin: "http://localhost:3000".into(), last_call: t0 })).collect();
+        let sizes: Vec<usize> = active_sessions(&many, None, t0, wall)["http://localhost:3000"].iter().map(Vec::len).collect();
+        assert_eq!(sizes, [20, 20, 5]);
+
+        age(&dir, "day-old-session", Duration::from_secs(25 * 60 * 60));
+        std::fs::write(dir.join("not a session"), "").unwrap();
+        age(&dir, "not a session", Duration::from_secs(25 * 60 * 60));
+        remove_stale_activity(&dir, std::time::SystemTime::now());
+        assert!(!dir.join("day-old-session").exists());
+        assert!(dir.join("stale-session").exists() && dir.join("fresh-session").exists());
+        assert!(dir.join("not a session").exists(), "only session files are removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_heartbeat_uses_the_key_of_the_last_tracking_call() {
+        let origin = "http://127.0.0.1:1/heartbeat-key-test";
+        assert_eq!(heartbeat_key(origin), None);
+        remember_key(origin, "ikl_ag_old");
+        remember_key(origin, "ikl_ag_new");
+        assert_eq!(heartbeat_key(origin).as_deref(), Some("ikl_ag_new"), "a link made again replaces the key");
+    }
+
+    #[test]
+    fn a_links_file_from_before_timers_does_not_track() {
+        let before: Vec<Link> =
+            serde_json::from_str(r#"[{"origin":"http://localhost:3000","name":"Dev","write":true,"issues":true}]"#).unwrap();
+        assert!(before[0].write && before[0].issues && !before[0].timers);
+        let now: Vec<Link> = serde_json::from_str(r#"[{"origin":"http://localhost:3000","name":"Dev","timers":true}]"#).unwrap();
+        assert!(now[0].timers && !now[0].write);
+    }
+
+    #[test]
+    fn start_tracking_posts_to_the_timers_api() {
+        let key = format!("ikl_ag_{}", "k".repeat(43));
+        let (origin, req) = serve_once("200 OK", r#"{"status":"needsChoice","epoch":4,"running":[],"parallelAllowed":false}"#);
+        let link = Link { origin, name: "Dev".into(), write: false, issues: false, timers: true };
+        let body = track_body(&json!({ "issue_key": "APP-1" }), "sess-12345678", "jtt", "op-12345678").unwrap();
+        let got = block(send_with(&link, &key, reqwest::Method::POST, "timers/track", &[], Some(&body), DEFAULT_TIMEOUT)).unwrap();
+        assert_eq!(got["status"], "needsChoice");
+        let sent = req.recv().unwrap();
+        assert!(sent.starts_with("POST /api/agent/v1/timers/track HTTP/1.1"), "{sent}");
+        let (origin, req) = serve_once("200 OK", r#"{"tracking":[],"orphaned":[]}"#);
+        let link = Link { origin, name: "Dev".into(), write: false, issues: false, timers: true };
+        block(ask_with(&link, &key, "timers", &status_query("sess-12345678", "jtt"))).unwrap();
+        assert!(req.recv().unwrap().starts_with("GET /api/agent/v1/timers?session=sess-12345678&project=jtt HTTP/1.1"));
     }
 }

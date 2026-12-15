@@ -110,6 +110,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   mail_accounts: { kind: "user", export: { omit: ["secret"] } },
   mail_addin_keys: { kind: "user", export: skip("Outlook add-in keys (hashed)") },
   agent_keys: { kind: "user", export: skip("agent keys (hashed)") },
+  agent_tracking: { kind: "user", export: all },
   notifications: { kind: "user", export: all },
   followed_projects: { kind: "user", export: { omit: ["checkpoint", "resume"] } },
   project_issues: { kind: "child", parent: "followed_projects", via: "follow_id", export: all },

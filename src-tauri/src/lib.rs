@@ -24,6 +24,8 @@ mod shortcuts;
 mod tailscale;
 #[cfg(desktop)]
 mod tray;
+#[cfg(desktop)]
+mod widget;
 
 use i18n::{fault, tr, trf};
 use tauri::{AppHandle, Manager, Url};
@@ -207,6 +209,29 @@ fn is_dev_page(dev_url: Option<&Url>, url: &Url) -> bool {
     dev_url.is_some_and(|d| d.origin() == url.origin())
 }
 
+/// Where the floating widget belongs, from the main window's page: a saved server's origin,
+/// none (the app's own pages), or unchanged (a sign-in page or redirect on the way).
+#[cfg(desktop)]
+pub(crate) fn widget_target(app: &AppHandle) -> widget::Target {
+    let Some(url) = main_window(app).ok().and_then(|w| w.url().ok()) else { return widget::Target::NoServer };
+    let dev = if tauri::is_dev() { app.config().build.dev_url.as_ref() } else { None };
+    target_of(&url, &saved_origins(app), &local_page(app, ""), dev)
+}
+
+#[cfg(desktop)]
+fn target_of(url: &Url, saved: &[String], local: &Url, dev: Option<&Url>) -> widget::Target {
+    let origin = url.origin().ascii_serialization();
+    if is_dev_page(dev, url) || url.origin() == local.origin() || matches!(url.scheme(), "tauri" | "asset") {
+        return widget::Target::NoServer;
+    }
+    if matches!(url.scheme(), "http" | "https") && saved.iter().any(|s| s == &origin) {
+        if let Ok(server) = Url::parse(&origin) {
+            return widget::Target::Server(server);
+        }
+    }
+    widget::Target::Passing
+}
+
 fn saved_origins(app: &AppHandle) -> Vec<String> {
     profiles::load(app).list.into_iter().map(|p| p.url).collect()
 }
@@ -262,6 +287,8 @@ fn context<R: tauri::Runtime>() -> tauri::Context<R> {
 
 /// capabilities/remote.json, read again for the servers it can't name.
 const REMOTE_CAPABILITY: &str = include_str!("../capabilities/remote.json");
+/// capabilities/widget.json (the floating widget's window), the same way.
+const WIDGET_CAPABILITY: &str = include_str!("../capabilities/widget.json");
 
 /// Origins given capabilities/remote.json's commands at runtime in this run (none removed:
 /// Tauri can't, and a page no longer saved isn't trusted and leaves the window).
@@ -278,9 +305,10 @@ fn has_native(url: &Url) -> bool {
     native_scope(url) || GRANTED.lock().is_ok_and(|g| g.contains(&url.origin().ascii_serialization()))
 }
 
-/// remote.json for one more origin: the same windows and permissions, that origin only.
-fn server_capability(id: &str, origin: &str) -> tauri::ipc::CapabilityBuilder {
-    let remote: serde_json::Value = serde_json::from_str(REMOTE_CAPABILITY).expect("capabilities/remote.json");
+/// A capability file (remote.json, widget.json) for one more origin: the same windows and
+/// permissions, that origin only.
+fn server_capability(json: &str, id: &str, origin: &str) -> tauri::ipc::CapabilityBuilder {
+    let remote: serde_json::Value = serde_json::from_str(json).expect("capabilities/*.json");
     let strings = |key: &str| -> Vec<String> {
         remote[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
     };
@@ -298,9 +326,14 @@ fn grant_saved(app: &AppHandle) {
         if !needs_grant(&url) || granted.contains(&origin) {
             continue;
         }
-        match app.add_capability(server_capability(&format!("server-{}", granted.len()), &origin)) {
-            Ok(()) => granted.push(origin),
+        let n = granted.len();
+        match app.add_capability(server_capability(REMOTE_CAPABILITY, &format!("server-{n}"), &origin)) {
+            Ok(()) => granted.push(origin.clone()),
             Err(e) => eprintln!("[acl] {origin}: {e}"),
+        }
+        // The floating widget's window gets only its own commands there (widget.json).
+        if let Err(e) = app.add_capability(server_capability(WIDGET_CAPABILITY, &format!("widget-server-{n}"), &origin)) {
+            eprintln!("[acl] widget {origin}: {e}");
         }
     }
 }
@@ -709,6 +742,14 @@ pub fn run_work(args: Vec<String>) -> i32 {
     agent_cli::run(args)
 }
 
+/// `inkledger timer …`: a session's issue timers for a Claude Code hook (agent_cli.rs); no window. The exit code.
+#[cfg(desktop)]
+pub fn run_timer(args: Vec<String>) -> i32 {
+    #[cfg(windows)]
+    attach_console();
+    agent_cli::run_timer(args)
+}
+
 /// The release exe is a GUI-subsystem program (main.rs): it starts without a console. Started with
 /// pipes (a plugin, a hook, `$(...)`, PowerShell output captured) its stdout is the pipe and nothing
 /// changes; typed in cmd or PowerShell it has no stdout at all, so it borrows the console of the
@@ -759,6 +800,18 @@ pub fn run() {
             show_window,
             #[cfg(desktop)]
             tray::set_tray_state,
+            #[cfg(desktop)]
+            tray::set_tray_timers,
+            #[cfg(desktop)]
+            widget::set_widget_enabled,
+            #[cfg(desktop)]
+            widget::widget_status,
+            #[cfg(desktop)]
+            widget::widget_attention,
+            #[cfg(desktop)]
+            widget::widget_show,
+            #[cfg(desktop)]
+            widget::widget_hide,
             #[cfg(desktop)]
             lan::lan_status,
             #[cfg(desktop)]
@@ -820,13 +873,23 @@ pub fn run() {
         .manage(lan::LanState::default())
         .manage(shortcuts::Failed::default())
         .manage(ai_local::AiLocalState::default())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+        // The floating widget follows the server the main window shows (a profile switch is a page load).
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Finished {
+                widget::resync(webview.app_handle());
             }
+        })
+        .on_window_event(|window, event| match event {
+            // Closing the window keeps the app (main) or just hides the widget (⌘W on it): its page shows it again.
+            tauri::WindowEvent::CloseRequested { api, .. } if matches!(window.label(), "main" | widget::LABEL) => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) if window.label() == widget::LABEL => {
+                widget::remember_frame(window);
+            }
+            tauri::WindowEvent::Destroyed if window.label() == widget::LABEL => widget::forget_window(),
+            _ => {}
         })
         .setup(|app| {
             i18n::init(app.handle());
@@ -890,6 +953,14 @@ pub fn run() {
 mod tests {
     use super::{native_scope, needs_grant, parse_server, trusted_url};
 
+    fn capability(json: &str) -> serde_json::Value {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn strings(v: &serde_json::Value) -> Vec<String> {
+        v.as_array().unwrap().iter().filter_map(|p| p.as_str()).map(str::to_string).collect()
+    }
+
     /// Every command build.rs declares is granted to the server's page by capabilities/remote.json, and nothing else is.
     #[test]
     fn the_remote_capability_grants_exactly_the_declared_commands() {
@@ -918,6 +989,54 @@ mod tests {
         granted.sort();
         assert_eq!(granted, declared_sorted);
         assert!(declared.iter().any(|c| c == "allow-ai-local-run"));
+        assert_eq!(strings(&remote["windows"]), ["main"]);
+    }
+
+    /// The floating widget's window gets its own commands, on the same pages as the main window,
+    /// and nothing else of the app: no file, code, agent, profile or notification command.
+    #[test]
+    fn the_widget_capability_is_the_widget_window_s_alone() {
+        let widget = capability(include_str!("../capabilities/widget.json"));
+        let remote = capability(include_str!("../capabilities/remote.json"));
+        assert_eq!(strings(&widget["windows"]), ["widget"]);
+        assert_eq!(strings(&widget["remote"]["urls"]), strings(&remote["remote"]["urls"]));
+        let mut granted = strings(&widget["permissions"]);
+        granted.sort();
+        assert_eq!(
+            granted,
+            [
+                "allow-native-info",
+                "allow-show-window",
+                "allow-widget-attention",
+                "allow-widget-hide",
+                "allow-widget-show",
+                "allow-widget-status",
+                "core:event:default",
+                "core:window:allow-start-dragging",
+            ]
+        );
+        // The Settings switch is on the main window.
+        let main = strings(&remote["permissions"]);
+        for p in ["allow-set-widget-enabled", "allow-widget-status"] {
+            assert!(main.iter().any(|m| m == p), "{p}");
+        }
+    }
+
+    #[test]
+    fn the_widget_follows_the_saved_server_the_main_window_shows() {
+        use crate::widget::Target;
+        let saved = vec!["http://localhost:3000".to_string(), "https://my-mac.tail1.ts.net".to_string()];
+        let local = super::local_origin(None).join("index.html").unwrap();
+        let dev = Url::parse("http://127.0.0.1:1430/").unwrap();
+        let t = |u: &str, dev: Option<&Url>| super::target_of(&Url::parse(u).unwrap(), &saved, &local, dev);
+        assert_eq!(t("http://localhost:3000/issues?x=1", None), Target::Server(Url::parse("http://localhost:3000/").unwrap()));
+        assert_eq!(t("https://my-mac.tail1.ts.net/settings", None), Target::Server(Url::parse("https://my-mac.tail1.ts.net/").unwrap()));
+        assert_eq!(t(local.as_str(), None), Target::NoServer);
+        assert_eq!(t("http://127.0.0.1:1430/index.html?change=1", Some(&dev)), Target::NoServer);
+        // A proxy's sign-in page or another port: on the way, the widget stays as it is.
+        for passing in ["https://login.example.com/authorize", "http://localhost:3001/", "about:blank"] {
+            assert_eq!(t(passing, None), Target::Passing, "{passing}");
+        }
     }
     use tauri::Url;
 
@@ -970,12 +1089,13 @@ mod tests {
         }
     }
 
-    /// remote.json's commands resolve for a saved server's origin at runtime (Tauri panics if not).
+    /// remote.json's and widget.json's commands resolve for a saved server's origin at runtime (Tauri panics if not).
     #[test]
     fn a_saved_server_gets_the_remote_capability() {
         use tauri::Manager;
         let app = tauri::test::mock_builder().build(super::context()).unwrap();
-        app.add_capability(super::server_capability("server-0", "https://ikl.example.com")).unwrap();
+        app.add_capability(super::server_capability(super::REMOTE_CAPABILITY, "server-0", "https://ikl.example.com")).unwrap();
+        app.add_capability(super::server_capability(super::WIDGET_CAPABILITY, "widget-server-0", "https://ikl.example.com")).unwrap();
     }
 
     /// A saved server's runtime grant covers its origin's pages, nothing else.

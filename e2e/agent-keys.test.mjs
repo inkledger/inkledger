@@ -54,7 +54,7 @@ test("agent access at 320 px: the rows fit", () =>
 
 /**
  * The desktop app on a Mac: agent_link_* answer as the app would. The test sets window.__decline
- * (the user says no), window.__write (they allow writing too) or window.__storeFails (the Keychain
+ * (the user says no), window.__write (they allow writing too), window.__timers (and tracking time) or window.__storeFails (the Keychain
  * refuses); window.__stored keeps what the app was handed.
  */
 const desktop = context =>
@@ -67,7 +67,12 @@ const desktop = context =>
           if (cmd === "native_info") return { version: "1.0.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] };
           if (cmd === "agent_link_status") return { supported: true, linked: window.__linked, write: window.__linked && !!window.__write };
           // An app from before scopes answers the label alone; one with them, the label and the scopes chosen.
-          if (cmd === "agent_link_confirm") return window.__decline ? null : window.__write ? { label: "inkledger app · Test Mac", scopes: ["read", "work:write"] } : "inkledger app · Test Mac";
+          if (cmd === "agent_link_confirm")
+            return window.__decline
+              ? null
+              : window.__write
+                ? { label: "inkledger app · Test Mac", scopes: window.__timers ? ["read", "work:write", "timer:write"] : ["read", "work:write"] }
+                : "inkledger app · Test Mac";
           if (cmd === "agent_link_store") {
             // As Tauri does: the command's text, not an Error.
             if (window.__storeFails) throw "The Keychain refused the key";
@@ -140,6 +145,20 @@ test("agent access in the app: declined, a key the app couldn't keep is revoked,
     const [, rewritten] = await page.evaluate(() => window.__stored);
     const meNow = await page.request.get(base + "/api/agent/v1/me", { headers: { authorization: `Bearer ${rewritten}` } });
     assert.deepEqual((await meNow.json()).scopes, ["read", "work:write"]);
+    assert.equal(await keys.getByText("Track time", { exact: true }).count(), 0, "no time tracking asked yet");
+
+    // Linked again, time tracking allowed too: the key carries timer:write and says so beside Revoke.
+    await page.evaluate(() => (window.__timers = true));
+    const timed = answered(page, "agentKeys.create");
+    await linkGroup.getByRole("button", { name: "Link again" }).click();
+    await timed;
+    await keys.getByText("Track time", { exact: true }).waitFor();
+    await atRest(page);
+    const timerScopes = await db.q("SELECT scopes FROM agent_keys WHERE revoked_at IS NULL");
+    assert.deepEqual(timerScopes.map(r => JSON.parse(r.scopes)), [["read", "work:write", "timer:write"]], "one live key, time tracking allowed");
+    const [, , timedKey] = await page.evaluate(() => window.__stored);
+    const meTimed = await page.request.get(base + "/api/agent/v1/me", { headers: { authorization: `Bearer ${timedKey}` } });
+    assert.deepEqual((await meTimed.json()).scopes, ["read", "work:write", "timer:write"]);
 
     // Unlinked: the app is told, the page says so.
     await linkGroup.getByRole("button", { name: "Unlink" }).click();

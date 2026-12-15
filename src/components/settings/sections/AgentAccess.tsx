@@ -26,8 +26,8 @@ import { t } from "@/i18n";
 
 /**
  * Settings → Agent access (docs/work/agent-mcp.md): a coding agent on the user's computer reads their
- * issues through the inkledger app (MCP), and writes their plans and resolutions when the user
- * allowed it when linking, with a key the app keeps in the system's credential store. Linking happens only in the
+ * issues through the inkledger app (MCP), and writes their plans and resolutions, writes on the
+ * tracker and tracks time on the user's timers (docs/work/agent-tracking.md) when the user allowed it when linking, with a key the app keeps in the system's credential store. Linking happens only in the
  * app (again, to change that choice: the new key replaces the old); every key is listed here with
  * what it may do and can be revoked from anywhere.
  */
@@ -174,6 +174,11 @@ function KeysGroup() {
                     {k.scopes.includes("issues:write") && (
                       <Chip variant="dot" tone="warning">
                         {t("settings.agents.scopeIssues")}
+                      </Chip>
+                    )}
+                    {k.scopes.includes("timer:write") && (
+                      <Chip variant="dot" tone="info">
+                        {t("ui.timer.agentScope")}
                       </Chip>
                     )}
                     <Button variant="ghost" size="sm" onClick={() => setAsking({ id: k.id, label: k.label })} disabled={revoke.isPending}>

@@ -1,5 +1,6 @@
 //! Global shortcuts (work from any app): ⌥⇧T start a timer, ⌥⇧P pause or
 //! resume, ⌥⇧J show inkledger. One taken by another app is reported in Settings.
+//! They reach the page through `tray::command`, which emits to the main window only.
 
 use std::sync::Mutex;
 

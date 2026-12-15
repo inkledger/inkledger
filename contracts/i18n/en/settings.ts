@@ -1020,6 +1020,11 @@ export const settings = {
         approve: "Approved a coding agent's write on an issue",
         reject: "Rejected a coding agent's write on an issue",
       },
+      agentTimers: {
+        track: "A coding agent started tracking time on an issue",
+        release: "A coding agent stopped tracking an issue",
+        autoStop: "A coding agent's timer stopped once its work was done",
+      },
       scim: {
         createUser: "Provisioned an account",
         replaceUser: "Updated a provisioned account",

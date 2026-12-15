@@ -4,14 +4,12 @@ import { surface } from "@/components/app/surface";
 import { trpc } from "@/lib/trpc";
 import { showBrowserNotification } from "@/lib/browserNotifications";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
-import { toast } from "sonner";
-import type { inferRouterOutputs } from "@trpc/server";
-import type { AppRouter } from "../../../api/router";
+import { AgentWriteForm } from "./AgentWriteForm";
+import { useAgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
 
-type View = inferRouterOutputs<AppRouter>["decisions"]["list"][number];
+type View = AgentWriteView;
 
 const str = (v: unknown, fallback = ""): string => (typeof v === "string" ? v : fallback);
 
@@ -59,66 +57,22 @@ export function AgentWriteHost() {
 }
 
 function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
-  const utils = trpc.useUtils();
-  const done = () => void utils.decisions.list.invalidate();
-  const approve = trpc.decisions.approveAgentWrite.useMutation({
-    onSettled: done,
-    onSuccess: s => {
-      if (s.status === "failed") toast.error(t("ui.agentWrite.failed", { error: s.error ?? "" }));
-      else if (s.status === "unknown") toast.warning(t("ui.agentWrite.unknown", { error: s.error ?? "" }));
-      else if (typeof s.result?.commentError === "string") toast.warning(t("ui.agentWrite.commentFailed", { error: s.result.commentError }));
-    },
-  });
-  const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });
-  const p = d.payload;
-  const isComment = p.write === "comment";
-  // A comment to write: the request itself, or the one after a move (advance_issue).
-  const asked = isComment ? str(p.text) : str(p.comment);
-  const hasText = isComment || asked !== "";
-  const [text, setText] = useState(asked);
-  const busy = d.state === "resolving" || approve.isPending || reject.isPending;
-  const failed = approve.error?.message ?? reject.error?.message;
-  const key = str(p.issueKey);
-  const agent = str(p.agentLabel, t("ui.agentWrite.anAgent"));
+  const answer = useAgentWriteAnswer(d);
   return (
-    <Dialog open onOpenChange={o => !o && !busy && onLater()}>
+    <Dialog open onOpenChange={o => !o && !answer.busy && onLater()}>
       <DialogContent className="sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{isComment ? t("ui.agentWrite.commentTitle", { key }) : t("ui.agentWrite.moveTitle", { key })}</DialogTitle>
-          <DialogDescription>
-            {t("ui.agentWrite.asked", { agent })}
-            {str(p.issueTitle) && <span className="mt-1 block truncate text-foreground">{str(p.issueTitle)}</span>}
-          </DialogDescription>
-        </DialogHeader>
-        {!isComment && <p className="text-body">{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
-        {hasText && (
-          <div className="grid gap-1.5">
-            <label htmlFor={`agent-write-${d.id}`} className="text-body-sm text-muted-foreground">
-              {t("ui.agentWrite.textLabel")}
-            </label>
-            <Textarea id={`agent-write-${d.id}`} value={text} onChange={e => setText(e.target.value)} disabled={busy} rows={12} className="text-body-sm" />
-          </div>
-        )}
-        <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.everyone")}</p>
-        {failed && (
-          <p role="alert" className="text-body-sm text-destructive">
-            {failed}
-          </p>
-        )}
-        <DialogFooter className="gap-2">
-          <Button variant="ghost" onClick={onLater} disabled={busy}>
-            {t("ui.agentWrite.later")}
-          </Button>
-          <Button variant="outline" onClick={() => reject.mutate({ id: d.id, revision: d.revision })} disabled={busy}>
-            {t("ui.agentWrite.reject")}
-          </Button>
-          <Button
-            onClick={() => approve.mutate({ id: d.id, revision: d.revision, ...(hasText && text.trim() !== asked.trim() ? { text } : {}) })}
-            disabled={busy || (hasText && !text.trim())}
-          >
-            {isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
-          </Button>
-        </DialogFooter>
+        <AgentWriteForm
+          d={d}
+          answer={answer}
+          onLater={onLater}
+          header={({ title, description }) => (
+            <DialogHeader>
+              <DialogTitle>{title}</DialogTitle>
+              <DialogDescription>{description}</DialogDescription>
+            </DialogHeader>
+          )}
+          footer={buttons => <DialogFooter className="gap-2">{buttons}</DialogFooter>}
+        />
       </DialogContent>
     </Dialog>
   );

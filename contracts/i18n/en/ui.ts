@@ -145,6 +145,12 @@ export const ui = {
     allRunning: "All running timers",
     pausedOnLabel: "Timer paused on {key} · {time}",
     discarded: "Timer discarded",
+    agentOrphaned: "{agent} · session quiet",
+    agentOrphanedHint: "The coding agent's session went quiet: the timer still runs. Stop it when the work is done.",
+    agentScope: "Track time",
+    stackLabel: "Timers",
+    stackTitle: "{count} timers · {top}",
+    stackOpen: "Open {key}",
   },
   quickLog: {
     logged: "{duration} logged on {key}",
@@ -709,6 +715,8 @@ export const ui = {
   alert: {
     title: "Timer running for {duration}",
     body: "{key} has been tracking for over {minutes} minutes. Stop it or log the time?",
+    agentQuietTitle: "A coding agent's session went quiet on {key}",
+    agentQuietBody: "{agent} has not worked on {key} for a while: its timer still runs. Stop it when the work is done.",
   },
   ideas: {
     sendToTriage: "Send to triage",

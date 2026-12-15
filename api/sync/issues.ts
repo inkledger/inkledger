@@ -153,6 +153,13 @@ async function moveDependents(from: { id: number; key: string }, to: { id: numbe
     } catch (e) {
       console.warn(`[sync] timer runs of ${from.key} → ${to.key}: kept on the old key (${e instanceof Error ? e.message : String(e)})`);
     }
+    // And the coding-agent sessions tracking it (agent_tracking), or its auto-stop would never come.
+    try {
+      const { renameTracking } = await import("../routers/timers");
+      await renameTracking(db, owner.userId, { connectionId: owner.connectionId, issueKey: from.key }, { connectionId: owner.connectionId, issueKey: to.key });
+    } catch (e) {
+      console.warn(`[sync] agent tracking of ${from.key} → ${to.key}: kept on the old key (${e instanceof Error ? e.message : String(e)})`);
+    }
   }
   await db.insert(itemAliases).values({ itemId: to.id, key: from.key }).onConflictDoNothing();
 }

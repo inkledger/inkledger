@@ -19,7 +19,7 @@ import { flowControlProps } from "@/lib/workspace/instrumentation";
 import { WorkspaceInteractionBoundary } from "@/lib/workspace/interaction";
 import { isPlaced, placementsFor } from "@/lib/workspace/utils";
 import { prefersReducedMotion } from "@/lib/dom";
-import { focusTimer, runningTimers } from "@/lib/timerFocus";
+import { runningTimers, userFocusTimer } from "@/lib/timerFocus";
 
 const MobileTimerSheet = lazyPart(() => import("@/components/mobile/MobileTimerSheet").then(m => m.MobileTimerSheet));
 const MobileMoreSheet = lazyPart(() => import("@/components/mobile/MobileMoreSheet").then(m => m.MobileMoreSheet));
@@ -76,11 +76,12 @@ function Tab({ to, controlId }: { to: string; controlId: string }) {
 
 /**
  * The bar's center: starts a timer when none exists, otherwise shows the
- * tracked one live and opens the timers sheet.
+ * user's tracked one live (never a coding agent's while the user has one)
+ * and opens the timers sheet.
  */
 function TimerButton({ onOpen }: { onOpen: () => void }) {
   const { timers, fetchedAt } = useTimers();
-  const timer = focusTimer(timers);
+  const timer = userFocusTimer(timers);
   const elapsed = useElapsed(timer?.state ?? "paused", timer?.elapsedSeconds ?? 0, fetchedAt);
   // Raised by its offset, not a transform: a transform would make it its own
   // layer and a light's shadow would fall on its face.
@@ -106,7 +107,8 @@ function TimerButton({ onOpen }: { onOpen: () => void }) {
   const running = timer.state === "running";
   const hms = formatHMS(elapsed);
   // Timers side by side: how many more run beside it (all of them in the sheet).
-  const more = Math.max(0, runningTimers(timers).length - 1);
+  // The shown one may be the user's paused timer beside a coding agent's running one.
+  const more = runningTimers(timers).filter(tm => tm !== timer).length;
   return (
     <button
       type="button"
