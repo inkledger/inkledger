@@ -24,6 +24,8 @@ import {
 const labels: WorkLabels = {
   plan: n => `plan ${n}`,
   resolution: n => `resolution ${n}`,
+  assessment: n => `assessment ${n}`,
+  noBatch: "no batch",
   issueNote: "issue note",
   formerMember: "former",
 };
@@ -51,6 +53,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   revisionReason: "",
   planText: "",
   sections: {},
+  batch: null,
   updates: [],
   commits: [],
   questions: [],

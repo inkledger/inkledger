@@ -127,7 +127,7 @@ export const rowTarget = (row: TableRow): string =>
 /** The row's name, as the vault's file: the issue's key, then "Plan N" or "Resolution N" for a row of it. */
 export const rowName = (
   row: TableRow,
-  labels: Pick<WorkLabels, "plan" | "resolution">
+  labels: Pick<WorkLabels, "plan" | "resolution" | "assessment">
 ): string =>
   row.item
     ? `${row.issue.issueKey} ${itemLabel(row.item, labels)}`
