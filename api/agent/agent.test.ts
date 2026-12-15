@@ -513,12 +513,31 @@ describe("writing on the tracker through the agent API", () => {
     expect(asked).toMatchObject({ status: "pending", write: "transition" });
     expect(posted()).toBe(before);
     const d = await open(asked.requestId);
-    expect(d.payload).toMatchObject({ transitionId: "31", situation: "fixPushed", comment: "Fix pubblicato" });
+    expect(d.payload).toMatchObject({ transitionId: "31", situation: "fixPushed", comment: "Fix pubblicato", issueTitle: "Advance me" });
     const done = await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision, text: "Fix pubblicato, corretto" });
     expect(done).toMatchObject({ status: "done", result: { commentId: "10500" }, edited: true });
     expect(posted()).toBe(before + 2);
     const sent = fetchMock.mock.calls.filter(([u, i]) => String(u).endsWith("/issue/TRK-7/comment") && (i?.method ?? "").toUpperCase() === "POST").at(-1);
     expect(String(sent?.[1]?.body)).toContain("corretto");
+  });
+
+  it("advance reads where the issue is: already there, a step back refused, a project's rule first", async () => {
+    await issue(fay.userId, fay.conn, "TRK-8", { summary: "Where am I", category: "doing" });
+    await q("UPDATE issues SET status = 'In corso', status_id = '2' WHERE key = 'TRK-8'");
+    const [{ base_url: base, type }] = await q<{ base_url: string; type: string }>("SELECT base_url, type FROM connections WHERE id = ?", fay.conn);
+    const rule = (situation: string, id: string, name: string, project: string | null = null) =>
+      q("INSERT INTO status_policies (user_id, tracker_type, tracker_base, project_key, situation, target_status_id, target_status_name, allow_backward, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, false, ?, 1)", fay.userId, type, base, project, situation, id, name, fay.userId);
+    await rule("started", "2", "In corso");
+    await rule("inTest", "9", "Altro");
+    await rule("inTest", "3", "Fatto", "PRJ");
+    const read = async (situation: string) => body<{ projectKey: string; current: { name: string; category: string }; advance: { kind: string; rule?: { targetStatusName: string } } }>(await get(`/issue/advance?key=TRK-8&situation=${situation}`, readKey));
+    expect(await read("started")).toMatchObject({ projectKey: "PRJ", current: { name: "In corso", category: "doing" }, advance: { kind: "already" } });
+    expect((await read("inTest")).advance).toMatchObject({ kind: "move", rule: { targetStatusName: "Fatto" } });
+    await q("UPDATE issues SET status = 'Fatto', status_id = '3', category = 'done' WHERE key = 'TRK-8'");
+    expect((await read("started")).advance).toMatchObject({ kind: "backward" });
+    const res = await send("POST", "/issue/advance", trackerKey, { key: "TRK-8", situation: "started" });
+    expect(res.status).toBe(409);
+    expect((await body<{ error: string }>(res)).error).toContain("step back");
   });
 
   it("rejected, nothing is written and the agent reads rejected", async () => {

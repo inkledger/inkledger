@@ -680,7 +680,7 @@ fn tools() -> Value {
         },
         {
             "name": "advance_issue",
-            "description": format!("Moves an issue to the status its situation maps to by the user's and their teams' rules (what preview_advance shows), with an optional comment written after the move. Only when the rules pick one transition (else it says why and nothing is asked). Done, the result has the status reached and the comment's id. {TRACKER_WRITE_NOTE}"),
+            "description": format!("Moves an issue to the status its situation maps to by the user's and their teams' rules (what preview_advance shows), with an optional comment written after the move. Only when the rules pick one transition (else it says why and nothing is asked). Done, the result has the status reached and the comment's id, or commentError when the move was made and the comment wasn't (it may still have been written: check the issue before sending it again with add_comment). {TRACKER_WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "account": account, "key": key, "connectionId": connection, "situation": { "type": "string", "enum": ["started", "needsInfo", "fixCommitted", "fixPushed", "inTest", "verified", "reopened", "wontFix"] }, "comment": { "type": "string", "description": "A comment to write after the move, as Markdown, in the tracker's language." } },

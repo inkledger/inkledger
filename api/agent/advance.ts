@@ -17,21 +17,20 @@ const connectionId = z.coerce.number().int().positive().optional();
 const query = z.object({ key: issueKeyInput, connectionId, situation: z.enum(SITUATIONS) });
 const advanceBody = query.extend({ comment: z.string().trim().min(1).max(10_000).optional() });
 
-const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** Where the issue is, the rules that apply and the transition they pick, as the agent reads it. */
 async function preview(c: C, user: User, keyId: number, key: string, conn: number | undefined, situation: Situation) {
   const caller = callerFor(c, user, keyId);
-  const issue = (await caller.issues.get({ key, connectionId: conn })) as unknown as Record<string, unknown>;
+  const issue = await caller.issues.get({ key, connectionId: conn });
   const connection = await issueConnection(user.id, key, conn);
   const rules = await rulesFor(user.id, connection);
   const offered = await caller.issues.transitions({ key, connectionId: conn });
-  const projectKey = str(issue.projectKey) || null;
-  const current = { statusId: str(issue.statusId) || null, name: str(issue.status), category: str(issue.category) };
+  const projectKey = issue.projectKey || null;
+  const current = { statusId: issue.statusId ?? null, name: issue.status, category: issue.category };
   const target = (a: Advance) => ("rule" in a ? offered.find((o) => o.toStatusId === a.rule.targetStatusId)?.toCategory : undefined);
   const first = resolveAdvance({ rules, situation, projectKey, current, offered });
   const advance = first.kind === "backward" || first.kind === "move" ? resolveAdvance({ rules, situation, projectKey, current, offered, targetCategory: target(first) }) : first;
-  return { key, connectionId: connection.id, situation, projectKey, current, advance, title: str(issue.summary) };
+  return { key, connectionId: connection.id, situation, projectKey, current, advance, title: issue.summary };
 }
 
 /** What a result other than "move" means, in a sentence the agent passes on. */

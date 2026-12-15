@@ -173,6 +173,7 @@ export const uiRest = {
     notifyTitle: "A coding agent asks to write",
     notifyBody: "On {key}: open inkledger to approve or reject it",
     failed: "The tracker refused it, nothing was written: {error}",
+    commentFailed: "Moved, but the comment after it wasn't written: {error}. Check the issue before writing it again.",
     unknown: "No clear answer from the tracker: check on the issue whether it was written ({error})",
   },
   issueActions: {

@@ -63,6 +63,9 @@ describe("status policies", () => {
     expect((await as.ned.statusPolicies.list({ connectionId: conn.ned })).teams).toEqual([{ teamId: team.Beta, name: "Beta", canEdit: false, rules: [] }]);
     const { rulesFor } = await import("../status/policies");
     expect(await rulesFor(id.max, { type: "jira", baseUrl: "https://x.atlassian.net" })).toEqual([expect.objectContaining({ scope: "team", teamName: "Alpha", targetStatusName: "In test" })]);
+    // The lead who set it gone: the team keeps its rule, without their name.
+    await q("DELETE FROM users WHERE id = ?", id.lea);
+    expect(await q<{ updated_by: number | null }>("SELECT updated_by FROM status_policies WHERE team_id = ?", team.Alpha)).toEqual([{ updated_by: null }]);
   });
 
   it("one's own rule: set again replaces it, a status the tracker doesn't list is refused, nobody else removes it", async () => {

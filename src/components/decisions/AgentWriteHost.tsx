@@ -66,6 +66,7 @@ function AgentWriteDialog({ d, onLater }: { d: View; onLater: () => void }) {
     onSuccess: s => {
       if (s.status === "failed") toast.error(t("ui.agentWrite.failed", { error: s.error ?? "" }));
       else if (s.status === "unknown") toast.warning(t("ui.agentWrite.unknown", { error: s.error ?? "" }));
+      else if (typeof s.result?.commentError === "string") toast.warning(t("ui.agentWrite.commentFailed", { error: s.result.commentError }));
     },
   });
   const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });

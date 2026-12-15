@@ -533,6 +533,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
     notifyTitle: "Un agente chiede di scrivere",
     notifyBody: "Su {key}: apri inkledger per approvare o rifiutare",
     failed: "Il tracker l'ha rifiutata, non è stato scritto niente: {error}",
+    commentFailed: "Spostata, ma il commento dopo non è stato scritto: {error}. Controlla la issue prima di riscriverlo.",
     unknown: "Il tracker non ha dato una risposta chiara: controlla sulla issue se è stata scritta ({error})",
   },
   decisions: {
