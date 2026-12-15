@@ -6,9 +6,11 @@ import { and, eq } from "drizzle-orm";
 import { timers } from "@db/schema";
 import { askTimerLogIn, dismiss, listDecisions, patchDraft } from "../decisions/store";
 import { issueKeyInput } from "../lib/inputs";
+import { MAX_WORKLOG_SECONDS } from "@contracts/time";
 import { issueConnection } from "../providers/connections";
 import { act, epochOf, whoOf } from "./timers";
 import { agentWriteRunner, approveAgentWrite, createEditOf, rejectAgentWrite } from "../agent/writeRequests";
+import { worklogEditOf } from "../agent/worklogs";
 import { createChange } from "../agent/createCheck";
 
 const ref = { id: z.uuid(), revision: z.number().int().nonnegative() };
@@ -60,13 +62,18 @@ export const decisionsRouter = createRouter({
         title: z.string().trim().min(1).max(500).optional(),
         description: z.string().max(10_000).optional(),
         create: createChange.optional(),
+        /** Time to log (log_work): as left on the card, the comment may be emptied */
+        worklog: z
+          .object({ started: z.iso.datetime({ offset: true }), seconds: z.number().int().min(60).max(MAX_WORKLOG_SECONDS), comment: z.string().max(10_000) })
+          .optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
       const w = whoOf(ctx);
       // Changed in the dialog: checked first, so a refusal leaves the request open.
       const create = input.create ? await createEditOf(ctx, input.id, input.create) : undefined;
-      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text, title: input.title, description: input.description, create }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
+      const worklog = input.worklog ? await worklogEditOf(ctx.user, input.id, input.worklog) : undefined;
+      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text, title: input.title, description: input.description, create, worklog }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
     }),
 
   /** An agent's write on a tracker, rejected: nothing is written. */

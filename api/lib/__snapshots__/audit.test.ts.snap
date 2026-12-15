@@ -27,6 +27,15 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.create": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "project",
+      "type",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.reject": {
     "kept": [
       "agentKeyId",
@@ -41,6 +50,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "connectionId",
       "issueKey",
       "requestId",
+      "seconds",
       "toStatus",
       "write",
     ],
@@ -53,6 +63,15 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "to",
       "toStatus",
       "transitionId",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.worklog": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "seconds",
+      "worklogId",
     ],
     "redacted": 17,
   },

@@ -392,6 +392,11 @@ export const server = {
     noClassification: "{tracker} has no {what} for a new issue in {project} (its create screen doesn't offer it): leave it out.",
     noOption: "{what}: {values} is not one of its values ({options}).",
     badParent: "{parent} is not an issue key (APP-12).",
+    worklogBadStart: "start must be a moment: YYYY-MM-DDTHH:MM in the server's time zone (as list_worklogs shows the days), or an ISO time with its offset.",
+    worklogBadEnd: "end must be a moment: YYYY-MM-DDTHH:MM in the server's time zone (as list_worklogs shows the days), or an ISO time with its offset.",
+    worklogBadDuration: "duration must be seconds, or a duration like 1h 12m.",
+    worklogLength: "Time to log lasts from 1 minute to 24 hours, and ends after it starts.",
+    worklogFuture: "Only time already worked can be logged: this ends after now. Track what is still going on with start_tracking.",
   },
   agent: {
     keyNotFound: "Agent key not found",

@@ -4,6 +4,9 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
+import { formatDate, hhmm } from "@contracts/time";
+import { conflictMessage, type Occupied } from "@contracts/placement";
+import { useBlockPlacement } from "@/hooks/useBlockPlacement";
 import { agentWriteTitle, createClassification, str, type AgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
 
 /**
@@ -42,7 +45,7 @@ export function AgentWriteForm({
         title: agentWriteTitle(d),
         description: (
           <>
-            {t("ui.agentWrite.asked", { agent })}
+            {a.isWorklog ? t("ui.agentWrite.worklogAsked", { agent }) : t("ui.agentWrite.asked", { agent })}
             {!a.isCreate && title && <span className="mt-1 block truncate text-foreground">{title}</span>}
           </>
         ),
@@ -66,16 +69,17 @@ export function AgentWriteForm({
           <Input id={`agent-write-title-${d.id}`} value={a.title} onChange={e => a.setTitle(e.target.value)} disabled={a.busy} maxLength={500} />
         </div>
       )}
-      {!a.isComment && !a.isCreate && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
+      {a.isWorklog && <WorklogFields d={d} a={a} size={size} />}
+      {!a.isComment && !a.isCreate && !a.isWorklog && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
       {a.hasText && (
         <div className="grid gap-1.5">
           <label htmlFor={`agent-write-${d.id}`} className="text-body-sm text-muted-foreground">
-            {a.isCreate ? t("ui.agentWrite.descriptionLabel") : t("ui.agentWrite.textLabel")}
+            {a.isCreate ? t("ui.agentWrite.descriptionLabel") : a.isWorklog ? t("ui.agentWrite.worklogComment") : t("ui.agentWrite.textLabel")}
           </label>
-          <Textarea id={`agent-write-${d.id}`} value={a.text} onChange={e => a.setText(e.target.value)} disabled={a.busy} rows={rows} className="text-body-sm" />
+          <Textarea id={`agent-write-${d.id}`} value={a.text} onChange={e => a.setText(e.target.value)} disabled={a.busy} rows={a.isWorklog ? Math.min(rows, 4) : rows} className="text-body-sm" />
         </div>
       )}
-      <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.everyone")}</p>
+      <p className="text-body-sm text-muted-foreground">{a.isWorklog ? t("ui.agentWrite.worklogEveryone") : t("ui.agentWrite.everyone")}</p>
       {a.failed && (
         <p role="alert" className="text-body-sm text-destructive [overflow-wrap:anywhere]">
           {a.failed}
@@ -89,11 +93,65 @@ export function AgentWriteForm({
           <Button variant="outline" size={size} onClick={a.reject} disabled={a.busy}>
             {t("ui.agentWrite.reject")}
           </Button>
-          <Button size={size} onClick={a.approve} disabled={a.busy || (a.isCreate ? !a.title.trim() : a.hasText && !a.text.trim())}>
-            {a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
+          <Button size={size} onClick={a.approve} disabled={a.busy || (a.isWorklog ? !a.time : a.isCreate ? !a.title.trim() : a.hasText && !a.text.trim())}>
+            {a.isWorklog ? t("ui.agentWrite.logIt") : a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
           </Button>
         </>
       )}
     </>
+  );
+}
+
+/**
+ * Time to log (log_work): its day, start and duration, editable, where it ends, and what it
+ * overlaps on that day (worklogs and timers, as every Log time checks it), flagged before approving.
+ */
+function WorklogFields({ d, a, size }: { d: AgentWriteView; a: AgentWriteAnswer; size: "default" | "sm" }) {
+  const day = new Date(str(d.payload.started));
+  const placement = useBlockPlacement(day);
+  const asked: Occupied[] = (Array.isArray(d.payload.overlaps) ? (d.payload.overlaps as unknown[]) : []).flatMap(o =>
+    o && typeof o === "object" && "started" in o && "seconds" in o && typeof o.seconds === "number"
+      ? [{ start: new Date(str(o.started)), seconds: o.seconds, label: "issueKey" in o ? str(o.issueKey) : "" }]
+      : []
+  );
+  // As the card stands once the day is read; until then, what the request found when asked.
+  const overlap = a.time ? (placement.ready ? placement.conflictOf(a.time) : asked.length > 0 ? conflictMessage(asked) : null) : null;
+  const text = size === "sm" ? "text-body-sm" : "text-body";
+  return (
+    <div className="grid gap-2">
+      <p className={cn(text, "text-muted-foreground")}>{t("ui.agentWrite.worklogDay", { day: formatDate(day, "long") })}</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="grid gap-1.5">
+          <label htmlFor={`agent-write-start-${d.id}`} className="text-body-sm text-muted-foreground">
+            {t("ui.agentWrite.worklogStart")}
+          </label>
+          <Input id={`agent-write-start-${d.id}`} type="time" value={a.startClock} onChange={e => a.setStartClock(e.target.value)} disabled={a.busy} className="w-32" />
+        </div>
+        <div className="grid gap-1.5">
+          <label htmlFor={`agent-write-duration-${d.id}`} className="text-body-sm text-muted-foreground">
+            {t("ui.agentWrite.worklogDuration")}
+          </label>
+          <Input
+            id={`agent-write-duration-${d.id}`}
+            value={a.durationText}
+            onChange={e => a.setDurationText(e.target.value)}
+            disabled={a.busy}
+            aria-invalid={!a.time}
+            className="w-32"
+          />
+        </div>
+        {a.time && <p className="pb-2 text-body-sm text-muted-foreground tabular">{t("ui.agentWrite.worklogUntil", { time: hhmm(new Date(a.time.start.getTime() + a.time.seconds * 1000)) })}</p>}
+      </div>
+      {!a.time && (
+        <p role="alert" className="text-body-sm text-destructive">
+          {t("ui.agentWrite.worklogBadTime")}
+        </p>
+      )}
+      {overlap && (
+        <p role="status" className="text-body-sm text-warning [overflow-wrap:anywhere]">
+          {t("ui.agentWrite.worklogOverlap", { message: overlap })}
+        </p>
+      )}
+    </div>
   );
 }

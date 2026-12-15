@@ -58,8 +58,10 @@ export const AUDIT_ACTIONS = {
   "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],
   // A new issue: its key, where and of which type, never its summary or description
   "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
+  // Time logged for a session that already happened (log_work): how long, never the comment
+  "agentIssues.worklog": ["issueKey", "connectionId", "worklogId", "seconds"],
   // A write an agent asked for, held until the user approves or rejects it in the app (api/agent/writeRequests.ts)
-  "agentIssues.request": ["issueKey", "connectionId", "write", "requestId", "toStatus"],
+  "agentIssues.request": ["issueKey", "connectionId", "write", "requestId", "toStatus", "seconds"],
   "agentIssues.approve": ["issueKey", "write", "requestId", "agentKeyId", "edited"],
   "agentIssues.reject": ["issueKey", "write", "requestId", "agentKeyId"],
   // A team's status advance rules (Settings › Status advance), set by its lead

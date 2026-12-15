@@ -8,11 +8,27 @@ process.env.DATABASE_URL = ":memory:";
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
 
 const SITE = "https://acme.atlassian.net";
+let jiraSeq = 0;
+const jiraWorklogs: { id: string; started: string; timeSpentSeconds: number; created: string; author: { accountId: string } }[] = [];
+const jiraPosts: { key: string; started: string; timeSpentSeconds: number }[] = [];
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input);
   const auth = new Headers(init?.headers).get("authorization") ?? "";
   if (url.endsWith("/rest/api/3/myself")) return json({ accountId: `acc-${auth}`, displayName: "Mario" });
+  // Jira's worklogs (log_work approved): created, then listed as it keeps them.
+  const wl = /\/issue\/(PRJ-\d+)\/worklog/.exec(url);
+  if (wl) {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method === "POST") {
+      const b = JSON.parse(String(init?.body)) as { started: string; timeSpentSeconds: number; comment?: unknown };
+      const w = { id: `wl-${++jiraSeq}`, started: b.started, timeSpentSeconds: b.timeSpentSeconds, created: new Date().toISOString(), author: { accountId: `acc-${auth}` } };
+      jiraWorklogs.push(w);
+      jiraPosts.push({ key: wl[1], ...b });
+      return json({ ...w, updated: w.created });
+    }
+    return json({ startAt: 0, maxResults: 5000, total: jiraWorklogs.length, worklogs: jiraWorklogs.map((w) => ({ ...w, updated: w.created })) });
+  }
   if (url.includes("?fields=description")) return json({ fields: { description: null } });
   if (url.includes("?fields=attachment")) return json({ fields: { attachment: [{ id: "10001", filename: "shot.png", mimeType: "image/png", size: 4 }] } });
   if (url.includes("/comment?")) return json({ comments: [], total: 0 });
@@ -60,6 +76,8 @@ async function issue(userId: number, conn: number, key: string, o: { category?: 
 
 const get = (path: string, key: string, headers: Record<string, string> = {}) => app.request(`http://localhost/api/agent/v1${path}`, { headers: { authorization: `Bearer ${key}`, ...headers } });
 const body = async <T>(res: Response) => (await res.json()) as T;
+const post = (path: string, key: string, payload: unknown) =>
+  app.request(`http://localhost/api/agent/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(payload) });
 
 
 type Day = {
@@ -145,5 +163,76 @@ describe("a coding agent reading the user's time", () => {
     expect((await get("/worklogs?from=2026-01-01&to=2026-03-01", readKey)).status).toBe(400);
     expect((await get("/worklogs?from=yesterday", readKey)).status).toBe(400);
     expect((await get("/worklogs", "ikl_ag_" + "x".repeat(43))).status).toBe(401);
+  });
+});
+
+type Asked = { requestId: string; status: string; write: string; issueKey: string; seconds?: number; overlaps?: { issueKey: string }[]; result?: { worklogId?: number; seconds?: number }; edited?: boolean; error?: string };
+
+describe("a coding agent asking to log time", () => {
+  let bob: Awaited<ReturnType<typeof signedIn>>;
+  let timeKey = "";
+  let readKey = "";
+  const revisionOf = async (id: string) => (await bob.caller.decisions.list()).find((d) => d.id === id)?.revision ?? -1;
+
+  beforeAll(async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    app = (await import("../boot")).default;
+    bob = await signedIn("bob@x.it");
+    await issue(bob.userId, bob.conn, "PRJ-7", { summary: "Exports" });
+    timeKey = (await bob.caller.agentKeys.create({ label: "inkledger app · http://localhost:3000", scopes: ["read", "timer:write"] })).key;
+    readKey = (await bob.caller.agentKeys.create({ label: "inkledger app · http://127.0.0.1:3000", scopes: ["read", "work:write"] })).key;
+    await q("INSERT INTO worklogs (user_id, connection_id, issue_key, jira_worklog_id, time_spent_seconds, started, comment, synced_at) VALUES (?, ?, 'PRJ-7', 'w-b1', 3600, ?, '', ?)", bob.userId, bob.conn, at("09:00"), Date.now());
+  });
+
+  it("needs the time scope, and says how to allow it", async () => {
+    const res = await post("/worklogs", readKey, { issueKey: "PRJ-7", start: `${MONDAY}T14:20`, end: `${MONDAY}T15:32` });
+    expect(res.status).toBe(403);
+    expect((await body<{ error: string }>(res)).error).toMatch(/Settings › Agent access › Link again, and allow tracking time/);
+  });
+
+  it("refuses at once what can't be logged: no end or duration, both, backwards, in the future, an issue out of reach", async () => {
+    const ask = (b: Record<string, unknown>) => post("/worklogs", timeKey, { issueKey: "PRJ-7", ...b });
+    expect((await ask({ start: `${MONDAY}T14:20` })).status).toBe(400);
+    expect((await ask({ start: `${MONDAY}T14:20`, end: `${MONDAY}T15:00`, duration: "1h" })).status).toBe(400);
+    expect((await ask({ start: `${MONDAY}T14:20`, end: `${MONDAY}T14:00` })).status).toBe(400);
+    expect((await ask({ start: "yesterday", duration: "1h" })).status).toBe(400);
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    expect((await ask({ start: later, duration: 1800 })).status).toBe(400);
+    expect((await post("/worklogs", timeKey, { issueKey: "NOPE-1", start: `${MONDAY}T14:20`, duration: "1h" })).status).toBe(404);
+  });
+
+  it("holds the time for the user (overlaps named), logs it as they changed it through Log time, and says so", async () => {
+    const res = await post("/worklogs", timeKey, { issueKey: "PRJ-7", connectionId: bob.conn, start: `${MONDAY}T09:30`, end: `${MONDAY}T10:42`, comment: "Piano e revisione" });
+    expect(res.status).toBe(200);
+    const asked = await body<Asked>(res);
+    expect(asked).toMatchObject({ status: "pending", write: "worklog", issueKey: "PRJ-7", seconds: 4320 });
+    expect(asked.overlaps?.map((o) => o.issueKey)).toEqual(["PRJ-7"]);
+    // Asked again: the same request, never a second.
+    const again = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", connectionId: bob.conn, start: `${MONDAY}T09:30`, end: `${MONDAY}T10:42`, comment: "Piano e revisione" }));
+    expect(again.requestId).toBe(asked.requestId);
+    // A change that can't be logged (in the future) is refused before anything is answered: the request stays open.
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    await expect(bob.caller.decisions.approveAgentWrite({ id: asked.requestId, revision: await revisionOf(asked.requestId), worklog: { started: future, seconds: 3600, comment: "x" } })).rejects.toThrow();
+    expect((await body<Asked>(await get(`/issue/write/${asked.requestId}`, timeKey))).status).toBe("pending");
+    // Moved after the 9:00 worklog and shortened on the card.
+    const started = new Date(at("10:00")).toISOString();
+    const done = await bob.caller.decisions.approveAgentWrite({ id: asked.requestId, revision: await revisionOf(asked.requestId), worklog: { started, seconds: 3600, comment: "Piano e revisione" } });
+    expect(done).toMatchObject({ status: "done", write: "worklog", edited: true });
+    expect(jiraPosts.at(-1)).toMatchObject({ key: "PRJ-7", timeSpentSeconds: 3600 });
+    const [row] = await q<{ started: number; time_spent_seconds: number; comment: string }>("SELECT started, time_spent_seconds, comment FROM worklogs WHERE user_id = ? AND issue_key = 'PRJ-7' AND jira_worklog_id <> 'w-b1'", bob.userId);
+    expect([Number(row.started), row.time_spent_seconds, row.comment]).toEqual([at("10:00"), 3600, "Piano e revisione"]);
+    const status = await body<Asked>(await get(`/issue/write/${asked.requestId}`, timeKey));
+    expect(status).toMatchObject({ status: "done", write: "worklog", edited: true, result: { seconds: 3600 } });
+    // The agent reads it back among the day's worklogs.
+    const day = await body<Days>(await get(`/worklogs?from=${MONDAY}&issueKey=PRJ-7`, timeKey));
+    expect(day.days[0].worklogs.map((w) => [w.start, w.end])).toEqual([["09:00", "10:00"], ["10:00", "11:00"]]);
+  });
+
+  it("rejected, nothing is logged", async () => {
+    const posted = jiraPosts.length;
+    const asked = await body<Asked>(await post("/worklogs", timeKey, { issueKey: "PRJ-7", start: `${MONDAY}T16:00`, duration: "30m" }));
+    const r = await bob.caller.decisions.rejectAgentWrite({ id: asked.requestId, revision: await revisionOf(asked.requestId) });
+    expect(r).toMatchObject({ status: "rejected", write: "worklog" });
+    expect(jiraPosts.length).toBe(posted);
   });
 });

@@ -217,6 +217,12 @@ user's issues on that server and, when the user allows it, write their plans and
   `GET worklogs?from=&to=&issueKey=&connectionId=`: per day the hours, expected and logged seconds,
   the worklogs, the timers' time not logged yet and the gaps (working time nothing covers yet, as local
   HH:MM), in the server's time zone.
+- Time write tool (scope `timer:write`): `log_work` (`issue_key`, `connection_id`, `start` and `end`
+  or `duration` as seconds or "1h 12m", `comment`) → `POST worklogs` with `{issueKey, connectionId,
+  start, end | duration, comment}`: work already done, held for the user's approval as the tracker
+  writes are (the card lets them change start, duration and comment, and flags overlaps), then logged
+  by the app's own Log time; the tool waits for the answer as add_comment does, `write_status` reads it
+  later. Times as `YYYY-MM-DDTHH:MM` in the server's time zone, or ISO with an offset.
 - `inkledger work` is the same calls from a shell or a hook, with the same linked server
   (`--account` as the tools' `account`) and Keychain key:
   - `inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S]

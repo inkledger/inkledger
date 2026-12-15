@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { MAX_WORKLOG_SECONDS, formatDuration, formatSeconds, hhmm, parseDurationToSeconds } from "@contracts/time";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
 import { toast } from "sonner";
@@ -27,22 +28,38 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
       else if (s.status === "unknown") toast.warning(t("ui.agentWrite.unknown", { error: s.error ?? "" }));
       else if (typeof s.result?.commentError === "string") toast.warning(t("ui.agentWrite.commentFailed", { error: s.result.commentError }));
       else if (s.write === "create" && s.status === "done") toast.success(t("ui.agentWrite.created", { key: s.issueKey }));
+      else if (s.write === "worklog" && s.status === "done" && typeof s.result?.seconds === "number") toast.success(t("ui.agentWrite.logged", { duration: formatDuration(s.result.seconds), key: s.issueKey }));
     },
   });
   const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });
   const p = d.payload;
   const isComment = p.write === "comment";
   const isCreate = p.write === "create";
-  // A comment to write: the request itself, or the one after a move (advance_issue); a new issue's description.
+  const isWorklog = p.write === "worklog";
+  // A comment to write: the request itself, or the one after a move (advance_issue); a new issue's description; a worklog's comment.
   const asked = isComment ? str(p.text) : isCreate ? str(p.description) : str(p.comment);
-  const hasText = isComment || isCreate || asked !== "";
+  const hasText = isComment || isCreate || isWorklog || asked !== "";
   const [text, setText] = useState(asked);
   const summary = str(p.summary);
   const [title, setTitle] = useState(summary);
+  // Time to log: its start (the clock on its day) and its length, as typed.
+  const askedStart = new Date(str(p.started));
+  const askedSeconds = typeof p.seconds === "number" ? p.seconds : 0;
+  const [startClock, setStartClock] = useState(isWorklog ? hhmm(askedStart) : "");
+  const [durationText, setDurationText] = useState(isWorklog ? formatSeconds(askedSeconds, { days: false }) : "");
+  const time = isWorklog ? worklogTime(askedStart, startClock, durationText) : null;
+  const timeChanged = !!time && (time.start.getTime() !== askedStart.getTime() || time.seconds !== askedSeconds);
   return {
     isComment,
     isCreate,
+    isWorklog,
     hasText,
+    startClock,
+    setStartClock,
+    durationText,
+    setDurationText,
+    /** The time as on the card, null while it can't be logged (a duration not read, out of 1 min–24 h) */
+    time,
     text,
     setText,
     title,
@@ -53,8 +70,12 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
       approve.mutate({
         id: d.id,
         revision: d.revision,
+        // Time to log: the start, the length and the comment (may be emptied) as left on the card, when changed.
+        ...(isWorklog && time && (timeChanged || text.trim() !== asked.trim())
+          ? { worklog: { started: time.start.toISOString(), seconds: time.seconds, comment: text } }
+          : {}),
         // A new issue's description may be emptied; a comment's text may not.
-        ...(isCreate ? (text.trim() !== asked.trim() ? { description: text } : {}) : hasText && text.trim() && text.trim() !== asked.trim() ? { text } : {}),
+        ...(isWorklog ? {} : isCreate ? (text.trim() !== asked.trim() ? { description: text } : {}) : hasText && text.trim() && text.trim() !== asked.trim() ? { text } : {}),
         ...(isCreate && title.trim() !== summary.trim() ? { title } : {}),
       }),
     reject: () => reject.mutate({ id: d.id, revision: d.revision }),
@@ -62,6 +83,16 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
 }
 
 export type AgentWriteAnswer = ReturnType<typeof useAgentWriteAnswer>;
+
+/** Time to log as on the card: the asked day at the clock typed, for the duration typed; null when it can't be logged. */
+export function worklogTime(day: Date, clock: string, duration: string): { start: Date; seconds: number } | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(clock.trim());
+  const seconds = parseDurationToSeconds(duration);
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || seconds === null || Number.isNaN(day.getTime())) return null;
+  if (seconds < 60 || seconds > MAX_WORKLOG_SECONDS) return null;
+  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(m[1]), Number(m[2]));
+  return { start, seconds: Math.round(seconds / 60) * 60 };
+}
 
 /** A new issue's classification as asked (labels, components, priority, parent), one line each. */
 export function createClassification(p: Record<string, unknown>): string[] {
@@ -82,5 +113,6 @@ export function createClassification(p: Record<string, unknown>): string[] {
 export function agentWriteTitle(d: AgentWriteView): string {
   const key = str(d.payload.issueKey);
   if (d.payload.write === "create") return t("ui.agentWrite.createTitle", { project: str(d.payload.project) });
+  if (d.payload.write === "worklog") return t("ui.agentWrite.worklogTitle", { key });
   return d.payload.write === "comment" ? t("ui.agentWrite.commentTitle", { key }) : t("ui.agentWrite.moveTitle", { key });
 }

@@ -86,7 +86,15 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
   contracts/placement.ts timerBlock, shared with useBlockPlacement). An issue filter narrows the
   listed entries only; the gaps always count the whole day. Days and clock times are the server's
   local ones (as Reports and the team report), named in `timeZone`. The scope errors now say the
-  way out: "Settings › Agent access › Link again, and allow …".
+  way out: "Settings › Agent access › Link again, and allow …". MCP `log_work` (scope `timer:write`,
+  the time scope: its link dialog now says agents may also ask to log time for work already done) →
+  POST /api/agent/v1/worklogs: start + end or duration (local wall time or ISO with offset, whole
+  minutes, 1 min–24 h, over already), checked at once (issue reachable, week open, the overlap policy;
+  the overlapped worklogs are answered and shown), then held as an "agent-write" of write "worklog"
+  (same statuses, write_status). The card (AgentWriteForm) edits the start, duration and comment and
+  flags overlaps through useBlockPlacement; a change is checked before the answer (worklogEditOf), so
+  a refusal leaves it open. Approved, worklogs.create runs through the key (opId from the request, so
+  it logs once; timeWrites.ts as every log), audited as agentIssues.worklog (never the comment).
 
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes

@@ -1017,6 +1017,7 @@ export const settings = {
         comment: "A coding agent commented on an issue",
         transition: "A coding agent changed an issue's status",
         create: "A coding agent created an issue",
+        worklog: "A coding agent logged time on an issue (approved by you)",
         request: "A coding agent asked to write on an issue",
         approve: "Approved a coding agent's write on an issue",
         reject: "Rejected a coding agent's write on an issue",

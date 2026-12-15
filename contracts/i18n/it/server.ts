@@ -400,6 +400,11 @@ export const server: Shape<typeof en> = {
     noClassification: "{tracker} non ha {what} per una nuova issue in {project} (la sua schermata di creazione non lo offre): omettilo.",
     noOption: "{what}: {values} non è tra i suoi valori ({options}).",
     badParent: "{parent} non è la chiave di una issue (APP-12).",
+    worklogBadStart: "start dev'essere un momento: YYYY-MM-DDTHH:MM nel fuso orario del server (come list_worklogs mostra i giorni), oppure un orario ISO con il suo offset.",
+    worklogBadEnd: "end dev'essere un momento: YYYY-MM-DDTHH:MM nel fuso orario del server (come list_worklogs mostra i giorni), oppure un orario ISO con il suo offset.",
+    worklogBadDuration: "duration dev'essere in secondi, oppure una durata come 1h 12m.",
+    worklogLength: "Il tempo da registrare dura da 1 minuto a 24 ore, e finisce dopo l'inizio.",
+    worklogFuture: "Si può registrare solo tempo già lavorato: questo finisce dopo adesso. Traccia quello ancora in corso con start_tracking.",
   },
   agent: {
     keyNotFound: "Chiave agente non trovata",

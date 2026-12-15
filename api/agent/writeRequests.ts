@@ -34,7 +34,25 @@ export type AgentWriteAsk =
       /** A comment written after the move (advance_issue), on approval too. */
       comment?: string;
     }
-  | AgentCreateAsk;
+  | AgentCreateAsk
+  | AgentWorklogAsk;
+
+/**
+ * Time to log on an issue (log_work, api/agent/worklogs.ts): a session that already happened. The
+ * start as an instant, whole minutes; the worklogs it overlaps when asked, for the card to flag.
+ */
+export type AgentWorklogAsk = {
+  write: "worklog";
+  issueKey: string;
+  connectionId?: number;
+  started: string;
+  seconds: number;
+  comment: string;
+  overlaps: { issueKey: string; started: string; seconds: number }[];
+};
+
+/** What the user may change of the time before logging it (checked by worklogEditOf). */
+export type WorklogEdit = { started: string; seconds: number; comment: string };
 
 /** A new issue (create_issue, api/agent/issueCreate.ts, checked by api/agent/createCheck.ts): issueKey is "" until it is made. */
 export type AgentCreateAsk = {
@@ -75,8 +93,8 @@ export type AgentWriteStatus = {
   requestId: string;
   status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown";
   issueKey: string;
-  write: "comment" | "transition" | "create";
-  /** Set when the user approved: the comment's id, the status reached, or the new issue's key and url. */
+  write: "comment" | "transition" | "create" | "worklog";
+  /** Set when the user approved: the comment's id, the status reached, the new issue's key and url, or the worklog's id, start and seconds. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
   edited?: boolean;
@@ -100,7 +118,9 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
       ? { t: ask.text }
       : ask.write === "create"
         ? { p: ask.project, ty: ask.type ?? null, s: ask.summary, d: ask.description, f: ask.fields ?? null, a: ask.assignToMe, l: ask.labels ?? null, c: ask.components?.map((x) => x.id) ?? null, pr: ask.priority?.id ?? null, pa: ask.parent ?? null }
-        : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
+        : ask.write === "worklog"
+          ? { s: ask.started, n: ask.seconds, c: ask.comment }
+          : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
   return `${AGENT_WRITE}:${keyId}:${hash}`;
 };
@@ -129,7 +149,7 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
     await record(who, "agentIssues.request", {
       // A new issue has no key yet: its project names where it goes.
       target: { type: "issue", id: ask.write === "create" ? ask.project : ask.issueKey, ownerUserId: userId },
-      after: { issueKey: ask.write === "create" ? ask.project : ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null },
+      after: { issueKey: ask.write === "create" ? ask.project : ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null, seconds: ask.write === "worklog" ? ask.seconds : null },
     });
   }
   return statusOf(made.d);
@@ -139,7 +159,7 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
 export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
-  const write: AgentWriteStatus["write"] = p.write === "transition" || p.write === "create" ? p.write : "comment";
+  const write: AgentWriteStatus["write"] = p.write === "transition" || p.write === "create" || p.write === "worklog" ? p.write : "comment";
   const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write };
   if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
@@ -242,6 +262,8 @@ export type AgentWriteRunner = {
   comment: (p: AgentWritePayload, text: string) => Promise<{ commentId: string }>;
   transition: (p: AgentWritePayload) => Promise<{ to: string; commentId?: string; commentError?: string }>;
   create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number }>;
+  /** Logged by worklogs.create, once per request (`opId`: a retry gets the first answer back). */
+  worklog: (p: AgentWorklogAsk & { agentKeyId: number }, opId: string) => Promise<{ worklogId: number; started: string; seconds: number }>;
 };
 
 /** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
@@ -260,6 +282,9 @@ type IssuesCaller = {
       assignToMe?: boolean;
     }): Promise<{ key: string; connectionId: number }>;
     get(i: { key: string; connectionId?: number }): Promise<{ url?: string | null } | null>;
+  };
+  worklogs: {
+    create(i: { issueKey: string; connectionId?: number; started: string; seconds: number; comment: string; opId: string }): Promise<{ id: number; started: Date; timeSpentSeconds: number }>;
   };
 };
 
@@ -343,6 +368,16 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         .catch(() => null);
       return { key: made.key, url, connectionId: made.connectionId };
     },
+    worklog: async (p, opId) => {
+      // The app's own Log time (week lock, overlap policy, write lease, sinks, audit), so every
+      // time write goes through api/sync/timeWrites.ts as the user's own do.
+      const w = await (await asKey(p)).worklogs.create({ issueKey: p.issueKey, ...(p.connectionId ? { connectionId: p.connectionId } : {}), started: p.started, seconds: p.seconds, comment: p.comment, opId });
+      await record(keyWho(p), "agentIssues.worklog", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, worklogId: w.id, seconds: w.timeSpentSeconds },
+      });
+      return { worklogId: w.id, started: new Date(w.started).toISOString(), seconds: w.timeSpentSeconds };
+    },
   };
 }
 
@@ -353,7 +388,7 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
 export async function approveAgentWrite(
   who: AuditRequest & { user: User },
   ref: { id: string; revision: number },
-  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk },
+  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk; worklog?: WorklogEdit },
   by: Actor,
   run: AgentWriteRunner,
 ): Promise<AgentWriteStatus> {
@@ -390,6 +425,13 @@ export async function approveAgentWrite(
           const asked = JSON.stringify(classified(p));
           edited = summary !== p.summary.trim() || description.trim() !== p.description.trim() || JSON.stringify(classified(chosen)) !== asked;
           const r: Record<string, unknown> = { ...(await run.create({ ...chosen, summary, description, agentKeyId: p.agentKeyId })) };
+          return r;
+        }
+        if (p.write === "worklog") {
+          // As the user left it on the card (checked before: worklogEditOf); the comment may be emptied.
+          const chosen = edit.worklog ?? { started: p.started, seconds: p.seconds, comment: p.comment };
+          edited = new Date(chosen.started).getTime() !== new Date(p.started).getTime() || chosen.seconds !== p.seconds || chosen.comment.trim() !== p.comment.trim();
+          const r: Record<string, unknown> = { ...(await run.worklog({ ...p, ...chosen }, `agent-write-${d.id}`)) };
           return r;
         }
         const comment = p.comment && edit.text?.trim() ? edit.text : p.comment;
