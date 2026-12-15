@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { networkInterfaces } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
-import { AXE, answered, atRest, inLook, painted, resized, settled, until, withApp, scrollStill } from "./harness.mjs";
+import { AXE, answered, atRest, inLook, painted, resized, settled, trpcProcs, until, withApp, scrollStill } from "./harness.mjs";
 
 const PNG = Buffer.from("89504e470d0a1a0a0000000d4948445200000002000000020806000000f478d4fa0000000d49444154789c63f8cfc0f01f0005fe02fea7d6a2bf0000000049454e44ae426082", "hex");
 
@@ -267,11 +267,14 @@ test("a chat opened under \"Unread\" (where the bell leads) stays in the list an
           [second, "DEMO-202"],
         ]) {
           // Opened, the chat is read; the list asked again after that read still holds it, and it stays open.
-          const read = answered(giulia, "chat.markRead");
+          // Both waits start before the click: the list's answer can come before the chat's text shows.
+          let readSeen = false;
+          const read = answered(giulia, "chat.markRead").then(r => ((readSeen = true), r));
+          const relisted = giulia.waitForResponse(r => readSeen && trpcProcs(r.url()).includes("chat.threads"));
           await row.getByRole("button").first().click();
           await giulia.locator("[data-chat-thread]").getByText("Question on " + key).waitFor();
           await read;
-          await answered(giulia, "chat.threads");
+          await relisted;
           await painted(giulia);
           assert.equal(await row.count(), 1, `${key} still listed under Unread once read`);
           assert.equal(await row.getByRole("button").first().getAttribute("aria-pressed"), "true");
