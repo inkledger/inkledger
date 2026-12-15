@@ -11,8 +11,11 @@ import { sha256Hex } from "../lib/hash";
 export const AGENT_KEY_PREFIX = "ikl_ag_";
 const KEY_RE = /^Bearer (ikl_ag_[\w-]{40,64})$/;
 
-/** What a key may do: read always; write plans and resolutions (api/agent/work.ts) when allowed. */
-export const AGENT_SCOPES = ["read", "work:write"] as const;
+/**
+ * What a key may do: read always; write plans and resolutions (api/agent/work.ts) when allowed;
+ * comment on issues and move them on their tracker, as the user (api/agent/issueWrite.ts), when allowed.
+ */
+export const AGENT_SCOPES = ["read", "work:write", "issues:write"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 /** A key's scopes as stored (JSON text): the known ones, read always among them. */

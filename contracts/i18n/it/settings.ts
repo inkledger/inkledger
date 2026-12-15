@@ -1003,6 +1003,10 @@ export const settings: Shape<typeof en> = {
         revoke: "Ha revocato una chiave agente",
         revokeSelf: "Ha scollegato un server da un agente di programmazione",
       },
+      agentIssues: {
+        comment: "Un agente di programmazione ha commentato una issue",
+        transition: "Un agente di programmazione ha cambiato lo stato di una issue",
+      },
       scim: {
         createUser: "Ha creato un account via SCIM",
         replaceUser: "Ha aggiornato un account SCIM",
@@ -2217,6 +2221,8 @@ export const settings: Shape<typeof en> = {
     relinkHint: "Ricollegando ti viene chiesto di nuovo se gli agenti possono scrivere piani e risoluzioni: la nuova chiave sostituisce (revoca) quella vecchia di questo computer.",
     scopeRead: "Sola lettura",
     scopeWrite: "Legge, scrive piani",
+    scopeIssues: "Commenta, cambia stato",
+    isLinkedIssues: "Possono anche commentare le tue issue e cambiarne lo stato sul tracker, a tuo nome.",
   },
   outlook: {
     mailboxTitle: "Cerca nella casella",

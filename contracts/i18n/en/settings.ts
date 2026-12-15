@@ -1003,6 +1003,10 @@ export const settings = {
         revoke: "Revoked an agent key",
         revokeSelf: "Unlinked a server from a coding agent",
       },
+      agentIssues: {
+        comment: "A coding agent commented on an issue",
+        transition: "A coding agent changed an issue's status",
+      },
       scim: {
         createUser: "Provisioned an account",
         replaceUser: "Updated a provisioned account",
@@ -2090,6 +2094,8 @@ export const settings = {
     relinkHint: "Linking again asks again whether agents may write plans and resolutions: the new key replaces (revokes) this computer's old one.",
     scopeRead: "Read only",
     scopeWrite: "Reads, writes plans",
+    scopeIssues: "Comments, changes status",
+    isLinkedIssues: "They can also comment on your issues and change their status on the tracker, in your name.",
   },
   outlook: {
     copies: {

@@ -386,6 +386,7 @@ export const server: Shape<typeof en> = {
     keyNotFound: "Chiave agente non trovata",
     badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",
     noScope: "Questa chiave agente può solo leggere: ricollega il server dall'app inkledger e consenti la scrittura di piani e risoluzioni.",
+    noIssuesScope: "Questa chiave agente non può scrivere sul tracker: ricollega il server dall'app inkledger e consenti commenti e cambi di stato.",
     badBody: "Il corpo della richiesta deve essere un oggetto JSON.",
   },
   mails: {

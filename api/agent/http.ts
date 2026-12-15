@@ -54,8 +54,9 @@ export async function asOwner(c: C, a: AgentScope | Run, b?: Run): Promise<Respo
     c.header("WWW-Authenticate", 'Bearer realm="inkledger-agent"');
     return c.json({ error: t("server.agent.badKey") }, 401, noStore);
   }
-  if (need && !who.scopes.includes(need)) return c.json({ error: t("server.agent.noScope") }, 403, noStore);
-  if (need === "work:write") {
+  if (need && !who.scopes.includes(need)) return c.json({ error: t(need === "issues:write" ? "server.agent.noIssuesScope" : "server.agent.noScope") }, 403, noStore);
+  // Every write, of issue work or on a tracker, takes from the key's one write bucket.
+  if (need && need !== "read") {
     const wait = limiters().agentWrite.hit(`k:${who.keyId}`);
     if (wait > 0) {
       c.header("Retry-After", String(wait));

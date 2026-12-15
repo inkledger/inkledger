@@ -101,6 +101,7 @@ function LinkGroup() {
           <p className="text-body-sm" role="status">
             {!status.data.linked ? t("settings.agents.notLinked") : status.data.write ? t("settings.agents.isLinkedWrite") : t("settings.agents.isLinked")}
           </p>
+          {status.data.linked && status.data.issues && <p className="text-body-sm">{t("settings.agents.isLinkedIssues")}</p>}
           <div className="flex flex-wrap gap-2">
             {status.data.linked ? (
               <>
@@ -170,6 +171,11 @@ function KeysGroup() {
                     <Chip variant="dot" tone={k.scopes.includes("work:write") ? "info" : "neutral"}>
                       {k.scopes.includes("work:write") ? t("settings.agents.scopeWrite") : t("settings.agents.scopeRead")}
                     </Chip>
+                    {k.scopes.includes("issues:write") && (
+                      <Chip variant="dot" tone="warning">
+                        {t("settings.agents.scopeIssues")}
+                      </Chip>
+                    )}
                     <Button variant="ghost" size="sm" onClick={() => setAsking({ id: k.id, label: k.label })} disabled={revoke.isPending}>
                       {t("settings.agents.revoke")}
                     </Button>

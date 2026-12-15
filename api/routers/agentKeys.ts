@@ -9,11 +9,20 @@ import { t } from "@contracts/i18n";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { record } from "../lib/audit";
-import { agentKeyHash, newAgentKey, scopesOf } from "../agent/keys";
+import { AGENT_SCOPES, agentKeyHash, newAgentKey, scopesOf } from "../agent/keys";
 
 const labelInput = z.string().trim().min(1).max(120);
-/** Read only (the default, as every key made before scopes), or also writing issue work. */
-const scopesInput = z.union([z.tuple([z.literal("read")]), z.tuple([z.literal("read"), z.literal("work:write")])]).default(["read"]);
+/**
+ * Read only (the default, as every key made before scopes), or also writing issue work and/or
+ * writing on the tracker: read always first, each scope once, in AGENT_SCOPES' order.
+ */
+const scopesInput = z
+  .array(z.enum(AGENT_SCOPES))
+  .min(1)
+  .max(AGENT_SCOPES.length)
+  .refine((s) => s[0] === "read" && new Set(s).size === s.length, { message: "read first, each scope once" })
+  .transform((s) => AGENT_SCOPES.filter((k) => s.includes(k)))
+  .default(["read"]);
 
 export const agentKeysRouter = createRouter({
   /** Live keys first, then the revoked ones (kept so the list says when they stopped). */

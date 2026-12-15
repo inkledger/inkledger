@@ -15,6 +15,15 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   if (url.includes("?fields=description")) return json({ fields: { description: null } });
   if (url.includes("?fields=attachment")) return json({ fields: { attachment: [{ id: "10001", filename: "shot.png", mimeType: "image/png", size: 4 }] } });
   if (url.includes("/comment?")) return json({ comments: [], total: 0 });
+  // The tracker writes (issueWrite.ts), on TRK-* issues only.
+  if (url.includes("/issue/TRK-")) {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (url.includes("/transitions") && method === "GET")
+      return json({ transitions: [{ id: "31", name: "Fatto", to: { id: "3", name: "Fatto", statusCategory: { key: "done", name: "Done" } }, fields: {} }] });
+    if (url.includes("/transitions") && method === "POST") return new Response(null, { status: 204 });
+    if (url.endsWith("/comment") && method === "POST") return json({ id: "10500", author: { accountId: "a", displayName: "Mario" }, body: "x", created: "2026-12-15T10:00:00.000+0000", updated: "2026-12-15T10:00:00.000+0000" });
+    if (url.includes("?fields=")) return new Response(JSON.stringify({ errorMessages: ["gone"] }), { status: 404 });
+  }
   return new Response(JSON.stringify({ errorMessages: [`unmocked ${url}`] }), { status: 500 });
 });
 
@@ -365,6 +374,93 @@ describe("issue work through the agent API", () => {
       expect(refused.headers.get("retry-after")).toBeTruthy();
       expect((await get("/work?issue=WRK-2", writeKey)).status).toBe(200);
       expect((await send("PUT", "/work/issue", eveKey, { issueKey: "WRK-2", description: "eve" })).status).toBe(200);
+    } finally {
+      g.__iklLimiters = kept;
+    }
+  });
+});
+
+describe("writing on the tracker through the agent API", () => {
+  let fay: Awaited<ReturnType<typeof signedIn>>;
+  let readKey = "";
+  let workKey = "";
+  let trackerKey = "";
+  const send = (method: string, path: string, key: string, body?: unknown) =>
+    app.request(`http://localhost/api/agent/v1${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const posted = () => fetchMock.mock.calls.filter(([u, i]) => String(u).includes("/issue/TRK-") && (i?.method ?? "GET").toUpperCase() === "POST").length;
+
+  beforeAll(async () => {
+    fay = await signedIn("fay@x.it");
+    await issue(fay.userId, fay.conn, "TRK-1", { summary: "On the tracker" });
+    readKey = (await fay.caller.agentKeys.create({ label: "read" })).key;
+    workKey = (await fay.caller.agentKeys.create({ label: "work", scopes: ["read", "work:write"] })).key;
+    trackerKey = (await fay.caller.agentKeys.create({ label: "tracker", scopes: ["read", "issues:write"] })).key;
+  });
+
+  it("the tracker scope is its own choice: listed, and made only with read first", async () => {
+    expect((await body<{ scopes: string[] }>(await get("/me", trackerKey))).scopes).toEqual(["read", "issues:write"]);
+    const all = await fay.caller.agentKeys.create({ label: "all", scopes: ["read", "work:write", "issues:write"] });
+    expect(all.scopes).toEqual(["read", "work:write", "issues:write"]);
+    await expect(fay.caller.agentKeys.create({ label: "x", scopes: ["issues:write"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(fay.caller.agentKeys.create({ label: "x", scopes: ["read", "read"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("any key reads the transitions an issue offers now", async () => {
+    const res = await get("/issue/transitions?key=TRK-1", readKey);
+    expect(res.status).toBe(200);
+    expect(await body(res)).toMatchObject({ key: "TRK-1", transitions: [{ id: "31", toStatus: "Fatto", executable: true }] });
+  });
+
+  it("a key without the tracker scope gets 403 on both writes, a work key too, and nothing reaches the tracker", async () => {
+    const before = posted();
+    for (const key of [readKey, workKey]) {
+      for (const [path, b] of [["/issue/comment", { key: "TRK-1", text: "Ciao" }], ["/issue/transition", { key: "TRK-1", transitionId: "31" }]] as const) {
+        const res = await send("POST", path, key, b);
+        expect.soft(res.status, path).toBe(403);
+        expect.soft((await body<{ error: string }>(res)).error, path).toContain("comment");
+      }
+    }
+    expect(posted()).toBe(before);
+  });
+
+  it("comments and moves the issue as its owner, and the audit names the key, never the text", async () => {
+    const commented = await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "Verificato: fix in 55b4360e0be" });
+    expect(commented.status).toBe(200);
+    expect(await body(commented)).toEqual({ key: "TRK-1", commentId: "10500" });
+    const moved = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", transitionId: "31" });
+    expect(moved.status).toBe(200);
+    expect(await body(moved)).toMatchObject({ moved: "TRK-1", to: "Fatto" });
+    const { flushAudit } = await import("../lib/audit");
+    await flushAudit();
+    const events = await q<{ action: string; after: string }>("SELECT action, after FROM audit_events WHERE action LIKE 'agentIssues.%' AND actor_user_id = ? ORDER BY id", fay.userId);
+    expect(events.map((e) => e.action)).toEqual(["agentIssues.comment", "agentIssues.transition"]);
+    expect(JSON.parse(events[0].after)).toMatchObject({ issueKey: "TRK-1", commentId: "10500", via: "agentKey" });
+    expect(JSON.parse(events[1].after)).toMatchObject({ issueKey: "TRK-1", transitionId: "31", to: "Fatto", via: "agentKey" });
+    expect(events[0].after).not.toContain("Verificato");
+  });
+
+  it("a write that doesn't fit is a 400 said in a sentence, before the tracker is asked", async () => {
+    const before = posted();
+    const both = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", transitionId: "31", toStatus: "Fatto" });
+    expect(both.status).toBe(400);
+    expect((await body<{ error: string }>(both)).error).toContain("one of them");
+    expect((await send("POST", "/issue/transition", trackerKey, { key: "TRK-1" })).status).toBe(400);
+    expect((await send("POST", "/issue/comment", trackerKey, { key: "TRK-1" })).status).toBe(400);
+    expect((await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "   " })).status).toBe(400);
+    expect(posted()).toBe(before);
+  });
+
+  it("tracker writes take from the key's write bucket: past it, 429", async () => {
+    const { makeLimiters } = await import("../ops/rateLimits");
+    const { opsConfig } = await import("../ops/config");
+    const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
+    const kept = g.__iklLimiters;
+    g.__iklLimiters = makeLimiters({ ...opsConfig.rateLimit, agentWrite: 1 });
+    try {
+      expect((await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "uno" })).status).toBe(200);
+      const refused = await send("POST", "/issue/comment", trackerKey, { key: "TRK-1", text: "due" });
+      expect(refused.status).toBe(429);
+      expect((await get("/issue/transitions?key=TRK-1", trackerKey)).status).toBe(200);
     } finally {
       g.__iklLimiters = kept;
     }

@@ -53,6 +53,9 @@ export const AUDIT_ACTIONS = {
   "agentKeys.create": ["label", "scopes"],
   "agentKeys.revoke": ["label"],
   "agentKeys.revokeSelf": ["label"],
+  // What an agent key wrote on a tracker as the user (api/agent/issueWrite.ts): never the comment's text
+  "agentIssues.comment": ["issueKey", "connectionId", "commentId"],
+  "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],
   "sso.accountCreated": ["username", "provider", "role", "permissions", "teams"],
   "sso.accessSynced": ["username", "provider", "role", "permissions", "teams"],
   // SCIM writes; a refused one (outcome "denied") keeps the status and scimType it was answered with

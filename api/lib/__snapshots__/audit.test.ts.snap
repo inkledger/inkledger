@@ -9,6 +9,24 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.comment": {
+    "kept": [
+      "commentId",
+      "connectionId",
+      "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.transition": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "to",
+      "toStatus",
+      "transitionId",
+    ],
+    "redacted": 17,
+  },
   "agentKeys.create": {
     "kept": [
       "label",

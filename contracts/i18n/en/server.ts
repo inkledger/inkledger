@@ -378,6 +378,7 @@ export const server = {
     keyNotFound: "Agent key not found",
     badKey: "This agent key is not valid any more: link the server again in the inkledger app.",
     noScope: "This agent key can only read: link the server again in the inkledger app and allow writing plans and resolutions.",
+    noIssuesScope: "This agent key can't write on the tracker: link the server again in the inkledger app and allow commenting and changing status.",
     badBody: "The request body must be a JSON object.",
   },
   mails: {
