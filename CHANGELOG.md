@@ -2,9 +2,40 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## Unreleased
+## 0.3.0 — 2026-12-15
 
 ### Added
+- Coding agents: the inkledger desktop app (macOS and Windows) links Claude Code to a server, with a
+  key kept in the system's credential store (Keychain, Credential Manager) and the scopes you choose
+  when linking (read; write your issue work; comment and change status on the tracker; run and log your
+  time); link again to change them, revoke from Settings › Agent access. The `inkledger` plugin comes
+  from the public `inkledger/claude-plugins` marketplace; on Windows the installer sets `IKL_APP_BIN`
+  so the plugin finds the app.
+- Issue work: the plans a coding agent makes for an issue, with their resolutions and open questions,
+  are kept in inkledger and shared with the teammates who hold the issue. Notes › Work shows them as a
+  tree or as tables (To check, Issues, Plans, Resolutions, By author, sortable), with an Open questions
+  view, a "Closed by resolution" toggle and a "Work" section on the issue's page. Anyone who sees a plan
+  answers its questions; open questions can be sent to a chat as a card and answered there.
+- Agents write on the tracker only with your approval: comments, status moves, new issues and logged
+  time are held as a request on every page you have open (and in the floating widget), where you can
+  change the text first, then approve or reject.
+- New issues from an agent: it suggests the tracker, project, type and classification from your own
+  data (the projects you work and log time in, the repository's plans, similar issues) and creates the
+  issue once you approve it, assigned to you. Jira and GitHub.
+- Your time from an agent: it reads your worklogs and the gaps in your working days, logs a session's
+  time once you approve it (start, duration and comment editable, overlaps flagged), and runs your timer
+  on the issue a session works on, pausing others only when you say so.
+- A floating, always-on-top widget with the running timers and the agents' requests, and every running
+  timer in the menu bar / tray menu.
+- Status advance: rules per team and per person map a situation (started, fix pushed, in test, verified…)
+  to the status and transition each tracker should reach; agents preview and ask for the move.
+- Assessments: a verdict per issue in a batch (a triage of many issues), read by the team in
+  Notes › Work › By batch.
+- Edit your own comments in place on the issue's page (Jira Server and Cloud).
+- An issue shown live from its tracker ("Not in catalog") offers Copy for an agent and Analyse too.
+- Windows: a local NSIS cross-build (`scripts/dist-windows.sh`); docs/native.md covers the Windows app
+  and its agents.
+
 - AI, behind a new "use AI" permission (owners and IT admins by default) and a per-person AI policy
   saying which features each person may use and how they are paid: a master switch and providers in
   Settings › AI (Ollama on your network, Claude), a "My AI" page, organisation API keys for issue
@@ -28,6 +59,15 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ### Changed
 - Coding agents can link to a server on the office network over HTTPS (its own CA, no Tailscale) once
   that CA is installed on the computer; the app says so before linking when it isn't.
+- Notes › Work lists authors by their inkledger username (the full name on hover).
+- A missing agent permission now says exactly what to do: Settings › Agent access › Link again, and allow it.
+
+### Fixed
+- In the macOS app a page overlay (Kanbunny) no longer stops the columns scrolling.
+- The dashboard shows planned time on first load, with no empty flash.
+- Muted text stays readable on dark scenic backdrops; a full-page panel never scrolls its frame.
+- A page no longer holds a transform after its entry (fixed overlays kept their place).
+- My work keeps your rows once their issue is resolved.
 
 ## 0.2.0 — 2026-12-04
 
