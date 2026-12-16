@@ -32,10 +32,12 @@ export const demoLink: TRPCLink<AppRouter> = () => ({ op }) =>
         observer.next({ result: { type: "data", data: found.output } });
         observer.complete();
       } else {
-        if (op.type === "query") console.warn(`[demo] not recorded: ${op.path} ${JSON.stringify(op.input ?? null)}`);
+        console.warn(`[demo] ${op.type === "query" ? "not recorded" : "not in the demo"}: ${op.path} ${JSON.stringify(op.input ?? null)}`);
         observer.error(TRPCClientError.from(new Error(NOT_IN_DEMO)));
       }
     } catch (e) {
+      // A refusal is the demo's answer (an overlap); anything else is the demo's own fault: said loud.
+      if (!(e instanceof DemoRefusal)) console.error(`[demo] failed: ${op.path}`, e);
       observer.error(TRPCClientError.from(e instanceof DemoRefusal ? e : new Error(NOT_IN_DEMO)));
     }
     return () => undefined;

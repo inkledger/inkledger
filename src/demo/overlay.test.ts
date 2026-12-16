@@ -54,7 +54,8 @@ function load() {
         }),
       ],
     },
-    { ms: 0, days: 0, around: NOW.getTime() },
+    // Recorded in Rome's winter offset, replayed the same day: nothing moves.
+    { days: 0, offsetMinutes: 60, around: NOW.getTime() },
   );
 }
 
@@ -90,6 +91,15 @@ describe("demo changes", () => {
     expect(dayIds()).toEqual([]);
     expect(issueTime()).toBe(0);
     expect(dashboard()).toMatchObject({ todaySeconds: 0, weekSeconds: 3600, perDay: [{ seconds: 0 }] });
+  });
+
+  it("deletes a worklog named by its issue and tracker id, as the issue page does", () => {
+    demoMutation("worklogs.delete", { issueKey: "APP-214", remoteId: "demo-7", connectionId: 1 }, sameDay);
+    expect(dayIds()).toEqual([]);
+    const made = demoMutation("worklogs.create", { issueKey: "APP-214", seconds: 900, started: at(11).toISOString() }, sameDay)?.output as { remoteId: string };
+    demoMutation("worklogs.delete", { issueKey: "APP-214", remoteId: made.remoteId }, sameDay);
+    expect(dayIds()).toEqual([]);
+    expect(issueTime()).toBe(0);
   });
 
   it("refuses a worklog overlapping another, as the server does", () => {

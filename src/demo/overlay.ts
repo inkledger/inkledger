@@ -83,11 +83,12 @@ export function deleteWorklog(original: DemoWorklog): void {
   save();
 }
 
-/** The visitor's version of a worklog: changed here, gone (null) or as recorded (undefined). */
-export function ownVersion(id: number): DemoWorklog | null | undefined {
-  const row = state.rows.find((w) => w.id === id);
+/** The visitor's version of a worklog (by id, or issue and tracker id): changed here, gone (null) or as recorded (undefined). */
+export function ownVersion(ref: number | { issueKey: string; remoteId: string }): DemoWorklog | null | undefined {
+  const is = (w: DemoWorklog) => (typeof ref === "number" ? w.id === ref : w.issueKey === ref.issueKey && w.remoteId === ref.remoteId);
+  const row = state.rows.find(is);
   if (row) return row;
-  return isReplaced(id) ? null : undefined;
+  return state.replaced.some(is) ? null : undefined;
 }
 
 interface ListInput {

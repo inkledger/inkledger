@@ -53,8 +53,18 @@ function afternoonZone(now = new Date()) {
   return { zone: offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`, offsetMinutes: offset * 60 };
 }
 
+/** Days back to the last working day where it is `offsetMinutes` east of UTC: 1 on a Saturday, 2 on a Sunday. */
+function backToWorkday(offsetMinutes, now = Date.now()) {
+  const weekday = new Date(now + offsetMinutes * 60_000).getUTCDay();
+  return weekday === 6 ? 1 : weekday === 0 ? 2 : 0;
+}
+
 async function main() {
   const { zone, offsetMinutes } = afternoonZone();
+  // A weekend has no hours to log: the recording's clock goes back to the Friday, server and browser.
+  // DEMO_RECORD_DAYS_BACK records an earlier day on purpose (any weekday of the last week).
+  const daysBack = process.env.DEMO_RECORD_DAYS_BACK ? Number(process.env.DEMO_RECORD_DAYS_BACK) : backToWorkday(offsetMinutes);
+  const clockOffset = -daysBack * 86_400_000;
   const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), "ikl-demo-record-"));
   const admin = new pg.Client({ connectionString: adminUrl() });
@@ -85,8 +95,10 @@ async function main() {
     DOWNLOADS_DIR: join(dir, "downloads"),
     MODULES_DIR: join(dir, "modules"),
     AUDIT_DIR: join(dir, "audit"),
+    DEMO_CLOCK_OFFSET_MS: String(clockOffset),
   };
-  const server = spawn(process.execPath, ["dist/boot.js"], { cwd: APP, env, stdio: ["ignore", "pipe", "pipe"] });
+  const clock = ["--import", join(APP, "scripts/demo-record-clock.mjs")];
+  const server = spawn(process.execPath, [...clock, "dist/boot.js"], { cwd: APP, env, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   server.stdout.on("data", (d) => (log += d));
   server.stderr.on("data", (d) => (log += d));
@@ -108,13 +120,14 @@ async function main() {
       void check();
     });
     if (!up) throw new Error(`the server did not start:\n${log}`);
-    execFileSync(process.execPath, ["dist/cli.js", "seed-demo", "--password", PASSWORD], { cwd: APP, env, stdio: ["ignore", "inherit", "inherit"] });
-    const recordedAt = Date.now();
+    execFileSync(process.execPath, [...clock, "dist/cli.js", "seed-demo", "--password", PASSWORD], { cwd: APP, env, stdio: ["ignore", "inherit", "inherit"] });
+    const recordedAt = Date.now() + clockOffset;
 
     browser = await chromium.launch({ executablePath: chromiumPath() });
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, timezoneId: zone, locale: "en-US", serviceWorkers: "block" });
     const signIn = await context.request.post(`${base}/api/trpc/auth.login`, { data: { json: { username: "alex", password: PASSWORD } } });
     if (!signIn.ok()) throw new Error(`sign-in failed: ${signIn.status()} ${await signIn.text()}`);
+    if (clockOffset) await context.clock.install({ time: Date.now() + clockOffset });
     const page = tracked(await context.newPage());
     // Without the server's rendered state the page asks for everything itself, so every answer is recorded.
     await page.route(`${base}/**`, async (route) => {
@@ -162,6 +175,26 @@ async function main() {
       await atRest(page);
       process.stdout.write(`recorded ${route}: ${perRoute.count} answers\n`);
     }
+    // Periods the walk didn't open (two weeks back, another month): one wide answer per query, which
+    // the demo cuts each period from (src/demo/store.ts), and every week's close state.
+    const midnight = (days) => {
+      const wall = new Date(recordedAt + offsetMinutes * 60_000);
+      return new Date(Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate() + days) - offsetMinutes * 60_000);
+    };
+    const ask = async (path, input) => {
+      const res = await context.request.get(`${base}/api/trpc/${path}?input=${encodeURIComponent(JSON.stringify(superjson.serialize(input)))}`);
+      const body = await res.json().catch(() => null);
+      if (!res.ok() || !body?.result) return void failed.add(`${path} ${JSON.stringify(input)}: HTTP ${res.status()}`);
+      const serialized = superjson.serialize(input);
+      answers.set(`${path} ${JSON.stringify(serialized)}`, { path, input: serialized, output: body.result.data });
+    };
+    // Two months back and ahead, whatever day of the month it is: the periods a visitor steps to.
+    const wide = { from: midnight(-100).toISOString(), to: midnight(80).toISOString() };
+    for (const input of [wide, { ...wide, scope: "bucket" }]) await ask("worklogs.list", input);
+    await ask("todos.sessions", wide);
+    await ask("planned.list", wide);
+    // Asked with the period's first day, whatever it is (a week's Monday, a month's 1st): every day.
+    for (let d = -100; d <= 80; d++) await ask("weeks.status", { week: new Date(midnight(d).getTime() + offsetMinutes * 60_000).toISOString().slice(0, 10) });
     // An issue found by its key as by its connection and id (a page the recording reached only one way).
     for (const a of [...answers.values()]) {
       if (a.path !== "issues.locate" || !a.input?.json?.remoteId) continue;

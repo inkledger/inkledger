@@ -20,21 +20,23 @@ export function installDemoClock(offsetMs: number): void {
   globalThis.Date = DemoDate as DateConstructor;
 }
 
+import { forward, type Shift } from "./shift";
+
 /** The recorded moment's wall clock in its own zone (minutes east of UTC). */
 const wallClock = (instant: number, offsetMinutes: number) => new RealDate(instant + offsetMinutes * 60_000);
 
 /**
  * Where the demo's "now" falls for a visitor at `realNow`: the recorded weekday and hour, in the
- * week nearest to today, on the visitor's own clock. `ms`/`days`: how far the recorded data moves.
+ * week nearest to today, on the visitor's own clock. `shift`: how the recorded data moves.
  */
-export function demoMoment(recordedAt: number, recordedOffsetMinutes: number, realNow: number = RealDate.now()) {
+export function demoMoment(recordedAt: number, recordedOffsetMinutes: number, realNow: number = RealDate.now()): { now: number; offset: number; shift: Shift } {
   const rec = wallClock(recordedAt, recordedOffsetMinutes);
   const recDay = RealDate.UTC(rec.getUTCFullYear(), rec.getUTCMonth(), rec.getUTCDate());
   const today = new RealDate(realNow);
   const todayDay = RealDate.UTC(today.getFullYear(), today.getMonth(), today.getDate());
   const weeks = Math.round((todayDay - recDay) / (7 * 86_400_000));
   const days = weeks * 7;
-  const day = new RealDate(recDay + days * 86_400_000);
-  const now = new RealDate(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), rec.getUTCHours(), rec.getUTCMinutes(), rec.getUTCSeconds(), rec.getUTCMilliseconds()).getTime();
-  return { now, offset: now - realNow, shift: { ms: now - recordedAt, days, around: recordedAt } };
+  const shift = { days, offsetMinutes: recordedOffsetMinutes, around: recordedAt };
+  const now = forward(recordedAt, shift);
+  return { now, offset: now - realNow, shift };
 }

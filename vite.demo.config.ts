@@ -1,7 +1,7 @@
 // The static demo (docs/work/public-site.md): the app's pages answered in the browser from a
 // recording (src/demo), published under /inkledger/demo/ on GitHub Pages. Its own output folder:
 // the app's build (dist/) is never touched. The recording comes from scripts/demo-record.mjs.
-import { copyFileSync, existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { defineConfig, type Plugin } from "vite"
 import base from "./vite.config.ts"
@@ -22,10 +22,15 @@ function demoPage(): Plugin {
       if (!existsSync(RECORDING)) this.error(`no recording at ${RECORDING}: run node scripts/demo-record.mjs first`)
       this.emitFile({ type: "asset", fileName: "demo-fixtures.json", source: readFileSync(RECORDING, "utf8") })
     },
-    // GitHub Pages answers an unknown path with 404.html: the same page, and the router takes over.
+    // GitHub Pages answers an unknown path with the site's one 404.html, at its root (the folder
+    // above the demo's): the demo's page there, so a link into the demo opens it and the router takes
+    // over. Any other unknown path goes to the site's home.
     writeBundle(options) {
       const dir = options.dir ?? OUT
-      copyFileSync(path.join(dir, "index.html"), path.join(dir, "404.html"))
+      const site = BASE.replace(/[^/]+\/$/, "")
+      const guard = `<script>if (!location.pathname.startsWith(${JSON.stringify(BASE)})) location.replace(${JSON.stringify(site)})</script>`
+      const page = readFileSync(path.join(dir, "index.html"), "utf8").replace("<head>", `<head>${guard}`)
+      writeFileSync(path.join(dir, "..", "404.html"), page)
     },
   }
 }

@@ -26,14 +26,14 @@ let base;
 before(async () => {
   execFileSync(process.execPath, ["--import", "tsx", "scripts/demo-record.mjs"], { cwd: APP, stdio: ["ignore", "ignore", "inherit"] });
   execFileSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.demo.config.ts", "--logLevel", "warn"], { cwd: APP, stdio: ["ignore", "ignore", "inherit"] });
-  // As GitHub Pages serves it: files under the project's path, anything else its 404 page (the app).
+  // As GitHub Pages serves it: files under the project's path, anything else the site's 404.html.
   server = createServer((req, res) => {
     const path = new URL(req.url, "http://demo").pathname;
     let file = path.startsWith("/inkledger/") ? join(PAGES, path.slice("/inkledger".length)) : null;
     if (file && existsSync(file) && statSync(file).isDirectory()) file = join(file, "index.html");
     if (!file || !existsSync(file)) {
       res.writeHead(404, { "content-type": "text/html" });
-      return res.end(readFileSync(join(PAGES, "demo/404.html")));
+      return res.end(readFileSync(join(PAGES, "404.html")));
     }
     res.writeHead(200, { "content-type": TYPES[extname(file)] ?? "application/octet-stream" });
     res.end(readFileSync(file));
@@ -49,12 +49,24 @@ after(async () => {
 });
 
 /** A visitor's tab in `zone`, with what it asked a server for, what it missed and what broke. */
-async function visitor(zone) {
+async function visitor(zone, { at } = {}) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, timezoneId: zone, locale: "en-US", serviceWorkers: "block" });
+  // A visit on another date (the clock runs from there): before the first page, so the demo starts on it.
+  if (at) await context.clock.install({ time: at });
   const page = tracked(await context.newPage());
-  const seen = { api: [], missing: [], errors: [] };
-  page.on("request", r => new URL(r.url()).pathname.includes("/api/") && seen.api.push(r.url()));
-  page.on("console", m => m.text().startsWith("[demo] not recorded") && seen.missing.push(m.text()));
+  /** Calls to a server or off the demo's origin; answers or changes it lacks; its own failures; page errors. */
+  const seen = { api: [], offsite: [], missing: [], refused: [], failed: [], errors: [] };
+  page.on("request", r => {
+    const url = new URL(r.url());
+    if (url.pathname.includes("/api/")) seen.api.push(r.url());
+    if (url.origin !== new URL(base).origin && url.protocol !== "data:" && url.protocol !== "blob:") seen.offsite.push(r.url());
+  });
+  page.on("console", m => {
+    const text = m.text();
+    if (text.startsWith("[demo] not recorded")) seen.missing.push(text);
+    else if (text.startsWith("[demo] not in the demo")) seen.refused.push(text);
+    else if (text.startsWith("[demo] failed")) seen.failed.push(text);
+  });
   page.on("pageerror", e => seen.errors.push(String(e)));
   return { page, seen, close: () => context.close() };
 }
@@ -85,7 +97,10 @@ for (const zone of ZONES) {
       const today = Date.parse(new Intl.DateTimeFormat("en-US", { timeZone: zone, dateStyle: "long" }).format(new Date()));
       assert.ok(Math.abs(shown - today) <= 3 * 86_400_000, `${heading} is near today in ${zone}`);
       assert.deepEqual(seen.api, [], "no call to a server");
+      assert.deepEqual(seen.offsite, [], "nothing leaves the demo's origin");
       assert.deepEqual(seen.missing, [], "every answer recorded");
+      assert.deepEqual(seen.refused, [], "opening a page asks for no change the demo refuses");
+      assert.deepEqual(seen.failed, [], "the demo's own code never failed");
       assert.deepEqual(seen.errors, [], "no page errors");
     } finally {
       await close();
@@ -133,6 +148,84 @@ test("a gap filled shows on the dashboard, the timesheet and the issue, and stay
     await page.reload();
     assert.equal(await myTime(page, key), before.issue + gapMinutes, `${key}'s own page`);
     assert.deepEqual(seen.api, [], "no call to a server");
+    assert.deepEqual(seen.offsite, [], "nothing leaves the demo's origin");
+    assert.deepEqual(seen.failed, [], "the demo's own code never failed");
+    assert.deepEqual(seen.errors, [], "no page errors");
+  } finally {
+    await close();
+  }
+});
+
+test("a worklog logged on an issue, then deleted, in New York: the issue and the timesheet follow", async () => {
+  const { page, seen, close } = await visitor("America/New_York");
+  try {
+    const key = "APP-221";
+    const before = { issue: await myTime(page, key), timesheet: await weekOn(page, key) };
+    await myTime(page, key);
+    await page.locator("main").getByRole("button", { name: "Log time" }).first().click();
+    const dialog = page.getByRole("dialog", { name: `Log time · ${key}` });
+    await dialog.getByLabel("Time spent").fill("15m");
+    // In the gap the demo's day always has (12:40–13:00), on the demo's own clock.
+    const today = await page.evaluate(() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    });
+    await dialog.getByLabel("Start").fill(`${today}T12:40`);
+    await dialog.getByLabel("Comment").fill("Checked in the demo");
+    await dialog.getByRole("button", { name: "Log", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await atRest(page);
+    assert.equal(minutes((await page.getByText("My time", { exact: true }).locator("xpath=..").innerText()).replace("My time", "")), before.issue + 15, "logged: the issue");
+    assert.equal(await weekOn(page, key), before.timesheet + 15, "logged: the timesheet");
+
+    await myTime(page, key);
+    await page.getByRole("listitem").filter({ hasText: "Checked in the demo" }).getByRole("button", { name: "Delete worklog" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByRole("listitem").filter({ hasText: "Checked in the demo" }).waitFor({ state: "detached" });
+    await atRest(page);
+    assert.equal(minutes((await page.getByText("My time", { exact: true }).locator("xpath=..").innerText()).replace("My time", "")), before.issue, "deleted: the issue");
+    assert.equal(await weekOn(page, key), before.timesheet, "deleted: the timesheet");
+    assert.deepEqual(seen.api, [], "no call to a server");
+    assert.deepEqual(seen.failed, [], "the demo's own code never failed");
+    assert.deepEqual(seen.errors, [], "no page errors");
+  } finally {
+    await close();
+  }
+});
+
+/** The periods a visitor steps to: weeks back, months back and ahead, on the dashboard and the timesheet. */
+const PERIOD_LINKS = (today) => {
+  const day = (n) => {
+    const d = new Date(today);
+    d.setDate(d.getDate() + n);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+  const month = (n) => {
+    const d = new Date(today.getFullYear(), today.getMonth() + n, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+  };
+  return [
+    ...[-1, -3, -7].map((n) => `/?period=day&from=${day(n)}`),
+    ...[-7, -14, 7].map((n) => `/?period=week&from=${day(n)}`),
+    ...[-1, -2, 1].map((n) => `/?period=month&from=${month(n)}`),
+    ...[-7, -14, 7].map((n) => `/timesheet?view=week&day=${day(n)}`),
+    ...[0, -1, -2, 1].map((n) => `/timesheet?view=month&day=${month(n)}`),
+  ];
+};
+
+test("other days, weeks and months open too, in Tokyo", async () => {
+  const { page, seen, close } = await visitor("Asia/Tokyo");
+  try {
+    await page.goto(base + "/");
+    await atRest(page);
+    const today = new Date(await page.evaluate(() => Date.now()));
+    for (const link of PERIOD_LINKS(today)) {
+      await page.goto(base + link);
+      await atRest(page);
+      assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0, `${link}: nothing failed to load`);
+    }
+    assert.deepEqual(seen.missing, [], "every period answered");
+    assert.deepEqual(seen.api, [], "no call to a server");
     assert.deepEqual(seen.errors, [], "no page errors");
   } finally {
     await close();
@@ -150,4 +243,28 @@ test("the production build holds none of the demo", () => {
     return text.includes("src/demo/") || text.includes("Not available in the demo") || text.includes("demo-fixtures.json");
   });
   assert.deepEqual(holding, []);
+});
+
+test("after a daylight-saving change, in New York: the day, the week across it and the months open", async () => {
+  // New York moves to summer time on Sunday 14 March 2027; a visit on Wednesday the 17th at noon.
+  const at = new Date("2027-03-17T12:00:00-04:00");
+  const { page, seen, close } = await visitor("America/New_York", { at });
+  try {
+    await page.goto(base + "/");
+    await atRest(page);
+    const today = new Date(await page.evaluate(() => Date.now()));
+    for (const link of ["/", "/timesheet", ...PERIOD_LINKS(today)]) {
+      await page.goto(base + link);
+      await atRest(page);
+      assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0, `${link}: nothing failed to load`);
+    }
+    // The day's worklogs sit at their hours: the 12:40 gap is still there, not an hour off.
+    await page.goto(base + "/");
+    await atRest(page);
+    assert.ok(await page.getByRole("button", { name: /^Log missing time from 12:40 to 13:00/ }).count(), "the 12:40 gap, at 12:40");
+    assert.deepEqual(seen.missing, [], "every answer found across the change");
+    assert.deepEqual(seen.errors, [], "no page errors");
+  } finally {
+    await close();
+  }
 });

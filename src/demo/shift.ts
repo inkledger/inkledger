@@ -1,13 +1,29 @@
-// The static demo replays answers recorded on another day: every date in them moves by the
-// same amount, so the recorded afternoon becomes this week's. Inputs move back the other way
+// The static demo replays answers recorded on another day: every date in them moves by whole
+// days, wall clock to wall clock, so the recorded afternoon becomes this week's on the visitor's
+// own clock (14:00 stays 14:00 across a daylight-saving change). Inputs move back the other way
 // to find what was recorded for them.
 
-/** How far the recorded data moves: instants by `ms`, calendar days ("2026-12-16") by `days`. */
+/** How far the recorded data moves: by `days`, from the recording's zone to the visitor's. */
 export interface Shift {
-  ms: number;
   days: number;
+  /** The recording's zone, minutes east of UTC (a fixed one: no daylight saving there). */
+  offsetMinutes: number;
   /** An instant inside the recorded data: numbers near it are timestamps. */
   around: number;
+}
+
+const DAY_MS = 86_400_000;
+
+/** A recorded instant on the visitor's clock: same wall time, `days` later, in the visitor's zone. */
+export function forward(t: number, s: Shift): number {
+  const w = new Date(t + s.offsetMinutes * 60_000 + s.days * DAY_MS);
+  return new Date(w.getUTCFullYear(), w.getUTCMonth(), w.getUTCDate(), w.getUTCHours(), w.getUTCMinutes(), w.getUTCSeconds(), w.getUTCMilliseconds()).getTime();
+}
+
+/** The visitor's instant back on the recording's clock (forward's inverse). */
+export function backward(t: number, s: Shift): number {
+  const v = new Date(t);
+  return Date.UTC(v.getFullYear(), v.getMonth(), v.getDate(), v.getHours(), v.getMinutes(), v.getSeconds(), v.getMilliseconds()) - s.days * DAY_MS - s.offsetMinutes * 60_000;
 }
 
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -27,15 +43,15 @@ const addDays = (day: string, days: number): string => {
 
 /** `value` with every date moved forward (`dir` 1, an answer) or back (-1, an input). */
 export function shifted(value: unknown, s: Shift, dir: 1 | -1): unknown {
-  const ms = s.ms * dir;
-  const centre = dir === 1 ? s.around : s.around + s.ms;
-  if (isDate(value)) return new Date(value.getTime() + ms);
-  if (typeof value === "number") return Number.isInteger(value) && Math.abs(value - centre) < WINDOW ? value + ms : value;
+  const move = (t: number) => (dir === 1 ? forward(t, s) : backward(t, s));
+  const centre = dir === 1 ? s.around : forward(s.around, s);
+  if (isDate(value)) return new Date(move(value.getTime()));
+  if (typeof value === "number") return Number.isInteger(value) && Math.abs(value - centre) < WINDOW ? move(value) : value;
   if (typeof value === "string") {
     if (DAY_RE.test(value)) return addDays(value, s.days * dir);
     if (ISO_RE.test(value)) {
       const t = Date.parse(value);
-      return Number.isNaN(t) ? value : new Date(t + ms).toISOString();
+      return Number.isNaN(t) ? value : new Date(move(t)).toISOString();
     }
     return value;
   }

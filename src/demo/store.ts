@@ -19,7 +19,7 @@ interface Answer {
 }
 
 const answers = new Map<string, Answer[]>();
-let shift: Shift = { ms: 0, days: 0, around: 0 };
+let shift: Shift = { days: 0, offsetMinutes: 0, around: 0 };
 
 const read = (r: SuperJSONResult | null): unknown => (r === null ? undefined : superjson.deserialize(r));
 
@@ -46,11 +46,43 @@ const withConnection = (recorded: unknown, asked: unknown): boolean => {
   return stableKey(rest) === stableKey(asked);
 };
 
-/** A recorded worklog by its id, moved to this week (the newest answer holding it). */
-export function recordedWorklog(id: number): Record<string, unknown> | undefined {
+/**
+ * The queries over a period: each row in a period or not, as the server picks it. A period the
+ * recording didn't visit (another month, two weeks back) is cut from a wider one it holds.
+ */
+const PERIODS: Partial<Record<string, (row: Record<string, unknown>, from: number, to: number) => boolean>> = {
+  "worklogs.list": (w, from, to) => time(w.started) >= from && time(w.started) < to,
+  "todos.sessions": (s, from, to) => time(s.startedAt) < to && (s.endedAt == null || time(s.endedAt) > from),
+  "planned.list": (p, from, to) => time(p.endsAt) > from && time(p.startsAt) < to,
+};
+
+const time = (v: unknown): number => (v instanceof Date || typeof v === "string" || typeof v === "number" ? new Date(v).getTime() : NaN);
+
+/** The input without its period, and the period (undefined without one). */
+function splitPeriod(input: unknown): { rest: string; from: number; to: number } | undefined {
+  if (!isRecord(input) || typeof input.from !== "string" || typeof input.to !== "string") return undefined;
+  const rest = Object.fromEntries(Object.entries(input).filter(([k]) => k !== "from" && k !== "to"));
+  return { rest: stableKey(rest), from: Date.parse(input.from), to: Date.parse(input.to) };
+}
+
+/** A period's rows cut from a recorded answer over a wider one with the same other fields. */
+function fromWiderPeriod(path: string, list: Answer[], asked: unknown): unknown {
+  const inPeriod = PERIODS[path];
+  const want = inPeriod && splitPeriod(asked);
+  if (!want) return undefined;
+  const wider = list.find((a) => {
+    const has = splitPeriod(a.input);
+    return has !== undefined && has.rest === want.rest && has.from <= want.from && has.to >= want.to && Array.isArray(a.output);
+  });
+  return wider ? (wider.output as Record<string, unknown>[]).filter((row) => inPeriod(row, want.from, want.to)) : undefined;
+}
+
+/** A recorded worklog by its id, or by its issue and id on the tracker, moved to this week. */
+export function recordedWorklog(ref: { id: number } | { issueKey: string; remoteId: string }): Record<string, unknown> | undefined {
+  const is = (w: { id?: unknown; issueKey?: unknown; remoteId?: unknown }) => ("id" in ref ? w.id === ref.id : w.issueKey === ref.issueKey && w.remoteId === ref.remoteId);
   for (const a of answers.get("worklogs.list") ?? []) {
     if (!Array.isArray(a.output)) continue;
-    const hit = (a.output as { id?: unknown }[]).find((w) => w.id === id);
+    const hit = (a.output as { id?: unknown; issueKey?: unknown; remoteId?: unknown }[]).find(is);
     if (hit) return shifted(hit, shift, 1) as Record<string, unknown>;
   }
   return undefined;
@@ -74,5 +106,6 @@ export function answerFor(path: string, input: unknown): { output: unknown } | u
     list.find((a) => near(a.input, recordedInput, TOLERANCE)) ??
     // Asked by key alone, recorded with its connection too (a link by key, a page by connection).
     list.find((a) => withConnection(a.input, recordedInput));
-  return hit ? { output: withChanges(path, input, shifted(hit.output, shift, 1)) } : undefined;
+  const output = hit ? hit.output : fromWiderPeriod(path, list, recordedInput);
+  return output === undefined ? undefined : { output: withChanges(path, input, shifted(output, shift, 1)) };
 }

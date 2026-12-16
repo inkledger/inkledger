@@ -21,12 +21,18 @@ function startedOf(input: Record<string, unknown>): Date {
   return started;
 }
 
-/** A worklog as the visitor sees it now: changed here, or as recorded. */
+/** A worklog as the visitor sees it now (named by id, or by issue and tracker id): changed here, or as recorded. */
 function current(input: Record<string, unknown>): DemoWorklog {
-  const id = typeof input.id === "number" ? input.id : null;
-  const own = id === null ? undefined : ownVersion(id);
+  const ref =
+    typeof input.id === "number"
+      ? input.id
+      : typeof input.issueKey === "string" && typeof input.remoteId === "string"
+        ? { issueKey: input.issueKey, remoteId: input.remoteId }
+        : null;
+  if (ref === null) throw new DemoRefusal("This worklog is gone.");
+  const own = ownVersion(ref);
   if (own) return own;
-  const recorded = id === null || own === null ? undefined : recordedWorklog(id);
+  const recorded = own === null ? undefined : recordedWorklog(typeof ref === "number" ? { id: ref } : ref);
   if (!recorded) throw new DemoRefusal("This worklog is gone.");
   return recorded as unknown as DemoWorklog;
 }
@@ -66,6 +72,9 @@ export function demoMutation(path: string, input: unknown, sameDay: (started: Da
       deleteWorklog(was);
       return { output: { ok: true, seconds: was.timeSpentSeconds, issueKey: was.issueKey, connectionId: was.connectionId } };
     }
+    // Opening an issue marks it seen: nothing to keep in the demo.
+    case "issues.markSeen":
+      return { output: { ok: true } };
     default:
       return undefined;
   }
