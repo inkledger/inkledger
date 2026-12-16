@@ -42,20 +42,23 @@ describe("readiness", { timeout: 60_000 }, () => {
     expect(fine.checks.backup.status).toBe("ok");
   });
 
-  it("a replica running no background jobs is ready only while the worker's lease is alive", async () => {
+  it("a replica running no background jobs tells whether a worker runs them, never failing for it", async () => {
     const { readiness } = await import("./ready");
     const now = Date.now();
     const base = { now, backupOn: false, heartbeat: null, free: () => null };
-    // Alone (role all): it is the worker, nothing to look at elsewhere.
-    expect((await readiness({ ...base, role: "all", beat: null })).checks.worker.status).toBe("skipped");
-    expect((await readiness({ ...base, role: "worker", beat: null })).checks.worker.status).toBe("skipped");
-    expect((await readiness({ ...base, role: "web", beat: { until: now + 60_000, beatAt: now - 30_000 } })).checks.worker).toEqual({ status: "ok", ageSeconds: 30 });
-    const dead = await readiness({ ...base, role: "web", beat: { until: now - 1, beatAt: now - 91_000 } });
-    expect(dead.status).toBe("failed");
-    expect(dead.checks.worker).toEqual({ status: "failed", ageSeconds: 91 });
-    expect((await readiness({ ...base, role: "canary", beat: null })).checks.worker).toEqual({ status: "failed", ageSeconds: null });
-    // Read from the database when not given: no worker ever started here.
-    expect((await readiness({ ...base, role: "web" })).checks.worker.status).toBe("failed");
+    // Alone (role all) or the worker itself: nothing to tell.
+    expect((await readiness({ ...base, role: "all", beat: null })).worker).toBeUndefined();
+    expect((await readiness({ ...base, role: "worker", beat: null })).worker).toBeUndefined();
+    const alive = await readiness({ ...base, role: "web", beat: { alive: true, ageSeconds: 30 } });
+    expect(alive.worker).toEqual({ alive: true, ageSeconds: 30 });
+    // A worker stopped or restarting (a deploy): the web replica stays in rotation.
+    const dead = await readiness({ ...base, role: "web", beat: { alive: false, ageSeconds: 91 } });
+    expect(dead.status).toBe("ok");
+    expect(dead.worker).toEqual({ alive: false, ageSeconds: 91 });
+    expect((await readiness({ ...base, role: "canary", beat: null })).worker).toEqual({ alive: false, ageSeconds: null });
+    // Read from the database when not given: no worker holds the lease here.
+    const none = await readiness({ ...base, role: "web" });
+    expect([none.status, none.worker]).toEqual(["ok", { alive: false, ageSeconds: null }]);
   });
 
   it("a new server with no backup yet is ready until one period has passed", async () => {
@@ -86,7 +89,7 @@ describe("routes", { timeout: 60_000 }, () => {
     const body = (await res.json()) as { status: string; checks: Record<string, { status: string }> };
     expect([200, 503]).toContain(res.status);
     expect(res.status === 200).toBe(body.status === "ok");
-    expect(Object.keys(body.checks).sort()).toEqual(["backup", "database", "disk", "migrations", "scheduler", "worker"]);
+    expect(Object.keys(body.checks).sort()).toEqual(["backup", "database", "disk", "migrations", "scheduler"]);
   });
 
   it("/api/metrics is off (404) without METRICS_TOKEN, 401 without or with a wrong token", async () => {

@@ -282,7 +282,7 @@ async function main() {
   await second.says(/this worker runs the background jobs/, 60_000);
   check(true, "the second worker took the background jobs once the first stopped");
   const ready = await fetch(`${a.base}/api/ready`).then((r) => r.json()).catch(() => null);
-  check(ready?.checks?.worker?.status === "ok", "web-a's readiness sees a live worker");
+  check(ready?.status === "ok" && ready?.worker?.alive === true, "web-a is ready and tells a live worker");
 
   await Promise.all([a, b, second].map((p) => stop(p)));
 
