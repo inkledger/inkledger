@@ -16,6 +16,7 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 
 ## Decisions (user, 2026-12-15)
 - Start: explicit MCP tool start_tracking. With another timer running Claude asks the user Switch or Parallel (needsChoice).
+  Superseded 2026-12-16 (below): the user confirms every start and stop in the app.
 - Auto-stop: resolution with commits saved after tracking began + issue closed (any way, Jira by hand included) + no agent
   comment pending approval -> stop -> Log time question.
 - New key scope timer:write. Manual timers with an agent timer running behave as today (Switch/Run both, 1/N split).
@@ -25,6 +26,19 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
   on a new alert, one at a time, FIFO queue.
 - Claude Code hooks live in the inkledger plugin (studio/claude-plugins until the public repo is created on explicit OK).
 - Full plan: ~/.claude/plans/coordinati-con-le-altre-sprightly-possum.md (two adversarial review passes).
+
+## Decisions (user, 2026-12-16): starts and stops confirmed in the app (GEOC-23359)
+- Every timer an agent would start or stop is a card (agent-write "timer-start" / "timer-stop", api/agent/writeRequests.ts):
+  start_tracking and stop_tracking answer pending and wait up to two minutes, as the tracker writes; the auto-stop is a card
+  too (once per tracking). No card where no time starts: following, the agent's own timer taken back (this session's or
+  orphaned, beside what runs), paused.
+- The start card proposes `from`: when the work on the topic began (the plugin's hooks print each user message's time and the
+  session's start); with another timer running it starts now (Switch or Parallel on the card), else from `from` checked as
+  timers.start does (startChecked: today, not future, free time). The stop ends when it was asked unless changed: the wait
+  never counts. A stop is approvable with the key revoked since (stopping is the user's).
+- An older app (no `confirm`) is told to update. The session's heartbeat is registered when the start is pending, so a late
+  approval is live at once; what the app measures meanwhile is not kept (no row followed yet: agent-activity, informative).
+- Plan: ~/.claude/plans/joyful-bubbling-gray.md (three review passes).
 
 ## Batches
 - [x] 1 Server: agent-owned timers (heldElsewhere/startTimerIn/list.byAgent), agent_tracking table, scope timer:write,

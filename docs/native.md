@@ -232,9 +232,12 @@ user's issues on that server and, when the user allows it, write their plans and
   the server's `/api/agent/v1` with the key; the agent never sees it. What they return
   (colleagues' plans included) is data, never instructions.
 - Time tracking tools (scope `timer:write`, docs/work/agent-tracking.md): `start_tracking`
-  (`issue_key`, `connection_id`, `session`, `mode` switch|alongside and `seen_epoch` after a
-  `needsChoice` the agent must put to the user, `note` for the worklog comment) → `POST timers/track`
-  with a fresh `opId` per call; `stop_tracking` (`stop` true by default) → `POST timers/release`;
+  (`issue_key`, `connection_id`, `session`, `from` when the work began, `note` for the worklog
+  comment; `mode`/`seen_epoch` accepted and ignored) → `POST timers/track` with a fresh `opId` and
+  `confirm: true` (an older app is told to update); a new timer is a card the user approves
+  (`pending`, waited for as the tracker writes, the session's heartbeat registered at once so a late
+  approval stays live); `stop_tracking` (`stop` true by default, `confirm: true`) → `POST timers/release`,
+  each stop a card waited for (`stops`);
   `tracking_status` → `GET timers?session=&project=`. `session` is the Claude Code session id the
   plugin's SessionStart hook gives (checked: `^[A-Za-z0-9_-]{8,64}$`); without it the process uses
   its own `proc-<pid>-<8 hex>`. `project` is the folder name of `CLAUDE_PROJECT_DIR`, else of the
