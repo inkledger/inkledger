@@ -175,6 +175,7 @@ describe("legacy Jira connections (0047)", () => {
     await query("insert into connection_sync (connection_id, stream, checkpoint, last_ok_at, last_full_at) values ($1, 'worklogs', '150', 150, null), ($1, 'issues', null, 400, null)", [bobJira]);
     // 0047 again, and what came after it (the migrator runs only what is later than the last applied).
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    for (const t of ["device_login_flows", "sso_test_results", "rate_limits"]) await query(`DROP TABLE "${t}"`); // 0081
     await query('DROP TABLE "status_policies"'); // 0077
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
@@ -220,6 +221,7 @@ describe("migrations over a draft of 0010", () => {
     // As a dev database left by the draft: the column there, the lease table and the final 0010 not.
     const w10 = journal.find(e => e.tag === "0010_write_claims")!.when;
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    for (const t of ["device_login_flows", "sso_test_results", "rate_limits"]) await query(`DROP TABLE "${t}"`); // 0081
     await query('DROP TABLE "status_policies"'); // 0077
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
