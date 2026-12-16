@@ -116,7 +116,7 @@ if (!args.has("--no-backup")) {
 }
 
 // The database must answer before anything changes (its migrations tell whether a rollback must restore it).
-const migratedBefore = dry ? { rows: [], registry: [] } : migrations();
+const migratedBefore = dry ? { rows: [], registry: [], dataSteps: "" } : migrations();
 if (migratedBefore === null) throw new Error("docker-update: can't read the database's migrations: nothing changed");
 
 // 2. Keep the running images for a rollback.

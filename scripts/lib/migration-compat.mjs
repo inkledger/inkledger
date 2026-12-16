@@ -9,19 +9,23 @@
 const MISSING = /__drizzle_migrations" does not exist|schema "drizzle" does not exist/;
 
 /**
- * The database's applied migrations and the registry, through run(sql) → { status, stdout, stderr }
- * (psql -At in the db container). A database never migrated has none; null when they can't be read.
+ * The database's applied migrations, the registry and the data steps done (server_settings
+ * data-migrations.done), through run(sql) → { status, stdout, stderr } (psql -At in the db
+ * container). A database never migrated has none; null when they can't be read.
  */
 export function readApplied(run) {
   const m = run("select created_at || ' ' || hash from drizzle.__drizzle_migrations order by created_at");
-  if (m.status !== 0) return MISSING.test(m.stderr ?? "") ? { rows: [], registry: [] } : null;
+  if (m.status !== 0) return MISSING.test(m.stderr ?? "") ? { rows: [], registry: [], dataSteps: "" } : null;
+  const d = run("select value from server_settings where key = 'data-migrations.done'");
+  if (d.status !== 0 && !/server_settings" does not exist/.test(d.stderr ?? "")) return null;
+  const dataSteps = d.status === 0 ? String(d.stdout ?? "").trim() : "";
   const rows = lines(m.stdout).map(([createdAt, hash]) => ({ createdAt: Number(createdAt), hash }));
   if (rows.some((r) => !Number.isFinite(r.createdAt) || !r.hash)) return null;
   const r = run("select created_at || ' ' || hash || ' ' || compatible from migration_compat");
   // A database from before 0.3.1 has no registry: nothing there is compatible.
-  if (r.status !== 0) return /migration_compat" does not exist/.test(r.stderr ?? "") ? { rows, registry: [] } : null;
+  if (r.status !== 0) return /migration_compat" does not exist/.test(r.stderr ?? "") ? { rows, registry: [], dataSteps } : null;
   const registry = lines(r.stdout).map(([createdAt, hash, compatible]) => ({ createdAt: Number(createdAt), hash, compatible: compatible === "t" || compatible === "true" }));
-  return { rows, registry };
+  return { rows, registry, dataSteps };
 }
 
 const lines = (text) =>
@@ -42,10 +46,12 @@ export function migratedByUpdate(before, after, journalWhens) {
 
 /**
  * Whether going back to the previous image must restore the dump first: when either reading failed
- * (unknown counts as migrated), or when the update applied a migration the registry doesn't call
- * compatible with the version before. Compatible ones alone leave a schema the previous image starts on.
+ * (unknown counts as migrated), when a data step ran (rows rewritten, which the previous image may
+ * not read alike), or when the update applied a migration the registry doesn't call compatible with
+ * the version before. Compatible ones alone leave a schema the previous image starts on.
  */
 export function rollbackNeedsRestore(before, after, journalWhens) {
   if (!before || !after) return true;
+  if (before.dataSteps !== after.dataSteps) return true;
   return migratedByUpdate(before, after, journalWhens).some((m) => !after.registry.some((c) => c.createdAt === m.createdAt && c.hash === m.hash && c.compatible));
 }
