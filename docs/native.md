@@ -316,7 +316,7 @@ published release). The page's update gate (`src/components/UpdateGate.tsx`) say
 
 - **Blocked**: the app is under the server's minimum. Only the update is offered. Only a server that
   runs a tagged release blocks (`INKLEDGER_RELEASED=1`, set when CI builds a tag's image); a canary
-  or a local build has no release to update to, and at most shows a bar.
+  or a local build has no release to update to, and says nothing about it.
 - **Behind**: a newer release exists; a bar offers it, dismissed until the next version.
 - **Newer**: the app is ahead of its server; a bar says so, nothing is downgraded.
 - `/api/version` down, failing (a 503) or unreadable: nothing is gated, ever.

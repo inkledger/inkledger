@@ -19,7 +19,9 @@ describe("the update gate", () => {
 
   it("blocks a shell under the minimum, only on a released server", () => {
     expect(gateOf(info(), mac("0.3.0"), "b2")).toMatchObject({ kind: "blocked", client: "0.3.0", platform: "desktop" });
-    expect(gateOf(info({ released: false }), mac("0.3.0"), "b2")).toMatchObject({ kind: "behind", way: { kind: "none" } });
+    // A canary or a local build: nothing to update to, so nothing is said.
+    expect(gateOf(info({ released: false }), mac("0.3.0"), "b2")).toEqual({ kind: "none" });
+    expect(gateOf(info({ released: false }), mac("0.4.0"), "b2")).toMatchObject({ kind: "newer" });
   });
 
   it("a shell too old for the updater gets its installer's link; a newer one the updater", () => {

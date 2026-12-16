@@ -553,7 +553,6 @@ export const ui: Shape<(typeof en)["ui"]> = {
     requiredTitle: "Aggiorna l'app per continuare",
     requiredBody: "Questo server usa inkledger {server} e funziona con le app dalla {min} in poi: questa app è la {client}.",
     behind: "inkledger {server} è disponibile per questa app ({client}).",
-    behindNoRelease: "Il server usa inkledger {server}, una build senza release pubblicata: questa app ({client}) resta com'è.",
     newer: "Questa app ({client}) è più recente del suo server ({server}): alcune funzioni potrebbero aspettare l'aggiornamento del server.",
     newBuild: "È disponibile una nuova versione di inkledger.",
     reload: "Ricarica",
@@ -576,6 +575,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
     failed: "L'aggiornamento non è riuscito: {error}",
     chipRequired: "Aggiornamento richiesto",
     chipAvailable: "Aggiornamento disponibile",
+    changeServer: "Cambia server",
   },
   widget: {
     docTitle: "Timer e avvisi",

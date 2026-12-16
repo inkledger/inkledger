@@ -22,7 +22,7 @@ import {
  * Whether this page and its app may go on with the server it shows (GET /api/version):
  *   - a native shell under the server's minimum is blocked until it updates (only when the server
  *     runs a published release: a canary or a local build has nothing to update to);
- *   - a shell behind or ahead of the server is told, once per version;
+ *   - a shell behind a released server, or ahead of any, is told, once per version;
  *   - a page of another build than the server serves (the web has no version of its own) is
  *     offered a reload, only once /api/version confirms it.
  * When /api/version can't be read (down, a 503, an old server, junk), nothing is gated.
@@ -72,7 +72,8 @@ export function gateOf(info: VersionInfo | null, native: Pick<NativeInfo, "platf
   const verdict = shell ? clientVerdict(shell, info) : "ok";
   if (verdict === "blocked" && shell && native) return { kind: "blocked", info, client: shell.version, platform: shell.platform, way: wayOf(native, info) };
   if (info.build && build && info.build !== build) return { kind: "reload", info };
-  if (verdict === "behind" && shell && native) return { kind: "behind", info, client: shell.version, platform: shell.platform, way: wayOf(native, info) };
+  // Behind a server with no release (a canary, a local build): nothing to update to, nothing said.
+  if (verdict === "behind" && shell && native && info.released) return { kind: "behind", info, client: shell.version, platform: shell.platform, way: wayOf(native, info) };
   if (verdict === "newer" && shell) return { kind: "newer", info, client: shell.version };
   return { kind: "none" };
 }

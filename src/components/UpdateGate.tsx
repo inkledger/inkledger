@@ -6,7 +6,7 @@ import { Meter } from "@/components/app/Meter";
 import { ErrorState } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { openExternal } from "@/lib/native";
+import { manageProfiles, openExternal } from "@/lib/native";
 import { useUpdateGate, useUpdateRun, type UpdateGate as Gate, type UpdateWay } from "@/lib/updateGate";
 import type { VersionInfo } from "@contracts/version";
 import { t } from "@/i18n";
@@ -115,6 +115,10 @@ function UpdateRequired({ gate }: { gate: ShellGate }) {
         {how && <p className="text-body-sm text-muted-foreground">{how}</p>}
       </div>
       <UpdateAction way={gate.way} info={gate.info} />
+      {/* The block is this server's: the app's other profiles stay a click away. */}
+      <Button variant="ghost" size="sm" onClick={() => void manageProfiles()}>
+        {t("ui.update.changeServer")}
+      </Button>
     </main>
   );
 }
@@ -138,9 +142,7 @@ export function UpdateBanner() {
       ? t("ui.update.newBuild")
       : gate.kind === "newer"
         ? t("ui.update.newer", { client: gate.client, server: gate.info.version })
-        : gate.info.released
-          ? [t("ui.update.behind", { server: gate.info.version, client: gate.client }), wayText(gate)].filter(Boolean).join(" ")
-          : t("ui.update.behindNoRelease", { server: gate.info.version, client: gate.client });
+        : [t("ui.update.behind", { server: gate.info.version, client: gate.client }), wayText(gate)].filter(Boolean).join(" ");
   return (
     <div className={`border-b ${tone}`} role="status" data-update-banner={gate.kind}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-5 py-2 text-body-sm md:px-6">
@@ -151,7 +153,7 @@ export function UpdateBanner() {
             {t("ui.update.reload")}
           </Button>
         )}
-        {gate.kind === "behind" && gate.info.released && <UpdateAction way={gate.way} info={gate.info} compact />}
+        {gate.kind === "behind" && <UpdateAction way={gate.way} info={gate.info} compact />}
         <Button size="icon-sm" variant="ghost" aria-label={t("ui.update.dismiss")} onClick={dismiss}>
           <X aria-hidden />
         </Button>
@@ -164,6 +166,5 @@ export function UpdateBanner() {
 export function UpdateChip() {
   const { gate } = useUpdateGate();
   if (gate.kind !== "blocked" && gate.kind !== "behind") return null;
-  if (gate.kind === "behind" && !gate.info.released) return null;
   return <Chip tone="warning">{gate.kind === "blocked" ? t("ui.update.chipRequired") : t("ui.update.chipAvailable")}</Chip>;
 }

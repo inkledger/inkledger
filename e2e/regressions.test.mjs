@@ -1955,6 +1955,9 @@ test("update gate: an app too old for the updater, under the minimum, gets only 
       url: "https://github.com/inkledger/inkledger/releases/download/v0.3.1/inkledger_0.3.1_universal.dmg",
     });
     assert.ok(!calls.some(([n]) => n === "update_check"), "a 0.3.0 app has no update command");
+    // The block is this server's: another profile is a click away.
+    await page.getByRole("button", { name: "Change server" }).click();
+    await page.waitForFunction(() => window.__nativeCalls.some(([n]) => n === "manage_profiles"));
   }));
 
 test("update gate: /api/version down or failing never locks anyone out", () =>
