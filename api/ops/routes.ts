@@ -104,6 +104,7 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
   });
 
   if (opsConfig.otelEndpoint) void startTracing();
-  // The certificate's end, said at start (then after sync passes, at most daily).
-  if (env.isProduction && env.tlsDir) void certificateCheck().catch(() => undefined);
+  // The certificate's end, said at start (then after sync passes, at most daily): this server's own,
+  // or the proxy's (CERT_WATCH_FILE, set where the background jobs run: the worker in a cluster).
+  if (env.isProduction && (env.tlsDir || env.certWatchFile)) void certificateCheck().catch(() => undefined);
 }

@@ -171,6 +171,8 @@ export const env = {
   port: Number(process.env.PORT || 3000),
   /** Folder with server.crt and server.key: set, the server also answers over HTTPS */
   tlsDir: process.env.TLS_DIR?.trim() || null,
+  /** A certificate a proxy in front serves (CERT_WATCH_FILE, PEM, read-only): only watched for its end, never served */
+  certWatchFile: process.env.CERT_WATCH_FILE?.trim() || null,
   /** HTTPS port, used only with TLS_DIR */
   httpsPort: Number(process.env.HTTPS_PORT || 3443),
   /** SQLite file path, or ":memory:" for tests */
