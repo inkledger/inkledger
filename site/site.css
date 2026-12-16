@@ -23,8 +23,8 @@
   .site h3 { @apply mt-8 mb-2 font-display text-body font-semibold; }
   .site p, .site li { @apply text-body; }
   .lead { @apply text-body text-muted-foreground max-w-prose; }
-  .overline { @apply mt-12 text-overline uppercase text-muted-foreground; }
-  .overline + h1 { @apply mt-2; }
+  .eyebrow { @apply mt-12 text-overline uppercase text-muted-foreground; }
+  .eyebrow + h1 { @apply mt-2; }
   .note { @apply mt-3 text-caption text-muted-foreground; }
   .more { @apply mt-6; }
 
@@ -58,7 +58,8 @@
 
   .doc { @apply mt-6 [overflow-wrap:anywhere]; }
   .doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc .doc-table, .doc .doc-panel { @apply my-4; }
-  .doc code { @apply rounded-sm bg-muted px-1 text-body-sm; }
+  /* No monospace (design system): code reads in the UI face, on a quiet fill. */
+  .doc code { @apply rounded-sm bg-muted px-1 font-sans text-body-sm; }
   .doc pre { @apply overflow-x-auto rounded-lg border bg-muted p-4; }
   .doc pre code { @apply bg-transparent p-0; }
   .doc blockquote, .doc .doc-panel { @apply border-l-2 pl-4 text-muted-foreground; }

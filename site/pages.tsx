@@ -32,7 +32,7 @@ export const home: Page = {
     <>
       <section className="hero">
         <div className="site-row narrow">
-          <p className="overline">Self-hosted · open source · MIT</p>
+          <p className="eyebrow">Self-hosted · open source · MIT</p>
           <h1>Your time, from every tracker, in one ledger you host yourself.</h1>
           <p className="lead">
             inkledger keeps your issues from Jira, GitHub and GitLab in one place, runs your timers, shows the holes in your working day and fills them in seconds. Where the
@@ -128,7 +128,7 @@ export const claude: Page = {
   description: "Link Claude Code to your inkledger server: it reads your issues, keeps the plans it makes for them, and writes on your tracker only after you approve.",
   body: (
     <section className="site-row narrow">
-      <p className="overline">inkledger + Claude Code</p>
+      <p className="eyebrow">inkledger + Claude Code</p>
       <h1>Your coding agent, on your issues, with your approval.</h1>
       <p className="lead">
         The inkledger desktop app (macOS and Windows) links Claude Code to your server with a key kept in the system's credential store, and only the scopes you choose. The{" "}
