@@ -5,7 +5,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootstrapUrl, releaseAssets, releaseDownloadBase } from "@contracts/version";
 import { collect, release } from "../scripts/updater-manifest.mjs";
-import { PUBKEY_PLACEHOLDER, releaseProblems } from "../scripts/check-release.mjs";
+import { PUBKEY_PLACEHOLDER, isMinisignPubkey, jobNeeds, orderProblems, releaseProblems } from "../scripts/check-release.mjs";
+
+/** A public key shaped as `tauri signer generate` prints it (not a real one). */
+const PUBKEY = Buffer.from(`untrusted comment: minisign public key: 0101010101010101\n${Buffer.concat([Buffer.from("Ed"), Buffer.alloc(40, 1)]).toString("base64")}\n`).toString("base64");
+const ORDERED = "jobs:\n  desktop:\n    runs-on: x\n  android:\n    runs-on: x\n  release:\n    needs: [e2e, desktop, android]\n  image:\n    needs: [docker, release]\n  deploy:\n    needs: [release, image]\n";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -88,12 +92,14 @@ describe("the release's files", () => {
 
 describe("the release check", () => {
   /** A copy of the files the check reads, changed by `edit`. */
-  function repo(edit: { pkg?: object; cargo?: string; pubkey?: string } = {}): string {
+  function repo(edit: { pkg?: object; cargo?: string; pubkey?: string; workflow?: string } = {}): string {
     const dir = tmp();
     fs.mkdirSync(path.join(dir, "src-tauri"));
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "0.3.1", inkledger: { minClient: { desktop: "0.3.0", android: "0.3.1" } }, ...edit.pkg }));
     fs.writeFileSync(path.join(dir, "src-tauri/Cargo.toml"), `[package]\nname = "inkledger"\nversion = "${edit.cargo ?? "0.3.1"}"\n`);
-    fs.writeFileSync(path.join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey: edit.pubkey ?? "dW50cnVzdGVkIGNvbW1lbnQ6", requireSignedVersion: true } } }));
+    fs.writeFileSync(path.join(dir, "src-tauri/tauri.conf.json"), JSON.stringify({ plugins: { updater: { pubkey: edit.pubkey ?? PUBKEY, requireSignedVersion: true } } }));
+    fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `name: CI\n${edit.workflow ?? ORDERED}`);
     return dir;
   }
 
@@ -106,8 +112,22 @@ describe("the release check", () => {
     expect(releaseProblems(repo({ pkg: { inkledger: { minClient: { desktop: "0.4.0", android: "0.3.1" } } } }), "v0.3.1").join()).toMatch(/above/);
     expect(releaseProblems(repo({ pkg: { inkledger: { minClient: { desktop: "latest", android: "0.3.1" } } } }), "v0.3.1").join()).toMatch(/x\.y\.z/);
   });
-  it("the updater's placeholder key never reaches a release", () => {
+  it("the updater's placeholder key never reaches a release, nor anything but a minisign public key", () => {
     expect(releaseProblems(repo({ pubkey: PUBKEY_PLACEHOLDER }), "v0.3.1").join()).toMatch(/placeholder/);
+    expect(isMinisignPubkey(PUBKEY)).toBe(true);
+    for (const bad of ["dW50cnVzdGVkIGNvbW1lbnQ6", "not base64!", Buffer.from("untrusted comment: x\nAAAA\n").toString("base64")]) {
+      expect(isMinisignPubkey(bad), bad).toBe(false);
+      expect(releaseProblems(repo({ pubkey: bad }), "v0.3.1").join()).toMatch(/minisign/);
+    }
+  });
+
+  it("the image that says it is released waits for the release, the release for every app", () => {
+    expect(orderProblems(jobNeeds(ORDERED))).toEqual([]);
+    const early = ORDERED.replace("needs: [docker, release]", "needs: [docker]").replace("needs: [e2e, desktop, android]", "needs: [e2e, desktop, image]");
+    expect(orderProblems(jobNeeds(early))).toEqual(["release must wait for android", "image must wait for release (it is published as released)", "release must not wait for image (it would publish the image first)"]);
+    // This repository's workflow.
+    const ci = fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
+    expect(orderProblems(jobNeeds(ci))).toEqual([]);
   });
   it("this repository's own files agree with its package.json (apart from the key, made before the tag)", () => {
     const root = path.join(import.meta.dirname, "..");

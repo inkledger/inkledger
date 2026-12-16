@@ -185,8 +185,9 @@ jobs:
 
   image:
     if: startsWith(github.ref, 'refs/tags/v')
-    # Published only after the browser tests and the advisory check pass, not just the build.
-    needs: [docker, e2e, audit]
+    # Published only after the browser tests and the advisory check pass, not just the build, and after
+    # the GitHub Release: this image says it is released (INKLEDGER_RELEASED), so its apps' files must exist.
+    needs: [docker, e2e, audit, release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -320,9 +321,10 @@ jobs:
           test -n "$ANDROID_KEYSTORE_BASE64" || { echo "ANDROID_KEYSTORE_BASE64 is not set"; exit 1; }
           export NDK_HOME="$ANDROID_HOME/ndk/30.0.15729638"
           export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
+          # The keystore leaves the runner however the build ends.
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_PATH"
           pnpm tauri android build --apk --target aarch64
-          rm -f "$ANDROID_KEYSTORE_PATH"
       - name: Check the APK's signing certificate
         # The release key's SHA-256 fingerprint (vars.ANDROID_CERT_SHA256): a debug-signed or foreign APK fails here.
         env:
@@ -355,7 +357,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [e2e, image, desktop, android, audit]
+    needs: [e2e, desktop, android, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write

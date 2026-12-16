@@ -11,6 +11,49 @@ import { compareVersions, parseVersion } from "../contracts/version.ts";
 /** The placeholder tauri.conf.json carries until the updater key is made (docs/native.md "Release keys"). */
 export const PUBKEY_PLACEHOLDER = "REPLACE_BEFORE_TAG_WITH_THE_UPDATER_PUBLIC_KEY";
 
+/**
+ * Whether `pubkey` is what `tauri signer generate` prints: base64 of a minisign public key file
+ * ("untrusted comment: …" then the key: base64 of "Ed", an 8-byte key id and a 32-byte Ed25519 key).
+ */
+export function isMinisignPubkey(pubkey) {
+  if (typeof pubkey !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(pubkey)) return false;
+  const lines = Buffer.from(pubkey, "base64").toString("utf8").split("\n");
+  if (!lines[0]?.startsWith("untrusted comment:") || !/^[A-Za-z0-9+/]+={0,2}$/.test(lines[1]?.trim() ?? "")) return false;
+  const key = Buffer.from(lines[1].trim(), "base64");
+  return key.length === 42 && key.subarray(0, 2).toString("latin1") === "Ed";
+}
+
+/**
+ * The tag's jobs in the order that keeps a "released" server from pointing at missing files: the
+ * GitHub Release (every app's files) before the image that says it is released, and that image
+ * before the deployment. `needs` maps each job to the jobs it waits for.
+ */
+export function orderProblems(needs) {
+  const problems = [];
+  const waits = (job, on) => (needs[job] ?? []).includes(on);
+  for (const app of ["desktop", "android"]) if (!waits("release", app)) problems.push(`release must wait for ${app}`);
+  if (!waits("image", "release")) problems.push("image must wait for release (it is published as released)");
+  if (!waits("deploy", "image")) problems.push("deploy must wait for image");
+  if (waits("release", "image")) problems.push("release must not wait for image (it would publish the image first)");
+  return problems;
+}
+
+/** Each job's `needs` in a workflow file (a list or a single name), read without a YAML parser. */
+export function jobNeeds(workflow) {
+  const start = /^jobs:\s*$/m.exec(workflow);
+  if (!start) return {};
+  const jobs = workflow.slice(start.index);
+  const needs = {};
+  let job = null;
+  for (const line of jobs.split("\n")) {
+    const name = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)?.[1];
+    if (name) job = name;
+    const list = /^ {4}needs:\s*(.+)$/.exec(line)?.[1];
+    if (job && list) needs[job] = list.replace(/[[\]]/g, "").split(",").map(s => s.trim()).filter(Boolean);
+  }
+  return needs;
+}
+
 /** What is wrong for releasing `tag` from the files under `root`; empty when nothing. */
 export function releaseProblems(root, tag) {
   const read = p => readFileSync(join(root, p), "utf8");
@@ -34,6 +77,8 @@ export function releaseProblems(root, tag) {
   }
   const updater = JSON.parse(read("src-tauri/tauri.conf.json")).plugins?.updater;
   if (!updater?.pubkey || updater.pubkey === PUBKEY_PLACEHOLDER) problems.push("src-tauri/tauri.conf.json plugins.updater.pubkey is still the placeholder");
+  else if (!isMinisignPubkey(updater.pubkey)) problems.push("src-tauri/tauri.conf.json plugins.updater.pubkey is not a minisign public key (pnpm tauri signer generate)");
+  problems.push(...orderProblems(jobNeeds(read(".github/workflows/ci.yml"))).map(p => `ci.yml: ${p}`));
   if (updater?.requireSignedVersion !== true) problems.push("src-tauri/tauri.conf.json plugins.updater.requireSignedVersion must be true");
   return problems;
 }
