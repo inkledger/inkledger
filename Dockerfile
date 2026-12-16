@@ -36,7 +36,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=2s -
   CMD node -e "fetch('http://127.0.0.1:'+process.env.AI_RUNNER_PORT+'/health',{headers:{authorization:'Bearer '+process.env.AI_RUNNER_TOKEN}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 CMD ["node", "dist/ai-runner.js"]
 
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5
+FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS app
 LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
       org.opencontainers.image.description="inkledger — your time, from every tracker" \
       org.opencontainers.image.licenses="MIT"
@@ -60,3 +60,22 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://127.0.0.1:${PORT}/api/health || exit 1
 CMD ["node", "dist/boot.js"]
+
+# The demo image (ghcr.io/inkledger/inkledger-demo, GitHub Codespaces: .devcontainer/): the app,
+# never writing to a tracker, nothing fetched from outside, and the fictional company seeded into a
+# brand-new database (api/demo/seed.ts refuses one in use). It trusts its proxy's X-Forwarded-Host
+# (Codespaces' forwarded port); the app's own image never does.
+FROM app AS demo
+LABEL org.opencontainers.image.description="inkledger demo — fictional data, never writes to a tracker"
+ENV PROVIDERS_READ_ONLY=1 \
+    STORE_URL=off \
+    WEATHER=off \
+    SYNC_INTERVAL_MIN=0 \
+    TRUST_FORWARDED_HOST=1 \
+    ALLOWED_HOSTS=* \
+    DEMO_PASSWORD=inkledger-demo
+COPY --chown=node:node scripts/demo-entry.sh ./demo-entry.sh
+CMD ["sh", "demo-entry.sh"]
+
+# The app's image stays the default target (docker build . / docker compose build).
+FROM app
