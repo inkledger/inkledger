@@ -254,6 +254,8 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
       "INSERT INTO users (id, username, password_hash, role, email, display_name, created_at) VALUES (1,?,?,?,?,?,?)",
       "mrossi", null, "admin", "mrossi", "Mario Rossi", now,
     );
+    // A new server starts with the AI off (ensureAdmin); here an admin has turned it on, through the real setting.
+    await db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.enabled', 'true', ?) ON CONFLICT (key) DO UPDATE SET value = 'true'", now);
     // His Jira (connection 1): what his issues below live on.
     await db.q(
       "INSERT INTO connections (id, user_id, type, base_url, remote_account_id, display_name, options, encrypted_secret, created_at) VALUES (1, 1, 'jira', ?, 'mrossi', 'Mario Rossi', ?, ?, ?)",
