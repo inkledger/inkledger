@@ -294,6 +294,7 @@ export const server: Shape<typeof en> = {
     noBackupKey: "BACKUP_KEY non è impostata sul server: le copie fuori sede sono cifrate con essa, non è stato caricato nulla.",
     resticMissing: "restic richiede RESTIC_REPOSITORY e RESTIC_PASSWORD nell'ambiente del server.",
     offsiteOff: "Le copie fuori sede non sono configurate.",
+    clusterRestore: "Questo server gira in cluster: il ripristino si fa con `scripts/docker-update.mjs --restore` con tutto lo stack fermo.",
     offsiteNotFound: "Nessuna copia fuori sede di {name}.",
     noBackupYet: "Non c'è ancora nessun backup.",
     copyWrongKey: "Questa copia è stata cifrata con una chiave che non è né BACKUP_KEY né BACKUP_KEY_OLD.",
