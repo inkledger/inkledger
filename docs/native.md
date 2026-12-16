@@ -285,7 +285,12 @@ user's issues on that server and, when the user allows it, write their plans and
   `openssl` with `extendedKeyUsage=codeSigning` imported with `security import ... -T /usr/bin/codesign`
   and trusted with `security add-trusted-cert -p codeSign`), then build with
   `APPLE_SIGNING_IDENTITY="<its name>" pnpm dist --mac`. Tauri signs the .app and the .dmg with it;
-  it is not notarized, so the first launch still asks once.
+  it is not notarized, so the first launch still asks once. `pnpm dist --mac` uses the identity
+  named "inkledger local signing" when `APPLE_SIGNING_IDENTITY` is not set, stops when the Keychain
+  has neither, and checks that the .app carries that signature and the app's identifier. CI signs
+  with the same identity, exported as a .p12, so local builds, CI builds and updates share one
+  designated requirement. `--unsigned-mac` builds with an ad-hoc signature anyway: the Keychain
+  then asks again after every update.
 
 ### Windows (local cross-build)
 

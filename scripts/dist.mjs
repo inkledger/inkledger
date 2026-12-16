@@ -6,9 +6,14 @@
 //   pnpm dist --mac       macOS only
 //   pnpm dist --android   Android only (built and published by native-publish)
 //   --allow-dirty         build from uncommitted changes (marked so in the manifest)
+//   --unsigned-mac        build the .app with an ad-hoc signature (the Keychain then asks again after every update)
 //
-// Unsigned: macOS asks to confirm the first launch (right click → Open), the
-// APK is signed with the debug key. The version is package.json's (tauri.conf.json reads it).
+// macOS is signed with the code-signing identity APPLE_SIGNING_IDENTITY names, else the local
+// self-signed one (MAC_IDENTITY, docs/native.md §2), the same one CI signs with: every build then
+// has one designated requirement (identifier + certificate), so the Keychain keeps letting the app
+// read its agent keys across updates. No identity found: the build stops, unless --unsigned-mac.
+// The APK is signed with the debug key locally (CI signs with the release key). The version is
+// package.json's (tauri.conf.json reads it).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -21,6 +26,9 @@ const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).ver
 const OUT = join(ROOT, "release", version);
 const TARGET = "aarch64-apple-darwin";
 const BUNDLE = join(ROOT, "src-tauri/target", TARGET, "release/bundle");
+/** The self-signed code-signing identity in the login Keychain (docs/native.md §2). */
+const MAC_IDENTITY = "inkledger local signing";
+const BUNDLE_ID = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json"), "utf8")).identifier;
 
 function run(cmd, argv, opts = {}) {
   console.log(`$ ${cmd} ${argv.join(" ")}`);
@@ -55,17 +63,52 @@ mkdirSync(OUT, { recursive: true });
 const artifacts = [];
 const builds = {};
 
+/** The identity to sign macOS with, checked in the Keychain; null with --unsigned-mac. */
+function macIdentity() {
+  if (args.has("--unsigned-mac")) {
+    console.log("! --unsigned-mac: ad-hoc signature, the Keychain will ask again after every update");
+    return null;
+  }
+  const name = process.env.APPLE_SIGNING_IDENTITY?.trim() || MAC_IDENTITY;
+  // Without -v: a self-signed certificate is not "valid" for Apple's policy but signs fine.
+  const listed = spawnSync("security", ["find-identity", "-p", "codesigning"], { encoding: "utf8" }).stdout ?? "";
+  if (!listed.includes(`"${name}"`)) {
+    throw new Error(
+      `dist: no code-signing identity "${name}" in the Keychain (security find-identity -p codesigning). ` +
+        "Create it as in docs/native.md §2, set APPLE_SIGNING_IDENTITY, or pass --unsigned-mac.",
+    );
+  }
+  return name;
+}
+
+/** The built .app carries the identity's signature and the app's identifier, never an ad-hoc one. */
+function checkMacSignature(app, identity) {
+  if (identity === null) return;
+  const r = spawnSync("codesign", ["-dv", "--verbose=2", app], { encoding: "utf8" });
+  const info = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+  const identifier = /^Identifier=(.+)$/m.exec(info)?.[1];
+  const adhoc = /^Signature=adhoc$/m.test(info);
+  const authority = /^Authority=(.+)$/m.exec(info)?.[1];
+  if (identifier !== BUNDLE_ID) throw new Error(`dist: the .app's identifier is "${identifier}", not "${BUNDLE_ID}"`);
+  if (adhoc || authority !== identity) throw new Error(`dist: the .app is not signed by "${identity}" (${adhoc ? "ad-hoc" : `authority ${authority}`})`);
+  must(run("codesign", ["--verify", "--deep", "--strict", app]), "codesign --verify");
+}
+
 if (both || args.has("--mac")) {
+  const identity = macIdentity();
   // A bundle left from an earlier build must never be packed as this one's.
   const app = join(BUNDLE, "macos/inkledger.app");
   rmSync(app, { recursive: true, force: true });
   rmSync(join(BUNDLE, "dmg"), { recursive: true, force: true });
   let ok = true;
   builds.mac = timed(() => {
-    ok = run("pnpm", ["tauri", "build", "--target", TARGET, "--bundles", "app,dmg"]);
+    ok = run("pnpm", ["tauri", "build", "--target", TARGET, "--bundles", "app,dmg"], {
+      env: identity ? { ...process.env, APPLE_SIGNING_IDENTITY: identity } : process.env,
+    });
   });
   // Failed before the .app was made: the build failed (only the .dmg step may fail on its own).
   must(existsSync(app), "macOS build (no .app)");
+  checkMacSignature(app, identity);
   // The .dmg step drives Finder (create-dmg): headless or denied, it fails while the
   // .app is fine. A plain compressed image of the .app is the fallback.
   let dmg = ok ? newest(join(BUNDLE, "dmg"), ".dmg") : undefined;
