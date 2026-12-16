@@ -21,6 +21,9 @@ import { featureOf, resultSchemaFor } from "./schema";
 import { chatTurnInput } from "./chatTurn";
 import { releaseReservation, runOnRunner } from "./serverRun";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { runningHere, stopRunning } from "./inflight";
+import { env } from "../../lib/env";
+import { listen, notify, onReconnect } from "../../lib/pgListen";
 
 /** How long a claim holds before another may take the run. */
 const LEASE_MS = 15 * 60_000;
@@ -54,6 +57,9 @@ export async function claimNext(now: number): Promise<AiAnalysis | null> {
         startedAt: new Date(now),
         leaseUntil: new Date(now + LEASE_MS),
         nextAttemptAt: null,
+        // A new claim starts from nothing: an earlier claim's steps are not this one's.
+        progress: null,
+        progressAt: null,
       })
       .where(eq(aiAnalyses.id, pick.id))
       .returning();
@@ -208,8 +214,11 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
   if (done) await tellViewers(done);
 }
 
-/** Every claimable run, one after the other, until none is left (tests; the worker's loop). Returns how many ran. */
-export async function drainPlanning(o: { now?: Clock; signal?: AbortSignal } = {}): Promise<number> {
+/**
+ * Every claimable run, one after the other, until none is left (tests; the worker's loop). Returns how many ran.
+ * `held` keeps the claims under way (id → generation): one cut by `signal` stays there, for its stop to requeue.
+ */
+export async function drainPlanning(o: { now?: Clock; signal?: AbortSignal; held?: Map<number, number> } = {}): Promise<number> {
   const now = o.now ?? Date.now;
   let ran = 0;
   for (;;) {
@@ -217,6 +226,7 @@ export async function drainPlanning(o: { now?: Clock; signal?: AbortSignal } = {
     const run = await claimNext(now());
     if (!run) return ran;
     ran++;
+    o.held?.set(run.id, run.generation);
     await tellViewers(run);
     try {
       await runClaimed(run, { now, signal: o.signal });
@@ -224,37 +234,63 @@ export async function drainPlanning(o: { now?: Clock; signal?: AbortSignal } = {
       console.warn(`[ai] run ${run.id} failed: ${e instanceof Error ? e.message : String(e)}`);
       await retryOrFail(run, "unreachable", now());
     }
+    if (!o.signal?.aborted) o.held?.delete(run.id);
   }
 }
 
-/** Runs left running by a stop or a crash: waiting again, or failed once out of tries. */
-export async function requeueInterrupted(now = Date.now()): Promise<number> {
+/**
+ * Runs left running by a crash (their claim ran out: no one renews a server run's lease, so one
+ * still within it is alive on some worker, maybe another one during a deploy) and the claims
+ * `held` here that a stop cut: waiting again, or failed once out of tries.
+ */
+export async function requeueInterrupted(now = Date.now(), o: { held?: ReadonlyMap<number, number> } = {}): Promise<number> {
   const db = getDb();
-  const stuck = await db.select().from(aiAnalyses).where(and(eq(aiAnalyses.status, "running"), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
+  const running = await db.select().from(aiAnalyses).where(and(eq(aiAnalyses.status, "running"), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
+  const stuck = running.filter((run) => run.leaseUntil === null || run.leaseUntil.getTime() < now || o.held?.get(run.id) === run.generation);
   for (const run of stuck) {
     // Units a crashed run still held against the organisation's caps are given back first.
     await releaseReservation(run.id, null);
-    if (run.attempts >= MAX_ATTEMPTS) await finish(run, "failed", "interrupted", { now });
-    else await db.update(aiAnalyses).set({ status: "queued", errorCode: "interrupted", leaseUntil: null }).where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.status, "running")));
+    if (run.attempts >= MAX_ATTEMPTS) await finish(run, "failed", "interrupted", { now, generation: run.generation });
+    else {
+      const [back] = await db
+        .update(aiAnalyses)
+        .set({ status: "queued", errorCode: "interrupted", leaseUntil: null })
+        .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
+        .returning();
+      if (back) await tellViewers(back);
+    }
   }
   return stuck.length;
 }
 
-type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock };
+type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock; held: Map<number, number> };
 let worker: Worker | null = null;
 
-/** When the earliest retry is due, wake then (one timer, not polling). */
+/**
+ * When the earliest retry is due, or the earliest claim of a run under way runs out (its worker may
+ * have died: it is taken back then), wake then (one timer, not polling).
+ */
 async function wakeForRetries(w: Worker): Promise<void> {
-  const [next] = await getDb()
-    .select({ at: aiAnalyses.nextAttemptAt })
-    .from(aiAnalyses)
-    .where(and(eq(aiAnalyses.status, "queued"), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES]), sql`${aiAnalyses.nextAttemptAt} IS NOT NULL`))
-    .orderBy(asc(aiAnalyses.nextAttemptAt))
-    .limit(1);
+  const server = inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES]);
+  const [[retry], [lease]] = await Promise.all([
+    getDb()
+      .select({ at: aiAnalyses.nextAttemptAt })
+      .from(aiAnalyses)
+      .where(and(eq(aiAnalyses.status, "queued"), server, sql`${aiAnalyses.nextAttemptAt} IS NOT NULL`))
+      .orderBy(asc(aiAnalyses.nextAttemptAt))
+      .limit(1),
+    getDb()
+      .select({ at: aiAnalyses.leaseUntil })
+      .from(aiAnalyses)
+      .where(and(eq(aiAnalyses.status, "running"), server, sql`${aiAnalyses.leaseUntil} IS NOT NULL`))
+      .orderBy(asc(aiAnalyses.leaseUntil))
+      .limit(1),
+  ]);
   if (w.timer) clearTimeout(w.timer);
   w.timer = null;
-  if (!next?.at || w.stop.signal.aborted) return;
-  w.timer = setTimeout(kickPlanning, Math.max(0, next.at.getTime() - w.now()) + 50);
+  const due = [retry?.at, lease?.at].filter((d): d is Date => d instanceof Date).map((d) => d.getTime());
+  if (due.length === 0 || w.stop.signal.aborted) return;
+  w.timer = setTimeout(kickHere, Math.max(0, Math.min(...due) - w.now()) + 50);
   w.timer.unref?.();
 }
 
@@ -263,13 +299,26 @@ async function loop(w: Worker): Promise<void> {
     w.again = false;
     // Paused while the server is in maintenance or AI is switched off: the runs wait.
     if (inMaintenance() || !(await aiEnabled())) return;
-    await drainPlanning({ now: w.now, signal: w.stop.signal });
+    // Claims run out under a worker that died: waiting again before anything is claimed.
+    await requeueInterrupted(w.now());
+    await drainPlanning({ now: w.now, signal: w.stop.signal, held: w.held });
   } while (w.again && !w.stop.signal.aborted);
   await wakeForRetries(w);
 }
 
-/** A run may be waiting: the worker looks (nothing when it isn't started, as in tests). */
+const KICK = "ikl_ai_kick";
+
+/**
+ * A run may be waiting: the worker looks. Here when this process runs the background jobs (nothing
+ * when the worker isn't started, as in tests); told to the worker (ikl_ai_kick) from a web replica.
+ */
 export function kickPlanning(): void {
+  if (!env.runsBackground) return notify(KICK, "");
+  kickHere();
+}
+
+/** The worker of this process looks (nothing when it isn't started). */
+function kickHere(): void {
   const w = worker;
   if (!w || w.stop.signal.aborted) return;
   if (w.busy) {
@@ -286,9 +335,9 @@ export function kickPlanning(): void {
 /** Starts the worker (the boot): runs left running are taken back, then whatever waits runs. */
 export async function startPlanningWorker(o: { now?: Clock } = {}): Promise<void> {
   if (worker) return;
-  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now };
+  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map() };
   await requeueInterrupted(worker.now());
-  kickPlanning();
+  kickHere();
 }
 
 /** Stops the worker (shutdown): the run under way is aborted and waits again; at most `waitMs`. */
@@ -303,5 +352,26 @@ export async function stopPlanningWorker(waitMs = 5_000): Promise<void> {
     await Promise.race([w.busy, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
     clearTimeout(timer);
   }
-  await requeueInterrupted(w.now()).catch(() => undefined);
+  // What this worker had under way waits again now, its claim not yet run out: the next worker takes it at once.
+  await requeueInterrupted(w.now(), { held: w.held }).catch(() => undefined);
+}
+
+/**
+ * The connection telling this process of kicks and cancels came back: some may have been lost. The
+ * worker looks again, and a run under way here that ended meanwhile (cancelled elsewhere) stops.
+ */
+export async function reconcileAfterReconnect(): Promise<void> {
+  kickHere();
+  const ids = runningHere();
+  if (ids.length === 0) return;
+  const still = await getDb().select({ id: aiAnalyses.id }).from(aiAnalyses).where(and(inArray(aiAnalyses.id, ids), eq(aiAnalyses.status, "running")));
+  const alive = new Set(still.map((r) => r.id));
+  stopRunning(ids.filter((id) => !alive.has(id)));
+}
+
+const g = globalThis as { __iklKickListening?: boolean };
+if (!g.__iklKickListening) {
+  g.__iklKickListening = true;
+  listen(KICK, () => kickHere());
+  onReconnect(() => void reconcileAfterReconnect().catch((e: unknown) => console.warn(`[ai] after reconnect: ${String(e)}`)));
 }

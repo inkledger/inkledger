@@ -16,7 +16,7 @@ import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
 import { featureOf, planningResultSchema, PLAYBOOK_VERSION } from "./schema";
 import { stopRunning } from "./inflight";
-import { dropProgress, progressOf } from "./progress";
+import { dropProgress, progressOfRow } from "./progress";
 import { denySnapshot, scopeFor, type Tracker } from "./scopes";
 
 /** An issue as a run is anchored: its tracker and its id there (stable when it moves). */
@@ -240,7 +240,7 @@ export function runView(run: AiAnalysis, names: ReadonlyMap<number, string>): Ai
     createdAt: run.createdAt.getTime(),
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
-    progress: run.status === "running" ? progressOf(run.id) : null,
+    progress: progressOfRow(run),
   };
 }
 

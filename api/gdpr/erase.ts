@@ -10,6 +10,7 @@ import type { getDb } from "../queries/connection";
 import { pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
 import { forgetPerson, parseQuestions } from "../work/questions";
+import { stopRunning } from "../ai/planning/inflight";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
@@ -68,10 +69,13 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   if (!user) throw new Error("gdpr: no such account");
   await tx.update(connections).set({ archivedAt: now }).where(and(eq(connections.userId, userId), isNull(connections.archivedAt)));
   // AI analyses are shared: the person's waiting and running ones stop (no one pays for them now); done ones stay, their requester set null.
-  await tx
+  const stopped = await tx
     .update(aiAnalyses)
     .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: now, leaseUntil: null, nextAttemptAt: null })
-    .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])));
+    .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])))
+    .returning({ id: aiAnalyses.id });
+  // Where one runs (here, or on the worker), it stops spending. Rolled back, the run's claim runs out and it is taken back.
+  stopRunning(stopped.map((r) => r.id));
   // Issue work is shared: the person's plans and resolutions stay for their teammates, without their sessions (the author goes null with the account).
   await tx.update(issueWork).set({ sessionId: null, sessionTitle: null, project: null, sourceId: null }).where(eq(issueWork.authorId, userId));
   // Questions they asked or answered, on anyone's rows, stay with their words but without their id.

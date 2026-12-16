@@ -103,6 +103,8 @@ const HEALTH_TTL_MS = 30_000;
 
 /** Whether the runner answers (asked at most every 30 s): "off" when none is set up. */
 export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "off"> {
+  // Runs go to the runner from the worker only: a web replica has no view of it worth saying.
+  if (!env.runsBackground) return "off";
   const runner = currentRunner();
   if (!runner) return "off";
   if (!health || now - health.at > HEALTH_TTL_MS) health = { at: now, ok: (await runner.health()) !== null };

@@ -257,7 +257,7 @@ describe("how far a desktop's run has got", () => {
       await u.c.aiPlanning.renew({ runId: id, generation: 1 });
       expect(await progress()).toMatchObject({ steps: 7 });
       expect(await completeLocal(user, outcome(id, 1))).toEqual({ accepted: true, status: "done" });
-      expect(progressOf(id)).toBeNull();
+      expect(await progressOf(id)).toBeNull();
       const state = await u.c.aiPlanning.get({ issueKey: "PRJ-90" });
       expect(state.active).toBeNull();
       expect(state.current?.progress).toBeNull();

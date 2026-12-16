@@ -75,6 +75,9 @@ async function claimOne(userId: number, now: number): Promise<AiAnalysis | null>
         startedAt: new Date(now),
         leaseUntil: new Date(now + LOCAL_LEASE_MS),
         nextAttemptAt: null,
+        // A new claim starts from nothing: an earlier claim's steps are not this one's.
+        progress: null,
+        progressAt: null,
       })
       .where(and(eq(aiAnalyses.id, pick.id), claimable(userId, now)))
       .returning();

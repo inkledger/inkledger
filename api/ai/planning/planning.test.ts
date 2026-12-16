@@ -304,6 +304,52 @@ describe("runs asked by hand", () => {
     await requeueInterrupted();
     expect(await runs("PRJ-41")).toMatchObject([{ status: "failed", error_code: "interrupted" }]);
   });
+
+  it("a run whose claim still holds is never taken back (another worker's, during a deploy); one run out is", async () => {
+    const { requeueInterrupted } = await import("./worker");
+    const u = await signedIn("lease@x.it");
+    await plans(u.id, "manual");
+    await issue(u.id, u.conn, "PRJ-42");
+    const { id } = await u.c.aiPlanning.analyse({ issueKey: "PRJ-42" });
+    const now = Date.now();
+    await q("UPDATE ai_analyses SET status = 'running', attempts = 1, generation = 3, lease_until = ? WHERE id = ?", now + 10 * 60_000, id);
+    expect(await requeueInterrupted(now)).toBe(0);
+    expect(await runs("PRJ-42")).toMatchObject([{ status: "running" }]);
+    expect(await requeueInterrupted(now + 11 * 60_000)).toBe(1);
+    expect(await runs("PRJ-42")).toMatchObject([{ status: "queued", error_code: "interrupted" }]);
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+
+  it("a worker stopped with a run under way gives it back at once: the next worker runs it", async () => {
+    const { drainPlanning, requeueInterrupted, startPlanningWorker, stopPlanningWorker } = await import("./worker");
+    const { simulatorProvider } = await import("../providers/simulator");
+    const u = await signedIn("deploy@x.it");
+    await plans(u.id, "manual");
+    await issue(u.id, u.conn, "PRJ-43");
+    let started: () => void = () => undefined;
+    const asked = new Promise<void>((resolve) => (started = resolve));
+    // The model answers only when stopped: the run is under way when the worker stops.
+    vi.spyOn(simulatorProvider, "chat").mockImplementation(
+      (_schema, _messages, o) =>
+        new Promise((_resolve, reject) => {
+          started();
+          o.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    await u.c.aiPlanning.analyse({ issueKey: "PRJ-43" });
+    await startPlanningWorker();
+    const { kickPlanning } = await import("./worker");
+    kickPlanning();
+    await asked;
+    expect(await runs("PRJ-43")).toMatchObject([{ status: "running" }]);
+    // A second worker starting meanwhile leaves it alone: its claim holds.
+    expect(await requeueInterrupted()).toBe(0);
+    await stopPlanningWorker();
+    expect(await runs("PRJ-43")).toMatchObject([{ status: "queued", error_code: "interrupted" }]);
+    vi.restoreAllMocks();
+    expect(await drainPlanning()).toBe(1);
+    expect(await runs("PRJ-43")).toMatchObject([{ status: "done" }]);
+  });
 });
 
 describe("scopes and housekeeping", () => {
