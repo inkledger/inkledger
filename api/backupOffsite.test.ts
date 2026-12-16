@@ -342,6 +342,28 @@ describe("restore drill", () => {
     expect((await q<{ n: number }>("SELECT count(*)::int AS n FROM users"))[0].n).toBe(usersBefore);
   });
 
+  it("a backup ahead of this build only by compatible migrations passes the drill; a breaking one doesn't", async () => {
+    const { q, newestMigration } = await import("./queries/connection");
+    const { runDrill } = await import("./backupDrill");
+    const ahead = newestMigration() + 1000;
+    // As a canary of the next version leaves the database: a migration this build doesn't know, recorded compatible.
+    await q("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('h', ?)", ahead);
+    await q("INSERT INTO migration_compat (tag, hash, created_at, compatible) VALUES ('9990_next', 'h', ?, true)", ahead);
+    try {
+      writeDump(dumpName("20261123"), await liveDump());
+      const ok = await runDrill({ target: (await pgliteTarget()).target });
+      expect(ok, ok.error ?? "").toMatchObject({ ok: true, migrationHead: ahead });
+      await q("UPDATE migration_compat SET compatible = false WHERE tag = '9990_next'");
+      writeDump(dumpName("20261124"), await liveDump());
+      const newer = await runDrill({ target: (await pgliteTarget()).target });
+      expect(newer.ok).toBe(false);
+      expect(newer.error).toMatch(/newer inkledger/);
+    } finally {
+      await q("DELETE FROM migration_compat WHERE tag = '9990_next'");
+      await q("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = ?", ahead);
+    }
+  });
+
   it("a failed drill is recorded and alerted, and the scratch database still goes", async () => {
     const { q } = await import("./queries/connection");
     const { getServerSetting } = await import("./lib/serverSettings");
