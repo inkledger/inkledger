@@ -4,13 +4,19 @@
 
 ## What the script assumes
 
-It targets the stack in `deploy/staging.yml` (compose project `inkledger`, containers `inkledger` and `inkledger-db`, health check on `http://127.0.0.1:47824/api/health`). A stack with other names or ports needs those constants adapted in the script before use.
+It targets the stack in `deploy/staging.yml` (compose project `inkledger`, containers `inkledger` and `inkledger-db`, health check on `http://127.0.0.1:47824/api/health`) by default, or the cluster behind nginx (`deploy/cluster.yml`, see [Cluster behind nginx](#cluster-behind-nginx)). A stack with other names or ports (a test copy) sets them in the environment.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `INKLEDGER_ENV_FILE` | `.env.inkledger` in the checkout | The stack's environment file; the script refuses to run without it |
 | `INKLEDGER_BACKUP_DIR` | `~/Backups/inkledger` | Where the pre-update dump is written (folder mode 0700, file mode 0600) |
 | `INKLEDGER_RELEASE_IMAGE` | unset | A published image to pull and run instead of building the current checkout |
+| `INKLEDGER_CLUSTER` | unset | `1`: the cluster modes, as `--cluster` (the CI deploy job sets it from `vars.INKLEDGER_CLUSTER`); unset, empty or `0`: the single stack; any other value stops the script |
+| `INKLEDGER_COMPOSE_FILE` | `deploy/staging.yml` (cluster: `deploy/cluster.yml`) | The compose file, relative to the checkout or absolute |
+| `INKLEDGER_PROJECT` | `inkledger` | The compose project (a cluster restore wants it set, or `--yes`) |
+| `WEB_REPLICAS`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_ENV_FILE` | `2`, `443`, `../.env.canary` | The cluster's, read like compose reads them: the shell's, else `deploy/.env` beside the compose file |
+| `INKLEDGER_HEALTH_URL` | `http://127.0.0.1:47824/api/health` | The single stack's health check (the cluster waits on each container's own) |
+| `INKLEDGER_APP_SERVICE`, `INKLEDGER_APP_CONTAINER`, `INKLEDGER_DB_CONTAINER`, `INKLEDGER_RUNNER_CONTAINER` | `inkledger`, `inkledger`, `inkledger-db`, `inkledger-ai-runner` | The single stack's service and container names |
 
 ## Options
 
@@ -19,7 +25,12 @@ It targets the stack in `deploy/staging.yml` (compose project `inkledger`, conta
 | `pnpm docker:update --dry-run` | Prints every step and changes nothing |
 | `pnpm docker:update` | Backup, build (or pull), swap, health gate, rollback if needed, prune |
 | `pnpm docker:update --no-backup` | Skips the dump. A failed update that already migrated the database then cannot be rolled back automatically (see below) |
-| `pnpm docker:update --rehearse-rollback` | Runs the full update, then rolls back as if the health check had failed, even if it passed |
+| `pnpm docker:update --rehearse-rollback` | Runs the full update, then rolls back as if the health check had failed, even if it passed (with `--cluster` too) |
+| `pnpm docker:update --cluster` | The cluster's update: blue/green, or a full stop for breaking migrations |
+| `pnpm docker:update --cluster --canary <sha>` / `--canary off` | That commit of `main` as the canary / the canary off |
+| `pnpm docker:update --cluster --restore <dump> [--yes]` | Every app process stopped, a safety dump, the dump restored, the processes started again |
+
+An unknown argument stops the script before anything changes: a mistyped mode never falls back to the single stack's update. `--canary` and `--restore` need cluster mode (`--cluster` or `INKLEDGER_CLUSTER=1`); the single update refuses a project where a cluster worker exists.
 
 ## Before the update
 
@@ -67,3 +78,42 @@ Run `pnpm docker:update --rehearse-rollback` on a staging copy before relying on
 2. `docker logs --tail 100 inkledger`: no errors at start.
 3. `docker exec inkledger node dist/cli.js keys-status`: the same counts as before the update.
 4. Keep the pre-update dump until the next successful update; copy it off the host if it is the only backup.
+
+## Cluster behind nginx
+
+With `deploy/cluster.yml` ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)) the script finds containers by compose service (`docker compose ps -q <service>`: the web services have replicas, nothing has a fixed name) and waits on each container's own health check (`WEB_REPLICAS` of them for a colour). Logs: `docker compose -p inkledger -f deploy/cluster.yml logs <service>`.
+
+- **0.3.1 or later only.** The script refuses an image without the `io.inkledger.roles` label (older versions run every job in each replica).
+- **One run at a time.** A lock file in `INKLEDGER_BACKUP_DIR` (`.docker-update.lock`, with the run's pid) keeps a manual `--canary` or `--restore` from crossing a deploy. A lock left by a run that died is reported with its path: remove it once no run is going on.
+- **One checkout.** nginx reads its configuration from the `deploy/nginx` folder of the checkout compose ran from. Run the script (and any `docker compose` on the stack) from the deploy runner's checkout: each run brings nginx in line with its compose file (recreated when that changed, another checkout's path included) and reloads it.
+- `--dry-run` reads the database (the real path: blue/green or full stop) and changes nothing; it classifies the image as it is now, not the one the run would build.
+
+**Which update.** After building or pulling the new image, the script compares its migrations with the database's. When the running version can live with every pending one (none pending, or each classified compatible) the update is blue/green; otherwise it is a full stop. Until the migration classification lands, any pending migration counts as breaking.
+
+### Blue/green (compatible migrations)
+
+1. Dump of the database (`INKLEDGER_BACKUP_DIR`).
+2. The old worker stops, the new one starts (it applies the migrations) and must be healthy: never two workers at once. Background jobs pause meanwhile (up to about 3 minutes when the new worker is slow to become healthy), and an AI runner's callback in flight is cut: the server tries that run again.
+3. The free colour starts with the new image; every replica must be healthy.
+4. Its assets are copied to nginx's volume beside the build in use (older builds go).
+5. nginx's upstream is rewritten to the new colour, checked (`nginx -t`) and reloaded; a configuration nginx refuses is put back.
+6. The old colour stops. Then the AI runner, as in the single stack.
+
+**Rollback** (a step not healthy, or `--rehearse-rollback`): `:prev` goes back on the worker; when nginx was already switched, the old colour starts again and nginx goes back to it once it is healthy; the new colour stops. If the old colour does not come back healthy, nothing more is changed: the new colour stays up and routed, with the new worker, and the script exits with an error saying so. The routed colour is never stopped. The database is never restored: the previous version runs on the schema ahead of it, which holds only migrations it can live with.
+
+### Full stop (breaking migrations)
+
+1. The canary, both colours and the worker stop **before** the dump: a write made after the dump (an outbox entry sent to a tracker) would be sent again after a restore.
+2. Dump, then the new worker starts and migrates, then the colour in use starts with the new image; nginx points at it. The canary stays off (its build is behind the schema now) and its server leaves nginx.
+
+**Rollback**: when the stop or the dump failed, the database was not touched: `:prev` starts again as it was (worker, the colour, the canary if it ran). Once the new worker may have migrated: everything stops, this run's dump is restored, `:prev` starts on it (worker, then the colour). Without a dump (`--no-backup`) the script leaves everything stopped and says so: restore a dump made before the update with `--cluster --restore`, after `docker tag inkledger:prev inkledger:latest`.
+
+### The canary
+
+`pnpm docker:update --cluster --canary <sha>` needs `INKLEDGER_CANARY_ENV_FILE` (default `.env.canary` in the checkout's root) with the canary's own `PUBLIC_URL=https://<name>:8443`. It fetches `origin/main` and refuses a commit that is not on it, or that does not descend from the commit prod runs (the `io.inkledger.commit` label of the worker's image): the canary writes to the trackers and to production's database, and is never older than prod. It builds that commit's own tree (`git archive` into `docker build`) as `inkledger:canary`, refuses it when it would apply migrations the running version may not live with, dumps the database, swaps the canary alone and adds its server (`:8443`) to nginx. Not healthy: the previous canary image comes back, or the canary stops. Prod is never touched. `--canary off` stops it and takes its server out of nginx.
+
+Turn the canary on only once prod runs 0.3.1 or later: older versions don't know which migrations are compatible. It has its own session cookie (`ikl_session_8443`): people sign in to it separately.
+
+### Restore
+
+`INKLEDGER_PROJECT=inkledger pnpm docker:update --cluster --restore <dump>` (or `--yes` in place of the project: a test copy never restores into prod by default) first checks the dump (`pg_restore -l`), then stops every running app process (worker, web, canary, runner; nginx and the database stay), dumps the database as it is (unless `--no-backup`: a wrong dump restored can be undone), restores the dump, then starts the same processes again, the worker first. With nothing running (a stack stopped by hand) it starts the worker and the colour nginx names. Restoring from Settings is refused in the cluster: this is the way.

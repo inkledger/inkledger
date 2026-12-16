@@ -213,8 +213,10 @@ jobs:
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
           # A tag's image: its GitHub Release exists, so the apps may be sent to it (/api/version).
+          # The commit, as a label: the cluster's canary must descend from what prod runs.
           build-args: |
             INKLEDGER_RELEASED=1
+            INKLEDGER_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       # The AI runner, from the same build stage (docs/self-hosting.md, "AI runner").
@@ -398,13 +400,20 @@ jobs:
       # Used only where the AI runner is set up (its env file exists on the host).
       INKLEDGER_RELEASE_RUNNER_IMAGE: ghcr.io/${{ github.repository }}-ai-runner@${{ needs.image.outputs.runner-digest }}
       GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+      # The cluster behind nginx (deploy/cluster.yml, blue/green) when the variable is 1; else the single stack.
+      INKLEDGER_CLUSTER: ${{ vars.INKLEDGER_CLUSTER }}
+      INKLEDGER_COMPOSE_FILE: ${{ vars.INKLEDGER_CLUSTER == '1' && 'deploy/cluster.yml' || '' }}
+      # The company name nginx answers to and the address it listens on: repository variables, never
+      # in the code (actions/checkout cleans untracked files, so not deploy/.env here).
+      INKLEDGER_SERVER_NAME: ${{ vars.INKLEDGER_SERVER_NAME }}
+      INKLEDGER_BIND_IP: ${{ vars.INKLEDGER_BIND_IP }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Check deployment configuration
         # An empty digest would still leave "ghcr.io/…@": the image must be named by its digest.
-        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_RELEASE_RUNNER_IMAGE" in *@sha256:?*) true ;; *) false ;; esac
+        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_RELEASE_RUNNER_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_CLUSTER" in ""|0|1) true ;; *) false ;; esac && { [ "$INKLEDGER_CLUSTER" != 1 ] || { test -f "$INKLEDGER_COMPOSE_FILE" && test -n "$INKLEDGER_SERVER_NAME"; }; }
       - name: Log in to GHCR while the package is private
         id: ghcr
         if: ${{ env.GHCR_READ_TOKEN != '' }}
@@ -417,4 +426,10 @@ jobs:
         run: docker logout ghcr.io || true
       - name: Application logs
         if: failure()
-        run: docker logs --tail 100 inkledger; docker logs --tail 100 inkledger-ai-runner 2>/dev/null || true
+        # The cluster's containers have no fixed names (replicas): its logs by compose service.
+        run: |
+          if [ "$INKLEDGER_CLUSTER" = 1 ]; then
+            docker compose -p inkledger -f "$INKLEDGER_COMPOSE_FILE" --profile blue --profile green --profile canary --profile ai logs --tail 100 inkledger-worker inkledger-web-blue inkledger-web-green nginx ai-runner || true
+          else
+            docker logs --tail 100 inkledger; docker logs --tail 100 inkledger-ai-runner 2>/dev/null || true
+          fi

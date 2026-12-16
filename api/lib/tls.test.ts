@@ -3,7 +3,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { loadTls } from "./tls";
+import { certificateFileEnd, loadTls, watchedCertificateWarning } from "./tls";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -58,5 +58,13 @@ describe("loadTls", () => {
   it("warns near the end, and after it, still serving", () => {
     expect(loadTls(good, new Date(Date.now() + 80 * DAY_MS))).toMatchObject({ on: true, warning: expect.stringContaining("expires in") });
     expect(loadTls(good, new Date(Date.now() + 120 * DAY_MS))).toMatchObject({ on: true, warning: expect.stringContaining("expired on") });
+  });
+
+  it("reads a proxy's certificate file (CERT_WATCH_FILE), and says to reload nginx near its end", () => {
+    const end = certificateFileEnd(path.join(good, "server.crt"));
+    expect(end).toBeInstanceOf(Date);
+    expect(certificateFileEnd(path.join(root, "missing.crt"))).toBeNull();
+    expect(watchedCertificateWarning(end ?? new Date(0), new Date())).toBeNull();
+    expect(watchedCertificateWarning(end ?? new Date(0), new Date(Date.now() + 80 * DAY_MS))).toMatch(/expires in \d+ days: .*reload nginx/);
   });
 });
