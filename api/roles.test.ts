@@ -93,4 +93,33 @@ describe("background jobs by role", () => {
     expect((await q<{ holder: string }>("SELECT holder FROM job_leases"))[0].holder).toBe("intruder");
     await q("DELETE FROM job_leases");
   });
+
+  it("a worker that cannot renew its lease stops its jobs before the lease runs out (never two at once)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { BEAT_MS } = await import("./roles");
+    const { LEASE_MS } = await import("./lib/jobLeases");
+    const { closeDb, resetDbForTests } = await import("./queries/connection");
+    let t = 1_000;
+    const a = counted();
+    const w = await worker("cut-off", a.jobs, () => t);
+    expect(await w.look()).toBe(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await closeDb();
+    try {
+      // Unrenewed for less than a lease minus a beat: the jobs go on.
+      t += BEAT_MS;
+      vi.advanceTimersByTime(BEAT_MS);
+      expect(await w.look()).toBe(true);
+      expect(a.c.live).toBe(1);
+      // Past it: stopped here, before another worker may take the lease (at LEASE_MS).
+      t += LEASE_MS - 2 * BEAT_MS + 1;
+      vi.advanceTimersByTime(BEAT_MS);
+      expect(await w.look()).toBe(false);
+      expect(a.c).toEqual({ starts: 1, stops: 1, live: 0 });
+      await w.stop();
+    } finally {
+      warn.mockRestore();
+      await resetDbForTests();
+    }
+  });
 });
