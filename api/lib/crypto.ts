@@ -2,6 +2,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   hkdfSync,
   randomBytes,
 } from "node:crypto";
@@ -58,6 +59,15 @@ function credentialKeys(): Buffer[] {
   const current = env.credentialsKey ? keyFrom(env.credentialsKey) : key();
   const older = [...(env.credentialsKeyOld ? [keyFrom(env.credentialsKeyOld)] : []), key()];
   return [current, ...older.filter((k) => !k.equals(current))];
+}
+
+/**
+ * Which keys this process seals and signs with, never the keys themselves: an HMAC of a constant
+ * under the sealing key and one under SESSION_SECRET. A canary compares it with the owner's.
+ */
+export function keyFingerprint(): string {
+  const mac = (k: Buffer | string) => createHmac("sha256", k).update("inkledger key fingerprint v1").digest("hex").slice(0, 32);
+  return "v1:" + mac(credentialKeys()[0] ?? key()) + ":" + mac(env.sessionSecret);
 }
 
 // ---------- Bytes sealed for one thing (copies of mails) ----------

@@ -40,4 +40,29 @@ describe("data migrations at start", () => {
 
     await expect(conn.initDb()).rejects.toThrow(/Refusing to run 1 data migration/);
   }, 120_000);
+
+  it("a canary runs no data step and seals nothing again: with one pending it refuses to start", async () => {
+    const conn = await import("./connection");
+    // Imported here: env reads DATABASE_URL, set above, when first imported.
+    const { env } = await import("../lib/env");
+    const saved = { role: env.role, ownsDb: env.ownsDb, isProduction: env.isProduction };
+    try {
+      // The production owner first: it runs the step the dev process above refused to.
+      Object.assign(env, { isProduction: true });
+      await conn.initDb();
+      const [done] = await conn.q<{ value: string }>("SELECT value FROM server_settings WHERE key = 'data-migrations.done'");
+      const ids = JSON.parse(done.value) as string[];
+      await conn.q("UPDATE server_settings SET value = ? WHERE key = 'data-migrations.done'", JSON.stringify(ids.slice(0, -1)));
+      await conn.closeDb();
+      Object.assign(env, { role: "canary", ownsDb: false, isProduction: true });
+      await expect(conn.initDb()).rejects.toThrow(new RegExp("A canary never runs data migrations, and this version's are pending: " + ids.at(-1)));
+      // Nothing ran: the step is still to do.
+      Object.assign(env, saved);
+      await conn.initDb();
+      const [after] = await conn.q<{ value: string }>("SELECT value FROM server_settings WHERE key = 'data-migrations.done'");
+      expect(JSON.parse(after.value)).toEqual(ids);
+    } finally {
+      Object.assign(env, saved);
+    }
+  }, 120_000);
 });

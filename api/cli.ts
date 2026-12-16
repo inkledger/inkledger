@@ -19,11 +19,18 @@
 // Opens an off-site copy (S3) with BACKUP_KEY or BACKUP_KEY_OLD from the environment,
 // writing <out> only once every byte has verified. Needs no database: for a server
 // that can't start (docs/it/runbook-restore.md).
+//   node dist/cli.js migrations-compat [--db]
+// This build's migrations as JSON, each compatible with the version before or breaking
+// (api/queries/migrationCompat.ts); --db adds what DATABASE_URL's database lacks, read only.
 import "./lib/tz";
 import fs from "node:fs";
 import { eq } from "drizzle-orm";
 import { users } from "@db/schema";
-import { closeDb, getDb, initDb } from "./queries/connection";
+import pg from "pg";
+import { closeDb, getDb, initDb, migrationsFolder } from "./queries/connection";
+import { classifyAll, readManifest, readMigrations } from "./queries/migrationCompat";
+import { schemaState } from "./queries/migrationGuard";
+import { env } from "./lib/env";
 import { signOutEverywhere, userByUsername } from "./queries/accounts";
 import { revokeAgentKeysOf } from "./agent/keys";
 import { releaseClosuresFrom } from "./modules/closures";
@@ -31,6 +38,35 @@ import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
 import { keysStatus, resealAll } from "./queries/sealedValues";
 import { decryptToFile } from "./backupCrypto";
+
+/**
+ * This build's migrations with their verdicts (compatible with the version before, or breaking),
+ * as JSON; with --db also where DATABASE_URL's database stands (read only: nothing migrates).
+ */
+async function migrationsCompat(args: string[]) {
+  const folder = migrationsFolder();
+  const migrations = readMigrations(folder);
+  const manifest = readManifest(folder, migrations.map((m) => m.tag));
+  const out: Record<string, unknown> = { migrations: classifyAll(migrations, manifest).map(({ tag, when, hash, compat, reasons }) => ({ tag, when, hash, compat, reasons })) };
+  if (args.includes("--db")) {
+    const client = new pg.Client({ connectionString: env.databaseUrl });
+    await client.connect();
+    try {
+      const state = await schemaState((text, params) => client.query(text, params), migrations, manifest);
+      out.db = {
+        head: state.head,
+        pending: state.pending.map((m) => ({ tag: m.tag, when: m.when, compat: m.compat })),
+        pendingCompatible: state.pending.every((m) => m.compat === "compatible"),
+        ahead: state.ahead,
+        skipped: state.skipped,
+        changed: state.changed,
+      };
+    } finally {
+      await client.end();
+    }
+  }
+  console.log(JSON.stringify(out, null, 2));
+}
 
 async function decryptBackup([from, to]: string[]) {
   if (!from || !to) throw new Error("usage: decrypt-backup <copy.enc> <out>");
@@ -102,13 +138,17 @@ async function reseal(rest: string[]) {
 }
 
 const COMMANDS =
-  "commands: reset-password <username> | closures-from <username|user id> <module> <YYYY-MM-DD> [--already <n>] [--apply] | keys-status | reseal [--apply] | decrypt-backup <copy.enc> <out>";
+  "commands: reset-password <username> | closures-from <username|user id> <module> <YYYY-MM-DD> [--already <n>] [--apply] | keys-status | reseal [--apply] | decrypt-backup <copy.enc> <out> | migrations-compat [--db]";
 
 const [command, ...args] = process.argv.slice(2);
 try {
   // Off-site copies open without a database (a server that can't start).
   if (command === "decrypt-backup") await decryptBackup(args);
+  // Read by docker-update before it swaps anything: no migration may run.
+  else if (command === "migrations-compat") await migrationsCompat(args);
   else {
+    // Sealing again is the owner's: anywhere else it would do nothing, or race the owner.
+    if (command === "reseal" && !env.ownsDb) throw new Error(`reseal runs only where the database is owned (INKLEDGER_ROLE all or worker), not on a ${env.role} process`);
     // Looking at the keys must not change what it looks at: no seal at start for these.
     await initDb({ reseal: command !== "keys-status" && command !== "reseal" });
     if (command === "reset-password") await resetPassword(args[0]);

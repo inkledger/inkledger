@@ -4,23 +4,49 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
-import { guardMigrations, markProductionDb, productionDbOfAnotherProcess, readJournal, type RawQuery } from "./migrationGuard";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { afterAll } from "vitest";
+import { guardMigrations, markProductionDb, productionDbOfAnotherProcess, recordMigrations, type RawQuery } from "./migrationGuard";
+import { readMigrations } from "./migrationCompat";
 import { runDataMigrations } from "./dataMigrations";
 
 const folder = path.resolve(process.cwd(), "drizzle");
-const journal = readJournal(folder);
-const dev = { production: false, allowProductionDb: false };
+const journal = readMigrations(folder);
+// A process that owns its database (INKLEDGER_ROLE all) outside production: a dev server, a test.
+const dev = { production: false, ownsDb: true, canary: false, allowProductionDb: false };
+const prodOwner = { ...dev, production: true };
+const canary = { production: true, ownsDb: false, canary: true, allowProductionDb: false };
+
+const scratch: string[] = [];
+afterAll(() => scratch.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+/** This build's migrations plus later ones (the next version's), in a folder of their own. */
+function nextVersion(...sqls: string[]): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "ikl-next-"));
+  scratch.push(dir);
+  cpSync(folder, dir, { recursive: true });
+  const file = path.join(dir, "meta", "_journal.json");
+  const j = JSON.parse(readFileSync(file, "utf8")) as { entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[] };
+  sqls.forEach((sql, i) => {
+    const tag = String(9990 + i) + "_next";
+    writeFileSync(path.join(dir, tag + ".sql"), sql);
+    j.entries.push({ idx: j.entries.length, version: "7", when: journal.at(-1)!.when + 1000 * (i + 1), tag, breakpoints: true });
+  });
+  writeFileSync(file, JSON.stringify(j));
+  return dir;
+}
 
 async function fresh() {
   const client = new PGlite({ extensions: { pg_trgm } });
   const query: RawQuery = (text, params) => client.query(text, params);
-  return { client, query, up: () => migrate(drizzle(client), { migrationsFolder: folder }) };
+  return { client, query, up: (migrationsFolder = folder) => migrate(drizzle(client), { migrationsFolder }) };
 }
 
 describe("migration guard", () => {
   it("lets any process migrate a fresh database", async () => {
     const { query } = await fresh();
-    await expect(guardMigrations(query, journal, dev)).resolves.toBeUndefined();
+    await expect(guardMigrations(query, journal, dev)).resolves.toBeDefined();
   });
 
   it("refuses to migrate a production database from a dev process", async () => {
@@ -30,8 +56,8 @@ describe("migration guard", () => {
     await markProductionDb(query);
     await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal.at(-1)!.when]);
     await expect(guardMigrations(query, journal, dev)).rejects.toThrow(/production database/);
-    await expect(guardMigrations(query, journal, { ...dev, allowProductionDb: true })).resolves.toBeUndefined();
-    await expect(guardMigrations(query, journal, { ...dev, production: true })).resolves.toBeUndefined();
+    await expect(guardMigrations(query, journal, { ...dev, allowProductionDb: true })).resolves.toBeDefined();
+    await expect(guardMigrations(query, journal, { ...dev, production: true })).resolves.toBeDefined();
   });
 
   it("a production dump restored into another database isn't protected there", async () => {
@@ -43,14 +69,14 @@ describe("migration guard", () => {
       Date.now(),
     ]);
     await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal.at(-1)!.when]);
-    await expect(guardMigrations(query, journal, dev)).resolves.toBeUndefined();
+    await expect(guardMigrations(query, journal, dev)).resolves.toBeDefined();
   });
 
   it("lets a dev process use an up-to-date production database (nothing to apply)", async () => {
     const { query, up } = await fresh();
     await up();
     await markProductionDb(query);
-    await expect(guardMigrations(query, journal, dev)).resolves.toBeUndefined();
+    await expect(guardMigrations(query, journal, dev)).resolves.toBeDefined();
   });
 
   it("a dev process on an up-to-date production database is told it is one (no data step, no reseal)", async () => {
@@ -83,6 +109,84 @@ describe("migration guard", () => {
     // The build's newest migration is older than the one applied: the database is ahead of it.
     const older = journal.map((e) => ({ ...e, when: e.when - 1 }));
     await expect(guardMigrations(query, older, { ...dev, production: true })).rejects.toThrow(/newer than this build/);
+  });
+});
+
+describe("compatible migrations across versions", () => {
+  const compatible = 'CREATE TABLE "next_things" ("id" integer PRIMARY KEY, "user_id" integer REFERENCES "users"("id") ON DELETE cascade);';
+  const breaking = 'ALTER TABLE "settings" DROP COLUMN "agent_activity";';
+
+  it("the registry records what is applied: everything up to its own migration breaking, later ones by their SQL", async () => {
+    const { query, up } = await fresh();
+    const dir = nextVersion(compatible, breaking);
+    await up(dir);
+    await recordMigrations(query, readMigrations(dir));
+    const rows = (await query("select tag, compatible from migration_compat order by created_at")).rows;
+    expect(rows.length).toBe(journal.length + 2);
+    expect(rows.filter((r) => r.compatible).map((r) => r.tag)).toEqual(["9990_next"]);
+    // Recorded once: a second start changes nothing.
+    await recordMigrations(query, readMigrations(dir));
+    expect((await query("select count(*)::int as n from migration_compat")).rows).toEqual([{ n: journal.length + 2 }]);
+  });
+
+  it("a canary applies only compatible migrations", async () => {
+    const { query, up } = await fresh();
+    await up();
+    await markProductionDb(query);
+    const next = readMigrations(nextVersion(compatible));
+    expect((await guardMigrations(query, next, canary)).map((m) => [m.tag, m.compat])).toEqual([["9990_next", "compatible"]]);
+  });
+
+  it("a canary refuses a breaking migration, naming it", async () => {
+    const { query, up } = await fresh();
+    await up();
+    await markProductionDb(query);
+    const next = readMigrations(nextVersion(compatible, breaking));
+    await expect(guardMigrations(query, next, canary)).rejects.toThrow(/canary applies only.*9991_next/);
+  });
+
+  it("an older owner starts on a database ahead of it only by compatible migrations", async () => {
+    const { query, up } = await fresh();
+    const dir = nextVersion(compatible);
+    await up(dir);
+    // Ahead, but nothing says how: refused.
+    await expect(guardMigrations(query, journal, prodOwner)).rejects.toThrow(/newer than this build/);
+    await recordMigrations(query, readMigrations(dir));
+    await expect(guardMigrations(query, journal, prodOwner)).resolves.toEqual([]);
+
+    const worse = await fresh();
+    const worseDir = nextVersion(compatible, breaking);
+    await worse.up(worseDir);
+    await recordMigrations(worse.query, readMigrations(worseDir));
+    await expect(guardMigrations(worse.query, journal, prodOwner)).rejects.toThrow(/newer than this build.*9991_next/);
+  });
+
+  it("a migration from 0.3.1 on applied from another file refuses the start; an older one edited after it shipped doesn't", async () => {
+    const { query, up } = await fresh();
+    const dir = nextVersion(compatible);
+    await up(dir);
+    const next = readMigrations(dir);
+    // 0007, 0010 and 0021 were edited after they shipped: their old hashes are in real databases.
+    await query("update drizzle.__drizzle_migrations set hash = 'shipped-before-an-edit' where created_at = $1", [journal.find((m) => m.tag.startsWith("0007_"))!.when]);
+    await expect(guardMigrations(query, next, dev)).resolves.toEqual([]);
+    await query("update drizzle.__drizzle_migrations set hash = 'edited' where created_at = $1", [next.at(-1)!.when]);
+    await expect(guardMigrations(query, next, dev)).rejects.toThrow(/differ from this build's files: 9990_next/);
+  });
+
+  it("a migration older than the newest applied one, never applied, refuses the start (drizzle would skip it for good)", async () => {
+    const { query, up } = await fresh();
+    await up();
+    await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal.at(-2)!.when]);
+    await expect(guardMigrations(query, journal, dev)).rejects.toThrow(new RegExp("never applied: " + journal.at(-2)!.tag));
+  });
+
+  it("a web replica only reads: it is told what is pending, nothing more", async () => {
+    const { query, up } = await fresh();
+    await up();
+    await markProductionDb(query);
+    const next = readMigrations(nextVersion(breaking));
+    const web = { production: true, ownsDb: false, canary: false, allowProductionDb: false };
+    expect((await guardMigrations(query, next, web)).map((m) => m.tag)).toEqual(["9990_next"]);
   });
 });
 
@@ -175,6 +279,7 @@ describe("legacy Jira connections (0047)", () => {
     await query("insert into connection_sync (connection_id, stream, checkpoint, last_ok_at, last_full_at) values ($1, 'worklogs', '150', 150, null), ($1, 'issues', null, 400, null)", [bobJira]);
     // 0047 again, and what came after it (the migrator runs only what is later than the last applied).
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    await query('DROP TABLE "migration_compat"'); // 0081
     await query('DROP TABLE "status_policies"'); // 0077
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
@@ -220,6 +325,7 @@ describe("migrations over a draft of 0010", () => {
     // As a dev database left by the draft: the column there, the lease table and the final 0010 not.
     const w10 = journal.find(e => e.tag === "0010_write_claims")!.when;
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    await query('DROP TABLE "migration_compat"'); // 0081
     await query('DROP TABLE "status_policies"'); // 0077
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080

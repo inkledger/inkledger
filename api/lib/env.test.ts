@@ -8,7 +8,7 @@ describe("env", () => {
     expect(() => parseRole("leader")).toThrow(/INKLEDGER_ROLE/);
     expect(["all", "web", "worker", "canary"].filter((r) => roleRunsBackground(parseRole(r)))).toEqual(["all", "worker"]);
     expect(env.role).toBe("all");
-    expect(env.ownsDb).toBe(false);
+    expect(env.ownsDb).toBe(true);
   });
 
   it("accepts only positive finite numbers, else the fallback", () => {
