@@ -14,6 +14,15 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// The release key (CI: the ANDROID_* secrets, docs/native.md "Android release key"). In CI it is
+// required: a missing or unreadable keystore fails the build instead of shipping a debug-signed APK.
+// A local build without it signs with the debug key, as before.
+val releaseKeystore = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val inCi = System.getenv("CI")?.isNotBlank() == true
+if (inCi && (releaseKeystore == null || !file(releaseKeystore).isFile)) {
+    throw GradleException("CI builds need the release keystore: ANDROID_KEYSTORE_PATH must name a file")
+}
+
 android {
     compileSdk = 37
     namespace = "io.github.inkledger.app"
@@ -24,6 +33,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,9 +58,9 @@ android {
             }
         }
         getByName("release") {
-            // Sideloaded from the server (/install): the debug key is enough
-            // to install and update; a real release key comes with store builds.
-            signingConfig = signingConfigs.getByName("debug")
+            // The release key when given (CI), else the debug key (local builds: installs and updates
+            // from a link, but an APK signed with the other key can't replace it).
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             optimization {
                enable = true
             }
