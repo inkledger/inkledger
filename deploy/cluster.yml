@@ -135,11 +135,25 @@ services:
   nginx:
     image: nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11
     restart: unless-stopped
-    command: ["sh", "-c", "[ -f /etc/nginx/state/web.conf ] || cp /etc/nginx/inkledger/upstream.conf /etc/nginx/state/web.conf; exec nginx -c /etc/nginx/inkledger/inkledger.conf -g 'daemon off;'"]
+    # The server's name (a host name only: it goes into nginx's configuration) written at each
+    # start: the real servers answer to it alone (deploy/nginx/inkledger.conf).
+    command:
+      - sh
+      - -c
+      - >-
+        case "$$INKLEDGER_SERVER_NAME" in ""|*[!A-Za-z0-9.-]*) echo "INKLEDGER_SERVER_NAME must be a host name" >&2; exit 1 ;; esac;
+        printf 'server_name %s;\n' "$$INKLEDGER_SERVER_NAME" > /etc/nginx/state/server_name.conf;
+        [ -f /etc/nginx/state/web.conf ] || cp /etc/nginx/inkledger/upstream.conf /etc/nginx/state/web.conf;
+        exec nginx -c /etc/nginx/inkledger/inkledger.conf -g 'daemon off;'
+    environment:
+      # The company name of this server (inkledger.example.com in the docs): in deploy/.env or the
+      # shell, never in the repository.
+      INKLEDGER_SERVER_NAME: "${INKLEDGER_SERVER_NAME:?set INKLEDGER_SERVER_NAME (deploy/.env) to the server's company host name}"
+    # Open only on the address the company name resolves to (INKLEDGER_BIND_IP); every address by default.
     ports:
-      - "${INKLEDGER_HTTP_PORT:-80}:80"
-      - "${INKLEDGER_HTTPS_PORT:-443}:443"
-      - "${INKLEDGER_CANARY_PORT:-8443}:8443"
+      - "${INKLEDGER_BIND_IP:-0.0.0.0}:${INKLEDGER_HTTP_PORT:-80}:80"
+      - "${INKLEDGER_BIND_IP:-0.0.0.0}:${INKLEDGER_HTTPS_PORT:-443}:443"
+      - "${INKLEDGER_BIND_IP:-0.0.0.0}:${INKLEDGER_CANARY_PORT:-8443}:8443"
     volumes:
       # A folder, not single files: a checkout that replaces them is seen at the next reload. The
       # folder of the checkout compose ran from: deploy from one checkout (the runner's), and the

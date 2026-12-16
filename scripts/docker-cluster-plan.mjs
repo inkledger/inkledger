@@ -35,6 +35,7 @@ upstream web {
 
 server {
     listen 80;
+    include /etc/nginx/state/server_name.conf;
     return 301 ${https}$request_uri;
 }
 `;

@@ -32,6 +32,8 @@ describe("docker-update --cluster", () => {
     // The plain-HTTP redirect keeps a port other than 443.
     expect(upstreamConf("blue", 443)).toContain("return 301 https://$host$request_uri;");
     expect(upstreamConf("blue", 8444)).toContain("return 301 https://$host:8444$request_uri;");
+    // The redirect answers the server's own name only (the default server drops the others).
+    expect(upstreamConf("blue")).toContain("include /etc/nginx/state/server_name.conf;");
     expect(otherColour("blue")).toBe("green");
     expect(readFileSync(path.resolve(__dirname, "../deploy/nginx/upstream.conf"), "utf8")).toBe(upstreamConf("blue"));
   });
