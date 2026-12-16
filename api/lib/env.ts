@@ -203,6 +203,12 @@ export const env = {
    * overrides; "*" disables. Production defaults to loopback only.
    */
   allowedHosts: parseAllowedHosts(process.env.ALLOWED_HOSTS, isProduction),
+  /**
+   * The same-origin check compares the browser's Origin with X-Forwarded-Host instead of Host
+   * (TRUST_FORWARDED_HOST=1): only behind a proxy that sets it, as GitHub Codespaces does for the
+   * demo image. Off by default.
+   */
+  trustForwardedHost: ["1", "true", "yes"].includes((process.env.TRUST_FORWARDED_HOST ?? "").trim().toLowerCase()),
   /** Published app builds for new devices (APK + manifest.json) */
   downloadsDir: process.env.DOWNLOADS_DIR || path.resolve("data/downloads"),
   /** Installed add-on modules (signed folders); /app/data/modules in Docker */

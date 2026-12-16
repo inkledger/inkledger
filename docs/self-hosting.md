@@ -130,6 +130,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `INSTANCE_KEY_PATH` | `data/instance.key` | This server's own key for module licences (made once; a copied database is not a copied server) |
 | `WEATHER` | `on` | Real weather for modules that ask for it (Open-Meteo); `off` disables it |
 | `ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the server answers to (LAN and Tailscale names are added from the app) |
+| `TRUST_FORWARDED_HOST` | off | `1`: the same-origin check compares the browser's Origin with `X-Forwarded-Host`, for a proxy that rewrites `Host` (GitHub Codespaces; on in the demo image only). Never on a server reached directly |
 | `TLS_DIR` | off (Docker stack: `/app/tls`) | Folder with `server.crt` and `server.key`; set, the server also answers over HTTPS |
 | `HTTPS_PORT` | `3443` | HTTPS port, used only with `TLS_DIR` |
 | `TRUST_PROXY` | off | Client IP from `X-Forwarded-For` behind a TLS proxy: `1` for one on this machine or the private network, or the proxies' addresses |
