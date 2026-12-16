@@ -338,7 +338,7 @@ test("an app without the pill has no minimise button", () =>
     assert.equal(await count(page, "widget_minimize"), 0);
   }));
 
-test("minimised to a pill and back by the user; a new alert brings the whole widget back", () =>
+test("minimised to a pill and back by the user; alerts already known keep the pill", () =>
   withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
     await mockNative(context, PILL_APP);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -365,7 +365,7 @@ test("minimised to a pill and back by the user; a new alert brings the whole wid
     assert.equal(await count(page, "widget_attention"), 1, "the user's restore is no alert");
 
     // Minimised again. A request behind the one in front answered on the app's page (its newest first):
-    // the front is the same, seen already, the pill stays and counts one less.
+    // nothing new in the queue, the pill stays and counts one less.
     await page.getByRole("button", { name: "Minimize the widget" }).click();
     await pill.waitFor();
     const main = await context.newPage();
@@ -376,16 +376,37 @@ test("minimised to a pill and back by the user; a new alert brings the whole wid
     await move.waitFor({ state: "detached" });
     await pill.filter({ hasText: "2 waiting" }).waitFor();
     assert.deepEqual(await minimizeCalls(page), [true, false, true], "still a pill");
-    // The one in front answered there: the next (the quiet timer) is new, and the widget comes back
-    // whole before it comes forward.
+    // The one in front answered there: the next (the quiet timer) was in the queue already, known: the
+    // pill stays (it comes forward, the alert being new in front), counting the one left.
     const comment = main.getByRole("dialog", { name: "Comment on DEMO-101?" });
     await comment.waitFor();
     await comment.getByRole("button", { name: "Reject" }).click();
     await comment.waitFor({ state: "detached" });
     await main.close();
-    await page.getByRole("heading", { name: "Claude Code · docs went quiet on DEMO-103" }).waitFor();
-    await waitFor(async () => (await count(page, "widget_attention")) === 2, "the window asked forward for the new alert");
-    assert.deepEqual(await minimizeCalls(page), [true, false, true, false]);
+    await pill.filter({ hasText: "1 waiting" }).waitFor();
+    await waitFor(async () => (await count(page, "widget_attention")) === 2, "the pill asked forward for the alert now in front");
+    assert.deepEqual(await minimizeCalls(page), [true, false, true], "still a pill");
+  }));
+
+test("a new request arriving behind the one in front brings the whole widget back too", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: async db => { await seedUserTimer(db); await seedWrites(db, 1); } }, async ({ page, context, base }) => {
+    await mockNative(context, PILL_APP);
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await waitFor(async () => (await count(page, "widget_attention")) === 1, "the window asked forward once");
+    await page.getByRole("button", { name: "Minimize the widget" }).click();
+    const pill = page.getByRole("button", { name: /Show the whole widget/ });
+    await pill.waitFor();
+    assert.match((await pill.textContent()) ?? "", /1 waiting/);
+    // The running timer stopped (here, by the API the app's pages use): its time to log is a new
+    // request, newer than the comment, so behind it.
+    const stopped = await page.evaluate(() =>
+      fetch("/api/trpc/timers.stop", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ json: { issueKey: "DEMO-101" } }) }).then(r => r.status));
+    assert.equal(stopped, 200);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "+1 waiting" }).waitFor();
+    await waitFor(async () => (await count(page, "widget_attention")) === 2, "the window asked forward for the request behind");
+    assert.deepEqual(await minimizeCalls(page), [true, false]);
     const order = (await calls(page)).map(([c]) => c).filter(c => c === "widget_minimize" || c === "widget_attention");
     assert.deepEqual(order.slice(-2), ["widget_minimize", "widget_attention"], "restored, then forward");
   }));

@@ -16,7 +16,7 @@ import { lazyPart } from "@/components/app/lazyPart";
 import { surface } from "@/components/app/surface";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, remember, shouldShow, staysMinimized, type QueueMemory } from "@/lib/alertQueue";
+import { alertQueue, answeredHere, emptyMemory, keepRunning, learnAlerts, needsAttention, putOff, remember, shouldShow, staysMinimized, type QueueMemory } from "@/lib/alertQueue";
 import { titleTimer } from "@/lib/timerFocus";
 import {
   isNative,
@@ -46,10 +46,12 @@ const toWindow = (command: () => Promise<void>) => {
 };
 
 /**
- * The alerts this page has had in front (`needsAttention`), for as long as the page lives: a remount of
- * the widget (signed back in, the server back) brings none of them forward again, nor out of the pill.
+ * For as long as the page lives, the alerts it has had in front (`needsAttention`) and every alert it
+ * has had in its queue (`learnAlerts`): a remount of the widget (signed back in, the server back) brings
+ * none of them forward again, nor out of the pill.
  */
 const seenAlerts = new Set<string>();
+const knownAlerts = new Set<string>();
 
 /** The app's window, brought forward (a browser tab: the app in its own tab). */
 const openApp = () => {
@@ -120,19 +122,25 @@ function Widget() {
     };
     void start().catch(() => setCommands(false));
   }, []);
-  // A new alert in front (one this page never had there): the whole widget again, before the window
+  // A new alert (one this page never had, in front or behind): the whole widget again, before the window
   // comes forward below, so a request never waits hidden in the pill.
-  if (pill && commands && loaded && head && !staysMinimized(pill, !seenAlerts.has(head.id))) setPill(false);
+  const ids = queue.map(a => a.id);
+  if (pill && commands && loaded && !staysMinimized(pill, ids, knownAlerts)) setPill(false);
   // The window follows the pill (the user's choice, or a new alert's restore), told only of a change.
   useEffect(() => {
     if (!commands || !pillable || shaped.current === pill) return;
     shaped.current = pill;
     toWindow(() => widgetMinimize(pill));
   }, [commands, pillable, pill]);
-  // A new alert in front: the window comes forward (once per alert, never for one put off coming back).
+  // A new alert in front, or a new one anywhere in the queue: the window comes forward (once per alert,
+  // never for one put off coming back).
+  const idsKey = ids.join("\n");
   useEffect(() => {
-    if (commands && loaded && needsAttention(head?.id, seenAlerts)) toWindow(widgetAttention);
-  }, [commands, loaded, head?.id]);
+    if (!commands || !loaded) return;
+    const ahead = needsAttention(head?.id, seenAlerts);
+    const fresh = learnAlerts(idsKey ? idsKey.split("\n") : [], knownAlerts);
+    if (ahead || fresh) toWindow(widgetAttention);
+  }, [commands, loaded, head?.id, idsKey]);
   // Up while something waits or runs, out of the way otherwise.
   const show = shouldShow(loaded, queue.length, timers);
   useEffect(() => {

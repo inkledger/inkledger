@@ -114,12 +114,22 @@ export function needsAttention(head: string | undefined, seen: Set<string>): boo
 }
 
 /**
- * Whether the widget stays a pill when an alert comes to the front: a new one (`attention`, from
- * `needsAttention`) always restores the full widget, so a request never waits hidden in the pill;
- * one already seen leaves it as the user put it.
+ * Whether the widget stays a pill: any alert in the queue this window has never had (`known`), in
+ * front or behind it, restores the full widget, so a request never waits hidden in the pill; alerts
+ * already known leave it as the user put it. Reads `known` only (see `learnAlerts`).
  */
-export function staysMinimized(minimized: boolean, attention: boolean): boolean {
-  return minimized && !attention;
+export function staysMinimized(minimized: boolean, ids: readonly string[], known: ReadonlySet<string>): boolean {
+  return minimized && ids.every(id => known.has(id));
+}
+
+/**
+ * Whether the queue holds an alert this window has never had (it then comes forward, wherever the
+ * alert sits in the queue); `known` gets every id.
+ */
+export function learnAlerts(ids: readonly string[], known: Set<string>): boolean {
+  const fresh = ids.filter(id => !known.has(id));
+  for (const id of fresh) known.add(id);
+  return fresh.length > 0;
 }
 
 /**

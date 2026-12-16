@@ -135,10 +135,10 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     pill shows the running timer (the user's focus among the running ones) and how many alerts wait.
     It sits at the full frame's top right; dragged, its offset from that corner is remembered (it
     follows the widget when the widget moves) and kept on screen like the frame (`pill_placement`,
-    sized in its screen's logical pixels). A new alert in front restores the full widget before it
-    comes forward (`staysMinimized` in `src/lib/alertQueue.ts`): a request never waits in the
-    pill; alerts already seen leave it as it is. At an app start the alert in front counts as new,
-    as it does for `widget_attention`. The choice is written to the settings at once and kept across
+    sized in its screen's logical pixels). Any new alert, in front or behind it, restores the full
+    widget before it comes forward (`staysMinimized`, `learnAlerts` in `src/lib/alertQueue.ts`): a
+    request never waits in the pill; alerts the page already had leave it as it is. At an app start
+    the alerts waiting count as new, as the alert in front does for `widget_attention`. The choice is written to the settings at once and kept across
     restarts (`widget_status` says it); the window is always created full size and the page
     minimises it before showing it, so a page of an older server never sits in a pill it can't
     leave (a profile switch also returns the window to full size). Hidden when nothing waits or

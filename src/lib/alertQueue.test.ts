@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, quietAlertId, remember, shouldShow, staysMinimized, type QueueMemory } from "./alertQueue";
+import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, quietAlertId, remember, shouldShow, staysMinimized, learnAlerts, type QueueMemory } from "./alertQueue";
 
 const decision = (id: string, kind: string, createdAt: number, state = "open") => ({ id, kind, state, createdAt });
 const agentTimer = (issueKey: string, live: boolean, state = "running") => ({ issueKey, connectionId: 1, state, byAgent: { label: "Claude Code · app", live } });
@@ -99,15 +99,27 @@ describe("the widget's window", () => {
     expect(shouldShow(true, 0, [])).toBe(false);
   });
 
-  it("minimised to a pill, comes back whole for a new alert and stays a pill for one already seen", () => {
-    const seen = new Set<string>(["a"]);
-    // A new head ("b"): restored, whatever the user chose.
-    expect(staysMinimized(true, needsAttention("b", seen))).toBe(false);
-    // "a" put off coming back to the front, or no alert at all: the pill stays.
-    expect(staysMinimized(true, needsAttention("a", seen))).toBe(true);
-    expect(staysMinimized(true, needsAttention(undefined, seen))).toBe(true);
+  it("minimised to a pill, comes back whole for any new alert, in front or behind, and stays a pill for those known", () => {
+    const known = new Set<string>(["a", "b"]);
+    // Known ones in any order (one put off back in front), one answered and gone, none at all: the pill stays.
+    expect(staysMinimized(true, ["b", "a"], known)).toBe(true);
+    expect(staysMinimized(true, ["a"], known)).toBe(true);
+    expect(staysMinimized(true, [], known)).toBe(true);
+    // A new one, in front or behind: restored, whatever the user chose.
+    expect(staysMinimized(true, ["c", "a"], known)).toBe(false);
+    expect(staysMinimized(true, ["a", "b", "c"], known)).toBe(false);
     // Never minimises by itself.
-    expect(staysMinimized(false, false)).toBe(false);
-    expect(staysMinimized(false, true)).toBe(false);
+    expect(staysMinimized(false, ["a"], known)).toBe(false);
+    expect(staysMinimized(false, ["c"], known)).toBe(false);
+  });
+
+  it("learns every alert of the queue once: new ones anywhere ask forward, known ones never again", () => {
+    const known = new Set<string>();
+    expect(learnAlerts([], known)).toBe(false);
+    expect(learnAlerts(["a", "b"], known)).toBe(true);
+    expect(learnAlerts(["b", "a"], known)).toBe(false);
+    expect(learnAlerts(["a", "b", "c"], known)).toBe(true);
+    expect([...known]).toEqual(["a", "b", "c"]);
+    expect(learnAlerts(["c"], known)).toBe(false);
   });
 });
