@@ -92,7 +92,14 @@ export function createPgBus(o: PgBusOptions): Transport {
       c.on("end", () => lost(c, "ended"));
       try {
         await c.connect();
-        for (const ch of new Set(o.channels())) await c.query(`LISTEN ${ch}`);
+        // Channels handled meanwhile (a module imported while connecting) are listened to as well.
+        const listened = new Set<string>();
+        for (let more = [...o.channels()]; more.length > 0; more = [...o.channels()].filter((ch) => !listened.has(ch))) {
+          for (const ch of more) {
+            await c.query(`LISTEN ${ch}`);
+            listened.add(ch);
+          }
+        }
       } catch (e) {
         void c.end().catch(() => undefined);
         if (!closed) warn(`cannot listen: ${e instanceof Error ? e.message : String(e)}`);
@@ -209,7 +216,8 @@ let transport: Transport | null = null;
 const current = (): Transport =>
   (transport ??= viaPostgres()
     ? createPgBus({
-        client: () => new pg.Client({ connectionString: env.databaseUrl }),
+        // Named, so an operator (or scripts/cluster-test.mjs) can tell each process's listening connection.
+        client: () => new pg.Client({ connectionString: env.databaseUrl, application_name: `ikl-listen-${process.pid}` }),
         deliver,
         channels: () => handlers.keys(),
         onReconnect: reconnected,
