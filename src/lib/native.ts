@@ -442,3 +442,37 @@ export function installNativeShell(): void {
 export function busyLabel(n: number): string {
   return n === 0 ? t("settings.permissions.shortcutsActive") : t("settings.permissions.shortcutsBusy", { count: n });
 }
+
+// ---- Updates of the app (src-tauri/src/update.rs) ----
+
+/**
+ * The first app version that updates itself: the release of its server's version, signed, newer
+ * than its own. Older apps have no update command: the page links their installer instead.
+ */
+export const UPDATE_SINCE = "0.3.1";
+
+/** The release update_check found: the app reads the server's version itself, never the page's word. */
+export type NativeUpdate = { version: string; currentVersion: string; notes: string | null };
+
+/** What `update-progress` carries while the update downloads (bytes). */
+export type NativeUpdateProgress = { downloaded: number; total: number | null };
+
+/** Something the restart would cut: a local AI run, the Wi-Fi sharing. */
+export type UpdateBusy = "ai-local" | "lan";
+
+/** The release of the server's version, when it is newer than this app; null when there is none. */
+export async function updateCheck(): Promise<NativeUpdate | null | undefined> {
+  return invokeNative<NativeUpdate | null>("update_check");
+}
+
+/**
+ * Installs what updateCheck found and restarts the app (the promise then never settles). Without
+ * `confirmed`, it answers what the restart would cut instead, when something would.
+ */
+export async function updateInstall(confirmed: boolean): Promise<UpdateBusy[] | undefined> {
+  return invokeNative<UpdateBusy[]>("update_install", { confirmed });
+}
+
+export function onUpdateProgress(cb: (p: NativeUpdateProgress) => void): () => void {
+  return onNativeEvent<NativeUpdateProgress>("update-progress", cb);
+}

@@ -1934,3 +1934,59 @@ test("an issue picker in a dialog gives the focus back to its field (Escape, or 
     await focusOnField();
     assert.equal(await page.locator('[role="dialog"]').count(), 1, "the dialog stays open");
   }));
+
+// The update gate (src/components/UpdateGate.tsx): /api/version answered by the test, the app's window mocked.
+const VERSION = (o = {}) => ({ version: "0.3.1", build: null, released: true, minClient: { desktop: "0.3.1", android: "0.3.1" }, releaseUrl: "https://github.com/inkledger/inkledger/releases/tag/v0.3.1", ...o });
+const answerVersion = (page, body, status = 200) =>
+  page.route("**/api/version", r => r.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) }));
+
+test("update gate: an app too old for the updater, under the minimum, gets only its installer's link", () =>
+  withApp({}, async ({ page, base, context }) => {
+    await mockNative(context, { native_info: { ...NATIVE_INFO, version: "0.3.0" }, list_profiles: PROFILES(base) });
+    await answerVersion(page, VERSION());
+    await page.goto(base + "/");
+    const block = page.getByRole("alert").filter({ hasText: "Update the app to go on" });
+    await block.waitFor();
+    await page.getByText(/download the installer of 0\.3\.1/).waitFor();
+    assert.equal(await page.getByRole("navigation").count(), 0, "only the update, not the app");
+    await page.getByRole("button", { name: "Download" }).click();
+    const calls = await until(() => page.evaluate(() => window.__nativeCalls), c => c.some(([n]) => n === "plugin:opener|open_url"));
+    assert.deepEqual(calls.find(([n]) => n === "plugin:opener|open_url")[1], {
+      url: "https://github.com/inkledger/inkledger/releases/download/v0.3.1/inkledger_0.3.1_universal.dmg",
+    });
+    assert.ok(!calls.some(([n]) => n === "update_check"), "a 0.3.0 app has no update command");
+  }));
+
+test("update gate: /api/version down or failing never locks anyone out", () =>
+  withApp({}, async ({ page, base, context }) => {
+    await mockNative(context, { native_info: { ...NATIVE_INFO, version: "0.1.0" }, list_profiles: PROFILES(base) });
+    await answerVersion(page, { error: "maintenance" }, 503);
+    await page.goto(base + "/");
+    await atRest(page);
+    assert.equal(await page.getByText("Update the app to go on").count(), 0);
+    assert.ok((await page.getByRole("navigation").count()) > 0, "the app is there");
+  }));
+
+test("update gate: an update offered is dismissed for its version, and offered again for the next", () =>
+  withApp({}, async ({ page, base, context }) => {
+    await mockNative(context, { native_info: { ...NATIVE_INFO, version: "0.3.1" }, list_profiles: PROFILES(base), update_check: { version: "0.3.2", currentVersion: "0.3.1", notes: null }, update_install: ["lan"] });
+    await answerVersion(page, VERSION({ version: "0.3.2", minClient: { desktop: "0.3.0", android: "0.3.0" } }));
+    await page.goto(base + "/");
+    const bar = page.locator("[data-update-banner=behind]");
+    await bar.getByText("inkledger 0.3.2 is available for this app (0.3.1).").waitFor();
+    // The updater: checked, then asked before cutting the Wi-Fi sharing.
+    await bar.getByRole("button", { name: "Update" }).click();
+    await bar.getByText("Sharing on the Wi-Fi pauses until the app is open again.").waitFor();
+    const calls = await page.evaluate(() => window.__nativeCalls);
+    assert.deepEqual(calls.filter(([n]) => n.startsWith("update_")), [["update_check", null], ["update_install", { confirmed: false }]]);
+    await bar.getByRole("button", { name: "Not now" }).click();
+    await bar.getByRole("button", { name: "Dismiss until the next version" }).click();
+    await bar.waitFor({ state: "detached" });
+    await page.reload();
+    await atRest(page);
+    assert.equal(await bar.count(), 0, "dismissed for 0.3.2");
+    await page.unroute("**/api/version");
+    await answerVersion(page, VERSION({ version: "0.3.3", minClient: { desktop: "0.3.0", android: "0.3.0" } }));
+    await page.reload();
+    await bar.getByText("inkledger 0.3.3 is available for this app (0.3.1).").waitFor();
+  }));

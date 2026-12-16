@@ -8,6 +8,7 @@ import { AgentWriteAlert, AlertBody, QuietTimerAlert, TimerLogAlert } from "@/co
 import { TimerStack } from "@/components/TimerStack";
 import { BrandMark } from "@/components/app/BrandMark";
 import { Chip } from "@/components/app/Chip";
+import { UpdateChip } from "@/components/UpdateGate";
 import { PageSpinner } from "@/components/app/States";
 import { lazyPart } from "@/components/app/lazyPart";
 import { surface } from "@/components/app/surface";
@@ -113,7 +114,8 @@ function Widget() {
           <h1 data-tauri-drag-region className="min-w-0 flex-1 truncate font-display text-body-sm font-semibold">
             {head ? t("ui.widget.alert") : t("ui.widget.timers")}
           </h1>
-          <span role="status" className="shrink-0">
+          <span role="status" className="flex shrink-0 gap-1">
+            <UpdateChip />
             {waiting > 0 && <Chip tone="warning">{t("ui.widget.waiting", { count: waiting })}</Chip>}
           </span>
         </header>

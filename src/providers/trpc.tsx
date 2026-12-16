@@ -18,21 +18,23 @@ import { clientId, deviceId } from "@/lib/device";
 import { pageQueriesOf } from "@/lib/pageQueries";
 import { restartFirstReads } from "@/lib/firstReads";
 import { logFault } from "@/lib/errorText";
-import { APP_BUILD_CHANGED, APP_BUILD_HEADER, APP_BUILD_META } from "@contracts/appBuild";
-
-/** The build this page's code comes from; none in development. */
-const pageBuild = typeof document === "undefined" ? null : document.querySelector<HTMLMetaElement>(`meta[name="${APP_BUILD_META}"]`)?.content ?? null;
+import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
+import { buildRefused, pageBuild } from "@/lib/updateGate";
 
 /**
  * The server runs a newer build: reload once to get it (the service worker
  * updated first, so the shell isn't served from its cache). A second
- * refusal of the same build doesn't loop: the page stays.
+ * refusal of the same build doesn't loop: the page stays, and asks
+ * /api/version again, whose answer offers the reload (UpdateBanner).
  */
 function reloadForNewBuild(error: unknown): boolean {
   if (!(error instanceof TRPCClientError) || error.message !== APP_BUILD_CHANGED) return false;
   const key = "ikl-build-reload";
   try {
-    if (sessionStorage.getItem(key) === pageBuild) return true;
+    if (sessionStorage.getItem(key) === pageBuild) {
+      buildRefused.set(buildRefused.get() + 1);
+      return true;
+    }
     sessionStorage.setItem(key, pageBuild ?? "");
   } catch {
     // storage unavailable: reload anyway (at worst once more)

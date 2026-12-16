@@ -6,6 +6,7 @@ import { englishReady } from "@contracts/i18n";
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "@/components/ui/sonner";
 import { AppLayout } from "@/components/AppLayout";
+import { UpdateGate } from "@/components/UpdateGate";
 import { useAuth } from "@/hooks/useAuth";
 import { Spinner } from "@/components/ui/spinner";
 import { Button } from "@/components/ui/button";
@@ -207,7 +208,12 @@ function RequireAuth() {
   }
   // A default or temporary password: only its change, until it is done.
   if (user?.mustChangePassword) return <ChangePassword />;
-  return <AppLayout />;
+  // An app under the server's minimum version sees only its update (the floating widget only a chip).
+  return (
+    <UpdateGate>
+      <AppLayout />
+    </UpdateGate>
+  );
 }
 
 /** /login is only for signed-out users; signed in, go back where they were. */

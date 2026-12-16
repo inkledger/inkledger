@@ -9,6 +9,7 @@ import { isNoteDirty, publishServerNote } from "@/components/notes/noteSync";
 import { asChatEvent, emitChat, invalidateChatLists, invalidateChats, isRecord, noteTyping, type ChatEvent } from "@/components/chat/chatLive";
 import { useAuth } from "@/hooks/useAuth";
 import { planningLiveEvent } from "@/hooks/useLocalClaims";
+import { serverHello } from "@/lib/updateGate";
 
 type Utils = ReturnType<typeof trpc.useUtils>;
 
@@ -100,6 +101,10 @@ export function useLiveSync() {
       // Back after missing more than the server kept: everything shown is refetched.
       if (type === "hello" && isRecord(data) && data.resync === true) void utils.invalidate();
       if (type === "hello") void utils.notes.get.invalidate();
+      // The server's version and build: another one than the update gate read asks /api/version again.
+      if (type === "hello" && isRecord(data)) {
+        serverHello.set({ version: typeof data.version === "string" ? data.version : null, build: typeof data.build === "string" ? data.build : null });
+      }
       // Another tab of this device switched the bucket: everything here follows, as there.
       if (type === "bucket" && isRecord(data) && data.deviceId === deviceId()) void utils.invalidate();
       if (type === "notes" && isRecord(data) && typeof data.id === "string") {

@@ -93,6 +93,7 @@ import { useDayEndReminder } from "@/hooks/useDayEndReminder";
 import { quickStart } from "@/lib/quickStart";
 import { OutboxBanner } from "@/components/OutboxBanner";
 import { ReconnectBanner } from "@/components/ReconnectBanner";
+import { UpdateBanner } from "@/components/UpdateGate";
 import { useNavItems } from "@/lib/nav";
 import { Kbd } from "@/components/app/Kbd";
 import { useProviderName } from "@/hooks/useConnections";
@@ -844,6 +845,7 @@ export function AppLayout() {
             >
               {/* Over modules drawn over the page (z-10): never painted over, nor their clicks taken. */}
               <div data-above-modules className="relative z-20">
+                <UpdateBanner />
                 <ReconnectBanner />
                 <FirstTrackerBanner />
                 <OutboxBanner />
