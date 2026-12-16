@@ -2,7 +2,7 @@ import path from "node:path";
 import pg from "pg";
 import { sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { env } from "../lib/env";
+import { env, positiveNumber } from "../lib/env";
 import * as schema from "@db/schema";
 import * as relations from "@db/relations";
 import { DATA_MIGRATIONS, pendingDataMigrations, runDataMigrations } from "./dataMigrations";
@@ -146,11 +146,11 @@ function migrator(db: Db, query: RawQuery, locked: Locked, { reseal = true, work
   };
 }
 
-/** The advisory lock every migrating process takes (any number: one Postgres-wide key). */
+/** The advisory lock every process migrating this database takes (advisory locks are per database). */
 const MIGRATE_LOCK = "select pg_try_advisory_lock(hashtext('ikl-migrate')) as ok";
 const MIGRATE_UNLOCK = "select pg_advisory_unlock(hashtext('ikl-migrate'))";
-/** How long a start waits for another process's migration before it gives up. */
-const LOCK_WAIT_MS = 300_000;
+/** How long a start waits for another process's migration before it gives up (MIGRATE_LOCK_WAIT_MS: scripts/migrate-race.mjs shortens it). */
+const lockWaitMs = () => positiveNumber(process.env.MIGRATE_LOCK_WAIT_MS, 300_000);
 
 /**
  * Runs fn on a connection of its own holding the migration lock. The schema migration there gives
@@ -169,8 +169,8 @@ function pgLocked(pool: pg.Pool, migrate: (client: pg.PoolClient) => Promise<unk
           locked = true;
           break;
         }
-        if (Date.now() - started >= LOCK_WAIT_MS) {
-          throw new Error("Another process has been migrating this database for over " + LOCK_WAIT_MS / 1000 + " s (advisory lock ikl-migrate): see its log, then start again.");
+        if (Date.now() - started >= lockWaitMs()) {
+          throw new Error("Another process has been migrating this database for over " + lockWaitMs() / 1000 + " s (advisory lock ikl-migrate): see its log, then start again.");
         }
         await sleep(1_000);
       }
