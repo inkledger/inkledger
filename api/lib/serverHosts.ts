@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { serverHosts } from "@db/schema";
 import { getDb } from "../queries/connection";
-import { env } from "./env";
+import { env, type ServerRole } from "./env";
 import { getServerSetting, updateServerSetting } from "./serverSettings";
+import { listen, notify, onReconnect } from "./pgListen";
 import { t } from "@contracts/i18n";
 
 /**
@@ -48,24 +49,49 @@ export type Access = {
 const ACCESS_KEY = "access";
 const NO_ACCESS: Access = { tailscaleHost: null, tailscalePort: null, customHosts: [] };
 
-let lanCache: string[] | null = null;
-let accessCache: Access | null = null;
+/**
+ * Read at most this long ago: another replica's change is told (ikl_hosts), and a notification
+ * lost on the way (the listening connection down) costs at most this long.
+ */
+export const HOSTS_TTL_MS = 30_000;
+const HOSTS_CHANNEL = "ikl_hosts";
+
+let lanCache: { hosts: string[]; at: number } | null = null;
+let accessCache: { access: Access; at: number } | null = null;
+
+const fresh = <T extends { at: number }>(c: T | null, now: number): c is T => c !== null && now - c.at < HOSTS_TTL_MS;
+
+/** Every replica forgets its copy (this one too): the next request reads the database. */
+function dropCaches() {
+  lanCache = null;
+  accessCache = null;
+}
+const g = globalThis as { __iklHostsListening?: boolean };
+if (!g.__iklHostsListening) {
+  g.__iklHostsListening = true;
+  listen(HOSTS_CHANNEL, dropCaches);
+  onReconnect(dropCaches);
+}
+const changed = () => {
+  dropCaches();
+  notify(HOSTS_CHANNEL, "");
+};
 
 /** LAN names added at runtime by the desktop app's local sharing. */
-export async function extraHosts(): Promise<string[]> {
-  lanCache ??= (await getDb().select({ host: serverHosts.host }).from(serverHosts)).map((r) => r.host);
-  return lanCache;
+export async function extraHosts(now = Date.now()): Promise<string[]> {
+  if (!fresh(lanCache, now)) lanCache = { hosts: (await getDb().select({ host: serverHosts.host }).from(serverHosts)).map((r) => r.host), at: now };
+  return lanCache.hosts;
 }
 
 export async function addHosts(hosts: string[]) {
   const db = getDb();
   for (const host of hosts) await db.insert(serverHosts).values({ host }).onConflictDoNothing();
-  lanCache = null;
+  changed();
 }
 
-export async function getAccess(): Promise<Access> {
-  accessCache ??= { ...NO_ACCESS, ...(await getServerSetting<Partial<Access>>(ACCESS_KEY, {})) };
-  return accessCache;
+export async function getAccess(now = Date.now()): Promise<Access> {
+  if (!fresh(accessCache, now)) accessCache = { access: { ...NO_ACCESS, ...(await getServerSetting<Partial<Access>>(ACCESS_KEY, {})) }, at: now };
+  return accessCache.access;
 }
 
 export async function setAccess(patch: Partial<Access>): Promise<Access> {
@@ -73,7 +99,7 @@ export async function setAccess(patch: Partial<Access>): Promise<Access> {
     const next = { ...NO_ACCESS, ...saved, ...patch };
     return { ...next, customHosts: [...new Set(next.customHosts)].sort() };
   });
-  accessCache = null;
+  changed();
   return getAccess();
 }
 
@@ -99,15 +125,27 @@ export async function tailnetOrigins(): Promise<string[]> {
   );
 }
 
+/**
+ * The name the AI runner calls a worker by (AI_RUNNER_CALLBACK_URL, e.g. http://inkledger-worker:47823):
+ * a service name on the cluster's own network, never in ALLOWED_HOSTS, answered by the worker only.
+ */
+export function internalHosts(role: ServerRole = env.role, callbackUrl: string | null = env.aiRunnerCallbackUrl): string[] {
+  if (role !== "worker" || !callbackUrl) return [];
+  try {
+    return [new URL(callbackUrl).hostname.toLowerCase()];
+  } catch {
+    return [];
+  }
+}
+
 /** Hosts the server answers to now: ALLOWED_HOSTS plus the runtime ones ([] = any). */
 export async function allowedHostsNow(): Promise<string[]> {
   if (env.allowedHosts.length === 0) return [];
   const a = await getAccess();
-  return [...env.allowedHosts, ...(await extraHosts()), ...(a.tailscaleHost ? [a.tailscaleHost] : []), ...a.customHosts];
+  return [...env.allowedHosts, ...internalHosts(), ...(await extraHosts()), ...(a.tailscaleHost ? [a.tailscaleHost] : []), ...a.customHosts];
 }
 
-/** After the database is replaced (a restore, a test's reset). */
+/** After the database is replaced (a restore, a test's reset): every replica reads it again. */
 export function resetServerHostsCache() {
-  lanCache = null;
-  accessCache = null;
+  changed();
 }
