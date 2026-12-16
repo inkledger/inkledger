@@ -28,7 +28,7 @@ import {
   type WorkUpdate,
 } from "@contracts/work";
 import { getDb, uniqueViolation } from "../queries/connection";
-import type { Anchor } from "../ai/planning/store";
+import type { Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./view";
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";

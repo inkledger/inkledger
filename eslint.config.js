@@ -49,6 +49,15 @@ export default defineConfig([
     languageOptions: { globals: globals.node },
   },
   {
+    // The agent API and issue work never depend on the AI layer: MCP works with AI turned off.
+    // This guards direct imports only: a file that imports one that imports the AI layer isn't seen
+    // (the agent routes reach the whole appRouter through callerFor, so the chain can't be cut by a test either).
+    files: ['api/agent/**/*.ts', 'api/work/**/*.ts', 'api/routers/work.ts', 'api/issues/agentCopy.ts'],
+    rules: {
+      'no-restricted-imports': ['error', { patterns: [{ group: ['**/ai/**', '**/routers/ai*', '**/chat/ai'], message: 'Issue work and the agent API must not import the AI layer (api/ai/**, the ai routers, chat/ai): move what they share to api/work.' }] }],
+    },
+  },
+  {
     files: ['scripts/**/*.mjs'],
     languageOptions: { globals: globals.node },
   },
