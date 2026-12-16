@@ -48,6 +48,8 @@ export default defineConfig({
     ...base.build,
     outDir: OUT,
     emptyOutDir: true,
+    // Published: no source maps (they carry every library's sources, their authors' addresses included).
+    sourcemap: false,
     rolldownOptions: { input: { index: path.resolve(__dirname, "index.html") } },
   },
 })
