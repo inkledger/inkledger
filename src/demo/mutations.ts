@@ -179,6 +179,11 @@ function takeFromTimer(issueKey: string, connectionId: number | null, seconds: n
 
 /** The answer to a change, or undefined when the demo doesn't take it. */
 export function demoMutation(path: string, input: unknown, sameDay: (started: Date) => DemoWorklog[]): { output: unknown } | undefined {
+  // This device keeps its running timers (one device in the demo): their epoch. It takes no input.
+  if (path === "timers.heartbeat") {
+    const list = timers();
+    return { output: { owned: list.some((t) => t.state === "running"), epoch: Math.max(0, ...list.map((t) => t.epoch)) } };
+  }
   if (!isObject(input)) return undefined;
   switch (path) {
     case "worklogs.create": {
