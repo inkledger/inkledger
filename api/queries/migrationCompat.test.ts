@@ -21,7 +21,9 @@ describe("classifySql: real migrations", () => {
   });
 
   it("0033 creates tables but adds their keys in a DO block: breaking", () => {
-    expect(explainSql(sqlOf("0033")).reasons).toEqual([expect.stringMatching(/dollar-quoted/)]);
+    const { reasons } = explainSql(sqlOf("0033"));
+    expect(reasons.some((r) => /dollar-quoted/.test(r))).toBe(true);
+    expect(reasons.some((r) => /IF NOT EXISTS/.test(r))).toBe(true);
   });
 
   it("0047 backfills rows: breaking", () => {
@@ -111,6 +113,31 @@ describe("classifySql: disguised and borderline statements", () => {
     expect(classifySql('CREATE TABLE "a" ("id" integer, "user_id" integer REFERENCES "users"("id") ON DELETE CASCADE)')).toBe("compatible");
     // Between two tables of the same migration any action will do.
     expect(classifySql('CREATE TABLE "a" ("id" integer PRIMARY KEY);\nCREATE TABLE "b" ("a_id" integer REFERENCES "a"("id"))')).toBe("compatible");
+  });
+
+  it("CREATE TABLE IF NOT EXISTS may find the table there: never a table of this migration", () => {
+    expect(classifySql('CREATE TABLE IF NOT EXISTS "users" ("id" integer);\nCREATE UNIQUE INDEX "ux_users" ON "users" USING btree ("id")')).toBe("breaking");
+    expect(classifySql('CREATE TABLE IF NOT EXISTS "brand_new" ("id" integer)')).toBe("breaking");
+  });
+
+  it("table names are matched with their schema, public when none is named", () => {
+    expect(classifySql('CREATE TABLE "other"."users" ("x" integer);\nCREATE UNIQUE INDEX "ux" ON "users" ("x")')).toBe("breaking");
+    expect(classifySql('CREATE TABLE "a" ("x" integer);\nCREATE UNIQUE INDEX "ux" ON "public"."a" ("x")')).toBe("compatible");
+    expect(classifySql('CREATE TABLE "public"."a" ("x" integer);\nALTER TABLE a ADD CONSTRAINT "a_x" UNIQUE("x")')).toBe("compatible");
+  });
+
+  it("an added column has a plain built-in type: no serial, domain or enum", () => {
+    const add = 'ALTER TABLE "settings" ADD COLUMN "x" ';
+    for (const type of ["varchar(255)", "timestamp with time zone", "text[]", "numeric(10, 2)", "double precision", "jsonb"]) expect(classifySql(add + type), type).toBe("compatible");
+    for (const type of ["serial", "bigserial NOT NULL", "smallserial", '"money_amount"', "mood", '"public"."mood"']) expect(classifySql(add + type), type).toBe("breaking");
+  });
+
+  it("ON DELETE SET NULL on a NOT NULL column is breaking (the older version's delete would fail)", () => {
+    const fk = 'ALTER TABLE "a" ADD CONSTRAINT "a_user_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;';
+    expect(classifySql('CREATE TABLE "a" ("id" integer, "user_id" integer NOT NULL);\n' + fk)).toBe("breaking");
+    expect(classifySql('CREATE TABLE "a" ("id" integer, "user_id" integer);\n' + fk)).toBe("compatible");
+    expect(classifySql('CREATE TABLE "a" ("user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE SET NULL)')).toBe("breaking");
+    expect(classifySql('CREATE TABLE "a" ("user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE)')).toBe("compatible");
   });
 
   it("a table made from a query, inheriting, or anything unrecognised is breaking", () => {

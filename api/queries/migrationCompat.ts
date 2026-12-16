@@ -150,10 +150,13 @@ const ALTER_TABLE = new RegExp("^ALTER TABLE (?:IF EXISTS )?(?:ONLY )?(" + NAME 
 const ADD_COLUMN = new RegExp("^ADD (?:COLUMN )?(?:IF NOT EXISTS )?" + IDENT + " (.+)$", "i");
 const REFERENCES = new RegExp("\\bREFERENCES\\s+(" + NAME + ")", "gi");
 
-/** A table name as Postgres resolves it: schema dropped, quotes removed, an unquoted one folded to lower case. */
+const unquote = (part: string) => (part.startsWith('"') ? part.slice(1, -1).replace(/""/g, '"') : part.toLowerCase());
+
+/** A table name as Postgres resolves it, schema included (public when none is named): quotes removed, an unquoted part folded to lower case. */
 function tableName(raw: string): string {
-  const last = /("(?:[^"]|"")+"|[A-Za-z_][\w$]*)\s*$/.exec(raw.trim())?.[1] ?? "";
-  return last.startsWith('"') ? last.slice(1, -1).replace(/""/g, '"') : last.toLowerCase();
+  const parts = [...raw.trim().matchAll(/"(?:[^"]|"")+"|[A-Za-z_][\w$]*/g)].map((m) => unquote(m[0]));
+  const name = parts.at(-1) ?? "";
+  return (parts.length > 1 ? parts.at(-2) : "public") + "." + name;
 }
 
 /** The index of the parenthesis closing the one at open, or -1. */
@@ -188,20 +191,49 @@ function topLevel(s: string): string[] {
  * goes with the row it points at (ON DELETE CASCADE or SET NULL). With NO ACTION or RESTRICT
  * the older version's deletes there (an account erased) would fail on rows it never wrote.
  */
-function referenceProblem(clause: string, fresh: ReadonlySet<string>): string | null {
+function referenceProblem(clause: string, fresh: ReadonlySet<string>, notNull: ReadonlySet<string>): string | null {
   for (const ref of clause.matchAll(REFERENCES)) {
     const target = tableName(ref[1] ?? "");
     if (fresh.has(target)) continue;
-    if (!/\bON DELETE (?:CASCADE|SET NULL)\b/i.test(clause)) return "a foreign key to the existing table " + target + " without ON DELETE CASCADE or SET NULL";
+    const onDelete = /\bON DELETE (CASCADE|SET NULL)\b/i.exec(clause)?.[1];
+    if (!onDelete) return "a foreign key to the existing table " + target + " without ON DELETE CASCADE or SET NULL";
+    // SET NULL on a NOT NULL column fails the delete just the same.
+    if (/^SET NULL$/i.test(onDelete) && fkColumns(clause).some((c) => notNull.has(c))) return "a foreign key ON DELETE SET NULL on a NOT NULL column (the delete would fail)";
   }
   return null;
+}
+
+/** The columns a foreign key holds: FOREIGN KEY (a, b), or the column an inline REFERENCES is declared on. */
+function fkColumns(clause: string): string[] {
+  const list = /\bFOREIGN KEY ?\(([^)]*)\)/i.exec(clause)?.[1];
+  const names = list ?? new RegExp("^(" + IDENT + ")").exec(clause)?.[1] ?? "";
+  return names.split(",").map((n) => unquote(n.trim())).filter(Boolean);
+}
+
+/** The NOT NULL columns of a table made here (PRIMARY KEY columns too), from its column list. */
+function notNullColumns(items: string[]): string[] {
+  const out: string[] = [];
+  for (const item of items) {
+    const pk = /^(?:CONSTRAINT \S+ )?PRIMARY KEY ?\(([^)]*)\)/i.exec(item)?.[1];
+    if (pk) out.push(...pk.split(",").map((n) => unquote(n.trim())));
+    const column = new RegExp("^(" + IDENT + ") ").exec(item)?.[1];
+    if (column && !/^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE)$/i.test(column) && /\b(?:NOT NULL|PRIMARY KEY)\b/i.test(item)) out.push(unquote(column));
+  }
+  return out;
 }
 
 /** A DEFAULT filled in once, the same for every row: a literal, optionally cast. now(), gen_random_uuid() or nextval() are not. */
 const CONSTANT_DEFAULT = /^(?:[eE]?''|-?\d+(?:\.\d+)?|true|false|null)(?: ?:: ?[\w"$. [\]]+)?$/i;
 
+/**
+ * Built-in types an added column may have (an array of one too). A serial makes a sequence and a
+ * volatile default; a domain or an enum may carry constraints of its own: not compatible.
+ */
+const PLAIN_TYPE = /^(?:smallint|integer|int|int2|int4|int8|bigint|real|float4|float8|double precision|numeric|decimal|boolean|bool|text|varchar|character varying|char|character|uuid|jsonb|json|date|time|timetz|timestamp|timestamptz|interval|bytea)(?: ?\([\d, ]+\))?(?: with(?:out)? time zone)?(?: ?\[\])*(?: |$)/i;
+
 /** Why a column added to an existing table would break the version before, or null. */
 function addColumnProblem(def: string): string | null {
+  if (!PLAIN_TYPE.test(def)) return "a column added with a type that isn't a plain built-in one (a serial, a domain, an enum)";
   if (/\b(?:PRIMARY KEY|UNIQUE|CHECK|REFERENCES|GENERATED|CONSTRAINT)\b/i.test(def)) return "a constraint on a column added to an existing table";
   const dflt = /\bDEFAULT (.+?) ?(?:\bNOT NULL\b|\bNULL\b|\bCOLLATE\b|$)/i.exec(def);
   if (dflt && !CONSTANT_DEFAULT.test((dflt[1] ?? "").trim())) return "a column added with a default that isn't a constant";
@@ -209,14 +241,16 @@ function addColumnProblem(def: string): string | null {
   return null;
 }
 
-function statementProblem(text: string, fresh: ReadonlySet<string>, indexOnExisting: boolean): string | null {
+function statementProblem(text: string, fresh: ReadonlySet<string>, notNull: ReadonlyMap<string, ReadonlySet<string>>, indexOnExisting: boolean): string | null {
   if (text.includes("$$")) return "a dollar-quoted body (a DO block or a function)";
   const table = CREATE_TABLE.exec(text);
   if (table) {
+    if (/^CREATE TABLE IF NOT EXISTS /i.test(text)) return "CREATE TABLE IF NOT EXISTS (the table may be there already, with what it holds)";
     const open = table[0].length - 1;
     if (closing(text, open) !== text.length - 1) return "a CREATE TABLE with more than its column list";
+    const required = notNull.get(tableName(table[1] ?? "")) ?? new Set<string>();
     for (const item of topLevel(text.slice(open + 1, -1))) {
-      const problem = referenceProblem(item, fresh);
+      const problem = referenceProblem(item, fresh, required);
       if (problem) return problem;
     }
     return null;
@@ -234,7 +268,7 @@ function statementProblem(text: string, fresh: ReadonlySet<string>, indexOnExist
     for (const action of topLevel(alter[2] ?? "")) {
       if (/^ADD (?:CONSTRAINT |PRIMARY KEY|UNIQUE|CHECK|FOREIGN KEY|EXCLUDE)/i.test(action)) {
         if (!isFresh) return "a constraint added to an existing table";
-        const problem = referenceProblem(action, fresh);
+        const problem = referenceProblem(action, fresh, notNull.get(tableName(alter[1] ?? "")) ?? new Set<string>());
         if (problem) return problem;
         continue;
       }
@@ -253,10 +287,10 @@ function statementProblem(text: string, fresh: ReadonlySet<string>, indexOnExist
 
 /**
  * The verdict on one migration's SQL. Compatible only when every statement is one the version
- * before can run beside: CREATE TABLE (its foreign keys to existing tables ON DELETE CASCADE or
- * SET NULL); CREATE [UNIQUE] INDEX on a table made in this migration (a plain one on an existing
+ * before can run beside: CREATE TABLE, never IF NOT EXISTS (its foreign keys to existing tables ON
+ * DELETE CASCADE, or SET NULL on a nullable column); CREATE [UNIQUE] INDEX on a table made in this migration (a plain one on an existing
  * table only with compat.json's index-on-existing-table: a short write lock accepted); ALTER
- * TABLE ... ADD COLUMN nullable or with a constant DEFAULT; ADD CONSTRAINT on a table made in
+ * TABLE ... ADD COLUMN of a plain built-in type, nullable or with a constant DEFAULT; ADD CONSTRAINT on a table made in
  * this migration. Anything else (DROP, RENAME, SET NOT NULL, a type change, DML, DO blocks,
  * functions, triggers, what isn't recognised) is breaking.
  */
@@ -271,12 +305,18 @@ export function explainSql(sql: string, opts: { indexOnExistingTable?: boolean }
       if (text) statements.push(text);
     }
   }
-  const fresh = new Set(statements.flatMap((s) => {
-    const name = CREATE_TABLE.exec(s)?.[1];
-    return name === undefined ? [] : [tableName(name)];
-  }));
+  // Tables this migration makes (a plain CREATE TABLE fails if one is there), with their NOT NULL columns.
+  const made = statements.flatMap((s) => {
+    const m = CREATE_TABLE.exec(s);
+    if (!m || /^CREATE TABLE IF NOT EXISTS /i.test(s)) return [];
+    const open = m[0].length - 1;
+    const close = closing(s, open);
+    return [[tableName(m[1] ?? ""), new Set(close > open ? notNullColumns(topLevel(s.slice(open + 1, close))) : [])] as const];
+  });
+  const fresh = new Set(made.map(([name]) => name));
+  const notNull = new Map<string, ReadonlySet<string>>(made);
   const reasons = statements.flatMap((text) => {
-    const problem = statementProblem(text, fresh, opts.indexOnExistingTable === true);
+    const problem = statementProblem(text, fresh, notNull, opts.indexOnExistingTable === true);
     return problem === null ? [] : [problem + ": " + text.slice(0, 120)];
   });
   return { compat: reasons.length === 0 ? "compatible" : "breaking", reasons };
