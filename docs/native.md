@@ -316,7 +316,10 @@ published release). The page's update gate (`src/components/UpdateGate.tsx`) say
 
 - **Blocked**: the app is under the server's minimum. Only the update is offered. Only a server that
   runs a tagged release blocks (`INKLEDGER_RELEASED=1`, set when CI builds a tag's image); a canary
-  or a local build has no release to update to, and says nothing about it.
+  or a local build has no release to update to, and says nothing about it. A platform with no
+  release file (Linux) is told, never blocked. While blocked, the page asks `/api/version` again
+  every minute, when the window comes back, and on **Check again**; **Change server** opens the
+  app's profiles.
 - **Behind**: a newer release exists; a bar offers it, dismissed until the next version.
 - **Newer**: the app is ahead of its server; a bar says so, nothing is downgraded.
 - `/api/version` down, failing (a 503) or unreadable: nothing is gated, ever.
@@ -330,8 +333,11 @@ How the update is done:
   itself, never a version the page hands over, then fetches
   `https://github.com/inkledger/inkledger/releases/download/v<version>/latest.json` and installs only
   exactly that version, newer than its own, whose file is in that same release and whose signature
-  (`plugins.updater.pubkey`, `requireSignedVersion`) names that version. It asks first when a local
-  AI run or the Wi-Fi sharing would be cut, then restarts.
+  (`plugins.updater.pubkey`, `requireSignedVersion`) names that version; installing checks again that
+  the server still runs it. It asks first when a local AI run or the Wi-Fi sharing would be cut, stops
+  the run once the update is downloaded and verified, then installs and restarts. When the app can't
+  read `/api/version` itself (a sign-in proxy in front of the server answers the app, which has no
+  cookies, not the page), the gate offers the installer's link instead.
 - **Desktop 0.3.0** (no updater): the gate links the installer of the release
   (`inkledger_<version>_universal.dmg`, `inkledger_<version>_x64-setup.exe`).
 - **Android**: the gate links the release's APK (`inkledger_<version>_arm64.apk`). It is signed with
@@ -369,7 +375,8 @@ How the update is done:
 
 A tag's CI builds the universal macOS app and DMG, the Windows installer and the Android APK, and the
 release job (`scripts/updater-manifest.mjs`) renames them, writes `latest.json` from the `.sig`
-files (a missing one fails the release) and `SHA256SUMS`.
+files (a missing one fails the release) and `SHA256SUMS`. The server's image, which says it is
+released, is published only after that release (`scripts/check-release.mjs` checks the jobs' order).
 
 **Testing the updater** without a tag (a local release simulator, debug builds only):
 
