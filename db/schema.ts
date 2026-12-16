@@ -1147,6 +1147,18 @@ export const serverSettings = pgTable("server_settings", {
     .$defaultFn(() => new Date()),
 });
 
+/**
+ * What each applied migration is to the version before it (api/queries/migrationCompat.ts), written by
+ * the process that migrates: an older owner starts on a schema ahead of it only when every migration it
+ * doesn't know is compatible here. Matched to drizzle.__drizzle_migrations by created_at and hash.
+ */
+export const migrationCompat = pgTable("migration_compat", {
+  tag: text("tag").primaryKey(),
+  hash: text("hash").notNull(),
+  createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  compatible: boolean("compatible").notNull(),
+});
+
 export const serverHosts = pgTable("server_hosts", {
   host: text("host").primaryKey(),
   createdAt: ms("created_at")
