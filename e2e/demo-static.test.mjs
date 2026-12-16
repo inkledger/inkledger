@@ -240,7 +240,7 @@ test("the production build holds none of the demo", () => {
   assert.ok(shipped.length > 0, "the production build is there (pnpm build)");
   const holding = shipped.filter(f => {
     const text = readFileSync(join(assets, f), "utf8");
-    return text.includes("src/demo/") || text.includes("Not available in the demo") || text.includes("demo-fixtures.json");
+    return text.includes("src/demo/") || text.includes("[demo] not recorded") || text.includes("demo-fixtures.json");
   });
   assert.deepEqual(holding, []);
 });
@@ -263,6 +263,72 @@ test("after a daylight-saving change, in New York: the day, the week across it a
     await atRest(page);
     assert.ok(await page.getByRole("button", { name: /^Log missing time from 12:40 to 13:00/ }).count(), "the 12:40 gap, at 12:40");
     assert.deepEqual(seen.missing, [], "every answer found across the change");
+    assert.deepEqual(seen.errors, [], "no page errors");
+  } finally {
+    await close();
+  }
+});
+
+test("the running timer stopped and logged, then the demo reset to its start", async () => {
+  const { page, seen, close } = await visitor("Europe/Rome");
+  try {
+    await page.goto(base + "/");
+    await atRest(page);
+    const notice = page.locator("[data-sonner-toast]").filter({ hasText: "Demo with fictional data" });
+    await notice.waitFor();
+    const today = async () => minutes(await page.getByText("Hours logged today", { exact: true }).locator("xpath=..").innerText().then(t => t.replace("Hours logged today", "").split("\n").find(l => /\d/.test(l)) ?? ""));
+    const before = await today();
+    const stop = () => page.getByRole("button", { name: /^Stop and log time on WEB-512/ });
+    await stop().first().click();
+    const dialog = page.getByRole("dialog", { name: /^Log time on WEB-512/ });
+    await dialog.waitFor();
+    await atRest(page);
+    const logged = minutes(/= (.+)$/m.exec(await dialog.innerText())?.[1].replace(/(\d+)h/, "$1 h").replace(/(\d+)m/, "$1 min") ?? "");
+    assert.ok(logged > 0, "the timer's time is offered");
+    await dialog.getByRole("button", { name: "Log", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+    await atRest(page);
+    assert.equal(await stop().count(), 0, "no timer left");
+    assert.equal(await today(), before + logged, "today's hours");
+
+    const reloaded = page.waitForEvent("load");
+    await notice.getByRole("button", { name: "Reset demo" }).click();
+    await reloaded;
+    await atRest(page);
+    assert.ok(await stop().count(), "the timer runs again");
+    assert.equal(await today(), before, "today as recorded");
+    assert.deepEqual(seen.missing, [], "every answer found");
+    assert.deepEqual(seen.refused, [], "nothing refused");
+    assert.deepEqual(seen.failed, [], "the demo's own code never failed");
+    assert.deepEqual(seen.errors, [], "no page errors");
+  } finally {
+    await close();
+  }
+});
+
+test("a timer started while another runs: Switch asks to log the one left, Run both keeps it", async () => {
+  const { page, seen, close } = await visitor("America/New_York");
+  try {
+    await page.goto(base + "/issues");
+    await atRest(page);
+    await page.getByRole("button", { name: "Start timer APP-221" }).first().click();
+    const ask = page.getByRole("alertdialog", { name: /^Running: WEB-512/ });
+    await ask.getByRole("button", { name: "Run both" }).click();
+    await page.getByRole("button", { name: "Pause timer APP-221" }).first().waitFor();
+    await page.getByRole("list", { name: "Also running" }).getByText("WEB-512").waitFor();
+
+    await page.getByRole("button", { name: "Start timer OPS-86" }).first().click();
+    const again = page.getByRole("alertdialog", { name: /^Running: / });
+    await again.getByRole("button", { name: "Switch" }).click();
+    const dialog = page.getByRole("dialog", { name: /^Log time on (WEB-512|APP-221)/ });
+    await dialog.waitFor();
+    await page.getByRole("button", { name: "Pause timer OPS-86" }).first().waitFor();
+    assert.equal(await page.getByRole("button", { name: "Pause timer WEB-512" }).count(), 0, "switched away from");
+    await dialog.getByRole("button", { name: "Later" }).click();
+    await atRest(page);
+    assert.deepEqual(seen.missing, [], "every answer found");
+    assert.deepEqual(seen.refused, [], "nothing refused");
+    assert.deepEqual(seen.failed, [], "the demo's own code never failed");
     assert.deepEqual(seen.errors, [], "no page errors");
   } finally {
     await close();

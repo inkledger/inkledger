@@ -1,8 +1,23 @@
 // The changes the static demo takes: worklogs logged, edited and deleted, kept in this tab
 // (overlay.ts). Each answers as the server's procedure does; anything else is refused by the link.
-import { parseDurationToSeconds } from "@contracts/time";
-import { addWorklog, changeWorklog, deleteWorklog, ownVersion, type DemoWorklog } from "./overlay";
-import { connectionOf, recordedWorklog } from "./store";
+import { parseDurationToSeconds, stopSpan } from "@contracts/time";
+import { timerId } from "@contracts/timerSplit";
+import { randomUUID } from "@/lib/randomId";
+import {
+  addWorklog,
+  changeWorklog,
+  deleteWorklog,
+  demoQuestions,
+  demoTimers,
+  ownVersion,
+  setDemoQuestions,
+  setDemoTimers,
+  timerSeconds,
+  type DemoQuestion,
+  type DemoTimer,
+  type DemoWorklog,
+} from "./overlay";
+import { answerFor, connectionOf, recordedWorklog } from "./store";
 
 /** Why a change was refused: the message the page shows. */
 export class DemoRefusal extends Error {}
@@ -44,20 +59,146 @@ function overlaps(started: Date, seconds: number, rows: DemoWorklog[], except?: 
   return rows.some((w) => w.id !== except && w.started.getTime() < end && start < w.started.getTime() + w.timeSpentSeconds * 1000);
 }
 
+const time = (v: unknown): number | null => (v instanceof Date || typeof v === "string" ? new Date(v).getTime() : null);
+
+/** The timers as the visitor has them: theirs, or the recorded ones taken over on the first touch. */
+function timers(): DemoTimer[] {
+  const own = demoTimers();
+  if (own) return own;
+  const recorded = answerFor("timers.list", undefined)?.output;
+  if (!Array.isArray(recorded)) return [];
+  return (recorded as Record<string, unknown>[]).map((r) => {
+    const running = r.state === "running";
+    const since = time(r.runningSince);
+    const from = time(r.trackedFrom);
+    return {
+      issueKey: String(r.issueKey),
+      connectionId: Number(r.connectionId),
+      state: running ? "running" : "paused",
+      note: typeof r.note === "string" ? r.note : "",
+      startedAt: running ? since : null,
+      accumulatedSeconds: running && since !== null && from !== null ? Math.round((since - from) / 1000) : Number(r.elapsedSeconds) || 0,
+      pausedAt: running ? null : time(r.pausedAt),
+      epoch: Number(r.epoch) || 0,
+    };
+  });
+}
+
+const sameTimer = (t: DemoTimer, issueKey: string, connectionId: number | null) => t.issueKey === issueKey && (connectionId === null || t.connectionId === connectionId);
+const nextEpoch = (list: DemoTimer[]) => Math.max(0, ...list.map((t) => t.epoch)) + 1;
+
+/** Paused at `now`, its run counted. */
+const paused = (t: DemoTimer, now: number): DemoTimer => (t.state === "running" ? { ...t, state: "paused", accumulatedSeconds: timerSeconds(t, now), startedAt: null, pausedAt: now } : t);
+
+/** Asks every page to log a stopped timer's time (a second stop refreshes the open question). */
+function askToLog(t: DemoTimer, seconds: number, end: Date): { id: string; revision: number } {
+  const payload = { issueKey: t.issueKey, connectionId: t.connectionId, seconds, note: t.note, end: end.toISOString() };
+  const open = demoQuestions().find((q) => q.payload.issueKey === t.issueKey && q.payload.connectionId === t.connectionId);
+  const q: DemoQuestion = open ? { ...open, payload, revision: open.revision + 1 } : { id: randomUUID(), kind: "timer-log", revision: 0, payload, draft: {}, createdAt: Date.now() };
+  setDemoQuestions([...demoQuestions().filter((o) => o !== open), q]);
+  return { id: q.id, revision: q.revision };
+}
+
+/** The question on a timer ends (its time logged, the timer resumed or discarded). */
+const endQuestion = (issueKey: string, connectionId: number | null) =>
+  setDemoQuestions(demoQuestions().filter((q) => !(q.payload.issueKey === issueKey && (connectionId === null || q.payload.connectionId === connectionId))));
+
+function timerChange(path: string, input: Record<string, unknown>): { output: unknown } | undefined {
+  const issueKey = String(input.issueKey);
+  const connectionId = typeof input.connectionId === "number" ? input.connectionId : (connectionOf(issueKey) ?? null);
+  const now = Date.now();
+  const list = timers();
+  const mine = list.find((t) => sameTimer(t, issueKey, connectionId));
+  switch (path) {
+    case "timers.start": {
+      // Started from a gap's start: the full app. Beside the others: they keep running.
+      if (input.from) return undefined;
+      const beside = input.mode === "alongside";
+      const away = list
+        .filter((t) => !beside && t.state === "running" && !sameTimer(t, issueKey, connectionId))
+        .map((t) => {
+          const { end, seconds } = stopSpan(new Date(now), timerSeconds(t, now));
+          return { issueKey: t.issueKey, connectionId: t.connectionId, seconds, note: t.note, stoppedAt: end };
+        });
+      // Switched away with nothing on whole minutes: gone, as a discard (the server's switchAway).
+      const switchedFromAll = away.filter((s) => s.seconds > 0);
+      const gone = away.filter((s) => s.seconds === 0);
+      const epoch = nextEpoch(list);
+      const started: DemoTimer = mine
+        ? mine.state === "running"
+          ? mine
+          : { ...mine, state: "running", startedAt: now, pausedAt: null, epoch }
+        : { issueKey, connectionId: connectionId ?? 1, state: "running", note: "", startedAt: now, accumulatedSeconds: 0, pausedAt: null, epoch };
+      const kept = list.filter((t) => t !== mine && !gone.some((g) => sameTimer(t, g.issueKey, g.connectionId)));
+      setDemoTimers([...kept.map((t) => (beside ? t : paused(t, now))), started]);
+      // The ones switched away from wait to be logged; this one, resumed, no longer does.
+      for (const s of switchedFromAll) {
+        const t = list.find((o) => sameTimer(o, s.issueKey, s.connectionId));
+        if (t) askToLog(t, s.seconds, s.stoppedAt);
+      }
+      endQuestion(issueKey, connectionId);
+      return { output: { ok: true, switchedFrom: switchedFromAll.at(-1) ?? null, switchedFromAll, tookOver: false, epoch } };
+    }
+    case "timers.pause": {
+      const epoch = nextEpoch(list);
+      setDemoTimers(list.map((t) => (t === mine && t.state === "running" ? { ...paused(t, now), epoch } : t)));
+      return { output: { ok: true, epoch } };
+    }
+    case "timers.stop": {
+      if (!mine) return { output: { found: false, seconds: 0, note: "", stoppedAt: null, epoch: nextEpoch(list), decision: null } };
+      const { end, seconds } = stopSpan(new Date(mine.state === "running" ? now : (mine.pausedAt ?? now)), timerSeconds(mine, now));
+      const epoch = mine.state === "running" ? nextEpoch(list) : mine.epoch;
+      setDemoTimers(list.map((t) => (t === mine ? { ...paused(t, now), epoch } : t)));
+      const decision = askToLog(mine, seconds, end);
+      return { output: { found: true, seconds, note: mine.note, stoppedAt: end, epoch, decision } };
+    }
+    case "timers.discard": {
+      setDemoTimers(list.filter((t) => t !== mine));
+      endQuestion(issueKey, connectionId);
+      return { output: { ok: true, epoch: nextEpoch(list) } };
+    }
+    case "timers.setNote": {
+      if (!mine) return undefined;
+      setDemoTimers(list.map((t) => (t === mine ? { ...t, note: typeof input.note === "string" ? input.note : "" } : t)));
+      return { output: { ok: true } };
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** A timer's time logged: taken from the timer (the rest kept paused when asked), as the server does. */
+function takeFromTimer(issueKey: string, connectionId: number | null, seconds: number, keepRest: boolean): void {
+  const now = Date.now();
+  const list = timers();
+  const mine = list.find((t) => sameTimer(t, issueKey, connectionId));
+  if (!mine) throw new DemoRefusal("This timer's time is logged already.");
+  const rest = timerSeconds(mine, now) - seconds;
+  setDemoTimers(keepRest && rest > 0 ? list.map((t) => (t === mine ? { ...paused(t, now), accumulatedSeconds: rest } : t)) : list.filter((t) => t !== mine));
+}
+
 /** The answer to a change, or undefined when the demo doesn't take it. */
 export function demoMutation(path: string, input: unknown, sameDay: (started: Date) => DemoWorklog[]): { output: unknown } | undefined {
   if (!isObject(input)) return undefined;
   switch (path) {
     case "worklogs.create": {
-      // A timer's time, split around breaks or answering a question: the full app only.
-      if (input.fromTimer || input.parts || input.split || input.decision) return undefined;
+      // Shared out with timers that ran beside it: the full app only. A question answered must be one of the demo's.
+      if (input.split) return undefined;
+      const question = isObject(input.decision) ? demoQuestions().find((q) => q.id === (input.decision as { id?: unknown }).id) : undefined;
+      if (input.decision && !question) return undefined;
       const issueKey = String(input.issueKey);
       const seconds = secondsOf(input);
-      const started = startedOf(input);
-      if (overlaps(started, seconds, sameDay(started))) throw new DemoRefusal("It overlaps another worklog of yours.");
+      // One worklog, or one per part around the day's breaks (adding up to the whole).
+      const parts = Array.isArray(input.parts)
+        ? (input.parts as { started: string; seconds: number }[]).map((p) => ({ started: new Date(p.started), seconds: p.seconds }))
+        : [{ started: startedOf(input), seconds }];
+      for (const p of parts) if (overlaps(p.started, p.seconds, sameDay(p.started))) throw new DemoRefusal("It overlaps another worklog of yours.");
       const connectionId = typeof input.connectionId === "number" ? input.connectionId : (connectionOf(issueKey) ?? null);
-      const row = addWorklog({ issueKey, connectionId, timeSpentSeconds: seconds, started, comment: typeof input.comment === "string" ? input.comment : "", syncedAt: new Date() });
-      return { output: row };
+      if (input.fromTimer) takeFromTimer(issueKey, connectionId, seconds, input.keepRest === true);
+      if (input.fromTimer || question) endQuestion(issueKey, connectionId);
+      const comment = typeof input.comment === "string" ? input.comment : "";
+      const rows = parts.map((p) => addWorklog({ issueKey, connectionId, timeSpentSeconds: p.seconds, started: p.started, comment, syncedAt: new Date() }));
+      return { output: rows[0] };
     }
     case "worklogs.update": {
       const was = current(input);
@@ -72,10 +213,48 @@ export function demoMutation(path: string, input: unknown, sameDay: (started: Da
       deleteWorklog(was);
       return { output: { ok: true, seconds: was.timeSpentSeconds, issueKey: was.issueKey, connectionId: was.connectionId } };
     }
+    case "timers.start":
+    case "timers.pause":
+    case "timers.stop":
+    case "timers.discard":
+    case "timers.setNote":
+      return timerChange(path, input);
+    case "decisions.patchDraft": {
+      const q = demoQuestions().find((o) => o.id === input.id);
+      if (!q) return undefined;
+      const next = { ...q, draft: { ...q.draft, ...(isObject(input.fields) ? input.fields : {}) } };
+      setDemoQuestions(demoQuestions().map((o) => (o === q ? next : o)));
+      return { output: { revision: next.revision, state: "open" } };
+    }
+    case "decisions.dismiss": {
+      if (!demoQuestions().some((o) => o.id === input.id)) return undefined;
+      setDemoQuestions(demoQuestions().filter((o) => o.id !== input.id));
+      return { output: { ok: true } };
+    }
+    case "decisions.askTimerLog": {
+      const issueKey = String(input.issueKey);
+      const t = timers().find((o) => sameTimer(o, issueKey, typeof input.connectionId === "number" ? input.connectionId : null));
+      if (!t || t.state !== "paused") throw new DemoRefusal(`The timer on ${issueKey} is not stopped.`);
+      const { end, seconds } = stopSpan(new Date(t.pausedAt ?? Date.now()), t.accumulatedSeconds);
+      return { output: { id: askToLog(t, seconds, end).id, epoch: t.epoch } };
+    }
     // Opening an issue marks it seen: nothing to keep in the demo.
     case "issues.markSeen":
       return { output: { ok: true } };
     default:
       return undefined;
   }
+}
+
+/** Queries the demo works out from its own state (nothing recorded fits them), or undefined. */
+export function demoQuery(path: string, input: unknown): { output: unknown } | undefined {
+  if (path !== "timers.split" || !isObject(input)) return undefined;
+  // A timer's time to log: it ran alone here (no run beside it), nothing to share out.
+  const issueKey = String(input.issueKey);
+  const t = timers().find((o) => sameTimer(o, issueKey, typeof input.connectionId === "number" ? input.connectionId : null));
+  const now = Date.now();
+  const asked = typeof input.until === "string" ? Date.parse(input.until) : now;
+  const until = Math.min(asked, now);
+  const tracked = t ? Math.max(0, timerSeconds(t, until)) : 0;
+  return { output: { target: timerId(t?.connectionId ?? 1, issueKey), until: new Date(until), trackedSeconds: tracked, runs: [], shares: [] } };
 }

@@ -102,13 +102,43 @@ describe("demo changes", () => {
     expect(issueTime()).toBe(0);
   });
 
+  it("a timer stopped and logged leaves a worklog and no timer; a start pauses the one running", () => {
+    loadRecording(
+      {
+        recordedAt: NOW.getTime(),
+        offsetMinutes: 60,
+        answers: [
+          rec("worklogs.list", { from: DAY_FROM, to: DAY_TO }, [recorded]),
+          rec("issues.get", { key: "APP-214", connectionId: 1 }, { key: "APP-214", connectionId: 1, timeSpentSeconds: 3600 }),
+          rec("issues.get", { key: "WEB-512", connectionId: 1 }, { key: "WEB-512", connectionId: 1, timeSpentSeconds: 0 }),
+          rec("timers.list", null, [
+            { issueKey: "WEB-512", connectionId: 1, state: "running", note: "Invoice table", elapsedSeconds: 1800, pausedAt: null, serverNow: NOW, epoch: 3, runningSince: at(15, 30), trackedFrom: at(15, 30) },
+          ]),
+        ],
+      },
+      { days: 0, offsetMinutes: 60, around: NOW.getTime() },
+    );
+    const listed = () => answerFor("timers.list", undefined)?.output as { issueKey: string; state: string; elapsedSeconds: number }[];
+    vi.setSystemTime(at(16, 15));
+    const started = demoMutation("timers.start", { issueKey: "APP-214" }, sameDay)?.output as { switchedFromAll: { issueKey: string; seconds: number }[] };
+    expect(started.switchedFromAll).toMatchObject([{ issueKey: "WEB-512", seconds: 45 * 60 }]);
+    expect(listed().map((t) => [t.issueKey, t.state])).toEqual([["WEB-512", "paused"], ["APP-214", "running"]]);
+    const stopped = demoMutation("timers.stop", { issueKey: "WEB-512", connectionId: 1 }, sameDay)?.output as { seconds: number; note: string };
+    expect(stopped).toMatchObject({ seconds: 45 * 60, note: "Invoice table" });
+    demoMutation("worklogs.create", { issueKey: "WEB-512", connectionId: 1, seconds: 45 * 60, started: at(15, 30).toISOString(), comment: "Invoice table", fromTimer: true }, sameDay);
+    expect(listed().map((t) => t.issueKey)).toEqual(["APP-214"]);
+    expect((answerFor("issues.get", { key: "WEB-512" })?.output as { timeSpentSeconds: number }).timeSpentSeconds).toBe(45 * 60);
+    // Its time is logged once: a second log of it is refused.
+    expect(() => demoMutation("worklogs.create", { issueKey: "WEB-512", connectionId: 1, seconds: 60, started: at(10).toISOString(), fromTimer: true }, sameDay)).toThrow(DemoRefusal);
+  });
+
   it("refuses a worklog overlapping another, as the server does", () => {
     expect(() => demoMutation("worklogs.create", { issueKey: "APP-214", seconds: 1800, started: at(9, 30).toISOString() }, sameDay)).toThrow(DemoRefusal);
     expect(dayIds()).toEqual([7]);
   });
 
-  it("leaves a timer's log and other changes to the full app", () => {
-    expect(demoMutation("worklogs.create", { issueKey: "APP-214", seconds: 60, started: at(12).toISOString(), fromTimer: true }, sameDay)).toBeUndefined();
+  it("leaves an answered question's log and other changes to the full app", () => {
+    expect(demoMutation("worklogs.create", { issueKey: "APP-214", seconds: 60, started: at(12).toISOString(), decision: { id: "x", revision: 0 } }, sameDay)).toBeUndefined();
     expect(demoMutation("issues.addComment", { key: "APP-214", text: "hi" }, sameDay)).toBeUndefined();
   });
 

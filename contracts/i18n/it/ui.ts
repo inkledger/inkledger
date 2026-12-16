@@ -1035,4 +1035,10 @@ export const ui: Shape<(typeof en)["ui"]> = {
   moduleFocus: {
     badge: "{name} — modulo",
   },
+  demo: {
+    notice: "Demo con dati di fantasia: nulla esce dal tuo browser.",
+    tryFull: "Prova l'app completa",
+    reset: "Ricomincia la demo",
+    notInDemo: "Non disponibile nella demo: prova l'app completa in Codespaces.",
+  },
 };

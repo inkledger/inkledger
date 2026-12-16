@@ -16,19 +16,47 @@ export interface DemoWorklog {
   syncedAt?: Date;
 }
 
+/** A timer as the demo keeps it once the visitor has touched one (the server's row, in short). */
+export interface DemoTimer {
+  issueKey: string;
+  connectionId: number;
+  state: "running" | "paused";
+  note: string;
+  /** Running: when this run began. */
+  startedAt: number | null;
+  /** Counted before this run (all of it while paused). */
+  accumulatedSeconds: number;
+  pausedAt: number | null;
+  epoch: number;
+}
+
+/** A question every page shows until one answers it (decisions.list): here, a stopped timer's time to log. */
+export interface DemoQuestion {
+  id: string;
+  kind: "timer-log";
+  revision: number;
+  payload: { issueKey: string; connectionId: number; seconds: number; note: string; end: string };
+  draft: Record<string, unknown>;
+  createdAt: number;
+}
+
 interface State {
   /** Worklogs as the visitor left them: new or edited (by id). */
   rows: DemoWorklog[];
   /** Recorded worklogs the visitor changed or deleted, as they were recorded. */
   replaced: DemoWorklog[];
   nextId: number;
+  /** Every timer, once the visitor has touched one (null: the recorded ones). */
+  timers: DemoTimer[] | null;
+  /** Open questions asked here. */
+  questions: DemoQuestion[];
 }
 
 const KEY = "inkledger-demo-changes";
 /** Ids above every recorded one. */
 const FIRST_ID = 1_000_000;
 
-const empty = (): State => ({ rows: [], replaced: [], nextId: FIRST_ID });
+const empty = (): State => ({ rows: [], replaced: [], nextId: FIRST_ID, timers: null, questions: [] });
 
 const revive = (w: DemoWorklog): DemoWorklog => ({ ...w, started: new Date(w.started) });
 
@@ -37,7 +65,7 @@ function load(): State {
     const raw = sessionStorage.getItem(KEY);
     if (!raw) return empty();
     const s = JSON.parse(raw) as State;
-    return { rows: s.rows.map(revive), replaced: s.replaced.map(revive), nextId: s.nextId };
+    return { rows: s.rows.map(revive), replaced: s.replaced.map(revive), nextId: s.nextId, timers: s.timers ?? null, questions: s.questions ?? [] };
   } catch {
     return empty();
   }
@@ -52,7 +80,53 @@ export function resetDemoChanges(): void {
   sessionStorage.removeItem(KEY);
 }
 
-export const hasDemoChanges = (): boolean => state.rows.length > 0 || state.replaced.length > 0;
+export const hasDemoChanges = (): boolean => state.rows.length > 0 || state.replaced.length > 0 || state.timers !== null;
+
+/** The visitor's timers, or null while they are the recorded ones. */
+export const demoTimers = (): DemoTimer[] | null => state.timers;
+
+export function setDemoTimers(timers: DemoTimer[]): void {
+  state = { ...state, timers };
+  save();
+}
+
+export const demoQuestions = (): DemoQuestion[] => state.questions;
+
+export function setDemoQuestions(questions: DemoQuestion[]): void {
+  state = { ...state, questions };
+  save();
+}
+
+/** Seconds a timer has counted at `now`. */
+export const timerSeconds = (t: DemoTimer, now: number): number =>
+  t.accumulatedSeconds + (t.state === "running" && t.startedAt !== null ? Math.max(0, Math.floor((now - t.startedAt) / 1000)) : 0);
+
+/** A timer as timers.list answers it. */
+function listed(t: DemoTimer, now: number) {
+  const elapsed = timerSeconds(t, now);
+  const edge = t.state === "running" ? (t.startedAt ?? now) : (t.pausedAt ?? now);
+  return {
+    issueKey: t.issueKey,
+    connectionId: t.connectionId,
+    state: t.state,
+    note: t.note,
+    elapsedSeconds: elapsed,
+    pausedAt: t.state === "running" ? null : new Date(t.pausedAt ?? now),
+    serverNow: new Date(now),
+    epoch: t.epoch,
+    runningSince: t.state === "running" ? new Date(t.startedAt ?? now) : null,
+    trackedFrom: new Date(edge - t.accumulatedSeconds * 1000),
+    unbroken: false,
+    ownerLabel: "",
+    ownedHere: true,
+    heldElsewhere: false,
+    byAgent: null,
+    orphaned: false,
+    leaseUntil: null,
+    overlapSeconds: 0,
+    defaultSeconds: elapsed,
+  };
+}
 
 const isReplaced = (id: number) => state.replaced.some((w) => w.id === id);
 
@@ -124,6 +198,17 @@ const projectOf = (key: string) => /^([A-Z][A-Z0-9]*)-\d+$/.exec(key)?.[1] ?? nu
 
 /** Each query that shows worklogs or their time, with the visitor's changes laid over its answer. */
 const overlays: Record<string, (output: unknown, input: unknown) => unknown> = {
+  "decisions.list": (output) => {
+    if (state.questions.length === 0) return output;
+    const mine = state.questions.map((q) => ({ ...q, state: "open", draftBy: {}, busy: null, resolution: null, createdLabel: "" }));
+    const recorded: readonly unknown[] = Array.isArray(output) ? output : [];
+    return [...mine, ...recorded];
+  },
+  "timers.list": (output) => {
+    if (state.timers === null) return output;
+    const now = Date.now();
+    return state.timers.map((t) => listed(t, now));
+  },
   "worklogs.list": (output, input) => {
     if (!Array.isArray(output) || !hasDemoChanges()) return output;
     const recorded: readonly unknown[] = output;
