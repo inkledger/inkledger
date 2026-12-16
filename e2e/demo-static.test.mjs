@@ -320,12 +320,21 @@ test("a timer started while another runs: Switch asks to log the one left, Run b
     await page.getByRole("button", { name: "Start timer OPS-86" }).first().click();
     const again = page.getByRole("alertdialog", { name: /^Running: / });
     await again.getByRole("button", { name: "Switch" }).click();
-    const dialog = page.getByRole("dialog", { name: /^Log time on (WEB-512|APP-221)/ });
-    await dialog.waitFor();
+    // Both timers running are switched away from: one question each, shown one after the other.
+    const asked = [];
+    for (let i = 0; i < 2; i++) {
+      const dialog = page.getByRole("dialog", { name: /^Log time on / });
+      await dialog.waitFor();
+      const key = /Log time on (\S+)/.exec(await dialog.innerText())?.[1] ?? "";
+      asked.push(key);
+      // The page behind the dialog is hidden from the accessibility tree while it is open.
+      await dialog.getByRole("button", { name: "Later" }).click();
+      await page.getByRole("dialog", { name: new RegExp("^Log time on " + key + "\\b") }).waitFor({ state: "detached" });
+    }
+    assert.deepEqual(asked.sort(), ["APP-221", "WEB-512"], "a question for each timer left");
+    await atRest(page);
     await page.getByRole("button", { name: "Pause timer OPS-86" }).first().waitFor();
     assert.equal(await page.getByRole("button", { name: "Pause timer WEB-512" }).count(), 0, "switched away from");
-    await dialog.getByRole("button", { name: "Later" }).click();
-    await atRest(page);
     assert.deepEqual(seen.missing, [], "every answer found");
     assert.deepEqual(seen.refused, [], "nothing refused");
     assert.deepEqual(seen.failed, [], "the demo's own code never failed");
