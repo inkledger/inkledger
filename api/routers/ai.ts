@@ -15,7 +15,7 @@ import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { roleAccess } from "../queries/accounts";
 import { setServerSetting } from "../lib/serverSettings";
-import { aiStatusFor } from "../ai/registry";
+import { aiStatusFor, refusalError } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
 import { testClaudeKey } from "../ai/providers/claude";
@@ -285,7 +285,11 @@ async function claudeOn() {
 }
 
 /** A key tried with the model in effect (the Models API: nothing spent). */
-const tryKey = async (key: string): Promise<AiKeyTest> => testClaudeKey(key, (await claudeOn()).model);
+const tryKey = async (key: string): Promise<AiKeyTest> => {
+  // Off, nothing calls Anthropic (a key can be set once an admin turns the AI on).
+  if (!(await aiEnabled())) throw refusalError("off");
+  return testClaudeKey(key, (await claudeOn()).model);
+};
 
 const keyName = z.string().trim().min(1).max(80);
 const unitCap = z.number().int().positive().max(1_000_000_000_000).nullable();
@@ -321,6 +325,9 @@ export const aiRouter = createRouter({
       .input(z.strictObject({ enabled: z.boolean() }))
       .mutation(async ({ ctx, input }) => {
         await setServerSetting(AI_ENABLED_KEY, input.enabled);
+        // TODO(0.3.1 integration): other signed-in users read the switch from auth.me only when it reloads
+        // (a refusal marked aiRefusal "off" makes the page read it again). Telling every connected user
+        // at once needs a userEvents broadcast, left for the step that merges the cluster runtime (S3 rewrites userEvents).
         // Switched back on: the runs that waited may start.
         if (input.enabled) kickPlanning();
         ctx.audit.set({ target: { type: "server", id: AI_ENABLED_KEY }, after: { enabled: input.enabled } });

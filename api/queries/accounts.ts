@@ -275,7 +275,8 @@ export async function ensureAdmin(o: { production?: boolean; password?: string |
     mustChangePassword: 1,
   });
   // A new server starts with the AI off: an admin turns it on in Settings › AI. (An unset switch reads as on, so servers from before keep working.)
-  await db.insert(serverSettings).values({ key: "ai.enabled", value: "false", updatedAt: new Date() }).onConflictDoNothing();
+  const stored = await db.insert(serverSettings).values({ key: "ai.enabled", value: "false", updatedAt: new Date() }).onConflictDoNothing().returning({ key: serverSettings.key });
+  if (stored.length) console.log("[accounts] AI turned off on a new server: an administrator turns it on in Settings › AI");
   return true;
 }
 

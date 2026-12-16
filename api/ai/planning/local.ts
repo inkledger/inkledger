@@ -16,6 +16,7 @@ import type { Account } from "../../queries/accounts";
 import { parseStringList } from "../../lib/json";
 import { agentCopy } from "../../issues/agentCopy";
 import { resolutionFor } from "../registry";
+import { aiEnabled } from "../settings";
 import { recordUsage } from "../usage";
 import { planningMessages } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
@@ -206,6 +207,8 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
 
 /** The caller's next run for their desktop, ready to run there; null when none waits. */
 export async function claimLocal(user: Account, now = Date.now()): Promise<LocalJob | null> {
+  // Off, runs wait queued (prepare would end them as "off"): they start once an admin turns the AI on.
+  if (!(await aiEnabled())) return null;
   for (let i = 0; i < CLAIM_TRIES; i++) {
     const run = await claimOne(user.id, now);
     if (!run) return null;
