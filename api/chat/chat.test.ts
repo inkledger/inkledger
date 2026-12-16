@@ -421,7 +421,8 @@ describe("messages", () => {
 
 describe("typing", () => {
   it("reaches the other members now, is never numbered, kept or replayed", async () => {
-    const { lastSeq, missedSince, RUN } = await import("../lib/userEvents");
+    const { lastSeq, missedSince, currentRun } = await import("../lib/userEvents");
+    const RUN = currentRun();
     const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-1", userIds: [bob] })).threadId;
     const seq = lastSeq(bob);
     await (await as(ann)).chat.typing({ threadId: thread });

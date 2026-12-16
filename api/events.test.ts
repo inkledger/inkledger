@@ -94,7 +94,8 @@ describe("GET /api/events", () => {
   });
 
   it("a page reconnecting with its last event id gets what it missed; one too far behind is told to resync", async () => {
-    const { publish, closeAllStreams, RUN } = await import("./lib/userEvents");
+    const { publish, closeAllStreams, currentRun } = await import("./lib/userEvents");
+    const RUN = currentRun();
     const { userFromRequest } = await import("./context");
     const { user } = await userFromRequest(new Request("http://localhost/", { headers: { cookie } }));
     const open = async (lastId?: string) => {
@@ -132,5 +133,89 @@ describe("GET /api/events", () => {
     expect(lost).toContain('"resync":true');
     expect(lost).toContain(`id: ${RUN}:`);
     closeAllStreams();
+  });
+
+  describe("with other replicas (ikl_events)", () => {
+    /** A stream that reads until a needle, or until it ends (then `ended`). */
+    const open = async (lastId?: string) => {
+      const res = await app.request("/api/events", { headers: { cookie, ...(lastId ? { "last-event-id": lastId } : {}) } });
+      const reader = res.body!.getReader();
+      const text = new TextDecoder();
+      const s = { got: "", ended: false };
+      const until = async (needle: string) => {
+        while (!s.got.includes(needle) && !s.ended) {
+          const { value, done } = await reader.read();
+          if (done) s.ended = true;
+          else s.got += text.decode(value);
+        }
+        return s.got;
+      };
+      return { s, until };
+    };
+    const me = async () => {
+      const { userFromRequest } = await import("./context");
+      return (await userFromRequest(new Request("http://localhost/", { headers: { cookie } }))).user!.id;
+    };
+    const from = (o: Record<string, unknown>) => JSON.stringify({ v: 1, from: "another-replica", ...o });
+
+    it("another replica's event reaches this one's streams; its own come back once, and what isn't an event is dropped", async () => {
+      const { lastSeq, closeAllStreams } = await import("./lib/userEvents");
+      const { notify, listen } = await import("./lib/pgListen");
+      const userId = await me();
+      const told: string[] = [];
+      const stop = listen("ikl_events", (p) => told.push(p));
+      const page = await open();
+      await page.until("event: hello");
+      const before = lastSeq(userId);
+      notify("ikl_events", from({ u: userId, e: { type: "timers", epoch: 555 } }));
+      expect(await page.until('"epoch":555')).toContain("event: timers");
+      expect(lastSeq(userId)).toBe(before + 1);
+      // Published here: delivered once (its echo is this process's own), and told to the others.
+      const { publish } = await import("./lib/userEvents");
+      publish(userId, { type: "timers", epoch: 556 });
+      expect(lastSeq(userId)).toBe(before + 2);
+      expect(told.map((p) => JSON.parse(p) as { e?: { epoch?: number } }).at(-1)?.e?.epoch).toBe(556);
+      // Not an event, another version (a canary's newer contract), not JSON: never delivered.
+      notify("ikl_events", from({ u: userId, e: { type: "timers", epoch: "x" } }));
+      notify("ikl_events", from({ u: userId, e: { type: "unknown" } }));
+      notify("ikl_events", JSON.stringify({ v: 2, from: "another-replica", u: userId, e: { type: "timers", epoch: 557 } }));
+      notify("ikl_events", "{not json");
+      expect(lastSeq(userId)).toBe(before + 2);
+      stop();
+      closeAllStreams();
+    });
+
+    it("an event too big to tell: the others are told to resync; told so, this one's pages reconnect and resync", async () => {
+      const { publish, closeAllStreams } = await import("./lib/userEvents");
+      const { notify, listen, NOTIFY_MAX_BYTES } = await import("./lib/pgListen");
+      const userId = await me();
+      const told: string[] = [];
+      const stop = listen("ikl_events", (p) => told.push(p));
+      publish(userId, { type: "notes", id: "n".repeat(NOTIFY_MAX_BYTES), change: "content" });
+      expect(told.map((p) => JSON.parse(p) as unknown).at(-1)).toEqual({ v: 1, from: expect.any(String) as unknown, u: userId, resync: true });
+      stop();
+      const page = await open();
+      const hello = await page.until("event: hello");
+      const id = /id: (\S+)/.exec(hello)![1];
+      notify("ikl_events", from({ u: userId, resync: true }));
+      await page.until("never");
+      expect(page.s.ended).toBe(true);
+      const back = await (await open(id)).until("event: hello");
+      expect(back).toContain('"resync":true');
+      closeAllStreams();
+    });
+
+    it("the connection to the others came back (events lost meanwhile): every page reconnects and resyncs", async () => {
+      const { missedOthers, closeAllStreams } = await import("./lib/userEvents");
+      const page = await open();
+      const hello = await page.until("event: hello");
+      const id = /id: (\S+)/.exec(hello)![1];
+      missedOthers();
+      await page.until("never");
+      expect(page.s.ended).toBe(true);
+      const back = await (await open(id)).until("event: hello");
+      expect(back).toContain('"resync":true');
+      closeAllStreams();
+    });
   });
 });

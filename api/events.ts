@@ -3,7 +3,7 @@ import type { HttpBindings } from "@hono/node-server";
 import { streamSSE } from "hono/streaming";
 import { restUser } from "./context";
 import type { Hello } from "@contracts/liveEvents";
-import { RUN, lastSeq, missedSince, subscribe, type Sent } from "./lib/userEvents";
+import { currentRun, lastSeq, missedSince, subscribe, type Sent } from "./lib/userEvents";
 import { isShuttingDown } from "./lib/shutdown";
 import { serverBuild } from "./lib/appBuild";
 import { serverVersion } from "./lib/version";
@@ -54,7 +54,7 @@ export function registerEventRoutes(app: Hono<{ Bindings: HttpBindings }>) {
         await stream.writeSSE({
           event: "hello",
           // Caught up from its own id: until the missed events arrive, that is where it is.
-          id: lastId && missed ? lastId : `${RUN}:${lastSeq(userId)}`,
+          id: lastId && missed ? lastId : `${currentRun()}:${lastSeq(userId)}`,
           data: JSON.stringify({ build: serverBuild() ?? null, version: serverVersion(), serverNow: Date.now(), resync: missed === null } satisfies Hello),
         });
         const queued = new Set(queue.filter(s => !s.ephemeral).map(s => s.seq));
@@ -67,7 +67,7 @@ export function registerEventRoutes(app: Hono<{ Bindings: HttpBindings }>) {
             for (const s of queue.splice(0)) {
               const data = JSON.stringify(s.origin ? { ...s.e, origin: s.origin } : s.e);
               // Ephemeral: no id, so the page's last id (what it catches up from) stays where it was.
-              await stream.writeSSE(s.ephemeral ? { event: s.e.type, data } : { event: s.e.type, id: `${RUN}:${s.seq}`, data });
+              await stream.writeSSE(s.ephemeral ? { event: s.e.type, data } : { event: s.e.type, id: `${currentRun()}:${s.seq}`, data });
             }
           }
           let keepalive: ReturnType<typeof setTimeout> | undefined;
