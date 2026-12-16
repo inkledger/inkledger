@@ -86,7 +86,7 @@ describe("routes", { timeout: 60_000 }, () => {
     const body = (await res.json()) as { status: string; checks: Record<string, { status: string }> };
     expect([200, 503]).toContain(res.status);
     expect(res.status === 200).toBe(body.status === "ok");
-    expect(Object.keys(body.checks).sort()).toEqual(["backup", "database", "disk", "migrations", "scheduler"]);
+    expect(Object.keys(body.checks).sort()).toEqual(["backup", "database", "disk", "migrations", "scheduler", "worker"]);
   });
 
   it("/api/metrics is off (404) without METRICS_TOKEN, 401 without or with a wrong token", async () => {

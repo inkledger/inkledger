@@ -333,7 +333,7 @@ describe("runs asked by hand", () => {
       (_schema, _messages, o) =>
         new Promise((_resolve, reject) => {
           started();
-          o.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          o?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
         }),
     );
     await u.c.aiPlanning.analyse({ issueKey: "PRJ-43" });

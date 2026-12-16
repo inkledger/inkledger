@@ -16,7 +16,7 @@ export class RunnerUnavailable extends Error {
 export type RunnerClient = {
   health(): Promise<RunnerHealth | null>;
   /** One job to its outcome; progress lines are passed on as they come. */
-  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => void }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
+  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => Promise<void> }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
   hostKeys(req: HostKeysRequest): Promise<ScannedHostKey[]>;
   test(repo: RepoTest): Promise<RepoTestAnswer>;
 };
@@ -66,7 +66,8 @@ export function runnerClientFor(cfg: { url: string; token: string }): RunnerClie
           buffer = buffer.slice(nl + 1);
           if (!line) continue;
           const e = JSON.parse(line) as RunnerEvent;
-          if (e.type === "progress") o.onProgress?.(e);
+          // Kept before the next line is read: steps land in order, the last one last.
+          if (e.type === "progress") await o.onProgress?.(e);
           else return e;
         }
       }

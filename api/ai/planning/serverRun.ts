@@ -230,7 +230,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
     try {
       // Its phase and turns as they come, for the issue's viewers (a step lost to a failing call is no loss).
-      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => void noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
+      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
       outcome = await runner.run(sent, { signal, onProgress });
       noteRunner(true);
     } catch (e) {
