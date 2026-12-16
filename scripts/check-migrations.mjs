@@ -5,7 +5,8 @@
 // compatible with the version before or breaking (api/queries/migrationCompat.ts). Part of pnpm lint.
 //   node scripts/check-migrations.mjs                  against origin/main and the branch's upstream
 //   node scripts/check-migrations.mjs --base <ref>...  against these instead (also CHECK_MIGRATIONS_BASES=a,b)
-// A base this checkout doesn't have (a shallow clone) is skipped with a note.
+// A base this checkout doesn't have is skipped with a note, except on CI (CI set), where it fails:
+// the workflow fetches it and names it in CHECK_MIGRATIONS_BASES.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -50,11 +51,13 @@ problems.push(...manifestIssues);
 const verdicts = new Map((manifestIssues.length ? [] : classifyAll(local, manifest)).map((m) => [m.tag, m]));
 
 const fresh = new Set(tags);
+let compared = 0;
 for (const base of bases) {
   if (git("rev-parse", "--verify", "--quiet", base + "^{commit}") === null) {
     notes.push(base + ": not in this checkout, skipped");
     continue;
   }
+  compared++;
   const journal = git("show", base + ":drizzle/meta/_journal.json");
   if (journal === null) continue;
   const theirs = JSON.parse(journal).entries;
@@ -77,6 +80,9 @@ for (const base of bases) {
     if (!theirs.some((e) => e.tag === m.tag) && m.when <= newest) problems.push(m.tag + ": older than the newest migration on " + base + " (run pnpm db:generate again after the rebase)");
   }
 }
+
+// On CI a check against nothing would pass whatever changed.
+if (process.env.CI && compared === 0) problems.push("no base to compare with (" + (bases.join(", ") || "none") + "): fetch one and name it in CHECK_MIGRATIONS_BASES");
 
 for (const tag of fresh) {
   const v = verdicts.get(tag);
