@@ -5,7 +5,9 @@
 // Writes dist-pages/recording.json, which `vite build -c vite.demo.config.ts` ships with the demo.
 // The server and the browser run in a zone where it is mid-afternoon, so the day looks full; the
 // demo moves everything to its visitor's week and clock (src/demo/clock.ts).
-//   node scripts/demo-record.mjs
+// The issue pages' live reads (description, comments…) come from api/demo/details.ts: the demo's
+// trackers are fictional, nothing answers them. Runs through tsx for those TypeScript modules.
+//   node --import tsx scripts/demo-record.mjs
 import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +18,8 @@ import { chromium } from "playwright-core";
 import { adminUrl, atRest, tracked } from "../e2e/harness.mjs";
 import { chromiumPath } from "./chromium.mjs";
 import { freePort } from "./freePort.mjs";
+import superjson from "superjson";
+import { demoIssueDetails } from "../api/demo/details.ts";
 
 const APP = new URL("..", import.meta.url).pathname;
 const OUT = join(APP, "dist-pages/recording.json");
@@ -25,9 +29,6 @@ const PASSWORD = "demo-recording";
 export const DEMO_ROUTES = [
   "/",
   "/issues",
-  "/issues/APP-214",
-  "/issues/WEB-512",
-  "/issues/APP-221",
   "/timesheet",
   "/board",
   "/reports",
@@ -72,6 +73,8 @@ async function main() {
     PROVIDERS_READ_ONLY: "1",
     JIRA_READ_ONLY: "1",
     SYNC_INTERVAL_MIN: "0",
+    // A walk through every page in a few minutes is a flood to the global limiter.
+    RATE_LIMIT: "off",
     STORE_URL: "off",
     FEEDBACK_URL: "",
     WEATHER: "off",
@@ -123,34 +126,86 @@ async function main() {
 
     /** path + input (as sent, superjson) → output (superjson); the last answer wins. */
     const answers = new Map();
-    const pending = [];
-    page.on("response", (response) => {
-      const url = new URL(response.url());
-      if (!url.pathname.startsWith("/api/trpc/") || response.request().method() !== "GET") return;
-      pending.push(
-        (async () => {
-          const paths = decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",");
-          const inputs = url.searchParams.has("input") ? JSON.parse(url.searchParams.get("input")) : {};
-          const body = await response.json().catch(() => null);
-          if (!Array.isArray(body)) return;
-          paths.forEach((path, i) => {
-            const item = body[i];
-            if (!item?.result) return; // errors are not replayed: the demo says "not recorded"
-            const input = inputs[String(i)] ?? null;
-            answers.set(`${path} ${JSON.stringify(input)}`, { path, input, output: item.result.data });
-          });
-        })(),
-      );
+    const failed = new Set();
+    /** Answers captured on the page being recorded (an empty page is a recording that went wrong). */
+    const perRoute = { count: 0 };
+    // Read through the route, not the page's responses: a body is never lost to the next navigation.
+    await page.route(`${base}/api/trpc/**`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const response = await route.fetch();
+      const body = await response.json().catch(() => null);
+      const url = new URL(route.request().url());
+      const paths = decodeURIComponent(url.pathname.slice("/api/trpc/".length)).split(",");
+      const inputs = url.searchParams.has("input") ? JSON.parse(url.searchParams.get("input")) : {};
+      paths.forEach((path, i) => {
+        const item = Array.isArray(body) ? body[i] : null;
+        // Errors are not replayed (the demo says "not recorded"): listed at the end.
+        if (!item?.result) return void failed.add(`${path} ${JSON.stringify(inputs[String(i)]?.json ?? null)}: ${item?.error?.json?.message ?? `no answer (HTTP ${response.status()})`}`);
+        perRoute.count++;
+        const input = inputs[String(i)] ?? null;
+        answers.set(`${path} ${JSON.stringify(input)}`, { path, input, output: item.result.data });
+      });
+      await route.fulfill({ response });
     });
-    for (const route of DEMO_ROUTES) {
+    // Every issue's page too (by connection and remote id: GitHub keys hold a "#").
+    const db = new pg.Client({ connectionString: dbUrl.toString() });
+    await db.connect();
+    const issueRows = (await db.query("SELECT key, connection_id, jira_id, summary, reporter_name, jira_created_at, status_category FROM issues ORDER BY id")).rows;
+    const issueRoutes = issueRows.flatMap((r) => [
+      `/issues/${r.connection_id}/${encodeURIComponent(r.jira_id)}`,
+      // Links by key too (favorites, search), for the keys that make a path.
+      ...(/^[A-Z][A-Z0-9]*-\d+$/.test(r.key) ? [`/issues/${r.key}`] : []),
+    ]);
+    for (const route of [...DEMO_ROUTES, ...issueRoutes]) {
+      perRoute.count = 0;
       await page.goto(`${base}${route}`);
       await atRest(page);
-      process.stdout.write(`recorded ${route}\n`);
+      process.stdout.write(`recorded ${route}: ${perRoute.count} answers\n`);
     }
-    await Promise.all(pending);
+    // An issue found by its key as by its connection and id (a page the recording reached only one way).
+    for (const a of [...answers.values()]) {
+      if (a.path !== "issues.locate" || !a.input?.json?.remoteId) continue;
+      const input = superjson.serialize({ key: a.output.json.key });
+      const id = `issues.locate ${JSON.stringify(input)}`;
+      if (!answers.has(id)) answers.set(id, { path: a.path, input, output: a.output });
+    }
+    // The trackers' own reads, for every issue: what api/demo/details.ts says, unless the page got a real answer.
+    for (const r of issueRows) {
+      const own = (await db.query("SELECT jira_worklog_id, started, time_spent_seconds, comment FROM worklogs WHERE issue_key = $1 ORDER BY started DESC", [r.key])).rows;
+      const details = demoIssueDetails(
+        { key: r.key, connectionId: r.connection_id, summary: r.summary, reporter: r.reporter_name, createdAt: r.jira_created_at === null ? null : Number(r.jira_created_at), status: r.status_category },
+        own.map((w) => ({ remoteId: w.jira_worklog_id, start: Number(w.started), seconds: w.time_spent_seconds, comment: w.comment })),
+        recordedAt,
+      );
+      for (const [path, output] of Object.entries(details)) {
+        // Asked with the issue's connection, or by key alone (a link by key).
+        for (const connection of [{ connectionId: r.connection_id }, {}]) {
+          const input = superjson.serialize(path === "worklogs.team" ? { issueKey: r.key, ...connection } : { key: r.key, ...connection });
+          const id = `${path} ${JSON.stringify(input)}`;
+          if (!answers.has(id)) answers.set(id, { path, input, output: superjson.serialize(output) });
+        }
+      }
+    }
+    await db.end();
+    // Every issue's page answers by connection and by key alone, or the recording is incomplete.
+    const has = (path, input) => answers.has(`${path} ${JSON.stringify(superjson.serialize(input))}`);
+    const gaps = issueRows.flatMap((r) =>
+      [{ connectionId: r.connection_id }, {}].flatMap((connection) => [
+        ...(has("issues.locate", connection.connectionId ? { connectionId: r.connection_id, remoteId: r.jira_id } : { key: r.key }) ? [] : [`issues.locate ${r.key} ${JSON.stringify(connection)}`]),
+        ...["issues.get", "issues.manageable"].filter((p) => !has(p, { key: r.key, ...connection }) && !(Object.keys(connection).length === 0 && has(p, { key: r.key, connectionId: r.connection_id }))).map((p) => `${p} ${r.key}`),
+      ]).concat(has("worklogs.list", { issueKey: r.key, connectionId: r.connection_id }) ? [] : [`worklogs.list ${r.key}`]),
+    );
     mkdirSync(join(APP, "dist-pages"), { recursive: true });
     writeFileSync(OUT, JSON.stringify({ recordedAt, offsetMinutes, answers: [...answers.values()] }));
     console.log(`${answers.size} answers recorded in ${zone} → ${OUT}`);
+    if (failed.size) {
+      writeFileSync(join(APP, "dist-pages", "recording-failures.txt"), [...failed].join("\n") + "\n");
+      console.log(`${failed.size} calls failed while recording: dist-pages/recording-failures.txt`);
+    }
+    if (gaps.length) {
+      process.exitCode = 1;
+      console.error(`The recording misses ${gaps.length} answers:\n  ${[...new Set(gaps)].join("\n  ")}`);
+    }
   } finally {
     await browser?.close();
     server.kill();
