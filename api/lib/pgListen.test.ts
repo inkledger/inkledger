@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createLocalBus, createPgBus, NOTIFY_MAX_BYTES, viaPostgres, type ListenClient } from "./pgListen";
+import { chunked, createLocalBus, createPgBus, NOTIFY_MAX_BYTES, refusedByDb, viaPostgres, type ListenClient } from "./pgListen";
 
 /** A stand-in for pg.Client: records its queries, fails to connect when told, can be dropped. */
 class FakeClient implements ListenClient {
@@ -7,6 +7,8 @@ class FakeClient implements ListenClient {
   ended = false;
   private on_: { notification: ((m: { channel: string; payload?: string }) => void)[]; error: ((e: Error) => void)[]; end: (() => void)[] } = { notification: [], error: [], end: [] };
   private readonly refuse: boolean;
+  /** The next pg_notify is answered with this error (once) */
+  failNext: Error | null = null;
   constructor(refuse: boolean) {
     this.refuse = refuse;
   }
@@ -14,6 +16,11 @@ class FakeClient implements ListenClient {
     return this.refuse ? Promise.reject(new Error("ECONNREFUSED")) : Promise.resolve();
   }
   query(text: string, params: unknown[] = []) {
+    const fail = text.startsWith("SELECT pg_notify") ? this.failNext : null;
+    if (fail) {
+      this.failNext = null;
+      return Promise.reject(fail);
+    }
     this.queries.push(params.length ? `${text} ${JSON.stringify(params)}` : text);
     return Promise.resolve();
   }
@@ -31,6 +38,10 @@ class FakeClient implements ListenClient {
   }
   drop() {
     for (const f of this.on_.error) f(new Error("terminating connection"));
+  }
+  /** The connection ending (the server closed it) */
+  close() {
+    for (const f of this.on_.end) f();
   }
 }
 
@@ -117,6 +128,51 @@ describe("the Postgres bus", () => {
     expect(t.reconnects()).toBe(0);
     expect(t.warnings.filter((w) => w.startsWith("cannot listen"))).toHaveLength(3);
     await t.b.close();
+  });
+
+  it("a notify while a reconnect waits opens one connection, and the waiting retry opens none", async () => {
+    vi.useFakeTimers();
+    const t = bus();
+    t.b.listen("ikl_events");
+    await flush();
+    t.clients[0].close();
+    t.b.notify("ikl_events", "meanwhile");
+    await flush();
+    expect(t.clients).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush();
+    expect(t.clients).toHaveLength(2);
+    expect(t.reconnects()).toBe(1);
+    expect(t.clients[1].queries).toContain('SELECT pg_notify($1, $2) ["ikl_events","meanwhile"]');
+    await t.b.close();
+  });
+
+  it("a notification the database refuses is dropped, the ones after it still go out", async () => {
+    const t = bus();
+    t.b.listen("ikl_events");
+    await flush();
+    t.clients[0].failNext = Object.assign(new Error("payload string too long"), { code: "22023" });
+    t.b.notify("ikl_events", "refused");
+    t.b.notify("ikl_events", "next");
+    await flush();
+    expect(t.clients).toHaveLength(1);
+    expect(t.clients[0].queries).toEqual(["LISTEN ikl_events", "LISTEN ikl_hosts", 'SELECT pg_notify($1, $2) ["ikl_events","next"]']);
+    expect(t.warnings.some((w) => w.includes("payload string too long"))).toBe(true);
+    await t.b.close();
+  });
+
+  it("errors: the statement's are refused, the connection's are not; lists split under the payload limit", () => {
+    expect(refusedByDb({ code: "22023" })).toBe(true);
+    expect(refusedByDb({ code: "57P01" })).toBe(false);
+    expect(refusedByDb({ code: "08006" })).toBe(false);
+    expect(refusedByDb({ code: "ECONNRESET" })).toBe(false);
+    expect(refusedByDb(new Error("x"))).toBe(false);
+    const ids = Array.from({ length: 3_000 }, (_, i) => 1_000_000_000_000 + i);
+    const parts = chunked(ids);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.every((p) => Buffer.byteLength(p) <= NOTIFY_MAX_BYTES)).toBe(true);
+    expect(parts.flatMap((p) => JSON.parse(p) as number[])).toEqual(ids);
+    expect(chunked([])).toEqual([]);
   });
 
   it("closed: no reconnect is left waiting", async () => {

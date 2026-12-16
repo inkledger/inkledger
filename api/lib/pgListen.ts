@@ -82,8 +82,10 @@ export function createPgBus(o: PgBusOptions): Transport {
     retry.unref?.();
   };
 
-  const connect = (): Promise<void> =>
-    (connecting ??= (async () => {
+  const connect = (): Promise<void> => {
+    // Already listening (a notify or listen racing a reconnect): never a second connection.
+    if (client) return Promise.resolve();
+    return (connecting ??= (async () => {
       const c = o.client();
       c.on("notification", (m) => {
         if (client === c) o.deliver(m.channel, m.payload ?? "");
@@ -112,6 +114,9 @@ export function createPgBus(o: PgBusOptions): Transport {
       }
       client = c;
       failures = 0;
+      // Up before its retry was due (a notify opened it): the retry is not needed any more.
+      if (retry) clearTimeout(retry);
+      retry = null;
       const again = everUp;
       everUp = true;
       if (again) o.onReconnect();
@@ -119,6 +124,7 @@ export function createPgBus(o: PgBusOptions): Transport {
     })().finally(() => {
       connecting = null;
     }));
+  };
 
   const flush = async () => {
     if (sending) return;
@@ -130,8 +136,14 @@ export function createPgBus(o: PgBusOptions): Transport {
           await client.query("SELECT pg_notify($1, $2)", [next.channel, next.payload]);
           queue.shift();
         } catch (e) {
-          // The connection's own error/end handlers reconnect; what is queued waits for it.
           warn(`notify ${next.channel}: ${e instanceof Error ? e.message : String(e)}`);
+          // Refused by the database (a payload too big, say): sent again it would be refused again
+          // and hold up everything after it, so it goes. The connection lost: the connection's own
+          // error/end handlers reconnect, and what is queued waits for it.
+          if (refusedByDb(e)) {
+            queue.shift();
+            continue;
+          }
           return;
         }
       }
@@ -165,6 +177,30 @@ export function createPgBus(o: PgBusOptions): Transport {
       await c?.end().catch(() => undefined);
     },
   };
+}
+
+/**
+ * An error Postgres answered about the statement itself (a SQLSTATE), not about the connection:
+ * class 08 is a connection exception, 57 an operator's intervention (a terminated backend, a shutdown).
+ */
+export function refusedByDb(e: unknown): boolean {
+  const code = typeof e === "object" && e !== null && "code" in e ? e.code : undefined;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) && !code.startsWith("08") && !code.startsWith("57");
+}
+
+/** Splits a list into JSON arrays each under `maxBytes` (a NOTIFY payload's limit). */
+export function chunked(items: readonly number[], maxBytes = NOTIFY_MAX_BYTES): string[] {
+  const out: string[] = [];
+  let part: number[] = [];
+  for (const item of items) {
+    if (part.length > 0 && Buffer.byteLength(JSON.stringify([...part, item])) > maxBytes) {
+      out.push(JSON.stringify(part));
+      part = [];
+    }
+    part.push(item);
+  }
+  if (part.length > 0) out.push(JSON.stringify(part));
+  return out;
 }
 
 /** In this process only: delivered at once (role "all", the tests). */
