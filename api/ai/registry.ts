@@ -158,10 +158,15 @@ export async function aiStatusFor(who: User | Account): Promise<AiStatus> {
   };
 }
 
-/** What auth.me says: per feature, permission and policy (no query without useAi). */
+/** What auth.me says: the master switch, and per feature permission and policy (no query without useAi). Off, every feature is false: nothing is drawn (Settings › AI stays for who may turn it on). */
 export async function aiAccessOf(user: Account): Promise<AiAccess> {
-  const person = await personOf(user);
-  return { features: perFeature((f) => featureGranted(person, f)) };
+  const [person, enabled] = await Promise.all([personOf(user), aiEnabled()]);
+  return { enabled, features: perFeature((f) => enabled && featureGranted(person, f)) };
+}
+
+/** Whether the account's own permission and policy have `feature`, the server's switch aside (what publishing an analysis already made asks, which calls no model). */
+export async function aiGrantedTo(user: Account, feature: AiFeature): Promise<boolean> {
+  return featureGranted(await personOf(user), feature);
 }
 
 /** A refusal as an error the page shows: no permission is FORBIDDEN, anything else "can't run now" in its words. */

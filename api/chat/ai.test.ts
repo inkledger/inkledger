@@ -162,6 +162,17 @@ describe("bringing the AI in", () => {
     expect((await ann.c.chat.thread({ threadId: t })).ai).toBeNull();
   });
 
+  it("with the server's AI switch off, bringing it in or asking it is refused as off, not as not allowed", async () => {
+    const t = await thread(ann, bob);
+    await q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.enabled', 'false', 1)");
+    try {
+      await expect(ann.c.chat.aiJoin({ threadId: t })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: "AI is turned off on this server by the administrator." });
+      await expect(ann.c.chat.aiHosts({ threadId: t })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: "AI is turned off on this server by the administrator." });
+    } finally {
+      await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+    }
+  });
+
   it("says who can host it, and why the others can't; a host who can't is refused", async () => {
     const t = await thread(ann, bob, cleo);
     const hosts = await ann.c.chat.aiHosts({ threadId: t });

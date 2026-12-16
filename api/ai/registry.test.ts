@@ -139,6 +139,15 @@ describe("aiFor: the switches, the permission, the policy", () => {
     await q("UPDATE server_settings SET value = 'true' WHERE key = ?", AI_ENABLED_KEY);
   });
 
+  it("the master switch off: aiAccessOf says enabled false and every feature false, even for an owner with every policy", async () => {
+    env.ollamaSimulator = "1";
+    const owner = await person({ role: "admin" });
+    await localPolicy(owner, Object.fromEntries(AI_FEATURES.map((f) => [f, { allowed: true, modes: ["localModel"] }])));
+    expect(await aiAccessOf(await withAccessOf(owner))).toMatchObject({ enabled: true, features: { tidy: true, summary: true } });
+    await q("INSERT INTO server_settings (key, value, updated_at) VALUES (?, 'false', 1)", AI_ENABLED_KEY);
+    expect(await aiAccessOf(await withAccessOf(owner))).toEqual({ enabled: false, features: Object.fromEntries(AI_FEATURES.map((f) => [f, false])) });
+  });
+
   it("a panel address goes through the same local-only check, and the provider uses it", async () => {
     env.ollamaSimulator = null;
     env.ollamaUrl = "http://127.0.0.1:11434";

@@ -94,8 +94,8 @@ export type AiFeatureStatus = AiFeatureReady | AiFeatureRefused;
 /** ai.status: every feature for the caller. */
 export type AiStatus = { features: Record<AiFeature, AiFeatureStatus> };
 
-/** What auth.me says of AI: per feature, whether the account may use it (permission and policy), whatever the server's state. */
-export type AiAccess = { features: Record<AiFeature, boolean> };
+/** What auth.me says of AI: the server's master switch (absent from an older server: read as on), and per feature whether the account may use it (permission and policy; all false while the switch is off). */
+export type AiAccess = { enabled?: boolean; features: Record<AiFeature, boolean> };
 
 /** The Ollama settings an admin may set over the environment's (a field unset keeps the environment's). */
 export type OllamaSettings = { enabled: boolean; url?: string; model?: string; chatModel?: string };

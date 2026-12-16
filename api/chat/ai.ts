@@ -15,6 +15,7 @@ import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { holds, userById, withAccess, type Account } from "../queries/accounts";
 import { aiAccessOf, refusalError, resolutionFor } from "../ai/registry";
+import { aiEnabled } from "../ai/settings";
 import { enqueue, finish, issueRowOf, latestDone, QUEUE_CAP, replyOf, resultOf, SERVER_PAY_MODES, type IssueRow } from "../ai/planning/store";
 import { scopeFor } from "../ai/planning/scopes";
 import { askedByOf } from "../ai/planning/chatTurn";
@@ -39,6 +40,7 @@ export async function mayUseChatAi(user: Account): Promise<boolean> {
 }
 
 async function requireChatAi(user: Account): Promise<void> {
+  if (!(await aiEnabled())) throw refusalError("off");
   if (!(await mayUseChatAi(user))) throw refused(t("server.chat.ai.notAllowed"));
 }
 

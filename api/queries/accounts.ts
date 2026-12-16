@@ -5,7 +5,7 @@ import { sha256Hex } from "../lib/hash";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
-import { invites, rememberedDevices, roleAssignments, roles, sessions, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
+import { invites, rememberedDevices, roleAssignments, roles, serverSettings, sessions, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
 import { DEFAULT_ADMIN, INVITE_DAYS, withImplied, OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission, type Role, type RoleScope, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { env } from "../lib/env";
@@ -274,6 +274,8 @@ export async function ensureAdmin(o: { production?: boolean; password?: string |
     passwordHash: await hashPassword(password),
     mustChangePassword: 1,
   });
+  // A new server starts with the AI off: an admin turns it on in Settings › AI. (An unset switch reads as on, so servers from before keep working.)
+  await db.insert(serverSettings).values({ key: "ai.enabled", value: "false", updatedAt: new Date() }).onConflictDoNothing();
   return true;
 }
 
