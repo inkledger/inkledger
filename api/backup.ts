@@ -174,27 +174,34 @@ export class BackupError extends Error {
 }
 
 /**
- * The last statement of a restore, on one line: refuses a backup this build can't start on. Ahead of
- * it only by migrations the registry calls compatible is fine (a canary's, or a newer version's that
- * the version before tolerates); a dump from before the registry existed may not be ahead at all.
- * Migrations from 0.3.1 on must also be this build's files (same hash as drizzle stored).
+ * The last statement of a restore, on one line: refuses a backup this build can't start on, as a
+ * start on it would (migrationGuard.ts). Migrations from 0.3.1 on that this build doesn't know (a
+ * newer version's, or a canary's that never shipped) only when the registry calls them compatible;
+ * a dump from before the registry may have none. None of this build's migrations older than the
+ * backup's newest may be missing (drizzle would never apply it), and those from 0.3.1 on must be
+ * this build's files (same hash as drizzle stored).
  */
 export function newerBackupRefused(migrations: readonly MigrationFile[]): string {
   const newest = migrations.at(-1)?.when ?? 0;
-  const baseline = baselineWhen(migrations);
-  // Hashes are hex and when a number: nothing here needs quoting beyond the literal quotes.
-  const ours = migrations.filter((m) => m.when > baseline).map((m) => `(${m.when}::bigint, '${m.hash}')`);
+  const baseline = Math.min(baselineWhen(migrations), newest);
+  // Hashes are hex and whens numbers: nothing here needs quoting beyond the literal quotes.
+  const whens = migrations.length ? migrations.map((m) => m.when + "::bigint").join(", ") : "0::bigint";
+  const ours = migrations.filter((m) => m.when > baseline).map((m) => "(" + m.when + "::bigint, '" + m.hash + "')");
+  const foreign = "m.created_at > " + baseline + " AND m.created_at NOT IN (" + whens + ")";
   const changed = ours.length
-    ? `SELECT count(*) INTO changed FROM drizzle.__drizzle_migrations m JOIN (VALUES ${ours.join(", ")}) AS f(created_at, hash) ON f.created_at = m.created_at WHERE f.hash <> m.hash; `
+    ? "SELECT count(*) INTO changed FROM drizzle.__drizzle_migrations m JOIN (VALUES " + ours.join(", ") + ") AS f(created_at, hash) ON f.created_at = m.created_at WHERE f.hash <> m.hash; "
     : "";
   return (
-    "DO $$ DECLARE ahead bigint; changed bigint := 0; BEGIN " +
-    `IF to_regclass('public.migration_compat') IS NULL THEN SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations WHERE created_at > ${newest}; ` +
-    `ELSE SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE m.created_at > ${newest} AND NOT EXISTS ` +
+    "DO $$ DECLARE ahead bigint; changed bigint := 0; skipped bigint; BEGIN " +
+    "IF to_regclass('public.migration_compat') IS NULL THEN SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE " + foreign + "; " +
+    "ELSE SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE " + foreign + " AND NOT EXISTS " +
     "(SELECT 1 FROM public.migration_compat c WHERE c.created_at = m.created_at AND c.hash = m.hash AND c.compatible); END IF; " +
     changed +
+    "SELECT count(*) INTO skipped FROM unnest(ARRAY[" + whens + "]) AS f(created_at) WHERE f.created_at <= (SELECT coalesce(max(created_at), 0) FROM drizzle.__drizzle_migrations) " +
+    "AND NOT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations m WHERE m.created_at = f.created_at); " +
     "IF ahead > 0 THEN RAISE EXCEPTION 'This backup comes from a newer inkledger: restore it there, or one taken with this version.'; END IF; " +
-    "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; END $$;\n"
+    "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; " +
+    "IF skipped > 0 THEN RAISE EXCEPTION 'This backup lacks migrations older than its newest one: restore it on the version that took it.'; END IF; END $$;\n"
   );
 }
 

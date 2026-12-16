@@ -364,6 +364,32 @@ describe("a backup ahead of this build", () => {
     await expect(check(known)).resolves.toBeDefined();
     await client.query("UPDATE drizzle.__drizzle_migrations SET hash = 'edited' WHERE created_at = $1", [ahead]);
     await expect(check(known)).rejects.toThrow(/differ from this version/);
+    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ahead]);
+    await expect(check()).resolves.toBeDefined();
+    // A migration of this build older than the backup's newest, missing: drizzle would never apply it.
+    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ms.at(-2)!.when]);
+    await expect(check()).rejects.toThrow(/lacks migrations older than its newest/);
+    await client.close();
+  });
+
+  it("refuses a migration from 0.3.1 on that this build doesn't know, unless recorded compatible (a canary's that never shipped)", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { pg_trgm } = await import("@electric-sql/pglite/contrib/pg_trgm");
+    const { drizzle } = await import("drizzle-orm/pglite");
+    const { migrate: up } = await import("drizzle-orm/pglite/migrator");
+    const { newerBackupRefused } = await import("./backup");
+    const { readMigrations } = await import("./queries/migrationCompat");
+    const folder = path.resolve(process.cwd(), "drizzle");
+    const ms = readMigrations(folder);
+    const client = new PGlite({ extensions: { pg_trgm } });
+    await up(drizzle(client), { migrationsFolder: folder });
+    // This build knows a later migration (+2000); the backup holds one it never heard of (+1000).
+    const later = [...ms, { tag: "9991_next", when: ms.at(-1)!.when + 2000, sql: "", hash: "later" }];
+    const abandoned = ms.at(-1)!.when + 1000;
+    await client.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('gone', $1)", [abandoned]);
+    await expect(client.exec(newerBackupRefused(later))).rejects.toThrow(/newer inkledger/);
+    await client.query("INSERT INTO migration_compat (tag, hash, created_at, compatible) VALUES ('9990_gone', 'gone', $1, true)", [abandoned]);
+    await expect(client.exec(newerBackupRefused(later))).resolves.toBeDefined();
     await client.close();
   });
 });
