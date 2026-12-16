@@ -84,6 +84,8 @@ for (const base of bases) {
 // On CI a check against nothing would pass whatever changed.
 if (process.env.CI && compared === 0) problems.push("no base to compare with (" + (bases.join(", ") || "none") + "): fetch one and name it in CHECK_MIGRATIONS_BASES");
 
+// Against nothing, every migration would read as new: list only what a base says is.
+if (compared === 0) fresh.clear();
 for (const tag of fresh) {
   const v = verdicts.get(tag);
   if (v) console.log("new migration " + tag + ": " + v.compat + (v.reasons.length ? "\n  " + v.reasons.join("\n  ") : ""));
