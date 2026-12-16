@@ -315,8 +315,9 @@ fn put(w: &WebviewWindow, r: Rect) {
         let _ = w.set_size(tauri::PhysicalSize::new(r.width.round() as u32, r.height.round() as u32));
         let _ = w.set_position(at);
     } else {
-        let _ = w.set_position(tauri::LogicalPosition::new(r.x, r.y));
+        // Size first: the position set last is the one kept, whichever corner a resize holds.
         let _ = w.set_size(tauri::LogicalSize::new(r.width, r.height));
+        let _ = w.set_position(tauri::LogicalPosition::new(r.x, r.y));
     }
 }
 

@@ -45,6 +45,12 @@ const toWindow = (command: () => Promise<void>) => {
   if (isNative()) void command().catch(() => undefined);
 };
 
+/**
+ * The alerts this page has had in front (`needsAttention`), for as long as the page lives: a remount of
+ * the widget (signed back in, the server back) brings none of them forward again, nor out of the pill.
+ */
+const seenAlerts = new Set<string>();
+
 /** The app's window, brought forward (a browser tab: the app in its own tab). */
 const openApp = () => {
   if (isNative()) void showNativeWindow().catch(() => undefined);
@@ -97,6 +103,8 @@ function Widget() {
   const [commands, setCommands] = useState<boolean | null>(isNative() ? null : false);
   const [pillable, setPillable] = useState(false);
   const [pill, setPill] = useState(false);
+  /** The window's shape as last sent: full until the start says otherwise. */
+  const shaped = useRef(false);
   useEffect(() => {
     if (!isNative()) return;
     const start = async () => {
@@ -105,28 +113,26 @@ function Widget() {
       const canPill = ok && versionAtLeast(info.version, WIDGET_PILL_SINCE);
       const minimized = canPill && (await widgetStatus().catch(() => undefined))?.minimized === true;
       if (minimized) await widgetMinimize(true).catch(() => undefined);
+      shaped.current = minimized;
       setPillable(canPill);
       setPill(minimized);
       setCommands(ok);
     };
     void start().catch(() => setCommands(false));
   }, []);
-  // A new alert in front: the window comes forward (once per alert, never for one put off coming back),
-  // whole: a request never waits hidden in the pill.
-  const seen = useRef(new Set<string>());
+  // A new alert in front (one this page never had there): the whole widget again, before the window
+  // comes forward below, so a request never waits hidden in the pill.
+  if (pill && commands && loaded && head && !staysMinimized(pill, !seenAlerts.has(head.id))) setPill(false);
+  // The window follows the pill (the user's choice, or a new alert's restore), told only of a change.
   useEffect(() => {
-    if (!commands || !loaded) return;
-    const attention = needsAttention(head?.id, seen.current);
-    if (!attention) return;
-    if (pill && !staysMinimized(pill, attention)) {
-      setPill(false);
-      toWindow(async () => {
-        await widgetMinimize(false);
-        await widgetAttention();
-      });
-    } else toWindow(widgetAttention);
-    // A change of the pill alone asks nothing: the head is seen by then.
-  }, [commands, loaded, head?.id, pill]);
+    if (!commands || !pillable || shaped.current === pill) return;
+    shaped.current = pill;
+    toWindow(() => widgetMinimize(pill));
+  }, [commands, pillable, pill]);
+  // A new alert in front: the window comes forward (once per alert, never for one put off coming back).
+  useEffect(() => {
+    if (commands && loaded && needsAttention(head?.id, seenAlerts)) toWindow(widgetAttention);
+  }, [commands, loaded, head?.id]);
   // Up while something waits or runs, out of the way otherwise.
   const show = shouldShow(loaded, queue.length, timers);
   useEffect(() => {
@@ -154,9 +160,11 @@ function Widget() {
   const minimize = (minimized: boolean) => {
     focusNext.current = minimized ? "pill" : "full";
     setPill(minimized);
-    toWindow(() => widgetMinimize(minimized));
   };
 
+  // Until the start is known (the app's version, the pill left before): nothing drawn, so a reload of
+  // the pill's window never flashes the whole widget in it.
+  if (commands === null) return <div data-tauri-drag-region className="h-dvh bg-canvas" />;
   if (pill) {
     return <WidgetPill timer={titleTimer(timers)} fetchedAt={query.dataUpdatedAt} waiting={queue.length} onRestore={() => minimize(false)} buttonRef={pillButton} />;
   }
@@ -217,10 +225,44 @@ function Widget() {
   );
 }
 
-/** Signed out or the server away: said in the widget, with the way to the app's window. */
+/**
+ * Signed out or the server away: said in the widget, with the way to the app's window. Left minimised,
+ * the window stays the pill (only the user or a new alert restores it): the note then is a pill too,
+ * the mark and the way to the app, or the text cut to its width (whole in its title). The pill's window
+ * is told by its height (under 6rem: the pill's is 52 px, the full widget's at least 220).
+ */
 function Note({ text, action = false }: { text: string; action?: boolean }): ReactNode {
   return (
-    <div data-tauri-drag-region className="flex h-dvh flex-col items-center justify-center gap-3 bg-canvas p-4 text-center">
+    <>
+      <div data-tauri-drag-region className="hidden h-dvh min-h-0 items-center bg-canvas p-1 [@media(max-height:6rem)]:flex">
+        <div {...surface("panel")} data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1 rounded-full border bg-card p-1">
+          <span data-tauri-drag-region className="flex shrink-0">
+            <BrandMark className="size-8 rounded-full" />
+          </span>
+          {action ? (
+            <>
+              <span role="status" className="sr-only">
+                {text}
+              </span>
+              <Button variant="ghost" size="sm" className="min-w-0 flex-1 rounded-full pill-ends" title={text} onClick={openApp}>
+                <span className="truncate">{t("ui.widget.openApp")}</span>
+              </Button>
+            </>
+          ) : (
+            <p role="status" title={text} data-tauri-drag-region className="min-w-0 flex-1 truncate px-2 text-body-sm text-muted-foreground">
+              {text}
+            </p>
+          )}
+        </div>
+      </div>
+      <NoteFull text={text} action={action} />
+    </>
+  );
+}
+
+function NoteFull({ text, action }: { text: string; action: boolean }): ReactNode {
+  return (
+    <div data-tauri-drag-region className="flex h-dvh flex-col items-center justify-center gap-3 bg-canvas p-4 text-center [@media(max-height:6rem)]:hidden">
       <BrandMark className="h-8 w-8" />
       <p role="status" className="text-body-sm text-muted-foreground">
         {text}

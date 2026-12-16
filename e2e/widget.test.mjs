@@ -408,6 +408,25 @@ test("left as a pill, the widget opens as one: shaped before it shows", () =>
     assert.deepEqual(await minimizeCalls(page), [true, false]);
   }));
 
+test("signed out while left as a pill: the note is a pill too, its way to the app inside the window", () =>
+  withApp({ viewport: PILL }, async ({ page, context, base }) => {
+    await mockNative(context, PILL_LEFT);
+    await context.clearCookies();
+    await openWidget(page, base);
+    const open = page.getByRole("button", { name: "Open inkledger" });
+    await open.waitFor();
+    await painted(page);
+    const m = await page.evaluate(() => {
+      const b = [...document.querySelectorAll("button")].find(x => x.getBoundingClientRect().width > 0);
+      const r = b.getBoundingClientRect();
+      return { inside: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, scrolls: document.documentElement.scrollHeight > innerHeight || document.documentElement.scrollWidth > innerWidth };
+    });
+    assert.deepEqual(m, { inside: true, scrolls: false });
+    if (process.env.WIDGET_SHOTS) await page.screenshot({ path: process.env.WIDGET_SHOTS + "/pill-signed-out.png" });
+    await open.click();
+    await waitFor(async () => (await count(page, "show_window")) === 1, "the app's window brought forward");
+  }));
+
 /** Only the user's DEMO-101, running for 11 hours (the widest time the pill shows in a day). */
 async function seedUserTimer(db, hours = 0) {
   const now = Date.now();
@@ -449,6 +468,7 @@ for (const { look, densities } of MATRIX) {
         await pill.waitFor();
         await resized(page, PILL.width, PILL.height);
         await still(page);
+        if (process.env.WIDGET_SHOTS) await page.screenshot({ path: process.env.WIDGET_SHOTS + "/pill-" + lookName(look) + "-" + density + ".png" });
         for (const f of await page.evaluate(scanGeometry)) problems.push(density + ": " + f.kind + ' "' + f.text + '" ' + (f.sig ?? "") + " " + (f.detail ?? ""));
         const m = await page.evaluate(() => {
           const out = [];
