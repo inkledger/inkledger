@@ -30,6 +30,8 @@ mod tailscale;
 #[cfg(desktop)]
 mod tray;
 #[cfg(desktop)]
+mod update;
+#[cfg(desktop)]
 mod widget;
 
 use i18n::{fault, tr, trf};
@@ -867,6 +869,10 @@ pub fn run() {
             agent::agent_link_store,
             #[cfg(desktop)]
             agent::agent_unlink,
+            #[cfg(desktop)]
+            update::update_check,
+            #[cfg(desktop)]
+            update::update_install,
         ]);
 
     // Desktop: one instance (opens maximized, tauri.conf.json), launch at login,
@@ -880,6 +886,9 @@ pub fn run() {
         .manage(lan::LanState::default())
         .manage(shortcuts::Failed::default())
         .manage(ai_local::AiLocalState::default())
+        // Signed updates from the server's release (update.rs); the page's commands, not the plugin's own.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::UpdateState::default())
         // The floating widget follows the server the main window shows (a profile switch is a page load).
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Finished {

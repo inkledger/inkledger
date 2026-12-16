@@ -500,6 +500,11 @@ pub struct AiLocalState {
 }
 
 impl AiLocalState {
+    /// A run is under way (an update asks before restarting over it).
+    pub fn is_running(&self) -> bool {
+        self.running.lock().map(|r| r.is_some()).unwrap_or(false)
+    }
+
     /// The app quits: the run is stopped (its child with it).
     pub fn stop_all(&self) {
         if let Ok(r) = self.running.lock() {

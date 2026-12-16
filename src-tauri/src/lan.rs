@@ -212,7 +212,7 @@ pub fn local_host_name() -> Option<String> {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LanStatus {
-    running: bool,
+    pub(crate) running: bool,
     /// The shared server (loopback origin).
     target: Option<String>,
     /// https://<addr>:47843 for each LAN name / address.

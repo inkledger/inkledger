@@ -25,6 +25,12 @@
       "csp": "default-src 'self'; connect-src 'self' http: https: ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_BEFORE_TAG_WITH_THE_UPDATER_PUBLIC_KEY",
+      "requireSignedVersion": true
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

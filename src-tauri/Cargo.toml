@@ -41,6 +41,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
+# Signed updates of the app from the GitHub Release of the server's version (src/update.rs).
+tauri-plugin-updater = "2"
 user-idle = "0.6"
 # Local network sharing (src/lan.rs): own CA + TLS proxy to the server.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }

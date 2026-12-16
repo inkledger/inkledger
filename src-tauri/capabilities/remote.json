@@ -63,6 +63,8 @@
     "allow-agent-link-status",
     "allow-agent-link-confirm",
     "allow-agent-link-store",
-    "allow-agent-unlink"
+    "allow-agent-unlink",
+    "allow-update-check",
+    "allow-update-install"
   ]
 }

@@ -140,6 +140,21 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("err.invalid_name", "Invalid name", "Nome non valido"),
     ("err.setting_unavailable", "Setting not available on this system", "Impostazione non disponibile su questo sistema"),
     ("err.not_on_mobile", "Not available on mobile", "Non disponibile su mobile"),
+    // Updates (update.rs)
+    ("update.unreachable", "The server can't tell its version right now", "Il server ora non sa dire la sua versione"),
+    ("update.bad_version", "The server's version can't be read", "La versione del server non si legge"),
+    (
+        "update.no_release",
+        "This server runs a build with no published release: there is nothing to update to",
+        "Questo server usa una build senza release pubblicata: non c'è nulla a cui aggiornare",
+    ),
+    (
+        "update.mismatch",
+        "The release found doesn't match this server's version: nothing was installed",
+        "La release trovata non corrisponde alla versione del server: non è stato installato nulla",
+    ),
+    ("update.not_newer", "This app is already at that version or newer", "Questa app è già a quella versione o più recente"),
+    ("update.none", "Check for the update first", "Prima cerca l'aggiornamento"),
     ("err.system", "Something went wrong on this device ({err})", "Qualcosa non ha funzionato su questo dispositivo ({err})"),
     // Tailscale
     ("ts.not_installed", "Tailscale is not installed on this computer", "Tailscale non è installato su questo computer"),

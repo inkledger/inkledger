@@ -50,6 +50,8 @@ fn main() {
         "agent_link_confirm",
         "agent_link_store",
         "agent_unlink",
+        "update_check",
+        "update_install",
     ];
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(commands)))
         .expect("failed to run tauri-build");
