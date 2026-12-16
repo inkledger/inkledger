@@ -10,6 +10,13 @@
 <p align="center"><b>Your time, from every tracker, in one ledger you host yourself.</b></p>
 
 <p align="center">
+  <a href="https://inkledger.github.io/inkledger/demo/"><b>Explore the demo</b></a> (in your browser, fictional data) ·
+  <a href="https://codespaces.new/inkledger/inkledger?quickstart=1">Run it in Codespaces</a> ·
+  <a href="#quick-start-docker">Install</a> ·
+  <a href="https://inkledger.github.io/inkledger/">Website</a>
+</p>
+
+<p align="center">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1b1816"></a>
   <img alt="Stack" src="https://img.shields.io/badge/React%2019%20·%20tRPC%20·%20Hono%20·%20Postgres%20·%20Tauri%202-1f2937">
 </p>
@@ -24,6 +31,10 @@
 inkledger is a self-hosted time tracker for the issues you already have. It keeps your issues from Jira (Cloud, Server and Data Center), GitHub, GitLab and other trackers in one local catalogue, runs your timers, shows the holes in your working day and lets you fill them in seconds.
 
 Where a tracker keeps time, as Jira does, inkledger writes real worklogs, once, even when the tracker is down. Where it does not, as on GitHub, the time stays in inkledger's own register. It runs on your machine, with your tracker credentials sealed on the server.
+
+## Why not Tempo or Kimai?
+
+Tempo is a paid Jira app; Kimai is a general time tracker whose Jira sync comes from paid plugins. inkledger is free and MIT-licensed, runs on your own server, starts from the issues already in your trackers and writes their worklogs itself. A sourced comparison: [inkledger compared](https://inkledger.github.io/inkledger/compare/).
 
 ## Who it is for
 
@@ -44,6 +55,10 @@ Where a tracker keeps time, as Jira does, inkledger writes real worklogs, once, 
 - **Backups, accounts, devices**: scheduled Postgres backups with restore, local accounts with invitations, native apps (Tauri) for macOS, Windows and Android, an installable web app for iPhone.
 - **English and Italian**, light and dark themes, a ⌘K command palette and keyboard alternatives to every drag and drop.
 - **Mods**: optional add-on modules from the in-app Store (see [below](#add-on-modules)).
+
+## With Claude Code
+
+The inkledger desktop app links Claude Code to your server, with the scopes you choose: the agent reads your issues, keeps the plans it makes for them in inkledger, shared with your teammates, and writes on the tracker (comments, status, new issues, logged time) only after you approve each request. More on [inkledger + Claude Code](https://inkledger.github.io/inkledger/claude/).
 
 ## Screenshots
 
@@ -66,6 +81,14 @@ All data shown is fictional. The captures are listed in [docs/media/SHOTLIST.md]
 ## Quick start (Docker)
 
 You need Docker with Compose. The app listens on `http://127.0.0.1:47823` (loopback only), with Postgres 17 beside it.
+
+From 0.3.1, one command does all of the below in `~/inkledger` (run it again to update; it never rewrites your secrets):
+
+```bash
+curl -fsSL https://github.com/inkledger/inkledger/releases/latest/download/install.sh | sh
+```
+
+Or by hand:
 
 ```bash
 git clone https://github.com/inkledger/inkledger.git

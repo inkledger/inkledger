@@ -48,20 +48,43 @@ Done = every batch below landed with its checks; the site is published only with
   laid over the recorded answers (src/demo/overlay.ts: worklogs.list, stats.dashboard, issues.get,
   issues.list, worklogs.team). A timer's log, parts, splits and every other change answer
   "Not available in the demo: try the full app in Codespaces."
-- Codespaces: separate image `ghcr.io/inkledger/inkledger-demo`; TRUST_FORWARDED_HOST only there.
+- Timers in the demo: start (switch or beside), pause, stop, discard, note; a stop or a switch opens
+  the timer's log question (decisions.list overlay, as api/decisions/store.ts openTimerLogIn), answered
+  by the log, dismissed, or ended by a resume/discard; timers.split is worked out from the tab's timers
+  (no run beside it is shared out). A start from a gap's time and split logs stay "full app only".
+- The demo notice is a sonner toast (Reset demo / Try the full app → Codespaces). Its texts are i18n
+  keys, so the prod bundle check looks for a code-only sentinel ("[demo] not recorded") instead.
+- Codespaces: separate image `ghcr.io/inkledger/inkledger-demo` (Dockerfile target `demo`, published by
+  ci.yml on tags only); TRUST_FORWARDED_HOST only there (api/lib/requestHost.ts, tested both ways).
+- Site: static pages rendered by site/build.tsx (React to static HTML) into site/.gen, built by
+  vite.site.config.ts into dist-pages beside the demo; CSS = src/index.css + @source site/ (no change
+  to the app's stylesheet). Docs only from an allowlist (PUBLISHED in site/build.tsx), drawn by a thin
+  site renderer over the RichDoc tree (site/richdoc.tsx: heading anchors, links to unpublished files
+  go to GitHub). No robots.txt (crawlers read it only at the host's root): sitemap submitted by hand.
+- Privacy: scripts/pages-privacy.mjs over all of dist-pages (pages, demo, recording, source maps):
+  hosts by allowlist, e-mails only on example domains, no local paths.
+- One script for CI and local: `pnpm pages:build` (prod build → record → demo → site → privacy).
+  pages.yml runs it on workflow_dispatch only; it can run only once on main (not run yet).
+- Comparison page: facts about Tempo, Kimai and Jira only from their official pages, checked 16 Dec 2026,
+  each with its source; anything not confirmed there was left out.
+- install.sh: own compose (pinned image), never rewrites .env.docker, port and health checks; the
+  release job pins the tag into the attached copy.
+- Claude page: "In 0.3.0" = read issues, plans kept with the issue, approval of tracker writes (in daily
+  use through the plugin); "Coming next" = agent time tracking, AI issue planning (local/runner), chat AI
+  (pilots pending per docs/work/ai-layer.md and agent-tracking). To be confirmed by the owner.
 
 ## Batches
 - [x] 1 Demo seed: `api/demo/seed.ts` + `seed-demo` in `api/cli.ts`, tests (PGlite)
 - [x] 2 Static demo spike (build config, demoLink, recorder, basename, network inventory)
 - [x] 3 Static demo: worklog changes, e2e/demo-static.test.mjs, prod bundle check, DST, weekend
   recording, periods ±2, Pages' root 404
-- [ ] 3b Demo polish: banner + Reset demo, timer start/stop/log, notes/post-its/board cards
-  patchers, the refusal shown as a toast with the Codespaces link
-- [ ] 4 Site on Pages (site/, docs allowlist, privacy check, pages.yml on workflow_dispatch)
-- [ ] 5 Demo image + Codespaces + forwarded-host flag
-- [ ] 6 install.sh on releases
-- [ ] 7 Claude page, README
-- [ ] 8 Launch drafts (studio/, not in the repo)
+- [x] 3b Demo polish: notice + Reset demo, timers with their log question (notes/post-its/board
+  changes stay "full app only": deferred)
+- [x] 4 Site on Pages (site/, docs allowlist, privacy check, pages.yml on workflow_dispatch)
+- [x] 5 Demo image + Codespaces + forwarded-host flag (Codespaces itself: owner to open once)
+- [x] 6 install.sh on releases (clean-VM run: pending)
+- [x] 7 Claude page, README
+- [x] 8 Launch drafts (studio/launch-2027/README.md, not in the repo)
 
 ## Checks
 | Command | Scope | Result |
