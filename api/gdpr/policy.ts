@@ -42,6 +42,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   module_licences: { kind: "global", reason: "the server's licences and who holds each (an erased holder's seat frees: holder set to none)" },
   server_settings: { kind: "global", reason: "server configuration" },
   server_hosts: { kind: "global", reason: "the server's own host names" },
+  job_leases: { kind: "global", reason: "which server process runs the background jobs" },
   rate_limits: { kind: "global", reason: "sign-in and link attempt counts per address or hashed key, kept minutes" },
   egress_hosts: { kind: "global", reason: "outbound call counts per host, no person" },
   identity_providers: { kind: "global", reason: "the server's identity providers (the person's links are in user_identities)" },

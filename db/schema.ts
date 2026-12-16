@@ -3580,5 +3580,20 @@ export const rateLimits = pgTable(
   (t) => [primaryKey({ columns: [t.name, t.key] }), index("idx_rate_limits_reset").on(t.resetAt)],
 );
 
+/**
+ * Who runs the background jobs now (api/roles.ts): one row per lease, held by one process and
+ * renewed while it lives. A worker started while another still runs (a deploy) waits for the row
+ * to be given up or to expire; web replicas read it to tell a worker that stopped.
+ */
+export const jobLeases = pgTable("job_leases", {
+  name: text("name").primaryKey(),
+  /** The holding process (host, pid and a random id) */
+  holder: text("holder").notNull(),
+  /** Held until then unless renewed */
+  until: ms("until").notNull(),
+  /** Last renewal: the worker's heartbeat */
+  beatAt: ms("beat_at").notNull(),
+});
+
 export type IssueWork = typeof issueWork.$inferSelect;
 export type IssueWorkIssue = typeof issueWorkIssues.$inferSelect;
