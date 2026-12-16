@@ -58,14 +58,23 @@ pub(crate) fn strict_version(raw: &str) -> Option<(u64, u64, u64)> {
     Some(v)
 }
 
-/// Where the files of the release of `version` are downloaded from (a checked version only).
-/// A debug build may point it at a local release simulator (docs/native.md, "Testing the updater").
+/// Where the files of the release of `version` are downloaded from (a checked version only):
+/// the GitHub Release, or `simulator` (a local release simulator's base URL).
+fn release_base_from(simulator: Option<&str>, version: &str) -> String {
+    match simulator {
+        Some(base) => format!("{}/v{version}/", base.trim_end_matches('/')),
+        None => format!("https://github.com/{RELEASE_REPO}/releases/download/v{version}/"),
+    }
+}
+
+/// release_base_from with the simulator a debug build may be pointed at (INKLEDGER_UPDATER_BASE,
+/// docs/native.md "Testing the updater"); a release build always uses GitHub.
 fn release_base(version: &str) -> String {
     #[cfg(debug_assertions)]
-    if let Ok(base) = std::env::var("INKLEDGER_UPDATER_BASE") {
-        return format!("{}/v{version}/", base.trim_end_matches('/'));
-    }
-    format!("https://github.com/{RELEASE_REPO}/releases/download/v{version}/")
+    let simulator = std::env::var("INKLEDGER_UPDATER_BASE").ok();
+    #[cfg(not(debug_assertions))]
+    let simulator: Option<String> = None;
+    release_base_from(simulator.as_deref(), version)
 }
 
 /// Whether an update announced by the release's latest.json may be installed: exactly the
@@ -89,6 +98,26 @@ pub(crate) fn acceptable(current: &str, server: &str, announced: &str, url: &str
     } else {
         Err(tr("update.mismatch").into())
     }
+}
+
+/// What update_check keeps of what the plugin found: only an update whose own version and URL
+/// pass acceptable() (`version_url` reads them).
+fn vetted<U>(
+    found: Option<U>,
+    version_url: impl Fn(&U) -> (String, String),
+    current: &str,
+    server: &str,
+    base: &str,
+) -> Result<Option<U>, String> {
+    let Some(update) = found else { return Ok(None) };
+    let (version, url) = version_url(&update);
+    acceptable(current, server, &version, &url, base)?;
+    Ok(Some(update))
+}
+
+/// The update a check kept, for update_install; none when the last check found none (or failed).
+fn kept<U: Clone>(slot: &Mutex<Option<U>>) -> Result<U, String> {
+    slot.lock().map_err(fault)?.clone().ok_or_else(|| tr("update.none").to_string())
 }
 
 /// The server's version, read from the page's own origin by the app.
@@ -123,6 +152,8 @@ async fn server_version(page: &Url) -> Result<String, String> {
 #[tauri::command]
 pub async fn update_check(app: AppHandle, webview: Webview, state: State<'_, UpdateState>) -> Result<Option<UpdateInfo>, String> {
     crate::ensure_trusted(&app, &webview)?;
+    // A new check forgets the last one's update, whatever it finds (or fails on).
+    *state.0.lock().map_err(fault)? = None;
     let page = webview.url().map_err(fault)?;
     let version = server_version(&page).await?;
     let current = app.package_info().version.to_string();
@@ -142,10 +173,9 @@ pub async fn update_check(app: AppHandle, webview: Webview, state: State<'_, Upd
         .build()
         .map_err(fault)?;
     let found = updater.check().await.map_err(fault)?;
-    let Some(update) = found else {
+    let Some(update) = vetted(found, |u| (u.version.clone(), u.download_url.to_string()), &current, &version, &base)? else {
         return Ok(None);
     };
-    acceptable(&current, &version, &update.version, update.download_url.as_str(), &base)?;
     let info = UpdateInfo { version: update.version.clone(), current_version: current, notes: update.body.clone() };
     *state.0.lock().map_err(fault)? = Some(update);
     Ok(Some(info))
@@ -164,7 +194,12 @@ pub async fn update_install(
     confirmed: bool,
 ) -> Result<Vec<String>, String> {
     crate::ensure_trusted(&app, &webview)?;
-    let update = state.0.lock().map_err(fault)?.clone().ok_or_else(|| tr("update.none").to_string())?;
+    let update = kept(&state.0)?;
+    // Still the version of the server this page shows (another profile may have opened since the check).
+    let server = server_version(&webview.url().map_err(fault)?).await?;
+    if update.version != server {
+        return Err(tr("update.mismatch").into());
+    }
     if !confirmed {
         let mut busy = vec![];
         if ai.is_running() {
@@ -179,8 +214,9 @@ pub async fn update_install(
     }
     let mut downloaded = 0u64;
     let progress = app.clone();
-    update
-        .download_and_install(
+    // Downloaded and its signature checked first: nothing is stopped for an update that fails there.
+    let bytes = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let _ = progress.emit("update-progress", Progress { downloaded, total });
@@ -189,15 +225,18 @@ pub async fn update_install(
         )
         .await
         .map_err(fault)?;
-    // The local run's child goes with it (as when the app quits); the Wi-Fi sharing starts again with the app.
+    // Before installing: on Windows install() starts the installer and exits this process at once, so
+    // the local run's child is stopped now (as when the app quits). The Wi-Fi sharing starts again with the app.
     ai.stop_all();
-    // Windows: the installer has already closed the app. macOS: the new bundle is in place.
+    update.install(bytes).map_err(fault)?;
+    // macOS: the new bundle is in place.
     app.restart();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{acceptable, release_base, strict_version};
+    use super::{acceptable, kept, release_base_from, strict_version, vetted};
+    use std::sync::Mutex;
 
     const BASE: &str = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/";
     const MAC: &str = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_universal.app.tar.gz";
@@ -214,7 +253,30 @@ mod tests {
 
     #[test]
     fn the_release_base_is_the_versions_own() {
-        assert_eq!(release_base("0.3.2"), BASE);
+        assert_eq!(release_base_from(None, "0.3.2"), BASE);
+        assert_eq!(release_base_from(Some("http://127.0.0.1:8765/"), "0.3.2"), "http://127.0.0.1:8765/v0.3.2/");
+    }
+
+    /// What the plugin returns goes through acceptable(): its version and URL, not the endpoint's word.
+    #[test]
+    fn what_the_plugin_found_is_vetted() {
+        let read = |u: &(String, String)| u.clone();
+        let found = |v: &str, url: &str| Some((v.to_string(), url.to_string()));
+        assert_eq!(vetted(found("0.3.2", MAC), read, "0.3.1", "0.3.2", BASE), Ok(found("0.3.2", MAC)));
+        assert_eq!(vetted(None::<(String, String)>, read, "0.3.1", "0.3.2", BASE), Ok(None));
+        let elsewhere = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/../v0.3.0/x.tar.gz";
+        assert!(vetted(found("0.3.2", elsewhere), read, "0.3.1", "0.3.2", BASE).is_err());
+        assert!(vetted(found("0.3.0", MAC), read, "0.3.1", "0.3.2", BASE).is_err());
+    }
+
+    /// A check that found nothing leaves nothing to install.
+    #[test]
+    fn after_a_check_that_found_nothing_install_has_nothing() {
+        let slot: Mutex<Option<String>> = Mutex::new(Some("0.3.2".into()));
+        // update_check forgets the last update first, then keeps only what it vetted.
+        *slot.lock().unwrap() = None;
+        *slot.lock().unwrap() = vetted(None::<String>, |v| (v.clone(), String::new()), "0.3.1", "0.3.2", BASE).unwrap();
+        assert_eq!(kept(&slot), Err(crate::i18n::tr("update.none").to_string()));
     }
 
     #[test]
