@@ -33,6 +33,29 @@ export function positiveNumber(raw: string | undefined, fallback: number): numbe
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1"];
 
+/**
+ * What this process does in a deployment (INKLEDGER_ROLE, docs/self-hosting.md "Behind nginx"):
+ * "all" (one process does everything, the default), "web" (answers requests only), "worker" (the
+ * one process running background jobs and the AI runner's callback), "canary" (answers requests on
+ * the production database with a newer build: never owns it, never runs background jobs).
+ */
+export const SERVER_ROLES = ["all", "web", "worker", "canary"] as const;
+export type ServerRole = (typeof SERVER_ROLES)[number];
+
+/** INKLEDGER_ROLE read strictly: a value not in the list stops the start rather than guessing a role. */
+export function parseRole(raw: string | undefined): ServerRole {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (v === "") return "all";
+  const role = SERVER_ROLES.find((r) => r === v);
+  if (!role) throw new Error(`INKLEDGER_ROLE must be one of ${SERVER_ROLES.join(", ")}, not "${raw}"`);
+  return role;
+}
+
+/** Whether the role runs the background jobs (sync, purges, backups, issue planning). */
+export const roleRunsBackground = (role: ServerRole): boolean => role === "all" || role === "worker";
+
+const role = parseRole(process.env.INKLEDGER_ROLE);
+
 /** Lower-cased host names (no port); empty list = any host. */
 export function parseAllowedHosts(raw: string | undefined, production: boolean): string[] {
   if (raw === undefined || raw.trim() === "") return production ? LOOPBACK_HOSTS : [];
@@ -128,6 +151,16 @@ export const env = {
   forecastSimulator: (process.env.FORECAST_SIMULATOR ?? "").trim() === "1",
   isProduction,
   serveBuild,
+  /** This process's role in a deployment (parseRole) */
+  role,
+  /** It runs the background jobs: "all" or "worker" */
+  runsBackground: roleRunsBackground(role),
+  /**
+   * It owns the database it opens: marks it as production's, runs the data migrations and seals
+   * credentials again. A production process that is not a canary; a canary only ever adds what the
+   * running version can live with (api/queries/migrationCompat.ts).
+   */
+  ownsDb: isProduction && roleRunsBackground(role),
   /** The canonical external URL (PUBLIC_URL), for links and sign-in redirects; null when unset */
   publicUrl: publicUrl(process.env.PUBLIC_URL),
   /** An identity provider on this machine over plain http (SSO_ALLOW_LOCAL_IDP=1: tests' simulated one only) */

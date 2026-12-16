@@ -1,7 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { env, parseAllowedHosts, positiveNumber, publicUrl, serviceEnv } from "./env";
+import { env, parseAllowedHosts, parseRole, positiveNumber, publicUrl, roleRunsBackground, serviceEnv } from "./env";
 
 describe("env", () => {
+  it("reads the role strictly: unset is all, an unknown one stops the start", () => {
+    expect(parseRole(undefined)).toBe("all");
+    expect(parseRole(" Worker ")).toBe("worker");
+    expect(() => parseRole("leader")).toThrow(/INKLEDGER_ROLE/);
+    expect(["all", "web", "worker", "canary"].filter((r) => roleRunsBackground(parseRole(r)))).toEqual(["all", "worker"]);
+    expect(env.role).toBe("all");
+    expect(env.ownsDb).toBe(false);
+  });
+
   it("accepts only positive finite numbers, else the fallback", () => {
     expect(positiveNumber("7", 30)).toBe(7);
     expect(positiveNumber("0.5", 30)).toBe(0.5);
