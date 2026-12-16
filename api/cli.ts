@@ -58,6 +58,7 @@ async function migrationsCompat(args: string[]) {
         pending: state.pending.map((m) => ({ tag: m.tag, when: m.when, compat: m.compat })),
         pendingCompatible: state.pending.every((m) => m.compat === "compatible"),
         ahead: state.ahead,
+        unknown: state.unknown,
         skipped: state.skipped,
         changed: state.changed,
       };

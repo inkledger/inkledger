@@ -22,13 +22,15 @@ const scratch: string[] = [];
 afterAll(() => scratch.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 /** This build's migrations plus later ones (the next version's), in a folder of their own. */
-function nextVersion(...sqls: string[]): string {
+function nextVersion(...sqls: (string | null)[]): string {
   const dir = mkdtempSync(path.join(tmpdir(), "ikl-next-"));
   scratch.push(dir);
   cpSync(folder, dir, { recursive: true });
   const file = path.join(dir, "meta", "_journal.json");
   const j = JSON.parse(readFileSync(file, "utf8")) as { entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[] };
   sqls.forEach((sql, i) => {
+    // null: a migration this version doesn't have (another version's), its when left free.
+    if (sql === null) return;
     const tag = String(9990 + i) + "_next";
     writeFileSync(path.join(dir, tag + ".sql"), sql);
     j.entries.push({ idx: j.entries.length, version: "7", when: journal.at(-1)!.when + 1000 * (i + 1), tag, breakpoints: true });
@@ -178,6 +180,33 @@ describe("compatible migrations across versions", () => {
     await up();
     await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal.at(-2)!.when]);
     await expect(guardMigrations(query, journal, dev)).rejects.toThrow(new RegExp("never applied: " + journal.at(-2)!.tag));
+  });
+
+  it("a migration from 0.3.1 on that this build doesn't know (a canary's that never shipped): compatible is warned about, anything else refused", async () => {
+    const { query, up } = await fresh();
+    const abandoned = nextVersion(compatible);
+    await up(abandoned);
+    await recordMigrations(query, readMigrations(abandoned));
+    // The next real version has a later migration, and not the canary's.
+    const next = readMigrations(nextVersion(null, 'CREATE TABLE "later" ("id" integer)'));
+    expect((await guardMigrations(query, next, prodOwner)).map((m) => m.tag)).toEqual(["9991_next"]);
+    await query("update migration_compat set compatible = false where tag = '9990_next'");
+    await expect(guardMigrations(query, next, prodOwner)).rejects.toThrow(/doesn't know.*9990_next/);
+    await expect(guardMigrations(query, next, canary)).rejects.toThrow(/doesn't know.*9990_next/);
+  });
+
+  it("a row recorded compatible that this build judges breaking is corrected, never the other way", async () => {
+    const { query, up } = await fresh();
+    const dir = nextVersion(compatible);
+    await up(dir);
+    const next = readMigrations(dir);
+    await recordMigrations(query, next);
+    const verdict = async () => (await query("select compatible from migration_compat where tag = '9990_next'")).rows[0]?.compatible;
+    expect(await verdict()).toBe(true);
+    await recordMigrations(query, next, { version: 1, overrides: { "9990_next": { compat: "breaking", reason: "reads a renamed table" } } });
+    expect(await verdict()).toBe(false);
+    await recordMigrations(query, next);
+    expect(await verdict()).toBe(false);
   });
 
   it("a web replica only reads: it is told what is pending, nothing more", async () => {

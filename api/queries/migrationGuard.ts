@@ -88,6 +88,11 @@ export type SchemaState = {
   head: number;
   /** Applied rows newer than every migration this build knows, as the registry describes them */
   ahead: { createdAt: number; tag: string | null; compatible: boolean }[];
+  /**
+   * Applied rows from 0.3.1 on that this build doesn't know yet aren't newer than its newest one
+   * (a canary's migration that never shipped), as the registry describes them
+   */
+  unknown: { createdAt: number; tag: string | null; compatible: boolean }[];
   /** Migrations of this build older than the newest applied one, yet never applied (drizzle would skip them for good) */
   skipped: string[];
   /** Migrations from 0.3.1 on applied from a file other than this build's (a migration edited after it shipped) */
@@ -106,18 +111,20 @@ export async function schemaState(query: RawQuery, migrations: readonly Migratio
   const head = applied.reduce((max, a) => Math.max(max, a.createdAt), 0);
   const newest = migrations.at(-1)?.when ?? 0;
   const baseline = baselineWhen(migrations);
-  const registry = applied.some((a) => a.createdAt > newest) ? await registered(query) : [];
-  const ahead = applied
-    .filter((a) => a.createdAt > newest)
-    .map((a) => {
-      const known = registry.find((r) => r.createdAt === a.createdAt && r.hash === a.hash);
-      return { createdAt: a.createdAt, tag: known?.tag ?? null, compatible: known?.compatible === true };
-    });
+  const whens = new Set(migrations.map((m) => m.when));
+  const foreign = applied.filter((a) => a.createdAt > baseline && !whens.has(a.createdAt));
+  const registry = foreign.length > 0 ? await registered(query) : [];
+  const described = foreign.map((a) => {
+    const known = registry.find((r) => r.createdAt === a.createdAt && r.hash === a.hash);
+    return { createdAt: a.createdAt, tag: known?.tag ?? null, compatible: known?.compatible === true };
+  });
+  const ahead = described.filter((a) => a.createdAt > newest);
+  const unknown = described.filter((a) => a.createdAt <= newest);
   const byWhen = new Map(applied.map((a) => [a.createdAt, a.hash]));
   const skipped = migrations.filter((m) => m.when <= head && !byWhen.has(m.when)).map((m) => m.tag);
   const changed = migrations.filter((m) => m.when > baseline && byWhen.has(m.when) && byWhen.get(m.when) !== m.hash).map((m) => m.tag);
   const pending = classifyAll(migrations, manifest).filter((m) => m.when > head);
-  return { head, ahead, skipped, changed, pending };
+  return { head, ahead, unknown, skipped, changed, pending };
 }
 
 const named = (a: { createdAt: number; tag: string | null }) => a.tag ?? "a migration from " + new Date(a.createdAt).toISOString();
@@ -142,6 +149,14 @@ export async function guardMigrations(query: RawQuery, migrations: readonly Migr
         "Run a newer inkledger, or restore a backup taken with this version."
     );
   }
+  const breakingUnknown = state.unknown.filter((a) => !a.compatible);
+  if (breakingUnknown.length > 0) {
+    throw new Error(
+      "The database has migrations this build doesn't know (a canary's that never shipped?), not compatible with it: " + breakingUnknown.map(named).join(", ") + ". " +
+        "Restore a backup taken before them, or run the version that made them."
+    );
+  }
+  if (state.unknown.length > 0) console.warn("[migrations] the database has compatible migrations this build doesn't know (a canary's that never shipped?): " + state.unknown.map(named).join(", "));
   if (state.skipped.length > 0) {
     throw new Error(
       "Migrations older than the newest applied one were never applied: " + state.skipped.join(", ") + ". " +
@@ -202,12 +217,18 @@ async function setting(query: RawQuery, key: string, value: string): Promise<voi
  * The registry brought up to date by the process that migrated (every start, so one that stopped
  * right after migrating heals): each applied migration of this build not recorded yet, with its
  * verdict. Up to the registry's own migration they are breaking; one applied from another file
- * than this build's is too.
+ * than this build's is too. A row recorded compatible that this build judges breaking (a stricter
+ * classifier) is corrected; never the other way.
  */
 export async function recordMigrations(query: RawQuery, migrations: readonly MigrationFile[], manifest: CompatManifest = NO_OVERRIDES): Promise<void> {
   const applied = await appliedMigrations(query);
-  const known = new Set((await registered(query)).map((r) => r.createdAt));
+  const rows = await registered(query);
+  const known = new Set(rows.map((r) => r.createdAt));
   const verdicts = new Map(classifyAll(migrations, manifest).map((m) => [m.when, m]));
+  for (const r of rows) {
+    const m = verdicts.get(r.createdAt);
+    if (r.compatible && m && (m.compat === "breaking" || r.hash !== m.hash)) await query("update migration_compat set compatible = false where tag = $1", [r.tag]);
+  }
   for (const a of applied) {
     const m = verdicts.get(a.createdAt);
     if (!m || known.has(a.createdAt)) continue;
