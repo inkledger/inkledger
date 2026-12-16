@@ -29,6 +29,8 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
       else if (typeof s.result?.commentError === "string") toast.warning(t("ui.agentWrite.commentFailed", { error: s.result.commentError }));
       else if (s.write === "create" && s.status === "done") toast.success(t("ui.agentWrite.created", { key: s.issueKey }));
       else if (s.write === "worklog" && s.status === "done" && typeof s.result?.seconds === "number") toast.success(t("ui.agentWrite.logged", { duration: formatDuration(s.result.seconds), key: s.issueKey }));
+      else if (s.write === "timer-start" && s.status === "done") toast.success(t(s.result?.status === "started" ? "ui.agentWrite.timerStarted" : s.result?.status === "paused" ? "ui.agentWrite.timerWasPaused" : "ui.agentWrite.timerFollowed", { key: s.issueKey }));
+      else if (s.write === "timer-stop" && s.status === "done") toast.success(t(s.result?.status === "stopped" ? "ui.agentWrite.timerStopped" : "ui.agentWrite.timerLetGo", { key: s.issueKey }));
     },
   });
   const reject = trpc.decisions.rejectAgentWrite.useMutation({ onSettled: done });
@@ -36,9 +38,23 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const isComment = p.write === "comment";
   const isCreate = p.write === "create";
   const isWorklog = p.write === "worklog";
+  const isTimerStart = p.write === "timer-start";
+  const isTimerStop = p.write === "timer-stop";
+  const isTimer = isTimerStart || isTimerStop;
+  // A timer's card: what runs now (never what ran when it was asked) and its epoch, sent back with the choice.
+  const timersNow = trpc.timers.list.useQuery(undefined, { enabled: isTimer }).data;
+  const blocked = trpc.settings.get.useQuery(undefined, { enabled: isTimerStart, staleTime: 60_000 }).data?.overlapPolicy === "block";
+  const key = str(p.issueKey);
+  const running = (timersNow ?? []).filter(x => x.state === "running" && x.issueKey !== key);
+  const seenEpoch = Math.max(0, ...(timersNow ?? []).map(x => x.epoch));
+  const askedAt = new Date(d.createdAt);
+  // From when it starts: as proposed when that is earlier today, else now (empty).
+  const proposed = timerStartProposed(str(p.from));
+  const [timerClock, setTimerClock] = useState(isTimerStart && proposed ? hhmm(proposed) : isTimerStop ? hhmm(askedAt) : "");
+  const timerAt = isTimer ? clockToday(timerClock, isTimerStop ? askedAt : new Date()) : null;
   // A comment to write: the request itself, or the one after a move (advance_issue); a new issue's description; a worklog's comment.
   const asked = isComment ? str(p.text) : isCreate ? str(p.description) : str(p.comment);
-  const hasText = isComment || isCreate || isWorklog || asked !== "";
+  const hasText = !isTimer && (isComment || isCreate || isWorklog || asked !== "");
   const [text, setText] = useState(asked);
   const summary = str(p.summary);
   const [title, setTitle] = useState(summary);
@@ -49,10 +65,34 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const [durationText, setDurationText] = useState(isWorklog ? formatSeconds(askedSeconds, { days: false }) : "");
   const time = isWorklog ? worklogTime(askedStart, startClock, durationText) : null;
   const timeChanged = !!time && (time.start.getTime() !== askedStart.getTime() || time.seconds !== askedSeconds);
+  const approveTimer = (mode?: "switch" | "alongside") =>
+    approve.mutate({
+      id: d.id,
+      revision: d.revision,
+      ...(isTimerStart ? { timer: { from: running.length === 0 && timerAt ? timerAt.toISOString() : null, seenEpoch, ...(mode ? { mode } : {}) } } : {}),
+      ...(isTimerStop && timerAt && Math.abs(timerAt.getTime() - askedAt.getTime()) >= 60_000 ? { stop: { end: timerAt.toISOString() } } : {}),
+    });
   return {
     isComment,
     isCreate,
     isWorklog,
+    isTimerStart,
+    isTimerStop,
+    /** A timer's card: the clock typed (start, or where a stop ends; empty: now), read as a moment (null: now or not a time) */
+    timerClock,
+    setTimerClock,
+    timerAt,
+    /** The clock typed isn't a time of the day (empty is: now) */
+    timerBadClock: timerClock.trim() !== "" && !timerAt,
+    /** The timers running on other issues now: Switch or Parallel is chosen among them */
+    running,
+    /** The issue's own timer now, if any (a stop shows how long it ran) */
+    own: (timersNow ?? []).find(x => x.issueKey === key) ?? null,
+    /** Parallel refused by the user's overlap policy */
+    parallelBlocked: blocked,
+    timersReady: !isTimer || !!timersNow,
+    askedAt,
+    approveTimer,
     hasText,
     startClock,
     setStartClock,
@@ -84,6 +124,21 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
 
 export type AgentWriteAnswer = ReturnType<typeof useAgentWriteAnswer>;
 
+/** A start proposed for the card: an instant earlier today, else none (the card starts now). */
+export function timerStartProposed(from: string, now = new Date()): Date | null {
+  if (!from) return null;
+  const at = new Date(from);
+  if (Number.isNaN(at.getTime()) || at.getTime() > now.getTime() || at.toDateString() !== now.toDateString()) return null;
+  return at;
+}
+
+/** A clock typed on a card (14:20), on the given day; null when empty or not a time. */
+export function clockToday(clock: string, day: Date): Date | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(clock.trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(m[1]), Number(m[2]));
+}
+
 /** Time to log as on the card: the asked day at the clock typed, for the duration typed; null when it can't be logged. */
 export function worklogTime(day: Date, clock: string, duration: string): { start: Date; seconds: number } | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(clock.trim());
@@ -113,6 +168,16 @@ export function createClassification(p: Record<string, unknown>): string[] {
 export function agentWriteTitle(d: AgentWriteView): string {
   const key = str(d.payload.issueKey);
   if (d.payload.write === "create") return t("ui.agentWrite.createTitle", { project: str(d.payload.project) });
-  if (d.payload.write === "worklog") return t("ui.agentWrite.worklogTitle", { key });
-  return d.payload.write === "comment" ? t("ui.agentWrite.commentTitle", { key }) : t("ui.agentWrite.moveTitle", { key });
+  switch (d.payload.write) {
+    case "worklog":
+      return t("ui.agentWrite.worklogTitle", { key });
+    case "timer-start":
+      return t("ui.agentWrite.timerStartTitle", { key });
+    case "timer-stop":
+      return t("ui.agentWrite.timerStopTitle", { key });
+    case "comment":
+      return t("ui.agentWrite.commentTitle", { key });
+    default:
+      return t("ui.agentWrite.moveTitle", { key });
+  }
 }
