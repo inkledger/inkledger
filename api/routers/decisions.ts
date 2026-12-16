@@ -66,6 +66,12 @@ export const decisionsRouter = createRouter({
         worklog: z
           .object({ started: z.iso.datetime({ offset: true }), seconds: z.number().int().min(60).max(MAX_WORKLOG_SECONDS), comment: z.string().max(10_000) })
           .optional(),
+        /** An agent's timer to start: from when (null: now), what happens to the timers running, and the epoch of what the card showed */
+        timer: z
+          .object({ from: z.iso.datetime({ offset: true }).nullable(), mode: z.enum(["switch", "alongside"]).optional(), seenEpoch: z.number().int().nonnegative() })
+          .optional(),
+        /** An agent's timer to stop: where it ends (else when it was asked) */
+        stop: z.object({ end: z.iso.datetime({ offset: true }) }).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -74,7 +80,13 @@ export const decisionsRouter = createRouter({
       const create = input.create ? await createEditOf(ctx, input.id, input.create) : undefined;
       // Time to log: checked again as it will be logged (changed or not), so a refusal leaves it open.
       const worklog = await worklogEditOf(ctx.user, input.id, input.worklog);
-      return approveAgentWrite(ctx, { id: input.id, revision: input.revision }, { text: input.text, title: input.title, description: input.description, create, worklog }, { client: w.client, label: w.label }, agentWriteRunner(ctx));
+      return approveAgentWrite(
+        ctx,
+        { id: input.id, revision: input.revision },
+        { text: input.text, title: input.title, description: input.description, create, worklog, timer: input.timer, stop: input.stop },
+        { client: w.client, label: w.label },
+        agentWriteRunner(ctx),
+      );
     }),
 
   /** An agent's write on a tracker, rejected: nothing is written. */

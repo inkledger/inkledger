@@ -411,6 +411,11 @@ export const server: Shape<typeof en> = {
     worklogLength: "Il tempo da registrare dura da 1 minuto a 24 ore, e finisce dopo l'inizio.",
     worklogFuture: "Si può registrare solo tempo già lavorato: questo finisce dopo adesso. Traccia quello ancora in corso con start_tracking.",
   },
+  agentTimers: {
+    changed: "I timer in corso sono cambiati da quando questa scheda li ha mostrati: ricontrollali e scegli.",
+    chooseOnCard: "Scegli nella scheda da quando parte il timer.",
+    updateApp: "Questa app inkledger è troppo vecchia per questo server: ora i timer avviati o fermati da un agente si confermano nell'app. Aggiorna l'app inkledger (e il suo plugin di Claude Code), poi richiedi.",
+  },
   agent: {
     keyNotFound: "Chiave agente non trovata",
     badKey: "Questa chiave agente non è più valida: ricollega il server dall'app inkledger.",

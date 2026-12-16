@@ -579,6 +579,22 @@ export async function stopIn(tx: Tx, t: Timer, now: Date, w: Who, decided: Decid
   return { seconds, note: t.note, stoppedAt, epoch, decision: d ? { id: d.id, revision: d.revision } : null };
 }
 
+/**
+ * A start counted from an earlier moment of today (a gap's start, or when an agent's work began): never
+ * in the future nor on another day, and over free time only, whatever the overlap policy (it would
+ * count twice), checked and started under the write lease, so no worklog lands in it meanwhile.
+ * Without a moment it just starts.
+ */
+export async function startChecked<T>(userId: number, from: Date | null, now: Date, start: () => Promise<T>): Promise<T> {
+  if (!from) return start();
+  if (from.getTime() > now.getTime()) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.timers.fromFuture") });
+  if (dayKey(from) !== dayKey(now)) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.timers.fromToday") });
+  return withWriteLease(userId, async () => {
+    await assertNoOverlap(userId, { start: from, seconds: Math.max(1, Math.floor((now.getTime() - from.getTime()) / 1000)) }, undefined, true);
+    return start();
+  });
+}
+
 /** A coding agent's heartbeat: renews the lease of every timer its session (`device`) runs. */
 export async function renewLease(userId: number, device: string, now = new Date()): Promise<number> {
   return withTimerLock(userId, async (tx) => {
@@ -693,15 +709,7 @@ export const timersRouter = createRouter({
       // One transaction under the user's lock: two concurrent starts (two tabs,
       // two devices) can't both see "nothing running" and leave two timers going.
       const start = () => act(ctx.user.id, input.opId, (tx, decided) => startTimerIn(tx, w, ctx.user.id, conn.id, input.issueKey, { force: input.force, from, mode, parallelOff }, now, decided), w.client);
-      if (!from) return start();
-      if (from.getTime() > now.getTime()) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.timers.fromFuture") });
-      if (dayKey(from) !== dayKey(now)) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.timers.fromToday") });
-      // From a gap's start: the time must be free, whatever the overlap policy (it would count
-      // twice), checked and started under the write lease, so no worklog lands in it meanwhile.
-      return withWriteLease(ctx.user.id, async () => {
-        await assertNoOverlap(ctx.user.id, { start: from, seconds: Math.max(1, Math.floor((now.getTime() - from.getTime()) / 1000)) }, undefined, true);
-        return start();
-      });
+      return startChecked(ctx.user.id, from, now, start);
     }),
 
   /**

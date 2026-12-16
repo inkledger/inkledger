@@ -35,7 +35,32 @@ export type AgentWriteAsk =
       comment?: string;
     }
   | AgentCreateAsk
-  | AgentWorklogAsk;
+  | AgentWorklogAsk
+  | AgentTimerStartAsk
+  | AgentTimerStopAsk;
+
+/**
+ * A coding agent's timer to start on an issue (start_tracking, api/agent/timers.ts): from when, as the
+ * agent proposes it (when the user began on the topic; null: now), for the session that will run it.
+ * What else runs, and from when it truly starts, the user chooses on the card.
+ */
+export type AgentTimerStartAsk = {
+  write: "timer-start";
+  issueKey: string;
+  connectionId: number;
+  from: string | null;
+  note: string;
+  session: string;
+  project: string;
+};
+
+/** The timer an agent's session tracks, to stop (stop_tracking; auto: the work is done, asked by the server). */
+export type AgentTimerStopAsk = { write: "timer-stop"; issueKey: string; connectionId: number; session: string; auto: boolean };
+
+/** What the user chose on a timer's start card: from when (null: now), what happens to the timers running, and the epoch of what the card showed. */
+export type TimerStartEdit = { from: string | null; mode?: "switch" | "alongside"; seenEpoch: number };
+/** Where a timer's stop ends, as left on its card. */
+export type TimerStopEdit = { end: string };
 
 /**
  * Time to log on an issue (log_work, api/agent/worklogs.ts): a session that already happened. The
@@ -91,9 +116,9 @@ export type AgentWritePayload = AgentWriteAsk & { agentKeyId: number; agentLabel
 /** The request as the agent reads it back. */
 export type AgentWriteStatus = {
   requestId: string;
-  status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown";
+  status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown" | "withdrawn";
   issueKey: string;
-  write: "comment" | "transition" | "create" | "worklog";
+  write: AgentWriteAsk["write"];
   /** Set when the user approved: the comment's id, the status reached, the new issue's key and url, or the worklog's id, start and seconds. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
@@ -113,14 +138,23 @@ const parse = (v: string): Record<string, unknown> => {
 
 /** One open request per key and write: the same one asked again is the open one, never a second. */
 const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
-  const what =
-    ask.write === "comment"
-      ? { t: ask.text }
-      : ask.write === "create"
-        ? { p: ask.project, ty: ask.type ?? null, s: ask.summary, d: ask.description, f: ask.fields ?? null, a: ask.assignToMe, l: ask.labels ?? null, c: ask.components?.map((x) => x.id) ?? null, pr: ask.priority?.id ?? null, pa: ask.parent ?? null }
-        : ask.write === "worklog"
-          ? { s: ask.started, n: ask.seconds, c: ask.comment }
-          : { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
+  const what = (() => {
+    switch (ask.write) {
+      case "comment":
+        return { t: ask.text };
+      case "create":
+        return { p: ask.project, ty: ask.type ?? null, s: ask.summary, d: ask.description, f: ask.fields ?? null, a: ask.assignToMe, l: ask.labels ?? null, c: ask.components?.map((x) => x.id) ?? null, pr: ask.priority?.id ?? null, pa: ask.parent ?? null };
+      case "worklog":
+        return { s: ask.started, n: ask.seconds, c: ask.comment };
+      case "transition":
+        return { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
+      // A timer's start or stop: one open per session (from and note as first asked); the server's own stop, one per issue.
+      case "timer-start":
+        return { s: ask.session };
+      case "timer-stop":
+        return { s: ask.auto ? "auto" : ask.session };
+    }
+  })();
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
   return `${AGENT_WRITE}:${keyId}:${hash}`;
 };
@@ -130,22 +164,9 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
  * write is asked again. Checked by the caller before (issue, text, transition).
  */
 export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId: number }, ask: AgentWriteAsk, issueTitle: string): Promise<AgentWriteStatus> {
-  const db = getDb();
   const userId = who.user.id;
-  const [key] = await db.select({ label: agentKeys.label }).from(agentKeys).where(eq(agentKeys.id, who.agentKeyId));
-  const dedupeKey = dedupeOf(who.agentKeyId, ask);
-  const payload: AgentWritePayload = { ...ask, agentKeyId: who.agentKeyId, agentLabel: key?.label ?? "", issueTitle };
-  const made = await db.transaction(async (tx) => {
-    const [open] = await tx
-      .select()
-      .from(decisions)
-      .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])));
-    if (open) return { d: open, fresh: false };
-    const [d] = await tx.insert(decisions).values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel }).returning();
-    return { d, fresh: true };
-  });
+  const made = await openAgentWrite(userId, who.agentKeyId, ask, issueTitle);
   if (made.fresh) {
-    told(userId, made.d);
     await record(who, "agentIssues.request", {
       // A new issue has no key yet: its project names where it goes.
       target: { type: "issue", id: ask.write === "create" ? ask.project : ask.issueKey, ownerUserId: userId },
@@ -155,15 +176,39 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
   return statusOf(made.d);
 }
 
+/**
+ * The question itself, on every page of the user's (told), or the open one asked the same: no audit
+ * here (the caller records it, as a request or as the server's own when nobody asked).
+ */
+export async function openAgentWrite(userId: number, agentKeyId: number, ask: AgentWriteAsk, issueTitle: string): Promise<{ d: Decision; fresh: boolean }> {
+  const db = getDb();
+  const [key] = await db.select({ label: agentKeys.label }).from(agentKeys).where(eq(agentKeys.id, agentKeyId));
+  const dedupeKey = dedupeOf(agentKeyId, ask);
+  const payload: AgentWritePayload = { ...ask, agentKeyId, agentLabel: key?.label ?? "", issueTitle };
+  const made = await db.transaction(async (tx) => {
+    const [open] = await tx
+      .select()
+      .from(decisions)
+      .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])));
+    if (open) return { d: open, fresh: false };
+    const [d] = await tx.insert(decisions).values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel }).returning();
+    return { d, fresh: true };
+  });
+  if (made.fresh) told(userId, made.d);
+  return made;
+}
+
+const WRITES: readonly AgentWriteAsk["write"][] = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop"];
+
 /** A request as the agent reads it. */
 export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
-  const write: AgentWriteStatus["write"] = p.write === "transition" || p.write === "create" || p.write === "worklog" ? p.write : "comment";
+  const write: AgentWriteStatus["write"] = WRITES.find((w) => w === p.write) ?? "comment";
   const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write };
   if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
-  if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : "unknown" };
+  if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : r.reason === "withdrawn" ? "withdrawn" : "unknown" };
   if (r.choice === "approved") {
     const out = typeof r.result === "object" && r.result !== null ? (r.result as Record<string, unknown>) : {};
     if (out.failed === "failed" || out.failed === "unknown") return { ...base, status: out.failed, error: typeof out.error === "string" ? out.error : "" };
@@ -201,7 +246,8 @@ export async function endStaleAgentWrites(userId: number, now = Date.now()): Pro
   );
   for (const d of open) {
     const p = parse(d.payload);
-    const end = d.createdAt.getTime() < now - AGENT_WRITE_TTL_MS ? "expired" : !live.has(Number(p.agentKeyId)) ? "revoked" : null;
+    // A timer's stop is the user's to make whatever key asked it (a server linked again revokes the old key).
+    const end = d.createdAt.getTime() < now - AGENT_WRITE_TTL_MS ? "expired" : !live.has(Number(p.agentKeyId)) && p.write !== "timer-stop" ? "revoked" : null;
     if (!end) continue;
     const [next] = await db
       .update(decisions)
@@ -264,6 +310,10 @@ export type AgentWriteRunner = {
   create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number }>;
   /** Logged by worklogs.create, once per request (`opId`: a retry gets the first answer back). */
   worklog: (p: AgentWorklogAsk & { agentKeyId: number }, opId: string) => Promise<{ worklogId: number; started: string; seconds: number }>;
+  /** The agent's timer started as the card chose (api/agent/timers.ts startApproved); refused, it throws and the request stays open. */
+  timerStart: (p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string) => Promise<Record<string, unknown>>;
+  /** The timer stopped where the card ends it (api/agent/timers.ts stopApproved). */
+  timerStop: (p: AgentTimerStopAsk & { agentKeyId: number }, end: Date) => Promise<Record<string, unknown>>;
 };
 
 /** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
@@ -378,6 +428,24 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
       });
       return { worklogId: w.id, started: new Date(w.started).toISOString(), seconds: w.timeSpentSeconds };
     },
+    timerStart: async (p, edit, opId) => {
+      const { startApproved } = await import("./timers");
+      const r = await startApproved(ctx.user.id, p, edit, opId);
+      await record(keyWho(p), "agentTimers.track", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId, status: r.status, mode: edit.mode ?? null, from: r.from ?? null },
+      });
+      return r;
+    },
+    timerStop: async (p, end) => {
+      const { stopApproved } = await import("./timers");
+      const r = await stopApproved(ctx.user.id, p, end);
+      await record(keyWho(p), "agentTimers.release", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, stop: true, stopped: r.status === "stopped" ? 1 : 0 },
+      });
+      return r;
+    },
   };
 }
 
@@ -388,7 +456,7 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
 export async function approveAgentWrite(
   who: AuditRequest & { user: User },
   ref: { id: string; revision: number },
-  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk; worklog?: WorklogEdit },
+  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk; worklog?: WorklogEdit; timer?: TimerStartEdit; stop?: TimerStopEdit },
   by: Actor,
   run: AgentWriteRunner,
 ): Promise<AgentWriteStatus> {
@@ -402,11 +470,25 @@ export async function approveAgentWrite(
     "approved",
     async (d) => {
       const p = payloadOf(d);
+      // A timer's start or stop is the app's own write, in one transaction: done or not at all. A refusal
+      // (what runs changed, the time is taken) throws, so the request opens again for the user to choose.
+      if (p.write === "timer-stop") {
+        // Where it ends: as left on the card, else when the agent asked (the wait for the answer never counts).
+        const end = edit.stop ? new Date(edit.stop.end) : d.createdAt;
+        edited = !!edit.stop && Math.abs(end.getTime() - d.createdAt.getTime()) >= 60_000;
+        return { ...(await run.timerStop(p, end)) };
+      }
       const [key] = await getDb()
         .select({ id: agentKeys.id })
         .from(agentKeys)
         .where(and(eq(agentKeys.id, p.agentKeyId), eq(agentKeys.userId, userId), isNull(agentKeys.revokedAt)));
       if (!key) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.agentWrites.keyRevoked") });
+      if (p.write === "timer-start") {
+        if (!edit.timer) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentTimers.chooseOnCard") });
+        const at = (s: string | null) => (s ? new Date(s).getTime() : null);
+        edited = at(edit.timer.from) !== at(p.from);
+        return { ...(await run.timerStart(p, edit.timer, `agent-write-${d.id}`)) };
+      }
       // From here the tracker is asked: a failure ends the request, never opens it again (a
       // timeout may come after the tracker wrote it, and a second approval would write twice).
       try {
@@ -434,6 +516,7 @@ export async function approveAgentWrite(
           const r: Record<string, unknown> = { ...(await run.worklog({ ...p, ...chosen }, `agent-write-${d.id}`)) };
           return r;
         }
+        if (p.write !== "transition") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
         const comment = p.comment && edit.text?.trim() ? edit.text : p.comment;
         edited = comment !== undefined && p.comment !== undefined && comment.trim() !== p.comment.trim();
         const r: Record<string, unknown> = { ...(await run.transition({ ...p, ...(comment !== undefined ? { comment } : {}) })) };

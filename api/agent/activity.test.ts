@@ -85,8 +85,15 @@ describe("my work vs. Claude's", () => {
   const minutes = async (k: string) => (await rows(k)).reduce((n, r) => n + (Number(r.ended_at) - Number(r.started_at)) / MIN, 0);
   /** The issue's timer tracked by S1 since T0, its runs as given (minutes from T0; to: null while it runs). */
   const tracked = async (k: string, runs: { from: number; to: number | null }[]) => {
-    const r = await post("/timers/track", key, { issueKey: k, session: S1, project: "web", mode: "alongside", seenEpoch: (await body<{ epoch: number }>(await post("/timers/track", key, { issueKey: k, session: S1, project: "web" }))).epoch });
+    // Asked, then approved on its card by the user, beside what runs.
+    const r = await post("/timers/track", key, { issueKey: k, session: S1, project: "web", confirm: true });
     expect(r.status).toBe(200);
+    const asked = await body<{ status: string; requestId?: string }>(r);
+    if (asked.status === "pending") {
+      const d = (await ann.caller.decisions.list()).find((x) => x.id === asked.requestId);
+      const seenEpoch = Math.max(0, ...(await ann.caller.timers.list()).map((t) => t.epoch));
+      await ann.caller.decisions.approveAgentWrite({ id: d!.id, revision: d!.revision, timer: { from: null, mode: "alongside", seenEpoch } });
+    }
     await q("UPDATE agent_tracking SET started_at = ? WHERE issue_key = ?", T0, k);
     await q("DELETE FROM timer_runs WHERE issue_key = ?", k);
     for (const run of runs) await q("INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (?, ?, ?, ?, ?)", ann.userId, ann.conn, k, T0 + run.from * MIN, run.to === null ? null : T0 + run.to * MIN);

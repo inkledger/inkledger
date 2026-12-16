@@ -74,9 +74,9 @@ export const AUDIT_ACTIONS = {
   "statusPolicies.setTeam": ["teamId", "trackerType", "projectKey", "situation", "targetStatusName", "allowBackward"],
   "statusPolicies.removeTeam": ["teamId", "trackerType", "projectKey", "situation", "targetStatusName"],
   // A coding agent's timers (api/agent/timers.ts): a session tracking an issue, letting it go, the server stopping it once the work is done
-  "agentTimers.track": ["issueKey", "connectionId", "status", "mode"],
-  "agentTimers.release": ["issueKey", "stop", "stopped"],
-  "agentTimers.autoStop": ["issueKey", "connectionId"],
+  "agentTimers.track": ["issueKey", "connectionId", "status", "mode", "from"],
+  "agentTimers.release": ["issueKey", "stop", "stopped", "pending"],
+  "agentTimers.autoStop": ["issueKey", "connectionId", "requestId"],
   "sso.accountCreated": ["username", "provider", "role", "permissions", "teams"],
   "sso.accessSynced": ["username", "provider", "role", "permissions", "teams"],
   // SCIM writes; a refused one (outcome "denied") keeps the status and scimType it was answered with
