@@ -52,14 +52,16 @@ export async function main(cfg) {
   const imageId = (ref) => out("docker", ["image", "inspect", "-f", "{{.Id}}", ref]);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  /** Every container of a service healthy (Docker's own check, per replica) within the time: ms, or null. */
+  // The web services run WEB_REPLICAS containers (compose's default 2), the others one.
+  const expected = (service) => (service.startsWith("inkledger-web-") ? Math.max(1, Number(process.env.WEB_REPLICAS) || 2) : 1);
+  /** Every container of a service healthy (Docker's own check, per replica), all of them there, within the time: ms, or null. */
   async function healthy(service, timeoutMs = 180_000) {
     if (dry) return 0;
     const t0 = Date.now();
     while (Date.now() - t0 < timeoutMs) {
       const ids = containersOf(service);
       const states = ids.map((id) => out("docker", ["inspect", "-f", "{{.State.Health.Status}}", id]));
-      if (ids.length > 0 && states.every((s) => s === "healthy")) return Date.now() - t0;
+      if (ids.length >= expected(service) && states.every((s) => s === "healthy")) return Date.now() - t0;
       if (states.includes("unhealthy")) break;
       await sleep(1000);
     }
@@ -153,7 +155,7 @@ export async function main(cfg) {
   }
   function routeTo(colour) {
     if (containersOf(NGINX).length === 0) up(NGINX);
-    nginxSh(`cat > ${STATE}/web.conf.next && { [ ! -f ${STATE}/web.conf ] || cp ${STATE}/web.conf ${STATE}/web.conf.prev; } && ${swapState("web.conf")}`, upstreamConf(colour));
+    nginxSh(`cat > ${STATE}/web.conf.next && { [ ! -f ${STATE}/web.conf ] || cp ${STATE}/web.conf ${STATE}/web.conf.prev; } && ${swapState("web.conf")}`, upstreamConf(colour, Number(process.env.INKLEDGER_HTTPS_PORT) || 443));
     console.log(`✓ nginx sends the web to ${colour}`);
   }
 
@@ -226,6 +228,16 @@ export async function main(cfg) {
   if (opts.restore !== null) {
     const file = opts.restore;
     if (!existsSync(file)) throw new Error(`docker-update: ${file} does not exist`);
+    // A dump pg_restore can't read stops here, before anything is stopped or dropped.
+    console.log(`$ docker exec -i <db> pg_restore -l < ${file}`);
+    if (!dry) {
+      const fd = openSync(file, "r");
+      try {
+        if (spawnSync("docker", ["exec", "-i", dbContainer(), "pg_restore", "-l"], { stdio: [fd, "ignore", "inherit"] }).status !== 0) throw new Error(`docker-update: ${file} is not a dump pg_restore can read: nothing changed`);
+      } finally {
+        closeSync(fd);
+      }
+    }
     // Every app process stops first: none writes (or sends to a tracker) while the database goes back.
     const services = out("docker", compose("ps", "--services", "--status", "running")).split("\n").filter((s) => s && s !== DB && s !== NGINX);
     if (services.length) stop(...services);
@@ -296,6 +308,13 @@ export async function main(cfg) {
   }
 
   // ── --cluster ────────────────────────────────────────────────────────────
+  // The single stack's app (deploy/staging.yml, same project) still running would be a second
+  // scheduler and outbox sender on this database: it goes first (docs/it/runbook-move.md).
+  const single = out("docker", ["ps", "-q", "--filter", `label=com.docker.compose.project=${project}`, "--filter", "label=com.docker.compose.service=inkledger"]);
+  if (single) {
+    console.error(`✗ The single stack's app (service inkledger) is running in project ${project}: remove it first (docker compose -p ${project} -f deploy/staging.yml rm -sf inkledger). Nothing changed.`);
+    process.exit(1);
+  }
   // The database must answer before anything changes.
   const applied = dry ? 0 : appliedMax();
   if (applied === null) throw new Error("docker-update: can't read the database's migrations: nothing changed");
@@ -328,6 +347,8 @@ export async function main(cfg) {
         process.exit(1);
       }
       restoreDump(file);
+      // The canary stays off (it was stopped): its server leaves nginx, else :8443 answers 502.
+      nginxSh(`rm -f ${STATE}/canary.conf && nginx -t -q -c ${NGINX_CONF} && nginx -s reload -c ${NGINX_CONF}`);
       run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
       up(WORKER);
       const notEither = (s) => {

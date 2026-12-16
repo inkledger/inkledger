@@ -26,6 +26,9 @@ describe("docker-update --cluster", () => {
     expect(colourOf(upstreamConf("green"))).toBe("green");
     expect(upstreamConf("green")).toContain("server inkledger-web-green:47823 resolve;");
     expect(colourOf("upstream web {}")).toBeNull();
+    // Another HTTPS port (a test copy): the cookie's name carries it, the hash reads that one.
+    expect(upstreamConf("blue", 8444)).toContain("hash $cookie_ikl_session_8444 consistent;");
+    expect(upstreamConf("blue", 443)).toContain("hash $cookie_ikl_session consistent;");
     expect(otherColour("blue")).toBe("green");
     expect(readFileSync(path.resolve(__dirname, "../deploy/nginx/upstream.conf"), "utf8")).toBe(upstreamConf("blue"));
   });

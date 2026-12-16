@@ -6,7 +6,7 @@ Moving a running inkledger server to a new Linux machine on the company network,
 
 1. Move the running version (0.3.0) as it is, a single process (`INKLEDGER_ROLE=all`, `deploy/staging.yml`), to the new machine.
 2. Tag 0.3.1: it deploys from the new machine's runner, still single.
-3. Switch to the cluster (`deploy/cluster.yml`, `vars.INKLEDGER_CLUSTER` = `1`).
+3. Switch to the cluster: remove the single stack's app (`docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner`: the database and volumes stay), start `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, run `node scripts/docker-update.mjs --cluster`, then set `vars.INKLEDGER_CLUSTER` = `1` ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)).
 4. Turn the canary on only with prod on 0.3.1 or later ([upgrade: the canary](runbook-upgrade.md#the-canary)).
 
 ## 1. The new machine

@@ -11,10 +11,14 @@ export const otherColour = (colour) => (colour === "blue" ? "green" : "blue");
 export const webService = (colour) => `inkledger-web-${colour}`;
 
 /**
- * nginx's upstream for a colour (deploy/nginx/upstream.conf is blue's, for the first start).
+ * nginx's upstream for a colour (deploy/nginx/upstream.conf is blue's on 443, for the first start).
+ * The session cookie's name carries an explicit port (api/lib/session.ts): on another HTTPS port
+ * the hash must read that name, or every session hashes alike onto one replica.
  * @param {"blue" | "green"} colour
+ * @param {number} [httpsPort]
  */
-export function upstreamConf(colour) {
+export function upstreamConf(colour, httpsPort = 443) {
+  const cookie = httpsPort === 443 ? "ikl_session" : `ikl_session_${httpsPort}`;
   return `# colour: ${colour}
 # The web replicas in use, written by scripts/docker-update.mjs --cluster at each switch (this file
 # is only the first start's). Docker's DNS gives every replica of the service: "resolve" follows
@@ -23,7 +27,7 @@ upstream web {
     zone web 64k;
     # Sticky by session: a user's live events and desk chat stay on one replica. The plain cookie
     # name holds while prod is on 443 (an explicit port goes into the name: ikl_session_<port>).
-    hash $cookie_ikl_session consistent;
+    hash $cookie_${cookie} consistent;
     server ${webService(colour)}:47823 resolve;
 }
 `;
