@@ -11,10 +11,11 @@
 //   pnpm docker:update --no-backup  skip the pg_dump
 //   pnpm docker:update --rehearse-rollback  update, then roll back as after a failed health check
 //
-// Behind nginx (deploy/cluster.yml; scripts/docker-cluster.mjs, docs/it/runbook-upgrade.md):
-//   --cluster (or INKLEDGER_CLUSTER=1)  blue/green update, or a full stop for breaking migrations
-//   --canary <sha | off>                that commit of main as the canary, or the canary off
-//   --restore <dump>                    every app process stopped, the dump restored, started again
+// Behind nginx (deploy/cluster.yml; scripts/docker-cluster.mjs, docs/it/runbook-upgrade.md), each
+// with --cluster (or INKLEDGER_CLUSTER=1):
+//   --cluster                           blue/green update, or a full stop for breaking migrations
+//   --cluster --canary <sha | off>      that commit of main as the canary, or the canary off
+//   --cluster --restore <dump> [--yes]  every app process stopped, the dump restored, started again
 // Another stack (a test copy): INKLEDGER_PROJECT, INKLEDGER_COMPOSE_FILE, INKLEDGER_HEALTH_URL,
 // INKLEDGER_APP_SERVICE, INKLEDGER_APP_CONTAINER, INKLEDGER_DB_CONTAINER, INKLEDGER_RUNNER_CONTAINER.
 //
@@ -25,11 +26,14 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { parseArgs } from "./docker-cluster-plan.mjs";
+import { clusterFlag, parseArgs } from "./docker-cluster-plan.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const opts = parseArgs(process.argv.slice(2));
-const clusterMode = opts.cluster || process.env.INKLEDGER_CLUSTER === "1";
+const clusterMode = opts.cluster || clusterFlag(process.env.INKLEDGER_CLUSTER);
+if ((opts.canary !== null || opts.restore !== null) && !clusterMode) {
+  throw new Error("docker-update: --canary and --restore are for the cluster behind nginx: add --cluster (or INKLEDGER_CLUSTER=1)");
+}
 // Unset or empty (a CI expression that gave nothing): today's stack.
 const PROJECT = process.env.INKLEDGER_PROJECT || "inkledger";
 const COMPOSE = process.env.INKLEDGER_COMPOSE_FILE ? resolve(ROOT, process.env.INKLEDGER_COMPOSE_FILE) : join(ROOT, clusterMode ? "deploy/cluster.yml" : "deploy/staging.yml");
@@ -52,8 +56,8 @@ const dry = args.has("--dry-run");
 
 if (!existsSync(ENV_FILE)) throw new Error(`docker-update: ${ENV_FILE} is missing (see .env.example)`);
 
-// The cluster modes (and --restore, for either stack) live apart; this file's flow is the single stack's.
-if (clusterMode || opts.canary !== null || opts.restore !== null) {
+// The cluster modes live apart; this file's flow is the single stack's.
+if (clusterMode) {
   const { main } = await import("./docker-cluster.mjs");
   await main({
     root: ROOT,
@@ -66,6 +70,8 @@ if (clusterMode || opts.canary !== null || opts.restore !== null) {
     releaseRunnerImage: RELEASE_RUNNER_IMAGE,
     runnerEnvFile: RUNNER_ENV_FILE,
     withRunner,
+    // A restore names its project (or says --yes): a test copy never restores into prod by default.
+    projectExplicit: Boolean(process.env.INKLEDGER_PROJECT),
     opts,
   });
   process.exit(0);
@@ -124,6 +130,12 @@ const migrations = () => {
 /** This run's dump, if it made one: by its path, as the app's own backups share the folder and the name. */
 let thisRunsDump;
 const psql = (sql) => ["exec", DB, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql];
+
+// A cluster in this project (its worker, even stopped): the single stack's app would be a second
+// scheduler on its database. That host is updated with --cluster.
+if (out("docker", ["ps", "-aq", "--filter", `label=com.docker.compose.project=${PROJECT}`, "--filter", "label=com.docker.compose.service=inkledger-worker"])) {
+  throw new Error(`docker-update: project ${PROJECT} runs the cluster (deploy/cluster.yml): update it with --cluster. Nothing changed.`);
+}
 
 const sha = out("git", ["rev-parse", "--short", "HEAD"]);
 if (!RELEASE_IMAGE && out("git", ["status", "--porcelain"])) console.log("! The working tree has uncommitted changes: they go into the image too.");

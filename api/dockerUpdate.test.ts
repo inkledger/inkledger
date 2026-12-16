@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { colourOf, otherColour, parseArgs, pendingMigrations, pendingMigrationsCompat, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
+import { clusterFlag, colourOf, otherColour, parseArgs, parseDotEnv, pendingMigrations, pendingMigrationsCompat, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
 
 const journal = { entries: [{ tag: "0000_baseline", when: 100 }, { tag: "0001_next", when: 200 }, { tag: "0002_last", when: 300 }] };
 
@@ -29,6 +29,9 @@ describe("docker-update --cluster", () => {
     // Another HTTPS port (a test copy): the cookie's name carries it, the hash reads that one.
     expect(upstreamConf("blue", 8444)).toContain("hash $cookie_ikl_session_8444 consistent;");
     expect(upstreamConf("blue", 443)).toContain("hash $cookie_ikl_session consistent;");
+    // The plain-HTTP redirect keeps a port other than 443.
+    expect(upstreamConf("blue", 443)).toContain("return 301 https://$host$request_uri;");
+    expect(upstreamConf("blue", 8444)).toContain("return 301 https://$host:8444$request_uri;");
     expect(otherColour("blue")).toBe("green");
     expect(readFileSync(path.resolve(__dirname, "../deploy/nginx/upstream.conf"), "utf8")).toBe(upstreamConf("blue"));
   });
@@ -39,6 +42,7 @@ describe("docker-update --cluster", () => {
     expect(parseArgs(["--canary", "0fef6783"]).canary).toBe("0fef6783");
     expect(parseArgs(["--canary", "off"]).canary).toBe("off");
     expect(parseArgs(["--restore", "/backups/x.dump"]).restore).toBe("/backups/x.dump");
+    expect(parseArgs(["--cluster", "--restore", "/backups/x.dump", "--yes"])).toMatchObject({ cluster: true, yes: true });
     expect(() => parseArgs(["--canary", "main"])).toThrow();
     expect(() => parseArgs(["--canary"])).toThrow();
     expect(() => parseArgs(["--restore", "--cluster"])).toThrow();
@@ -46,5 +50,21 @@ describe("docker-update --cluster", () => {
     expect(() => parseArgs(["--canary", "0fef6783", "--rehearse-rollback"])).toThrow();
     // A typo never falls back to the single stack's update.
     expect(() => parseArgs(["--clustr"])).toThrow();
+  });
+
+  it("INKLEDGER_CLUSTER is unset, 0 or 1, nothing else", () => {
+    expect(clusterFlag(undefined)).toBe(false);
+    expect(clusterFlag("")).toBe(false);
+    expect(clusterFlag("0")).toBe(false);
+    expect(clusterFlag("1")).toBe(true);
+    expect(() => clusterFlag("true")).toThrow();
+    expect(() => clusterFlag(" 1")).toThrow();
+  });
+
+  it("reads compose's .env and the canary's PUBLIC_URL", () => {
+    expect(parseDotEnv("# c\nWEB_REPLICAS=3\nexport INKLEDGER_HTTPS_PORT='8444'\nX=\"a b\"\nY=v # note\nbad line")).toEqual({ WEB_REPLICAS: "3", INKLEDGER_HTTPS_PORT: "8444", X: "a b", Y: "v" });
+    expect(setsHttpsPublicUrl("PUBLIC_URL=https://time.example.com:8443\n")).toBe(true);
+    expect(setsHttpsPublicUrl("PUBLIC_URL=http://time.example.com:8443")).toBe(false);
+    expect(setsHttpsPublicUrl("# PUBLIC_URL=https://x\n")).toBe(false);
   });
 });

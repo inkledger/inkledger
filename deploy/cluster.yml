@@ -85,7 +85,13 @@ services:
       - ${INKLEDGER_BACKUP_DIR:-~/Backups/inkledger}:/backups
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
-      - ${INKLEDGER_CERT_DIR:-/etc/inkledger/tls}/server.crt:/run/inkledger/server.crt:ro
+      # A missing file stops the start rather than becoming an empty folder in its place.
+      - type: bind
+        source: ${INKLEDGER_CERT_DIR:-/etc/inkledger/tls}/server.crt
+        target: /run/inkledger/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
 
   inkledger-web-blue:
     <<: *app
@@ -135,10 +141,17 @@ services:
       - "${INKLEDGER_HTTPS_PORT:-443}:443"
       - "${INKLEDGER_CANARY_PORT:-8443}:8443"
     volumes:
-      # A folder, not single files: a checkout that replaces them is seen at the next reload.
+      # A folder, not single files: a checkout that replaces them is seen at the next reload. The
+      # folder of the checkout compose ran from: deploy from one checkout (the runner's), and the
+      # script recreates nginx when its configuration changed (another checkout's path included).
       - ./nginx:/etc/nginx/inkledger:ro
       - inkledger-nginx-state:/etc/nginx/state
-      - ${INKLEDGER_CERT_DIR:-/etc/inkledger/tls}:/etc/nginx/tls:ro
+      - type: bind
+        source: ${INKLEDGER_CERT_DIR:-/etc/inkledger/tls}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
       # Both builds' assets during a switch (docker-update.mjs copies them): no 404 for open pages.
       - inkledger-assets:/srv/inkledger/assets:ro
 
