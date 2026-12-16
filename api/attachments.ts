@@ -8,7 +8,7 @@ import { getDb } from "./queries/connection";
 import { restUser } from "./context";
 import { verifyShare } from "./lib/shareLinks";
 import { ownIdeaFile } from "./ideaFiles";
-import { createRateLimiter } from "./lib/security";
+import { createSharedLimiter } from "./lib/sharedLimiter";
 import { clientIp } from "./lib/session";
 import { getSettings } from "./routers/settings";
 import {
@@ -162,7 +162,7 @@ async function githubFile(conn: Connection, key: string, url: string, commentId?
 }
 
 /** Shared links: a few a minute per address is plenty for an agent reading one issue. */
-const sharedLimiter = createRateLimiter(120, 60_000);
+const sharedLimiter = createSharedLimiter("shared_link", 120, 60_000);
 
 /** Any refused shared link: nothing said about why (no oracle). */
 const notShared = () => new Response(null, { status: 404, headers: { "Cache-Control": "private, no-store" } });
@@ -173,7 +173,7 @@ export function registerAttachmentRoutes(app: App) {
    * the signed token is the only credential; always a download, never cached.
    */
   app.get("/api/shared/:token", async (c) => {
-    if (sharedLimiter.hit(clientIp(c.req.raw, c.env?.incoming?.socket?.remoteAddress)) > 0) return new Response(null, { status: 429 });
+    if ((await sharedLimiter.hit(clientIp(c.req.raw, c.env?.incoming?.socket?.remoteAddress))) > 0) return new Response(null, { status: 429 });
     const grant = verifyShare(c.req.param("token"), Date.now());
     if (!grant) return notShared();
     try {
