@@ -62,6 +62,8 @@ function onAuthError(queryClient: QueryClient, error: unknown, queryKey?: readon
   if (reloadForNewBuild(error)) return;
   if (error instanceof TRPCClientError && (error.data as { code?: string } | undefined)?.code === "PRECONDITION_FAILED") {
     void queryClient.invalidateQueries({ queryKey: [["connections", "list"]] });
+    // "AI is turned off" is also a refusal: an admin's switch reaches this page only through auth.me.
+    void queryClient.invalidateQueries({ queryKey: [["auth", "me"]] });
     return;
   }
   if (!isUnauthorized(error)) return;

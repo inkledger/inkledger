@@ -5,7 +5,7 @@ import type { AppRouter } from "../../../../api/router";
 import { AI_FEATURES, PAY_MODES_FOR, POLICY_PAY_MODES, perFeature, type AiFeature, type AiFeatureStatus, type AiPolicyRow, type OllamaProblem, type PlanningTrigger, type PolicyPayMode } from "@contracts/ai";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
-import { useAiStatus } from "@/hooks/useAi";
+import { useAiEnabled, useAiStatus } from "@/hooks/useAi";
 import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
@@ -85,9 +85,10 @@ export default function AiSection() {
   const permissions = useAuth().user?.permissions ?? [];
   const refresh = useRefreshAi();
   const server = permissions.includes("manageServer");
+  const aiOn = useAiEnabled();
   return (
     <>
-      {permissions.includes("useAi") && <MyAi />}
+      {permissions.includes("useAi") && aiOn && <MyAi />}
       {server && <ServerAi />}
       {server && <OrgKeys onChanged={refresh} />}
       {server && <ServerBudgets />}

@@ -1140,6 +1140,7 @@ export const pagesRest = {
       sendAwayTitle: "Send the AI away?",
       sendAwayBody: "It stops reading this chat and an answer under way is dropped. What it wrote stays. Anyone in the chat can bring it back later.",
       privacy: "Since {date}, what is written here can be read by an AI model whenever someone asks it, and it may leave this network; each answer also becomes the issue's AI plan, which everyone allowed who sees the issue reads. Members who don't use AI see that it wrote, not what. Anyone in the chat can send it away.",
+      off: "The AI is turned off on this server: it can't be asked until an administrator turns it on.",
       howToAsk: "To ask it, open the actions of one of your messages and choose Ask the AI.",
       ask: "Ask the AI",
       asked: "Asked: the AI answers here",
