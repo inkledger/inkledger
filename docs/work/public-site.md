@@ -72,6 +72,7 @@ Done = every batch below landed with its checks; the site is published only with
 | `npx vitest run src/demo/` | overlay: create/edit/delete on list, dashboard, issue; overlap; reload | 5/5 pass |
 | `npx vitest run src/demo/` | shift across DST, overlay incl. delete by issue + tracker id | 9/9 pass |
 | `node --test e2e/demo-static.test.mjs` | deep links × 3 zones, zero /api and off-origin, gap filled, create + delete, periods, DST visit, prod bundle free | 8/8 pass |
+| `DEMO_RECORD_DAYS_BACK=5 node --import tsx scripts/demo-record.mjs` + spike | moved clock (weekend path): recorded Friday, demo on the visitor's Friday | 0 missing, Rome + Tokyo |
 | recording.json grep | machine paths, local addresses, db name, user agent, real names | none; hosts only *.example |
 | `pnpm lint`, `pnpm check`, `pnpm build` | whole repo | clean |
 
