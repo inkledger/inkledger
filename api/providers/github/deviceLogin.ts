@@ -1,9 +1,10 @@
 // Signing in to GitHub from the app (OAuth device flow): inkledger asks GitHub for
 // a code, the user enters it on github.com and authorizes, inkledger waits for the
 // token. No password and no redirect reach inkledger, which suits a server on a
-// private address. Pending logins live in this process, a quarter of an hour.
-import { randomUUID } from "node:crypto";
+// private address. Pending logins live in the database (api/lib/deviceLogins.ts), a quarter of an
+// hour, so a poll reaching another replica finds them.
 import { env } from "../../lib/env";
+import { claimDeviceLogin, endDeviceLogin, saveDeviceLogin, slowDeviceLogin } from "../../lib/deviceLogins";
 import { kindOfStatus, ProviderError } from "../core/errors";
 import { safeFetch } from "../core/http";
 import {
@@ -16,16 +17,6 @@ const WEB = "https://github.com";
 /** What inkledger asks for: the user's repositories' issues, their projects, their notifications. */
 const GITHUB_SCOPES =
   "repo read:project project notifications offline_access";
-
-type Flow = {
-  userId: number;
-  deviceCode: string;
-  intervalMs: number;
-  nextAt: number;
-  expiresAt: number;
-  label: string;
-};
-const flows = new Map<string, Flow>();
 
 async function post<T>(path: string, form: Record<string, string>): Promise<T> {
   const res = await safeFetch({
@@ -71,20 +62,14 @@ export async function startDeviceLogin(userId: number, label: string) {
     client_id: env.githubClientId,
     scope: GITHUB_SCOPES,
   });
-  const id = randomUUID();
   const now = Date.now();
-  flows.set(id, {
-    userId,
-    deviceCode: r.device_code,
-    intervalMs: Math.max(5, r.interval) * 1000,
-    nextAt: now,
-    expiresAt: now + r.expires_in * 1000,
-    label,
-  });
-  for (const [k, f] of flows) if (f.expiresAt < now) flows.delete(k);
-  // At most a few under way per user: the oldest go (a loop of starts can't grow the map).
-  const mine = [...flows].filter(([, f]) => f.userId === userId);
-  for (const [k] of mine.slice(0, Math.max(0, mine.length - MAX_FLOWS_PER_USER))) flows.delete(k);
+  // At most a few under way per user: the oldest go (a loop of starts can't grow the table).
+  const id = await saveDeviceLogin(
+    "github",
+    { userId, deviceCode: r.device_code, intervalMs: Math.max(5, r.interval) * 1000, expiresAt: now + r.expires_in * 1000, label },
+    MAX_FLOWS_PER_USER,
+    now,
+  );
   return {
     flowId: id,
     userCode: r.user_code,
@@ -104,18 +89,11 @@ export async function pollDeviceLogin(
   userId: number,
   flowId: string
 ): Promise<PollResult> {
-  const f = flows.get(flowId);
-  if (!f || f.userId !== userId || f.expiresAt < Date.now()) {
-    flows.delete(flowId);
-    return { state: "failed", reason: "expired" };
-  }
-  if (Date.now() < f.nextAt)
-    return {
-      state: "pending",
-      retryInSeconds: Math.ceil((f.nextAt - Date.now()) / 1000),
-    };
-  // Taken now, before the call: two polls at once ask GitHub once.
-  f.nextAt = Date.now() + f.intervalMs;
+  // Taken now, before the call: two polls at once (on any replica) ask GitHub once.
+  const turn = await claimDeviceLogin("github", userId, flowId);
+  if (turn.kind === "expired") return { state: "failed", reason: "expired" };
+  if (turn.kind === "wait") return { state: "pending", retryInSeconds: Math.ceil(turn.retryInMs / 1000) };
+  const f = turn.flow;
   const r = await post<GitHubOAuthResponse & { interval?: number }>(
     "/login/oauth/access_token",
     {
@@ -125,20 +103,20 @@ export async function pollDeviceLogin(
     }
   );
   if (r.access_token) {
-    flows.delete(flowId);
+    await endDeviceLogin(flowId);
     return {
       state: "authorized",
       tokens: gitHubTokenSetFromResponse(r),
       label: f.label,
     };
   }
-  if (r.error === "slow_down")
-    f.intervalMs = (r.interval ?? f.intervalMs / 1000 + 5) * 1000;
-  if (r.error === "authorization_pending" || r.error === "slow_down") {
-    f.nextAt = Date.now() + f.intervalMs;
-    return { state: "pending", retryInSeconds: Math.ceil(f.intervalMs / 1000) };
+  if (r.error === "slow_down") {
+    const intervalMs = (r.interval ?? f.intervalMs / 1000 + 5) * 1000;
+    await slowDeviceLogin(flowId, intervalMs);
+    return { state: "pending", retryInSeconds: Math.ceil(intervalMs / 1000) };
   }
-  flows.delete(flowId);
+  if (r.error === "authorization_pending") return { state: "pending", retryInSeconds: Math.ceil(f.intervalMs / 1000) };
+  await endDeviceLogin(flowId);
   return {
     state: "failed",
     reason: r.error === "access_denied" ? "denied" : "expired",
