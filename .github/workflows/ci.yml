@@ -209,14 +209,14 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          # The commit, as a label: the cluster's canary must descend from what prod runs.
-          build-args: INKLEDGER_COMMIT=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
           # A tag's image: its GitHub Release exists, so the apps may be sent to it (/api/version).
+          # The commit, as a label: the cluster's canary must descend from what prod runs.
           build-args: |
             INKLEDGER_RELEASED=1
+            INKLEDGER_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       # The AI runner, from the same build stage (docs/self-hosting.md, "AI runner").
