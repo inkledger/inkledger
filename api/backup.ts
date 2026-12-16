@@ -188,13 +188,13 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
     ? `SELECT count(*) INTO changed FROM drizzle.__drizzle_migrations m JOIN (VALUES ${ours.join(", ")}) AS f(created_at, hash) ON f.created_at = m.created_at WHERE f.hash <> m.hash; `
     : "";
   return (
-    "DO $ DECLARE ahead bigint; changed bigint := 0; BEGIN " +
+    "DO $$ DECLARE ahead bigint; changed bigint := 0; BEGIN " +
     `IF to_regclass('public.migration_compat') IS NULL THEN SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations WHERE created_at > ${newest}; ` +
     `ELSE SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE m.created_at > ${newest} AND NOT EXISTS ` +
     "(SELECT 1 FROM public.migration_compat c WHERE c.created_at = m.created_at AND c.hash = m.hash AND c.compatible); END IF; " +
     changed +
     "IF ahead > 0 THEN RAISE EXCEPTION 'This backup comes from a newer inkledger: restore it there, or one taken with this version.'; END IF; " +
-    "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; END $;\n"
+    "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; END $$;\n"
   );
 }
 

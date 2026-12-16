@@ -56,8 +56,8 @@ describe("data migrations at start", () => {
       await conn.closeDb();
       Object.assign(env, { role: "canary", ownsDb: false, isProduction: true });
       await expect(conn.initDb()).rejects.toThrow(new RegExp("A canary never runs data migrations, and this version's are pending: " + ids.at(-1)));
-      // Nothing ran: the step is still to do.
-      Object.assign(env, saved);
+      // Nothing ran: the step is still to do, and the owner runs it.
+      Object.assign(env, saved, { isProduction: true });
       await conn.initDb();
       const [after] = await conn.q<{ value: string }>("SELECT value FROM server_settings WHERE key = 'data-migrations.done'");
       expect(JSON.parse(after.value)).toEqual(ids);

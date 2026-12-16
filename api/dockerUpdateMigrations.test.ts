@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { migratedByUpdate, readApplied, rollbackNeedsRestore, type Applied } from "../scripts/lib/migration-compat.mjs";
 
 const answers = (byTable: Record<string, { status: number; stdout?: string; stderr?: string }>) => (sql: string) =>
-  sql.includes("migration_compat") ? byTable.registry! : byTable.applied!;
+  sql.includes("migration_compat") ? byTable.registry : byTable.applied;
 
 describe("docker-update: what the update migrated (scripts/lib/migration-compat.mjs)", () => {
   it("reads rows and the registry; a database never migrated has none; anything else unreadable is null", () => {

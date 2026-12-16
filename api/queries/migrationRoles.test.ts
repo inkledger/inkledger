@@ -94,8 +94,8 @@ describe("migrating, by role", () => {
     // The worker of this version migrates during the web replica's first wait.
     const sleep = async () => {
       if (waits++ > 0) return;
-      await conn.q(m!.sql);
-      await conn.q("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES (?, ?)", m!.hash, m!.when);
+      await conn.q(m.sql);
+      await conn.q("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES (?, ?)", m.hash, m.when);
     };
     await expect(conn.initDb({ workerWait: { timeoutMs: 60_000, everyMs: 1_000, sleep } })).resolves.toBeDefined();
     expect(waits).toBe(1);

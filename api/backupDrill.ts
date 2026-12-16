@@ -131,7 +131,7 @@ export function runDrill(opts: { target?: DrillTarget; scheduled?: boolean } = {
       error: null,
     };
     let target: DrillTarget | null = null;
-    let schema: SchemaState | null = null;
+    let schema: SchemaState | undefined;
     let prepared = false;
     try {
       if (isRestoring()) throw new Error(t("server.backup.drillBusy"));

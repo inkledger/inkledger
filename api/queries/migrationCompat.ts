@@ -198,7 +198,7 @@ function referenceProblem(clause: string, fresh: ReadonlySet<string>): string | 
 }
 
 /** A DEFAULT filled in once, the same for every row: a literal, optionally cast. now(), gen_random_uuid() or nextval() are not. */
-const CONSTANT_DEFAULT = /^(?:[eE]?''|-?\d+(?:\.\d+)?|true|false|null)(?: ?:: ?[\w"$. \[\]]+)?$/i;
+const CONSTANT_DEFAULT = /^(?:[eE]?''|-?\d+(?:\.\d+)?|true|false|null)(?: ?:: ?[\w"$. [\]]+)?$/i;
 
 /** Why a column added to an existing table would break the version before, or null. */
 function addColumnProblem(def: string): string | null {

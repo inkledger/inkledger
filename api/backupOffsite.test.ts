@@ -361,6 +361,8 @@ describe("restore drill", () => {
     } finally {
       await q("DELETE FROM migration_compat WHERE tag = '9990_next'");
       await q("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = ?", ahead);
+      // Newer than the dumps the next tests write: they'd drill these instead.
+      for (const day of ["20261123", "20261124"]) fs.rmSync(path.join(DIR, dumpName(day)), { force: true });
     }
   });
 
