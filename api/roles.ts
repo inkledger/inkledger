@@ -5,10 +5,9 @@
 // it up (its shutdown) or stops renewing it (a crash), and never runs them alongside. One lease
 // for every job: they move together, and there is one worker to run them.
 import os from "node:os";
-import { and, eq, lt, or } from "drizzle-orm";
-import { jobLeases } from "@db/schema";
 import { env, roleRunsBackground, type ServerRole } from "./lib/env";
-import { getDb, purgeExpiredSessions } from "./queries/connection";
+import { BACKGROUND_LEASE, releaseLease, takeLease } from "./lib/jobLeases";
+import { purgeExpiredSessions } from "./queries/connection";
 import { PROCESS_ID } from "./sync/state";
 import { purgeDismissedNotifications } from "./routers/notifications";
 import { purgeIdleModuleFiles } from "./modules/files";
@@ -41,11 +40,8 @@ import { purgeRateLimits } from "./lib/sharedLimiter";
 /** Stops what was started; resolves once the running passes ended (each bounded by its own stop). */
 export type Stop = () => Promise<void>;
 
-/** The lease a worker holds while it runs the background jobs (and the heartbeat web replicas read). */
-export const BACKGROUND_LEASE = "background";
-/** A held lease is renewed this often; a worker that stops renewing loses it after LEASE_MS. */
+/** A held lease is renewed this often; a worker that stops renewing loses it after LEASE_MS (jobLeases.ts). */
 export const BEAT_MS = 30_000;
-export const LEASE_MS = 90_000;
 
 /** This process, as the lease names it: the host and pid say who in a log, the id tells restarts apart. */
 export const HOLDER = `${os.hostname()}:${process.pid}:${PROCESS_ID.slice(0, 8)}`;
@@ -113,38 +109,14 @@ function startHousekeeping(): Stop {
   };
 }
 
-/** Takes or renews the lease: true while this process holds it (it was free, expired, or already its own). */
-export async function takeLease(name: string, holder: string, now = Date.now(), ms = LEASE_MS): Promise<boolean> {
-  const row = { name, holder, until: new Date(now + ms), beatAt: new Date(now) };
-  const [got] = await getDb()
-    .insert(jobLeases)
-    .values(row)
-    .onConflictDoUpdate({
-      target: jobLeases.name,
-      set: { holder, until: row.until, beatAt: row.beatAt },
-      setWhere: or(eq(jobLeases.holder, holder), lt(jobLeases.until, new Date(now))),
-    })
-    .returning({ holder: jobLeases.holder });
-  return got?.holder === holder;
-}
-
-/** Gives the lease up (a clean stop): the next worker takes it at its next look, not after it expires. */
-export async function releaseLease(name: string, holder: string): Promise<void> {
-  await getDb().delete(jobLeases).where(and(eq(jobLeases.name, name), eq(jobLeases.holder, holder)));
-}
-
-/** The background jobs' heartbeat as web replicas see it: null when no worker ever held it. */
-export async function backgroundBeat(): Promise<{ holder: string; until: number; beatAt: number } | null> {
-  const [row] = await getDb().select().from(jobLeases).where(eq(jobLeases.name, BACKGROUND_LEASE)).limit(1);
-  return row ? { holder: row.holder, until: row.until.getTime(), beatAt: row.beatAt.getTime() } : null;
-}
-
 export type BackgroundOptions = {
   role?: ServerRole;
   /** What runs once this process may (the jobs; tests pass their own) */
   jobs?: () => Stop;
   holder?: string;
   now?: () => number;
+  /** After each look at the lease, whether this process holds it (tests wait on it) */
+  onLook?: (held: boolean) => void;
 };
 
 /**
@@ -173,6 +145,13 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
       return;
     }
     if (stopped) return;
+    try {
+      await settle(held);
+    } finally {
+      o.onLook?.(held);
+    }
+  };
+  const settle = async (held: boolean) => {
     if (held && !running) {
       console.log(`[background] this worker runs the background jobs (${holder})`);
       running = jobs();

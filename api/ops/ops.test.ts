@@ -42,6 +42,22 @@ describe("readiness", { timeout: 60_000 }, () => {
     expect(fine.checks.backup.status).toBe("ok");
   });
 
+  it("a replica running no background jobs is ready only while the worker's lease is alive", async () => {
+    const { readiness } = await import("./ready");
+    const now = Date.now();
+    const base = { now, backupOn: false, heartbeat: null, free: () => null };
+    // Alone (role all): it is the worker, nothing to look at elsewhere.
+    expect((await readiness({ ...base, role: "all", beat: null })).checks.worker.status).toBe("skipped");
+    expect((await readiness({ ...base, role: "worker", beat: null })).checks.worker.status).toBe("skipped");
+    expect((await readiness({ ...base, role: "web", beat: { until: now + 60_000, beatAt: now - 30_000 } })).checks.worker).toEqual({ status: "ok", ageSeconds: 30 });
+    const dead = await readiness({ ...base, role: "web", beat: { until: now - 1, beatAt: now - 91_000 } });
+    expect(dead.status).toBe("failed");
+    expect(dead.checks.worker).toEqual({ status: "failed", ageSeconds: 91 });
+    expect((await readiness({ ...base, role: "canary", beat: null })).checks.worker).toEqual({ status: "failed", ageSeconds: null });
+    // Read from the database when not given: no worker ever started here.
+    expect((await readiness({ ...base, role: "web" })).checks.worker.status).toBe("failed");
+  });
+
   it("a new server with no backup yet is ready until one period has passed", async () => {
     const { readiness } = await import("./ready");
     const { setServerSetting } = await import("../lib/serverSettings");
@@ -88,6 +104,8 @@ describe("routes", { timeout: 60_000 }, () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toMatch(/^text\/plain; version=0\.0\.4/);
     const text = await res.text();
+    // Which replica answered, and as what (a cluster scrapes each).
+    expect(text).toMatch(/^inkledger_instance_info\{role="all",instance="[^"]+"\} 1$/m);
     for (const name of [
       "inkledger_http_requests_total",
       "inkledger_http_request_duration_seconds_bucket",
@@ -100,6 +118,7 @@ describe("routes", { timeout: 60_000 }, () => {
       "inkledger_sync_passes_total",
       "inkledger_login_failures_total",
       "inkledger_rate_limited_total",
+      "inkledger_instance_info",
     ]) {
       expect(text).toContain(`# TYPE ${name.replace(/_bucket$/, "")}`);
     }

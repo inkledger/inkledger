@@ -7,9 +7,11 @@ import { getDb, newestMigration, pingDb } from "../queries/connection";
 import { backupDir, backupSchedulerOn, getBackupSettings, getBackupState, type BackupSettings } from "../backup";
 import { schedulerHeartbeat } from "../syncScheduler";
 import { opsConfig } from "./config";
+import { env, roleRunsBackground, type ServerRole } from "../lib/env";
+import { backgroundBeat } from "../lib/jobLeases";
 
 export type Check = { status: "ok" | "failed" | "skipped" } & Record<string, string | number | boolean | null>;
-export type Readiness = { status: "ok" | "failed"; checks: Record<"database" | "migrations" | "disk" | "backup" | "scheduler", Check> };
+export type Readiness = { status: "ok" | "failed"; checks: Record<"database" | "migrations" | "disk" | "backup" | "scheduler" | "worker", Check> };
 
 const HOUR = 3600_000;
 
@@ -49,6 +51,10 @@ type Inputs = {
   backupOn?: boolean;
   heartbeat?: ReturnType<typeof schedulerHeartbeat>;
   free?: (dir: string) => number | null;
+  /** This process's role: one that runs no background jobs checks the worker's heartbeat instead */
+  role?: ServerRole;
+  /** The worker's heartbeat (tests; read from the database otherwise) */
+  beat?: { until: number; beatAt: number } | null;
 };
 
 export async function readiness(o: Inputs = {}): Promise<Readiness> {
@@ -61,6 +67,7 @@ export async function readiness(o: Inputs = {}): Promise<Readiness> {
     disk: { status: "skipped" },
     backup: { status: "skipped" },
     scheduler: { status: "skipped" },
+    worker: { status: "skipped" },
   };
   if (db) {
     checks.migrations = { status: (await migrationsApplied().catch(() => false)) ? "ok" : "failed" };
@@ -86,6 +93,14 @@ export async function readiness(o: Inputs = {}): Promise<Readiness> {
     const limit = Math.max(2 * beat.minutes * 60_000, 30 * 60_000) + 60_000;
     const age = now - beat.at;
     checks.scheduler = { status: age <= limit ? "ok" : "failed", ageSeconds: Math.round(age / 1000), running: beat.running };
+  }
+  // A replica that runs no background jobs: someone must, so the worker's lease must be alive
+  // (a worker that died stops renewing it). Its own scheduler and backups are the worker's to check.
+  if (!roleRunsBackground(o.role ?? env.role) && db) {
+    const beat = o.beat !== undefined ? o.beat : await backgroundBeat().catch(() => null);
+    checks.worker = beat
+      ? { status: beat.until >= now ? "ok" : "failed", ageSeconds: Math.round((now - beat.beatAt) / 1000) }
+      : { status: "failed", ageSeconds: null };
   }
   const status = Object.values(checks).some((c) => c.status === "failed") ? "failed" : "ok";
   return { status, checks };
