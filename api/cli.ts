@@ -15,6 +15,9 @@
 // Seals every value that opens again with the current key and lists the rows
 // none opens (table, column, row id). A dry run unless --apply.
 // Neither seals anything at start (the server does that for connections at boot).
+//   node dist/cli.js seed-demo [--password <password>]
+// Fills a brand-new server with the fictional demo company (api/demo/seed.ts) and
+// prints its account. Refuses any server already in use: for the demo image only.
 //   node dist/cli.js decrypt-backup <copy.enc> <out>
 // Opens an off-site copy (S3) with BACKUP_KEY or BACKUP_KEY_OLD from the environment,
 // writing <out> only once every byte has verified. Needs no database: for a server
@@ -31,6 +34,7 @@ import { moduleIdSchema } from "@contracts/modulesSchema";
 import { hashPassword, temporaryPassword } from "./lib/password";
 import { keysStatus, resealAll } from "./queries/sealedValues";
 import { decryptToFile } from "./backupCrypto";
+import { seedDemo } from "./demo/seed";
 
 async function decryptBackup([from, to]: string[]) {
   if (!from || !to) throw new Error("usage: decrypt-backup <copy.enc> <out>");
@@ -78,6 +82,14 @@ async function closuresFrom(rest: string[]) {
   console.log(r.applied ? "Applied: the module hears them the next time it runs." : "Dry run: nothing written (add --apply).");
 }
 
+async function seedDemoCommand(rest: string[]) {
+  const at = rest.indexOf("--password");
+  const password = at >= 0 ? rest[at + 1] : undefined;
+  if (at >= 0 && !password) throw new Error("usage: seed-demo [--password <password>]");
+  const account = await seedDemo({ password });
+  console.log(`Demo ready. Sign in as "${account.username}" with the password: ${account.password}`);
+}
+
 async function printKeysStatus() {
   const s = await keysStatus(getDb());
   console.log(`New values are sealed with: ${s.sealingKey}`);
@@ -102,7 +114,7 @@ async function reseal(rest: string[]) {
 }
 
 const COMMANDS =
-  "commands: reset-password <username> | closures-from <username|user id> <module> <YYYY-MM-DD> [--already <n>] [--apply] | keys-status | reseal [--apply] | decrypt-backup <copy.enc> <out>";
+  "commands: reset-password <username> | closures-from <username|user id> <module> <YYYY-MM-DD> [--already <n>] [--apply] | keys-status | reseal [--apply] | seed-demo [--password <password>] | decrypt-backup <copy.enc> <out>";
 
 const [command, ...args] = process.argv.slice(2);
 try {
@@ -115,6 +127,7 @@ try {
     else if (command === "closures-from") await closuresFrom(args);
     else if (command === "keys-status") await printKeysStatus();
     else if (command === "reseal") await reseal(args);
+    else if (command === "seed-demo") await seedDemoCommand(args);
     else throw new Error(COMMANDS);
   }
 } catch (e) {
