@@ -308,6 +308,83 @@ scripts/dist-windows.sh --check      # cargo check + clippy for x86_64-pc-window
 - **Not in `pnpm dist`:** the installer is not added to `manifest.json` or `SHA256SUMS`.
 - **Unsigned:** Windows SmartScreen warns on the first launch (More info → Run anyway).
 
+### Updates of the app
+
+The app follows the server it shows (`GET /api/version`: the server's version, its page build, its
+minimum app version per platform from `package.json` → `inkledger.minClient`, and whether it runs a
+published release). The page's update gate (`src/components/UpdateGate.tsx`) says, per profile:
+
+- **Blocked**: the app is under the server's minimum. Only the update is offered. Only a server that
+  runs a tagged release blocks (`INKLEDGER_RELEASED=1`, set when CI builds a tag's image); a canary
+  or a local build has no release to update to, and at most shows a bar.
+- **Behind**: a newer release exists; a bar offers it, dismissed until the next version.
+- **Newer**: the app is ahead of its server; a bar says so, nothing is downgraded.
+- `/api/version` down, failing (a 503) or unreadable: nothing is gated, ever.
+- The web has no version of its own: a page of another build than the server serves reloads (as
+  before), and when that reload didn't bring the new build, a bar offers it, once `/api/version`
+  confirms the server serves another build.
+
+How the update is done:
+
+- **Desktop from 0.3.1** (`UPDATE_SINCE`): the app reads `/api/version` from the page's own origin
+  itself, never a version the page hands over, then fetches
+  `https://github.com/inkledger/inkledger/releases/download/v<version>/latest.json` and installs only
+  exactly that version, newer than its own, whose file is in that same release and whose signature
+  (`plugins.updater.pubkey`, `requireSignedVersion`) names that version. It asks first when a local
+  AI run or the Wi-Fi sharing would be cut, then restarts.
+- **Desktop 0.3.0** (no updater): the gate links the installer of the release
+  (`inkledger_<version>_universal.dmg`, `inkledger_<version>_x64-setup.exe`).
+- **Android**: the gate links the release's APK (`inkledger_<version>_arm64.apk`). It is signed with
+  the release key, which differs from the debug key the earlier APKs had: Android refuses it over
+  them, so the gate says to uninstall the app, install the new one, and add the server again. On the
+  server, `pnpm native:publish --from-release v<version>` serves that same APK from `/install`
+  (checked against the release's `SHA256SUMS`).
+- The command line and MCP of a blocked app (`inkledger mcp`, `inkledger work`) are not gated:
+  coding agents keep working until the app is updated.
+- **macOS, first self-signed release**: the DMG is signed with a self-signed identity, not notarized.
+  Gatekeeper refuses the first open: right-click → Open (or System Settings → Privacy & Security →
+  Open Anyway), once. The Keychain may ask once more for the agent keys
+  (`io.github.inkledger.app.agent`) after the identity changed: Always Allow. Later updates keep the
+  same identity and ask nothing.
+- **Windows**: the installer replaces `inkledger.exe`; a running `inkledger mcp` started by a coding
+  agent holds it. Close the agent's session (or end `inkledger.exe` in Task Manager) when the
+  installer says a file is in use.
+
+**Release keys** (secrets of the repository, made once before the first such tag):
+
+- The updater's key: `pnpm tauri signer generate -w ~/.tauri/inkledger.key`. The private key and its
+  password go in `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; the public key
+  replaces `REPLACE_BEFORE_TAG_WITH_THE_UPDATER_PUBLIC_KEY` in `src-tauri/tauri.conf.json`
+  (`scripts/check-release.mjs` refuses a tag while the placeholder is there). Losing the private key
+  means no app can update itself again: keep a copy offline.
+- macOS: the self-signed identity of `pnpm dist --mac` exported as `.p12`, base64 in
+  `APPLE_CERTIFICATE`, its password in `APPLE_CERTIFICATE_PASSWORD`, its name in
+  `APPLE_SIGNING_IDENTITY`.
+- Android: a new keystore (`keytool -genkeypair -v -keystore release.jks -alias inkledger -keyalg RSA
+  -keysize 4096 -validity 10000`), base64 in `ANDROID_KEYSTORE_BASE64`, with
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`; its certificate's
+  SHA-256 (`keytool -list -v -keystore release.jks`) in the variable `ANDROID_CERT_SHA256`: CI checks
+  the APK against it. In CI (`CI` set) Gradle refuses to build without the keystore; a local build
+  without `ANDROID_KEYSTORE_PATH` signs with the debug key.
+
+A tag's CI builds the universal macOS app and DMG, the Windows installer and the Android APK, and the
+release job (`scripts/updater-manifest.mjs`) renames them, writes `latest.json` from the `.sig`
+files (a missing one fails the release) and `SHA256SUMS`.
+
+**Testing the updater** without a tag (a local release simulator, debug builds only):
+
+1. `pnpm tauri signer generate -w /tmp/ikl-test.key` (a test key, never the real one).
+2. Build an older debug app with that public key and plain http allowed:
+   `pnpm tauri build --debug --config '{"plugins":{"updater":{"pubkey":"<test public key>","dangerousInsecureTransportProtocol":true}}}'`.
+3. Bump the version, build again with the same `--config` plus `"bundle":{"createUpdaterArtifacts":true}`
+   and `TAURI_SIGNING_PRIVATE_KEY=/tmp/ikl-test.key`.
+4. `node scripts/updater-manifest.mjs src-tauri/target/debug/bundle /tmp/ikl-release/v<new> --version <new> --base-url http://127.0.0.1:8765/v<new>/ --partial`,
+   then serve `/tmp/ikl-release` (`python3 -m http.server 8765 -d /tmp/ikl-release`).
+5. Start the older app with `INKLEDGER_UPDATER_BASE=http://127.0.0.1:8765` (read by debug builds
+   only) against a dev server whose `package.json` says `<new>` and `INKLEDGER_RELEASED=1`
+   (`PROVIDERS_READ_ONLY=1`). The bar offers the update; a wrong signature, a missing file or a
+   `latest.json` naming another version must each be refused.
+
 ## 3. Phones (Android and iPhone)
 
 A phone reaches the server only through Tailscale (`https://my-mac.<tailnet>.ts.net:47823`).
@@ -353,7 +430,7 @@ the open server (it must be on this Mac, e.g. `localhost:47823`) over Wi-Fi.
 | 1 | Tauri project (`src-tauri/`), "connect to the server" screen, `src/lib/native.ts` bridge | done (desktop) |
 | 2 | Desktop: menu bar timer, system notifications, global shortcuts, system idle, launch at login | done (focus mini window: to do) |
 | 3 | Mobile: safe area and touch, Android app downloadable via Tailscale, iPhone web app | done |
-| 4 | Build and signing (dmg, apk/aab, TestFlight) | unsigned builds done (`pnpm dist`); signing: to do |
+| 4 | Build and signing (dmg, apk/aab, TestFlight) | CI release builds: self-signed macOS app with signed updates, Windows installer, release-signed APK ("Updates of the app"); notarization and stores: to do |
 
 ### Prerequisites for phases 1–4
 - Rust (`rustup`), Xcode, Android Studio with SDK and NDK.

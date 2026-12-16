@@ -187,6 +187,8 @@ The native app is a thin Tauri shell around your server: menu bar and tray timer
 
 From **Settings → Devices** you can add a phone or another computer. Use Tailscale (HTTPS on your tailnet, published on the same port the server uses locally) or the local Wi-Fi: the app creates a local certificate authority, and the phone installs it once from a QR code. Android downloads the APK from `/install`; on iPhone, inkledger installs as a web app. Details are in [native.md](native.md).
 
+**App versions.** `GET /api/version` (public, never cached) says the server's version and build, the lowest app version it works with (`package.json` → `inkledger.minClient`, `desktop` and `android`; missing means `x.y.0` of the server) and whether it runs a published release (`INKLEDGER_RELEASED=1`, set in the image CI builds from a tag). An app under the minimum shows only its update, and only when the server runs a release; see [native.md](native.md#updates-of-the-app).
+
 ## AI runner
 
 Issue planning paid with an API key (an organisation key, or a person's own) runs in a container of its own, the AI runner (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). For each analysis it checks out the repositories set in Settings › Repository over ssh, with that repository's deploy key and its trusted host key, leaving out the paths the project's planning never reads; then it runs Claude Code, limited to reading those files, with the run's key. It holds none of the server's secrets (no database, no credentials key): the server sends it, per analysis, the key and the deploy keys that analysis needs.
@@ -237,8 +239,8 @@ During an analysis, Claude Code on the runner has two tools for the project's da
 
 ## Monitoring and alerts
 
-- **`GET /api/health`** is liveness: the database answers. The Docker health check and `pnpm docker:update` use it.
-- **`GET /api/ready`** says whether the server can do its work: the database, migrations applied, free space under `BACKUP_DIR`, the age of the last good backup against its schedule (one missed run is tolerated), the background sync alive. JSON with one entry per check (`ok`, `failed`, or `skipped` when the feature is off); `503` when any check failed. It carries booleans and ages only.
+- **`GET /api/health`** is liveness: the database answers, with the server's `version`. The Docker health check and `pnpm docker:update` use it.
+- **`GET /api/ready`** says whether the server can do its work: the database, migrations applied, free space under `BACKUP_DIR`, the age of the last good backup against its schedule (one missed run is tolerated), the background sync alive. JSON with one entry per check (`ok`, `failed`, or `skipped` when the feature is off); `503` when any check failed. It carries booleans and ages only, and the process's `role` (`INKLEDGER_ROLE`).
 - **`GET /api/metrics`** (Prometheus text) is off until `METRICS_TOKEN` is set. Requests by route template and status, latency histogram, database pool, sync passes and failures by provider type, connections by status, outbox depth, last good backup, refused sign-ins, rate-limit refusals, open live-event streams, plus the process's memory, uptime and event-loop delay. Labels never carry a path, a URL or a user. The scraper's `Host` must be in `ALLOWED_HOSTS` (a request addressed to another name gets 421).
 - Examples for Prometheus (scrape and alert rules) and a Grafana dashboard are in [`deploy/monitoring/`](../deploy/monitoring/).
 - **Tracing** is optional: with `OTEL_EXPORTER_OTLP_ENDPOINT`, one span per request (method, route template, status) goes to that collector over OTLP/HTTP. The address is checked like a tracker's (never this server's neighbours or metadata addresses), so a collector on `localhost` is refused: run it as its own service.
