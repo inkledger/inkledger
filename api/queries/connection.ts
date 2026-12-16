@@ -8,6 +8,7 @@ import * as relations from "@db/relations";
 import { pendingDataMigrations, runDataMigrations } from "./dataMigrations";
 import { resealCredentials } from "./credentials";
 import { guardMigrations, markProductionDb, productionDbOfAnotherProcess, readJournal, type RawQuery } from "./migrationGuard";
+import { closeListener, PG_POOL_MAX } from "../lib/pgListen";
 
 const fullSchema = { ...schema, ...relations };
 
@@ -95,7 +96,7 @@ async function open(url: string, options: OpenOptions): Promise<Opened> {
   }
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const { migrate } = await import("drizzle-orm/node-postgres/migrator");
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  const pool = new pg.Pool({ connectionString: url, max: PG_POOL_MAX });
   livePool = pool;
   const db = drizzle(pool, { schema: fullSchema }) as unknown as Db;
   const query: RawQuery = (text, params) => pool.query(text, params);
@@ -164,7 +165,7 @@ export async function closeDb() {
   close = undefined;
   remigrate = undefined;
   livePool = undefined;
-  await c?.();
+  await Promise.all([c?.(), closeListener()]);
 }
 
 /** Test helper: a fresh, migrated database (DATABASE_URL=":memory:"). */
