@@ -60,7 +60,8 @@ async function makeDb() {
 async function start(role, dbUrl, name = role) {
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, ["--import", "tsx", join(APP, "api/boot.ts")], {
+  // tsx from this checkout: the processes run in a scratch directory of their own.
+  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), join(APP, "api/boot.ts")], {
     cwd: dir,
     env: {
       ...process.env,
