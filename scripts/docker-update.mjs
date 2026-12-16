@@ -18,6 +18,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const PROJECT = "inkledger";
@@ -82,14 +83,8 @@ async function runnerHealthy(timeoutMs) {
   return null;
 }
 
-/** Migrations the database has applied (the new image applies its own at boot); null when they can't be read. */
-const migrations = () => {
-  const r = spawnSync("docker", ["exec", DB, "psql", "-U", "inkledger", "-d", "inkledger", "-Atc", "select count(*) from drizzle.__drizzle_migrations"], { cwd: ROOT, encoding: "utf8" });
-  const n = r.stdout?.trim() ?? "";
-  if (r.status === 0 && /^\d+$/.test(n)) return n;
-  // A database the app never migrated yet has no journal: none applied.
-  return /__drizzle_migrations" does not exist|schema "drizzle" does not exist/.test(r.stderr ?? "") ? "0" : null;
-};
+/** Migrations the database has applied and the registry's verdicts (the new image applies its own at boot); null when they can't be read. */
+const migrations = () => readApplied((sql) => spawnSync("docker", ["exec", DB, "psql", "-U", "inkledger", "-d", "inkledger", "-Atc", sql], { cwd: ROOT, encoding: "utf8" }));
 /** This run's dump, if it made one: by its path, as the app's own backups share the folder and the name. */
 let thisRunsDump;
 const psql = (sql) => ["exec", DB, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql];
@@ -121,7 +116,7 @@ if (!args.has("--no-backup")) {
 }
 
 // The database must answer before anything changes (its migrations tell whether a rollback must restore it).
-const migratedBefore = dry ? "" : migrations();
+const migratedBefore = dry ? { rows: [], registry: [] } : migrations();
 if (migratedBefore === null) throw new Error("docker-update: can't read the database's migrations: nothing changed");
 
 // 2. Keep the running images for a rollback.
@@ -171,9 +166,9 @@ if (healthyMs === null || rehearse) {
   }
   // The runner was not swapped: its new image is untagged as latest again.
   if (previousRunner) run("docker", ["tag", `${RUNNER_IMAGE}:prev`, `${RUNNER_IMAGE}:latest`]);
-  // Unknown counts as migrated: the dump goes back rather than the old image on a newer schema.
-  const migratedAfter = migrations();
-  const migrated = migratedAfter === null || migratedAfter !== migratedBefore;
+  // Unknown counts as migrated: the dump goes back rather than the old image on a newer schema. Only
+  // compatible migrations applied: the previous image starts on them, the database stays.
+  const migrated = rollbackNeedsRestore(migratedBefore, migrations());
   if (migrated) {
     const dump = thisRunsDump;
     run("docker", compose("stop", APP));
