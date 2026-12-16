@@ -33,6 +33,7 @@
     "allow-widget-attention",
     "allow-widget-show",
     "allow-widget-hide",
+    "allow-widget-minimize",
     "allow-notify",
     "allow-native-info",
     "allow-set-autostart",

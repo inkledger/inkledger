@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, quietAlertId, remember, shouldShow, type QueueMemory } from "./alertQueue";
+import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, quietAlertId, remember, shouldShow, staysMinimized, type QueueMemory } from "./alertQueue";
 
 const decision = (id: string, kind: string, createdAt: number, state = "open") => ({ id, kind, state, createdAt });
 const agentTimer = (issueKey: string, live: boolean, state = "running") => ({ issueKey, connectionId: 1, state, byAgent: { label: "Claude Code · app", live } });
@@ -97,5 +97,17 @@ describe("the widget's window", () => {
     expect(shouldShow(true, 0, [{ state: "running" }])).toBe(true);
     expect(shouldShow(true, 0, [{ state: "paused" }])).toBe(false);
     expect(shouldShow(true, 0, [])).toBe(false);
+  });
+
+  it("minimised to a pill, comes back whole for a new alert and stays a pill for one already seen", () => {
+    const seen = new Set<string>(["a"]);
+    // A new head ("b"): restored, whatever the user chose.
+    expect(staysMinimized(true, needsAttention("b", seen))).toBe(false);
+    // "a" put off coming back to the front, or no alert at all: the pill stays.
+    expect(staysMinimized(true, needsAttention("a", seen))).toBe(true);
+    expect(staysMinimized(true, needsAttention(undefined, seen))).toBe(true);
+    // Never minimises by itself.
+    expect(staysMinimized(false, false)).toBe(false);
+    expect(staysMinimized(false, true)).toBe(false);
   });
 });

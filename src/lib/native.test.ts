@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isExternalHref, isNative, nativeCommandOf, setWidgetEnabled, TRAY_TIMERS_SINCE, versionAtLeast, WIDGET_SINCE, widgetAttention, widgetHide, widgetShow, widgetStatus } from "./native";
+import { isExternalHref, isNative, nativeCommandOf, setWidgetEnabled, TRAY_TIMERS_SINCE, versionAtLeast, WIDGET_PILL_SINCE, WIDGET_SINCE, widgetAttention, widgetHide, widgetMinimize, widgetShow, widgetStatus } from "./native";
 
 describe("native bridge", () => {
   it("is off in the browser", () => {
@@ -39,6 +39,9 @@ describe("the floating widget's commands", () => {
   it("only apps from the version that has the widget get them", () => {
     expect(versionAtLeast("0.2.9", WIDGET_SINCE)).toBe(false);
     expect(versionAtLeast("0.3.0", WIDGET_SINCE)).toBe(true);
+    // The pill: an app of 0.3.0 has the widget but not widget_minimize (the page hides its button).
+    expect(versionAtLeast("0.3.0", WIDGET_PILL_SINCE)).toBe(false);
+    expect(versionAtLeast("0.3.1", WIDGET_PILL_SINCE)).toBe(true);
   });
 
   it("are no-ops in the browser", async () => {
@@ -48,6 +51,7 @@ describe("the floating widget's commands", () => {
     await expect(widgetAttention()).resolves.toBeUndefined();
     await expect(widgetShow()).resolves.toBeUndefined();
     await expect(widgetHide()).resolves.toBeUndefined();
+    await expect(widgetMinimize(true)).resolves.toBeUndefined();
   });
 
   it("go to the app by their names and arguments", async () => {
@@ -62,12 +66,14 @@ describe("the floating widget's commands", () => {
     await widgetAttention();
     await widgetShow();
     await widgetHide();
+    await widgetMinimize(true);
     expect(calls).toEqual([
       ["set_widget_enabled", { enabled: false }],
       ["widget_status", undefined],
       ["widget_attention", undefined],
       ["widget_show", undefined],
       ["widget_hide", undefined],
+      ["widget_minimize", { minimized: true }],
     ]);
   });
 });

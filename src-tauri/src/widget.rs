@@ -20,6 +20,8 @@ const KEY: &str = "widget";
 const DEFAULT_SIZE: (f64, f64) = (340.0, 440.0);
 const MIN_SIZE: (f64, f64) = (300.0, 220.0);
 const MAX_SIZE: (f64, f64) = (560.0, 900.0);
+/// The minimised widget, a pill (logical size, fixed: neither resizable nor clamped like the full frame).
+const PILL_SIZE: (f64, f64) = (196.0, 52.0);
 /// Distance from the screen's edges of the first placement (top right).
 const MARGIN: f64 = 16.0;
 /// How much of a remembered frame must fall on a screen for it to be kept there.
@@ -79,6 +81,12 @@ pub struct Settings {
     /// Where the user left it (desktop coordinates), if they ever moved or resized it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Rect>,
+    /// Minimised to a pill by the user (until they, or a new alert, restore it).
+    pub minimized: bool,
+    /// Where the user dragged the pill, as the offset of its top right corner from the full frame's
+    /// (desktop coordinates): the pill follows the widget when the widget moves. None: on that corner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pill: Option<(f64, f64)>,
 }
 
 impl Settings {
@@ -152,6 +160,37 @@ pub fn placement(saved: Option<Rect>, areas: &[Area]) -> Option<Rect> {
     };
     let (w, h) = (w.min(area.width), h.min(area.height));
     Some(Rect { x: clamp(x, area.x, area.x + area.width - w), y: clamp(y, area.y, area.y + area.height - h), width: w, height: h })
+}
+
+/// Where the pill sits (desktop coordinates): its top right corner on the full frame's (`full`, as
+/// `placement` gives it), moved by the offset the user dragged it to, sized in the logical pixels of
+/// the screen it lands on and kept fully inside that screen's work area (the full frame's screen when
+/// the offset would take it off every screen). No area known: unclamped, sized in logical pixels.
+pub fn pill_placement(full: Rect, offset: Option<(f64, f64)>, areas: &[Area]) -> Rect {
+    let home = most_of(&full, areas, |a| a.rect, MIN_VISIBLE).or(areas.first());
+    let (dx, dy) = offset.unwrap_or((0.0, 0.0));
+    let at =
+        |u: f64| Rect { x: full.x + full.width + dx - PILL_SIZE.0 * u, y: full.y + dy, width: PILL_SIZE.0 * u, height: PILL_SIZE.1 * u };
+    let Some(home) = home else { return at(1.0) };
+    let guess = at(home.unit);
+    let area = most_of(&guess, areas, |a| a.rect, MIN_VISIBLE.min(PILL_SIZE.1 / 2.0)).unwrap_or(home);
+    let r = at(area.unit);
+    let a = area.rect;
+    let (w, h) = (r.width.min(a.width), r.height.min(a.height));
+    Rect { x: clamp(r.x, a.x, a.x + a.width - w), y: clamp(r.y, a.y, a.y + a.height - h), width: w, height: h }
+}
+
+/// A frame (desktop coordinates, `unit` of its screen) is the pill's: under the full widget's
+/// minimum height. Read from the frame itself, not from the setting: the system reports a resize
+/// of ours after the setting changed (a restore moves the pill before it grows).
+pub fn is_pill(frame: &Rect, unit: f64) -> bool {
+    frame.height / unit < MIN_SIZE.1 - 1.0
+}
+
+/// The pill's offset from the full frame (see `Settings::pill`); None when it sits on the corner.
+pub fn pill_offset(pill: &Rect, full: &Rect) -> Option<(f64, f64)> {
+    let (dx, dy) = (pill.x + pill.width - (full.x + full.width), pill.y - full.y);
+    (dx.abs() >= 1.0 || dy.abs() >= 1.0).then_some((dx, dy))
 }
 
 /// Pixels as tao reports them to desktop coordinates: on Windows they already are the
@@ -243,14 +282,7 @@ fn create(app: &AppHandle, origin: &Url, settings: &Settings) -> tauri::Result<W
     };
     let window = builder.build()?;
     if let (Some(r), false) = (place, mac) {
-        // Position first: a move onto a screen of another scale resizes the window (DPI change),
-        // the size after it is then exact; the position again in case that resize moved it.
-        // Outer position and inner size, as `remember_frame` reads them: with the undecorated
-        // shadow on Windows tao counts its hidden borders both ways, so the frame doesn't drift.
-        let at = tauri::PhysicalPosition::new(r.x.round() as i32, r.y.round() as i32);
-        let _ = window.set_position(at);
-        let _ = window.set_size(tauri::PhysicalSize::new(r.width.round() as u32, r.height.round() as u32));
-        let _ = window.set_position(at);
+        put(&window, r);
     }
     #[cfg(windows)]
     {
@@ -267,6 +299,56 @@ fn create(app: &AppHandle, origin: &Url, settings: &Settings) -> tauri::Result<W
         });
     }
     Ok(window)
+}
+
+/// Moves and sizes the window to a frame in desktop coordinates. macOS/Linux: logical points as
+/// they are. Windows: pixels, position first: a move onto a screen of another scale resizes the
+/// window (DPI change), the size after it is then exact; the position again in case that resize
+/// moved it. Outer position and inner size, as `remember_frame` reads them: with the undecorated
+/// shadow on Windows tao counts its hidden borders both ways, so the frame doesn't drift. Neither
+/// call activates the window there (SetWindowPos with SWP_NOACTIVATE, and no window flag changes:
+/// tao only clears MAXIMIZED, never set on the widget, which is not maximizable).
+fn put(w: &WebviewWindow, r: Rect) {
+    if cfg!(windows) {
+        let at = tauri::PhysicalPosition::new(r.x.round() as i32, r.y.round() as i32);
+        let _ = w.set_position(at);
+        let _ = w.set_size(tauri::PhysicalSize::new(r.width.round() as u32, r.height.round() as u32));
+        let _ = w.set_position(at);
+    } else {
+        let _ = w.set_position(tauri::LogicalPosition::new(r.x, r.y));
+        let _ = w.set_size(tauri::LogicalSize::new(r.width, r.height));
+    }
+}
+
+/// The window as the full widget (the frame the user left it at, within the limits) or as the pill
+/// (`pill_placement`, a fixed size: its minimum and maximum both the pill's). The limits change
+/// first, in the order that lets the size through (down to the pill: the minimum first; back up: the
+/// maximum first). Windows: tao's size limits are kept by the app (WM_GETMINMAXINFO) and changing
+/// them resizes with SWP_NOACTIVATE, no window flag touched; resizable stays as it is there (a flag
+/// change on the natively shown widget would make tao hide it, see `native`), the limits alone
+/// keep the pill's size.
+fn fit(app: &AppHandle, w: &WebviewWindow, minimized: bool) {
+    let settings = load(app);
+    let areas = work_areas(app);
+    let full = placement(saved_frame(&settings, &areas), &areas);
+    let limit = |(width, height): (f64, f64)| Some(tauri::Size::Logical(tauri::LogicalSize::new(width, height)));
+    if minimized {
+        let _ = w.set_min_size(limit(PILL_SIZE));
+        let _ = w.set_max_size(limit(PILL_SIZE));
+    } else {
+        let _ = w.set_max_size(limit(MAX_SIZE));
+        let _ = w.set_min_size(limit(MIN_SIZE));
+    }
+    #[cfg(not(windows))]
+    let _ = w.set_resizable(!minimized);
+    let frame = if minimized { full.map(|f| pill_placement(f, settings.pill, &areas)) } else { full };
+    match frame {
+        Some(r) => put(w, r),
+        None if minimized => {
+            let _ = w.set_size(tauri::LogicalSize::new(PILL_SIZE.0, PILL_SIZE.1));
+        }
+        None => {}
+    }
 }
 
 /// Brings the widget to the reconciled state: on/off, and on the main window's server. Off
@@ -289,9 +371,12 @@ fn sync(app: &AppHandle) {
             let same = ORIGIN.lock().map(|o| o.as_deref() == Some(key.as_str())).unwrap_or(false);
             match existing {
                 Some(_) if same => {}
-                // Another profile: the same window on the new server, hidden until its page decides.
+                // Another profile: the same window on the new server, hidden until its page decides,
+                // and full size: a page of an older server has no way out of the pill (the new one
+                // minimises it again, the setting is kept).
                 Some(w) => {
                     let _ = hide_quietly(&w);
+                    fit(app, &w, false);
                     match origin.join("widget") {
                         Ok(url) if w.navigate(url.clone()).is_ok() => set_origin(Some(key)),
                         _ => set_origin(None),
@@ -330,7 +415,8 @@ pub fn toggle(app: &AppHandle) {
 }
 
 /// Moved or resized by the user: remembered in desktop coordinates for the next start (outer
-/// position, inner size). `is_visible` is the system's (IsWindowVisible on Windows), right for
+/// position, inner size): the full frame, or the pill's offset from it while minimised (a frame of
+/// the pill's size, `is_pill`; one while not minimised is a resize of ours on the way, ignored). `is_visible` is the system's (IsWindowVisible on Windows), right for
 /// the natively shown widget too.
 pub fn remember_frame(window: &tauri::Window) {
     let (Ok(pos), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else { return };
@@ -345,8 +431,17 @@ pub fn remember_frame(window: &tauri::Window) {
     };
     let app = window.app_handle();
     let settings = load(app);
-    if settings.bounds != Some(frame) || settings.frame.is_some() {
-        let _ = save(app, &Settings { bounds: Some(frame), frame: None, ..settings });
+    let next = if is_pill(&frame, unit(scale)) {
+        let areas = work_areas(app);
+        match placement(saved_frame(&settings, &areas), &areas) {
+            Some(full) if settings.minimized => Settings { pill: pill_offset(&frame, &full), ..settings.clone() },
+            _ => return,
+        }
+    } else {
+        Settings { bounds: Some(frame), frame: None, ..settings.clone() }
+    };
+    if next != settings {
+        let _ = save(app, &next);
     }
 }
 
@@ -422,6 +517,8 @@ pub struct WidgetStatus {
     enabled: bool,
     /// The window is on screen now.
     open: bool,
+    /// Minimised to a pill (the page draws the pill and sends `widget_minimize` again at start).
+    minimized: bool,
 }
 
 /// Turns the widget on (created hidden on the open server; its page shows it when there is
@@ -436,7 +533,26 @@ pub async fn set_widget_enabled(app: AppHandle, webview: tauri::Webview, enabled
 pub fn widget_status(app: AppHandle, webview: tauri::Webview) -> Result<WidgetStatus, String> {
     crate::ensure_trusted(&app, &webview)?;
     let open = widget(&app).is_some_and(|w| w.is_visible().unwrap_or(false));
-    Ok(WidgetStatus { enabled: load(&app).enabled, open })
+    let settings = load(&app);
+    Ok(WidgetStatus { enabled: settings.enabled, open, minimized: settings.minimized })
+}
+
+/// Minimised to a pill (always on top, the same window, at the full frame's top right or where the
+/// user dragged it) or back to the full widget where the user left it. Kept across restarts, written
+/// at once (the user's choice, as `set_enabled`); the window is shaped after the setting is written,
+/// so `remember_frame` reads the frames that follow as the pill's. Never activates the window.
+#[tauri::command]
+pub fn widget_minimize(app: AppHandle, webview: tauri::Webview, minimized: bool) -> Result<(), String> {
+    crate::ensure_trusted(&app, &webview)?;
+    let settings = load(&app);
+    if settings.minimized != minimized {
+        save(&app, &Settings { minimized, ..settings })?;
+        app.store(STORE).map_err(fault)?.save().map_err(fault)?;
+    }
+    if let Some(w) = widget(&app) {
+        fit(&app, &w, minimized);
+    }
+    Ok(())
 }
 
 /// A new alert: in front of every window, kept on top, the keyboard left where it is. No
@@ -472,7 +588,10 @@ pub fn widget_hide(app: AppHandle, webview: tauri::Webview) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
-    use super::{placement, saved_frame, Area, Rect, Settings, DEFAULT_SIZE, MARGIN, MAX_SIZE, MIN_SIZE};
+    use super::{
+        is_pill, pill_offset, pill_placement, placement, saved_frame, Area, Rect, Settings, DEFAULT_SIZE, MARGIN, MAX_SIZE, MIN_SIZE,
+        PILL_SIZE,
+    };
 
     fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
         Rect { x, y, width, height }
@@ -497,11 +616,79 @@ mod tests {
         assert_eq!(Settings::from_value(Some(serde_json::json!("on"))), Settings::default());
         assert_eq!(Settings::from_value(Some(serde_json::json!({ "enabled": "yes" }))), Settings::default());
         // Round trip, camelCase; the older frame is not written again.
-        let s = Settings { enabled: true, frame: None, bounds: Some(r(1.0, 2.0, 3.0, 4.0)) };
+        let s = Settings { enabled: true, frame: None, bounds: Some(r(1.0, 2.0, 3.0, 4.0)), minimized: true, pill: Some((-20.0, 300.0)) };
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["enabled"], true);
+        assert_eq!(v["minimized"], true);
         assert!(v.get("frame").is_none());
         assert_eq!(Settings::from_value(Some(v)), s);
+        // Before the pill: not minimised, the pill on the widget's corner.
+        let s = Settings::from_value(Some(
+            serde_json::json!({ "enabled": true, "bounds": { "x": 1.0, "y": 2.0, "width": 340.0, "height": 440.0 } }),
+        ));
+        assert!(!s.minimized);
+        assert_eq!(s.pill, None);
+        assert!(serde_json::to_value(&s).unwrap().get("pill").is_none());
+    }
+
+    #[test]
+    fn the_pill_sits_at_the_widget_s_top_right() {
+        let screen = one(&[r(0.0, 25.0, 1440.0, 875.0)]);
+        let full = r(800.0, 100.0, 340.0, 440.0);
+        assert_eq!(pill_placement(full, None, &screen), r(1140.0 - PILL_SIZE.0, 100.0, PILL_SIZE.0, PILL_SIZE.1));
+        // Dragged elsewhere: the same offset from the widget's corner, wherever the widget is.
+        let dragged = r(300.0, 700.0, PILL_SIZE.0, PILL_SIZE.1);
+        let offset = pill_offset(&dragged, &full);
+        assert_eq!(offset, Some((300.0 + PILL_SIZE.0 - 1140.0, 600.0)));
+        assert_eq!(pill_placement(full, offset, &screen), dragged);
+        let moved = r(700.0, 50.0, 340.0, 440.0);
+        assert_eq!(pill_placement(moved, offset, &screen), r(200.0, 650.0, PILL_SIZE.0, PILL_SIZE.1));
+        // On the corner again: no offset kept (under a unit counts as on it).
+        let back = pill_placement(full, None, &screen);
+        assert_eq!(pill_offset(&back, &full), None);
+        assert_eq!(pill_offset(&r(back.x + 0.5, back.y, back.width, back.height), &full), None);
+        // No screen known: where the corner says, in logical pixels.
+        assert_eq!(pill_placement(full, None, &[]), r(1140.0 - PILL_SIZE.0, 100.0, PILL_SIZE.0, PILL_SIZE.1));
+    }
+
+    #[test]
+    fn the_pill_stays_on_screen() {
+        let screen = one(&[r(0.0, 25.0, 1440.0, 875.0)]);
+        let full = r(800.0, 100.0, 340.0, 440.0);
+        // An offset that now leads off every screen (the widget moved, or a screen went away):
+        // kept inside the widget's screen.
+        let off = pill_placement(full, Some((2000.0, 2000.0)), &screen);
+        assert_eq!(off, r(1440.0 - PILL_SIZE.0, 900.0 - PILL_SIZE.1, PILL_SIZE.0, PILL_SIZE.1));
+        let above = pill_placement(full, Some((-100.0, -500.0)), &screen);
+        assert_eq!((above.x, above.y), (1040.0 - PILL_SIZE.0, 25.0));
+        // Across two screens: inside the one showing most of it.
+        let two = one(&[r(0.0, 0.0, 1000.0, 800.0), r(1000.0, 0.0, 1000.0, 800.0)]);
+        let p = pill_placement(r(600.0, 100.0, 340.0, 440.0), Some((200.0, 0.0)), &two);
+        assert_eq!(p, r(1000.0, 100.0, PILL_SIZE.0, PILL_SIZE.1));
+    }
+
+    #[test]
+    fn mixed_scales_size_the_pill_in_its_screen_s_pixels() {
+        let areas = mixed();
+        // The widget on the 2x screen: the pill is twice as many pixels, at its corner.
+        let full = r(4000.0, 600.0, 680.0, 880.0);
+        assert_eq!(pill_placement(full, None, &areas), r(4680.0 - PILL_SIZE.0 * 2.0, 600.0, PILL_SIZE.0 * 2.0, PILL_SIZE.1 * 2.0));
+        // Dragged onto the 1x primary: its own size there, its top right corner where it was left.
+        let dragged = r(1000.0, 500.0, PILL_SIZE.0, PILL_SIZE.1);
+        let offset = pill_offset(&dragged, &full);
+        assert_eq!(pill_placement(full, offset, &areas), dragged);
+    }
+
+    #[test]
+    fn a_frame_is_the_pill_s_by_its_size() {
+        assert!(is_pill(&r(0.0, 0.0, PILL_SIZE.0, PILL_SIZE.1), 1.0));
+        assert!(is_pill(&r(0.0, 0.0, PILL_SIZE.0 * 2.0, PILL_SIZE.1 * 2.0), 2.0));
+        assert!(!is_pill(&r(0.0, 0.0, 340.0, 440.0), 1.0));
+        assert!(!is_pill(&r(0.0, 0.0, MIN_SIZE.0, MIN_SIZE.1), 1.0), "the full widget at its smallest");
+        assert!(!is_pill(&r(0.0, 0.0, MIN_SIZE.0 * 2.0, MIN_SIZE.1 * 2.0), 2.0));
+        // In pixels on a 2x screen, the full widget's minimum height is not a pill.
+        assert!(!is_pill(&r(0.0, 0.0, 600.0, 440.0), 2.0));
+        assert!(is_pill(&r(0.0, 0.0, 600.0, 400.0), 2.0));
     }
 
     #[test]
@@ -596,7 +783,7 @@ mod tests {
         let areas = mixed();
         // The 2x screen's old space was (960, 0, 1920, 1040): a frame left on its right half
         // (only there) is that screen's pixels times 2.
-        let old = Settings { enabled: true, frame: Some(r(2400.0, 300.0, 340.0, 440.0)), bounds: None };
+        let old = Settings { enabled: true, frame: Some(r(2400.0, 300.0, 340.0, 440.0)), ..Settings::default() };
         assert_eq!(saved_frame(&old, &areas), Some(r(4800.0, 600.0, 680.0, 880.0)));
         // Where the old spaces overlap the primary wins (unit 1: unchanged).
         let both = Settings { frame: Some(r(1000.0, 100.0, 340.0, 440.0)), ..old.clone() };

@@ -110,8 +110,14 @@ export async function setTrayTimers(timers: TrayLine[]): Promise<void> {
  */
 export const WIDGET_SINCE = "0.3.0";
 
-/** Whether the user turned the widget on (kept by the app) and whether its window exists now. */
-export type WidgetStatus = { enabled: boolean; open: boolean };
+/** The first app version that minimises the widget to a pill (widget_minimize); older apps keep it full. */
+export const WIDGET_PILL_SINCE = "0.3.1";
+
+/**
+ * Whether the user turned the widget on (kept by the app), whether its window is on screen now and
+ * whether the user minimised it to a pill (kept by the app; absent before WIDGET_PILL_SINCE).
+ */
+export type WidgetStatus = { enabled: boolean; open: boolean; minimized?: boolean };
 
 /** Turns the widget on (its window is made, hidden until it has something to show) or off (closed). */
 export async function setWidgetEnabled(enabled: boolean): Promise<void> {
@@ -134,6 +140,11 @@ export async function widgetShow(): Promise<void> {
 
 export async function widgetHide(): Promise<void> {
   await invokeNative("widget_hide");
+}
+
+/** The widget as a small pill (always on top, the same window) or back to its full frame; kept across restarts. */
+export async function widgetMinimize(minimized: boolean): Promise<void> {
+  await invokeNative("widget_minimize", { minimized });
 }
 
 /** A system notification through the app (Notification Center). */

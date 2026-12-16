@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Minimize2 } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useTimers } from "@/hooks/useTimers";
 import { useThemeSync } from "@/hooks/useThemeColor";
 import { useWidgetLive } from "@/components/widget/useWidgetLive";
 import { AgentWriteAlert, AlertBody, QuietTimerAlert, TimerLogAlert } from "@/components/widget/WidgetAlert";
+import { WidgetPill } from "@/components/widget/WidgetPill";
 import { TimerStack } from "@/components/TimerStack";
 import { BrandMark } from "@/components/app/BrandMark";
 import { Chip } from "@/components/app/Chip";
@@ -14,8 +16,21 @@ import { lazyPart } from "@/components/app/lazyPart";
 import { surface } from "@/components/app/surface";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, remember, shouldShow, type QueueMemory } from "@/lib/alertQueue";
-import { isNative, nativeInfo, showNativeWindow, versionAtLeast, WIDGET_SINCE, widgetAttention, widgetHide, widgetShow } from "@/lib/native";
+import { alertQueue, answeredHere, emptyMemory, keepRunning, needsAttention, putOff, remember, shouldShow, staysMinimized, type QueueMemory } from "@/lib/alertQueue";
+import { titleTimer } from "@/lib/timerFocus";
+import {
+  isNative,
+  nativeInfo,
+  showNativeWindow,
+  versionAtLeast,
+  WIDGET_PILL_SINCE,
+  WIDGET_SINCE,
+  widgetAttention,
+  widgetHide,
+  widgetMinimize,
+  widgetShow,
+  widgetStatus,
+} from "@/lib/native";
 import { t } from "@/i18n";
 
 // The timer dialogs the stack's controls may ask (Play beside other timers, Play over an open hole,
@@ -41,7 +56,8 @@ const openApp = () => {
  * the stack of folders and, over it, one alert at a time, the oldest first (`alertQueue`): a coding
  * agent's write to approve, a stopped timer to log, a coding agent's quiet timer. "+N waiting" counts
  * the others. Outside the app's shell (no sidebar, watchers, notifications or dialogs of its own): the
- * main window does all that once.
+ * main window does all that once. Minimised (apps from WIDGET_PILL_SINCE), the window is a pill
+ * (`WidgetPill`) until the user restores it or a new alert comes to the front.
  */
 export default function WidgetPage() {
   const { user, isLoading, isAuthenticated, isUnreachable } = useAuth();
@@ -75,19 +91,42 @@ function Widget() {
   const head = queue[0];
   const loaded = decisions.isSuccess && query.isSuccess;
 
-  // The window's commands, only from the app version that has them (decided once, before any is sent).
+  // The window's commands, only from the app version that has them (decided once, before any is sent),
+  // and the pill the user left it as: the app opens the window full size (an older server's page has no
+  // way out of a pill), so it is shaped here before anything shows it.
   const [commands, setCommands] = useState<boolean | null>(isNative() ? null : false);
+  const [pillable, setPillable] = useState(false);
+  const [pill, setPill] = useState(false);
   useEffect(() => {
     if (!isNative()) return;
-    void nativeInfo()
-      .then(info => setCommands(!!info && versionAtLeast(info.version, WIDGET_SINCE)))
-      .catch(() => setCommands(false));
+    const start = async () => {
+      const info = await nativeInfo();
+      const ok = !!info && versionAtLeast(info.version, WIDGET_SINCE);
+      const canPill = ok && versionAtLeast(info.version, WIDGET_PILL_SINCE);
+      const minimized = canPill && (await widgetStatus().catch(() => undefined))?.minimized === true;
+      if (minimized) await widgetMinimize(true).catch(() => undefined);
+      setPillable(canPill);
+      setPill(minimized);
+      setCommands(ok);
+    };
+    void start().catch(() => setCommands(false));
   }, []);
-  // A new alert in front: the window comes forward (once per alert, never for one put off coming back).
+  // A new alert in front: the window comes forward (once per alert, never for one put off coming back),
+  // whole: a request never waits hidden in the pill.
   const seen = useRef(new Set<string>());
   useEffect(() => {
-    if (commands && loaded && needsAttention(head?.id, seen.current)) toWindow(widgetAttention);
-  }, [commands, loaded, head?.id]);
+    if (!commands || !loaded) return;
+    const attention = needsAttention(head?.id, seen.current);
+    if (!attention) return;
+    if (pill && !staysMinimized(pill, attention)) {
+      setPill(false);
+      toWindow(async () => {
+        await widgetMinimize(false);
+        await widgetAttention();
+      });
+    } else toWindow(widgetAttention);
+    // A change of the pill alone asks nothing: the head is seen by then.
+  }, [commands, loaded, head?.id, pill]);
   // Up while something waits or runs, out of the way otherwise.
   const show = shouldShow(loaded, queue.length, timers);
   useEffect(() => {
@@ -101,6 +140,26 @@ function Widget() {
     e.preventDefault();
     openApp();
   };
+
+  // Minimised and restored by the user: the keyboard goes on to the control that takes the place of
+  // the one pressed (restored by a new alert, it stays where it is: the window never takes it).
+  const pillButton = useRef<HTMLButtonElement>(null);
+  const minimizeButton = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<"pill" | "full" | null>(null);
+  useEffect(() => {
+    const next = focusNext.current;
+    focusNext.current = null;
+    (next === "pill" ? pillButton : next === "full" ? minimizeButton : null)?.current?.focus();
+  }, [pill]);
+  const minimize = (minimized: boolean) => {
+    focusNext.current = minimized ? "pill" : "full";
+    setPill(minimized);
+    toWindow(() => widgetMinimize(minimized));
+  };
+
+  if (pill) {
+    return <WidgetPill timer={titleTimer(timers)} fetchedAt={query.dataUpdatedAt} waiting={queue.length} onRestore={() => minimize(false)} buttonRef={pillButton} />;
+  }
 
   const waiting = queue.length - 1;
   return (
@@ -118,6 +177,11 @@ function Widget() {
             <UpdateChip />
             {waiting > 0 && <Chip tone="warning">{t("ui.widget.waiting", { count: waiting })}</Chip>}
           </span>
+          {pillable && (
+            <Button ref={minimizeButton} variant="ghost" size="icon-sm" className="shrink-0" aria-label={t("ui.widget.minimize")} onClick={() => minimize(true)}>
+              <Minimize2 aria-hidden />
+            </Button>
+          )}
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {!loaded ? (

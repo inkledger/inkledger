@@ -596,6 +596,9 @@ export const ui: Shape<(typeof en)["ui"]> = {
     settingHint: "Una piccola finestra sempre davanti alle altre app: tutti i timer e un avviso alla volta quando servi tu (una scrittura di un agente da approvare, tempo da registrare). Viene in primo piano senza prendere la tastiera.",
     settingKeywords: "widget fluttuante sempre in primo piano finestra avvisi timer mini player",
     settingFailed: "Non è stato possibile cambiare il widget fluttuante: {error}",
+    minimize: "Riduci il widget",
+    restore: "Mostra tutto il widget",
+    pillWaiting: "{count} in coda",
   },
   agentWrite: {
     commentTitle: "Commentare {key}?",

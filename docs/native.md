@@ -128,6 +128,24 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     its window flags afterwards (no maximize: not maximizable there). It floats above other apps'
     windows (always on top). No bouncing Dock icon. Not checked on screen yet (Windows: no
     activation, mixed-scale placement); macOS full-screen Spaces of other apps are not covered.
+  - **Pill:** the header's minimise button (`widget_minimize`, apps from 0.3.1: `WIDGET_PILL_SINCE`
+    in `src/lib/native.ts`; older apps get no button) shrinks the same window to a 196×52 pill,
+    still always on top: the brand mark and the pill's edge drag it, the rest is one button (click,
+    Enter or Space) back to the full widget, which returns to the frame the user left it at. The
+    pill shows the running timer (the user's focus among the running ones) and how many alerts wait.
+    It sits at the full frame's top right; dragged, its offset from that corner is remembered (it
+    follows the widget when the widget moves) and kept on screen like the frame (`pill_placement`,
+    sized in its screen's logical pixels). A new alert in front restores the full widget before it
+    comes forward (`staysMinimized` in `src/lib/alertQueue.ts`): a request never waits in the
+    pill; alerts already seen leave it as it is. At an app start the alert in front counts as new,
+    as it does for `widget_attention`. The choice is written to the settings at once and kept across
+    restarts (`widget_status` says it); the window is always created full size and the page
+    minimises it before showing it, so a page of an older server never sits in a pill it can't
+    leave (a profile switch also returns the window to full size). Hidden when nothing waits or
+    runs, as the full widget. Resizing never activates the window: limits (min = max = the pill),
+    position and size go through tao's SetWindowPos with SWP_NOACTIVATE on Windows, no window flag
+    changes (resizable is only toggled on macOS); `remember_frame` tells the pill's frames from the
+    full widget's by their size. Windows not checked on screen yet.
   - **Permissions:** `capabilities/widget.json` (window `widget` only, the same pages as
     `remote.json`): events, dragging, `native_info`, `show_window` (open the app from an alert)
     and the widget's own commands; nothing else of the app. Saved servers outside that scope get

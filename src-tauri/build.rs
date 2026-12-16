@@ -22,6 +22,7 @@ fn main() {
         "widget_attention",
         "widget_show",
         "widget_hide",
+        "widget_minimize",
         "notify",
         "native_info",
         "set_autostart",

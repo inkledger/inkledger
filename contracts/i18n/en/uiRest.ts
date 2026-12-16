@@ -216,6 +216,9 @@ export const uiRest = {
     settingHint: "A small window always in front of the other apps: every timer, and one alert at a time when something needs you (a coding agent's write to approve, time to log). It comes forward without taking the keyboard.",
     settingKeywords: "widget floating always on top window alerts timers mini player",
     settingFailed: "The floating widget couldn't be changed: {error}",
+    minimize: "Minimize the widget",
+    restore: "Show the whole widget",
+    pillWaiting: "{count} waiting",
   },
   issueActions: {
     copied: "{what} copied",

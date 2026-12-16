@@ -114,6 +114,15 @@ export function needsAttention(head: string | undefined, seen: Set<string>): boo
 }
 
 /**
+ * Whether the widget stays a pill when an alert comes to the front: a new one (`attention`, from
+ * `needsAttention`) always restores the full widget, so a request never waits hidden in the pill;
+ * one already seen leaves it as the user put it.
+ */
+export function staysMinimized(minimized: boolean, attention: boolean): boolean {
+  return minimized && !attention;
+}
+
+/**
  * Whether the widget's window should be on screen: while an alert waits or a timer runs (paused
  * timers alone do not keep it up). Null until both lists are in: nothing is shown or hidden on a guess.
  */

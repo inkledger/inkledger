@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "widget",
-  "description": "The floating widget (window \"widget\", the server's /widget page): showing and hiding itself, dragging, events, and opening the main window; nothing else of the app.",
+  "description": "The floating widget (window \"widget\", the server's /widget page): showing, hiding and minimizing itself, dragging, events, and opening the main window; nothing else of the app.",
   "windows": [
     "widget"
   ],
@@ -21,6 +21,7 @@
     "allow-widget-status",
     "allow-widget-attention",
     "allow-widget-show",
-    "allow-widget-hide"
+    "allow-widget-hide",
+    "allow-widget-minimize"
   ]
 }

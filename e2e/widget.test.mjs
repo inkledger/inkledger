@@ -5,12 +5,17 @@
 // mocked (mockNative): the commands the page sends its window are recorded.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, atRest, mockNative, painted, settled, start, waitFor, withApp } from "./harness.mjs";
+import { AXE, atRest, mockNative, painted, resized, settled, start, waitFor, withApp } from "./harness.mjs";
 import { LOOKS, lookName, still } from "./visual-sweep.mjs";
 import { scanGeometry } from "./geometry.mjs";
 
 const MIN = 60_000;
 const NATIVE = { native_info: { version: "0.3.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] } };
+/** An app that minimises the widget to a pill (WIDGET_PILL_SINCE), the pill not chosen yet or chosen before a restart. */
+const PILL_APP = { ...NATIVE, native_info: { ...NATIVE.native_info, version: "0.3.1" }, widget_status: { enabled: true, open: false, minimized: false } };
+const PILL_LEFT = { ...PILL_APP, widget_status: { enabled: true, open: false, minimized: true } };
+/** The pill's window (PILL_SIZE in src-tauri/src/widget.rs), in logical pixels. */
+const PILL = { width: 196, height: 52 };
 
 /** The user's DEMO-101 running, a coding agent's DEMO-103 running with its session quiet (lease past). */
 async function seedTimers(db) {
@@ -317,3 +322,153 @@ test("geometry of the widget's stack (no alert), both densities", { timeout: 600
     await app.stop();
   }
 });
+
+// The pill (src/components/widget/WidgetPill.tsx): the user minimises the widget to it and back; a new alert
+// brings the whole widget back by itself, so a request never waits in the pill; the app keeps the choice.
+
+const minimizeCalls = async page => (await calls(page)).filter(([c]) => c === "widget_minimize").map(([, a]) => a.minimized);
+const focused = page => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
+
+test("an app without the pill has no minimise button", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, NATIVE);
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Minimize the widget" }).count(), 0);
+    assert.equal(await count(page, "widget_minimize"), 0);
+  }));
+
+test("minimised to a pill and back by the user; a new alert brings the whole widget back", () =>
+  withApp({ viewport: { width: 340, height: 440 }, seed: seedAll }, async ({ page, context, base }) => {
+    await mockNative(context, PILL_APP);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openWidget(page, base);
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    await waitFor(async () => (await count(page, "widget_attention")) === 1, "the window asked forward once");
+
+    // Minimised: the pill, its time and every alert waiting (the one in front included); the keyboard on it.
+    await page.getByRole("button", { name: "Minimize the widget" }).click();
+    const pill = page.getByRole("button", { name: /Show the whole widget/ });
+    await pill.waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Comment on DEMO-101?" }).count(), 0, "the alert is in the pill");
+    assert.match((await pill.textContent()) ?? "", /0:0[45]:\d\d/, "the running timer's time");
+    assert.match((await pill.textContent()) ?? "", /3 waiting/);
+    assert.deepEqual(await minimizeCalls(page), [true]);
+    assert.equal(await page.locator("[data-tauri-drag-region]").filter({ has: page.locator('[data-surface="picture"]') }).count() > 0, true, "the mark moves the window");
+    assert.match(await focused(page), /Show the whole widget/, "the keyboard on the pill");
+
+    // Restored with the keyboard: the alert in front again, the keyboard on the minimise button.
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+    assert.deepEqual(await minimizeCalls(page), [true, false]);
+    assert.equal(await focused(page), "Minimize the widget");
+    assert.equal(await count(page, "widget_attention"), 1, "the user's restore is no alert");
+
+    // Minimised again. A request behind the one in front answered on the app's page (its newest first):
+    // the front is the same, seen already, the pill stays and counts one less.
+    await page.getByRole("button", { name: "Minimize the widget" }).click();
+    await pill.waitFor();
+    const main = await context.newPage();
+    await main.goto(base + "/");
+    const move = main.getByRole("dialog", { name: "Move DEMO-102?" });
+    await move.waitFor();
+    await move.getByRole("button", { name: "Reject" }).click();
+    await move.waitFor({ state: "detached" });
+    await pill.filter({ hasText: "2 waiting" }).waitFor();
+    assert.deepEqual(await minimizeCalls(page), [true, false, true], "still a pill");
+    // The one in front answered there: the next (the quiet timer) is new, and the widget comes back
+    // whole before it comes forward.
+    const comment = main.getByRole("dialog", { name: "Comment on DEMO-101?" });
+    await comment.waitFor();
+    await comment.getByRole("button", { name: "Reject" }).click();
+    await comment.waitFor({ state: "detached" });
+    await main.close();
+    await page.getByRole("heading", { name: "Claude Code · docs went quiet on DEMO-103" }).waitFor();
+    await waitFor(async () => (await count(page, "widget_attention")) === 2, "the window asked forward for the new alert");
+    assert.deepEqual(await minimizeCalls(page), [true, false, true, false]);
+    const order = (await calls(page)).map(([c]) => c).filter(c => c === "widget_minimize" || c === "widget_attention");
+    assert.deepEqual(order.slice(-2), ["widget_minimize", "widget_attention"], "restored, then forward");
+  }));
+
+test("left as a pill, the widget opens as one: shaped before it shows", () =>
+  withApp({ viewport: PILL, seed: seedUserTimer }, async ({ page, context, base }) => {
+    await mockNative(context, PILL_LEFT);
+    await openWidget(page, base);
+    const pill = page.getByRole("button", { name: /Show the whole widget/ });
+    await pill.waitFor();
+    await waitFor(async () => (await count(page, "widget_show")) >= 1, "shown");
+    const order = (await calls(page)).map(([c]) => c);
+    assert.ok(order.indexOf("widget_minimize") >= 0 && order.indexOf("widget_minimize") < order.indexOf("widget_show"), "minimised before shown: " + order.join(", "));
+    assert.deepEqual(await minimizeCalls(page), [true]);
+    assert.equal(await count(page, "widget_attention"), 0);
+    assert.doesNotMatch((await pill.textContent()) ?? "", /waiting/, "nothing waits");
+    // The user's restore.
+    await pill.click();
+    await page.locator('section[aria-label="Timers"]').waitFor();
+    assert.deepEqual(await minimizeCalls(page), [true, false]);
+  }));
+
+/** Only the user's DEMO-101, running for 11 hours (the widest time the pill shows in a day). */
+async function seedUserTimer(db, hours = 0) {
+  const now = Date.now();
+  const startedAt = now - (hours * 60 + 5) * MIN;
+  await db.q("INSERT INTO settings (user_id, idle_minutes) VALUES (1, 0) ON CONFLICT (user_id) DO UPDATE SET idle_minutes = 0");
+  await db.q(
+    "INSERT INTO timers (user_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, owner_device, owner_label, lease_until, created_at, updated_at) VALUES (1, 'DEMO-101', 'running', ?, 0, NULL, '', NULL, '', NULL, ?, ?)",
+    startedAt, startedAt, startedAt,
+  );
+}
+
+const longDay = async db => {
+  await seedUserTimer(db, 11);
+  await seedWrites(db);
+};
+
+// The pill at its window's size in every look and both densities (a reduced matrix on CI): nothing clipped
+// or cut, its time at its widest, a count waiting, the geometry of a pill in a pill.
+for (const { look, densities } of MATRIX) {
+  test("geometry of the pill: " + lookName(look), { timeout: 600_000 }, async () => {
+    const app = await start({ seed: longDay, viewport: { width: 340, height: 440 }, env: { RATE_LIMIT: "off" } });
+    try {
+      const { page, context, base, db } = app;
+      const [variant, contrast, scheme] = look;
+      await mockNative(context, PILL_APP);
+      await db.q("INSERT INTO settings (user_id, theme_variant, theme_contrast) VALUES (1, ?, ?) ON CONFLICT (user_id) DO UPDATE SET theme_variant = EXCLUDED.theme_variant, theme_contrast = EXCLUDED.theme_contrast", variant, contrast);
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const problems = [];
+      for (const density of densities) {
+        await page.setViewportSize({ width: 340, height: 440 });
+        await page.addInitScript(([d, v, c]) => {
+          localStorage.setItem("ikl-density", d);
+          localStorage.setItem("ikl-appearance", JSON.stringify({ variant: v, contrast: c }));
+        }, [density, variant, contrast]);
+        await openWidget(page, base);
+        await page.getByRole("heading", { name: "Comment on DEMO-101?" }).waitFor();
+        await page.getByRole("button", { name: "Minimize the widget" }).click();
+        const pill = page.getByRole("button", { name: /Show the whole widget/ });
+        await pill.waitFor();
+        await resized(page, PILL.width, PILL.height);
+        await still(page);
+        for (const f of await page.evaluate(scanGeometry)) problems.push(density + ": " + f.kind + ' "' + f.text + '" ' + (f.sig ?? "") + " " + (f.detail ?? ""));
+        const m = await page.evaluate(() => {
+          const out = [];
+          const box = document.documentElement.getBoundingClientRect();
+          if (document.documentElement.scrollWidth > window.innerWidth || document.documentElement.scrollHeight > window.innerHeight) out.push("the page scrolls");
+          for (const el of document.querySelectorAll("button, button *")) {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || el.closest(".sr-only")) continue;
+            if (r.left < box.left - 0.5 || r.right > window.innerWidth + 0.5 || r.top < -0.5 || r.bottom > window.innerHeight + 0.5) out.push("off the window: " + (el.textContent || el.tagName));
+            if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) out.push("cut: " + el.textContent);
+          }
+          return out;
+        });
+        for (const p of m) problems.push(density + ": " + p);
+        if (!/1[01]:0\d:\d\d/.test((await pill.textContent()) ?? "")) problems.push(density + ": the time is not the long day's");
+      }
+      const unique = [...new Set(problems)];
+      assert.deepEqual(unique, [], unique.join("\n"));
+    } finally {
+      await app.stop();
+    }
+  });
+}

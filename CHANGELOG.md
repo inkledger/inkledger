@@ -2,6 +2,13 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## Unreleased
+
+### Added
+- The floating widget minimizes to a small always-on-top pill (the running timer and how many requests
+  wait) from the button in its header; a click restores it, a new request brings it back by itself,
+  and it stays a pill across restarts until you restore it.
+
 ## 0.3.0 — 2026-12-15
 
 ### Added

@@ -822,6 +822,8 @@ pub fn run() {
             #[cfg(desktop)]
             widget::widget_hide,
             #[cfg(desktop)]
+            widget::widget_minimize,
+            #[cfg(desktop)]
             lan::lan_status,
             #[cfg(desktop)]
             lan::lan_start,
@@ -1025,6 +1027,7 @@ mod tests {
                 "allow-show-window",
                 "allow-widget-attention",
                 "allow-widget-hide",
+                "allow-widget-minimize",
                 "allow-widget-show",
                 "allow-widget-status",
                 "core:event:default",
