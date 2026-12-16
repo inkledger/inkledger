@@ -17,6 +17,7 @@ import { claudeProviderFor } from "./providers/claude";
 import { ollamaProviderFor, ollamaRefusal } from "./providers/ollama";
 import { simulatorProvider } from "./providers/simulator";
 import { featureGranted, resolveAi, type AiPerson, type AiState, type Resolution } from "./resolve";
+import { AiOffCause } from "./off";
 import { aiEnabled, effectiveClaude, effectiveOllama, storedProviders, type OllamaConfig } from "./settings";
 import { AiError, type AiProvider, type AiUsage } from "./types";
 import { recordUsage } from "./usage";
@@ -172,7 +173,7 @@ export async function aiGrantedTo(user: Account, feature: AiFeature): Promise<bo
 /** A refusal as an error the page shows: no permission is FORBIDDEN, anything else "can't run now" in its words. */
 export function refusalError(refusal: AiRefusal): TRPCError {
   if (refusal === "forbidden") return new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
-  if (refusal === "off") return new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.ai.off") });
+  if (refusal === "off") return new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.ai.off"), cause: new AiOffCause() });
   if (refusal === "notAllowed") return new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.ai.notAllowed") });
   return new TRPCError({ code: "PRECONDITION_FAILED", message: refusalText(refusal) });
 }

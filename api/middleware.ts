@@ -10,6 +10,7 @@ import { ProviderError } from "./providers/core/errors";
 import { providerTrpcError } from "./providers/trpc";
 import { TimerConflictError } from "./lib/timerConflict";
 import { StaleDraftError } from "./workspace/staleDraft";
+import { AiOffCause } from "./ai/off";
 import { t as tr } from "@contracts/i18n";
 import type { Permission } from "@contracts/accounts";
 import { holds, withAccess } from "./queries/accounts";
@@ -27,6 +28,8 @@ const t = initTRPC.context<TrpcContext>().create({
     // A provider's refusal by field (a transition's fields): the form marks them.
     const fields = error.cause instanceof ProviderError ? error.cause.fields : undefined;
     if (fields) return { ...shape, data: { ...shape.data, fields } };
+    // The AI switch is off: the page reads auth.me again (nothing else tells it).
+    if (error.cause instanceof AiOffCause) return { ...shape, data: { ...shape.data, aiRefusal: "off" as const } };
     // A timer held by another device, or changed meanwhile: who, since when, to say it and offer a take-over.
     if (error.cause instanceof TimerConflictError) return { ...shape, data: { ...shape.data, timer: error.cause.info } };
     // A layout draft made on an older layout: how many of its changes can be proposed again.

@@ -74,6 +74,11 @@ export function DeskChat(props: Props) {
 function ChatBody({ panes, focused, onClose, heading }: Props & { heading: (text: string) => ReactNode }) {
   const chat = useDeskChat();
   const ai = useAi("deskChat");
+  const utils = trpc.useUtils();
+  // The server answered "off" in the stream (no tRPC error carries it): read the switch again.
+  useEffect(() => {
+    if (chat.off) void utils.auth.me.invalidate();
+  }, [chat.off, utils]);
   const shown = deskIssues({ panes });
   const shownIds = shown.map(paneId);
   const read = chat.context?.map(paneId) ?? null;
