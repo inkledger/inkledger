@@ -103,6 +103,32 @@ export const ui = {
   breadcrumb: {
     label: "Breadcrumb",
   },
+  agentSplit: {
+    label: "Your work vs. Claude's",
+    headline: "You {you}% · Claude {claude}%",
+    legend: "How the time split",
+    groups: {
+      developer: "You",
+      claude: "Claude alone",
+      elsewhere: "Elsewhere",
+      idle: "Away",
+      unknown: "Not known",
+      noSession: "No session",
+    },
+    buckets: {
+      you: "Prompting and reading",
+      following: "Following Claude",
+      testing: "Testing",
+      waiting: "Waiting for Claude",
+      elsewhere: "In other apps",
+      idle: "Away from the keyboard",
+      unknown: "Not known",
+    },
+    section: "Time with Claude Code",
+    sectionText: "How the time Claude Code tracked split between you and Claude. Informative only: the time you log is unchanged.",
+    byDay: "Day by day",
+    details: "Details",
+  },
   timer: {
     anotherDevice: "another device",
     takeOver: "Take over",

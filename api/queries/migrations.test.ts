@@ -176,6 +176,8 @@ describe("legacy Jira connections (0047)", () => {
     // 0047 again, and what came after it (the migrator runs only what is later than the last applied).
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
     await query('DROP TABLE "status_policies"'); // 0077
+    for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
+    await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
     await query('DROP TABLE "agent_tracking"'); // 0079
     await query('DROP TABLE "issue_work_removed"'); // 0076
     for (const t of ["issue_work", "issue_work_issues", "issue_work_tags"]) await query(`DROP TABLE "${t}"`); // 0073
@@ -219,6 +221,8 @@ describe("migrations over a draft of 0010", () => {
     const w10 = journal.find(e => e.tag === "0010_write_claims")!.when;
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
     await query('DROP TABLE "status_policies"'); // 0077
+    for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
+    await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
     await query('DROP TABLE "agent_tracking"'); // 0079
     await query('DROP TABLE "issue_work_removed"'); // 0076
     for (const t of ["issue_work", "issue_work_issues", "issue_work_tags"]) await query(`DROP TABLE "${t}"`); // 0073

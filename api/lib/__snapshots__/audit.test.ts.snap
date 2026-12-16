@@ -9,6 +9,37 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentActivity.grant": {
+    "kept": [
+      "viewerId",
+    ],
+    "redacted": 17,
+  },
+  "agentActivity.removeApp": {
+    "kept": [
+      "appId",
+    ],
+    "redacted": 17,
+  },
+  "agentActivity.revoke": {
+    "kept": [
+      "viewerId",
+    ],
+    "redacted": 17,
+  },
+  "agentActivity.setOn": {
+    "kept": [
+      "on",
+    ],
+    "redacted": 17,
+  },
+  "agentActivity.setTesting": {
+    "kept": [
+      "appId",
+      "testing",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.approve": {
     "kept": [
       "agentKeyId",

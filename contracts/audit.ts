@@ -53,6 +53,12 @@ export const AUDIT_ACTIONS = {
   "agentKeys.create": ["label", "scopes"],
   "agentKeys.revoke": ["label"],
   "agentKeys.revokeSelf": ["label"],
+  // My work vs. Claude's on issues tracked from Claude Code (docs/work/agent-activity.md): measuring on or off, an app counted as testing, who may see it
+  "agentActivity.setOn": ["on"],
+  "agentActivity.setTesting": ["appId", "testing"],
+  "agentActivity.removeApp": ["appId"],
+  "agentActivity.grant": ["viewerId"],
+  "agentActivity.revoke": ["viewerId"],
   // What an agent key wrote on a tracker as the user (api/agent/issueWrite.ts): never the comment's text
   "agentIssues.comment": ["issueKey", "connectionId", "commentId"],
   "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],

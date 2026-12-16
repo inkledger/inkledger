@@ -160,6 +160,13 @@ async function moveDependents(from: { id: number; key: string }, to: { id: numbe
     } catch (e) {
       console.warn(`[sync] agent tracking of ${from.key} → ${to.key}: kept on the old key (${e instanceof Error ? e.message : String(e)})`);
     }
+    // And what Claude Code measured of it (agent_activity).
+    try {
+      const { renameActivity } = await import("../agent/activity");
+      await renameActivity(db, owner.userId, { connectionId: owner.connectionId, issueKey: from.key }, { connectionId: owner.connectionId, issueKey: to.key });
+    } catch (e) {
+      console.warn(`[sync] agent activity of ${from.key} → ${to.key}: kept on the old key (${e instanceof Error ? e.message : String(e)})`);
+    }
   }
   await db.insert(itemAliases).values({ itemId: to.id, key: from.key }).onConflictDoNothing();
 }

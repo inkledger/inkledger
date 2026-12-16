@@ -103,6 +103,32 @@ export const ui: Shape<(typeof en)["ui"]> = {
   breadcrumb: {
     label: "Percorso",
   },
+  agentSplit: {
+    label: "Il tuo lavoro e quello di Claude",
+    headline: "Tu {you}% · Claude {claude}%",
+    legend: "Come si è suddiviso il tempo",
+    groups: {
+      developer: "Tu",
+      claude: "Solo Claude",
+      elsewhere: "Altrove",
+      idle: "Assente",
+      unknown: "Non noto",
+      noSession: "Nessuna sessione",
+    },
+    buckets: {
+      you: "Prompt e lettura",
+      following: "Seguire Claude",
+      testing: "Test",
+      waiting: "In attesa di Claude",
+      elsewhere: "In altre app",
+      idle: "Lontano dalla tastiera",
+      unknown: "Non noto",
+    },
+    section: "Tempo con Claude Code",
+    sectionText: "Come il tempo tracciato da Claude Code si è suddiviso tra te e Claude. Solo informativo: il tempo che registri non cambia.",
+    byDay: "Giorno per giorno",
+    details: "Dettagli",
+  },
   timer: {
     anotherDevice: "un altro dispositivo",
     takeOver: "Prendi il controllo",

@@ -5,6 +5,16 @@ type Rec1 = ({ alt?: string | undefined; name?: string | undefined; t: "image"; 
 type Rec2 = ({ c: Rec2; t: "em" } | { c: Rec2; t: "link"; url: string } | { c: Rec2; t: "strike" } | { c: Rec2; t: "strong" } | { id?: string | undefined; name: string; t: "mention" } | { name: string; t: "attachment" } | { t: "br" } | { t: "code"; v: string } | { t: "emoji"; v: string } | { t: "text"; v: string })[];
 
 export interface FrozenIn {
+  "agentActivity.grant": { viewerId: number };
+  "agentActivity.issue": { connectionId: number; issueKey: string };
+  "agentActivity.removeApp": { appId: string };
+  "agentActivity.report": { from: string; to: string; userId?: number | undefined };
+  "agentActivity.revoke": { viewerId: number };
+  "agentActivity.setOn": { on: boolean };
+  "agentActivity.setTesting": { appId: string; testing: boolean };
+  "agentActivity.settings": void;
+  "agentActivity.sharedWithMe": void;
+  "agentActivity.viewers": void;
   "agentKeys.create": { label: string; scopes?: ("issues:write" | "read" | "timer:write" | "work:write")[] | undefined };
   "agentKeys.list": void;
   "agentKeys.revoke": { id: number };
@@ -544,6 +554,16 @@ export interface FrozenIn {
 }
 
 export interface FrozenOut {
+  "agentActivity.grant": { ok: boolean };
+  "agentActivity.issue": { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; days: { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; day: string }[] };
+  "agentActivity.removeApp": { ok: boolean };
+  "agentActivity.report": { days: { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; day: string }[]; rows: { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; connectionId: number; issueKey: string; summary: string }[]; summed: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; total: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number } };
+  "agentActivity.revoke": { ok: boolean };
+  "agentActivity.setOn": { on: boolean };
+  "agentActivity.setTesting": { ok: boolean };
+  "agentActivity.settings": { apps: { appId: string; name: string; seenAt: Date; testing: boolean }[]; measured: boolean; on: boolean };
+  "agentActivity.sharedWithMe": { id: number; name: string }[];
+  "agentActivity.viewers": { candidates: { id: number; name: string }[]; granted: { id: number; name: string; sharesTeam: boolean }[] };
   "agentKeys.create": { id: number; key: string; scopes: ("issues:write" | "read" | "timer:write" | "work:write")[] };
   "agentKeys.list": { createdAt: Date; id: number; label: string; lastUsedAt: Date | null; revokedAt: Date | null; scopes: ("issues:write" | "read" | "timer:write" | "work:write")[] }[];
   "agentKeys.revoke": { ok: true };
@@ -947,9 +967,9 @@ export interface FrozenOut {
   "roles.list": { id: number; key: string; name: string; permissions: ("acquireModules" | "downloadBackups" | "eraseUserData" | "exportAudit" | "exportUserData" | "manageAuth" | "manageFeedback" | "manageRetention" | "manageServer" | "manageStore" | "manageTeamPolicies" | "manageTeams" | "manageUsers" | "readFeedback" | "restoreBackups" | "runBackups" | "useAi" | "useModules" | "viewAudit" | "viewOthersIssues" | "viewTeamTime")[]; scope: "server" | "team"; system: boolean }[];
   "roles.remove": { ok: boolean };
   "roles.update": { id: number; key: string; name: string; permissions: ("acquireModules" | "downloadBackups" | "eraseUserData" | "exportAudit" | "exportUserData" | "manageAuth" | "manageFeedback" | "manageRetention" | "manageServer" | "manageStore" | "manageTeamPolicies" | "manageTeams" | "manageUsers" | "readFeedback" | "restoreBackups" | "runBackups" | "useAi" | "useModules" | "viewAudit" | "viewOthersIssues" | "viewTeamTime")[]; scope: "server" | "team"; system: boolean };
-  "settings.get": { agentCommand: string; allowedLinkDomains: string[]; backdropVisibility: string; boardCollapsed: string; collapsedColumns: string[]; dailyTargetSeconds: number; dashboard: { id: string; visible: boolean }[]; dashboardLayout: string; dashboardNight: number; idleMinutes: number; mailCopies: string; mailCopiesConsentAt: Date | null; notifyEnabled: number; overlapPolicy: string; pinboardInMenu: number; pinboardOnBoard: number; pinboardWidget: number; shareLinkGeneration: number; shareLinkMinutes: number; themeColor: string; themeContrast: string; themeVariant: string; timerAlertMinutes: number; todosHotCorner: number; todosInMenu: number; todosWidget: number; userId: number; weeklyTargetSeconds: number; workspace: { flowMap: boolean; scopes: string[] } };
+  "settings.get": { agentActivity: number; agentCommand: string; allowedLinkDomains: string[]; backdropVisibility: string; boardCollapsed: string; collapsedColumns: string[]; dailyTargetSeconds: number; dashboard: { id: string; visible: boolean }[]; dashboardLayout: string; dashboardNight: number; idleMinutes: number; mailCopies: string; mailCopiesConsentAt: Date | null; notifyEnabled: number; overlapPolicy: string; pinboardInMenu: number; pinboardOnBoard: number; pinboardWidget: number; shareLinkGeneration: number; shareLinkMinutes: number; themeColor: string; themeContrast: string; themeVariant: string; timerAlertMinutes: number; todosHotCorner: number; todosInMenu: number; todosWidget: number; userId: number; weeklyTargetSeconds: number; workspace: { flowMap: boolean; scopes: string[] } };
   "settings.revokeShareLinks": { ok: true };
-  "settings.update": { agentCommand: string; allowedLinkDomains: string[]; backdropVisibility: string; boardCollapsed: string; collapsedColumns: string[]; dailyTargetSeconds: number; dashboard: { id: string; visible: boolean }[]; dashboardLayout: string; dashboardNight: number; idleMinutes: number; mailCopies: string; mailCopiesConsentAt: Date | null; notifyEnabled: number; overlapPolicy: string; pinboardInMenu: number; pinboardOnBoard: number; pinboardWidget: number; shareLinkGeneration: number; shareLinkMinutes: number; themeColor: string; themeContrast: string; themeVariant: string; timerAlertMinutes: number; todosHotCorner: number; todosInMenu: number; todosWidget: number; userId: number; weeklyTargetSeconds: number; workspace: { flowMap: boolean; scopes: string[] } };
+  "settings.update": { agentActivity: number; agentCommand: string; allowedLinkDomains: string[]; backdropVisibility: string; boardCollapsed: string; collapsedColumns: string[]; dailyTargetSeconds: number; dashboard: { id: string; visible: boolean }[]; dashboardLayout: string; dashboardNight: number; idleMinutes: number; mailCopies: string; mailCopiesConsentAt: Date | null; notifyEnabled: number; overlapPolicy: string; pinboardInMenu: number; pinboardOnBoard: number; pinboardWidget: number; shareLinkGeneration: number; shareLinkMinutes: number; themeColor: string; themeContrast: string; themeVariant: string; timerAlertMinutes: number; todosHotCorner: number; todosInMenu: number; todosWidget: number; userId: number; weeklyTargetSeconds: number; workspace: { flowMap: boolean; scopes: string[] } };
   "sinks.activities": { items: { id: string; name: string }[]; required: "input" | "no" | "serviceDefault" };
   "sinks.map": { ok: boolean };
   "sinks.mappings": { containers: { connectionId: number; id: number; key: string; name: string }[]; failed: number; mappings: { activityId: null | string; containerId: null | number; target: { name: string; remoteId: string } }[] };
@@ -996,7 +1016,7 @@ export interface FrozenOut {
   "teams.setMember": { ok: boolean };
   "timers.discard": { epoch: number; ok: boolean };
   "timers.heartbeat": { epoch: number; owned: boolean };
-  "timers.list": { byAgent: null | { label: string; live: boolean }; connectionId: number; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
+  "timers.list": { agentSplit: null | { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; noSession: number }; byAgent: null | { label: string; live: boolean }; connectionId: number; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
   "timers.move": { epoch: number; merged: boolean; note: string; ok: boolean; running: boolean; seconds: number; toLog: number; total: number };
   "timers.pause": { epoch: number; ok: boolean };
   "timers.setNote": { epoch: number; ok: boolean };

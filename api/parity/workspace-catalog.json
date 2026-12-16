@@ -3060,6 +3060,28 @@
         ]
       },
       {
+        "id": "reports.tab.claude",
+        "anchorId": "reports.detail",
+        "kind": "toggle",
+        "critical": false,
+        "sensitive": false,
+        "introducedIn": "1.0.0",
+        "semanticRevision": 1,
+        "accessibility": {
+          "role": "tab",
+          "labelKey": "pages.reports.tabsLabel",
+          "keyboard": "activation",
+          "minTouchTargetPx": 24
+        },
+        "interactions": [
+          {
+            "eventId": "reports.tab.claude.activate",
+            "kind": "activate",
+            "telemetry": "allowed"
+          }
+        ]
+      },
+      {
         "id": "reports.tab.forecast",
         "anchorId": "reports.detail",
         "kind": "toggle",

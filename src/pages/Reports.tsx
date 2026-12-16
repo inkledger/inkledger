@@ -17,6 +17,7 @@ import { PageHeader } from "@/components/app/PageHeader";
 import { PanelSection } from "@/components/app/Panel";
 import { EstimateAccuracy } from "@/components/reports/EstimateAccuracy";
 import { ForecastSections } from "@/components/reports/ForecastSections";
+import { ClaudeSplitReport } from "@/components/reports/ClaudeSplitReport";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { EmptyState, ErrorState } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,7 @@ const groupOptions = (): {
 ];
 
 
-type Tab = "period" | "accuracy" | "forecast";
+type Tab = "period" | "accuracy" | "forecast" | "claude";
 
 /** One series (one type, or none): the plain chart colour, as every one-measure chart. */
 const CHART_COLOR = () => ({ fill: "bg-chart-focus", soft: "", solid: "", stroke: "" });
@@ -79,7 +80,7 @@ export default function Reports() {
       // By issue first: the days are the trend's own bars above.
       groupBy: { key: "group", fallback: "issue", codec: oneOf(["day", "issue", "project", "client", "days"] as const) },
       // Period, accuracy or forecast: one at a time, in the URL (Back and scroll restoration find it).
-      tab: { key: "tab", fallback: "period", codec: oneOf(["period", "accuracy", "forecast"] as const) },
+      tab: { key: "tab", fallback: "period", codec: oneOf(["period", "accuracy", "forecast", "claude"] as const) },
     }),
     [now]
   );
@@ -92,7 +93,12 @@ export default function Reports() {
   const setGroupBy = (v: View) => setShown({ groupBy: v });
   const forecastAvailable = trpc.forecast.available.useQuery(undefined, { staleTime: 60_000, retry: false }).data?.available === true;
   // A forecast asked for where the service is gone: the period instead.
-  const tab: Tab = shown.tab === "forecast" && !forecastAvailable ? "period" : shown.tab;
+  // Claude Code: for whoever measures their split (or did), or sees a teammate's.
+  const claudeOwn = trpc.agentActivity.settings.useQuery(undefined, { staleTime: 60_000, retry: false }).data;
+  const claudeOn = claudeOwn?.on === true || claudeOwn?.measured === true;
+  const claudeShared = (trpc.agentActivity.sharedWithMe.useQuery(undefined, { staleTime: 60_000, retry: false }).data?.length ?? 0) > 0;
+  const claudeAvailable = claudeOn || claudeShared;
+  const tab: Tab = (shown.tab === "forecast" && !forecastAvailable) || (shown.tab === "claude" && !claudeAvailable) ? "period" : shown.tab;
   const setTab = (v: Tab) => setShown({ tab: v });
 
   const fromDate = parseDayKey(from);
@@ -313,6 +319,7 @@ export default function Reports() {
             { value: "period", label: t("pages.reports.tabPeriod"), control: flowControlProps("reports.tab.period") },
             { value: "accuracy", label: t("pages.reports.accuracy.title"), control: flowControlProps("reports.tab.accuracy") },
             ...(forecastAvailable ? [{ value: "forecast" as const, label: t("pages.reports.forecast.title"), control: flowControlProps("reports.tab.forecast") }] : []),
+            ...(claudeAvailable ? [{ value: "claude" as const, label: t("pages.reports.claude.tab"), control: flowControlProps("reports.tab.claude") }] : []),
           ]}
         />
       </div>
@@ -402,6 +409,10 @@ export default function Reports() {
       <TabPanel idBase="reports" value="forecast" current={tab}>
         {/* Ahead: when the open work is done, and where my times are going (absent without its service). */}
         <ForecastSections />
+      </TabPanel>
+      <TabPanel idBase="reports" value="claude" current={tab}>
+        {/* The period above, split between me and Claude (or a teammate who shares it). */}
+        {tab === "claude" && (rangeValid ? <ClaudeSplitReport from={from} to={to} /> : null)}
       </TabPanel>
     </>
   );

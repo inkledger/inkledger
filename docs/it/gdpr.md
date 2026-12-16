@@ -10,7 +10,7 @@ Choose and record your own lawful basis (for work time tracking, typically the e
 
 ## What is held
 
-Account details (username, display name, email, role), sign-in records, time entries, timers, plans, notes, to-dos, ideas, tracker connections (credentials sealed), pinned mails (opt-in, sealed), and the audit log (actor, client address). Groups, encryption and retention per table: [data-flow.md](data-flow.md).
+Account details (username, display name, email, role), sign-in records, time entries, timers, plans, notes, to-dos, ideas, tracker connections (credentials sealed), pinned mails (opt-in, sealed), the split of Claude Code's tracked time (opt-in, off by default: time spans tagged with whose turn it was, whether the person was at the keyboard and the id and name of the app in front, never window titles, web addresses or what was typed; the teammates the person lets see it; kept like worklogs, until deleted), and the audit log (actor, client address). Groups, encryption and retention per table: [data-flow.md](data-flow.md).
 
 ## Retention
 

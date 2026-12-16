@@ -21,6 +21,7 @@ import { t } from "@/i18n";
 import { workedSeconds } from "@/lib/worked";
 import { userFocusTimer } from "@/lib/timerFocus";
 import { TimerStack } from "@/components/TimerStack";
+import { SplitBar, SplitHeadline } from "@/components/agentActivity/SplitBar";
 
 type PipApi = {
   requestWindow(opts: { width: number; height: number }): Promise<Window>;
@@ -175,6 +176,13 @@ function FocusOverlay({ onPip }: { onPip?: () => void }) {
                 className="w-full max-w-sm"
                 inputClassName="border py-2 text-center text-body-sm"
               />
+              {/* My work vs. Claude's, when a Claude Code session measured this timer (docs/work/agent-activity.md). */}
+              {timer.agentSplit && (
+                <div className="grid w-full max-w-sm gap-1">
+                  <SplitHeadline buckets={timer.agentSplit.buckets} className="text-caption text-muted-foreground" />
+                  <SplitBar buckets={timer.agentSplit.buckets} noSession={timer.agentSplit.noSession} />
+                </div>
+              )}
               <FocusActions issueKey={timer.issueKey} connectionId={timer.connectionId} />
             </div>
             </div>

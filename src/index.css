@@ -1154,6 +1154,8 @@ html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
    */
   html[data-contrast="high"] :is(.chart-seg, .chart-swatch) { box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.6); }
   html[data-contrast="high"] .chart-seg:not(:first-child) { border-top-width: 2px; border-top-color: hsl(var(--canvas)); }
+  /* Side by side (a horizontal bar, .chart-seg-x): the gap on the left instead. */
+  html[data-contrast="high"] .chart-seg-x:not(:first-child) { border-top-width: 0; border-left-width: 2px; border-left-color: hsl(var(--canvas)); }
   /* Idle blocks of the day timeline. */
   .stripes-idle {
     background-image: repeating-linear-gradient(

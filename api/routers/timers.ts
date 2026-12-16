@@ -22,6 +22,7 @@ import { endLinkedSessionOf, endSession, openSession, trimSession } from "../que
 import { closeRun, consumeRuns, discardRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
 import { groupKey, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
+import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
 import { t as tr } from "@contracts/i18n";
 
 /** The issue's connection, when a key lives on two. */
@@ -620,6 +621,8 @@ export const timersRouter = createRouter({
         byDefault: Math.round(s.aloneSeconds + s.groups.reduce((a, g) => a + g.shareSeconds, 0)),
       });
     }
+    // How its time split between the user and Claude Code, when a session measured it.
+    const measured = await liveSplits(ctx.user.id, rows, now).catch(() => new Map<string, never>());
     return rows.map((t) => {
       const ownedHere = !!t.ownerDevice && t.ownerDevice === ctx.deviceId;
       const live = leaseLive(t, now);
@@ -659,6 +662,8 @@ export const timersRouter = createRouter({
         overlapSeconds: split.get(t.id)?.overlap ?? 0,
         /** What its log takes with the default shares (its whole time when it ran alone) */
         defaultSeconds: split.get(t.id)?.byDefault ?? elapsedSeconds(t, now),
+        /** Its time as Claude Code measured it (docs/work/agent-activity.md): seconds per bucket, and what no session measured; null when none did */
+        agentSplit: measured.get(`${t.connectionId}|${t.issueKey}`) ?? null,
       };
     });
   }),
@@ -774,9 +779,12 @@ export const timersRouter = createRouter({
         if (!t) return { found: false as const, elapsedSeconds: 0, epoch: await epochOf(tx, ctx.user.id) };
         mayAct(t, w, now, input);
         const remaining = Math.max(0, elapsedSeconds(t, now) - input.seconds);
+        const ranBefore = await runsBefore(tx, refOf(t), now);
         if (t.state === "running") await trimSession(tx, ctx.user.id, input.seconds, now, t);
         // The away time leaves its runs too: the last of them, up to now (or its pause).
         await trimRuns(tx, refOf(t), input.seconds, t.state === "running" ? now : (t.pausedAt ?? now));
+        // What Claude Code measured in the away time goes with it (docs/work/agent-activity.md).
+        await trimActivity(tx, refOf(t), ranBefore, now);
         if (t.state === "running") await openRun(tx, refOf(t), now);
         await tx
           .update(timers)
@@ -826,6 +834,7 @@ export const timersRouter = createRouter({
         if (b) await closeRun(tx, refOf(b), now);
         await renameRuns(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey }, { connectionId: to.id, issueKey: input.toIssueKey });
         await renameTracking(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey }, { connectionId: to.id, issueKey: input.toIssueKey });
+        await renameActivity(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey }, { connectionId: to.id, issueKey: input.toIssueKey });
         if (running) await openRun(tx, target, now);
         if (!b) {
           await tx

@@ -323,6 +323,11 @@ export const server: Shape<typeof en> = {
     noWebhook: "Nessun webhook per gli avvisi impostato.",
     readOnly: "Non inviato: questo server è in sola lettura (PROVIDERS_READ_ONLY), non invia avvisi.",
   },
+  agentActivity: {
+    noApp: "Quell'app non è tra quelle viste.",
+    notShared: "Questa persona non ti mostra la sua suddivisione.",
+    notTeammate: "Solo chi è in un team con te può vedere la tua suddivisione.",
+  },
   rateLimit: {
     tooMany: "Troppe richieste: riprova tra {count} s.",
   },

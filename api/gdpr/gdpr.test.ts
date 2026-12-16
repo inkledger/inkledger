@@ -33,6 +33,7 @@ const desktop = { device_class: "desktop" };
 const OVERRIDES: Record<string, Row> = {
   // A person's own AI policy: for them, not for a role (exactly one of the two).
   ai_user_policies: { role_id: null },
+  agent_activity: { bucket: "you", started_at: 1, ended_at: 2 },
   decisions: { state: "open" },
   feedback: { type: "idea", status: "new", share_state: null },
   feedback_comments: { origin: "user" },

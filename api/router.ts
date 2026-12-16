@@ -50,6 +50,7 @@ import { followsRouter } from "./routers/follows";
 import { aiRouter } from "./routers/ai";
 import { aiPlanningRouter } from "./routers/aiPlanning";
 import { agentKeysRouter } from "./routers/agentKeys";
+import { agentActivityRouter } from "./routers/agentActivity";
 import { workRouter } from "./routers/work";
 
 export const appRouter = createRouter({
@@ -105,6 +106,7 @@ export const appRouter = createRouter({
   ai: aiRouter,
   aiPlanning: aiPlanningRouter,
   agentKeys: agentKeysRouter,
+  agentActivity: agentActivityRouter,
   work: workRouter,
 });
 

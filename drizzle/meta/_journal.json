@@ -561,6 +561,13 @@
       "when": 1797339011013,
       "tag": "0079_agent_tracking",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797352594619,
+      "tag": "0080_agent_activity",
+      "breakpoints": true
     }
   ]
 }

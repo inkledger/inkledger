@@ -9,8 +9,8 @@ import { createHash } from "node:crypto";
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
-import { and, eq, inArray, lt, ne, sql } from "drizzle-orm";
-import { agentTracking, decisions, issues, timers, type Timer, type User } from "@db/schema";
+import { and, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
+import { agentActivityViewers, agentTracking, decisions, issues, timers, type Timer, type User } from "@db/schema";
 import { AGENT_DEVICE_PREFIX, AGENT_IDLE_MS, TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { isClosed } from "@contracts/categories";
 import { getDb } from "../queries/connection";
@@ -23,6 +23,7 @@ import { workAnchorOf } from "../routers/work";
 import { issueWorkOf } from "../work/store";
 import { commitsOf } from "../work/view";
 import { AGENT_WRITE } from "./writeRequests";
+import { activityInput, appsInput, recordActivity, type ActivityInput, type AppsInput } from "./activity";
 import { AGENT_BASE, answer, asOwner, badBody, bodyOf, type C } from "./http";
 
 type Db = ReturnType<typeof getDb>;
@@ -118,15 +119,27 @@ export async function track(who: AuditRequest & { user: { id: number } }, keyId:
 }
 
 /** The sessions a heartbeat renews (active ones only: a quiet session sends nothing). */
-export const heartbeatInput = z.object({ sessions: z.array(sessionInput).max(20) });
+export const heartbeatInput = z.object({
+  sessions: z.array(sessionInput).max(20),
+  /** What the app measured of each session (docs/work/agent-activity.md; activityInput): an older app sends none. Read apart: a bad one never fails the heartbeat */
+  activity: z.unknown().optional(),
+  /** The apps it saw in front, when that list changed (appsInput) */
+  apps: z.unknown().optional(),
+});
 
 /**
  * A heartbeat of the agent's active sessions: their rows seen, their timers' leases renewed; a
  * timer followed by one of them whose owner went quiet is taken over by it (the work goes on there).
  * Then auto-stop is checked on each issue they follow.
  */
-export async function heartbeat(userId: number, keyId: number, sessions: readonly string[], now = new Date()) {
-  if (sessions.length === 0) return { timers: [], stopped: [] as string[] };
+export async function heartbeat(userId: number, keyId: number, sessions: readonly string[], now = new Date(), measured?: { activity?: ActivityInput; apps?: AppsInput }) {
+  // What the sessions measured, first (before an auto-stop drops what they follow), never failing the heartbeat.
+  const activity = await recordActivity(userId, keyId, measured?.activity ?? [], measured?.apps, now).catch((e: unknown) => {
+    console.warn(`[agent-activity] ${String(e)}`);
+    return null;
+  });
+  const told = activity ? { activityOn: activity.activityOn, testingApps: activity.testingApps, acked: activity.acked } : {};
+  if (sessions.length === 0) return { timers: [], stopped: [] as string[], ...told };
   const db = getDb();
   await db.update(agentTracking).set({ lastSeen: now }).where(and(eq(agentTracking.userId, userId), eq(agentTracking.keyId, keyId), inArray(agentTracking.sessionId, [...sessions])));
   for (const s of sessions) await renewLease(userId, agentDevice(keyId, s), now);
@@ -138,7 +151,7 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
   }
   const ts = await db.select().from(timers).where(eq(timers.userId, userId));
   const followed = new Set(rows.map((r) => `${r.connectionId}|${r.issueKey}`));
-  return { timers: ts.filter((t) => followed.has(`${t.connectionId}|${t.issueKey}`)).map((t) => timerView(t, now)), stopped };
+  return { timers: ts.filter((t) => followed.has(`${t.connectionId}|${t.issueKey}`)).map((t) => timerView(t, now)), stopped, ...told };
 }
 
 /** A running agent timer whose session went quiet goes to an active session that follows it. */
@@ -301,6 +314,8 @@ export async function sweepAgentTimers(now = new Date()): Promise<void> {
       console.warn(`[agent-timers] sweep ${r.issueKey}: ${String(e)}`);
     }
   }
+  // Split viewers whose account is gone (set null with it): nobody to show it to.
+  await getDb().delete(agentActivityViewers).where(isNull(agentActivityViewers.viewerId));
   // Rows of sessions quiet for a day: the session is not coming back under that id.
   await getDb().delete(agentTracking).where(and(lt(agentTracking.lastSeen, new Date(now.getTime() - 86_400_000)), ne(agentTracking.sessionId, "")));
 }
@@ -334,7 +349,10 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
         if (!body) return badBody(c);
         const p = heartbeatInput.safeParse(body);
         if (!p.success) return bad(c, p.error);
-        return answer(c, await heartbeat(user.id, keyId, p.data.sessions));
+        const activity = p.data.activity === undefined ? undefined : activityInput.safeParse(p.data.activity);
+        const apps = p.data.apps === undefined ? undefined : appsInput.safeParse(p.data.apps);
+        if (activity?.success === false || apps?.success === false) console.warn(`[agent-activity] measured stretches refused: ${(activity?.error ?? apps?.error)?.issues[0]?.message ?? ""}`);
+        return answer(c, await heartbeat(user.id, keyId, p.data.sessions, new Date(), { activity: activity?.success ? activity.data : undefined, apps: apps?.success ? apps.data : undefined }));
       },
       { bucket: false },
     ),

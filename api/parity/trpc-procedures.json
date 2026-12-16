@@ -1,5 +1,45 @@
 [
   {
+    "path": "agentActivity.grant",
+    "type": "mutation"
+  },
+  {
+    "path": "agentActivity.issue",
+    "type": "query"
+  },
+  {
+    "path": "agentActivity.removeApp",
+    "type": "mutation"
+  },
+  {
+    "path": "agentActivity.report",
+    "type": "query"
+  },
+  {
+    "path": "agentActivity.revoke",
+    "type": "mutation"
+  },
+  {
+    "path": "agentActivity.setOn",
+    "type": "mutation"
+  },
+  {
+    "path": "agentActivity.setTesting",
+    "type": "mutation"
+  },
+  {
+    "path": "agentActivity.settings",
+    "type": "query"
+  },
+  {
+    "path": "agentActivity.sharedWithMe",
+    "type": "query"
+  },
+  {
+    "path": "agentActivity.viewers",
+    "type": "query"
+  },
+  {
     "path": "agentKeys.create",
     "type": "mutation"
   },

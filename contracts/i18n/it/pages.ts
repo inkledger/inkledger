@@ -633,6 +633,17 @@ export const pages: Shape<(typeof en)["pages"]> = {
     typeShare: "{duration} · {share}%",
     tabPeriod: "Periodo",
     accuracyScope: "Gli ultimi 90 giorni, qualunque siano il periodo e la ricerca sopra.",
+    claude: {
+      tab: "Claude Code",
+      title: "Il tuo lavoro e quello di Claude",
+      whose: "Di chi",
+      me: "Io",
+      empty: "Nessun tempo misurato in questo periodo.",
+      off: "Accendi la misura in Impostazioni › Accesso agenti per vedere come il tempo tracciato da Claude Code si suddivide tra te e Claude.",
+      issue: "Issue",
+      total: "In tutto",
+      totalHint: "Un istante conta una volta sola, anche quando due issue o due sessioni andavano insieme.",
+    },
     accuracy: {
       title: "Precisione delle stime",
       body: "{coverage}% nell'intervallo · errore tipico {mdape}% · {n} issue",

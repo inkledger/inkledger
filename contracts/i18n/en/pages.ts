@@ -110,6 +110,17 @@ export const pages = {
     typeShare: "{duration} · {share}%",
     tabPeriod: "Period",
     accuracyScope: "The last 90 days, whatever the period and the search above.",
+    claude: {
+      tab: "Claude Code",
+      title: "Your work vs. Claude's",
+      whose: "Whose",
+      me: "Me",
+      empty: "No time measured in this period.",
+      off: "Turn on measuring in Settings › Agent access to see how the time Claude Code tracks splits between you and Claude.",
+      issue: "Issue",
+      total: "In all",
+      totalHint: "An instant counts once, even when two issues or two sessions ran at once.",
+    },
     accuracy: {
       title: "Estimate accuracy",
       body: "{coverage}% within the range · typical error {mdape}% · {n} issues",

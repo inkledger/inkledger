@@ -323,6 +323,11 @@ export const server = {
     noWebhook: "No alert webhook is set.",
     readOnly: "Not sent: this server is read-only (PROVIDERS_READ_ONLY), it posts no alert.",
   },
+  agentActivity: {
+    noApp: "That app isn't among the ones seen.",
+    notShared: "This person doesn't share their split with you.",
+    notTeammate: "Only someone who shares a team with you can see your split.",
+  },
   rateLimit: {
     tooMany: "Too many requests: try again in {count} s.",
   },

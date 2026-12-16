@@ -296,7 +296,7 @@ const controls: ControlDefinition[] = [
   control("mobile.dock.module", "mobile.dock", "ui.layout.moduleDock", { sensitive: true, telemetry: "disabled", minTouchTargetPx: 44 }),
   // Observed pages: the controls that drive them (searches and text fields are never counted).
   control("reports.export", "reports.stats", "pages.reports.exportCsv"),
-  ...(["period", "accuracy", "forecast"] as const).map(tab => control(`reports.tab.${tab}`, "reports.detail", "pages.reports.tabsLabel", { kind: "toggle", role: "tab" })),
+  ...(["period", "accuracy", "forecast", "claude"] as const).map(tab => control(`reports.tab.${tab}`, "reports.detail", "pages.reports.tabsLabel", { kind: "toggle", role: "tab" })),
   ...(["day", "issue", "project", "client", "days"] as const).map(group => control(`reports.groupBy.${group}`, "reports.detail", "pages.reports.groupBy", { kind: "toggle", role: "radio" })),
   control("timesheet.view.week", "timesheet.days", "pages.dashboard.periodWeek", { kind: "toggle", role: "radio" }),
   control("timesheet.view.month", "timesheet.days", "pages.dashboard.periodMonth", { kind: "toggle", role: "radio" }),

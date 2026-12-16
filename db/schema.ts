@@ -1025,6 +1025,8 @@ export const settings = pgTable("settings", {
   mailCopiesConsentAt: ms("mail_copies_consent_at"),
   /** "Analyse" on an issue: the agent command copied, run in the project's repositories (contracts/analyze.ts) */
   agentCommand: text("agent_command").notNull().default("claude"),
+  /** Measure my work vs. Claude's on issues tracked from Claude Code (docs/work/agent-activity.md): opt-in */
+  agentActivity: integer("agent_activity").notNull().default(0),
 }, (t) => [
   check("settings_share_link_minutes", sql`${t.shareLinkMinutes} BETWEEN 5 AND 1440`),
   check("settings_agent_command", sql`length(${t.agentCommand}) BETWEEN 1 AND 200`),
@@ -1506,6 +1508,84 @@ export const agentTracking = pgTable(
   ],
 );
 export type AgentTracking = typeof agentTracking.$inferSelect;
+
+/**
+ * How the time of an issue tracked from Claude Code split between the developer and Claude
+ * (contracts/agentActivity.ts, docs/work/agent-activity.md): stretches the inkledger app measured
+ * for a session, each in one bucket, cut to when the issue's timer ran. Informative only.
+ * A stretch the device sends twice (or another process of the same session measured) is kept once.
+ */
+export const agentActivity = pgTable(
+  "agent_activity",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    connectionId: integer("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    issueKey: text("issue_key").notNull(),
+    /** The session, hashed as its timer's device is (never the id itself) */
+    sessionHash: text("session_hash").notNull(),
+    /** The app process that measured it, and its numbering: what makes a resend a no-op */
+    instance: text("instance").notNull(),
+    seq: integer("seq").notNull(),
+    /** A segment cut in pieces (by timer runs, by another process's stretches) */
+    part: integer("part").notNull().default(0),
+    startedAt: ms("started_at").notNull(),
+    endedAt: ms("ended_at").notNull(),
+    /** contracts/agentActivity.ts AGENT_BUCKETS */
+    bucket: text("bucket").notNull(),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("uq_agent_activity_piece").on(t.userId, t.sessionHash, t.instance, t.seq, t.connectionId, t.issueKey, t.part),
+    index("idx_agent_activity_user_start").on(t.userId, t.startedAt),
+    index("idx_agent_activity_issue").on(t.userId, t.connectionId, t.issueKey),
+    index("idx_agent_activity_connection").on(t.connectionId),
+    check("agent_activity_bucket", sql`${t.bucket} IN ('you', 'following', 'testing', 'waiting', 'elsewhere', 'idle', 'unknown')`),
+    check("agent_activity_span", sql`${t.endedAt} > ${t.startedAt}`),
+  ],
+);
+export type AgentActivity = typeof agentActivity.$inferSelect;
+
+/** Teammates a user lets see their split (Reports only, while they still share a team). */
+export const agentActivityViewers = pgTable(
+  "agent_activity_viewers",
+  {
+    /** The owner of the split */
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** Who may see it; null once their account is gone (the row is then dropped) */
+    viewerId: integer("viewer_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("uq_agent_activity_viewers").on(t.userId, t.viewerId), index("idx_agent_activity_viewers_viewer").on(t.viewerId)],
+);
+
+/** Apps a user had in front while a session tracked an issue (id and name only), and which ones count as testing. */
+export const agentActivityApps = pgTable(
+  "agent_activity_apps",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** macOS bundle id, or the executable's name on Windows */
+    appId: text("app_id").notNull(),
+    name: text("name").notNull().default(""),
+    testing: integer("testing").notNull().default(0),
+    seenAt: ms("seen_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.appId] })],
+);
 
 export const pinboards = pgTable(
   "pinboards",

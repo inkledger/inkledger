@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { ChevronDown } from "lucide-react";
 import type { useTimers } from "@/hooks/useTimers";
 import { QuickControls, TickingElapsed, TimerRing } from "@/components/TimerControls";
+import { SplitBar, SplitHeadline } from "@/components/agentActivity/SplitBar";
 import { surface } from "@/components/app/surface";
 import { issueId, issuePath } from "@/lib/issues";
 import { agentTimerText, stackTimers } from "@/lib/timerFocus";
@@ -161,6 +162,13 @@ function Folder({
             <QuickControls issueKey={tm.issueKey} connectionId={tm.connectionId} compact={false} part="all" />
           )}
           {quiet && <p className="w-full text-caption text-muted-foreground">{t("ui.timer.agentOrphanedHint")}</p>}
+          {/* My work vs. Claude's on this timer, when a Claude Code session measured it (docs/work/agent-activity.md). */}
+          {tm.agentSplit && (
+            <div className="grid w-full min-w-0 gap-1 py-1">
+              <SplitHeadline buckets={tm.agentSplit.buckets} className="text-caption text-muted-foreground" />
+              <SplitBar buckets={tm.agentSplit.buckets} noSession={tm.agentSplit.noSession} />
+            </div>
+          )}
         </div>
       )}
     </li>

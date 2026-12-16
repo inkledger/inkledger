@@ -10,6 +10,16 @@ type Out = inferRouterOutputs<AppRouter>;
 type Fits<A extends B, B> = [A, B];
 
 export type InputsStillAccepted = [
+  Fits<FrozenIn["agentActivity.grant"], In["agentActivity"]["grant"]>,
+  Fits<FrozenIn["agentActivity.issue"], In["agentActivity"]["issue"]>,
+  Fits<FrozenIn["agentActivity.removeApp"], In["agentActivity"]["removeApp"]>,
+  Fits<FrozenIn["agentActivity.report"], In["agentActivity"]["report"]>,
+  Fits<FrozenIn["agentActivity.revoke"], In["agentActivity"]["revoke"]>,
+  Fits<FrozenIn["agentActivity.setOn"], In["agentActivity"]["setOn"]>,
+  Fits<FrozenIn["agentActivity.setTesting"], In["agentActivity"]["setTesting"]>,
+  Fits<FrozenIn["agentActivity.settings"], In["agentActivity"]["settings"]>,
+  Fits<FrozenIn["agentActivity.sharedWithMe"], In["agentActivity"]["sharedWithMe"]>,
+  Fits<FrozenIn["agentActivity.viewers"], In["agentActivity"]["viewers"]>,
   Fits<FrozenIn["agentKeys.create"], In["agentKeys"]["create"]>,
   Fits<FrozenIn["agentKeys.list"], In["agentKeys"]["list"]>,
   Fits<FrozenIn["agentKeys.revoke"], In["agentKeys"]["revoke"]>,
@@ -549,6 +559,16 @@ export type InputsStillAccepted = [
 ];
 
 export type OutputsStillRead = [
+  Fits<Out["agentActivity"]["grant"], FrozenOut["agentActivity.grant"]>,
+  Fits<Out["agentActivity"]["issue"], FrozenOut["agentActivity.issue"]>,
+  Fits<Out["agentActivity"]["removeApp"], FrozenOut["agentActivity.removeApp"]>,
+  Fits<Out["agentActivity"]["report"], FrozenOut["agentActivity.report"]>,
+  Fits<Out["agentActivity"]["revoke"], FrozenOut["agentActivity.revoke"]>,
+  Fits<Out["agentActivity"]["setOn"], FrozenOut["agentActivity.setOn"]>,
+  Fits<Out["agentActivity"]["setTesting"], FrozenOut["agentActivity.setTesting"]>,
+  Fits<Out["agentActivity"]["settings"], FrozenOut["agentActivity.settings"]>,
+  Fits<Out["agentActivity"]["sharedWithMe"], FrozenOut["agentActivity.sharedWithMe"]>,
+  Fits<Out["agentActivity"]["viewers"], FrozenOut["agentActivity.viewers"]>,
   Fits<Out["agentKeys"]["create"], FrozenOut["agentKeys.create"]>,
   Fits<Out["agentKeys"]["list"], FrozenOut["agentKeys.list"]>,
   Fits<Out["agentKeys"]["revoke"], FrozenOut["agentKeys.revoke"]>,
