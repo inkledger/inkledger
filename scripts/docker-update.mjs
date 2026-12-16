@@ -11,25 +11,37 @@
 //   pnpm docker:update --no-backup  skip the pg_dump
 //   pnpm docker:update --rehearse-rollback  update, then roll back as after a failed health check
 //
+// Behind nginx (deploy/cluster.yml; scripts/docker-cluster.mjs, docs/it/runbook-upgrade.md):
+//   --cluster (or INKLEDGER_CLUSTER=1)  blue/green update, or a full stop for breaking migrations
+//   --canary <sha | off>                that commit of main as the canary, or the canary off
+//   --restore <dump>                    every app process stopped, the dump restored, started again
+// Another stack (a test copy): INKLEDGER_PROJECT, INKLEDGER_COMPOSE_FILE, INKLEDGER_HEALTH_URL,
+// INKLEDGER_APP_SERVICE, INKLEDGER_APP_CONTAINER, INKLEDGER_DB_CONTAINER, INKLEDGER_RUNNER_CONTAINER.
+//
 // Rollback: when the new image migrated the database, the previous image can't run on it
 // (it refuses a newer schema): the database goes back to this run's dump first. Without a
 // dump the script stops there and says how to recover, never claiming a rollback.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { parseArgs } from "./docker-cluster-plan.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
-const PROJECT = "inkledger";
-const COMPOSE = join(ROOT, "deploy/staging.yml");
-const APP = "inkledger";
-const DB = "inkledger-db";
+const opts = parseArgs(process.argv.slice(2));
+const clusterMode = opts.cluster || process.env.INKLEDGER_CLUSTER === "1";
+// Unset or empty (a CI expression that gave nothing): today's stack.
+const PROJECT = process.env.INKLEDGER_PROJECT || "inkledger";
+const COMPOSE = process.env.INKLEDGER_COMPOSE_FILE ? resolve(ROOT, process.env.INKLEDGER_COMPOSE_FILE) : join(ROOT, clusterMode ? "deploy/cluster.yml" : "deploy/staging.yml");
+const APP_SERVICE = process.env.INKLEDGER_APP_SERVICE || "inkledger";
+const APP = process.env.INKLEDGER_APP_CONTAINER || "inkledger";
+const DB = process.env.INKLEDGER_DB_CONTAINER || "inkledger-db";
 const IMAGE = "inkledger";
-const HEALTH = "http://127.0.0.1:47824/api/health";
+const HEALTH = process.env.INKLEDGER_HEALTH_URL || "http://127.0.0.1:47824/api/health";
 const BACKUPS = process.env.INKLEDGER_BACKUP_DIR ?? join(homedir(), "Backups/inkledger");
 const ENV_FILE = process.env.INKLEDGER_ENV_FILE ?? join(ROOT, ".env.inkledger");
 const RELEASE_IMAGE = process.env.INKLEDGER_RELEASE_IMAGE;
-const RUNNER = "inkledger-ai-runner";
+const RUNNER = process.env.INKLEDGER_RUNNER_CONTAINER || "inkledger-ai-runner";
 const RUNNER_SERVICE = "ai-runner";
 const RUNNER_IMAGE = "inkledger-ai-runner";
 const RUNNER_ENV_FILE = process.env.INKLEDGER_AI_RUNNER_ENV_FILE ?? join(ROOT, ".env.ai-runner");
@@ -39,6 +51,25 @@ const args = new Set(process.argv.slice(2));
 const dry = args.has("--dry-run");
 
 if (!existsSync(ENV_FILE)) throw new Error(`docker-update: ${ENV_FILE} is missing (see .env.example)`);
+
+// The cluster modes (and --restore, for either stack) live apart; this file's flow is the single stack's.
+if (clusterMode || opts.canary !== null || opts.restore !== null) {
+  const { main } = await import("./docker-cluster.mjs");
+  await main({
+    root: ROOT,
+    project: PROJECT,
+    compose: COMPOSE,
+    image: IMAGE,
+    backups: BACKUPS,
+    releaseImage: RELEASE_IMAGE,
+    runnerImage: RUNNER_IMAGE,
+    releaseRunnerImage: RELEASE_RUNNER_IMAGE,
+    runnerEnvFile: RUNNER_ENV_FILE,
+    withRunner,
+    opts,
+  });
+  process.exit(0);
+}
 
 const out = (cmd, argv) => spawnSync(cmd, argv, { cwd: ROOT, encoding: "utf8" }).stdout?.trim() ?? "";
 function run(cmd, argv, opts = {}) {
@@ -151,7 +182,7 @@ const buildMs = Date.now() - b0;
 
 // 4. Swap the app container (the database keeps running).
 const u0 = Date.now();
-run("docker", compose("up", "-d", "--no-deps", "--no-build", APP));
+run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
 if (dry) {
   if (withRunner) run("docker", compose("--profile", "ai", "up", "-d", "--no-deps", "--no-build", RUNNER_SERVICE));
   process.exit(0);
@@ -176,7 +207,7 @@ if (healthyMs === null || rehearse) {
   const migrated = migratedAfter === null || migratedAfter !== migratedBefore;
   if (migrated) {
     const dump = thisRunsDump;
-    run("docker", compose("stop", APP));
+    run("docker", compose("stop", APP_SERVICE));
     if (!dump) {
       console.error(
         [
@@ -184,7 +215,7 @@ if (healthyMs === null || rehearse) {
           "  The app is stopped. To recover: restore a dump made before the update, then start the previous image:",
           `    docker exec ${DB} psql -U inkledger -d postgres -c "DROP DATABASE inkledger WITH (FORCE)" -c "CREATE DATABASE inkledger OWNER inkledger"`,
           `    docker exec -i ${DB} pg_restore -U inkledger -d inkledger --no-owner < <dump>`,
-          `    docker tag ${IMAGE}:prev ${IMAGE}:latest && docker compose -p ${PROJECT} -f ${COMPOSE} up -d --no-deps ${APP}`,
+          `    docker tag ${IMAGE}:prev ${IMAGE}:latest && docker compose -p ${PROJECT} -f ${COMPOSE} up -d --no-deps ${APP_SERVICE}`,
         ].join("\n"),
       );
       process.exit(1);
@@ -202,7 +233,7 @@ if (healthyMs === null || rehearse) {
   }
   console.error(`↩ Back to ${IMAGE}:prev`);
   run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
-  run("docker", compose("up", "-d", "--no-deps", "--no-build", APP));
+  run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
   const back = await waitHealthy(120_000);
   if (back === null) {
     console.error("✗ The previous image is not healthy either: see `docker logs inkledger`. Not rolled back.");

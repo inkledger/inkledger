@@ -1,0 +1,47 @@
+// scripts/docker-update.mjs's cluster modes, their pure parts: what is pending, the careful default
+// until migrations are classified, nginx's upstream for a colour, the arguments.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { colourOf, otherColour, parseArgs, pendingMigrations, pendingMigrationsCompat, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
+
+const journal = { entries: [{ tag: "0000_baseline", when: 100 }, { tag: "0001_next", when: 200 }, { tag: "0002_last", when: 300 }] };
+
+describe("docker-update --cluster", () => {
+  it("pending migrations are those after the newest applied, null when the journal can't be read", () => {
+    expect(pendingMigrations(journal, 300)).toEqual([]);
+    expect(pendingMigrations(journal, 100)).toEqual(["0001_next", "0002_last"]);
+    expect(pendingMigrations(journal, 0)).toHaveLength(3);
+    expect(pendingMigrations(null, 0)).toBeNull();
+    expect(pendingMigrations({ entries: [{ tag: "x" }] }, 0)).toBeNull();
+  });
+
+  it("only nothing pending is compatible until migrations are classified; unknown is breaking", () => {
+    expect(pendingMigrationsCompat([]).verdict).toBe("compatible");
+    expect(pendingMigrationsCompat(["0001_next"])).toMatchObject({ verdict: "breaking", pending: ["0001_next"] });
+    expect(pendingMigrationsCompat(null).verdict).toBe("breaking");
+  });
+
+  it("the upstream names its colour, and the first start's file is blue's", () => {
+    expect(colourOf(upstreamConf("green"))).toBe("green");
+    expect(upstreamConf("green")).toContain("server inkledger-web-green:47823 resolve;");
+    expect(colourOf("upstream web {}")).toBeNull();
+    expect(otherColour("blue")).toBe("green");
+    expect(readFileSync(path.resolve(__dirname, "../deploy/nginx/upstream.conf"), "utf8")).toBe(upstreamConf("blue"));
+  });
+
+  it("arguments: the old flags, one mode at a time, a commit or off for the canary", () => {
+    expect(parseArgs(["--dry-run", "--no-backup"])).toMatchObject({ dry: true, noBackup: true, cluster: false, canary: null, restore: null });
+    expect(parseArgs(["--cluster", "--rehearse-rollback"])).toMatchObject({ cluster: true, rehearse: true });
+    expect(parseArgs(["--canary", "0fef6783"]).canary).toBe("0fef6783");
+    expect(parseArgs(["--canary", "off"]).canary).toBe("off");
+    expect(parseArgs(["--restore", "/backups/x.dump"]).restore).toBe("/backups/x.dump");
+    expect(() => parseArgs(["--canary", "main"])).toThrow();
+    expect(() => parseArgs(["--canary"])).toThrow();
+    expect(() => parseArgs(["--restore", "--cluster"])).toThrow();
+    expect(() => parseArgs(["--canary", "0fef6783", "--restore", "x"])).toThrow();
+    expect(() => parseArgs(["--canary", "0fef6783", "--rehearse-rollback"])).toThrow();
+    // A typo never falls back to the single stack's update.
+    expect(() => parseArgs(["--clustr"])).toThrow();
+  });
+});
