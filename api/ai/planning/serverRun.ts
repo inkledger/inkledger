@@ -91,15 +91,17 @@ export function labelsFor(names: readonly string[]): string[] {
  * A run's held units released, once whoever asks (the worker at the run's end, the boot after a
  * crash): settled with what the run used, or given back with the run itself when it used nothing.
  */
-export async function releaseReservation(runId: number, usage: AiUsage | null): Promise<void> {
+export async function releaseReservation(runId: number, usage: AiUsage | null, generation?: number): Promise<void> {
+  // Of that claim only: a late release (a stop that outlived its claim) never settles the next claim's.
+  const mine = and(eq(aiAnalyses.id, runId), generation === undefined ? undefined : eq(aiAnalyses.generation, generation));
   const held = await getDb().transaction(async (tx) => {
     const [row] = await tx
       .select({ units: aiAnalyses.reservedUnits, day: aiAnalyses.reservedDay, orgKeyId: aiAnalyses.orgKeyId, userId: aiAnalyses.requestedBy, trigger: aiAnalyses.trigger })
       .from(aiAnalyses)
-      .where(and(eq(aiAnalyses.id, runId), gt(aiAnalyses.reservedUnits, 0)))
+      .where(and(mine, gt(aiAnalyses.reservedUnits, 0)))
       .for("update");
     if (!row) return null;
-    await tx.update(aiAnalyses).set({ reservedUnits: 0 }).where(eq(aiAnalyses.id, runId));
+    await tx.update(aiAnalyses).set({ reservedUnits: 0 }).where(mine);
     return row;
   });
   // A requester erased since: their day's rows went with them.
@@ -312,6 +314,6 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     clearInterval(watching);
     closeRunData(run.id);
     untrack();
-    if (org) await releaseReservation(run.id, used);
+    if (org) await releaseReservation(run.id, used, run.generation);
   }
 }

@@ -10,7 +10,6 @@ import type { getDb } from "../queries/connection";
 import { pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
 import { forgetPerson, parseQuestions } from "../work/questions";
-import { stopRunning } from "../ai/planning/inflight";
 
 type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
@@ -58,7 +57,7 @@ async function deleteRows(tx: Tx, table: PgTable, column: string, userId: number
 }
 
 /** What an erasure removed: rows per table, and how many audit rows it pseudonymised. */
-export type Erased = { rows: Record<string, number>; connections: number; auditPseudonymised: number };
+export type Erased = { rows: Record<string, number>; connections: number; auditPseudonymised: number; /** AI runs it cancelled: stopRunning(them) once committed */ stoppedRuns: number[] };
 
 /**
  * Everything of account `userId` deleted, inside `tx` (the caller holds the owners' lock and
@@ -74,8 +73,6 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
     .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: now, leaseUntil: null, nextAttemptAt: null })
     .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])))
     .returning({ id: aiAnalyses.id });
-  // Where one runs (here, or on the worker), it stops spending. Rolled back, the run's claim runs out and it is taken back.
-  stopRunning(stopped.map((r) => r.id));
   // Issue work is shared: the person's plans and resolutions stay for their teammates, without their sessions (the author goes null with the account).
   await tx.update(issueWork).set({ sessionId: null, sessionTitle: null, project: null, sourceId: null }).where(eq(issueWork.authorId, userId));
   // Questions they asked or answered, on anyone's rows, stay with their words but without their id.
@@ -90,5 +87,5 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   const gone = await deleteRows(tx, connections, "user_id", userId);
   const auditPseudonymised = await pseudonymiseAudit(tx, userId, [user.username ?? "", user.displayName, user.email, user.scimUserName ?? ""], now.getTime());
   await tx.delete(users).where(eq(users.id, userId));
-  return { rows, connections: gone, auditPseudonymised };
+  return { rows, connections: gone, auditPseudonymised, stoppedRuns: stopped.map((r) => r.id) };
 }

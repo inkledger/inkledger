@@ -3,8 +3,7 @@
 // stops spending. In a cluster the run may be on the worker while it ended on a web replica: the
 // worker is told (ikl_ai_cancel). Imports nothing of planning: the store, the keys and the worker all
 // reach it without a cycle.
-import { env } from "../../lib/env";
-import { listen, notify } from "../../lib/pgListen";
+import { chunked, listen, notify } from "../../lib/pgListen";
 
 const running = new Map<number, AbortController>();
 const CANCEL = "ikl_ai_cancel";
@@ -22,11 +21,20 @@ function stopHere(ids: Iterable<number>): void {
   for (const id of ids) running.get(id)?.abort("ended");
 }
 
-/** Runs that just ended (by id): whichever runs here is told to stop, and the worker when it runs elsewhere. */
+/** Whether this process runs the planning worker now (worker.ts sets it as it starts and stops). */
+let workerHere = false;
+export function setWorkerHere(on: boolean): void {
+  workerHere = on;
+}
+
+/**
+ * Runs that just ended (by id): whichever runs here is told to stop, and the worker when it runs
+ * elsewhere (in notifications each under the payload limit).
+ */
 export function stopRunning(ids: Iterable<number>): void {
   const list = [...ids];
   stopHere(list);
-  if (!env.runsBackground && list.length > 0) notify(CANCEL, JSON.stringify(list));
+  if (!workerHere) for (const part of chunked(list)) notify(CANCEL, part);
 }
 
 /** The runs under way here (ids): checked against the database after a lost connection. */

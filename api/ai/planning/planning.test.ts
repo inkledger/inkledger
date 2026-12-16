@@ -320,6 +320,20 @@ describe("runs asked by hand", () => {
     await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
   });
 
+  it("a reservation is given back by its own claim only: a late release of an older one leaves the new claim's", async () => {
+    const { releaseReservation } = await import("./serverRun");
+    const u = await signedIn("reserve@x.it");
+    await plans(u.id, "manual");
+    await issue(u.id, u.conn, "PRJ-44");
+    const { id } = await u.c.aiPlanning.analyse({ issueKey: "PRJ-44" });
+    await q("UPDATE ai_analyses SET status = 'running', generation = 2, reserved_units = 5 WHERE id = ?", id);
+    await releaseReservation(id, null, 1);
+    expect((await q<{ reserved_units: number }>("SELECT reserved_units FROM ai_analyses WHERE id = ?", id))[0].reserved_units).toBe(5);
+    await releaseReservation(id, null, 2);
+    expect((await q<{ reserved_units: number }>("SELECT reserved_units FROM ai_analyses WHERE id = ?", id))[0].reserved_units).toBe(0);
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+
   it("a worker stopped with a run under way gives it back at once: the next worker runs it", async () => {
     const { drainPlanning, requeueInterrupted, startPlanningWorker, stopPlanningWorker } = await import("./worker");
     const { simulatorProvider } = await import("../providers/simulator");

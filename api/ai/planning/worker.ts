@@ -21,7 +21,7 @@ import { featureOf, resultSchemaFor } from "./schema";
 import { chatTurnInput } from "./chatTurn";
 import { releaseReservation, runOnRunner } from "./serverRun";
 import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
-import { runningHere, stopRunning } from "./inflight";
+import { runningHere, setWorkerHere, stopRunning } from "./inflight";
 import { env } from "../../lib/env";
 import { listen, notify, onReconnect } from "../../lib/pgListen";
 
@@ -243,13 +243,13 @@ export async function drainPlanning(o: { now?: Clock; signal?: AbortSignal; held
  * still within it is alive on some worker, maybe another one during a deploy) and the claims
  * `held` here that a stop cut: waiting again, or failed once out of tries.
  */
-export async function requeueInterrupted(now = Date.now(), o: { held?: ReadonlyMap<number, number> } = {}): Promise<number> {
+export async function requeueInterrupted(now = Date.now(), o: { held?: ReadonlyMap<number, number>; all?: boolean } = {}): Promise<number> {
   const db = getDb();
   const running = await db.select().from(aiAnalyses).where(and(eq(aiAnalyses.status, "running"), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
-  const stuck = running.filter((run) => run.leaseUntil === null || run.leaseUntil.getTime() < now || o.held?.get(run.id) === run.generation);
+  const stuck = running.filter((run) => o.all || run.leaseUntil === null || run.leaseUntil.getTime() < now || o.held?.get(run.id) === run.generation);
   for (const run of stuck) {
     // Units a crashed run still held against the organisation's caps are given back first.
-    await releaseReservation(run.id, null);
+    await releaseReservation(run.id, null, run.generation);
     if (run.attempts >= MAX_ATTEMPTS) await finish(run, "failed", "interrupted", { now, generation: run.generation });
     else {
       const [back] = await db
@@ -309,11 +309,12 @@ async function loop(w: Worker): Promise<void> {
 const KICK = "ikl_ai_kick";
 
 /**
- * A run may be waiting: the worker looks. Here when this process runs the background jobs (nothing
- * when the worker isn't started, as in tests); told to the worker (ikl_ai_kick) from a web replica.
+ * A run may be waiting: the worker looks. Here when this process runs the worker; told to the
+ * worker (ikl_ai_kick) otherwise: from a web replica, or a worker waiting for the lease (alone,
+ * role "all" or the tests, that is this process again, where nothing runs it).
  */
 export function kickPlanning(): void {
-  if (!env.runsBackground) return notify(KICK, "");
+  if (!worker) return notify(KICK, "");
   kickHere();
 }
 
@@ -336,7 +337,10 @@ function kickHere(): void {
 export async function startPlanningWorker(o: { now?: Clock } = {}): Promise<void> {
   if (worker) return;
   worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map() };
-  await requeueInterrupted(worker.now());
+  setWorkerHere(true);
+  // Alone (role "all"), every run left running was this process's before it restarted: all taken
+  // back at once, as always. In a cluster only those whose claim ran out (another worker may hold the rest).
+  await requeueInterrupted(worker.now(), { all: env.role === "all" });
   kickHere();
 }
 
@@ -345,6 +349,7 @@ export async function stopPlanningWorker(waitMs = 5_000): Promise<void> {
   const w = worker;
   if (!w) return;
   worker = null;
+  setWorkerHere(false);
   w.stop.abort();
   if (w.timer) clearTimeout(w.timer);
   if (w.busy) {
