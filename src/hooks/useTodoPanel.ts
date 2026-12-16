@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { todoFloat, todoFloatFocus } from "@/lib/flag";
 import { trpc } from "@/lib/trpc";
 import { createStore } from "@/lib/store";
+import { appPath } from "@/lib/appPath";
 
 /** Where the TODO list lives (Settings → TODO): its page in the menu, the floating widget ("d"), the bottom-right hot corner. */
 export type TodoSurfaces = { menu: boolean; widget: boolean; corner: boolean };
@@ -50,7 +51,7 @@ export function todoTarget(pathname: string, s: TodoSurfaces): "float" | "page" 
 export const todoFloatHidden = (pathname: string) => pathname === "/todos";
 
 /** "d", the palette, the buttons: show or hide the list where it lives. */
-export function toggleTodos(pathname = window.location.pathname) {
+export function toggleTodos(pathname = appPath()) {
   const target = todoTarget(pathname, surfaces.get());
   if (target === "float") {
     const opening = !todoFloat.get();
@@ -60,7 +61,7 @@ export function toggleTodos(pathname = window.location.pathname) {
 }
 
 /** Show the list (never closing it): the hot corner, "Open" in a reminder. */
-export function showTodos(pathname = window.location.pathname) {
+export function showTodos(pathname = appPath()) {
   const target = todoTarget(pathname, surfaces.get());
   if (target === "float") {
     // Already open: nothing to focus (a flag left set would take the focus later).
@@ -71,7 +72,7 @@ export function showTodos(pathname = window.location.pathname) {
 }
 
 /** Whether "d" or a button has somewhere to open the list from here. */
-export const canShowTodos = (pathname = window.location.pathname) => todoTarget(pathname, surfaces.get()) !== null;
+export const canShowTodos = (pathname = appPath()) => todoTarget(pathname, surfaces.get()) !== null;
 
 /** The same, as a hook (re-rendered when the settings change). */
 export function useTodoTarget(pathname: string) {

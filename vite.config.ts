@@ -93,6 +93,8 @@ export default defineConfig({
     },
   },
   envDir: path.resolve(__dirname),
+  // Only the static demo's build sets it (vite.demo.config.ts): here its branches fold away.
+  define: { "import.meta.env.VITE_DEMO": "undefined" },
   build: {
     outDir: path.resolve(__dirname, "dist/public"),
     emptyOutDir: true,

@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBoundary } from "@/components/app/ErrorBoundary";
 import { PageSpinner } from "@/components/app/States";
 import { firstPage } from "@/lib/firstPage";
+import { appPath } from "@/lib/appPath";
 
 // Pages other than the first ones (login, the Dashboard day: rendered on the server too) come with the
 // rest of English, which the first load leaves out (contracts/i18n/client.ts) and fetches at start.
@@ -157,7 +158,7 @@ const PAGES: Record<keyof typeof load, { load: () => Promise<unknown> }[]> = {
 // The page asked for, downloading at once beside the session check (not after it), and the
 // same code its route then draws.
 if (typeof window !== "undefined") {
-  const first = FIRST.find(([re]) => re.test(window.location.pathname))?.[1];
+  const first = FIRST.find(([re]) => re.test(appPath()))?.[1];
   firstPage.set(Promise.all((first ? PAGES[first] : []).map(p => p.load())));
 }
 

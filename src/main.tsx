@@ -15,6 +15,7 @@ import { dayKey } from "@contracts/time";
 import { pageBuild, serviceWorkerUrl } from "@/lib/serviceWorker";
 import { holdClicksFromStart } from "@/lib/workspace/flowClick";
 import { holdCommandPaletteShortcut } from "@/lib/commandPalette";
+import { appPath } from "@/lib/appPath";
 
 
 // After a redeploy, lazy chunks of the old build are gone (404): reload to
@@ -41,13 +42,15 @@ window.addEventListener("vite:preloadError", event => {
 installNativeShell();
 // The floating widget (/widget, the native app's always-on-top window) is no page of the shell: no
 // FlowMap, no palette, no service worker of its own.
-const widget = window.location.pathname.startsWith("/widget");
+const widget = appPath().startsWith("/widget");
 // Before anything can be clicked: FlowMap counts the first clicks too, made before its layout loads.
 if (!widget) {
   holdClicksFromStart();
   holdCommandPaletteShortcut();
 }
 const ssr = readSSRState();
+/** The static demo lives under a path (vite.demo.config.ts); the app at the root. */
+const ROUTER_BASE = import.meta.env.BASE_URL.replace(/\/$/, "") || undefined;
 
 // The chosen language's texts before the first paint (English is in the bundle; another one
 // comes on demand), then the others while idle (a name in another language is recognized), with
@@ -69,7 +72,7 @@ const render = () => {
   const root = document.getElementById("root")!;
   const tree = (
     <StrictMode>
-      <BrowserRouter>
+      <BrowserRouter basename={ROUTER_BASE}>
         <SSRClockProvider now={ssr?.now ?? null}>
           <TRPCProvider dehydratedState={ssr?.dehydratedState}>
             <App />
@@ -89,7 +92,7 @@ const render = () => {
 
 // Installable app (PWA). Only in production: the dev server must stay uncached.
 // Not in the native app: its window loads the server live, no offline shell.
-if (import.meta.env.PROD && !isNative() && !widget && "serviceWorker" in navigator) {
+if (import.meta.env.PROD && !import.meta.env.VITE_DEMO && !isNative() && !widget && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register(serviceWorkerUrl(pageBuild()));
   });

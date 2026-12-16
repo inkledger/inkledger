@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-pages/
 # The server's own data folder at the root only (api/ai/data/ is source).
 /data/
 .env*

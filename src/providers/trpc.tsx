@@ -20,6 +20,7 @@ import { restartFirstReads } from "@/lib/firstReads";
 import { logFault } from "@/lib/errorText";
 import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
 import { buildRefused, pageBuild } from "@/lib/updateGate";
+import { lazyDemoLink } from "@/demo/lazyLink";
 
 /**
  * The server runs a newer build: reload once to get it (the service worker
@@ -117,7 +118,8 @@ function createTRPCContext(existing?: QueryClient) {
   const trpcClient = trpc.createClient({
     links: [
       appEventsLink,
-      httpBatchLink({
+      // The static demo answers in the page (src/demo); the app's build drops this branch.
+      import.meta.env.VITE_DEMO ? lazyDemoLink() : httpBatchLink({
         url: "/api/trpc",
         transformer: superjson,
         headers: () => ({ "x-locale": currentLocale(), "x-device-id": deviceId(), "x-client-id": clientId(), ...(pageBuild ? { [APP_BUILD_HEADER]: pageBuild } : {}) }),

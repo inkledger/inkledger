@@ -42,7 +42,8 @@ export const liveEvents = {
   serverNow: () => Date.now() + offset,
   /** Opens the stream; `on` gets each event's name and data. Returns the closer. */
   open(on: (type: LiveEventType, data: unknown) => void): () => void {
-    if (typeof EventSource === "undefined") {
+    // No server behind the static demo: no stream to open.
+    if (typeof EventSource === "undefined" || import.meta.env.VITE_DEMO) {
       set("offline");
       return () => undefined;
     }
