@@ -210,6 +210,9 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}:latest
+          # A tag's image: its GitHub Release exists, so the apps may be sent to it (/api/version).
+          build-args: |
+            INKLEDGER_RELEASED=1
           cache-from: type=gha
           cache-to: type=gha,mode=max
       # The AI runner, from the same build stage (docs/self-hosting.md, "AI runner").

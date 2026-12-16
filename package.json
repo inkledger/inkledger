@@ -5,6 +5,12 @@
   "version": "0.3.0",
   "type": "module",
   "packageManager": "pnpm@11.2.2",
+  "inkledger": {
+    "minClient": {
+      "desktop": "0.3.0",
+      "android": "0.3.0"
+    }
+  },
   "engines": {
     "node": ">=24"
   },

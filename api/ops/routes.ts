@@ -65,7 +65,8 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
   app.get("/api/ready", async (c) => {
     const r = await readiness();
     c.header("Cache-Control", "no-store");
-    return c.json(r, r.status === "ok" ? 200 : 503);
+    // The role tells the replicas of a cluster apart (docs/self-hosting.md); kept out of /api/health.
+    return c.json({ ...r, role: env.role }, r.status === "ok" ? 200 : 503);
   });
 
   app.get("/api/metrics", async (c) => {

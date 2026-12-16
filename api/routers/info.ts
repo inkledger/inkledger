@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { readManifest } from "../downloads";
+import { serverVersion } from "../lib/version";
 import {
   addHosts,
   dnsHostInput,
@@ -27,6 +28,8 @@ export const infoRouter = createRouter({
     customHosts: (await getAccess()).customHosts,
     lanHosts: await extraHosts(),
     downloads: readManifest(),
+    /** This server's version (Settings → Devices shows it beside the apps'). */
+    version: serverVersion(),
   })),
 
   /**

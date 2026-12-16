@@ -34,5 +34,5 @@ export type LiveEventType = UserEvent["type"] | "hello";
 /** Every event a page listens to (EventSource needs each name). */
 export const LIVE_EVENTS: readonly LiveEventType[] = ["hello", "timers", "schedule", "bucket", "notes", "decisions", "chat", "analysis"];
 
-/** The first event of a stream. */
-export type Hello = { build: string | null; serverNow: number; resync: boolean };
+/** The first event of a stream. `version`: the server's (contracts/version.ts); a page that knew another one asks /api/version again. */
+export type Hello = { build: string | null; version: string; serverNow: number; resync: boolean };

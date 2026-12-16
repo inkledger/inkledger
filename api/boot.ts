@@ -73,6 +73,7 @@ import { registerScimRoutes } from "./scim/routes";
 import { purgeSsoStates } from "./sso/store";
 import { purgeChat } from "./chat/purge";
 import { runnerState } from "./ai/runner/client";
+import { serverVersion, versionInfo } from "./lib/version";
 
 // Connect and migrate before answering anything (Postgres; PGlite in tests).
 await initDb();
@@ -230,7 +231,14 @@ app.get("/api/health", async (c) => {
   if (!(await pingDb())) return c.json({ status: "error" }, 503);
   // The AI runner, when one is set up: down only delays issue planning paid with a key (never the server's health).
   const aiRunner = await runnerState();
-  return c.json(aiRunner === "off" ? { status: "ok" } : { status: "ok", aiRunner });
+  const version = serverVersion();
+  return c.json(aiRunner === "off" ? { status: "ok", version } : { status: "ok", version, aiRunner });
+});
+// Which app versions this server works with: the page's update gate and the desktop app's updater
+// read it before any sign-in. Never cached: a deployment changes it under the same URL.
+app.get("/api/version", (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json(versionInfo());
 });
 registerAttachmentRoutes(app);
 registerDownloadRoutes(app);

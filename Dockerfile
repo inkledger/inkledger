@@ -41,9 +41,12 @@ LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
       org.opencontainers.image.description="inkledger — your time, from every tracker" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
+# 1 only for an image CI builds from a release tag: the apps may then be sent to that release (api/lib/version.ts).
+ARG INKLEDGER_RELEASED=0
 ENV NODE_ENV=production \
     PORT=47823 \
-    MIGRATIONS_DIR=/app/drizzle
+    MIGRATIONS_DIR=/app/drizzle \
+    INKLEDGER_RELEASED=${INKLEDGER_RELEASED}
 # pg_dump / pg_restore: scheduled backups (Settings → Backup); restic and GNU tar: off-site copies
 # (a restic repository, the /app/data archive beside each dump).
 RUN apk add --no-cache tzdata postgresql17-client restic tar && mkdir -p /app/data /backups && chown node:node /app/data /backups

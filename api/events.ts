@@ -6,6 +6,7 @@ import type { Hello } from "@contracts/liveEvents";
 import { RUN, lastSeq, missedSince, subscribe, type Sent } from "./lib/userEvents";
 import { isShuttingDown } from "./lib/shutdown";
 import { serverBuild } from "./lib/appBuild";
+import { serverVersion } from "./lib/version";
 
 /** A comment line now and then keeps proxies (and the browser) from closing an idle stream. */
 const KEEPALIVE_MS = 25_000;
@@ -54,7 +55,7 @@ export function registerEventRoutes(app: Hono<{ Bindings: HttpBindings }>) {
           event: "hello",
           // Caught up from its own id: until the missed events arrive, that is where it is.
           id: lastId && missed ? lastId : `${RUN}:${lastSeq(userId)}`,
-          data: JSON.stringify({ build: serverBuild() ?? null, serverNow: Date.now(), resync: missed === null } satisfies Hello),
+          data: JSON.stringify({ build: serverBuild() ?? null, version: serverVersion(), serverNow: Date.now(), resync: missed === null } satisfies Hello),
         });
         const queued = new Set(queue.filter(s => !s.ephemeral).map(s => s.seq));
         queue.push(...(missed ?? []).filter(s => !queued.has(s.seq)));
