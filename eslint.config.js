@@ -54,7 +54,10 @@ export default defineConfig([
     // (the agent routes reach the whole appRouter through callerFor, so the chain can't be cut by a test either).
     files: ['api/agent/**/*.ts', 'api/work/**/*.ts', 'api/routers/work.ts', 'api/issues/agentCopy.ts'],
     rules: {
-      'no-restricted-imports': ['error', { patterns: [{ group: ['**/ai/**', '**/routers/ai*', '**/chat/ai'], message: 'Issue work and the agent API must not import the AI layer (api/ai/**, the ai routers, chat/ai): move what they share to api/work.' }] }],
+      // A dynamic import() of the same modules is caught too. The agent's `await import("../router")`
+      // (api/agent/writeRequests.ts) stays allowed on purpose: it is the tRPC caller, not the AI layer.
+      'no-restricted-syntax': ['error', { selector: 'ImportExpression[source.value=/\\/(ai|chat\\/ai)(\\/|\\.|$)/]', message: 'Issue work and the agent API must not import the AI layer, not even dynamically.' }],
+      'no-restricted-imports': ['error', { patterns: [{ group: ['**/ai/**', '**/routers/ai*', '**/chat/ai*'], message: 'Issue work and the agent API must not import the AI layer (api/ai/**, the ai routers, chat/ai): move what they share to api/work.' }] }],
     },
   },
   {
