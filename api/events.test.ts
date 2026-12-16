@@ -1,5 +1,8 @@
 import { jiraSignIn } from "./testing/signIn";
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, expectTypeOf, beforeAll, vi } from "vitest";
+import type { z } from "zod";
+import type { UserEvent } from "@contracts/liveEvents";
+import type { userEventSchema } from "./lib/userEvents";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -136,6 +139,11 @@ describe("GET /api/events", () => {
   });
 
   describe("with other replicas (ikl_events)", () => {
+    it("checks arriving events against exactly the events there are (schema and type, both ways)", () => {
+      expectTypeOf<z.infer<typeof userEventSchema>>().toEqualTypeOf<UserEvent>();
+      expectTypeOf<UserEvent>().toEqualTypeOf<z.infer<typeof userEventSchema>>();
+    });
+
     /** A stream that reads until a needle, or until it ends (then `ended`). */
     const open = async (lastId?: string) => {
       const res = await app.request("/api/events", { headers: { cookie, ...(lastId ? { "last-event-id": lastId } : {}) } });
