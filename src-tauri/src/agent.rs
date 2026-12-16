@@ -11,6 +11,7 @@
 //! The list of linked servers lives in a small JSON file in the app's data folder, found the
 //! same way by the window and by `inkledger mcp` (which runs without Tauri).
 
+use crate::presence;
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -1577,9 +1578,12 @@ fn remove_stale_activity(dir: &std::path::Path, wall: std::time::SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name();
+        // A session's events file (presence.rs) goes with it.
+        let name = name.to_string_lossy();
+        let name = name.strip_suffix(".ev").unwrap_or(&name);
         let old =
             e.metadata().ok().filter(std::fs::Metadata::is_file).and_then(|m| m.modified().ok()).and_then(|t| wall.duration_since(t).ok());
-        if valid_session(&name.to_string_lossy()) && old.is_some_and(|age| age > ACTIVITY_MAX_AGE) {
+        if valid_session(name) && old.is_some_and(|age| age > ACTIVITY_MAX_AGE) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -1633,9 +1637,16 @@ fn start_heartbeat() {
             if let Some(dir) = activity_dir() {
                 remove_stale_activity(&dir, std::time::SystemTime::now());
             }
+            // A sample every SAMPLE_SECS (docs/work/agent-activity.md), a heartbeat every TIMER_HEARTBEAT.
+            let every = (TIMER_HEARTBEAT.as_secs() / presence::SAMPLE_SECS).max(1);
+            let mut n: u64 = 0;
             loop {
-                std::thread::sleep(TIMER_HEARTBEAT);
-                rt.block_on(heartbeat_tick());
+                std::thread::sleep(Duration::from_secs(presence::SAMPLE_SECS));
+                sample_tick();
+                n += 1;
+                if n.is_multiple_of(every) {
+                    rt.block_on(heartbeat_tick());
+                }
             }
         });
         if let Err(e) = spawned {
@@ -1654,16 +1665,161 @@ async fn heartbeat_tick() {
     for (origin, batches) in active_sessions(&snapshot, dir.as_deref(), Instant::now(), std::time::SystemTime::now()) {
         let Some(key) = heartbeat_key(&origin) else { continue };
         let link = Link { origin: origin.clone(), name: String::new(), write: false, issues: false, timers: true };
+        // What was measured of the server's sessions (any of them, active or not) goes with its first batch.
+        let mut measured = Some(measured_for(&origin, &snapshot));
         for sessions in batches {
-            let body = json!({ "sessions": sessions });
+            let mut body = json!({ "sessions": sessions });
+            if let Some((activity, apps)) = measured.take() {
+                body["activity"] = activity;
+                if let Some(apps) = apps {
+                    body["apps"] = apps;
+                }
+            }
             match send_with(&link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(&body), HEARTBEAT_TIMEOUT).await {
                 Ok(v) => {
                     if let Some(stopped) = v.get("stopped").and_then(Value::as_array).filter(|s| !s.is_empty()) {
                         eprintln!("inkledger mcp: stopped, the work being done: {}", Value::Array(stopped.clone()));
                     }
+                    took_measured(&origin, &v, body.get("apps").is_some());
                 }
                 Err(e) => eprintln!("inkledger mcp: heartbeat to {origin}: {e}"),
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// My work vs. Claude's (docs/work/agent-activity.md, presence.rs): each active session sampled,
+// what was measured sent with the heartbeat, kept until the server took it. Only while the user
+// turned it on (the server says so at each heartbeat): until then nothing is measured.
+
+#[derive(Default)]
+struct Measuring {
+    sessions: std::collections::BTreeMap<String, presence::Session>,
+    /// Per server: whether its user measures, and the apps they count as testing.
+    on: std::collections::BTreeMap<String, (bool, Vec<String>)>,
+    apps: std::collections::BTreeMap<String, presence::Apps>,
+}
+
+static MEASURING: std::sync::LazyLock<Mutex<Measuring>> = std::sync::LazyLock::new(|| Mutex::new(Measuring::default()));
+
+/// This process, as the server tells its stretches apart from another one's of the same session.
+fn instance() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| random_hex(8))
+}
+
+/// The processes above this one, and whether they reach a windowed app (read once).
+fn session_chain() -> &'static (Vec<u32>, bool) {
+    static CHAIN: std::sync::OnceLock<(Vec<u32>, bool)> = std::sync::OnceLock::new();
+    CHAIN.get_or_init(|| {
+        let up = presence::ancestors();
+        let reached = up.iter().any(|p| presence::is_app(*p));
+        (up, reached)
+    })
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// One sample of every active session whose server measures.
+fn sample_tick() {
+    let snapshot = match TRACKED.lock() {
+        Ok(t) => t.clone(),
+        Err(_) => return,
+    };
+    let Ok(mut m) = MEASURING.lock() else { return };
+    let measuring: Vec<(String, Tracked)> = snapshot.into_iter().filter(|(_, t)| m.on.get(&t.origin).is_some_and(|o| o.0)).collect();
+    if measuring.is_empty() {
+        return;
+    }
+    // No idle time on this system: nothing is measured (the split would be a guess).
+    let Some(idle) = presence::idle_secs() else { return };
+    let front = presence::front_app();
+    let (up, reached) = session_chain();
+    let dir = activity_dir();
+    let (now, wall) = (Instant::now(), std::time::SystemTime::now());
+    let at = now_ms();
+    for (id, t) in measuring {
+        if !session_active(dir.as_deref(), &id, t.last_call, now, wall) {
+            // Quiet: its timer is the user's now; the next sample after it wakes counts nothing before.
+            if let Some(s) = m.sessions.get_mut(&id) {
+                s.tick(at, None);
+            }
+            continue;
+        }
+        let testing = m.on.get(&t.origin).map(|o| o.1.clone()).unwrap_or_default();
+        let s = m.sessions.entry(id.clone()).or_default();
+        if let Some(d) = dir.as_deref().filter(|_| valid_session(&id)) {
+            s.read_events(&d.join(format!("{id}.ev")));
+        }
+        let place = presence::front_of(front.as_ref(), up, *reached, &testing);
+        s.tick(at, presence::classify(s.phase(at), idle, place));
+        if let Some(a) = front.as_ref().filter(|_| idle < 120) {
+            m.apps.entry(t.origin.clone()).or_default().saw(&a.id, &a.name);
+        }
+    }
+}
+
+/// What to send a server: its sessions' segments, and the apps seen when that list changed.
+fn measured_for(origin: &str, tracked: &std::collections::BTreeMap<String, Tracked>) -> (Value, Option<Value>) {
+    let Ok(mut m) = MEASURING.lock() else { return (json!([]), None) };
+    let at = now_ms();
+    let mut activity = Vec::new();
+    for (id, t) in tracked {
+        if t.origin != origin {
+            continue;
+        }
+        let Some(s) = m.sessions.get_mut(id) else { continue };
+        let segs: Vec<Value> = s
+            .take_to_send(at)
+            .iter()
+            .take(400)
+            .map(|x| json!({ "seq": x.seq, "from": x.from, "to": x.to, "bucket": x.bucket.as_str() }))
+            .collect();
+        if !segs.is_empty() {
+            activity.push(json!({ "session": id, "instance": instance(), "segments": segs }));
+        }
+    }
+    let apps = m
+        .apps
+        .get(origin)
+        .filter(|a| a.changed)
+        .map(|a| Value::Array(a.list().into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect()));
+    (Value::Array(activity), apps)
+}
+
+/// The server's answer: whether its user measures, the testing apps, how far each session was taken.
+fn took_measured(origin: &str, answer: &Value, sent_apps: bool) {
+    let Ok(mut m) = MEASURING.lock() else { return };
+    if let Some(on) = answer.get("activityOn").and_then(Value::as_bool) {
+        let testing = answer
+            .get("testingApps")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+            .unwrap_or_default();
+        m.on.insert(origin.to_string(), (on, testing));
+        if !on {
+            // Turned off: what was measured and not sent goes.
+            m.sessions.clear();
+        }
+    }
+    for a in answer.get("acked").and_then(Value::as_array).into_iter().flatten() {
+        let (Some(id), Some(inst), Some(up)) =
+            (a.get("session").and_then(Value::as_str), a.get("instance").and_then(Value::as_str), a.get("upTo").and_then(Value::as_i64))
+        else {
+            continue;
+        };
+        if inst == instance() {
+            if let Some(s) = m.sessions.get_mut(id) {
+                s.acked(up);
+            }
+        }
+    }
+    if sent_apps && answer.get("activityOn").is_some() {
+        if let Some(a) = m.apps.get_mut(origin) {
+            a.changed = false;
         }
     }
 }

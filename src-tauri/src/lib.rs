@@ -20,6 +20,8 @@ mod i18n;
 mod idle;
 #[cfg(desktop)]
 mod lan;
+#[cfg(desktop)]
+mod presence;
 mod profiles;
 #[cfg(desktop)]
 mod shortcuts;
