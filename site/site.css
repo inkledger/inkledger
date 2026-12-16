@@ -1,0 +1,75 @@
+/* The site's look: the app's own tokens and type scale (src/index.css), applied to the static
+   pages' few element names. Only tokens: no colours or sizes of its own (scripts/check-design.mjs). */
+@import "../src/index.css";
+@source "./**/*.tsx";
+
+@layer components {
+  .site { @apply bg-background text-foreground font-sans text-body antialiased; }
+  .skip { @apply sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2; }
+  .site-row { @apply mx-auto w-full max-w-6xl px-5 sm:px-8; }
+  .site-row.narrow { @apply max-w-3xl; }
+
+  .site-header { @apply sticky top-0 z-40 border-b bg-background/90 backdrop-blur; }
+  .site-header .site-row { @apply flex min-h-16 flex-wrap items-center gap-x-6 gap-y-2 py-2; }
+  .brand { @apply flex items-center gap-2 font-display text-heading text-foreground no-underline; }
+  .site-header nav { @apply order-last flex w-full flex-wrap gap-x-5 gap-y-1 text-body-sm sm:order-none sm:w-auto sm:flex-1; }
+  .site-header nav a { @apply text-muted-foreground no-underline hover:text-foreground; }
+  .site-header nav a[aria-current="page"] { @apply text-foreground font-medium; }
+
+  .site main { @apply pb-20; }
+  .site main a { @apply text-primary-strong underline-offset-4 hover:underline; }
+  .site h1 { @apply mt-12 mb-4 font-display text-title sm:text-display; }
+  .site h2 { @apply mt-10 mb-3 font-display text-heading; }
+  .site h3 { @apply mt-8 mb-2 font-display text-body font-semibold; }
+  .site p, .site li { @apply text-body; }
+  .lead { @apply text-body text-muted-foreground max-w-prose; }
+  .overline { @apply mt-12 text-overline uppercase text-muted-foreground; }
+  .overline + h1 { @apply mt-2; }
+  .note { @apply mt-3 text-caption text-muted-foreground; }
+  .more { @apply mt-6; }
+
+  .button { @apply inline-flex h-10 items-center justify-center rounded-md border bg-card px-4 text-body-sm font-medium text-foreground no-underline! hover:bg-accent; }
+  .button.primary { @apply border-transparent bg-action text-action-foreground hover:bg-action/90; }
+  .button.quiet { @apply border-transparent bg-transparent text-muted-foreground hover:text-foreground; }
+  .button.small { @apply h-8 px-3; }
+  .cta { @apply mt-6 flex flex-wrap gap-3; }
+
+  .hero { @apply pb-6; }
+  .hero-shot { @apply mt-10 w-full rounded-xl border shadow-sm; }
+  .grid3 { @apply mt-6 grid gap-8 sm:grid-cols-3; }
+  .grid3 h2 { @apply mt-6; }
+  .shots { @apply mt-8 grid gap-6 sm:grid-cols-2; }
+  .shot img { @apply w-full rounded-lg border; }
+  .shot figcaption { @apply mt-2 text-caption text-muted-foreground; }
+  .band { @apply mt-16 rounded-xl border bg-card py-8; }
+  .band h2 { @apply mt-0; }
+
+  .cards { @apply mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3; }
+  .card { @apply rounded-lg border bg-card p-5; }
+  .card h2 { @apply mt-0 mb-2 text-body font-semibold font-sans; }
+  .card p { @apply text-body-sm text-muted-foreground; }
+  .checks { @apply space-y-3; }
+  .list { @apply mt-6 space-y-5; }
+  .list p { @apply text-body-sm text-muted-foreground; }
+
+  .site main ul { @apply list-disc pl-6 space-y-1; }
+  .site main ol { @apply list-decimal pl-6 space-y-1; }
+  .site main ul.list, .site main ul.checks { @apply list-none pl-0; }
+
+  .doc { @apply mt-6 [overflow-wrap:anywhere]; }
+  .doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc .doc-table, .doc .doc-panel { @apply my-4; }
+  .doc code { @apply rounded-sm bg-muted px-1 text-body-sm; }
+  .doc pre { @apply overflow-x-auto rounded-lg border bg-muted p-4; }
+  .doc pre code { @apply bg-transparent p-0; }
+  .doc blockquote, .doc .doc-panel { @apply border-l-2 pl-4 text-muted-foreground; }
+  .doc .doc-table { @apply overflow-x-auto rounded-lg border; }
+  .doc table { @apply w-full border-collapse text-body-sm; }
+  .doc th, .doc td { @apply border-b px-3 py-2 text-left align-top; }
+  .doc th { @apply bg-muted font-semibold; }
+  .doc img { @apply max-w-full rounded-lg border; }
+  .doc hr { @apply my-8; }
+
+  .site-footer { @apply border-t py-8 text-body-sm text-muted-foreground; }
+  .site-footer .site-row { @apply space-y-2; }
+  .site-footer a { @apply text-muted-foreground underline underline-offset-4 hover:text-foreground; }
+}

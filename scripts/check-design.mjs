@@ -68,8 +68,19 @@ const registered = new Set(
 const COLOUR_CLASS =
   /\b(?:bg|text|border|ring|fill|stroke|from|to|via|divide|outline|decoration|caret|accent)-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)(?![a-z0-9-])/g;
 
+// The public site (site/) follows the same rules: its pages and its stylesheet's @apply lines.
+const SITE = new URL("../site", import.meta.url).pathname;
+function* walkSite(dir) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (name === ".gen") continue;
+    if (statSync(p).isDirectory()) yield* walkSite(p);
+    else if (/\.(tsx|css)$/.test(p)) yield p;
+  }
+}
+
 let problems = 0;
-for (const file of walk(ROOT)) {
+for (const file of [...walk(ROOT), ...walkSite(SITE)]) {
   const lines = readFileSync(file, "utf8").split("\n");
   lines.forEach((line, i) => {
     if (line.includes("design-ok")) return; // explicit, reviewed exception

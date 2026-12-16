@@ -21,6 +21,8 @@
     "dev:build": "pnpm build && SERVE_BUILD=1 tsx api/boot.ts",
     "dev:ai-runner": "node scripts/dev-ai-runner.mjs",
     "build": "vite build && vite build --config vite.ssr.config.ts && node scripts/precompress.mjs && esbuild api/boot.ts api/cli.ts --platform=node --bundle --format=esm --packages=external --outdir=dist --banner:js=\"import { createRequire } from 'module';const require = createRequire(import.meta.url);\" && esbuild api/ai-runner.ts --platform=node --bundle --format=esm --outfile=dist/ai-runner.js --log-level=warning --banner:js=\"import { createRequire } from 'module';const require = createRequire(import.meta.url);\"",
+    "pages:build": "pnpm build && node --import tsx scripts/demo-record.mjs && pnpm pages:site",
+    "pages:site": "vite build -c vite.demo.config.ts && tsx site/build.tsx && vite build -c vite.site.config.ts && node scripts/pages-privacy.mjs",
     "lint": "eslint . && node scripts/check-design.mjs && node scripts/check-test-waits.mjs",
     "preview": "PORT=${PORT:-4173} pnpm dev:build",
     "start": "NODE_ENV=production node dist/boot.js",
