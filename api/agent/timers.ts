@@ -268,7 +268,7 @@ export async function workDone(userId: number, connectionId: number, issueKey: s
 
 /**
  * Stops the agent's timer on the issue when its work is done (workDone since the earliest tracking
- * of it): every session lets it go, Log time is asked (from the last activity, when orphaned).
+ * of it): every session lets it go, Log time is asked up to now, as the user's own stop would.
  * Only a timer an agent owns; never the user's own. True when it stopped.
  */
 export async function autoStop(userId: number, connectionId: number, issueKey: string, now = new Date()): Promise<boolean> {
@@ -277,13 +277,11 @@ export async function autoStop(userId: number, connectionId: number, issueKey: s
   if (rows.length === 0) return false;
   const since = new Date(Math.min(...rows.map((r) => r.startedAt.getTime())));
   if (!(await workDone(userId, connectionId, issueKey, since))) return false;
-  const lastSeen = new Date(Math.max(...rows.map((r) => r.lastSeen.getTime())));
   const stopped = await act(userId, undefined, async (tx, decided) => {
     const t = await rowOf(tx, userId, connectionId, issueKey);
     await tx.delete(agentTracking).where(and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey)));
     if (!t || t.state !== "running" || !isAgentDevice(t.ownerDevice)) return { stopped: false, epoch: await epochOf(tx, userId) };
-    const live = !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
-    const r = await stopIn(tx, t, now, whoAgent(userId, t.ownerDevice ?? "", t.ownerLabel), decided, live ? undefined : lastSeen);
+    const r = await stopIn(tx, t, now, whoAgent(userId, t.ownerDevice ?? "", t.ownerLabel), decided);
     return { stopped: true, epoch: r.epoch };
   });
   if (stopped.stopped) {

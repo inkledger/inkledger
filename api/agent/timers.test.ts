@@ -237,7 +237,7 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
 
   beforeAll(async () => {
     bob = await signedIn("bob@x.it");
-    for (const k of ["PRJ-21", "PRJ-22", "PRJ-23", "PRJ-24", "PRJ-25", "PRJ-26", "PRJ-27", "PRJ-28"]) await issue(bob.userId, bob.conn, k);
+    for (const k of ["PRJ-21", "PRJ-22", "PRJ-23", "PRJ-24", "PRJ-25", "PRJ-26", "PRJ-27", "PRJ-28", "PRJ-29"]) await issue(bob.userId, bob.conn, k);
     await issue(bob.userId, bob.conn, "TRK-21", { summary: "Moved by an agent" });
     key = (await bob.caller.agentKeys.create({ label: "inkledger app · http://localhost:3001", scopes: ["read", "work:write", "issues:write", "timer:write"] })).key;
   });
@@ -260,7 +260,7 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     await bob.caller.todos.stopWork();
   });
 
-  it("the user's stop of an orphaned agent timer proposes the sessions' last activity as its end", async () => {
+  it("the user's stop of an orphaned agent timer ends now with all its time, as any stop", async () => {
     expect((await tracked("PRJ-22", A)).status).toBe("started");
     expect((await track({ issueKey: "PRJ-22", session: B })).status).toBe("following");
     const now = Date.now();
@@ -270,10 +270,28 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     await q("UPDATE agent_tracking SET last_seen = ? WHERE user_id = ? AND session_id = ?", now - 20 * 60_000, bob.userId, B);
     expect((await timer("PRJ-22"))?.orphaned).toBe(true);
     const r = await bob.caller.timers.stop({ issueKey: "PRJ-22" });
-    expect(Math.abs((r.stoppedAt?.getTime() ?? 0) - (now - 20 * 60_000))).toBeLessThan(60_000);
-    expect(Math.abs(r.seconds - 40 * 60)).toBeLessThanOrEqual(60);
+    expect(Math.abs((r.stoppedAt?.getTime() ?? 0) - Date.now())).toBeLessThan(60_000);
+    expect(Math.abs(r.seconds - 60 * 60)).toBeLessThanOrEqual(60);
     const asked = await logAsked("PRJ-22");
-    expect(Math.abs(new Date(asked?.end ?? 0).getTime() - (now - 20 * 60_000))).toBeLessThan(60_000);
+    expect(Math.abs(new Date(asked?.end ?? 0).getTime() - Date.now())).toBeLessThan(60_000);
+    expect(Math.abs((asked?.seconds ?? 0) - 60 * 60)).toBeLessThanOrEqual(60);
+  });
+
+  it("the auto-stop of an orphaned agent timer asks to log all its time up to now, as the user's stop", async () => {
+    expect((await tracked("PRJ-29", A)).status).toBe("started");
+    const now = Date.now();
+    // An hour running; the session went quiet 40 minutes ago (as a stale session id would): the lease ran out.
+    await q("UPDATE timers SET started_at = ?, lease_until = ? WHERE user_id = ? AND issue_key = 'PRJ-29'", now - 3_600_000, now - 1000, bob.userId);
+    await q("UPDATE agent_tracking SET last_seen = ? WHERE user_id = ? AND issue_key = 'PRJ-29'", now - 40 * 60_000, bob.userId);
+    expect((await timer("PRJ-29"))?.orphaned).toBe(true);
+    await bob.caller.work.savePlan({ issueKey: "PRJ-29", text: "# Plan\nFix it" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-29'", bob.userId);
+    const res = await post("/work/resolution", key, { issueKey: "PRJ-29", commits: [{ hash: "abcdef2", repo: "api", date: "2026-12-16", subject: "fix" }] });
+    expect(res.status).toBe(200);
+    expect((await timer("PRJ-29"))?.state).toBe("paused");
+    const asked = await logAsked("PRJ-29");
+    expect(Math.abs(new Date(asked?.end ?? 0).getTime() - Date.now())).toBeLessThan(60_000);
+    expect(Math.abs((asked?.seconds ?? 0) - 60 * 60)).toBeLessThanOrEqual(60);
   });
 
   it("a live agent timer stopped by the user ends now, whatever the sessions' last activity", async () => {

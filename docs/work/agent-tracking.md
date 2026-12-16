@@ -31,7 +31,8 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
       REST /api/agent/v1/timers*, auto-stop (approve/reject hook, resolution route, heartbeat, 5-min sweep)
       Closure (2026-12-15): agent_tracking rows follow the timer (move, discard, log, a switch's drop, purgeTimerOps;
       renameTracking exported for the tracker's key rename, still to call from api/sync/issues.ts moveDependents),
-      the user's stop of an orphaned agent timer proposes the sessions' lastSeen as the end, tests for keepTodo,
+      every stop of a running agent timer (the user's, auto-stop, release) ends now with all its time, as the user's own stop:
+      an orphan left on unattended (session closed, overnight) is corrected at Log time by the user (over 24 h the dialog says too long), tests for keepTodo,
       the unlinked TODO pausing the agent's timer, track on an issue already done, auto-stop error after approval
 - [x] 2 MCP/CLI: start_tracking/stop_tracking/tracking_status, heartbeat thread, activity file, timer status CLI
 - [x] 3 Hooks in the inkledger plugin (SessionStart context, activity touch): studio/claude-plugins (gitignored) plugin 1.3.0,
@@ -67,8 +68,8 @@ version gate (tray timers + widget need the app at 0.3.0).
 | rebase on ff71ab28: check, lint, cargo test (117)/clippy/fmt, vitest api/agent timers gdpr audit queries parity contracts src | all | green |
 | pnpm test (on fe3aae62 base, same code) | 456 files / 5646 tests | green |
 | e2e agent-tracking, timer-stack, widget, same-key, agent-keys, decisions, issue-work + build + smoke | targeted | green |
-| vitest api/agent/timers.test.ts (closure) | keepTodo + unlinked TODO pauses the agent, orphan stop ends at lastSeen (live: now), rows follow move/merge/discard/log/switch drop/purge, renameTracking, track on an issue already done never stops, auto-stop error leaves the approved request done | 18 passed |
-| mutations: renameTracking in move, forgetTracking (discard, log, switch drop), purge, lastSeen in stop, keepTodo, agent exemption, afterIssueChange try/catch, merge delete, resolution since | timers.test | each failed as expected, restored |
+| vitest api/agent/timers.test.ts (closure) | keepTodo + unlinked TODO pauses the agent, orphan stop and auto-stop end now with all the time, rows follow move/merge/discard/log/switch drop/purge, renameTracking, track on an issue already done never stops, auto-stop error leaves the approved request done | 18 passed |
+| mutations: renameTracking in move, forgetTracking (discard, log, switch drop), purge, lastSeen cut back in auto-stop (2026-12-16), keepTodo, agent exemption, afterIssueChange try/catch, merge delete, resolution since | timers.test | each failed as expected, restored |
 | mutations M2-M5 rerun alone on the clean file (discard, log, switch drop, purge) | timers.test | each failed at its own assertion, file restored from a saved copy |
 | vitest api/agent api/routers/timers* todo* api/queries/timerRuns api/decisions; pnpm check; pnpm lint | neighbours | 137 passed; green; green |
 | vitest of every claimTimerSeconds / Log time consumer (worklogs, timeWrites, jira-gate, decisions, sync, idor, …) | 17 files | 898 passed |

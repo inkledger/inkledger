@@ -202,12 +202,6 @@ export async function dropStaleTracking(db: Db | Tx, userId?: number) {
       and not exists (select 1 from timers t where t.user_id = a.user_id and t.connection_id = a.connection_id and t.issue_key = a.issue_key)`);
 }
 
-/** When the sessions following a timer were last active: the latest of their rows, none when no session follows it. */
-async function lastSeenOf(db: Db | Tx, ref: TimerRef): Promise<Date | undefined> {
-  const rows = await db.select({ lastSeen: agentTracking.lastSeen }).from(agentTracking).where(trackingOf(ref));
-  return rows.length > 0 ? new Date(Math.max(...rows.map((r) => r.lastSeen.getTime()))) : undefined;
-}
-
 /** Less than this left on a stopped timer once logged is rounding (whole minutes), never kept. */
 const MIN_LEFT_SECONDS = 60;
 
@@ -571,15 +565,13 @@ export async function startTimerIn(
 
 /**
  * Stops a timer inside the user's lock (its checks done by the caller): paused,
- * and every page of the user asked to log it until one does. `end`: where its
- * time ends when not now (a coding agent's timer orphaned since its session
- * went quiet: the log proposes the session's last activity, the user decides).
+ * and every page of the user asked to log it until one does. A running timer
+ * ends now with all its time, whoever stops it (a coding agent's orphaned one
+ * too: the user sets another end at Log time when it ran on unattended).
  */
-export async function stopIn(tx: Tx, t: Timer, now: Date, w: Who, decided: Decided, end?: Date) {
-  const elapsed = elapsedSeconds(t, now);
-  const cut = t.state === "running" && end && end.getTime() < now.getTime() ? Math.max(0, elapsed - Math.floor((now.getTime() - end.getTime()) / 1000)) : elapsed;
+export async function stopIn(tx: Tx, t: Timer, now: Date, w: Who, decided: Decided) {
   // Already paused: its time ended at the pause, not now.
-  const { end: stoppedAt, seconds } = stopSpan(t.state === "running" ? (end && end.getTime() < now.getTime() ? end : now) : (t.pausedAt ?? t.updatedAt), cut);
+  const { end: stoppedAt, seconds } = stopSpan(t.state === "running" ? now : (t.pausedAt ?? t.updatedAt), elapsedSeconds(t, now));
   const epoch = t.state === "running" ? await pauseTimer(tx, t, now) : t.epoch;
   const paused = await rowOf(tx, t.userId, t.connectionId, t.issueKey);
   const d = paused ? await openTimerLogIn(tx, paused, { end: stoppedAt, seconds }, { client: w.client, label: w.label }) : null;
@@ -749,10 +741,7 @@ export const timersRouter = createRouter({
     return onTimer(ctx, input, async (tx, t, { now, w, decided }) => {
       if (!t) return { found: false as const, seconds: 0, note: "", stoppedAt: null, epoch: await epochOf(tx, ctx.user.id) };
       if (t.state === "running") mayAct(t, w, now, input);
-      // A coding agent's timer orphaned (its session went quiet): its log proposes the sessions'
-      // last activity as the end, never before this run began (the user decides at Log time).
-      const seen = t.state === "running" && isAgentDevice(t.ownerDevice) && !leaseLive(t, now) ? await lastSeenOf(tx, refOf(t)) : undefined;
-      const r = await stopIn(tx, t, now, w, decided, seen && new Date(Math.max(seen.getTime(), t.startedAt.getTime())));
+      const r = await stopIn(tx, t, now, w, decided);
       return { found: true as const, seconds: r.seconds, note: r.note, stoppedAt: r.stoppedAt, epoch: r.epoch, decision: r.decision };
     });
   }),
