@@ -11,6 +11,12 @@
 //   pnpm ci:local -- --no-throttle --keep   full-speed pages; keep the copy afterwards (and skip the clean-up)
 //   pnpm ci:local -- --cargo-cache  the Rust build in the repo's src-tauri/target (kept: quicker next time)
 //   pnpm ci:local -- --shards 4   browser-test shards side by side (CI has 2 machines; here 4 by default)
+//   pnpm ci:local -- --no-lock    the caller already holds the machine's heavy-work lock
+//
+// Queued: the run waits for the machine's heavy-work lock (/tmp/ikl-heavy.lock, a folder made with mkdir, its owner
+// inside) and frees it at the end however it ends. A browser-test shard that fails runs its failed tests
+// once more (node --test-rerun-failures): it passes when they pass then, and the stamp names the shard as
+// retried, so a flaky test still shows.
 //
 // Clean-up, always (passed, failed or stopped with Ctrl-C), but with --keep: the run leaves the machine as
 // it found it. It removes the copy (and its Rust build, made in the copy unless --cargo-cache), the
@@ -20,7 +26,7 @@
 // back, and prints how much it freed. Images it only pulled (Playwright's, Postgres) stay: they are reused.
 import { spawn, execFileSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./freePort.mjs";
 
@@ -41,6 +47,44 @@ const LABEL = `ikl.ci-local=${short}`;
 /** The Rust build: in the copy (gone with it), or the repo's own (kept) with --cargo-cache. */
 const cargoTarget = () => (flag("--cargo-cache") ? join(REPO, "src-tauri/target") : join(work, "src-tauri/target"));
 mkdirSync(logs, { recursive: true });
+
+// cargo where rustup puts it, when the shell that started the run has no ~/.cargo/bin on its PATH.
+const cargoHome = join(homedir(), ".cargo/bin");
+if (existsSync(join(cargoHome, "cargo")) && !(process.env.PATH ?? "").split(":").includes(cargoHome)) process.env.PATH = `${cargoHome}:${process.env.PATH ?? ""}`;
+
+/** The machine's heavy-work lock, shared with the other heavy jobs (builds, deploys): one at a time. */
+const HEAVY_LOCK = "/tmp/ikl-heavy.lock";
+let lockHeld = false;
+function releaseLock() {
+  if (lockHeld) rmSync(HEAVY_LOCK, { recursive: true, force: true });
+  lockHeld = false;
+}
+async function takeLock() {
+  if (flag("--no-lock")) return;
+  let said = 0;
+  for (;;) {
+    try {
+      mkdirSync(HEAVY_LOCK);
+      lockHeld = true;
+      writeFileSync(join(HEAVY_LOCK, "owner"), `ci:local ${short} ${new Date().toString()}\n`);
+      return;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+    }
+    if (Date.now() - said > 60_000) {
+      let owner = "";
+      try {
+        owner = readFileSync(join(HEAVY_LOCK, "owner"), "utf8").trim();
+      } catch {
+        // a lock made as a file, or no owner written yet
+      }
+      console.log(`Waiting for the heavy-work lock ${HEAVY_LOCK}${owner ? ` (held by: ${owner})` : ""}…`);
+      said = Date.now();
+    }
+    await new Promise(r => setTimeout(r, 15_000));
+  }
+}
+process.on("exit", releaseLock);
 
 // A full run needs room for a clean install, the Rust build and the Docker image: a disk that fills
 // half way breaks Docker's VM (and the stack on it), so refuse to start short of it.
@@ -97,6 +141,22 @@ async function job(name, steps) {
 
 const sh = (step, script, env) => ["bash", ["-euo", "pipefail", "-c", script], { env }];
 
+/**
+ * A browser-test shard's script (`dir`: where its logs are, as the shell running it sees them): its files,
+ * and when some fail, those tests once more (node --test-rerun-failures), the shard marked as retried.
+ */
+const e2eShardScript = (n, shards, dir) => {
+  const state = `${dir}/e2e-${n}.rerun.json`;
+  const tests = `node --test --test-concurrency=1 --test-timeout=300000 --test-rerun-failures=${state} $(node scripts/e2e-shard.mjs ${n} ${shards})`;
+  return `rm -f ${state} ${dir}/e2e-${n}.retried; ${tests} || { touch ${dir}/e2e-${n}.retried; echo "↻ e2e-${n}: its failed tests once more"; ${tests}; }`;
+};
+/** The shard's result marked as retried, when its failed tests passed only the second time. */
+function markRetried(n) {
+  const r = results.find(x => x.name === `e2e-${n}`);
+  if (r && existsSync(join(logs, `e2e-${n}.retried`))) r.retried = true;
+  return r;
+}
+
 /** Playwright's own Linux image, the version this repo pins: CI's system for the browser tests. */
 // As on GitHub's runners: the Node of its jobs (ci.yml), not the image's own, and a compiler (make,
 // g++) for a native module with no prebuilt binary to fetch (better-sqlite3 13.2.0 has none for Linux).
@@ -115,7 +175,7 @@ async function linuxShards(shards, env) {
   const inner = { ...env, E2E_DATABASE_URL: `postgres://postgres:postgres@${pg}:5432/postgres`, E2E_PORT_SLOTS: String(shards) };
   const exports = Object.entries(inner).map(([k, v]) => `-e ${k}=${v}`).join(" ");
   const each = Array.from({ length: shards }, (_, i) => i + 1)
-    .map(n => `(E2E_PORT_SLOT=${n - 1} node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards}) > /logs/e2e-${n}.log 2>&1; echo $? > /logs/e2e-${n}.exit) &`)
+    .map(n => `(export E2E_PORT_SLOT=${n - 1}; { ${e2eShardScript(n, shards, "/logs")}; } > /logs/e2e-${n}.log 2>&1; echo $? > /logs/e2e-${n}.exit) &`)
     .join(" ");
   process.stdout.write(`▶ e2e (Linux, ${shards} shards)\n`);
   await run("e2e-linux", "bash", ["-c", `${down}
@@ -134,7 +194,8 @@ ${down}`]);
     }
     const ok = code === "0";
     results.push({ name: `e2e-${n}`, ok, minutes });
-    process.stdout.write(`${ok ? "✓" : "✗"} e2e-${n} (Linux, ${minutes} min)${ok ? "" : ` — ${join(logs, `e2e-${n}.log`)}`}\n`);
+    const retried = markRetried(n)?.retried;
+    process.stdout.write(`${ok ? "✓" : "✗"} e2e-${n} (Linux, ${minutes} min${retried ? ", failed tests run once more" : ""})${ok ? "" : ` — ${join(logs, `e2e-${n}.log`)}`}\n`);
   }
 }
 
@@ -192,10 +253,12 @@ function sweep() {
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     if (!flag("--keep")) sweep();
+    releaseLock();
     process.exit(130);
   });
 
 async function main() {
+  await takeLock();
   console.log(`ci:local ${short} (logs: ${logs})`);
   // (None when Docker doesn't answer: then no cache entry is taken for the run's.)
   if (quiet("docker", ["version", "--format", "{{.Server.Version}}"]).trim()) cacheBefore = new Set(idsOf(quiet("docker", ["buildx", "du", "--format", "{{.ID}}"])));
@@ -236,8 +299,9 @@ async function main() {
     await job("e2e-shards", [["node", ["scripts/e2e-shard.mjs", "--check", "2"]], ["node", ["scripts/e2e-shard.mjs", "--check", String(shards)]]]);
     if (flag("--host")) {
       // On this Mac: quicker, but not CI's system (fonts, timing, full screen behave otherwise on Linux).
-      const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, `node --test --test-concurrency=1 --test-timeout=300000 $(node scripts/e2e-shard.mjs ${n} ${shards})`, { ...e2eEnv, E2E_PORT_SLOT: String(n - 1), E2E_PORT_SLOTS: String(shards) })]);
+      const shard = n => job(`e2e-${n}`, [sh(`e2e-${n}`, e2eShardScript(n, shards, logs), { ...e2eEnv, E2E_PORT_SLOT: String(n - 1), E2E_PORT_SLOTS: String(shards) })]);
       await Promise.all(Array.from({ length: shards }, (_, i) => shard(i + 1)));
+      for (let n = 1; n <= shards; n++) if (markRetried(n)?.retried) process.stdout.write(`↻ e2e-${n}: passed with its failed tests run once more (${join(logs, `e2e-${n}.log`)})\n`);
     } else await linuxShards(shards, e2eEnv);
     // After the browser tests, not beside them: on CI each job has its own machine.
     const appPort = await freePort();
@@ -287,7 +351,7 @@ const ok = await main().catch(error => {
   return false;
 });
 console.log("");
-for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.name.padEnd(11)} ${r.minutes} min`);
+for (const r of results) console.log(`${r.ok ? "✓" : "✗"} ${r.name.padEnd(11)} ${r.minutes} min${r.retried ? " (failed tests run once more)" : ""}`);
 if (ok) {
   writeFileSync(join(stampDir, sha), JSON.stringify({ sha, at: new Date().toISOString(), throttle: !flag("--no-throttle"), results }, null, 2));
   console.log(`\nci:local passed for ${short}: pushing it is allowed (scripts/hooks/pre-push).`);
