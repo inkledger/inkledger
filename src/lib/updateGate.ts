@@ -39,8 +39,11 @@ export const serverHello = createStore<{ version: string | null; build: string |
 
 /** How a shell gets the server's version. */
 export type UpdateWay =
-  /** The app updates itself (UPDATE_SINCE and later, desktop). */
-  | { kind: "updater" }
+  /**
+   * The app updates itself (UPDATE_SINCE and later, desktop). `fallback`: the installer's link, offered
+   * when the app can't check (a sign-in proxy in front of the server answers the app, not the page).
+   */
+  | { kind: "updater"; fallback: string | null }
   /** The installer of the release, downloaded by hand: an app too old for the updater, Android. */
   | { kind: "link"; url: string; android: boolean }
   /** No way from here (Linux, iOS, a server without a release). */
@@ -61,37 +64,65 @@ export function shellOf(native: Pick<NativeInfo, "platform" | "version"> | null 
 
 export function wayOf(native: Pick<NativeInfo, "platform" | "version">, info: VersionInfo): UpdateWay {
   if (!info.released) return { kind: "none" };
-  if ((native.platform === "macos" || native.platform === "windows") && versionAtLeast(native.version, UPDATE_SINCE)) return { kind: "updater" };
   const url = bootstrapUrl(native.platform, info.version);
+  if ((native.platform === "macos" || native.platform === "windows") && versionAtLeast(native.version, UPDATE_SINCE)) return { kind: "updater", fallback: url };
   return url ? { kind: "link", url, android: native.platform === "android" } : { kind: "none" };
 }
 
-export function gateOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version"> | null | undefined, build: string | null): UpdateGate {
-  if (!info) return { kind: "none" };
+/**
+ * Every bar or block that applies, the one that matters most first: a block alone (nothing else is
+ * drawn), else the update offered, then a page build to reload, then a server behind its app.
+ */
+export function gatesOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version"> | null | undefined, build: string | null): UpdateGate[] {
+  if (!info) return [];
   const shell = shellOf(native);
   const verdict = shell ? clientVerdict(shell, info) : "ok";
-  if (verdict === "blocked" && shell && native) return { kind: "blocked", info, client: shell.version, platform: shell.platform, way: wayOf(native, info) };
-  if (info.build && build && info.build !== build) return { kind: "reload", info };
-  // Behind a server with no release (a canary, a local build): nothing to update to, nothing said.
-  if (verdict === "behind" && shell && native && info.released) return { kind: "behind", info, client: shell.version, platform: shell.platform, way: wayOf(native, info) };
-  if (verdict === "newer" && shell) return { kind: "newer", info, client: shell.version };
-  return { kind: "none" };
+  const gates: UpdateGate[] = [];
+  if (shell && native && (verdict === "blocked" || verdict === "behind")) {
+    const way = wayOf(native, info);
+    // Blocked only with a way out: a platform with no release file (Linux) is told, never locked.
+    if (verdict === "blocked" && way.kind !== "none") return [{ kind: "blocked", info, client: shell.version, platform: shell.platform, way }];
+    // Behind a server with no release (a canary, a local build): nothing to update to, nothing said.
+    if (info.released) gates.push({ kind: "behind", info, client: shell.version, platform: shell.platform, way });
+  }
+  if (info.build && build && info.build !== build) gates.push({ kind: "reload", info });
+  if (verdict === "newer" && shell) gates.push({ kind: "newer", info, client: shell.version });
+  return gates;
 }
 
-/** What a dismissed bar is remembered by: it comes back for the next version (or build). */
-export function dismissKey(gate: UpdateGate): string | null {
+export function gateOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version"> | null | undefined, build: string | null): UpdateGate {
+  return gatesOf(info, native, build)[0] ?? { kind: "none" };
+}
+
+type BarKind = "behind" | "newer" | "reload";
+
+/** What a dismissed bar is remembered by, per kind of bar: it comes back for the next version (or build). */
+export function dismissKey(gate: UpdateGate): { bar: BarKind; key: string } | null {
   switch (gate.kind) {
     case "behind":
     case "newer":
-      return `${gate.kind}:${gate.info.version}`;
+      return { bar: gate.kind, key: gate.info.version };
     case "reload":
-      return `reload:${gate.info.build ?? ""}`;
+      return { bar: "reload", key: gate.info.build ?? "" };
     default:
       return null;
   }
 }
 
-const dismissed = deviceSetting<string | null>("ikl-update-dismissed", raw => raw, v => v);
+const dismissals: Record<BarKind, ReturnType<typeof deviceSetting<string | null>>> = {
+  behind: deviceSetting<string | null>("ikl-update-dismissed-behind", raw => raw, v => v),
+  newer: deviceSetting<string | null>("ikl-update-dismissed-newer", raw => raw, v => v),
+  reload: deviceSetting<string | null>("ikl-update-dismissed-reload", raw => raw, v => v),
+};
+
+/** The first gate not dismissed (a block never is). */
+export function shownGate(gates: UpdateGate[], seen: Record<BarKind, string | null>): UpdateGate {
+  return gates.find(gate => {
+    const d = dismissKey(gate);
+    return d === null || seen[d.bar] !== d.key;
+  }) ?? { kind: "none" };
+}
+
 
 async function readVersion(): Promise<VersionInfo | null> {
   try {
@@ -104,8 +135,11 @@ async function readVersion(): Promise<VersionInfo | null> {
   }
 }
 
-/** The page's gate: what the server and this shell say, and the bar's dismissal. */
-export function useUpdateGate(): { gate: UpdateGate; dismissed: boolean; dismiss: () => void } {
+/** While blocked, /api/version is asked again this often (and on focus): a server rolled back or a new minimum frees the app. */
+export const BLOCKED_RECHECK_MS = 60_000;
+
+/** The page's gate: what the server and this shell say, the bar shown (dismissals per kind), and a recheck. */
+export function useUpdateGate(): { gate: UpdateGate; dismiss: () => void; recheck: () => void } {
   const version = useQuery({ queryKey: ["server-version"], queryFn: readVersion, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
   const native = useQuery({
     queryKey: ["native-shell"],
@@ -125,11 +159,28 @@ export function useUpdateGate(): { gate: UpdateGate; dismissed: boolean; dismiss
     // An older server's hello names no version: only its build is compared.
     if (hello && info && ((hello.version !== null && hello.version !== info.version) || hello.build !== info.build)) void refetch();
   }, [hello, info, refetch]);
-  const gate = gateOf(info, native.data, pageBuild);
-  const key = dismissKey(gate);
-  const seen = dismissed.use();
-  const dismiss = useCallback(() => dismissed.set(key), [key]);
-  return { gate, dismissed: key !== null && seen === key, dismiss };
+  const seen = { behind: dismissals.behind.use(), newer: dismissals.newer.use(), reload: dismissals.reload.use() };
+  const gate = shownGate(gatesOf(info, native.data, pageBuild), seen);
+  const d = dismissKey(gate);
+  const bar = d?.bar;
+  const key = d?.key;
+  const dismiss = useCallback(() => {
+    if (bar && key !== undefined) dismissals[bar].set(key);
+  }, [bar, key]);
+  const recheck = useCallback(() => void refetch(), [refetch]);
+  return { gate, dismiss, recheck };
+}
+
+/** While mounted (the block on screen): /api/version again every BLOCKED_RECHECK_MS and when the window comes back. */
+export function useRecheckWhileBlocked(recheck: () => void): void {
+  useEffect(() => {
+    const timer = setInterval(recheck, BLOCKED_RECHECK_MS);
+    window.addEventListener("focus", recheck);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", recheck);
+    };
+  }, [recheck]);
 }
 
 export type UpdateRun =

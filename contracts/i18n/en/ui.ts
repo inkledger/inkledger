@@ -305,6 +305,8 @@ export const ui = {
     chipRequired: "Update required",
     chipAvailable: "Update available",
     changeServer: "Change server",
+    checkAgain: "Check again",
+    downloadInstaller: "Download the installer",
   },
   reconnect: {
     refused: "{provider} ({host}) no longer accepts the saved credentials: syncing and logging time wait for you to reconnect it.",

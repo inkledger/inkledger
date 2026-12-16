@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VersionInfo } from "@contracts/version";
-import { dismissKey, gateOf, shellOf, wayOf } from "./updateGate";
+import { dismissKey, gateOf, gatesOf, shellOf, shownGate, wayOf } from "./updateGate";
 
 const info = (o: Partial<VersionInfo> = {}): VersionInfo => ({
   version: "0.3.2",
@@ -26,7 +26,11 @@ describe("the update gate", () => {
 
   it("a shell too old for the updater gets its installer's link; a newer one the updater", () => {
     expect(wayOf(mac("0.3.0"), info())).toEqual({ kind: "link", url: "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_universal.dmg", android: false });
-    expect(wayOf({ platform: "windows", version: "0.3.1" }, info())).toEqual({ kind: "updater" });
+    // The installer stays at hand for when the app can't check (a sign-in proxy).
+    expect(wayOf({ platform: "windows", version: "0.3.1" }, info())).toEqual({
+      kind: "updater",
+      fallback: "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_x64-setup.exe",
+    });
     expect(wayOf({ platform: "android", version: "0.3.1" }, info())).toMatchObject({ kind: "link", android: true });
     expect(wayOf({ platform: "linux", version: "0.3.1" }, info())).toEqual({ kind: "none" });
     expect(wayOf(mac("0.3.1"), info({ released: false }))).toEqual({ kind: "none" });
@@ -39,8 +43,13 @@ describe("the update gate", () => {
     expect(gateOf(info({ build: null }), null, null)).toEqual({ kind: "none" });
   });
 
-  it("a blocked shell sees the block before any reload", () => {
-    expect(gateOf(info(), mac("0.2.0"), "b1")).toMatchObject({ kind: "blocked" });
+  it("a blocked shell sees the block before any reload; an update offered comes before a reload", () => {
+    expect(gatesOf(info(), mac("0.2.0"), "b1")).toEqual([expect.objectContaining({ kind: "blocked" })]);
+    expect(gatesOf(info(), mac("0.3.1"), "b1").map(g => g.kind)).toEqual(["behind", "reload"]);
+  });
+
+  it("a platform with no release file is never locked out: told instead", () => {
+    expect(gateOf(info(), { platform: "linux", version: "0.2.0" }, "b2")).toMatchObject({ kind: "behind", way: { kind: "none" } });
   });
 
   it("behind and newer shells are told; iOS has no gate", () => {
@@ -49,11 +58,19 @@ describe("the update gate", () => {
     expect(shellOf({ platform: "ios", version: "0.1.0" })).toBeNull();
   });
 
-  it("a dismissal holds for one version (or build), never for a block", () => {
+  it("a dismissal holds for one version (or build) of its own kind of bar, never for a block", () => {
     const behind = gateOf(info(), mac("0.3.1"), "b2");
-    expect(dismissKey(behind)).toBe("behind:0.3.2");
-    expect(dismissKey(gateOf(info({ version: "0.3.3" }), mac("0.3.1"), "b2"))).toBe("behind:0.3.3");
+    expect(dismissKey(behind)).toEqual({ bar: "behind", key: "0.3.2" });
     expect(dismissKey(gateOf(info(), mac("0.3.0"), "b2"))).toBeNull();
-    expect(dismissKey(gateOf(info(), null, "b1"))).toBe("reload:b2");
+    expect(dismissKey(gateOf(info(), null, "b1"))).toEqual({ bar: "reload", key: "b2" });
+    const none = { behind: null, newer: null, reload: null };
+    const both = gatesOf(info(), mac("0.3.1"), "b1");
+    // The update dismissed: the reload bar still shows; both dismissed: nothing.
+    expect(shownGate(both, { ...none, behind: "0.3.2" })).toMatchObject({ kind: "reload" });
+    expect(shownGate(both, { ...none, behind: "0.3.2", reload: "b2" })).toEqual({ kind: "none" });
+    // The next version comes back.
+    expect(shownGate(gatesOf(info({ version: "0.3.3" }), mac("0.3.1"), "b2"), { ...none, behind: "0.3.2" })).toMatchObject({ kind: "behind" });
+    // A block can't be dismissed.
+    expect(shownGate(gatesOf(info(), mac("0.2.0"), "b2"), { behind: "0.3.2", newer: "0.3.2", reload: "b2" })).toMatchObject({ kind: "blocked" });
   });
 });

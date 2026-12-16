@@ -7,7 +7,7 @@ import { ErrorState } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { manageProfiles, openExternal } from "@/lib/native";
-import { useUpdateGate, useUpdateRun, type UpdateGate as Gate, type UpdateWay } from "@/lib/updateGate";
+import { useRecheckWhileBlocked, useUpdateGate, useUpdateRun, type UpdateGate as Gate, type UpdateWay } from "@/lib/updateGate";
 import type { VersionInfo } from "@contracts/version";
 import { t } from "@/i18n";
 
@@ -53,8 +53,12 @@ function UpdateAction({ way, info, compact }: { way: UpdateWay; info: VersionInf
     case "downloading":
       return (
         <div role="status" className="flex w-full max-w-xs flex-col gap-1.5">
-          <span className="text-body-sm text-muted-foreground">{t("ui.update.downloading")}</span>
-          <Meter value={run.downloaded} max={run.total ?? 0} size="sm" label={t("ui.update.progress")} />
+          <span className="flex items-center gap-2 text-body-sm text-muted-foreground">
+            {/* Size unknown (the server didn't say): a spinner, never a progress bar stuck at 0 %. */}
+            {run.total === null && <Spinner decorative className="h-4 w-4" />}
+            {t("ui.update.downloading")}
+          </span>
+          {run.total !== null && <Meter value={run.downloaded} max={run.total} size="sm" label={t("ui.update.progress")} />}
         </div>
       );
     case "confirm":
@@ -90,7 +94,18 @@ function UpdateAction({ way, info, compact }: { way: UpdateWay; info: VersionInf
         </div>
       );
     case "failed":
-      return <ErrorState className="py-2" title={t("ui.update.failed", { error: run.message })} onRetry={start} />;
+      return (
+        <div className="flex flex-col items-center gap-2">
+          <ErrorState className="py-2" title={t("ui.update.failed", { error: run.message })} onRetry={start} />
+          {/* The app couldn't check (a sign-in proxy answers it, not the page): the installer by hand. */}
+          {way.kind === "updater" && way.fallback && (
+            <Button variant="outline" size={size} onClick={() => openExternal(way.fallback ?? "")}>
+              <Download aria-hidden />
+              {t("ui.update.downloadInstaller")}
+            </Button>
+          )}
+        </div>
+      );
     default:
       return (
         <Button size={size} onClick={start}>
@@ -102,8 +117,10 @@ function UpdateAction({ way, info, compact }: { way: UpdateWay; info: VersionInf
 }
 
 /** The whole window while this app is under the server's minimum: only the update is offered. */
-function UpdateRequired({ gate }: { gate: ShellGate }) {
+function UpdateRequired({ gate, recheck }: { gate: ShellGate; recheck: () => void }) {
   const how = wayText(gate);
+  // Unmounted with the block: a new minimum or a rolled-back server frees the app without a restart.
+  useRecheckWhileBlocked(recheck);
   return (
     <main className="flex min-h-dvh flex-col items-center justify-center gap-5 bg-canvas px-5 py-10 text-center">
       <BrandMark className="h-12 w-12" />
@@ -115,10 +132,15 @@ function UpdateRequired({ gate }: { gate: ShellGate }) {
         {how && <p className="text-body-sm text-muted-foreground">{how}</p>}
       </div>
       <UpdateAction way={gate.way} info={gate.info} />
-      {/* The block is this server's: the app's other profiles stay a click away. */}
-      <Button variant="ghost" size="sm" onClick={() => void manageProfiles()}>
-        {t("ui.update.changeServer")}
-      </Button>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button variant="ghost" size="sm" onClick={recheck}>
+          {t("ui.update.checkAgain")}
+        </Button>
+        {/* The block is this server's: the app's other profiles stay a click away. */}
+        <Button variant="ghost" size="sm" onClick={() => void manageProfiles()}>
+          {t("ui.update.changeServer")}
+        </Button>
+      </div>
     </main>
   );
 }
@@ -128,14 +150,14 @@ function UpdateRequired({ gate }: { gate: ShellGate }) {
  * anything else goes on (the bars are UpdateBanner's).
  */
 export function UpdateGate({ children }: { children: ReactNode }) {
-  const { gate } = useUpdateGate();
-  return gate.kind === "blocked" ? <UpdateRequired gate={gate} /> : children;
+  const { gate, recheck } = useUpdateGate();
+  return gate.kind === "blocked" ? <UpdateRequired gate={gate} recheck={recheck} /> : children;
 }
 
 /** Slim bar under the header: an update of this app, a server behind it, a new page build. Dismissed per version. */
 export function UpdateBanner() {
-  const { gate, dismissed, dismiss } = useUpdateGate();
-  if (gate.kind === "none" || gate.kind === "blocked" || dismissed) return null;
+  const { gate, dismiss } = useUpdateGate();
+  if (gate.kind === "none" || gate.kind === "blocked") return null;
   const tone = gate.kind === "newer" ? "bg-warning-soft" : "bg-info-soft";
   const text =
     gate.kind === "reload"

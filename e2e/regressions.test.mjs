@@ -1958,6 +1958,12 @@ test("update gate: an app too old for the updater, under the minimum, gets only 
     // The block is this server's: another profile is a click away.
     await page.getByRole("button", { name: "Change server" }).click();
     await page.waitForFunction(() => window.__nativeCalls.some(([n]) => n === "manage_profiles"));
+    // The server lowers its minimum: checking again frees the app, no restart.
+    await page.unroute("**/api/version");
+    await answerVersion(page, VERSION({ minClient: { desktop: "0.3.0", android: "0.3.0" } }));
+    await page.getByRole("button", { name: "Check again" }).click();
+    await page.getByRole("navigation").first().waitFor();
+    assert.equal(await block.count(), 0);
   }));
 
 test("update gate: /api/version down or failing never locks anyone out", () =>

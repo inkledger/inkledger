@@ -576,6 +576,8 @@ export const ui: Shape<(typeof en)["ui"]> = {
     chipRequired: "Aggiornamento richiesto",
     chipAvailable: "Aggiornamento disponibile",
     changeServer: "Cambia server",
+    checkAgain: "Controlla di nuovo",
+    downloadInstaller: "Scarica l'installer",
   },
   widget: {
     docTitle: "Timer e avvisi",
