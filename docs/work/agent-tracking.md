@@ -50,6 +50,9 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 | sh hooks/activity.sh, session-start.sh (temp HOME) | touch only an existing session file, bad id refused, silent without app | as expected |
 | claude plugin validate (marketplace + plugin) | plugin 1.3.0 | passed |
 
+## Follow-up
+- My work vs. Claude's (the time a session tracked split between the developer and Claude, informative only): docs/work/agent-activity.md, for 0.3.1.
+
 ## Blockers and next action
 Batches 1-5 done on top of feat/issue-work ff71ab28 (migration 0079_agent_tracking), committed with the user's OK and landed on release/0.3.0
 (fast-forward). ci:local not run (paused machine-wide until 0.3.0); run it before any push of main. Not yet seen on screen: widget window in the signed app (focus-less show on macOS),
