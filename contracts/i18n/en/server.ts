@@ -294,6 +294,7 @@ export const server = {
     noBackupKey: "BACKUP_KEY is not set on the server: off-site copies are encrypted with it, nothing was uploaded.",
     resticMissing: "restic needs RESTIC_REPOSITORY and RESTIC_PASSWORD in the server's environment.",
     offsiteOff: "No off-site copies are set up.",
+    clusterRestore: "This server runs as a cluster: restore with `scripts/docker-update.mjs --restore` while the whole stack is stopped.",
     offsiteNotFound: "No off-site copy of {name}.",
     noBackupYet: "There is no backup yet.",
     copyWrongKey: "This copy was encrypted with a key that is neither BACKUP_KEY nor BACKUP_KEY_OLD.",

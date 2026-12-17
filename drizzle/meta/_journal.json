@@ -575,6 +575,13 @@
       "when": 1797420669022,
       "tag": "0081_migration_compat",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797497064812,
+      "tag": "0082_cluster_runtime",
+      "breakpoints": true
     }
   ]
 }

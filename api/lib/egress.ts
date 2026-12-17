@@ -83,3 +83,8 @@ export function installEgressLog({ underTests = false } = {}): void {
   timer.unref();
   g.__iklEgress = { timer };
 }
+
+/** At shutdown: no more flushes by the timer (the last one is the shutdown's own). Counting goes on. */
+export function stopEgressLog(): void {
+  if (g.__iklEgress) clearInterval(g.__iklEgress.timer);
+}

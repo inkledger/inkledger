@@ -160,6 +160,14 @@ describe("redaction", () => {
     expect(out).toMatchSnapshot();
   });
 
+  it("the file copy: one per day, and one per replica in a cluster (appends of two processes never mix)", async () => {
+    const { auditFile } = await import("./audit");
+    const day = new Date(2026, 11, 16, 12);
+    expect(path.basename(auditFile(day, "all", "host-a"))).toBe("audit-2026-12-16.jsonl");
+    expect(path.basename(auditFile(day, "web", "host-a"))).toBe("audit-2026-12-16-host-a.jsonl");
+    expect(path.basename(auditFile(day, "worker", "x/../y"))).toBe("audit-2026-12-16-x_.._y.jsonl");
+  });
+
   it("an event written through record() holds no secret, in the row or the file", async () => {
     const { record, auditFile, flushAudit } = await import("./audit");
     const req = new Request("http://localhost/", { headers: { "user-agent": "UA-test" } });

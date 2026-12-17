@@ -7,9 +7,20 @@ import { getDb, newestMigration, pingDb } from "../queries/connection";
 import { backupDir, backupSchedulerOn, getBackupSettings, getBackupState, type BackupSettings } from "../backup";
 import { schedulerHeartbeat } from "../syncScheduler";
 import { opsConfig } from "./config";
+import { env, roleRunsBackground, type ServerRole } from "../lib/env";
+import { backgroundBeat } from "../lib/jobLeases";
 
 export type Check = { status: "ok" | "failed" | "skipped" } & Record<string, string | number | boolean | null>;
-export type Readiness = { status: "ok" | "failed"; checks: Record<"database" | "migrations" | "disk" | "backup" | "scheduler", Check> };
+/**
+ * `worker`: on a replica that runs no background jobs, whether a worker holds their lease now. Told,
+ * never failing readiness: a worker stopping or restarting (a deploy) must not take the web replicas
+ * out of nginx's or compose's rotation; requests don't need it.
+ */
+export type Readiness = {
+  status: "ok" | "failed";
+  checks: Record<"database" | "migrations" | "disk" | "backup" | "scheduler", Check>;
+  worker?: { alive: boolean; ageSeconds: number | null };
+};
 
 const HOUR = 3600_000;
 
@@ -49,6 +60,10 @@ type Inputs = {
   backupOn?: boolean;
   heartbeat?: ReturnType<typeof schedulerHeartbeat>;
   free?: (dir: string) => number | null;
+  /** This process's role: one that runs no background jobs tells the worker's heartbeat too */
+  role?: ServerRole;
+  /** The worker's heartbeat (tests; read from the database otherwise) */
+  beat?: { alive: boolean; ageSeconds: number } | null;
 };
 
 export async function readiness(o: Inputs = {}): Promise<Readiness> {
@@ -87,6 +102,12 @@ export async function readiness(o: Inputs = {}): Promise<Readiness> {
     const age = now - beat.at;
     checks.scheduler = { status: age <= limit ? "ok" : "failed", ageSeconds: Math.round(age / 1000), running: beat.running };
   }
+  // A replica that runs no background jobs: whether a worker runs them (its lease alive), for the
+  // operator. Its own scheduler and backups are the worker's to check.
+  const worker =
+    !roleRunsBackground(o.role ?? env.role) && db
+      ? await (o.beat !== undefined ? Promise.resolve(o.beat) : backgroundBeat().catch(() => null)).then((b) => (b ? { alive: b.alive, ageSeconds: b.ageSeconds } : { alive: false, ageSeconds: null }))
+      : undefined;
   const status = Object.values(checks).some((c) => c.status === "failed") ? "failed" : "ok";
-  return { status, checks };
+  return worker ? { status, checks, worker } : { status, checks };
 }

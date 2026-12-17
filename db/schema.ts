@@ -3367,6 +3367,10 @@ export const aiAnalyses = pgTable(
       .$defaultFn(() => new Date()),
     startedAt: ms("started_at"),
     finishedAt: ms("finished_at"),
+    /** How far a running run has got (JSON AiRunProgress), so every replica reads it; cleared at each claim */
+    progress: text("progress"),
+    /** When that progress was last written */
+    progressAt: ms("progress_at"),
   },
   (t) => [
     check("ai_analyses_status", sql`${t.status} IN ('queued','running','done','failed','cancelled','superseded')`),
@@ -3530,6 +3534,78 @@ export const issueWorkRemoved = pgTable(
   },
   (t) => [primaryKey({ columns: [t.userId, t.trackerType, t.trackerBase, t.remoteId, t.kind, t.originalNumber] }), check("issue_work_removed_kind", sql`${t.kind} IN ('plan','resolution')`)],
 );
+
+/**
+ * A device sign-in under way (GitHub's or Microsoft's device code flow), kept in the database so
+ * a poll answered by another replica finds it. The device code is sealed like any secret; rows
+ * live minutes and go with the purge.
+ */
+export const deviceLoginFlows = pgTable(
+  "device_login_flows",
+  {
+    id: text("id").primaryKey(),
+    /** "github" | "microsoft" */
+    provider: text("provider").notNull(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The device code, sealed (sealFor, scope device-login:<id>) */
+    secretEnc: text("secret_enc").notNull(),
+    intervalMs: integer("interval_ms").notNull(),
+    /** Not asked again before this (the provider's interval) */
+    nextAt: ms("next_at").notNull(),
+    expiresAt: ms("expires_at").notNull(),
+    /** The connection's name the user gave (GitHub) */
+    label: text("label").notNull().default(""),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("idx_device_login_flows_user").on(t.userId), index("idx_device_login_flows_expires").on(t.expiresAt)],
+);
+
+/** An admin's last single sign-on test (one per admin), read back by whichever replica serves the page. */
+export const ssoTestResults = pgTable("sso_test_results", {
+  userId: integer("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  providerId: integer("provider_id")
+    .notNull()
+    .references(() => identityProviders.id, { onDelete: "cascade" }),
+  at: ms("at").notNull(),
+  /** JSON SsoTestResult */
+  result: text("result").notNull(),
+});
+
+/**
+ * The security rate limits shared by every replica (api/lib/sharedLimiter.ts): one fixed window
+ * per limiter name and key. Expired rows go with the purge.
+ */
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    name: text("name").notNull(),
+    key: text("key").notNull(),
+    count: integer("count").notNull(),
+    resetAt: ms("reset_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.name, t.key] }), index("idx_rate_limits_reset").on(t.resetAt)],
+);
+
+/**
+ * Who runs the background jobs now (api/roles.ts): one row per lease, held by one process and
+ * renewed while it lives. A worker started while another still runs (a deploy) waits for the row
+ * to be given up or to expire; web replicas read it to tell a worker that stopped.
+ */
+export const jobLeases = pgTable("job_leases", {
+  name: text("name").primaryKey(),
+  /** The holding process (host, pid and a random id) */
+  holder: text("holder").notNull(),
+  /** Held until then unless renewed */
+  until: ms("until").notNull(),
+  /** Last renewal: the worker's heartbeat */
+  beatAt: ms("beat_at").notNull(),
+});
 
 export type IssueWork = typeof issueWork.$inferSelect;
 export type IssueWorkIssue = typeof issueWorkIssues.$inferSelect;

@@ -3,6 +3,7 @@
 // before/after records to that file: the database they rewind can't keep them.
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { and, asc, desc, eq, gt, gte, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { auditEvents, type AuditEvent, type User } from "@db/schema";
@@ -248,10 +249,13 @@ export async function flushAudit(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// The file copy: /app/data/audit/audit-YYYY-MM-DD.jsonl, one line per event.
+// The file copy: /app/data/audit/audit-YYYY-MM-DD.jsonl, one line per event. Several replicas
+// sharing the folder each write their own file (audit-YYYY-MM-DD-<host>.jsonl): appends of two
+// processes to one file could interleave. The chain itself is the database's.
 
-export function auditFile(day = new Date()): string {
-  return path.join(env.auditDir, `audit-${dayKey(day)}.jsonl`);
+export function auditFile(day = new Date(), role = env.role, host = os.hostname()): string {
+  const self = role === "all" ? "" : `-${host.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+  return path.join(env.auditDir, `audit-${dayKey(day)}${self}.jsonl`);
 }
 
 /** One line appended to today's file; a folder that can't be written is said, never fatal. */

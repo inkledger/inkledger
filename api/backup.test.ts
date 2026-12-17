@@ -303,6 +303,15 @@ describe("backups on disk", () => {
     const { eq } = await import("drizzle-orm");
     const [user] = await getDb().select().from(users).where(eq(users.id, u.id));
     const admin = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+    // In a cluster: refused from the app, whoever asks (the other replicas would go on writing).
+    const { env } = await import("./lib/env");
+    env.role = "web";
+    try {
+      await expect(admin.backup.restore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: expect.stringContaining("--restore") as unknown });
+      await expect(admin.backup.offsiteRestore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    } finally {
+      env.role = "all";
+    }
     await expect(admin.backup.restore({ name: "../etc/passwd" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(admin.backup.restore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");

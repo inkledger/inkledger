@@ -313,12 +313,10 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     useRunnerForTests({
       ...real,
       run: async (_job, o) => {
-        o.onProgress?.({ type: "progress", phase: "fetch", turns: 0 });
-        await Promise.resolve();
-        seen.push(progressOf(runId));
-        o.onProgress?.({ type: "progress", phase: "agent", turns: 3 });
-        await Promise.resolve();
-        seen.push(progressOf(runId));
+        await o.onProgress?.({ type: "progress", phase: "fetch", turns: 0 });
+        seen.push(await progressOf(runId));
+        await o.onProgress?.({ type: "progress", phase: "agent", turns: 3 });
+        seen.push(await progressOf(runId));
         return { type: "done", result: PLAN, usage: { inputUnits: 5, outputUnits: 5 }, costUsd: 0, turns: 3, observed: [{ tool: "Read", root: "shop", path: "src/cart.ts", ok: true, via: "read" }], repos: [{ label: "shop", commit: "abc" }], dataCalls: 0 };
       },
     });
@@ -331,7 +329,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
         { phase: "agent", steps: 3, last: null },
       ]);
       expect(await runRow(id)).toMatchObject({ status: "done" });
-      expect(progressOf(id)).toBeNull();
+      expect(await progressOf(id)).toBeNull();
     } finally {
       useRunnerForTests(real);
     }

@@ -46,6 +46,7 @@ import { eraseUser } from "../gdpr/erase";
 import { revokeAgentKeysOf } from "../agent/keys";
 import { assertFreeUsername, renameInput, renameValues, renameWrite } from "./auth";
 import { ssoEnforced } from "../sso/store";
+import { stopRunning } from "../ai/planning/inflight";
 
 const manage = permProcedure("manageUsers");
 
@@ -410,6 +411,8 @@ export const usersRouter = createRouter({
         if (now.role === "admin" && !now.disabledAt && !admins.some((a) => a.id !== input.id)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.auth.lastAdmin") });
         return eraseUser(tx, input.id);
       });
+      // Committed: the cancelled runs stop where they run (here, or on the worker) and spend no more.
+      stopRunning(erased.stoppedRuns);
       ctx.audit.set({
         target: { type: "user", id: input.id, ownerUserId: input.id },
         after: { erased: erasedLabel(input.id), rows: erased.rows, connections: erased.connections, auditPseudonymised: erased.auditPseudonymised },
