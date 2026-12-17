@@ -10,7 +10,7 @@ import { DEFAULT_WORK_KINDS, WORK_TREE_MAX, type WorkKind, type WorkTreeIssue, t
 import { getDb } from "../queries/connection";
 import { visibleTo } from "./access";
 import { issueState } from "./store";
-import { authorPeople, peopleOf, resolvedPlans, tagsOf, workView } from "./view";
+import { authorPeople, peopleOf, reachFor, resolvedPlans, tagsOf, workView } from "./view";
 
 type Anchored = { trackerType: string; trackerBase: string; remoteId: string };
 
@@ -39,11 +39,11 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.kind.localeCompare(b.kind) || a.number - b.number);
   const remoteIds = [...new Set(rows.map((r) => r.remoteId))];
   const authorIds = [...new Set(rows.map((r) => r.authorId).filter((id): id is number => id !== null))];
-  const [infos, held, people, mine, resolved] = await Promise.all([
+  const [infos, held, people, mine, resolved, reach] = await Promise.all([
     remoteIds.length ? db.select().from(issueWorkIssues).where(inArray(issueWorkIssues.remoteId, remoteIds)) : [],
     remoteIds.length
       ? db
-          .select({ type: connections.type, base: connections.baseUrl, remoteId: issues.remoteId, key: issues.key, summary: issues.summary, status: issues.status, connectionId: issues.connectionId })
+          .select({ type: connections.type, base: connections.baseUrl, remoteId: issues.remoteId, key: issues.key, summary: issues.summary, status: issues.status, url: issues.url, connectionId: issues.connectionId })
           .from(issues)
           .innerJoin(connections, eq(connections.id, issues.connectionId))
           .where(and(eq(issues.userId, userId), isNull(connections.archivedAt), inArray(issues.remoteId, remoteIds)))
@@ -53,6 +53,8 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
     authorPeople([...authorIds, ...peopleOf(rows)]),
     db.select({ id: teams.id, name: teams.name }).from(teamMembers).innerJoin(teams, eq(teams.id, teamMembers.teamId)).where(eq(teamMembers.userId, userId)).orderBy(asc(teams.name)),
     resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)),
+    // The repositories the caller reaches: whose folders they may see on others' rows.
+    reachFor(rows, userId),
   ]);
   const infoOf = new Map(infos.map((i) => [anchorKey(i), i]));
   const heldOf = new Map<string, (typeof held)[number]>();
@@ -73,7 +75,7 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
     // The key a row was saved with may be an older one (a moved issue): the newest row's, else.
     const newest = group.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
     // Where the issue stands reads every row (plans and resolutions); the rows shown are the kinds asked.
-    const items = group.filter((r) => kinds.includes(r.kind as WorkKind)).map((r) => workView(r, userId, { ...people, resolved }, { full: false }));
+    const items = group.filter((r) => kinds.includes(r.kind as WorkKind)).map((r) => workView(r, userId, { ...people, resolved, reach }, { full: false }));
     const info = infoOf.get(k);
     return {
       id: treeIdOf(first),
@@ -84,6 +86,7 @@ export async function workTree(userId: number, kinds: readonly WorkKind[] = DEFA
       verifiedAt: info?.verifiedAt?.getTime() ?? null,
       openQuestions: items.reduce((n, i) => n + i.openQuestions, 0),
       trackerStatus: own?.status || null,
+      url: own?.url || null,
       updatedAt: Math.max(info?.updatedAt.getTime() ?? 0, ...items.map((i) => i.updatedAt)),
       items,
     };

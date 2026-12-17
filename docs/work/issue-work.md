@@ -12,7 +12,11 @@ each batch green on its own checks before the next starts.
   a live connection of the same tracker AND share a team with the author (an erased author's rows:
   the catalogue alone). One SQL predicate (`api/work/access.ts visibleTo`), no per-row loops.
 - Session fields (session id/title, project, source id) are the author's only: every view strips
-  them for anyone else (`api/work/view.ts workView`, to be reused by REST and MCP).
+  them for anyone else (`api/work/view.ts workView`, to be reused by REST and MCP). The folder
+  (`project` and the repository `repo`, as `WorkItemView.folder`) is the exception decided on
+  2026-12-17: shown to someone else who sees the row only when one of their own GitHub or GitLab
+  connections reaches that repository (`api/work/access.ts folderFor`;
+  docs/work/issue-links-and-plan-context.md).
 - Only a row's author changes it (FORBIDDEN for a teammate who sees it, NOT_FOUND for anyone else).
 - No text[] columns: JSON text, as the rest of the schema. Public repo: no personal data anywhere.
 - Out of scope for batch 1: agent API scopes and REST routes, MCP/CLI, UI, importing an existing vault

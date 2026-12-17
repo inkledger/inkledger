@@ -28,6 +28,7 @@ import {
   type WorkUpdate,
 } from "@contracts/work";
 import { getDb, uniqueViolation } from "../queries/connection";
+import { baseFolder, repoIdentity } from "@contracts/repo";
 import type { Anchor } from "../ai/planning/store";
 import { visibleTo } from "./access";
 import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./view";
@@ -272,16 +273,22 @@ async function detach(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> 
 // ---------------------------------------------------------------------------
 // Plans.
 
-export type SessionInput = { id?: string; title?: string; project?: string };
+export type SessionInput = { id?: string; title?: string; project?: string; repo?: string };
 export type SavePlanInput = { text: string; sourceId?: string; pending?: boolean; session?: SessionInput };
 export type Saved = { outcome: WorkOutcome; row: IssueWork };
 
 /** The session fields a save sets (the ones it was given). */
-function sessionPatch(input: SavePlanInput): Partial<Pick<IssueWork, "sessionId" | "sessionTitle" | "project" | "sourceId">> {
+function sessionPatch(input: SavePlanInput): Partial<Pick<IssueWork, "sessionId" | "sessionTitle" | "project" | "repo" | "sourceId">> {
+  // A remote that doesn't read as one stores none: never an address as given (it may hold a token). The
+  // folder and its repository go together: a new folder without one drops the old one (a viewer who
+  // reaches the old repository must not see the new folder by it).
+  const where = input.session?.project !== undefined || input.session?.repo !== undefined;
+  const repo = input.session?.repo !== undefined ? repoIdentity(input.session.repo) : null;
   return {
     ...(input.session?.id !== undefined ? { sessionId: input.session.id } : {}),
     ...(input.session?.title !== undefined ? { sessionTitle: input.session.title } : {}),
-    ...(input.session?.project !== undefined ? { project: input.session.project } : {}),
+    ...(input.session?.project !== undefined ? { project: baseFolder(input.session.project) || null } : {}),
+    ...(where ? { repo } : {}),
     ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
   };
 }
@@ -358,7 +365,8 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
         hash,
         sessionId: input.session?.id ?? null,
         sessionTitle: input.session?.title ?? null,
-        project: input.session?.project ?? null,
+        project: session.project ?? null,
+        repo: session.repo ?? null,
         sourceId: input.sourceId ?? null,
         createdAt: now,
         updatedAt: now,

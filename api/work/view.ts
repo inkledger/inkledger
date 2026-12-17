@@ -4,7 +4,7 @@ import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
 import { getDb } from "../queries/connection";
-import { sessionFor } from "./access";
+import { folderFor, reposReachedBy, sessionFor } from "./access";
 import { parseQuestions, questionPeople } from "./questions";
 
 /** A JSON text column read back: the fallback when it doesn't parse or isn't the shape asked. */
@@ -78,13 +78,20 @@ export async function resolvedPlans(ids: readonly string[]): Promise<Set<string>
   return new Set(rows.map((r) => r.id).filter((id): id is string => id !== null));
 }
 
-/** What a view of rows needs besides them: the names (and authors' usernames) it shows, and which plans have a resolution. */
-export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string> };
+/**
+ * What a view of rows needs besides them: the names (and authors' usernames) it shows, which plans have a
+ * resolution, and the repositories the viewer reaches (whose folders they may see; none: the author's only).
+ */
+export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string>; reach: ReadonlySet<string> };
 
-/** The context for a view of `rows` (and of these other people's names). */
-export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = []): Promise<ViewContext> {
-  const [people, resolved] = await Promise.all([authorPeople([...peopleOf(rows), ...otherPeople]), resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id))]);
-  return { ...people, resolved };
+/** The repositories `viewerId` reaches, read only when some row of someone else's names one. */
+export const reachFor = async (rows: readonly Pick<IssueWork, "authorId" | "repo">[], viewerId: number | undefined): Promise<ReadonlySet<string>> =>
+  viewerId !== undefined && rows.some((r) => r.repo && r.authorId !== viewerId) ? reposReachedBy(viewerId) : new Set<string>();
+
+/** The context for `viewerId`'s view of `rows` (and of these other people's names). */
+export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = [], viewerId?: number): Promise<ViewContext> {
+  const [people, resolved, reach] = await Promise.all([authorPeople([...peopleOf(rows), ...otherPeople]), resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)), reachFor(rows, viewerId)]);
+  return { ...people, resolved, reach };
 }
 
 /** A row is a plan with a resolution (a resolution's own questions never close by it). */
@@ -124,6 +131,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
     openQuestions: questions.filter((q) => questionState(q, resolved) === "open").length,
     hasResolution: resolved,
     session: sessionFor(row, viewerId),
+    folder: folderFor(row, viewerId, ctx.reach),
     hash: row.hash,
     originalNumber: row.originalNumber,
     createdAt: row.createdAt.getTime(),
@@ -133,7 +141,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
 
 /** Rows as `viewerId` sees them, their names and resolutions read once. */
 export async function workViews(rows: readonly IssueWork[], viewerId: number, o: { full?: boolean } = {}): Promise<WorkItemView[]> {
-  const ctx = await viewContext(rows);
+  const ctx = await viewContext(rows, [], viewerId);
   return rows.map((r) => workView(r, viewerId, ctx, o));
 }
 

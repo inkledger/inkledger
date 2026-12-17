@@ -107,7 +107,14 @@ export const questionState = (q: Pick<WorkQuestion, "answeredAt" | "keepOpen">, 
   q.answeredAt !== null ? "answered" : !hasResolution || q.keepOpen === true ? "open" : "closedByResolution";
 
 /** The author's Claude Code session: shown to the author only. */
-export type WorkSession = { id: string | null; title: string | null; project: string | null; sourceId: string | null };
+export type WorkSession = { id: string | null; title: string | null; project: string | null; repo: string | null; sourceId: string | null };
+
+/**
+ * Where a plan was written: its folder's name and its repository ("host/path", contracts/repo.ts).
+ * Shown to the author, and to someone else who sees the row only when one of their own connections
+ * reaches that repository (api/work/access.ts folderFor); null otherwise, or when nothing was recorded.
+ */
+export type WorkFolder = { name: string | null; repo: string | null };
 
 /** One plan or resolution as every view shows it. */
 export type WorkItemView = {
@@ -147,6 +154,8 @@ export type WorkItemView = {
   hasResolution: boolean;
   /** null for anyone but the author */
   session: WorkSession | null;
+  /** Where it was written, when the caller may see it (WorkFolder) */
+  folder: WorkFolder | null;
   hash: string | null;
   originalNumber: number | null;
   createdAt: number;
@@ -220,6 +229,8 @@ export type WorkTreeIssue = {
   openQuestions: number;
   /** Its status on the tracker, from the caller's own catalogue row (null: not held any more) */
   trackerStatus: string | null;
+  /** Its page on the tracker, from the caller's own catalogue row (null: not held, or none) */
+  url: string | null;
   /** The latest change to its rows or to what is known of it (ms) */
   updatedAt: number;
   items: WorkItemView[];

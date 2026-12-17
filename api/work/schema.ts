@@ -12,6 +12,9 @@ const line = z.string().max(WORK_LINE_MAX);
 const longText = z.string().max(WORK_TEXT_MAX, { error: () => t("server.work.tooLong", { max: WORK_TEXT_MAX }) });
 const tag = z.string().min(1).max(WORK_TAG_MAX).regex(WORK_TAG_RE, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) });
 
+/** The author's Claude Code session; repo: the checkout's git remote (stored as repoIdentity, contracts/repo.ts, never as given). */
+const sessionSchema = z.strictObject({ id: short.optional(), title: short.optional(), project: short.optional(), repo: short.optional() });
+
 export const commitSchema = z.strictObject({ hash: z.string().min(4).max(64), repo: short, date: z.string().max(64), subject: z.string().max(WORK_LINE_MAX) });
 export const sectionsSchema = z.strictObject(Object.fromEntries(RESOLUTION_SECTIONS.map((k) => [k, longText.optional()])) as Record<(typeof RESOLUTION_SECTIONS)[number], z.ZodOptional<typeof longText>>);
 export const updateEntrySchema = z.strictObject({ date: z.string().max(64), text: longText, commits: z.array(commitSchema).max(WORK_COMMITS_MAX) });
@@ -53,7 +56,7 @@ export const saveAssessmentInput = z.strictObject({
   sections: assessmentSectionsSchema,
   topic: line.optional(),
   tags: z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) }).optional(),
-  session: z.strictObject({ id: short.optional(), title: short.optional(), project: short.optional() }).optional(),
+  session: sessionSchema.optional(),
 });
 
 export const savePlanInput = z.strictObject({
@@ -61,7 +64,7 @@ export const savePlanInput = z.strictObject({
   text: longText,
   sourceId: short.optional(),
   pending: z.boolean().optional(),
-  session: z.strictObject({ id: short.optional(), title: short.optional(), project: short.optional() }).optional(),
+  session: sessionSchema.optional(),
 });
 
 export const classifyInput = z.union([z.strictObject({ id: workId, relation: z.literal("new") }), z.strictObject({ id: workId, revisionOf: workId })]);

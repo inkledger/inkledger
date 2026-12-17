@@ -95,6 +95,16 @@ export const DATA_MIGRATIONS: DataMigration[] = [
       await backfillSeats();
     },
   },
+  {
+    // Plans record their folder and repository now: the ones from before take them where certain
+    // (their author's later resolutions on the issue name exactly one repository), else stay empty.
+    id: "work-plan-folder-backfill",
+    run: async (db) => {
+      const { backfillPlanFolders } = await import("../work/folderBackfill");
+      const { looked, filled } = await backfillPlanFolders(db);
+      if (looked > 0) console.log(`[work] plan folders: ${filled} of ${looked} plan(s) without one filled from their author's resolutions`);
+    },
+  },
 ];
 
 const DONE_KEY = "data-migrations.done";

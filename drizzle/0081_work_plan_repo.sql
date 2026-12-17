@@ -1,0 +1,1 @@
+ALTER TABLE "issue_work" ADD COLUMN "repo" text;

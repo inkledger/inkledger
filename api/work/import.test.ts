@@ -50,7 +50,7 @@ describe("importing issue work", () => {
     const view = await ann.c.work.issue({ issueKey: "IMP-1" });
     expect(view.info).toMatchObject({ description: "Exports fail on large months", related: ["IMP-2"] });
     expect(view.info.verifiedAt).not.toBeNull();
-    expect(view.items.find((i) => i.originalNumber === 1 && i.kind === "plan")?.session).toEqual({ id: "s-1", title: "First try", project: "app", sourceId: "vault-1" });
+    expect(view.items.find((i) => i.originalNumber === 1 && i.kind === "plan")?.session).toEqual({ id: "s-1", title: "First try", project: "app", repo: null, sourceId: "vault-1" });
     // A teammate sees the rows, never the session.
     const seen = await bob.c.work.issue({ issueKey: "IMP-1" });
     expect(seen.items).toHaveLength(3);

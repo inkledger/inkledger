@@ -29,7 +29,7 @@ export async function workAnchorOf(userId: number, input: { issueKey: string; co
 }
 
 /** What one row's view needs: the names it shows (author, askers, answerers), whether a resolution implements it. */
-const ctxOf = (row: IssueWork) => viewContext([row]);
+const ctxOf = (row: IssueWork, viewerId: number) => viewContext([row], [], viewerId);
 
 const target = (row: Pick<IssueWork, "id" | "authorId">) => ({ type: "issueWork", id: row.id, ownerUserId: row.authorId });
 
@@ -52,7 +52,7 @@ export const workRouter = createRouter({
   /** A page of plans and resolutions across issues (visible ones only), and their authors for a selector. */
   list: protectedProcedure.input(listInput).query(async ({ ctx, input }): Promise<WorkListPage> => {
     const page = await listWork(ctx.user.id, input);
-    const vc = await viewContext(page.rows, page.authorIds);
+    const vc = await viewContext(page.rows, page.authorIds, ctx.user.id);
     const names = vc.names;
     return {
       items: page.rows.map((r) => workView(r, ctx.user.id, vc, { full: false })),
@@ -67,7 +67,7 @@ export const workRouter = createRouter({
   /** One plan or resolution the caller sees, in full (its author reads it even without the issue). */
   item: protectedProcedure.input(itemInput).query(async ({ ctx, input }): Promise<WorkItemView> => {
     const row = await visibleRow(getDb(), ctx.user.id, input.id);
-    return workView(row, ctx.user.id, await ctxOf(row));
+    return workView(row, ctx.user.id, await ctxOf(row, ctx.user.id));
   }),
 
   /**
@@ -87,7 +87,7 @@ export const workRouter = createRouter({
     void connectionId;
     const out = await savePlan(ctx.user.id, anchor, plan);
     await record(ctx, "work.savePlan", { target: target(out.row), after: { issueKey: anchor.issueKey, kind: "plan", number: out.row.number, outcome: out.outcome, status: out.row.status } });
-    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
+    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
   /** One's own plan said to be the issue's new direction, or a revision of another plan of it. */
@@ -98,7 +98,7 @@ export const workRouter = createRouter({
       after: { issueKey: out.row.issueKey, number: out.row.number, relation: out.row.relation, revisionOf: out.row.revisionOf, restored: out.effects.filter((e) => e.status !== "superseded").map((e) => e.id) },
     });
     await recordEffects(ctx, "work.classify", out.effects, ctx.user.id);
-    return workView(out.row, ctx.user.id, await ctxOf(out.row));
+    return workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id));
   }),
 
   /** One's own plan or resolution: its topic, tags, summary, reason, sections, updates, or open questions (added, removed). */
@@ -106,14 +106,14 @@ export const workRouter = createRouter({
     const { id, ...patch } = input;
     const out = await update(ctx.user.id, id, patch);
     await record(ctx, "work.update", { target: target(out.row), after: { issueKey: out.row.issueKey, number: out.row.number, fields: out.fields } });
-    return workView(out.row, ctx.user.id, await ctxOf(out.row));
+    return workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id));
   }),
 
   /** A question on a plan or resolution the caller sees, answered (or opened again) by them: author or teammate. */
   answerQuestion: protectedProcedure.input(answerQuestionInput).mutation(async ({ ctx, input }) => {
     const out = await answerQuestion(ctx.user.id, input.id, input.questionId, input.answer);
     await record(ctx, "work.question.answer", { target: target(out.row), after: { issueKey: out.row.issueKey, number: out.row.number, questionId: input.questionId, answered: out.answered, outcome: out.outcome } });
-    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
+    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
   /** A resolution with its commits: of the given plan, else the issue's latest one; the plan becomes done. */
@@ -125,7 +125,7 @@ export const workRouter = createRouter({
       after: { issueKey: anchor.issueKey, number: out.row.number, outcome: out.outcome, planId: out.plan?.id ?? null, commits: input.commits.length, ...(input.keepOpen !== undefined ? { keepOpen: input.keepOpen.length } : {}) },
     });
     await recordEffects(ctx, "work.saveResolution", out.effects, ctx.user.id);
-    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
+    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
   /** An assessment of the issue in a batch (a triage): the caller's own of that batch rewritten, else created. */
@@ -136,7 +136,7 @@ export const workRouter = createRouter({
       target: target(out.row),
       after: { issueKey: anchor.issueKey, number: out.row.number, outcome: out.outcome, batch: out.row.batch, verdict: input.sections.verdict, situation: input.sections.situation ?? null },
     });
-    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row)) };
+    return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
   /** One's own plan or resolution moved to another issue the caller holds. */
@@ -145,7 +145,7 @@ export const workRouter = createRouter({
     const out = await move(ctx.user.id, input.id, to);
     await record(ctx, "work.move", { target: target(out.row), after: { from: out.from.issueKey, to: to.issueKey, number: out.row.number, detached: out.effects.length } });
     await recordEffects(ctx, "work.move", out.effects, ctx.user.id);
-    return workView(out.row, ctx.user.id, await ctxOf(out.row));
+    return workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id));
   }),
 
   /** One's own plan or resolution removed. */

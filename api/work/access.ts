@@ -3,10 +3,12 @@
 // a team with its author (an erased author's rows: the catalogue alone). One SQL predicate, usable
 // in any query on issue_work. The author's Claude Code session is the author's only: every view
 // leaves it out for anyone else (api/work/view.ts).
-import { and, eq, exists, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { connections, issues, issueWork, teamMembers, type IssueWork } from "@db/schema";
-import type { WorkSession } from "@contracts/work";
+import { containers, connections, issues, issueWork, teamMembers, type IssueWork } from "@db/schema";
+import type { WorkFolder, WorkSession } from "@contracts/work";
+import { webBaseOf as githubWeb } from "../providers/github/client";
+import { webBaseOf as gitlabWeb } from "../providers/gitlab/client";
 import { getDb } from "../queries/connection";
 import { holdsAnchor } from "../queries/catalogue";
 
@@ -40,7 +42,49 @@ export function visibleTo(userId: number): SQL {
 }
 
 /** The author's session on a row, or null for anyone else. */
-export function sessionFor(row: Pick<IssueWork, "authorId" | "sessionId" | "sessionTitle" | "project" | "sourceId">, viewerId: number): WorkSession | null {
+export function sessionFor(row: Pick<IssueWork, "authorId" | "sessionId" | "sessionTitle" | "project" | "repo" | "sourceId">, viewerId: number): WorkSession | null {
   if (row.authorId === null || row.authorId !== viewerId) return null;
-  return { id: row.sessionId, title: row.sessionTitle, project: row.project, sourceId: row.sourceId };
+  return { id: row.sessionId, title: row.sessionTitle, project: row.project, repo: row.repo, sourceId: row.sourceId };
+}
+
+/**
+ * Where a row was written, as `viewerId` may see it (the row itself already visible to them): the
+ * author always; anyone else only when the row names its repository and one of their own live
+ * connections reaches it (`reach`, reposReachedBy). Never a folder without a repository to anyone
+ * but its author: nothing then says who may know it.
+ */
+export function folderFor(row: Pick<IssueWork, "authorId" | "project" | "repo">, viewerId: number, reach: ReadonlySet<string>): WorkFolder | null {
+  if (!row.project && !row.repo) return null;
+  const mine = row.authorId !== null && row.authorId === viewerId;
+  if (!mine && !(row.repo && reach.has(row.repo))) return null;
+  return { name: row.project, repo: row.repo };
+}
+
+/** The web address a GitHub or GitLab connection's repositories live under; null for any other tracker. */
+const webOf = (type: string, baseUrl: string): string | null => (type === "github" ? githubWeb(baseUrl) : type === "gitlab" ? gitlabWeb(baseUrl) : null);
+
+/**
+ * The repositories `userId` reaches, as repoIdentity has them ("host/path"): the repositories and
+ * projects their own live GitHub and GitLab connections know (the containers synced from them, as
+ * the issue lists use). Other trackers reach no repository: their plans' folders stay the author's.
+ */
+export async function reposReachedBy(userId: number): Promise<Set<string>> {
+  const rows = await getDb()
+    .select({ type: connections.type, baseUrl: connections.baseUrl, key: containers.key })
+    .from(containers)
+    .innerJoin(connections, eq(connections.id, containers.connectionId))
+    .where(and(eq(connections.userId, userId), isNull(connections.archivedAt), inArray(connections.type, ["github", "gitlab"])));
+  const out = new Set<string>();
+  for (const r of rows) {
+    const web = webOf(r.type, r.baseUrl);
+    if (!web) continue;
+    let host: string;
+    try {
+      host = new URL(web).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    out.add(`${host}/${r.key.replace(/^\/+|\/+$/g, "")}`.toLowerCase());
+  }
+  return out;
 }

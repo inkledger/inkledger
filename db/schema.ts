@@ -3426,7 +3426,10 @@ export const issueWork = pgTable(
     /** The author's Claude Code session (never shown to anyone else) */
     sessionId: text("session_id"),
     sessionTitle: text("session_title"),
+    /** The folder's name (never a path) */
     project: text("project"),
+    /** The repository, "host/path" (contracts/repo.ts repoIdentity): who else may see the folder is decided by it */
+    repo: text("repo"),
     sourceId: text("source_id"),
     /** sha256 of the normalised plan text */
     hash: text("hash"),
