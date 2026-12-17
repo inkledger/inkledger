@@ -52,6 +52,7 @@ import { aiPlanningRouter } from "./routers/aiPlanning";
 import { agentKeysRouter } from "./routers/agentKeys";
 import { agentActivityRouter } from "./routers/agentActivity";
 import { workRouter } from "./routers/work";
+import { clusterRouter } from "./routers/cluster";
 
 export const appRouter = createRouter({
   ping: publicQuery.query(() => ({ ok: true, ts: Date.now() })),
@@ -108,6 +109,7 @@ export const appRouter = createRouter({
   agentKeys: agentKeysRouter,
   agentActivity: agentActivityRouter,
   work: workRouter,
+  cluster: clusterRouter,
 });
 
 export type AppRouter = typeof appRouter;

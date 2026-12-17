@@ -1027,6 +1027,8 @@ export const settings = pgTable("settings", {
   agentCommand: text("agent_command").notNull().default("claude"),
   /** Measure my work vs. Claude's on issues tracked from Claude Code (docs/work/agent-activity.md): opt-in */
   agentActivity: integer("agent_activity").notNull().default(0),
+  /** The Cluster page in the main menu too (1), for who manages the server; always in Settings › Cluster */
+  clusterInMenu: integer("cluster_in_menu").notNull().default(0),
 }, (t) => [
   check("settings_share_link_minutes", sql`${t.shareLinkMinutes} BETWEEN 5 AND 1440`),
   check("settings_agent_command", sql`length(${t.agentCommand}) BETWEEN 1 AND 200`),
@@ -3608,6 +3610,37 @@ export const jobLeases = pgTable("job_leases", {
   until: ms("until").notNull(),
   /** Last renewal: the worker's heartbeat */
   beatAt: ms("beat_at").notNull(),
+});
+
+/**
+ * Every server process sharing the database (api/cluster/registry.ts), for the Cluster page: each
+ * writes its own row at start and on a heartbeat, and deletes it at a clean stop; a row not seen for
+ * a while is a silent process, purged by whoever runs the background jobs. Times on the database's clock.
+ */
+export const serverProcesses = pgTable("server_processes", {
+  /** The process as the job lease names it (api/roles.ts HOLDER: host, pid and a random id) */
+  instance: text("instance").primaryKey(),
+  /** INKLEDGER_ROLE: all, web, worker or canary */
+  role: text("role").notNull(),
+  version: text("version").notNull(),
+  /** The built page's build id; null in development */
+  build: text("build"),
+  /** The commit the image was built from (INKLEDGER_COMMIT); null when unknown */
+  commit: text("commit"),
+  host: text("host").notNull(),
+  pid: integer("pid").notNull(),
+  startedAt: ms("started_at").notNull(),
+  /** Its last heartbeat */
+  seenAt: ms("seen_at").notNull(),
+  /** Its PUBLIC_URL: a canary switched off links to production's */
+  publicUrl: text("public_url"),
+  /** Its live event bus: "local" (one process), "up" or "down" (LISTEN on Postgres) */
+  bus: text("bus").notNull(),
+  /** Its database pool: connections open and in use; null without a pool */
+  poolTotal: integer("pool_total"),
+  poolInUse: integer("pool_in_use"),
+  /** Its background sync's last pass (where it runs the jobs); null elsewhere */
+  syncBeatAt: ms("sync_beat_at"),
 });
 
 export type IssueWork = typeof issueWork.$inferSelect;

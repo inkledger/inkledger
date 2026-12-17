@@ -58,6 +58,8 @@ RUN apk add --no-cache tzdata postgresql17-client restic tar && mkdir -p /app/da
 COPY --from=build --chown=node:node /app/package.json ./
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
+# The commit, told to the process too: the Cluster page compares the canary's with production's.
+ENV INKLEDGER_COMMIT=${INKLEDGER_COMMIT}
 COPY --from=build --chown=node:node /app/drizzle ./drizzle
 USER node
 EXPOSE 47823 3443

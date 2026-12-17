@@ -55,6 +55,8 @@ import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
 import { runnerState } from "./ai/runner/client";
 import { serverVersion, versionInfo } from "./lib/version";
+import { startProcessBeat } from "./cluster/registry";
+import { canaryGate, refreshCanary, watchCanary } from "./cluster/canary";
 
 // Connect and migrate before answering anything (Postgres; PGlite in tests).
 await initDb();
@@ -90,6 +92,8 @@ app.use(async (c, next) => {
 app.use(outlookFrames);
 app.use(secureHeaders({ strictTransportSecurity: false }));
 app.use(localeMiddleware);
+// A canary switched off from the Cluster page serves no app: a link to production instead (api/cluster/canary.ts).
+if (env.role === "canary") app.use(canaryGate());
 // JSON and populated SSR HTML travel compressed; the event stream never is:
 // it would be held back until a buffer filled.
 app.use("/api/trpc/*", compress());
@@ -279,6 +283,17 @@ void g.__iklStopBackground?.();
 const stopBackground = startBackground();
 g.__iklStopBackground = stopBackground;
 
+// This process in the Cluster page's registry (api/cluster/registry.ts): its row now and on a beat,
+// deleted at a clean stop. A canary reads its switch on each beat too, and at once when it moves.
+const gc = globalThis as { __iklStopBeat?: () => Promise<void>; __iklStopCanaryWatch?: () => void };
+void gc.__iklStopBeat?.();
+gc.__iklStopCanaryWatch?.();
+const canary = env.role === "canary";
+// Not under the unit tests: they reset the database under it (cluster.status writes the answering process's row itself).
+const stopBeat = process.env.VITEST ? () => Promise.resolve() : startProcessBeat(canary ? { onBeat: () => refreshCanary().then(() => undefined) } : {});
+gc.__iklStopBeat = stopBeat;
+gc.__iklStopCanaryWatch = canary ? watchCanary() : undefined;
+
 if (env.isProduction || env.serveBuild) {
   const { serve } = await import("@hono/node-server");
   const { serveStaticFiles } = await import("./lib/vite");
@@ -319,6 +334,8 @@ if (env.isProduction || env.serveBuild) {
       // Every background job (sync, planning, the mail check, agents' timers, purges, backups): the lease given up.
       atMost(stopBackground(), 5_000),
       settleInFlightSyncs(5_000),
+      // Its row in the Cluster page's registry goes: a clean stop isn't a silent process.
+      atMost(stopBeat(), 2_000),
     ]);
     await flushEgress().catch(() => undefined);
     await flushAudit().catch(() => undefined);

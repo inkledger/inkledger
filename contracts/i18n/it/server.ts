@@ -10,6 +10,13 @@ export const server: Shape<typeof en> = {
   internal: {
     error: "Errore interno del server",
   },
+  cluster: {
+    lang: "it",
+    canaryOffTitle: "Il canary è spento",
+    canaryOffText: "Questa copia di prova di inkledger è stata spenta da un amministratore. Il tuo lavoro è sul server principale.",
+    canaryOffLink: "Vai a {url}",
+    canaryOffNoLink: "Apri il solito indirizzo del server principale.",
+  },
   ai: {
     off: "L'AI è disattivata su questo server dall'amministratore.",
     notAllowed: "Le tue impostazioni AI non lo comprendono: chiedi a un amministratore.",

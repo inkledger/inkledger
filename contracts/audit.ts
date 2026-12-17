@@ -125,6 +125,7 @@ export const AUDIT_ACTIONS = {
     "todosInMenu",
     "todosWidget",
     "todosHotCorner",
+    "clusterInMenu",
     "shareLinkMinutes",
     "agentCommand",
     "mailCopies",
@@ -215,6 +216,8 @@ export const AUDIT_ACTIONS = {
   "chat.aiHost": ["hostId"],
   "chat.aiLeave": [],
   "chat.aiAsk": ["runId"],
+  // The Cluster page: the canary's light switch (serving the app, or a link to production)
+  "cluster.setCanary": ["enabled"],
   // The AI layer (docs/work/ai-layer.md): switches, providers (an address's origin only), policies, a person's own settings
   "ai.admin.setSwitch": ["enabled"],
   "ai.admin.setProviders": ["ollamaEnabled", "ollamaUrl", "ollamaModel", "ollamaChatModel", "claudeEnabled", "claudeModel", "claudeEffort"],

@@ -4,11 +4,9 @@
 // row while it runs them, so a second worker started during a deploy waits until the first gives
 // it up (its shutdown) or stops renewing it (a crash), and never runs them alongside. One lease
 // for every job: they move together, and there is one worker to run them.
-import os from "node:os";
 import { env, roleRunsBackground, type ServerRole } from "./lib/env";
 import { BACKGROUND_LEASE, LEASE_MS, releaseLease, takeLease } from "./lib/jobLeases";
 import { purgeExpiredSessions } from "./queries/connection";
-import { PROCESS_ID } from "./sync/state";
 import { purgeDismissedNotifications } from "./routers/notifications";
 import { purgeIdleModuleFiles } from "./modules/files";
 import { purgeTrash } from "./queries/trash";
@@ -36,6 +34,7 @@ import { purgeSsoStates } from "./sso/store";
 import { purgeChat } from "./chat/purge";
 import { purgeDeviceLogins } from "./lib/deviceLogins";
 import { purgeRateLimits } from "./lib/sharedLimiter";
+import { PROCESS_NAME, purgeSilentProcesses } from "./cluster/registry";
 
 /** Stops what was started; resolves once the running passes ended (each bounded by its own stop). */
 export type Stop = () => Promise<void>;
@@ -44,7 +43,7 @@ export type Stop = () => Promise<void>;
 export const BEAT_MS = 30_000;
 
 /** This process, as the lease names it: the host and pid say who in a log, the id tells restarts apart. */
-export const HOLDER = `${os.hostname()}:${process.pid}:${PROCESS_ID.slice(0, 8)}`;
+export const HOLDER = PROCESS_NAME;
 
 /** Every job, started (the boot's former block, each under its own gate): their one stop. */
 export function startJobs(): Stop {
@@ -63,6 +62,10 @@ export function startJobs(): Stop {
   // Issue planning paid by this server (docs/work/ai-layer.md §7): runs whose claim ran out are taken back, then what waits runs.
   void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
   stops.push(() => stopPlanningWorker());
+  // Processes of the Cluster page silent for long (stopped without a word): their rows go.
+  const processPurge = setInterval(() => void purgeSilentProcesses().catch((e: unknown) => console.warn(`[purge] processes: ${String(e)}`)), 5 * 60_000);
+  processPurge.unref();
+  stops.push(() => Promise.resolve(clearInterval(processPurge)));
   if (env.isProduction) stops.push(startHousekeeping());
   return async () => {
     await Promise.all(stops.map((s) => s().catch((e: unknown) => console.warn(`[background] stop: ${String(e)}`))));

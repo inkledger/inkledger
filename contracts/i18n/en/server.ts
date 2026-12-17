@@ -10,6 +10,13 @@ export const server = {
   internal: {
     error: "Internal server error",
   },
+  cluster: {
+    lang: "en",
+    canaryOffTitle: "The canary is switched off",
+    canaryOffText: "This test copy of inkledger is switched off by an administrator. Your work is on the main server.",
+    canaryOffLink: "Go to {url}",
+    canaryOffNoLink: "Open the main server's usual address.",
+  },
   ai: {
     off: "AI is turned off on this server by the administrator.",
     notAllowed: "Your AI settings don't include this: ask an administrator.",

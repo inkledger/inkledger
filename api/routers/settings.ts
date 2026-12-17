@@ -107,6 +107,8 @@ export const settingsRouter = createRouter({
         todosInMenu: z.boolean().optional(),
         todosWidget: z.boolean().optional(),
         todosHotCorner: z.boolean().optional(),
+        /** The Cluster page in the main menu too (manageServer; Settings › Cluster always has it) */
+        clusterInMenu: z.boolean().optional(),
         shareLinkMinutes: z.number().int().min(5).max(1440).optional(),
         /** "Analyse": the coding agent to start (a program and its options, nothing chained) */
         agentCommand: z.string().trim().max(200).refine(isAgentCommand, { message: t("server.projectPaths.badCommand") }).optional(),
@@ -118,7 +120,7 @@ export const settingsRouter = createRouter({
     .mutation(async ({ ctx, input }) => {
       const db = getDb();
       const current = await getSettings(ctx.user.id); // ensure row exists
-      const { dashboardLayout, collapsedColumns, allowedLinkDomains, dashboardNight, pinboardOnBoard, pinboardInMenu, pinboardWidget, todosInMenu, todosWidget, todosHotCorner, mailCopiesConsent, ...rest } = input;
+      const { dashboardLayout, collapsedColumns, allowedLinkDomains, dashboardNight, pinboardOnBoard, pinboardInMenu, pinboardWidget, todosInMenu, todosWidget, todosHotCorner, clusterInMenu, mailCopiesConsent, ...rest } = input;
       // Copies of mails: never against the server's switch, never without consent once given (R-1.1, R-1.2).
       if (input.mailCopies !== undefined && input.mailCopies !== "off") {
         if (!env.mailCopies) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.mails.copy.off") });
@@ -138,6 +140,7 @@ export const settingsRouter = createRouter({
           ...(todosInMenu === undefined ? {} : { todosInMenu: flag(todosInMenu) }),
           ...(todosWidget === undefined ? {} : { todosWidget: flag(todosWidget) }),
           ...(todosHotCorner === undefined ? {} : { todosHotCorner: flag(todosHotCorner) }),
+          ...(clusterInMenu === undefined ? {} : { clusterInMenu: flag(clusterInMenu) }),
           ...(dashboardLayout
             ? { dashboardLayout: JSON.stringify(dashboardLayout) }
             : {}),

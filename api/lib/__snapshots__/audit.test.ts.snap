@@ -692,6 +692,12 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "cluster.setCanary": {
+    "kept": [
+      "enabled",
+    ],
+    "redacted": 17,
+  },
   "connections.add": {
     "kept": [
       "baseUrl",
@@ -993,6 +999,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "agentCommand",
       "allowedLinkDomains",
       "backdropVisibility",
+      "clusterInMenu",
       "dailyTargetSeconds",
       "dashboardNight",
       "idleMinutes",

@@ -25,6 +25,8 @@ export type Transport = {
   /** A channel now handled: listened to on the connection (no-op in process) */
   listen(channel: string): void;
   close(): Promise<void>;
+  /** Listening now (a Postgres bus): the Cluster page's "live events" per process */
+  up?(): boolean;
 };
 
 /** Postgres refuses a NOTIFY payload of 8000 bytes or more: anything bigger is sent as less (userEvents). */
@@ -154,6 +156,7 @@ export function createPgBus(o: PgBusOptions): Transport {
   };
 
   return {
+    up: () => client !== null && !closed,
     notify(channel, payload) {
       if (closed) return;
       queue.push({ channel, payload });
@@ -284,6 +287,15 @@ export function notify(channel: string, payload: string): void {
 export function onReconnect(fn: () => void): () => void {
   reconnectHooks.add(fn);
   return () => reconnectHooks.delete(fn);
+}
+
+/**
+ * How this process hears the others: "local" (one process, nothing to hear), "up" (listening on
+ * Postgres) or "down" (its connection lost, or not opened yet: nothing has been listened to).
+ */
+export function busState(): "local" | "up" | "down" {
+  if (!viaPostgres()) return "local";
+  return transport?.up?.() ? "up" : "down";
 }
 
 /** Closes the connection (closeDb); handlers stay, and the next notify or listen opens it again. */
