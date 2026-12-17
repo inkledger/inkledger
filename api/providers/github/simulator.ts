@@ -6,7 +6,7 @@ import type { GitHubComment, GitHubIssue, GitHubUser } from "./client";
 import { simRequest } from "../core/simulator";
 
 export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUser = { id: 4242, login: "mrossi", name: "Mario Rossi" }) {
-  const issues: (GitHubIssue & { owner: string; repo: string; assignee: number | null; comments: GitHubComment[] })[] = [];
+  const issues: (GitHubIssue & { owner: string; repo: string; assignee: number | null; comments: GitHubComment[]; parentId?: number })[] = [];
   /**
    * Repositories: `member` (owned, collaborated on or org member: in the `filter=all` feed), `watched` (subscribed),
    * `org` (reached only as an org member, not owned or collaborated on) and `push` (the user can write to it).
@@ -67,6 +67,7 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
     delete out.repo;
     delete out.assignee;
     delete out.comments;
+    delete out.parentId;
     return out as GitHubIssue;
   };
   const find = (owner: string, repo: string, n: number) => issues.find((i) => i.owner === owner && i.repo === repo && i.number === n);
@@ -265,6 +266,34 @@ export function githubSimulator(apiBase = "https://api.github.com", me: GitHubUs
       }
       const full = new Headers(init?.headers).get("Accept")?.includes("full+json");
       return json(full ? { ...shown(i), body_html: bodyHtml(i.body ?? "") } : shown(i));
+    }
+    // Sub-issues: an issue's parent, a sub-issue added by its numeric id (under the same owner; a parent it
+    // has already is replaced only when asked), one let go.
+    m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/(parent|sub_issues|sub_issue)$/.exec(path);
+    if (m) {
+      const i = find(m[1], m[2], Number(m[3]));
+      if (!i) return json({ message: "Not Found" }, 404);
+      if (m[4] === "parent" && method === "GET") {
+        const p = issues.find((x) => x.id === i.parentId);
+        return p ? json(shown(p)) : json({ message: "Not Found" }, 404);
+      }
+      const sub = issues.find((x) => x.id === Number(body.sub_issue_id));
+      if (m[4] === "sub_issues" && method === "POST") {
+        if (!sub) return json({ message: "Not Found" }, 404);
+        if (sub.owner !== i.owner) return json({ message: "Validation Failed", errors: [{ message: "The sub-issue must belong to the same owner" }] }, 422);
+        if (sub.id === i.id) return json({ message: "Validation Failed", errors: [{ message: "An issue can't be its own sub-issue" }] }, 422);
+        if (sub.parentId !== undefined && sub.parentId !== i.id && body.replace_parent !== true) return json({ message: "Validation Failed", errors: [{ message: "The issue already has a parent" }] }, 422);
+        sub.parentId = i.id;
+        sub.updated_at = tick();
+        return json(shown(i), 201);
+      }
+      if (m[4] === "sub_issue" && method === "DELETE") {
+        if (!sub || sub.parentId !== i.id) return json({ message: "Not Found" }, 404);
+        delete sub.parentId;
+        sub.updated_at = tick();
+        return json(shown(i));
+      }
+      return json({ message: `unmocked ${method} ${path}` }, 404);
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/comments\/(\d+)$/.exec(path);
     if (m && method === "GET") {

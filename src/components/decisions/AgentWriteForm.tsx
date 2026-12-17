@@ -8,7 +8,7 @@ import { t } from "@/i18n";
 import { formatDate, formatDuration, hhmm } from "@contracts/time";
 import { conflictMessage, type Occupied } from "@contracts/placement";
 import { useBlockPlacement } from "@/hooks/useBlockPlacement";
-import { agentWriteTitle, createClassification, str, type AgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
+import { agentWriteTitle, createClassification, str, tieApproveLabel, tieLines, type AgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
 
 /**
  * A coding agent's write, to approve or reject: who asks and on which issue, the move (to a status, by
@@ -54,7 +54,9 @@ export function AgentWriteForm({
                   ? p.auto === true
                     ? t("ui.agentWrite.timerAutoStopAsked", { time: hhmm(a.askedAt) })
                     : t("ui.agentWrite.timerStopAsked", { agent, time: hhmm(a.askedAt) })
-                  : t("ui.agentWrite.asked", { agent })}
+                  : a.isTie
+                    ? t("ui.agentWrite.tieAsked", { agent })
+                    : t("ui.agentWrite.asked", { agent })}
             {!a.isCreate && title && <span className="mt-1 block truncate text-foreground">{title}</span>}
           </>
         ),
@@ -80,7 +82,16 @@ export function AgentWriteForm({
       )}
       {a.isWorklog && <WorklogFields d={d} a={a} size={size} />}
       {(a.isTimerStart || a.isTimerStop) && <TimerFields d={d} a={a} size={size} />}
-      {!a.isComment && !a.isCreate && !a.isWorklog && !a.isTimerStart && !a.isTimerStop && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
+      {a.isTransition && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
+      {a.isTie && (
+        <div className={cn("grid gap-0.5", size === "sm" ? "text-body-sm" : "text-body")}>
+          {tieLines(p).map(line => (
+            <p key={line.text} className={cn("[overflow-wrap:anywhere]", line.muted && "text-body-sm text-muted-foreground")}>
+              {line.text}
+            </p>
+          ))}
+        </div>
+      )}
       {a.hasText && (
         <div className="grid gap-1.5">
           <label htmlFor={`agent-write-${d.id}`} className="text-body-sm text-muted-foreground">
@@ -90,7 +101,7 @@ export function AgentWriteForm({
         </div>
       )}
       <p className="text-body-sm text-muted-foreground">
-        {a.isWorklog ? t("ui.agentWrite.worklogEveryone") : a.isTimerStart || a.isTimerStop ? t("ui.agentWrite.timerYours") : t("ui.agentWrite.everyone")}
+        {a.isWorklog ? t("ui.agentWrite.worklogEveryone") : a.isTimerStart || a.isTimerStop ? t("ui.agentWrite.timerYours") : a.isTie ? t("ui.agentWrite.tieEveryone") : t("ui.agentWrite.everyone")}
       </p>
       {a.failed && (
         <p role="alert" className="text-body-sm text-destructive [overflow-wrap:anywhere]">
@@ -120,7 +131,7 @@ export function AgentWriteForm({
             </Button>
           ) : (
             <Button size={size} onClick={a.approve} disabled={a.busy || (a.isWorklog ? !a.time : a.isCreate ? !a.title.trim() : a.hasText && !a.text.trim())}>
-              {a.isWorklog ? t("ui.agentWrite.logIt") : a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
+              {a.isWorklog ? t("ui.agentWrite.logIt") : a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : a.isTie ? tieApproveLabel(p) : t("ui.agentWrite.moveIt")}
             </Button>
           )}
         </>

@@ -63,7 +63,7 @@ export function giteaSimulator(
   options: GiteaSimOptions = {},
 ) {
   const offset = options.utcOffsetMinutes ?? 120;
-  const sim = { maxLimit: options.maxLimit ?? 50, rootUrl: options.rootUrl ?? null as string | null };
+  const sim = { maxLimit: options.maxLimit ?? 50, rootUrl: options.rootUrl ?? null as string | null, admin: false };
   const apiPath = new URL(apiBase).pathname.replace(/\/$/, "");
   const web = apiBase.replace(/\/api\/v1\/?$/, "");
   const users = new Map<number, GiteaUser>([[me.id, me]]);
@@ -337,12 +337,16 @@ export function giteaSimulator(
 
     if (rest === "/timeline") return paged(issue.timeline.map(timelineJson));
 
+    // The issue's subscribers, by pages.
+    if (rest === "/subscriptions" && method === "GET") return paged([...issue.subscribers].sort((a, b) => a - b).map(userOf));
     const sub = /^\/subscriptions\/([^/]+)$/.exec(rest);
     if (sub) {
       const target = [...users.values()].find((u) => u.login === decodeURIComponent(sub[1]));
       if (!target) return problem(404, "user does not exist");
       const refused = writeRefused();
       if (refused) return refused;
+      // Someone else: only an admin (Gitea's own words).
+      if (target.id !== doer.id && !sim.admin) return problem(403, `User can only ${method === "PUT" ? "subscribe" : "unsubscribe"} itself if he is no admin`);
       const had = issue.subscribers.has(target.id);
       if (method === "PUT") issue.subscribers.add(target.id);
       else issue.subscribers.delete(target.id);
@@ -386,7 +390,7 @@ export function giteaSimulator(
     fetch: handle,
     /** Everything the server was asked, in order */
     requests,
-    /** Server settings a test changes: the page ceiling, ROOT_URL */
+    /** Server settings a test changes: the page ceiling, ROOT_URL, whether the account is an admin */
     settings: sim,
     key,
     repo: addRepo,

@@ -53,6 +53,8 @@ export const mondayCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: false,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: true,
   statusHistory: true,
   // The time tracking column can be read, not written.

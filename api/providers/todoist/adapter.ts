@@ -64,6 +64,8 @@ export const todoistCapabilities: TrackerCapabilities = {
   people: false,
   manage: { assign: false, labels: false, create: false, edit: false, types: false },
   watch: false,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   inbox: false,
   otherFields: false,
   relations: false,

@@ -50,6 +50,9 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const isTimerStart = p.write === "timer-start";
   const isTimerStop = p.write === "timer-stop";
   const isTimer = isTimerStart || isTimerStop;
+  const isTransition = p.write === "transition";
+  // A tie or a watcher (link, unlink, parent, watcher): nothing on the card to change.
+  const isTie = isTieWrite(p.write);
   // A timer's card: what runs now (never what ran when it was asked) and its epoch, sent back with the choice.
   const timersNow = trpc.timers.list.useQuery(undefined, { enabled: isTimer }).data;
   const blocked = trpc.settings.get.useQuery(undefined, { enabled: isTimerStart, staleTime: 60_000 }).data?.overlapPolicy === "block";
@@ -63,7 +66,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const timerAt = isTimer ? clockToday(timerClock, isTimerStop ? askedAt : new Date()) : null;
   // A comment to write: the request itself, or the one after a move (advance_issue); a new issue's description; a worklog's comment.
   const asked = isComment ? str(p.text) : isCreate ? str(p.description) : str(p.comment);
-  const hasText = !isTimer && (isComment || isCreate || isWorklog || asked !== "");
+  const hasText = !isTimer && !isTie && (isComment || isCreate || isWorklog || asked !== "");
   const [text, setText] = useState(asked);
   const summary = str(p.summary);
   const [title, setTitle] = useState(summary);
@@ -102,6 +105,8 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     timersReady: !isTimer || !!timersNow,
     askedAt,
     approveTimer,
+    isTransition,
+    isTie,
     hasText,
     startClock,
     setStartClock,
@@ -173,11 +178,25 @@ export function createClassification(p: Record<string, unknown>): string[] {
   ];
 }
 
-/** The question's title: "Comment on KEY?", "Move KEY?" or a new issue in a project. */
+/** The kinds of write that tie issues or change who watches one (api/agent/issueTies.ts). */
+const TIE_WRITES = ["link", "unlink", "parent", "watcher"];
+export const isTieWrite = (write: unknown): boolean => TIE_WRITES.includes(str(write));
+
+/** A watcher as the card names them: their name, and their login where the tracker has one. */
+const personOf = (v: unknown): string => {
+  const o = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  const name = str(o.name);
+  const handle = str(o.handle);
+  return handle && handle !== name ? `${name} (${handle})` : name;
+};
+
+/** The question's title: "Comment on KEY?", "Move KEY?", a new issue in a project, time to log, a tie or a watcher. */
 export function agentWriteTitle(d: AgentWriteView): string {
-  const key = str(d.payload.issueKey);
-  if (d.payload.write === "create") return t("ui.agentWrite.createTitle", { project: str(d.payload.project) });
-  switch (d.payload.write) {
+  const p = d.payload;
+  const key = str(p.issueKey);
+  switch (p.write) {
+    case "create":
+      return t("ui.agentWrite.createTitle", { project: str(p.project) });
     case "worklog":
       return t("ui.agentWrite.worklogTitle", { key });
     case "timer-start":
@@ -186,7 +205,49 @@ export function agentWriteTitle(d: AgentWriteView): string {
       return t("ui.agentWrite.timerStopTitle", { key });
     case "comment":
       return t("ui.agentWrite.commentTitle", { key });
+    case "link":
+      return t("ui.agentWrite.linkTitle", { key, other: str(p.otherKey) });
+    case "unlink":
+      return t("ui.agentWrite.unlinkTitle", { key, other: str(p.otherKey) });
+    case "parent":
+      return str(p.parent) ? t("ui.agentWrite.parentTitle", { key, parent: str(p.parent) }) : t("ui.agentWrite.parentClearTitle", { key });
+    case "watcher":
+      return p.action === "remove" ? t("ui.agentWrite.watcherRemoveTitle", { key, person: personOf(p.person) }) : t("ui.agentWrite.watcherAddTitle", { key, person: personOf(p.person) });
     default:
       return t("ui.agentWrite.moveTitle", { key });
+  }
+}
+
+/** What a tie or a watcher does, one line each, as the tracker words it ("PRJ-1 blocks PRJ-2"), with the other issue's title. */
+export function tieLines(p: Record<string, unknown>): { text: string; muted?: boolean }[] {
+  const key = str(p.issueKey);
+  const titled = (title: unknown) => (str(title) ? [{ text: str(title), muted: true }] : []);
+  switch (p.write) {
+    case "link":
+      return [{ text: t("ui.agentWrite.linkWhat", { key, label: str(p.label), other: str(p.otherKey) }) }, ...titled(p.otherTitle), { text: t("ui.agentWrite.linkType", { type: str(p.typeName) }), muted: true }];
+    case "unlink":
+      return [{ text: t("ui.agentWrite.unlinkWhat", { key, label: str(p.label), other: str(p.otherKey) }) }, ...titled(p.otherTitle)];
+    case "parent":
+      return str(p.parent)
+        ? [{ text: t("ui.agentWrite.parentWhat", { key, parent: str(p.parent) }) }, ...titled(p.parentTitle), { text: str(p.from) ? t("ui.agentWrite.parentFrom", { from: str(p.from) }) : t("ui.agentWrite.parentNone"), muted: true }]
+        : [{ text: t("ui.agentWrite.parentClearWhat", { key, from: str(p.from) || "—" }) }];
+    case "watcher":
+      return [{ text: p.action === "remove" ? t("ui.agentWrite.watcherRemoveWhat", { person: personOf(p.person), key }) : t("ui.agentWrite.watcherAddWhat", { person: personOf(p.person), key }) }];
+    default:
+      return [];
+  }
+}
+
+/** The approve button's words for a tie or a watcher. */
+export function tieApproveLabel(p: Record<string, unknown>): string {
+  switch (p.write) {
+    case "link":
+      return t("ui.agentWrite.linkIt");
+    case "unlink":
+      return t("ui.agentWrite.unlinkIt");
+    case "parent":
+      return str(p.parent) ? t("ui.agentWrite.parentIt") : t("ui.agentWrite.parentClearIt");
+    default:
+      return p.action === "remove" ? t("ui.agentWrite.watcherRemoveIt") : t("ui.agentWrite.watcherAddIt");
   }
 }

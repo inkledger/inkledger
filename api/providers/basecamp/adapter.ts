@@ -82,6 +82,8 @@ export const basecampCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: true,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: true,
   statusHistory: true,
   time: {

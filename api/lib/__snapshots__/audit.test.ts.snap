@@ -67,6 +67,25 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.link": {
+    "kept": [
+      "connectionId",
+      "direction",
+      "issueKey",
+      "otherKey",
+      "typeId",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.parent": {
+    "kept": [
+      "connectionId",
+      "fromKey",
+      "issueKey",
+      "parentKey",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.reject": {
     "kept": [
       "agentKeyId",
@@ -94,6 +113,25 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "to",
       "toStatus",
       "transitionId",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.unlink": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "linkId",
+      "otherKey",
+      "typeId",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.watcher": {
+    "kept": [
+      "action",
+      "connectionId",
+      "issueKey",
+      "watcherId",
     ],
     "redacted": 17,
   },

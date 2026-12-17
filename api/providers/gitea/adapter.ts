@@ -44,6 +44,10 @@ export const giteaCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: true,
+  // No sub-issues (dependencies are not links of a type). Subscribers listed and changed; subscribing
+  // someone else needs an admin account. On a simulator so far (verify: gitea-watchers)
+  links: { write: false, parent: false },
+  watchers: { read: true, write: true },
   history: true,
   statusHistory: true,
   // Open/closed is what the REST API gives. Scoped labels need a connection's mapping for their categories, and project boards have no REST endpoint: both wait for their spikes.
@@ -517,6 +521,19 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
     const me = await gtOk<GiteaUser>(creds, "/user");
     // Subscribing when subscribed (200) or newly (201), and the same for leaving: all successes.
     await gt<unknown>(creds, `${issuePath(ref.key)}/subscriptions/${encodeURIComponent(me.login)}`, { method: on ? "PUT" : "DELETE" });
+  },
+
+  // An issue's subscribers, by login; someone else only with an admin account (Gitea answers 403).
+  watchers: {
+    async list(x, ref) {
+      return (await allPages<GiteaUser>(await credsOf(x), `${issuePath(ref.key)}/subscriptions?limit=${PER_PAGE}`)).map(person);
+    },
+    async add(x, ref, who) {
+      await gt<unknown>(await credsOf(x), `${issuePath(ref.key)}/subscriptions/${encodeURIComponent(who.handle ?? who.name)}`, { method: "PUT" });
+    },
+    async remove(x, ref, who) {
+      await gt<unknown>(await credsOf(x), `${issuePath(ref.key)}/subscriptions/${encodeURIComponent(who.handle ?? who.name)}`, { method: "DELETE" });
+    },
   },
 
   async statusHistory(x, ref) {

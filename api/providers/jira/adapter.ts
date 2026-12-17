@@ -41,6 +41,14 @@ import {
   searchIssuesPage,
   searchUsers,
   setWatching,
+  fetchIssueLinkTypes,
+  createIssueLink,
+  deleteIssueLink,
+  setIssueParent,
+  fetchWatchers,
+  addWatcher,
+  removeWatcher,
+  type JiraUser,
   textFromAdf,
   updateWorklog,
   type JiraComment,
@@ -76,6 +84,11 @@ export const jiraCapabilities: TrackerCapabilities = {
   // A new issue has a type, chosen among the project's.
   manage: { assign: false, labels: false, create: true, edit: false, types: true },
   watch: true,
+  // Link types by id (their names are translated on a localized site), the parent as the site keeps it
+  // (Cloud's parent, Server's Epic Link), on a simulator so far (verify: jira-links)
+  links: { write: true, parent: true },
+  // Anyone by username (Server) or accountId (Cloud), on a simulator so far (verify: jira-watchers)
+  watchers: { read: true, write: true },
   // Jira has no inbox of its own: news comes from what the sync sees change.
   inbox: false,
   // Custom fields by their names on the site.
@@ -213,6 +226,12 @@ export function toRemoteIssue(siteUrl: string, i: JiraSearchedIssue): RemoteIssu
     updatedAt: instantFrom(f.updated),
     statusChangedAt: instantFrom(f.statuscategorychangedate),
   };
+}
+
+/** A person as a watcher list gives them: Server/DC by username (also their handle), Cloud by accountId. */
+function watcherOf(u: JiraUser, server: boolean) {
+  const id = (server ? u.name : u.accountId) ?? "";
+  return { remoteId: id, name: u.displayName ?? u.name ?? id, avatarUrl: u.avatarUrls?.["48x48"] ?? null, ...(server && u.name ? { handle: u.name } : {}) };
 }
 
 /** An issue Jira embeds (parent, sub-task, link) or finds (an epic's), as a related one: no assignee where Jira embeds none. */
@@ -504,7 +523,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
       if (!other) return [];
       const direction = l.outwardIssue ? "outward" : "inward";
       const label = (direction === "outward" ? l.type?.outward : l.type?.inward) || l.type?.name || "";
-      return [{ typeId: l.type?.id ?? l.type?.name ?? "", direction, label, issue: relatedOf(site, other) }];
+      return [{ ...(l.id ? { id: l.id } : {}), typeId: l.type?.id ?? l.type?.name ?? "", direction, label, issue: relatedOf(site, other) }];
     });
     return {
       parent: r.parent ? relatedOf(site, r.parent) : null,
@@ -647,6 +666,35 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
   async watch(x, ref, on) {
     // Watching what is watched (or not) is a success: Jira answers the same.
     await setWatching(await credsOf(x), ref.key, x.conn.remoteAccountId, on);
+  },
+
+  links: {
+    async types(x) {
+      return (await fetchIssueLinkTypes(await credsOf(x))).map((t) => ({ id: t.id, name: t.name, outward: t.outward, inward: t.inward }));
+    },
+    async add(x, from, to, typeId) {
+      await createIssueLink(await credsOf(x), from.key, to.key, typeId);
+    },
+    async remove(x, _ref, linkId) {
+      await deleteIssueLink(await credsOf(x), linkId);
+    },
+    async setParent(x, ref, parent) {
+      const done = await setIssueParent(await credsOf(x), ref.key, parent?.key ?? null);
+      if (done === "noEpicLink") throw new ProviderError("invalid", "This Jira site has no Epic Link field (Jira Software): an issue's epic can't be set here");
+    },
+  },
+
+  watchers: {
+    async list(x, ref) {
+      return (await fetchWatchers(await credsOf(x), ref.key)).map((u) => watcherOf(u, x.conn.options.deployment === "server")).filter((p) => p.remoteId !== "");
+    },
+    // Someone by their id there: Server/DC's username, Cloud's accountId.
+    async add(x, ref, who) {
+      await addWatcher(await credsOf(x), ref.key, who.remoteId);
+    },
+    async remove(x, ref, who) {
+      await removeWatcher(await credsOf(x), ref.key, who.remoteId);
+    },
   },
 
   async statuses(x) {

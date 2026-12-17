@@ -38,7 +38,8 @@ export type AgentWriteAsk =
   | AgentCreateAsk
   | AgentWorklogAsk
   | AgentTimerStartAsk
-  | AgentTimerStopAsk;
+  | AgentTimerStopAsk
+  | AgentTieAsk;
 
 /**
  * A coding agent's timer to start on an issue (start_tracking, api/agent/timers.ts): from when, as the
@@ -62,6 +63,25 @@ export type AgentTimerStopAsk = { write: "timer-stop"; issueKey: string; connect
 export type TimerStartEdit = { from: string | null; mode?: "switch" | "alongside"; seenEpoch: number };
 /** Where a timer's stop ends, as left on its card. */
 export type TimerStopEdit = { end: string };
+
+/**
+ * A tie between existing issues of one tracker, or who watches one (api/agent/issueTies.ts), checked
+ * when asked; nothing to change on the card, approved or rejected as asked:
+ * - link: a link of a type, from this issue's side (outward: it does the type's outward words to the
+ *   other, "blocks"; inward: the other does them to it), worded as the tracker words that end;
+ * - unlink: one of its links, by its id on the tracker, with what it says;
+ * - parent: its parent (an epic, a parent issue) becomes another issue, or none; the one it had named;
+ * - watcher: someone added as a watcher or removed, by their id on the tracker.
+ */
+export type AgentTieAsk =
+  | { write: "link"; issueKey: string; connectionId?: number; otherKey: string; otherTitle: string; typeId: string; typeName: string; direction: "outward" | "inward"; label: string }
+  | { write: "unlink"; issueKey: string; connectionId?: number; otherKey: string; otherTitle: string; linkId: string; typeId: string; label: string }
+  | { write: "parent"; issueKey: string; connectionId?: number; parent: string | null; parentTitle: string; from: string | null }
+  | { write: "watcher"; issueKey: string; connectionId?: number; action: "add" | "remove"; person: { remoteId: string; name: string; handle: string | null } };
+
+/** Every kind of write, as the agent reads it back. */
+export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher"] as const;
+export type AgentWriteKind = (typeof AGENT_WRITE_KINDS)[number];
 
 /**
  * Time to log on an issue (log_work, api/agent/worklogs.ts): a session that already happened. The
@@ -119,8 +139,8 @@ export type AgentWriteStatus = {
   requestId: string;
   status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown" | "withdrawn";
   issueKey: string;
-  write: AgentWriteAsk["write"];
-  /** Set when the user approved: the comment's id, the status reached, the new issue's key, url (the tracker's page), connectionId, remoteId and appPath (the app's page), or the worklog's id, start and seconds. */
+  write: AgentWriteKind;
+  /** Set when the user approved: the comment's id, the status reached, the new issue's key, url (the tracker's page), connectionId, remoteId and appPath (the app's page), the worklog's id, start and seconds, or the tie as written. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
   edited?: boolean;
@@ -154,6 +174,14 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
         return { s: ask.session };
       case "timer-stop":
         return { s: ask.auto ? "auto" : ask.session };
+      case "link":
+        return { o: ask.otherKey, ty: ask.typeId, d: ask.direction };
+      case "unlink":
+        return { l: ask.linkId };
+      case "parent":
+        return { p: ask.parent };
+      case "watcher":
+        return { a: ask.action, w: ask.person.remoteId };
     }
   })();
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
@@ -199,13 +227,12 @@ export async function openAgentWrite(userId: number, agentKeyId: number, ask: Ag
   return made;
 }
 
-const WRITES: readonly AgentWriteAsk["write"][] = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop"];
 
 /** A request as the agent reads it. */
 export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
-  const write: AgentWriteStatus["write"] = WRITES.find((w) => w === p.write) ?? "comment";
+  const write: AgentWriteKind = AGENT_WRITE_KINDS.find((k) => k === p.write) ?? "comment";
   const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write };
   if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
@@ -315,6 +342,8 @@ export type AgentWriteRunner = {
   timerStart: (p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string) => Promise<Record<string, unknown>>;
   /** The timer stopped where the card ends it (api/agent/timers.ts stopApproved). */
   timerStop: (p: AgentTimerStopAsk & { agentKeyId: number }, end: Date) => Promise<Record<string, unknown>>;
+  /** A tie or a watcher, as asked: what was written. */
+  tie: (p: AgentTieAsk & { agentKeyId: number }) => Promise<Record<string, unknown>>;
 };
 
 /** The two procedures approving runs, as the app's router has them (typed here: the router holds the one that approves). */
@@ -333,12 +362,15 @@ type IssuesCaller = {
       assignToMe?: boolean;
     }): Promise<{ key: string; connectionId: number; remoteId: string }>;
     get(i: { key: string; connectionId?: number }): Promise<{ url?: string | null } | null>;
+    addLink(i: { key: string; connectionId?: number; otherKey: string; typeId: string; direction: "outward" | "inward" }): Promise<{ otherKey: string }>;
+    removeLink(i: { key: string; connectionId?: number; linkId: string; otherKey?: string }): Promise<{ linkId: string }>;
+    setParent(i: { key: string; connectionId?: number; parent: string | null }): Promise<{ parent: string | null }>;
+    setWatcher(i: { key: string; connectionId?: number; person: { remoteId: string; name: string; handle: string | null }; watch: boolean }): Promise<{ watching: boolean }>;
   };
   worklogs: {
     create(i: { issueKey: string; connectionId?: number; started: string; seconds: number; comment: string; opId: string }): Promise<{ id: number; started: Date; timeSpentSeconds: number }>;
   };
 };
-
 /** The procedures' context, as a tRPC request has it. */
 type CallerCtx = AuditRequest & { user: User; resHeaders: Headers; sessionId: string | null };
 
@@ -419,6 +451,34 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         .catch(() => null);
       // Both ways in: the tracker's page (url) and the app's (appPath; the agent's reply makes it a full link).
       return { key: made.key, url, connectionId: made.connectionId, remoteId: made.remoteId, appPath: issueAppPath({ key: made.key, connectionId: made.connectionId, remoteId: made.remoteId }) };
+    },
+    tie: async (p) => {
+      const caller = await asKey(p);
+      const on = { key: p.issueKey, ...(p.connectionId ? { connectionId: p.connectionId } : {}) };
+      const target = { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id };
+      const base = { issueKey: p.issueKey, connectionId: p.connectionId ?? null };
+      switch (p.write) {
+        case "link": {
+          const made = await caller.issues.addLink({ ...on, otherKey: p.otherKey, typeId: p.typeId, direction: p.direction });
+          await record(keyWho(p), "agentIssues.link", { target, after: { ...base, otherKey: made.otherKey, typeId: p.typeId, direction: p.direction } });
+          return { otherKey: made.otherKey, typeId: p.typeId, label: p.label };
+        }
+        case "unlink": {
+          await caller.issues.removeLink({ ...on, linkId: p.linkId, otherKey: p.otherKey });
+          await record(keyWho(p), "agentIssues.unlink", { target, after: { ...base, otherKey: p.otherKey, typeId: p.typeId, linkId: p.linkId } });
+          return { otherKey: p.otherKey, linkId: p.linkId, removed: true };
+        }
+        case "parent": {
+          const set = await caller.issues.setParent({ ...on, parent: p.parent });
+          await record(keyWho(p), "agentIssues.parent", { target, after: { ...base, parentKey: set.parent, fromKey: p.from } });
+          return { parent: set.parent };
+        }
+        case "watcher": {
+          await caller.issues.setWatcher({ ...on, person: p.person, watch: p.action === "add" });
+          await record(keyWho(p), "agentIssues.watcher", { target, after: { ...base, action: p.action, watcherId: p.person.remoteId } });
+          return { action: p.action, watcher: p.person.name };
+        }
+      }
     },
     worklog: async (p, opId) => {
       // The app's own Log time (week lock, overlap policy, write lease, sinks, audit), so every
@@ -516,6 +576,11 @@ export async function approveAgentWrite(
           const chosen = edit.worklog ?? { started: p.started, seconds: p.seconds, comment: p.comment };
           edited = new Date(chosen.started).getTime() !== new Date(p.started).getTime() || chosen.seconds !== p.seconds || chosen.comment.trim() !== p.comment.trim();
           const r: Record<string, unknown> = { ...(await run.worklog({ ...p, ...chosen }, `agent-write-${d.id}`)) };
+          return r;
+        }
+        if (p.write === "link" || p.write === "unlink" || p.write === "parent" || p.write === "watcher") {
+          // As asked: the card shows what will be tied, with nothing to change.
+          const r: Record<string, unknown> = { ...(await run.tie({ ...p, agentKeyId: p.agentKeyId })) };
           return r;
         }
         if (p.write !== "transition") throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });

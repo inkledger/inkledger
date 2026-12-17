@@ -920,6 +920,10 @@
     "type": "mutation"
   },
   {
+    "path": "issues.addLink",
+    "type": "mutation"
+  },
+  {
     "path": "issues.all",
     "type": "query"
   },
@@ -976,6 +980,10 @@
     "type": "query"
   },
   {
+    "path": "issues.currentTies",
+    "type": "query"
+  },
+  {
     "path": "issues.description",
     "type": "query"
   },
@@ -1012,6 +1020,10 @@
     "type": "query"
   },
   {
+    "path": "issues.linkTypes",
+    "type": "query"
+  },
+  {
     "path": "issues.list",
     "type": "query"
   },
@@ -1044,6 +1056,10 @@
     "type": "query"
   },
   {
+    "path": "issues.removeLink",
+    "type": "mutation"
+  },
+  {
     "path": "issues.reorderFavorites",
     "type": "mutation"
   },
@@ -1064,6 +1080,14 @@
     "type": "mutation"
   },
   {
+    "path": "issues.setParent",
+    "type": "mutation"
+  },
+  {
+    "path": "issues.setWatcher",
+    "type": "mutation"
+  },
+  {
     "path": "issues.sync",
     "type": "mutation"
   },
@@ -1073,6 +1097,10 @@
   },
   {
     "path": "issues.syncStatus",
+    "type": "query"
+  },
+  {
+    "path": "issues.tieSupport",
     "type": "query"
   },
   {
@@ -1094,6 +1122,14 @@
   {
     "path": "issues.watch",
     "type": "mutation"
+  },
+  {
+    "path": "issues.watcherCandidates",
+    "type": "query"
+  },
+  {
+    "path": "issues.watchers",
+    "type": "query"
   },
   {
     "path": "mails.account",

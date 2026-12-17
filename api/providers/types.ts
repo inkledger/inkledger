@@ -865,6 +865,28 @@ export interface TrackerProvider<
   /** Present when capabilities.watch. */
   watch?(x: CallContext<T, O>, ref: IssueRef, on: boolean): Promise<void>;
 
+  /** Present as capabilities.links says: ties between existing issues, written as the user. */
+  links?: {
+    /** links.write: the link types of the service */
+    types?(x: CallContext<T, O>): Promise<IssueLinkType[]>;
+    /** links.write: a link of the type from `from` to `to` (from does the outward words to to: "from blocks to") */
+    add?(x: CallContext<T, O>, from: IssueRef, to: IssueRef, typeId: string): Promise<void>;
+    /** links.write: one of the issue's links, by its id (IssueLink.id); already gone is a success */
+    remove?(x: CallContext<T, O>, ref: IssueRef, linkId: string): Promise<void>;
+    /** links.parent: the issue's parent (an epic, a parent issue) becomes `parent`, or none (null) */
+    setParent?(x: CallContext<T, O>, ref: IssueRef, parent: IssueRef | null): Promise<void>;
+  };
+
+  /** Present as capabilities.watchers says: who watches an issue. */
+  watchers?: {
+    /** watchers.read */
+    list?(x: CallContext<T, O>, ref: IssueRef): Promise<RemotePerson[]>;
+    /** watchers.write: the person watches the issue (already watching is a success) */
+    add?(x: CallContext<T, O>, ref: IssueRef, who: RemotePerson): Promise<void>;
+    /** watchers.write: the person no longer watches it (not watching is a success) */
+    remove?(x: CallContext<T, O>, ref: IssueRef, who: RemotePerson): Promise<void>;
+  };
+
   /** Present when capabilities.history (every page read by the adapter). */
   history?(x: CallContext<T, O>, ref: IssueRef): Promise<RemoteChange[]>;
   /** Present when capabilities.statusHistory: the issue's status changes, in the tracker's order (every page read by the adapter). */
@@ -923,12 +945,24 @@ export type RelatedIssue = {
  * the tracker's own words for that end (localized as the service shows them: "blocks", "blocca").
  */
 export type IssueLink = {
+  /** The link's own id on the service, where it has one (removing the link names it) */
+  id?: string;
   /** The link type's id on the service: the same for both ends */
   typeId: string;
   /** outward: this issue does it to the other ("blocks"); inward: the other does it to this one ("is blocked by") */
   direction: "outward" | "inward";
   label: string;
   issue: RelatedIssue;
+};
+
+/** A kind of link the service has (links.write), with its words for each end, as the service shows them ("blocks", "blocca"). */
+export type IssueLinkType = {
+  id: string;
+  name: string;
+  /** What the issue at the outward end does to the other ("blocks") */
+  outward: string;
+  /** What the issue at the inward end has done to it ("is blocked by") */
+  inward: string;
 };
 
 /** What an issue is tied to (relations). */
@@ -1095,6 +1129,8 @@ export type TrackerShape = {
     createExtras?: Op;
   };
   watch?: Op;
+  links?: { types?: Op; add?: Op; remove?: Op; setParent?: Op };
+  watchers?: { list?: Op; add?: Op; remove?: Op };
   history?: Op;
   statusHistory?: Op;
   inbox?: Op;

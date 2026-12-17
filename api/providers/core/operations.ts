@@ -20,6 +20,8 @@ export const TRACKER_GROUPS = {
   comments: ["list", "add", "edit"],
   manage: ["assignable", "assign", "labelOptions", "setLabels", "create", "edit", "createTypes", "createFields", "createExtras"],
   people: ["search", "issuesOf"],
+  links: ["types", "add", "remove", "setParent"],
+  watchers: ["list", "add", "remove"],
 } as const;
 
 export const SINK_REQUIRED = ["parseOptions", "verify", "probe"] as const;

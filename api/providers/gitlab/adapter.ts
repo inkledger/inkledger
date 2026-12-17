@@ -84,6 +84,8 @@ export const gitlabCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: true,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: true,
   statusHistory: true,
   // Open/closed and scoped labels; Premium work item statuses (verify: gitlab-statuses) only once shown

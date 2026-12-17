@@ -94,3 +94,8 @@ export async function keptRelations(at: { userId: number; connectionId: number; 
 
 /** Forgets every kept read (tests). */
 export const forgetRelations = () => kept.clear();
+
+/** Forgets what was kept for these issues: tied or untied just now, their next read is the tracker's. */
+export function forgetRelationsOf(userId: number, connectionId: number, keys: string[]): void {
+  for (const key of keys) kept.delete(`${userId}:${connectionId}:${key}`);
+}

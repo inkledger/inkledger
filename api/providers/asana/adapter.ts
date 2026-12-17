@@ -78,6 +78,8 @@ export const asanaCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: true,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: true,
   statusHistory: true,
   // No documented change filter on time entries (verify: asana-time-feed): no feed, reconciled by period

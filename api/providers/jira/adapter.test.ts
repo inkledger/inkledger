@@ -417,3 +417,98 @@ describe("jira: a new issue's classification (create screen)", () => {
     await expect(b.manage!.create!(meta(), project, { title: "X", type: "10001", fields: { [link.id]: "GEO-404" } })).rejects.toBeInstanceOf(ProviderError);
   });
 });
+
+describe("jira: links, parent and watchers written from inkledger", () => {
+  const ITALIAN = [
+    { id: "10000", name: "Blocca", inward: "è bloccato da", outward: "blocca" },
+    { id: "10003", name: "Correlazione", inward: "è correlato a", outward: "è correlato a" },
+  ];
+  const serverSim = (o: Parameters<typeof jiraSimulator>[2] = {}) => {
+    const sim = jiraSimulator("https://jira.example-sim.it", "mrossi", { deployment: "server", linkTypes: ITALIAN, ...o });
+    sim.addUser("mrossi", "Mario Rossi");
+    sim.addUser("gbianchi", "Giulia Bianchi");
+    sim.add("DEMO-1", "Pagamenti");
+    sim.add("DEMO-2", "Traduzioni");
+    sim.add("DEMO-9", "SPAGNA");
+    sim.relate.epic("DEMO-9");
+    vi.stubGlobal("fetch", sim.fetch);
+    return { sim, b: bindTracker(jiraProvider, { ...simulatedConn(sim), remoteAccountId: "mrossi", options: { deployment: "server", authType: "basic", username: "mrossi" } }) };
+  };
+  const ref = (sim: ReturnType<typeof jiraSimulator>, key: string) => ({ remoteId: sim.issues.get(key)!.id, key });
+  const linksOf = async (b: ReturnType<typeof bindTracker>, sim: ReturnType<typeof jiraSimulator>, key: string) =>
+    (await b.relations!(meta(), ref(sim, key), 10)).links.map((l) => [l.typeId, l.direction, l.label, l.issue.key]);
+
+  it("Server, Italian: the types by id with their own words; a link made reads back from both sides, removed by its id", async () => {
+    const { sim, b } = serverSim();
+    expect(await b.links!.types!(meta())).toEqual(ITALIAN);
+    await b.links!.add!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-2"), "10000");
+    expect(await linksOf(b, sim, "DEMO-1")).toEqual([["10000", "outward", "blocca", "DEMO-2"]]);
+    expect(await linksOf(b, sim, "DEMO-2")).toEqual([["10000", "inward", "è bloccato da", "DEMO-1"]]);
+    // Asked again: already there, not made twice.
+    await b.links!.add!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-2"), "10000");
+    expect(sim.issues.get("DEMO-1")!.links).toHaveLength(1);
+    const id = (await b.relations!(meta(), ref(sim, "DEMO-1"), 10)).links[0].id!;
+    expect(id).toBeTruthy();
+    await b.links!.remove!(meta(), ref(sim, "DEMO-1"), id);
+    expect(await linksOf(b, sim, "DEMO-1")).toEqual([]);
+    // Gone already (removed by someone meanwhile): still a success.
+    await b.links!.remove!(meta(), ref(sim, "DEMO-1"), id);
+  });
+
+  it("a site that takes the ends the other way round: the link is turned so it reads as asked", async () => {
+    const { sim, b } = serverSim({ swappedLinkEnds: true });
+    await b.links!.add!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-2"), "10000");
+    expect(await linksOf(b, sim, "DEMO-1")).toEqual([["10000", "outward", "blocca", "DEMO-2"]]);
+    expect(await linksOf(b, sim, "DEMO-2")).toEqual([["10000", "inward", "è bloccato da", "DEMO-1"]]);
+    // A symmetric type reads the same both ways: kept as made.
+    await b.links!.add!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-9"), "10003");
+    expect((await linksOf(b, sim, "DEMO-1")).filter((l) => l[0] === "10003")).toHaveLength(1);
+  });
+
+  it("Server: the epic by its Epic Link, set and cleared; an issue that is no epic is refused", async () => {
+    const { forgetEpicFields } = await import("../../jira/client");
+    forgetEpicFields();
+    const { sim, b } = serverSim();
+    await b.links!.setParent!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-9"));
+    expect((await b.relations!(meta(), ref(sim, "DEMO-1"), 10)).parent).toMatchObject({ key: "DEMO-9" });
+    await b.links!.setParent!(meta(), ref(sim, "DEMO-1"), null);
+    expect((await b.relations!(meta(), ref(sim, "DEMO-1"), 10)).parent).toBeNull();
+    await expect(b.links!.setParent!(meta(), ref(sim, "DEMO-1"), ref(sim, "DEMO-2"))).rejects.toBeInstanceOf(ProviderError);
+  });
+
+  it("Cloud: the parent field, set and cleared", async () => {
+    const { sim, conn } = simulated();
+    sim.add("PRJ-10", "Epic");
+    sim.relate.epic("PRJ-10");
+    sim.add("PRJ-11", "Child");
+    const b = bindTracker(jiraProvider, conn);
+    await b.links!.setParent!(meta(), ref(sim, "PRJ-11"), ref(sim, "PRJ-10"));
+    expect(sim.issues.get("PRJ-11")!.parent).toBe("PRJ-10");
+    await b.links!.setParent!(meta(), ref(sim, "PRJ-11"), null);
+    expect(sim.issues.get("PRJ-11")!.parent).toBeUndefined();
+  });
+
+  it("watchers: listed by username on Server, someone added and removed; without the permission to manage them, a refusal", async () => {
+    const { sim, b } = serverSim();
+    const giulia = { remoteId: "gbianchi", name: "Giulia Bianchi" };
+    expect(await b.watchers!.list!(meta(), ref(sim, "DEMO-1"))).toEqual([]);
+    await b.watchers!.add!(meta(), ref(sim, "DEMO-1"), giulia);
+    expect((await b.watchers!.list!(meta(), ref(sim, "DEMO-1"))).map((p) => [p.remoteId, p.name, p.handle])).toEqual([["gbianchi", "Giulia Bianchi", "gbianchi"]]);
+    await b.watchers!.remove!(meta(), ref(sim, "DEMO-1"), giulia);
+    expect(sim.issues.get("DEMO-1")!.watchers.size).toBe(0);
+    sim.permissions.manageWatchers = false;
+    await expect(b.watchers!.add!(meta(), ref(sim, "DEMO-1"), giulia)).rejects.toBeInstanceOf(ProviderError);
+    // Oneself still: no permission needed.
+    await b.watchers!.add!(meta(), ref(sim, "DEMO-1"), { remoteId: "mrossi", name: "Mario Rossi" });
+    expect([...sim.issues.get("DEMO-1")!.watchers]).toEqual(["mrossi"]);
+  });
+
+  it("watchers: Cloud by accountId", async () => {
+    const { sim, conn } = simulated();
+    const b = bindTracker(jiraProvider, conn);
+    await b.watchers!.add!(meta(), ref(sim, "APP-1"), { remoteId: "acc-other", name: "Giulia Bianchi" });
+    expect((await b.watchers!.list!(meta(), ref(sim, "APP-1"))).map((p) => p.remoteId)).toEqual(["acc-other"]);
+    await b.watchers!.remove!(meta(), ref(sim, "APP-1"), { remoteId: "acc-other", name: "Giulia Bianchi" });
+    expect(sim.issues.get("APP-1")!.watchers.size).toBe(0);
+  });
+});

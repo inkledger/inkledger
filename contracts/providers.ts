@@ -301,6 +301,17 @@ export const trackerCapabilitiesSchema = z.strictObject({
   manage: z.object({ assign: z.boolean(), labels: z.boolean(), create: z.boolean(), edit: z.boolean(), types: z.boolean() }),
   /** Setting watching on or off (setting it again is a success) */
   watch: z.boolean(),
+  /**
+   * Tying existing issues together on the service, as the user: its link types listed and a link of
+   * one of them added or removed between two issues (write), and an issue's parent (an epic, a
+   * parent issue) set or cleared (parent). Reading the ties is relations.
+   */
+  links: z.strictObject({ write: z.boolean(), parent: z.boolean() }),
+  /**
+   * Who watches an issue on the service: listed (read), and someone added or removed (write: the
+   * service may still refuse a person the account may not add). Watching oneself is watch.
+   */
+  watchers: readWrite,
   /** The service's own inbox (mentions, comments, review requests), read and marked read */
   inbox: z.boolean(),
   /** The fields inkledger doesn't map (custom fields, milestone…), readable as name and value */

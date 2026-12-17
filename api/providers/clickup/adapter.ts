@@ -68,6 +68,8 @@ export const clickupCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: true,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: false,
   statusHistory: false,
   time: {

@@ -152,7 +152,9 @@ async function jiraCall<T>(creds: JiraCredentials, path: string, init: RequestIn
     await discardBody(res);
     throw new JiraApiError(401, "Jira sent its sign-in page instead of an answer: reconnect", undefined, { signInPage: true });
   }
-  return (await res.json()) as T;
+  // An answer with no body (POST /issueLink: 201 and nothing else) is no value, not a broken one.
+  const text = await res.text();
+  return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
 // ---------- Types ----------
@@ -657,6 +659,74 @@ async function epicFields(creds: JiraCredentials): Promise<{ link: string | null
 /** Forgets the field ids kept for every site (tests). */
 export const forgetEpicFields = () => epicFieldCache.clear();
 
+// ---------- Ties written as the user: links and the parent ----------
+
+/** A kind of link of the site, with its words for each end (translated on a localized site: found by id). */
+export type JiraLinkType = { id: string; name: string; inward: string; outward: string };
+
+/** Every link type of the site. */
+export async function fetchIssueLinkTypes(creds: JiraCredentials): Promise<JiraLinkType[]> {
+  const r = await jiraFetch<{ issueLinkTypes?: JiraLinkType[] }>(creds, `${apiBase(creds)}/issueLinkType`);
+  return r.issueLinkTypes ?? [];
+}
+
+/** An issue's links as Jira keeps them, each with its id. */
+async function issueLinksOf(creds: JiraCredentials, key: string): Promise<JiraIssueLink[]> {
+  const r = await jiraFetch<{ fields?: { issuelinks?: JiraIssueLink[] } }>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(key)}?fields=issuelinks`);
+  return r.fields?.issuelinks ?? [];
+}
+
+/**
+ * A link of the type from `from` to `to`: from does the outward words to to ("from blocks to"). Jira
+ * takes the issue doing them as inwardIssue and the other as outwardIssue, and lists the link on
+ * `from` with `to` as its outwardIssue. Read back on `from`: a link the site stored the other way
+ * round is made again the right way (a symmetric type, the same words both ways, is left as it is);
+ * a link already there is left alone (Jira would answer created anyway).
+ */
+export async function createIssueLink(creds: JiraCredentials, from: string, to: string, typeId: string): Promise<void> {
+  const ends = (l: JiraIssueLink, end: "outward" | "inward") => (l.type?.id === typeId) && (end === "outward" ? l.outwardIssue?.key === to : l.inwardIssue?.key === to);
+  const before = await issueLinksOf(creds, from);
+  if (before.some((l) => ends(l, "outward"))) return;
+  const known = new Set(before.map((l) => l.id));
+  const post = (inward: string, outward: string) =>
+    jiraFetch<void>(creds, `${apiBase(creds)}/issueLink`, { method: "POST", body: JSON.stringify({ type: { id: typeId }, inwardIssue: { key: inward }, outwardIssue: { key: outward } }) });
+  await post(from, to);
+  const after = await issueLinksOf(creds, from);
+  if (after.some((l) => ends(l, "outward"))) return;
+  const reversed = after.find((l) => l.id && !known.has(l.id) && ends(l, "inward"));
+  if (!reversed?.id || (reversed.type?.inward ?? "") === (reversed.type?.outward ?? "")) return;
+  await deleteIssueLink(creds, reversed.id);
+  await post(to, from);
+}
+
+/** One link, by its id: already gone is what was asked for. */
+export async function deleteIssueLink(creds: JiraCredentials, linkId: string): Promise<void> {
+  try {
+    await jiraFetch<void>(creds, `${apiBase(creds)}/issueLink/${encodeURIComponent(linkId)}`, { method: "DELETE" });
+  } catch (e) {
+    if (e instanceof JiraApiError && e.status === 404) return;
+    throw e;
+  }
+}
+
+/**
+ * The issue's parent becomes `parent` (a key), or none (null). Cloud: its parent field (cleared by
+ * update.parent.set.none). Server/DC: Jira Software's Epic Link, found by its schema type; "noEpicLink"
+ * where the site has none (no Jira Software): nothing written.
+ */
+export async function setIssueParent(creds: JiraCredentials, key: string, parent: string | null): Promise<"ok" | "noEpicLink"> {
+  let body: Record<string, unknown>;
+  if (creds.deployment === "server") {
+    const link = (await epicFields(creds)).link;
+    if (!link) return "noEpicLink";
+    body = { fields: { [link]: parent } };
+  } else {
+    body = parent ? { fields: { parent: { key: parent } } } : { update: { parent: [{ set: { none: true } }] } };
+  }
+  await jiraFetch<void>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify(body) });
+  return "ok";
+}
+
 /**
  * What an issue is tied to, read only and on demand: its parent, an epic's issues, its sub-tasks and its
  * links. A bounded number of calls: the issue, then an epic's issues by one search (at most `limit`);
@@ -1014,13 +1084,24 @@ export async function setWatching(
   me: string,
   watch: boolean,
 ): Promise<void> {
-  const path = `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/watchers`;
-  if (watch) {
-    await jiraFetch<void>(creds, path, { method: "POST", body: JSON.stringify(me) });
-    return;
-  }
+  await (watch ? addWatcher(creds, issueKey, me) : removeWatcher(creds, issueKey, me));
+}
+
+/** Who watches the issue (Server/DC: by username, Cloud: by accountId). */
+export async function fetchWatchers(creds: JiraCredentials, issueKey: string): Promise<JiraUser[]> {
+  const r = await jiraFetch<{ watchers?: JiraUser[] }>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/watchers`);
+  return r.watchers ?? [];
+}
+
+/** Someone (Server/DC: username, Cloud: accountId) watches the issue; already watching is a success. */
+export async function addWatcher(creds: JiraCredentials, issueKey: string, who: string): Promise<void> {
+  await jiraFetch<void>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/watchers`, { method: "POST", body: JSON.stringify(who) });
+}
+
+/** Someone stops watching the issue; not watching is a success. */
+export async function removeWatcher(creds: JiraCredentials, issueKey: string, who: string): Promise<void> {
   const param = creds.deployment === "server" ? "username" : "accountId";
-  await jiraFetch<void>(creds, `${path}?${param}=${encodeURIComponent(me)}`, { method: "DELETE" });
+  await jiraFetch<void>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/watchers?${param}=${encodeURIComponent(who)}`, { method: "DELETE" });
 }
 
 // ---------- Comments ----------

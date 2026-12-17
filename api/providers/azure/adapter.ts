@@ -55,6 +55,8 @@ export const azureCapabilities: TrackerCapabilities = {
   otherFields: false,
   relations: false,
   watch: false,
+  links: { write: false, parent: false },
+  watchers: { read: false, write: false },
   history: true,
   statusHistory: true,
   // The state, moved along the transitions the work item type allows.

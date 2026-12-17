@@ -597,3 +597,25 @@ describe("github: people (oversight)", () => {
     expect(found.complete).toBe(false);
   });
 });
+
+describe("github: an issue's parent (sub-issues)", () => {
+  it("set, moved to another parent, and cleared; the other end must be of the same owner", async () => {
+    const { sim, conn } = simulated();
+    const epic = sim.add("acme/web", "Epic");
+    const other = sim.add("acme/web", "Another parent");
+    const child = sim.add("acme/web", "Child");
+    const b = bindTracker(githubProvider, conn);
+    const ref = (i: { node_id?: string; number: number }) => ({ remoteId: String(i.node_id ?? i.number), key: `acme/web#${i.number}` });
+    expect(b.links?.add, "GitHub has no typed links between issues").toBeUndefined();
+    await b.links!.setParent!(meta(), ref(child), ref(epic));
+    expect((child as { parentId?: number }).parentId).toBe(epic.id);
+    // Another parent: replaces the one it had.
+    await b.links!.setParent!(meta(), ref(child), ref(other));
+    expect((child as { parentId?: number }).parentId).toBe(other.id);
+    await b.links!.setParent!(meta(), ref(child), null);
+    expect((child as { parentId?: number }).parentId).toBeUndefined();
+    // No parent to clear: nothing to do.
+    await b.links!.setParent!(meta(), ref(child), null);
+    expect(b.watchers, "GitHub can't list or subscribe someone else").toBeUndefined();
+  });
+});

@@ -596,3 +596,27 @@ describe("gitea: people (oversight)", () => {
     expect(found.complete).toBe(false);
   });
 });
+
+describe("gitea: an issue's watchers (subscriptions)", () => {
+  it("listed, oneself added and removed; someone else only with an admin account", async () => {
+    const { sim, b } = simulated();
+    sim.user(ANNA);
+    const ref = { remoteId: "1", key: "acme/web#1" };
+    expect(await b.watchers!.list!(meta(), ref)).toEqual([]);
+    const me = { remoteId: String(sim.me.id), name: sim.me.login, handle: sim.me.login };
+    await b.watchers!.add!(meta(), ref, me);
+    expect((await b.watchers!.list!(meta(), ref)).map((p) => p.remoteId)).toEqual([String(sim.me.id)]);
+    const anna = { remoteId: String(ANNA.id), name: ANNA.full_name, handle: ANNA.login };
+    await expect(b.watchers!.add!(meta(), ref, anna)).rejects.toBeInstanceOf(ProviderError);
+    sim.settings.admin = true;
+    await b.watchers!.add!(meta(), ref, anna);
+    expect((await b.watchers!.list!(meta(), ref)).map((p) => [p.remoteId, p.handle])).toEqual([
+      [String(sim.me.id), sim.me.login],
+      [String(ANNA.id), ANNA.login],
+    ]);
+    await b.watchers!.remove!(meta(), ref, anna);
+    await b.watchers!.remove!(meta(), ref, me);
+    expect(await b.watchers!.list!(meta(), ref)).toEqual([]);
+    expect(b.links, "Gitea's dependencies are not links of a type: not offered").toBeUndefined();
+  });
+});

@@ -548,6 +548,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "issues.watcherCandidates": {
+    "auditor": "allow",
+    "it-admin": "deny",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "allow",
+  },
   "modules.acceptToken": {
     "auditor": "deny",
     "it-admin": "allow",

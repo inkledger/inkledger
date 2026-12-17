@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, getTableColumns, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
-import { createRouter, protectedProcedure } from "../middleware";
+import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { knownContainerId } from "../queries/containers";
@@ -27,7 +27,7 @@ import { parseStringList } from "../lib/json";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { buildTimeline } from "../lib/history";
 import { agentCopy, issueHead } from "../issues/agentCopy";
-import { keptRelations, noRelations, relationsView, RELATIONS_LIMIT } from "../issues/relations";
+import { forgetRelationsOf, keptRelations, noRelations, relationsView, RELATIONS_LIMIT } from "../issues/relations";
 import {
   fetchIssueByKey,
   setWatching,
@@ -260,6 +260,13 @@ async function refreshManaged(userId: number, m: Awaited<ReturnType<typeof manag
   const now = after ?? (await providerCall(() => m.b.getIssue(callMeta(), m.ref)));
   if (now) await upsertRemote({ userId, connectionId: m.conn.id }, now);
   return { key: now?.key ?? m.ref.key, title: now?.title ?? null, labels: now?.labels ?? [], assignees: (now?.assignees ?? []).map((p) => p.name) };
+}
+
+/** Another issue of the same tracker as `found`, as its tracker knows it now (a key it doesn't have: NOT_FOUND). */
+async function sameTracker(found: Awaited<ReturnType<typeof boundFor>>, key: string): Promise<{ remoteId: string; key: string }> {
+  const hit = await providerCall(() => found.b.findIssue(callMeta(), { key }));
+  if (hit.kind !== "found") throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFoundOnJiraKey", { key }) });
+  return { remoteId: hit.issue.remoteId, key: hit.issue.key };
 }
 
 /** An issue of another tracker into the catalogue (read live, already seen): its key. */
@@ -715,6 +722,118 @@ export const issuesRouter = createRouter({
         const r = await providerCall(() => found.b.relations!(meta, found.ref, RELATIONS_LIMIT));
         return relationsView(found.conn.id, r);
       });
+    }),
+
+  /** What the issue's tracker can tie and change of its watchers (an agent's tools say "not supported" from it). */
+  tieSupport: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const { b, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+    return {
+      connectionId: conn.id,
+      tracker: conn.type,
+      links: !!b.links?.add,
+      parent: !!b.links?.setParent,
+      relations: !!b.relations,
+      watchersRead: !!b.watchers?.list,
+      watchersWrite: !!b.watchers?.add,
+      findPeople: !!b.people?.search,
+    };
+  }),
+
+  /** The issue's parent and links as its tracker has them now, each link with its id (to remove one): read live, never kept. */
+  currentTies: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const found = await boundFor(ctx.user, input.key, input.connectionId);
+    if (!found.b.relations) return { connectionId: found.conn.id, parent: null, links: [] };
+    const r = await providerCall(() => found.b.relations!(callMeta(), found.ref, 1));
+    return {
+      connectionId: found.conn.id,
+      parent: r.parent ? { key: r.parent.key, title: r.parent.title } : null,
+      links: r.links.map((l) => ({ id: l.id ?? null, typeId: l.typeId, direction: l.direction, label: l.label, otherKey: l.issue.key, otherTitle: l.issue.title })),
+    };
+  }),
+
+  /** The link types of the issue's tracker (supported false, none listed, where it can't link issues). */
+  linkTypes: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const { b, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+    if (!b.links?.types) return { connectionId: conn.id, supported: false, types: [] };
+    return { connectionId: conn.id, supported: true, types: await providerCall(() => b.links!.types!(callMeta())) };
+  }),
+
+  /**
+   * A link of a type between the issue and another of the same tracker, on the tracker as the user:
+   * outward, the issue does the type's outward words to the other ("KEY blocks OTHER"); inward, the
+   * other does them to it.
+   */
+  addLink: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, otherKey: issueKeyInput, typeId: z.string().min(1).max(64), direction: z.enum(["outward", "inward"]) }))
+    .mutation(async ({ ctx, input }) => {
+      const found = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!found.b.links?.add) throw cannotManage(found.conn.type);
+      const other = await sameTracker(found, input.otherKey);
+      const [from, to] = input.direction === "outward" ? [found.ref, other] : [other, found.ref];
+      await providerCall(() => found.b.links!.add!(callMeta(), from, to, input.typeId));
+      forgetRelationsOf(ctx.user.id, found.conn.id, [input.key, other.key]);
+      return { key: input.key, otherKey: other.key, typeId: input.typeId, direction: input.direction };
+    }),
+
+  /** One of the issue's links removed on the tracker, by its id (as the relations read gives it). */
+  removeLink: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, linkId: z.string().min(1).max(64), otherKey: issueKeyInput.optional() }))
+    .mutation(async ({ ctx, input }) => {
+      const found = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!found.b.links?.remove) throw cannotManage(found.conn.type);
+      await providerCall(() => found.b.links!.remove!(callMeta(), found.ref, input.linkId));
+      forgetRelationsOf(ctx.user.id, found.conn.id, [input.key, ...(input.otherKey ? [input.otherKey] : [])]);
+      return { key: input.key, linkId: input.linkId };
+    }),
+
+  /** The issue's parent (an epic, a parent issue) set to another issue of its tracker, or cleared (null). */
+  setParent: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, parent: issueKeyInput.nullable() }))
+    .mutation(async ({ ctx, input }) => {
+      const found = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!found.b.links?.setParent) throw cannotManage(found.conn.type);
+      const parent = input.parent === null ? null : await sameTracker(found, input.parent);
+      await providerCall(() => found.b.links!.setParent!(callMeta(), found.ref, parent));
+      forgetRelationsOf(ctx.user.id, found.conn.id, [input.key, ...(parent ? [parent.key] : [])]);
+      return { key: input.key, parent: parent?.key ?? null };
+    }),
+
+  /** Who watches the issue on its tracker (supported false, nobody listed, where it can't say). */
+  watchers: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const { b, ref, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+    if (!b.watchers?.list) return { connectionId: conn.id, supported: false, people: [] };
+    const people = await providerCall(() => b.watchers!.list!(callMeta(), ref));
+    return { connectionId: conn.id, supported: true, people: people.map((p) => ({ remoteId: p.remoteId, name: p.name, handle: p.handle ?? null, isMe: p.remoteId === conn.remoteAccountId })) };
+  }),
+
+  /**
+   * People of the issue's tracker matching a name, login or e-mail, to add as a watcher. Who there is
+   * on the tracker is the Board's People search, so the same permission (viewOthersIssues): without
+   * it, nobody is listed by name. Supported false where the tracker can't add watchers or find people.
+   */
+  watcherCandidates: permProcedure("viewOthersIssues")
+    .input(z.object({ ...onConnection, key: issueKeyInput, text: z.string().trim().min(1).max(100) }))
+    .query(async ({ ctx, input }) => {
+      const { b, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+      if (!b.watchers?.add || !b.people?.search) return { connectionId: conn.id, supported: false, people: [], complete: true };
+      const found = await providerCall(() => b.people!.search(callMeta("people"), input.text, 20));
+      return { connectionId: conn.id, supported: true, complete: found.complete, people: found.items.map((p) => ({ remoteId: p.remoteId, name: p.name, handle: p.handle ?? null, isMe: p.remoteId === conn.remoteAccountId })) };
+    }),
+
+  /** Someone (by their id on the tracker) watches the issue, or (remove) no longer does. */
+  setWatcher: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, person: z.object({ remoteId: z.string().min(1).max(200), name: z.string().max(200), handle: z.string().max(200).nullable() }), watch: z.boolean() }))
+    .mutation(async ({ ctx, input }) => {
+      const { b, ref, conn } = await boundFor(ctx.user, input.key, input.connectionId);
+      const op = input.watch ? b.watchers?.add : b.watchers?.remove;
+      if (!op) throw cannotManage(conn.type);
+      const who = { remoteId: input.person.remoteId, name: input.person.name, ...(input.person.handle ? { handle: input.person.handle } : {}) };
+      await providerCall(() => op(callMeta(), ref, who));
+      // Me among them: the catalogue's watching flag agrees at once (the sync would say so later).
+      if (input.person.remoteId === conn.remoteAccountId) {
+        await getDb().update(issues).set({ watching: input.watch ? 1 : 0 }).where(issueAt(ctx.user.id, conn.id, input.key));
+      }
+      return { key: input.key, remoteId: input.person.remoteId, watching: input.watch };
     }),
 
   /** The issue's description on its tracker (fetched on demand, not stored): its text and its rich-text tree. */

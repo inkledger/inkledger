@@ -104,6 +104,15 @@ function trackerProblems(p: TrackerShape): Problems {
   op(out, "manage.createFields", mg.createFields, c.manage.types);
   op(out, "manage.createExtras", mg.createExtras, c.manage.types);
   op(out, "watch", p.watch, c.watch);
+  const ln = group(out, "links", p.links, c.links.write || c.links.parent);
+  op(out, "links.types", ln.types, c.links.write);
+  op(out, "links.add", ln.add, c.links.write);
+  op(out, "links.remove", ln.remove, c.links.write);
+  op(out, "links.setParent", ln.setParent, c.links.parent);
+  const wa = group(out, "watchers", p.watchers, c.watchers.read || c.watchers.write);
+  op(out, "watchers.list", wa.list, c.watchers.read);
+  op(out, "watchers.add", wa.add, c.watchers.write);
+  op(out, "watchers.remove", wa.remove, c.watchers.write);
   op(out, "history", p.history, c.history);
   op(out, "statusHistory", p.statusHistory, c.statusHistory);
   op(out, "translate", p.translate, c.query !== null);
@@ -230,6 +239,10 @@ export function trackerProbeExceeds(d: TrackerCapabilities, probe: TrackerProbe)
   flag(out, "people", d.people, e.people);
   for (const k of ["assign", "labels", "create", "edit", "types"] as const) flag(out, `manage.${k}`, d.manage[k], e.manage[k]);
   flag(out, "watch", d.watch, e.watch);
+  flag(out, "links.write", d.links.write, e.links.write);
+  flag(out, "links.parent", d.links.parent, e.links.parent);
+  flag(out, "watchers.read", d.watchers.read, e.watchers.read);
+  flag(out, "watchers.write", d.watchers.write, e.watchers.write);
   flag(out, "inbox", d.inbox, e.inbox);
   flag(out, "otherFields", d.otherFields, e.otherFields);
   flag(out, "relations", d.relations, e.relations);

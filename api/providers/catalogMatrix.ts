@@ -55,7 +55,8 @@ export function catalogMatrix(): string {
     const tr = c.transitions.write ? "read, apply" : c.transitions.read ? "read" : "none";
     const search = [c.searchText && "text", c.query].filter(Boolean).join(", ") || "none";
     const comments = c.comments.mode === "none" ? "none" : `${c.comments.mode} (${c.comments.formats.join(", ")})`;
-    const manage = (["assign", "labels", "create", "edit", "types"] as const).filter((k) => c.manage[k]).join(", ") || "none";
+    const ties = [c.links.write && "links", c.links.parent && "parent", c.watchers.write ? "watchers" : c.watchers.read && "watchers (read)"].filter(Boolean);
+    const manage = [...(["assign", "labels", "create", "edit", "types"] as const).filter((k) => c.manage[k]), ...ties].join(", ") || "none";
     rows.push(`| ${type} | ${TRACKER_REGISTRY[type as keyof typeof TRACKER_REGISTRY].status} | ${sources} | ${tr} | ${search}${c.people ? "; people" : ""} | ${comments} | ${timeCell(c)} | ${c.containers ? "listed" : "from issues"}${c.containerFeed ? ", feed" : ""} | ${manage} | ${goneCell(c)} | ${hooksCell(c)} |`);
   }
   rows.push("", "| Time sink | Adapter status | Entries | References (in order of preference) | Target | Typical budget |", "| --- | --- | --- | --- | --- | --- |");

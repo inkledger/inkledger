@@ -38,6 +38,10 @@ export const githubCapabilities: TrackerCapabilities = {
   manage: { assign: true, labels: true, create: true, edit: true, types: false },
   // Subscribing goes through notification threads: not yet.
   watch: false,
+  // No typed links; a parent through sub-issues, on a simulator so far (verify: github-sub-issues). The
+  // API lists no subscribers and subscribes nobody but the account itself.
+  links: { write: false, parent: true },
+  watchers: { read: false, write: false },
   // GitHub's notifications (spike github-notifications).
   inbox: true,
   // Milestone, author, lock: what an issue has besides the mapped fields.
@@ -510,6 +514,23 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
     },
     async edit(x, ref, patch) {
       return patchIssue(x, ref, { ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.body !== undefined ? { body: patch.body } : {}) });
+    },
+  },
+
+  links: {
+    // The parent through sub-issues: the parent takes the issue by its numeric id (replacing any parent
+    // it had); none is the parent it has letting it go.
+    async setParent(x, ref, parent) {
+      const creds = await tokenCreds(x);
+      const child = await issueByKey(creds, ref.key);
+      if (!child) throw new ProviderError("notFound", `GitHub: no issue ${ref.key}`);
+      if (parent) {
+        await ghOk<GitHubIssue>(creds, `${issuePath(parent.key)}/sub_issues`, { method: "POST", body: JSON.stringify({ sub_issue_id: child.id, replace_parent: true }) });
+        return;
+      }
+      const now = await gh<GitHubIssue>(creds, `${issuePath(ref.key)}/parent`, { missingIsNull: true });
+      if (!now) return;
+      await ghOk<GitHubIssue>(creds, `${issuePath(toRemoteIssue(now.data).key)}/sub_issue`, { method: "DELETE", body: JSON.stringify({ sub_issue_id: child.id }) });
     },
   },
 

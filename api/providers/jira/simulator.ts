@@ -47,6 +47,12 @@ const COMPONENTS = [{ id: "201", name: "API" }, { id: "202", name: "UI" }];
 const PRIORITIES = [{ id: "1", name: "Highest" }, { id: "2", name: "High" }, { id: "3", name: "Medium" }, { id: "4", name: "Low" }, { id: "5", name: "Lowest" }];
 type Worklog = { id: string; issueId: string; timeSpentSeconds: number; started: string; comment: unknown; author: string; updated: number };
 
+/** The link types of an English site: one with two different ends, one the same both ways. */
+const LINK_TYPES: LinkType[] = [
+  { id: "10000", name: "Blocks", inward: "is blocked by", outward: "blocks" },
+  { id: "10003", name: "Relates", inward: "relates to", outward: "relates to" },
+];
+
 const STATUSES = [
   { id: "11", name: "To Do", category: "new" as const },
   { id: "21", name: "In Progress", category: "indeterminate" as const },
@@ -67,6 +73,10 @@ export function jiraSimulator(
     pageSize?: number;
     /** The site's priorities on the create screen, highest first (a localized site names them in its language) */
     priorities?: { id: string; name: string }[];
+    /** The site's link types (a localized site words them in its language; ids stay) */
+    linkTypes?: LinkType[];
+    /** A site that stores a new link the other way round (POST /issueLink's ends read swapped) */
+    swappedLinkEnds?: boolean;
   } = {},
 ) {
   const server = o.deployment === "server" || o.server === true;
@@ -258,9 +268,32 @@ export function jiraSimulator(
       return json({ isLast: true, values: createScreen(m[2]) });
     }
     if (path === "/issue" && method === "POST") return createIssue(body.fields as Record<string, unknown> | undefined);
-    if ((m = /^\/issue\/([^/]+)$/.exec(path))) {
+    if ((m = /^\/issue\/([^/]+)$/.exec(path)) && method === "PUT") {
+      const i = issues.get(decodeURIComponent(m[1]));
+      return i ? editIssue(i, body) : json({ errorMessages: ["Issue does not exist"] }, 404);
+    }
+    if ((m = /^\/issue\/([^/]+)$/.exec(path)) && method === "GET") {
       const i = issues.get(decodeURIComponent(m[1]));
       return i ? json({ ...view(i), changelog: { histories: i.histories } }) : json({ errorMessages: ["Issue does not exist"] }, 404);
+    }
+    // Links: the site's types, a link made (inwardIssue does the outward words to outwardIssue), a link removed by id.
+    if (path === "/issueLinkType" && method === "GET") return json({ issueLinkTypes: linkTypes });
+    if (path === "/issueLink" && method === "POST") {
+      const type = linkTypes.find((t) => t.id === (body.type as { id?: string } | undefined)?.id || t.name === (body.type as { name?: string } | undefined)?.name);
+      const inward = issues.get((body.inwardIssue as { key?: string } | undefined)?.key ?? "");
+      const outward = issues.get((body.outwardIssue as { key?: string } | undefined)?.key ?? "");
+      if (!type) return json({ errorMessages: ["No issue link type with this id"] }, 404);
+      if (!inward || !outward) return json({ errorMessages: ["Issue does not exist"] }, 404);
+      const [from, to] = o.swappedLinkEnds ? [outward, inward] : [inward, outward];
+      if (!(from.links ?? []).some((l) => l.type.id === type.id && l.to === to.key)) relate.link(from.key, to.key, type);
+      return json(undefined, 201);
+    }
+    if ((m = /^\/issueLink\/([^/]+)$/.exec(path)) && method === "DELETE") {
+      const id = decodeURIComponent(m[1]);
+      const holder = [...issues.values()].find((i) => (i.links ?? []).some((l) => l.id === id));
+      if (!holder) return json({ errorMessages: ["No issue link with this id"] }, 404);
+      holder.links = (holder.links ?? []).filter((l) => l.id !== id);
+      return json(undefined, 204);
     }
     if (path === "/status" && method === "GET") return json(statuses.map((s) => ({ id: s.id, name: s.name, statusCategory: { key: s.category } })));
     if ((m = /^\/issue\/([^/]+)\/changelog$/.exec(path))) {
@@ -326,14 +359,47 @@ export function jiraSimulator(
     if ((m = /^\/issue\/([^/]+)\/watchers$/.exec(path))) {
       const i = issues.get(decodeURIComponent(m[1]));
       if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);
-      if (method === "POST") i.watchers.add(me);
-      if (method === "DELETE") i.watchers.delete(me);
+      if (method === "GET") return json({ watchCount: i.watchers.size, isWatching: i.watchers.has(me), watchers: [...i.watchers].map(person) });
+      // Someone by their id (a JSON string: Cloud's accountId, Server's username), else the caller; nobody unknown.
+      const raw: unknown = typeof init?.body === "string" && init.body !== "" ? JSON.parse(init.body) : null;
+      const who = method === "POST" ? (typeof raw === "string" ? raw : me) : url.searchParams.get(server ? "username" : "accountId");
+      if (!who) return json({ errorMessages: [`The parameter '${server ? "username" : "accountId"}' is required`] }, 400);
+      if (!users.has(who)) return json({ errorMessages: [`The user "${who}" does not exist`] }, 404);
+      if (who !== me && !manageWatchers) return json({ errorMessages: ["You do not have the permission to manage the watcher list."] }, 403);
+      if (method === "POST") i.watchers.add(who);
+      if (method === "DELETE") i.watchers.delete(who);
       return json(undefined, 204);
     }
     return json({ errorMessages: [`simulator: ${method} ${path} not handled`] }, 501);
   }
 
   const priorities = o.priorities ?? PRIORITIES;
+  const linkTypes = o.linkTypes ?? LINK_TYPES;
+  /** The account may add and remove others as watchers (Manage watcher list) */
+  let manageWatchers = true;
+  /**
+   * PUT /issue/{key}: the parent only, as each deployment keeps it (Server: the Epic Link, a key of an epic
+   * or null; Cloud: parent by key, cleared by update.parent.set.none); any other field is refused.
+   */
+  function editIssue(i: Issue, edit: Record<string, unknown>) {
+    const fields = (edit.fields as Record<string, unknown> | undefined) ?? {};
+    const update = (edit.update as Record<string, unknown> | undefined) ?? {};
+    const own = server ? EPIC_LINK : "parent";
+    const other = [...Object.keys(fields), ...Object.keys(update)].find((k) => k !== own);
+    if (other) return json({ errorMessages: [], errors: { [other]: `Field '${other}' cannot be set. It is not on the appropriate screen, or unknown.` } }, 400);
+    const cleared = server ? own in fields && fields[own] === null : JSON.stringify(update.parent) === JSON.stringify([{ set: { none: true } }]);
+    const key = server ? (typeof fields[own] === "string" ? fields[own] : null) : ((fields.parent as { key?: string } | undefined)?.key ?? null);
+    if (!cleared && !key) return json({ errorMessages: [], errors: { [own]: "No parent given" } }, 400);
+    if (key) {
+      const holder = issues.get(key);
+      if (!holder) return json({ errorMessages: [], errors: { [own]: "Issue does not exist" } }, 400);
+      if (server && holder.level !== 1) return json({ errorMessages: [], errors: { [own]: `${key} is not an epic` } }, 400);
+      i.parent = key;
+      if (i.level === undefined) i.level = 0;
+    } else delete i.parent;
+    i.updated = new Date(tick()).toISOString();
+    return json(undefined, 204);
+  }
   /** A type's create screen: summary, labels, components, priority, the epic (Cloud's parent, Server's Epic Link); an epic's Epic Name on Server. */
   function createScreen(typeId: string) {
     const f = (fieldId: string, name: string, schema: Record<string, string>, more: Record<string, unknown> = {}) => ({ fieldId, name, required: false, schema, ...more });
@@ -421,5 +487,7 @@ export function jiraSimulator(
     },
   };
 
-  return { site, me, add, addUser, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow };
+  /** Whether the account may add and remove other people as watchers (Jira's Manage watcher list) */
+  const permissions = { set manageWatchers(on: boolean) { manageWatchers = on; }, get manageWatchers() { return manageWatchers; } };
+  return { site, me, add, addUser, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow, permissions };
 }
