@@ -492,6 +492,27 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "cluster.setCanary": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "cluster.status": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "cluster.summary": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "egress.list": {
     "auditor": "deny",
     "it-admin": "allow",

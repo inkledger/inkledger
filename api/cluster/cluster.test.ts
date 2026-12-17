@@ -24,7 +24,7 @@ async function account(o: { role?: "admin" | "member"; permissions?: string[] } 
 
 /** A process as another host would write it, last seen `agoMs` before the database's now. */
 async function other(instance: string, o: { role?: string; version?: string; build?: string | null; agoMs?: number; publicUrl?: string | null } = {}) {
-  const facts = { ...registry.ownFacts(), instance, role: (o.role ?? "web") as "web", version: o.version ?? "0.3.2", build: o.build === undefined ? "b1" : o.build, publicUrl: o.publicUrl ?? null };
+  const facts = { ...registry.ownFacts(), instance, role: (o.role ?? "web") as "web", version: o.version ?? registry.ownFacts().version, build: o.build === undefined ? registry.ownFacts().build : o.build, publicUrl: o.publicUrl ?? null };
   await registry.beatProcess(facts);
   if (o.agoMs) await q("UPDATE server_processes SET seen_at = seen_at - ? WHERE instance = ?", o.agoMs, instance);
 }
@@ -118,20 +118,20 @@ describe("the snapshot", () => {
     const self = { ...registry.ownFacts(), role: "web" as const };
     await other("worker-1", { role: "worker" });
     await q("INSERT INTO job_leases (name, holder, until, beat_at) VALUES ('background', 'worker-1', ?, ?)", Date.now() + 60_000, Date.now());
-    await other("web-old", { role: "web", version: "0.3.1", agoMs: registry.SILENT_MS + 5_000 });
+    await other("web-old", { role: "web", version: "0.0.9", agoMs: registry.SILENT_MS + 5_000 });
     let s = await clusterSnapshot({ self });
     expect(s.worker).toMatchObject({ mode: "lease", holder: "worker-1", alive: true });
     expect(s.processes.find((p) => p.instance === "worker-1")?.runsJobs).toBe(true);
     expect(s.processes.find((p) => p.instance === "web-old")?.silent).toBe(true);
     // A silent process on another version isn't production running mixed.
     expect(s.mixedVersions).toBe(false);
-    await other("web-2", { role: "web", version: "0.3.1" });
+    await other("web-2", { role: "web", version: "0.0.9" });
     s = await clusterSnapshot({ self });
     expect(s.mixedVersions).toBe(true);
   });
 
   it("a canary: listed apart, with production's version beside it, and the switch", async () => {
-    await other("canary-1", { role: "canary", version: "0.3.3", build: "b9" });
+    await other("canary-1", { role: "canary", version: "9.9.9", build: "b9" });
     const s = await clusterSnapshot();
     expect(s.canary).toMatchObject({ enabled: true, production: { version: s.processes.find((p) => p.self)?.version } });
     expect(s.canary?.processes.map((p) => p.instance)).toEqual(["canary-1"]);
