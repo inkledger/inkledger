@@ -2,9 +2,10 @@
 // runs the user's timer on it through the agent API (scope timer:write). The timer is the user's
 // own `timers` row, owned by the session's device (`agent-<key>-<session>`) while the session is
 // active; `agent_tracking` says which sessions follow it. A session quiet for AGENT_IDLE_MS stops
-// renewing: the timer is orphaned, still counting, the user's to stop. It stops by itself, asking
-// Log time as any stop, once the issue is resolved (a resolution with commits saved since the
-// tracking began), closed on its tracker, and no comment of the agent waits for approval.
+// renewing: the timer is orphaned, still counting, the user's to stop. Every start and stop is a card
+// the user approves (api/agent/writeRequests.ts); a stop is asked once the issue is resolved (a
+// resolution with commits saved since the tracking began), closed on its tracker and no comment of the
+// agent waits for approval, also on the user's own timer a session follows.
 import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { Hono } from "hono";
@@ -83,6 +84,20 @@ export async function follow(tx: Tx, userId: number, connectionId: number, issue
     .onConflictDoUpdate({ target: [agentTracking.userId, agentTracking.connectionId, agentTracking.issueKey, agentTracking.sessionId], set: { keyId, project, lastSeen: now } });
 }
 
+/**
+ * The session's note becomes the timer's worklog comment when the timer has none yet; the answer says
+ * which (`noteSaved`: false when the timer already had one, kept). Nothing when no note was given.
+ */
+async function noteOn(tx: Tx, userId: number, connectionId: number, issueKey: string, note: string | undefined): Promise<{ noteSaved?: boolean }> {
+  if (!note) return {};
+  const set = await tx
+    .update(timers)
+    .set({ note })
+    .where(and(eq(timers.userId, userId), eq(timers.connectionId, connectionId), eq(timers.issueKey, issueKey), eq(timers.note, "")))
+    .returning({ id: timers.id });
+  return { noteSaved: set.length > 0 };
+}
+
 /** The issue's title as last synced, for a card ("" when it isn't). */
 async function titleOf(userId: number, connectionId: number, issueKey: string): Promise<string> {
   const [i] = await getDb()
@@ -117,14 +132,15 @@ export async function track(who: AuditRequest & { user: User }, keyId: number, i
     // followed, never taken (a quiet session's goes to this one at its heartbeat).
     if (!agentOwned || (live && existing.ownerDevice !== device)) {
       await follow(tx, userId, conn.id, input.issueKey, input.session, keyId, input.project, now);
-      return { status: "following" as const, epoch, timer: timerView(existing, now) };
+      const noteSaved = await noteOn(tx, userId, conn.id, input.issueKey, input.note);
+      return { status: "following" as const, epoch, timer: timerView(existing, now), ...noteSaved };
     }
     // The agent's own: taken back, its time untouched, beside whatever else runs (nothing pauses for it).
     const r = await startTimerIn(tx, w, userId, conn.id, input.issueKey, { force: true, from: null, mode: "alongside", parallelOff: false, keepTodo: true }, now, decided);
     await follow(tx, userId, conn.id, input.issueKey, input.session, keyId, input.project, now);
-    if (input.note) await tx.update(timers).set({ note: input.note }).where(and(eq(timers.userId, userId), eq(timers.connectionId, conn.id), eq(timers.issueKey, input.issueKey), eq(timers.note, "")));
+    const noteSaved = await noteOn(tx, userId, conn.id, input.issueKey, input.note);
     const t = await rowOf(tx, userId, conn.id, input.issueKey);
-    return { status: "running" as const, epoch: r.epoch, timer: t ? timerView(t, now) : null };
+    return { status: "running" as const, epoch: r.epoch, timer: t ? timerView(t, now) : null, ...noteSaved };
   });
   if (out.status === "ask") {
     const from = input.from ? instantOf(input.from) : null;
@@ -211,6 +227,19 @@ export async function stopApproved(userId: number, p: AgentTimerStopAsk & { agen
     const r = await stopIn(tx, t, at, whoAgent(userId, t.ownerDevice ?? "", t.ownerLabel), decided);
     return { status: "stopped" as const, epoch: r.epoch, end: at.toISOString(), seconds: r.seconds };
   });
+}
+
+/**
+ * A stop the user rejected on their own timer (not an agent's): "let it go", it runs on and the session
+ * (every session, for the server's auto-stop) stops following it. On an agent's timer a rejected stop
+ * leaves everything as it was (the session follows it on).
+ */
+export async function letGo(userId: number, p: AgentTimerStopAsk) {
+  const db = getDb();
+  const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey))).limit(1);
+  if (t && t.state === "running" && isAgentDevice(t.ownerDevice)) return;
+  const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, p.connectionId), eq(agentTracking.issueKey, p.issueKey));
+  await db.delete(agentTracking).where(p.auto ? onIssue : and(onIssue, eq(agentTracking.sessionId, p.session)));
 }
 
 /** A session's open starts (of one issue, or all) end: a stop never leaves one to approve. */
@@ -313,15 +342,17 @@ export async function release(who: AuditRequest & { user: User }, keyId: number,
   for (const row of mine) {
     const ask = await act(userId, undefined, async (tx) => {
       const t = await rowOf(tx, userId, row.connectionId, row.issueKey);
-      const agentRunning = !!t && t.state === "running" && isAgentDevice(t.ownerDevice);
+      const runs = !!t && t.state === "running";
+      const agentRunning = runs && isAgentDevice(t.ownerDevice);
       const quietBefore = new Date(now.getTime() - AGENT_IDLE_MS);
       const [other] = await tx
         .select({ s: agentTracking.sessionId })
         .from(agentTracking)
         .where(and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, row.connectionId), eq(agentTracking.issueKey, row.issueKey), ne(agentTracking.sessionId, row.sessionId), sql`${agentTracking.lastSeen} > ${quietBefore.getTime()}`))
         .limit(1);
-      // To stop: asked of the user, the session following it until they answer.
-      if (input.stop && agentRunning && !other) return { ask: true, epoch: await epochOf(tx, userId) };
+      // To stop: asked of the user, the session following it until they answer; the user's own timer
+      // too (a session following it asks rather than leaving it to run unnoticed).
+      if (input.stop && runs && !other) return { ask: true, epoch: await epochOf(tx, userId) };
       await tx.delete(agentTracking).where(and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, row.connectionId), eq(agentTracking.issueKey, row.issueKey), eq(agentTracking.sessionId, row.sessionId)));
       if (!t || !agentRunning) return { ask: false, epoch: await epochOf(tx, userId) };
       if (t.ownerDevice === device) {
@@ -416,11 +447,13 @@ export async function autoStop(userId: number, connectionId: number, issueKey: s
   if (!(await workDone(userId, connectionId, issueKey, since))) return false;
   const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey));
   const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, connectionId), eq(timers.issueKey, issueKey))).limit(1);
-  if (!t || t.state !== "running" || !isAgentDevice(t.ownerDevice)) {
-    // Nothing of an agent's runs on it: the sessions stop following it.
+  if (!t || t.state !== "running") {
+    // Nothing runs on it: the sessions stop following it.
     await db.delete(agentTracking).where(onIssue);
     return false;
   }
+  // Running, the agent's or the user's own followed by a session: the user is asked, never left
+  // with a timer running unnoticed (their own, rejected, is let go: letGo).
   // Asked once per tracking: a stop of it asked since (open or answered, by a session or by the server) is never asked again.
   const [asked] = await db
     .select({ id: decisions.id })

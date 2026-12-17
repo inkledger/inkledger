@@ -12,7 +12,7 @@ import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { record, type AuditRequest } from "../lib/audit";
 import { answer, told, type Actor } from "../decisions/store";
-import { afterIssueChange } from "./timers";
+import { afterIssueChange, letGo } from "./timers";
 import type { CreateChange } from "./createCheck";
 
 export const AGENT_WRITE = "agent-write";
@@ -560,6 +560,8 @@ export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: 
     target: { type: "issue", id: issueKey, ownerUserId: userId },
     after: { issueKey: issueKey || null, write: asked?.write ?? null, requestId: ref.id, agentKeyId: asked?.agentKeyId ?? null },
   });
+  // A stop rejected on the user's own timer lets it go: it runs on, unfollowed.
+  if (asked?.write === "timer-stop") await letGo(userId, asked);
   // A comment no longer waiting may have been all an agent timer's auto-stop waited for.
   if (asked?.issueKey) await afterIssueChange(userId, asked.connectionId, asked.issueKey);
   const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));

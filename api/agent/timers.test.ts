@@ -250,7 +250,7 @@ describe("a coding agent's timers", () => {
     expect((await timer("PRJ-1"))?.state).toBe("paused");
   });
 
-  it("never stops the user's own timer, even when the work is done", async () => {
+  it("never stops the user's own timer by itself, even when the work is done", async () => {
     const { workDone } = await import("./timers");
     await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-5'", ann.userId);
     await ann.caller.work.savePlan({ issueKey: "PRJ-5", text: "# Plan\nx" });
@@ -605,5 +605,113 @@ describe("an agent's timer starts and stops only once the user approves it on it
     expect((await timer("PRJ-46"))?.state).toBe("running");
     expect((await body<{ stopAsked: string[] }>(await post("/timers/heartbeat", key, { sessions: [A] }))).stopAsked).toEqual([]);
     expect(await stopAsked(cid.userId, "PRJ-46")).toBeUndefined();
+  });
+});
+
+describe("a session following the user's own timer: its stop is asked too, never left to run unnoticed", () => {
+  let dee: Awaited<ReturnType<typeof signedIn>>;
+  let key = "";
+  const A = "session-dee-a001";
+  const B = "session-dee-b002";
+  const timer = async (k: string) => (await dee.caller.timers.list()).find((t) => t.issueKey === k);
+  const rows = async (k: string) => (await q<{ session_id: string }>("SELECT session_id FROM agent_tracking WHERE user_id = ? AND issue_key = ? ORDER BY session_id", dee.userId, k)).map((r) => r.session_id);
+  const track = async (payload: Record<string, unknown>) => {
+    const res = await post("/timers/track", key, { project: "app", confirm: true, ...payload });
+    expect(res.status).toBe(200);
+    return body<Track & { noteSaved?: boolean }>(res);
+  };
+  const statusOf = async (id: string) => body<Status>(await get(`/issue/write/${id}`, key));
+  const reject = async (id: string) => {
+    const d = await decisionOf(dee.caller, id);
+    return dee.caller.decisions.rejectAgentWrite({ id, revision: d.revision });
+  };
+  /** The user's own timer on k, followed by session A, then the work done on it (resolution with commits, closed). */
+  const followedThenDone = async (k: string) => {
+    await dee.caller.timers.start({ issueKey: k, mode: "alongside" });
+    expect((await track({ issueKey: k, session: A })).status).toBe("following");
+    await dee.caller.work.savePlan({ issueKey: k, text: "# Plan\nFix it" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = ?", dee.userId, k);
+    expect((await post("/work/resolution", key, { issueKey: k, commits: [{ hash: "abcdef9", repo: "app", date: "2026-12-17", subject: "fix" }] })).status).toBe(200);
+    await post("/timers/heartbeat", key, { sessions: [A] });
+  };
+
+  beforeAll(async () => {
+    dee = await signedIn("dee@x.it");
+    for (const k of ["PRJ-61", "PRJ-62", "PRJ-63", "PRJ-64", "PRJ-65", "PRJ-66"]) await issue(dee.userId, dee.conn, k, { summary: `Work on ${k}` });
+    key = (await dee.caller.agentKeys.create({ label: "inkledger app · http://localhost:3004", scopes: ["read", "work:write", "timer:write"] })).key;
+  });
+
+  it("the work done, the user is asked to stop their own timer; Let it go keeps it running, unfollowed, asked once", async () => {
+    await followedThenDone("PRJ-61");
+    const card = await stopAsked(dee.userId, "PRJ-61");
+    expect(card).toBeDefined();
+    expect((await decisionOf(dee.caller, card ?? "")).payload).toMatchObject({ write: "timer-stop", issueKey: "PRJ-61", auto: true });
+    expect((await timer("PRJ-61"))?.state).toBe("running");
+    expect(await rows("PRJ-61")).toEqual([A]);
+    expect((await reject(card ?? "")).status).toBe("rejected");
+    expect((await timer("PRJ-61"))?.state).toBe("running");
+    expect((await timer("PRJ-61"))?.byAgent).toBeNull();
+    expect(await rows("PRJ-61")).toEqual([]);
+    // Never asked again for it.
+    await post("/timers/heartbeat", key, { sessions: [A] });
+    expect(await stopAsked(dee.userId, "PRJ-61")).toBeUndefined();
+  });
+
+  it("Stop approved on it ends the user's timer when it was asked, and asks to log its time", async () => {
+    await followedThenDone("PRJ-62");
+    const card = await stopAsked(dee.userId, "PRJ-62");
+    expect((await approveStop(dee.caller, card ?? "")).result).toMatchObject({ status: "stopped" });
+    expect((await timer("PRJ-62"))?.state).toBe("paused");
+    expect(await rows("PRJ-62")).toEqual([]);
+    const asked = await q<{ n: number }>("SELECT count(*)::int AS n FROM decisions WHERE user_id = ? AND kind = 'timer-log' AND state = 'open' AND payload LIKE '%PRJ-62%'", dee.userId);
+    expect(asked[0].n).toBe(1);
+  });
+
+  it("the user's timer paused when the work is done: nothing to ask, the session lets it go", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-63", mode: "alongside" });
+    expect((await track({ issueKey: "PRJ-63", session: A })).status).toBe("following");
+    await dee.caller.timers.pause({ issueKey: "PRJ-63" });
+    await dee.caller.work.savePlan({ issueKey: "PRJ-63", text: "# Plan\nx" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-63'", dee.userId);
+    await post("/work/resolution", key, { issueKey: "PRJ-63", commits: [{ hash: "abcdef8", repo: "app", date: "2026-12-17", subject: "fix" }] });
+    await post("/timers/heartbeat", key, { sessions: [A] });
+    expect(await stopAsked(dee.userId, "PRJ-63")).toBeUndefined();
+    expect(await rows("PRJ-63")).toEqual([]);
+  });
+
+  it("stop_tracking on the user's timer it follows asks too: rejected lets it go, approved stops it", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-64", mode: "alongside" });
+    expect((await track({ issueKey: "PRJ-64", session: A })).status).toBe("following");
+    const r = await body<{ released: string[]; pending: { issueKey: string; requestId: string }[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-64", stop: true, confirm: true }));
+    expect(r).toMatchObject({ released: [], pending: [{ issueKey: "PRJ-64" }] });
+    expect((await timer("PRJ-64"))?.state).toBe("running");
+    expect((await reject(r.pending[0].requestId)).status).toBe("rejected");
+    expect((await statusOf(r.pending[0].requestId)).status).toBe("rejected");
+    expect((await timer("PRJ-64"))?.state).toBe("running");
+    expect(await rows("PRJ-64")).toEqual([]);
+    // Followed again, stopped again: approved this time.
+    await track({ issueKey: "PRJ-64", session: A });
+    const again = await body<{ pending: { requestId: string }[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-64", stop: true, confirm: true }));
+    expect((await approveStop(dee.caller, again.pending[0].requestId)).result).toMatchObject({ status: "stopped" });
+    expect((await timer("PRJ-64"))?.state).toBe("paused");
+  });
+
+  it("another active session still following it: the stop only lets this one go, no card", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-65", mode: "alongside" });
+    await track({ issueKey: "PRJ-65", session: A });
+    await track({ issueKey: "PRJ-65", session: B });
+    const r = await body<{ released: string[]; pending: unknown[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-65", stop: true, confirm: true }));
+    expect(r).toMatchObject({ released: ["PRJ-65"], pending: [] });
+    expect(await rows("PRJ-65")).toEqual([B]);
+    expect((await timer("PRJ-65"))?.state).toBe("running");
+  });
+
+  it("says whether its note became the timer's: only when the timer had none", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-66", mode: "alongside" });
+    expect(await track({ issueKey: "PRJ-66", session: A, note: "Correggo il login" })).toMatchObject({ status: "following", noteSaved: true });
+    expect((await timer("PRJ-66"))?.note).toBe("Correggo il login");
+    expect(await track({ issueKey: "PRJ-66", session: B, note: "Altro" })).toMatchObject({ status: "following", noteSaved: false });
+    expect((await timer("PRJ-66"))?.note).toBe("Correggo il login");
+    expect((await track({ issueKey: "PRJ-66", session: B })).noteSaved).toBeUndefined();
   });
 });
