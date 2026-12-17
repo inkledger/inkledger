@@ -19,6 +19,7 @@ export const ui = {
     team: "Team time",
     settings: "Settings",
     info: "About",
+    cluster: "Cluster",
     back: "Back",
   },
   priority: {

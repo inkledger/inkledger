@@ -10,6 +10,7 @@ import {
   Lightbulb,
   MessagesSquare,
   Pin,
+  Server,
   Settings as SettingsIcon,
   Users,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import { t } from "@/i18n";
 import { usePinboardSurfacesNow } from "@/hooks/usePinboardPanel";
 import { useTodoSurfacesNow } from "@/hooks/useTodoPanel";
 import { useAuth } from "@/hooks/useAuth";
+import { trpc } from "@/lib/trpc";
 
 /**
  * Sidebar navigation; also the source of page breadcrumbs. A function: the
@@ -57,6 +59,7 @@ export function navItems() {
         { to: "/settings", label: t("ui.nav.settings"), icon: SettingsIcon },
         { to: "/feedback", label: t("ui.feedback.nav"), icon: MessagesSquare },
         { to: "/info", label: t("ui.nav.info"), icon: InfoIcon },
+        { to: "/cluster", label: t("ui.nav.cluster"), icon: Server, permission: "manageServer" as Permission },
       ],
     },
   ];
@@ -64,7 +67,8 @@ export function navItems() {
 
 /**
  * The sections the menu shows: the pinboard's and the TODO list's pages only
- * while they live there (Settings); a page behind a permission only to whoever holds it.
+ * while they live there (Settings); a page behind a permission only to whoever holds it;
+ * the Cluster page only to who asked for it there too (Settings › Cluster: always there).
  */
 export function useNavItems() {
   const { menu } = usePinboardSurfacesNow();
@@ -73,7 +77,9 @@ export function useNavItems() {
   // Held anywhere: on the whole server, or within a team (a lead's team time).
   const held = [...(me?.permissions ?? []), ...(me?.scopedPermissions ?? [])];
   const allowed = (i: { permission?: Permission }) => !i.permission || held.includes(i.permission);
-  return navItems().map(g => ({ ...g, items: g.items.filter(i => (i.to !== "/pinboard" || menu) && (i.to !== "/todos" || todos.menu) && allowed(i)) }));
+  const server = held.includes("manageServer");
+  const clusterInMenu = trpc.settings.get.useQuery(undefined, { staleTime: 60_000, enabled: server }).data?.clusterInMenu === 1;
+  return navItems().map(g => ({ ...g, items: g.items.filter(i => (i.to !== "/pinboard" || menu) && (i.to !== "/todos" || todos.menu) && (i.to !== "/cluster" || clusterInMenu) && allowed(i)) }));
 }
 
 /** Phones: the sections in the tab bar; the others are under "More". */

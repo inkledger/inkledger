@@ -20,6 +20,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
     team: "Tempo del team",
     settings: "Impostazioni",
     info: "Info",
+    cluster: "Cluster",
     back: "Indietro",
   },
   priority: {

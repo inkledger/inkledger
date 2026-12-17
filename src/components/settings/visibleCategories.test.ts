@@ -20,6 +20,11 @@ describe("Settings › AI while the server's AI switch is off", () => {
     expect(ids(["useAi"], false)).not.toContain("ai");
   });
 
+  it("Cluster: only who manages the server", () => {
+    expect(ids(["manageServer"], true)).toContain("cluster");
+    expect(ids(["manageUsers", "useAi"], true)).not.toContain("cluster");
+  });
+
   it("the other categories don't change", () => {
     expect(ids(["useAi"], false)).toEqual(ids(["useAi"], true).filter((id) => id !== "ai"));
   });

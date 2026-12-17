@@ -29,6 +29,7 @@ import {
   Bot,
   type LucideIcon,
   Workflow,
+  Boxes,
 } from "lucide-react";
 import { CalendarClock } from "@/components/app/icons";
 import { formatDuration, startOfWeek } from "@contracts/time";
@@ -57,6 +58,7 @@ import { useTodoSurfaces } from "@/hooks/useTodoPanel";
 import { usePinboardSurfaces } from "@/hooks/usePinboardPanel";
 import { NotificationsSection } from "@/components/settings/sections/Notifications";
 import { PermissionsSection } from "@/components/settings/sections/Permissions";
+import { ClusterSection } from "@/components/settings/sections/Cluster";
 import { ScheduleSection } from "@/components/settings/sections/Schedule";
 import { ServersSection } from "@/components/settings/sections/Servers";
 import { DevicesSection } from "@/components/settings/sections/Devices";
@@ -439,6 +441,20 @@ export const CATEGORIES: SettingsCategory[] = [
     Summary: function NetworkSummary() {
       const n = trpc.egress.list.useQuery(undefined, { staleTime: 60_000 }).data?.length;
       return n === undefined ? null : t("settings.categories.network.hosts", { count: n });
+    },
+  },
+  {
+    id: "cluster",
+    get label() { return t("settings.categories.cluster.label"); },
+    get description() { return t("settings.categories.cluster.description"); },
+    icon: Boxes,
+    get keywords() { return t("settings.categories.cluster.keywords"); },
+    permission: "manageServer",
+    Content: ClusterSection,
+    Summary: function ClusterSummary() {
+      // The processes beating now: what a glance at the list should tell.
+      const s = trpc.cluster.status.useQuery(undefined, { staleTime: 60_000 }).data;
+      return s === undefined ? null : t("settings.categories.cluster.count", { count: s.processes.filter(p => !p.silent).length });
     },
   },
   {

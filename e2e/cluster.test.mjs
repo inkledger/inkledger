@@ -1,0 +1,50 @@
+// The Cluster page (manageServer): a single server process shows itself running the background
+// jobs, the schema up to date and no canary (so no switch); its place in the menu is the admin's
+// own choice in Settings › Cluster; someone without the permission gets neither the page nor its data.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { withApp } from "./harness.mjs";
+
+test("an admin: one process running the jobs, no canary, and the page in the menu on request", () =>
+  withApp({}, async ({ page, base, db }) => {
+    await page.goto(base + "/cluster");
+    const processes = page.getByRole("list", { name: "Processes" });
+    await processes.getByText("Single process · answering you").waitFor();
+    assert.equal(await processes.getByRole("listitem").count(), 1, "one process");
+    await processes.getByText("Runs the jobs").waitFor();
+    await page.getByText("One process runs everything, the background jobs included.").waitFor();
+    // The schema: up to date, its newest migration applied last.
+    const figures = page.getByRole("region", { name: "Cluster figures" });
+    await figures.getByText("up to date").waitFor();
+    await page.getByRole("list", { name: "Latest migrations" }).getByText("server processes").waitFor();
+    // No canary on this database: said, and no switch to turn.
+    await page.getByText(/^No canary runs on this database/).waitFor();
+    assert.equal(await page.getByRole("switch", { name: "Serve the app on the canary" }).count(), 0);
+    // The process is registered as it beats.
+    const rows = await db.q("SELECT role FROM server_processes");
+    assert.deepEqual(rows, [{ role: "all" }]);
+
+    // Not in the menu until asked for in Settings › Cluster (each admin's own choice).
+    const nav = page.getByRole("navigation").first();
+    assert.equal(await nav.getByRole("link", { name: "Cluster" }).count(), 0, "not in the menu by default");
+    await page.goto(base + "/settings/cluster");
+    const inMenu = page.getByRole("switch", { name: "Show in the main menu" });
+    await inMenu.click();
+    await nav.getByRole("link", { name: "Cluster" }).waitFor();
+    const [{ cluster_in_menu }] = await db.q("SELECT cluster_in_menu FROM settings WHERE user_id = 1");
+    assert.equal(cluster_in_menu, 1);
+    await nav.getByRole("link", { name: "Cluster" }).click();
+    await page.waitForURL((u) => u.pathname === "/cluster");
+    await page.getByRole("heading", { level: 1, name: "Cluster" }).waitFor();
+  }));
+
+test("without manageServer: the page says so, its data is refused, Settings has no Cluster", () =>
+  withApp({ seed: (db) => db.q("UPDATE users SET role = 'member', role_id = NULL, permissions = '[]' WHERE id = 1") }, async ({ page, base }) => {
+    await page.goto(base + "/cluster");
+    await page.getByText("Only who manages the server sees the cluster.").waitFor();
+    const status = await page.evaluate(async () => (await fetch("/api/trpc/cluster.status")).status);
+    assert.equal(status, 403);
+    await page.goto(base + "/settings");
+    await page.getByRole("link", { name: /^Account/ }).first().waitFor();
+    assert.equal(await page.getByRole("link", { name: /^Cluster/ }).count(), 0);
+  }));

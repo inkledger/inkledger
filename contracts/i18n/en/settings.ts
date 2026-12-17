@@ -348,6 +348,12 @@ export const settings = {
       ready: { one: "1 feature ready", other: "{count} features ready" },
       none: "Nothing ready",
     },
+    cluster: {
+      label: "Cluster",
+      description: "The server's processes, background jobs, database and canary.",
+      keywords: "cluster processes replicas worker web jobs background lease heartbeat version database migrations pool canary nginx deploy",
+      count: { one: "1 process", other: "{count} processes" },
+    },
     network: {
       label: "Network",
       description: "Every site the server calls, how often and how it went.",
@@ -2074,6 +2080,13 @@ export const settings = {
       retryFor: "Try again: the analysis of {key}",
       retried: "Analysis asked again",
     },
+  },
+  cluster: {
+    keywords: "cluster processes replicas worker jobs database migrations canary menu",
+    pageTitle: "The Cluster page",
+    open: "Open the page",
+    inMenu: "Show in the main menu",
+    inMenuHint: "An entry in the menu too, for you only. It is always here in Settings.",
   },
   network: {
     keywords: "network domains hosts calls outgoing egress privacy transparency",

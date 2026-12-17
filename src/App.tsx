@@ -40,6 +40,7 @@ const load = {
   notFound: () => withEnglish(import("@/pages/NotFound")),
   info: () => withEnglish(import("@/pages/Info")),
   feedback: () => withEnglish(import("@/pages/FeedbackPage")),
+  cluster: () => withEnglish(import("@/pages/ClusterPage")),
   install: () => withEnglish(import("@/pages/Install")),
   widget: () => withEnglish(import("@/pages/Widget")),
 };
@@ -66,6 +67,7 @@ const FIRST: [RegExp, keyof typeof load][] = [
   [/^\/settings/, "settings"],
   [/^\/info/, "info"],
   [/^\/feedback/, "feedback"],
+  [/^\/cluster/, "cluster"],
   [/^\/widget\/?$/, "widget"],
 ];
 
@@ -127,6 +129,7 @@ const Settings = page(() => load.settings().then(m => m.default));
 const NotFound = page(() => load.notFound().then(m => m.default));
 const Info = page(() => load.info().then(m => m.default));
 const FeedbackPage = page(() => load.feedback().then(m => m.default));
+const ClusterPage = page(() => load.cluster().then(m => m.default));
 const Install = page(() => load.install().then(m => m.default));
 const Widget = page(() => load.widget().then(m => m.default));
 
@@ -151,6 +154,7 @@ const PAGES: Record<keyof typeof load, { load: () => Promise<unknown> }[]> = {
   notFound: [NotFound],
   info: [Info],
   feedback: [FeedbackPage],
+  cluster: [ClusterPage],
   install: [Install],
   widget: [Widget],
 };
@@ -272,6 +276,7 @@ export default function App() {
               <Route path="/info/:tab/:id" element={<Info />} />
               <Route path="/feedback" element={<FeedbackPage />} />
               <Route path="/feedback/:id" element={<FeedbackPage />} />
+              <Route path="/cluster" element={<ClusterPage />} />
               <Route path="*" element={<NotFound />} />
             </Route>
           </Routes>

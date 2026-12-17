@@ -348,6 +348,12 @@ export const settings: Shape<typeof en> = {
       ready: { one: "1 funzione pronta", other: "{count} funzioni pronte" },
       none: "Niente di pronto",
     },
+    cluster: {
+      label: "Cluster",
+      description: "I processi del server, i lavori in background, il database e il canary.",
+      keywords: "cluster processi repliche worker web lavori background lease heartbeat versione database migrazioni pool canary nginx deploy",
+      count: { one: "1 processo", other: "{count} processi" },
+    },
     network: {
       label: "Rete",
       description: "Ogni sito che il server chiama, quante volte e con che esito.",
@@ -2201,6 +2207,13 @@ export const settings: Shape<typeof en> = {
       retryFor: "Riprova: l'analisi di {key}",
       retried: "Analisi richiesta di nuovo",
     },
+  },
+  cluster: {
+    keywords: "cluster processi repliche worker lavori database migrazioni canary menu",
+    pageTitle: "La pagina Cluster",
+    open: "Apri la pagina",
+    inMenu: "Mostra nel menu principale",
+    inMenuHint: "Anche come voce del menu, solo per te. È sempre qui in Impostazioni.",
   },
   network: {
     keywords: "rete domini host chiamate uscita privacy trasparenza",
