@@ -1,23 +1,37 @@
 # Shot list
 
-Screenshots and clips the [README](../../README.md) points to. These files come from the reviewed demo captures in `studio/launch-2026-11/media/` and `docs/screenshots/`.
+Screenshots the [README](../../README.md) and the [site](https://inkledger.github.io/inkledger/) show. They are taken by `scripts/site-shots.mjs` from the static demo as GitHub Pages serves it: the demo company's fictional data (`api/demo/seed.ts`, `api/demo/team.ts`), the app's current look, a fixed afternoon.
+
+```sh
+pnpm pages:build                                   # the demo, recorded from the current code
+node scripts/site-shots.mjs --publish              # every shot, WebP copies here
+node scripts/site-shots.mjs --only hero,board --publish
+```
 
 Rules for every capture:
 
-- Demo data only: fictional people, projects, issue keys and hosts. No real tracker URLs, names, emails or company data, in the page or in the browser chrome.
-- Light theme unless noted, default density, English UI.
-- WebP for stills (under 300 KB each), MP4 (H.264, no audio, under 4 MB) for clips.
-- Crop the browser chrome; no notifications, cursors or personal bookmarks in sight.
+- Demo data only: fictional people, projects, issue keys and hosts. Look at each image before it lands: the privacy check reads text, not pixels.
+- Light theme unless the name says otherwise, default density, English UI; 1440 × 900 at 2× (phone: 390 × 844 at 3×), saved as WebP 1600 px wide (phone 780 px).
+- Under 300 KB each. The demo's own notice is hidden; nothing else is staged.
 
 | File | Screen | What it shows |
 | --- | --- | --- |
 | `hero.webp` | Dashboard | Day timeline with a running timer, gaps, quick stats and the issue list |
-| `timeline.webp` | Dashboard, day timeline | Logged blocks from two trackers, a running timer and unlogged gaps |
-| `fill-the-gap.webp` | Dashboard, a gap opened | A gap cut into two pieces, each assigned to an issue |
-| `timesheet-week.webp` | Timesheet, week | A full 40-hour week by issue and day |
-| `board.webp` | Board | Columns from a tracker's workflow and the pinboard with post-its |
-| `issue.webp` | Issue page | Issue details, comments, worklogs and time totals |
-| `reports.webp` | Reports | The trend and daily detail for a selected period |
-| `clip-fill-the-gap.mp4` | Dashboard and Timesheet | 19 s: open a gap, cut it, assign both pieces, then open the timesheet; it stops before submitting the worklogs |
-
-Optional, if space allows: `dashboard-dark.webp` (dark theme), `mobile-dashboard.webp` (phone, 390 × 844). The older captures in `docs/screenshots/` can serve as a reference for framing.
+| `dashboard.png` | Dashboard | The social preview (og:image), 1200 × 630 |
+| `timeline.webp` | Dashboard, day timeline | Logged blocks, a running timer and unlogged gaps |
+| `fill-the-gap.webp` | Dashboard, a gap opened | The gap's panel, ready to assign to an issue |
+| `timesheet-week.webp` | Timesheet, week | A week by issue and day |
+| `board.webp` | Board | Columns from a tracker's workflow |
+| `issue.webp` | Issue page | Details, description, comments, worklogs and time totals |
+| `reports.webp` | Reports | The trend and the detail for this month |
+| `team-time.webp` | Team time | Each person's logged hours against their schedule |
+| `desk.webp` | Desk | Three issues side by side, one parked |
+| `notifications.webp` | Notifications | The triage page with its tabs |
+| `chat.webp` | Notifications › Chat | A chat about an issue with two teammates |
+| `notes.webp` | Notes | A note linked to an issue, in a folder |
+| `ideas.webp` | Ideas | Ideas from raw to ready |
+| `work.webp` | Notes › Work | A coding agent's plan for an issue and its resolution |
+| `assessments.webp` | Notes › Work, batches | A triage of bugs, one verdict per issue |
+| `status-advance.webp` | Settings › Status advance | The team's rules: which status each situation moves an issue to |
+| `dashboard-dark.webp` | Dashboard | The dark theme |
+| `mobile-dashboard.webp`, `mobile-timesheet.webp` | Phone | The dashboard and the timesheet at 390 × 844 |
