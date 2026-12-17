@@ -1,8 +1,12 @@
 // Alerts: a connection going bad is told once (one notification, one webhook),
 // a repeat within the cooldown is not, and the webhook never reaches an address
 // it must not (this server's neighbours, link-local, metadata).
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHmac } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -10,6 +14,7 @@ const q: typeof import("../queries/connection").q = async (text, ...params) => (
 
 /** A public address in a documentation range: allowed, and stubbed fetch answers it. */
 const HOOK = "https://203.0.113.10/hooks/alerts";
+const DAY_MS = 86_400_000;
 
 describe("alerts", () => {
   let owner = 0;
@@ -130,6 +135,32 @@ describe("alerts", () => {
       (env as { readOnly: boolean }).readOnly = was;
     }
     expect(posts).toHaveLength(0);
+  });
+
+  describe("the certificate's end (CERT_WATCH_FILE: TLS ended by a proxy)", () => {
+    let root = "";
+    beforeAll(() => {
+      root = mkdtempSync(path.join(tmpdir(), "ikl-cert-"));
+      // Ends in 100 days: far from the warning now, within it 80 days on.
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", path.join(root, "proxy.key"), "-out", path.join(root, "proxy.crt"), "-subj", "/CN=test", "-days", "100"], { stdio: "ignore" });
+    });
+    afterAll(() => rmSync(root, { recursive: true, force: true }));
+    const certAlerts = async () => (await alertsOf(admin)).filter((n) => (JSON.parse(n.detail) as { kind: string }).kind === "certificate");
+
+    it("a watched certificate file near its end raises the alert, without TLS_DIR", async () => {
+      const { certificateCheck } = await import("./alerts");
+      await certificateCheck({ dir: null, file: path.join(root, "proxy.crt"), now: Date.now() + 80 * DAY_MS, force: true });
+      const told = await certAlerts();
+      expect(told).toHaveLength(1);
+      expect(JSON.parse(told[0].detail)).toMatchObject({ kind: "certificate", name: "https" });
+    });
+
+    it("far from its end, nothing is told; with no file and no folder, nothing is looked at", async () => {
+      const { certificateCheck } = await import("./alerts");
+      await certificateCheck({ dir: null, file: path.join(root, "proxy.crt"), force: true });
+      await certificateCheck({ dir: null, file: null, now: Date.now() + 200 * DAY_MS, force: true });
+      expect(await certAlerts()).toHaveLength(0);
+    });
   });
 });
 

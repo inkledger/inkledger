@@ -1,7 +1,9 @@
 // Prometheus metrics (GET /api/metrics, off unless METRICS_TOKEN is set). Pull only:
 // nothing leaves the server. Labels stay bounded: a route template, never a raw
 // path (webhook and share-link tokens live in paths); a provider type, never a URL.
+import os from "node:os";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { env } from "../lib/env";
 import { Counter, Gauge, Histogram, Registry } from "./prometheus";
 
 type Metrics = {
@@ -107,6 +109,8 @@ function withGauges(m: Metrics): Metrics {
     const read = gauges()?.streams;
     if (read) gauge.set({}, read());
   });
+  // Which replica answers, and as what (a cluster scrapes each one): constant 1, its labels say it.
+  scraped(reg, "inkledger_instance_info", "This server process: its role and instance (host name)", ["role", "instance"], (gauge) => gauge.set({ role: env.role, instance: os.hostname() }, 1));
   // The process itself: memory, uptime, the event loop's delay (p99 since the last scrape).
   const loop = monitorEventLoopDelay({ resolution: 20 });
   loop.enable();

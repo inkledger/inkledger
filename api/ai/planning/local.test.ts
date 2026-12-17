@@ -154,6 +154,19 @@ async function asked(name: string, key: string) {
 }
 
 describe("claiming a desktop's run", () => {
+  it("with the AI switch off, a queued run waits: no claim, it stays queued (not failed as off), and starts once it is on again", async () => {
+    const { claimLocal } = await import("./local");
+    const { id, user } = await asked("waiting", "PRJ-77");
+    await q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.enabled', 'false', 1)");
+    try {
+      expect(await claimLocal(user)).toBeNull();
+      expect((await runs("PRJ-77"))[0]).toMatchObject({ id, status: "queued", pay_mode: "localClaude" });
+    } finally {
+      await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+    }
+    expect(await claimLocal(user)).toMatchObject({ runId: id });
+  });
+
   it("the requester's desktop gets the job: the issue as data on its own, the rules in the playbook, their folders, the deny globs; no one else gets it, nor a second claim", async () => {
     const { claimLocal } = await import("./local");
     const { u, id, user } = await asked("claim", "PRJ-1");
@@ -257,7 +270,7 @@ describe("how far a desktop's run has got", () => {
       await u.c.aiPlanning.renew({ runId: id, generation: 1 });
       expect(await progress()).toMatchObject({ steps: 7 });
       expect(await completeLocal(user, outcome(id, 1))).toEqual({ accepted: true, status: "done" });
-      expect(progressOf(id)).toBeNull();
+      expect(await progressOf(id)).toBeNull();
       const state = await u.c.aiPlanning.get({ issueKey: "PRJ-90" });
       expect(state.active).toBeNull();
       expect(state.current?.progress).toBeNull();

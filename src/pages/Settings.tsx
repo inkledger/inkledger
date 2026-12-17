@@ -36,7 +36,7 @@ export default function Settings() {
   const { section } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const categories = visibleCategories(user?.permissions ?? []);
+  const categories = visibleCategories(user?.permissions ?? [], user?.ai?.enabled !== false);
   const [query, setQuery] = useState("");
   const saving = useSettingsSaving();
 

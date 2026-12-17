@@ -16,7 +16,7 @@ export class RunnerUnavailable extends Error {
 export type RunnerClient = {
   health(): Promise<RunnerHealth | null>;
   /** One job to its outcome; progress lines are passed on as they come. */
-  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => void }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
+  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => Promise<void> }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
   hostKeys(req: HostKeysRequest): Promise<ScannedHostKey[]>;
   test(repo: RepoTest): Promise<RepoTestAnswer>;
 };
@@ -66,7 +66,8 @@ export function runnerClientFor(cfg: { url: string; token: string }): RunnerClie
           buffer = buffer.slice(nl + 1);
           if (!line) continue;
           const e = JSON.parse(line) as RunnerEvent;
-          if (e.type === "progress") o.onProgress?.(e);
+          // Kept before the next line is read: steps land in order, the last one last.
+          if (e.type === "progress") await o.onProgress?.(e);
           else return e;
         }
       }
@@ -103,6 +104,8 @@ const HEALTH_TTL_MS = 30_000;
 
 /** Whether the runner answers (asked at most every 30 s): "off" when none is set up. */
 export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "off"> {
+  // Runs go to the runner from the worker only: a web replica has no view of it worth saying.
+  if (!env.runsBackground) return "off";
   const runner = currentRunner();
   if (!runner) return "off";
   if (!health || now - health.at > HEALTH_TTL_MS) health = { at: now, ok: (await runner.health()) !== null };

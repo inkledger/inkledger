@@ -12,10 +12,7 @@ import { appRouter } from "./router";
 import { createContext } from "./context";
 import { env } from "./lib/env";
 import { requestHost } from "./lib/requestHost";
-import { closeDb, initDb, pingDb, purgeExpiredSessions } from "./queries/connection";
-import { purgeDismissedNotifications } from "./routers/notifications";
-import { purgeIdleModuleFiles } from "./modules/files";
-import { purgeTrash } from "./queries/trash";
+import { closeDb, initDb, pingDb } from "./queries/connection";
 import { registerAttachmentRoutes, UPLOAD_MAX_BYTES } from "./attachments";
 import { registerIdeaFileRoutes } from "./ideaFiles";
 import { registerChatFileRoutes } from "./chat/files";
@@ -23,15 +20,11 @@ import { CHAT_FILE_MAX_BYTES } from "@contracts/chat";
 import { IDEA_FILE_MAX_BYTES } from "@contracts/ideaFiles";
 import { registerDownloadRoutes } from "./downloads";
 import { registerModuleRoutes } from "./modules/routes";
-import { ACTIVATION_DEFAULTS, renewActivations } from "./modules/activation";
-import { getServerSetting, setServerSetting } from "./lib/serverSettings";
-import { ACTIVATION_KEYS } from "./modules/keys";
-import { validLicenses } from "./modules/registry";
-import { purgeWebhookDeliveries, registerHookRoutes } from "./hooks";
+import { registerHookRoutes } from "./hooks";
 import { outlookFrames, registerOutlookRoutes } from "./mail/addin";
-import { copyUploadMaxBytes, purgeMailCopyReads, purgeOrphanMailCopies, registerCopyRoutes } from "./mail/copies";
-import { startGoneCheck } from "./mail/goneCheck";
-import { flushEgress, installEgressLog } from "./lib/egress";
+import { copyUploadMaxBytes, registerCopyRoutes } from "./mail/copies";
+import { flushEgress, installEgressLog, stopEgressLog } from "./lib/egress";
+import { startBackground, type Stop } from "./roles";
 import { registerStoreRoutes } from "./store/routes";
 import { registerAuditRoutes } from "./auditExport";
 import { registerBackupRoutes } from "./backupDownload";
@@ -39,9 +32,8 @@ import { registerUserDataRoutes } from "./gdpr/routes";
 import { registerFeedbackRoutes } from "./feedback/routes";
 import { registerRunDataRoutes } from "./ai/data/routes";
 import { registerAgentRoutes } from "./agent/routes";
-import { runFeedbackSync } from "./feedback/upstream";
 import { FEEDBACK_SCREENSHOT_MAX_BYTES } from "@contracts/feedback";
-import { flushAudit, purgeAudit } from "./lib/audit";
+import { flushAudit } from "./lib/audit";
 import { BUNDLE_MAX_BYTES, MODULES_PATH } from "@contracts/modules";
 import { isAllowedHost } from "./lib/security";
 import { loadTls } from "./lib/tls";
@@ -52,27 +44,15 @@ import { beginShutdown } from "./lib/shutdown";
 import { registerEventRoutes } from "./events";
 import { registerDeskChatRoutes } from "./desk/chat";
 import { closeAllStreams } from "./lib/userEvents";
-import { purgeTimerOps } from "./routers/timers";
-import { purgeDecisions } from "./decisions/store";
-import { purgeIdeas } from "./routers/ideas";
-import { purgeWorkspace } from "./workspace/purge";
 import { ollamaRefusal } from "./ai/providers/ollama";
 import { ollamaConfig } from "./ai/settings";
-import { startSyncScheduler } from "./syncScheduler";
-import { sweepAgentTimers } from "./agent/timers";
-import { startPlanningWorker, stopPlanningWorker } from "./ai/planning/worker";
-import { purgeAi } from "./ai/planning/store";
 import { settleInFlightSyncs } from "./sync/orchestrator";
-import { startBackupScheduler } from "./backup";
-import { startDrillScheduler } from "./backupDrill";
 import { t } from "@contracts/i18n";
 import { DEFAULT_ADMIN } from "@contracts/accounts";
-import { defaultAdminPending, ensureAdmin, purgeExpiredAccess } from "./queries/accounts";
+import { defaultAdminPending, ensureAdmin } from "./queries/accounts";
 import { registerOpsRoutes } from "./ops/routes";
 import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
-import { purgeSsoStates } from "./sso/store";
-import { purgeChat } from "./chat/purge";
 import { runnerState } from "./ai/runner/client";
 import { serverVersion, versionInfo } from "./lib/version";
 
@@ -292,57 +272,17 @@ void ollamaConfig()
   })
   .catch(() => undefined);
 
-// Background Jira sync. In dev the module is re-evaluated on reload: keep a
-// single scheduler per process.
-const g = globalThis as { __iklStopSync?: () => Promise<void>; __iklStopGone?: () => Promise<void>; __iklStopPlanning?: () => Promise<void>; __iklStopAgentTimers?: () => Promise<void> };
-void g.__iklStopSync?.();
-g.__iklStopSync = startSyncScheduler(env.syncIntervalMin);
-// Pinned mails deleted in Outlook, looked for daily (docs/work/ideas/mail-copies.md R-1.11); not on test servers' short lives.
-void g.__iklStopGone?.();
-if (env.syncIntervalMin > 0) g.__iklStopGone = startGoneCheck();
-// Issue planning paid by this server (docs/work/ai-layer.md §7): runs left running are taken back, then what waits runs.
-void g.__iklStopPlanning?.();
-g.__iklStopPlanning = stopPlanningWorker;
-// Coding agents' timers (docs/work/agent-tracking.md): stopped once the work is done even with no
-// session left to notice (an issue closed by hand on its tracker, arriving with the sync).
-void g.__iklStopAgentTimers?.();
-if (env.syncIntervalMin > 0) {
-  const sweeping = setInterval(() => void sweepAgentTimers().catch((e: unknown) => console.warn(`[agent-timers] ${String(e)}`)), 5 * 60_000);
-  sweeping.unref();
-  g.__iklStopAgentTimers = () => Promise.resolve(clearInterval(sweeping));
-}
-void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
+// The background jobs, where the role runs them (api/roles.ts). In dev the module is re-evaluated
+// on reload: one set per process.
+const g = globalThis as { __iklStopBackground?: Stop };
+void g.__iklStopBackground?.();
+const stopBackground = startBackground();
+g.__iklStopBackground = stopBackground;
 
 if (env.isProduction || env.serveBuild) {
   const { serve } = await import("@hono/node-server");
   const { serveStaticFiles } = await import("./lib/vite");
   serveStaticFiles(app);
-  const purge = () =>
-    void Promise.all([purgeExpiredSessions(), purgeExpiredAccess(), purgeDismissedNotifications(), purgeIdleModuleFiles(), purgeTrash(), purgeWebhookDeliveries(), purgeTimerOps(), purgeDecisions(), purgeIdeas(), purgeMailCopyReads(), purgeOrphanMailCopies(), purgeWorkspace(), purgeAudit(), purgeSsoStates(), purgeChat(), purgeAi(), runFeedbackSync()]).catch((e: unknown) =>
-      console.warn(`[purge] ${String(e)}`),
-    );
-  const purging = env.isProduction ? setInterval(purge, 6 * 3600 * 1000) : undefined;
-  purging?.unref();
-  const RENEWED_KEY = "store.renewedAt";
-  const renew = () =>
-    void validLicenses()
-      .then((l) => renewActivations(l))
-      .then(async (l) => (await setServerSetting(RENEWED_KEY, Date.now()), l))
-      .then((done) => done.forEach((d) => !d.result.ok && console.warn(`[modules] licence ${d.id.slice(0, 6)}…: ${d.result.reason}`)))
-      .catch((e: unknown) => console.warn(`[modules] renewal: ${String(e)}`));
-  const renewing = env.isProduction ? setInterval(renew, ACTIVATION_DEFAULTS.renewEveryMs) : undefined;
-  renewing?.unref();
-  const stopBackups = env.isProduction ? startBackupScheduler() : undefined;
-  const stopDrills = env.isProduction ? startDrillScheduler() : undefined;
-  if (env.isProduction) {
-    purge();
-    // Module licences active on this server: renewed before they end (WP-19).
-    if (ACTIVATION_KEYS.length === 0) console.warn("[modules] no activation key in this build: licences are not tied to a server");
-    // A restart inside the cadence doesn't ask the store again (the interval keeps its own beat).
-    void getServerSetting<number>(RENEWED_KEY, 0).then((at) => {
-      if (Date.now() - at >= ACTIVATION_DEFAULTS.renewEveryMs) renew();
-    });
-  }
 
   const server = serve({ fetch: app.fetch, port: env.port }, () => {
     console.log(`Server running on http://localhost:${env.port}/`);
@@ -367,11 +307,8 @@ if (env.isProduction || env.serveBuild) {
     // No new sync from now on; a sync cut mid-write would leave the outbox /
     // issues half updated, so the running ones finish first.
     beginShutdown();
-    // Nor a purge, a licence renewal or a scheduled backup against a database about to close.
-    clearInterval(purging);
-    clearInterval(renewing);
-    stopBackups?.();
-    stopDrills?.();
+    // Egress counts are flushed once below, not by their timer meanwhile.
+    stopEgressLog();
     // Open event streams would keep server.close waiting forever.
     closeAllStreams();
     // Bounded: a pass stuck on Jira must not hold the exit until the hard kill.
@@ -379,9 +316,8 @@ if (env.isProduction || env.serveBuild) {
       Promise.race([p, new Promise<void>((resolve) => setTimeout(resolve, ms).unref())]);
     await Promise.all([
       ...servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
-      atMost(g.__iklStopSync?.(), 5_000),
-      atMost(g.__iklStopPlanning?.(), 5_000),
-      atMost(g.__iklStopGone?.(), 5_000),
+      // Every background job (sync, planning, the mail check, agents' timers, purges, backups): the lease given up.
+      atMost(stopBackground(), 5_000),
       settleInFlightSyncs(5_000),
     ]);
     await flushEgress().catch(() => undefined);

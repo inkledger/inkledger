@@ -11,8 +11,9 @@ import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
 const queries: Record<string, FakeQuery> = {};
 let allowed: AiFeature[] = [];
 let permissions: Permission[] = [];
+let aiOn: boolean | undefined = true;
 vi.mock("@/lib/trpc", () => ({ trpc: fakeTrpc(queries) }));
-vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, permissions, ai: { features: perFeature(f => allowed.includes(f)) } } }) }));
+vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: { id: 1, permissions, ai: { enabled: aiOn, features: perFeature(f => allowed.includes(f)) } } }) }));
 vi.mock("@/lib/workspace/context", () => ({ useWorkspace: () => ({ scope: { kind: "user" }, workspace: { placements: [] } }) }));
 vi.stubGlobal("window", fakeWindow());
 
@@ -32,6 +33,7 @@ beforeEach(() => {
   queries["ai.status"] = { data: status() };
   allowed = [];
   permissions = [];
+  aiOn = true;
 });
 
 describe("the diary", () => {
@@ -167,5 +169,38 @@ describe("Settings › AI", () => {
     expect(html).toContain("organisation key “Team Web”");
     expect(html).toMatch(/This month: 3 runs, 12.500 tokens\./);
     expect(html).toMatch(/Your key: 3 runs, 12.500 tokens/);
+  });
+});
+
+describe("with the server's AI switch off (auth.me: every feature false)", () => {
+  beforeEach(() => {
+    aiOn = false;
+    allowed = [];
+  });
+
+  it("the Desk chat draws nothing and the planner offers plain suggestions only", () => {
+    expect(renderToString(createElement(DeskChat, { panes: [], focused: null, docked: true, onClose: noop }))).toBe("");
+    const html = renderToString(createElement(PlannerPanel, { part: "suggest", draft: null, onPatch: () => Promise.resolve(false), onRestore: noop }));
+    expect(html).not.toContain("Refine with local AI");
+  });
+
+  it("the diary keeps Copy for model and the note toolbar its copy-by-hand tidy", () => {
+    const diary = inRouter(createElement(NoteDiary));
+    expect(diary).not.toContain("Write a report");
+    expect(diary).toContain("Copy for model");
+    const toolbar = renderToString(
+      createElement(MarkdownToolbar, { apply: noop, undo: noop, redo: noop, canUndo: false, canRedo: false, preview: false, togglePreview: noop, onSave: noop, saving: false, dirty: false, onTidy: noop, tidyByHand: true }),
+    );
+    expect(toolbar).toContain("Tidy up with another model");
+  });
+
+  it("Settings › AI: no My AI even for an account with useAi, the switch for who manages the server", () => {
+    permissions = ["useAi", "manageServer"];
+    queries["ai.admin.get"] = {
+      data: { enabled: false, providers: { ollama: { enabled: true } }, effective: { ollama: { enabled: true, url: null, model: "m", chatModel: "c", allowPublic: false, refusal: "unset" }, claude: { enabled: false, model: "claude-opus-5-5", effort: "medium" } }, budgets: { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: null }, orgMonthUnits: 0 },
+    };
+    const html = renderToString(createElement(AiSection));
+    expect(html).toContain("AI on this server");
+    expect(html).not.toContain("My AI");
   });
 });

@@ -15,7 +15,7 @@ Migrations run at start. Backups are scheduled from **Settings → Backup** and 
 
 ## Local stack updates and CI deployment
 
-`deploy/staging.yml` runs the local stack on `http://127.0.0.1:47824`. `pnpm docker:update` dumps its database, builds the current checkout, swaps only the app container and rolls back the image and database if the health check fails. Use `pnpm docker:update --dry-run` to inspect the operation or `--rehearse-rollback` to test recovery.
+`deploy/staging.yml` runs the local stack on `http://127.0.0.1:47824`. `pnpm docker:update` dumps its database, builds the current checkout, swaps only the app container and rolls back the image and database if the health check fails. Use `pnpm docker:update --dry-run` to inspect the operation or `--rehearse-rollback` to test recovery. On a cluster behind nginx (`vars.INKLEDGER_CLUSTER` = `1` for the deploy job) the same script updates blue/green: [Behind nginx](#behind-nginx-cluster).
 
 Releases and deployment run **only on version tags**, never on a push or merge to `main`. Set the version in `package.json`, commit it, then tag that exact commit (`v1.2.3` for version `1.2.3`) and push the tag. CI rejects a tag that does not match the package version.
 
@@ -94,6 +94,42 @@ openssl x509 -in data/https/ca.crt -noout -enddate       # the CA
 
 More on the certificate tooling and on HTTPS for the dev server: [https.md](https.md).
 
+## Behind nginx (cluster)
+
+On a Linux host the server can run as a small cluster behind nginx, with the company's certificate: `deploy/cluster.yml` (compose project `inkledger`). It needs inkledger 0.3.1 or later (the roles below); the script refuses older images. Every process runs the same image with the same env file (`INKLEDGER_ENV_FILE`: `SESSION_SECRET`, `CREDENTIALS_KEY` and `DATABASE_URL` on `db:5432` must be the same everywhere) and shares one `inkledger-data` volume (`instance.key`, downloads, modules, audit), on one Docker host.
+
+| Service | `INKLEDGER_ROLE` | What it does |
+| --- | --- | --- |
+| `db` | | Postgres, on `127.0.0.1:54330` of the host only (`INKLEDGER_DB_PORT`) |
+| `inkledger-worker` | `worker` | The one process running background jobs (sync, purges, backups and the drill, issue planning, renewals) and the AI runner's callback; it owns the database: migrations, data steps, the production mark. Starts first |
+| `inkledger-web-blue`, `inkledger-web-green` | `web` | The web replicas (`WEB_REPLICAS`, default 2), one colour in use at a time; no port on the host |
+| `inkledger-canary` | `canary` | Optional (profile `canary`): a newer build of `main` on the same database, on its own port. It writes to the trackers like prod, applies only migrations the running version can live with, never owns the database and runs no background job |
+| `nginx` | | TLS on `443` (prod) and `8443` (canary), `80` redirects to the HTTPS port; sticky sessions; build assets. Ports: `INKLEDGER_HTTP_PORT`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_PORT`, on `INKLEDGER_BIND_IP` |
+| `ai-runner` | | As in the single stack (profile `ai`) |
+
+**nginx** (`deploy/nginx/inkledger.conf`) ends TLS with `server.crt` (with its intermediates) and `server.key` from `INKLEDGER_CERT_DIR` (default `/etc/inkledger/tls`), mounted read-only. It passes `Host` as the browser sent it (CSRF and the session cookie's name depend on it), `X-Forwarded-Proto` and `X-Forwarded-For`; keeps a session on one replica (a consistent hash of the session cookie); streams `/api/events` and the desk chat (`POST /api/desk/chat`) unbuffered with a one-hour read timeout; accepts bodies up to 42 MB (a mail copy of `MAIL_COPY_MAX_MB`=30, base64; raise it with that variable); serves `/assets/` from a volume holding the build in use and the one before, so pages still open during a switch find their files. The colour in use (`web.conf`) and the canary's server (`canary.conf`, only while the canary is on) live in nginx's own volume, written by `scripts/docker-update.mjs`.
+
+**The env file** for the cluster, beside the usual secrets:
+
+- `ALLOWED_HOSTS`: the company name of the server, plus `localhost,127.0.0.1` (each container's health check calls `/api/health` on itself) and `inkledger-worker` (the AI runner's callback). Setting it replaces the loopback default.
+- `PUBLIC_URL=https://<name>`. The canary needs its own (`https://<name>:8443`) in `INKLEDGER_CANARY_ENV_FILE` (default `.env.canary` in the checkout's root; `--canary` refuses to start without it): sign-in redirects and single sign-on are built from it. Register that redirect URI with the identity provider too, or single sign-on does not work on the canary.
+- No `TLS_DIR`: nginx ends TLS. The compose file sets `TRUST_PROXY=1` (only nginx reaches the apps, on Docker's private network), `COOKIE_SECURE=1`, `PG_POOL_MAX=5` and `INKLEDGER_ROLE`.
+- The worker watches the certificate nginx serves for its end (`CERT_WATCH_FILE`, only `server.crt` is mounted there, readable by uid 1000): the expiry alert works as with the server's own HTTPS. To renew it, put the new files in `INKLEDGER_CERT_DIR`, reload nginx (`docker compose -p inkledger -f deploy/cluster.yml exec nginx nginx -s reload -c /etc/nginx/inkledger/inkledger.conf`) and restart the worker (`docker compose -p inkledger -f deploy/cluster.yml restart inkledger-worker`): a replaced file reaches it only at a start, and until then the alert reads the old one.
+
+**Only the company name is answered.** nginx's servers answer to `INKLEDGER_SERVER_NAME` alone (required, a host name such as `inkledger.example.com`): a request for any other `Host` gets no answer (444), and a TLS client asking for another name gets no handshake, so the certificate is never shown to it. `INKLEDGER_BIND_IP` (default `0.0.0.0`, every address) opens the three ports only on the address that name resolves to on the host. Both stay out of the repository: for the CI deploy, the repository variables `vars.INKLEDGER_SERVER_NAME` and `vars.INKLEDGER_BIND_IP` (the job checks the name is set in cluster mode; `actions/checkout` cleans untracked files, so not `deploy/.env` there); by hand, the shell or `deploy/.env` (ignored by git). An empty `INKLEDGER_BIND_IP` counts as unset.
+
+**Compose's variables** (`INKLEDGER_SERVER_NAME`, `INKLEDGER_BIND_IP`, `WEB_REPLICAS`, the ports, `INKLEDGER_CERT_DIR`, `INKLEDGER_CANARY_ENV_FILE`) go in the shell or in `deploy/.env`, beside the compose file: compose and `docker-update.mjs` read them from the same places. For example:
+
+```sh
+# deploy/.env on the server (not committed)
+INKLEDGER_SERVER_NAME=inkledger.example.com
+INKLEDGER_BIND_IP=192.0.2.10      # what inkledger.example.com resolves to on this host
+``` The certificate files must exist: a missing one stops the start (no empty folder is made in its place).
+
+**First start**: coming from the single stack (same project, same database and volumes), remove its app first, or two processes would run the background jobs: `docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner` (the script refuses `--cluster` while it runs). Then `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, then `node scripts/docker-update.mjs --cluster` brings the web replicas up, copies the assets and points nginx at them. Updates, the canary and restores: [runbook: upgrade](it/runbook-upgrade.md). Moving an existing server: [runbook: move](it/runbook-move.md).
+
+**What differs from a single process.** The roles replace one process doing everything (`INKLEDGER_ROLE=all`, the default, as in the single stack). Live events reach every replica through the database; a replica keeps a session's live stream and desk chat because nginx keeps the session on it. The sign-in, single sign-on, SCIM and shared-link limits are counted in the database; the other request limits count per web replica, so at most `WEB_REPLICAS` times the setting. Restoring a backup from Settings is refused outside `INKLEDGER_ROLE=all`: restore with the stack stopped (`docker-update.mjs --cluster --restore`).
+
 ## Moving real data from development
 
 Do this once, not after every deployment. Stop `pnpm dev` first so no new work is written after the dump. Keep the Docker stack read-only towards trackers until the imported data and connections have been checked.
@@ -116,7 +152,9 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `DATABASE_URL` | — | Postgres connection string |
 | `SESSION_SECRET` | `pnpm dev`: fixed; prod, `dev:build`, `preview`, `dev:https`: **required** | Keys module code tokens and module progress files; seals stored secrets and signs share links when `CREDENTIALS_KEY` is unset (sessions are random ids, not signed with it). To change it, see [key rotation](it/runbook-rotation.md) |
 | `CREDENTIALS_KEY` (and `CREDENTIALS_KEY_OLD` to rotate) | from `SESSION_SECRET` | Seals stored secrets (tracker credentials and webhook secrets, mailbox sign-ins, mail copies, idea pictures; AES-256-GCM, bound to what they belong to) and signs share links; after a rotation the next start seals tracker credentials again, `cli.js reseal --apply` the rest ([key rotation](it/runbook-rotation.md)) |
-| `PUBLIC_URL` | unset | The canonical external URL users reach the server at (e.g. `https://time.example.com`), used for sign-in redirects and single sign-on (OIDC redirect URI, SAML ACS and entity ID, SCIM base URL: [single sign-on](it/sso.md)); never taken from the request's `Host` header. Must be an `https://` or `http://` URL without user, query or fragment, otherwise the server refuses to start |
+| `PUBLIC_URL` | unset | The canonical external URL users reach the server at (e.g. `https://time.example.com`), used for sign-in redirects and single sign-on (OIDC redirect URI, SAML ACS and entity ID, SCIM base URL: [single sign-on](it/sso.md)); never taken from the request's `Host` header. Must be an `https://` or `http://` URL without user, query or fragment, otherwise the server refuses to start. Behind nginx: `https://<name>`, the canary its own with `:8443` |
+| `INKLEDGER_ROLE` | `all` | What this process does: `all` (everything, one process per database), `worker` (background jobs, owns the database), `web` (requests only), `canary` (requests only, a newer build on production's database). Any other value stops the start. [Behind nginx](#behind-nginx-cluster) |
+| `PG_POOL_MAX` | `10` | Database connections per process (the cluster sets `5`: keep replicas × this under Postgres' limit) |
 | `SSO_ALLOW_LOCAL_IDP` | off | `1` lets single sign-on reach an identity provider on this machine over plain http (the tests' simulated one only; never in production) |
 | `AI_DATA_ALLOW_LOCAL` | off | `1` lets [databases for issue planning](#databases-for-issue-planning) be on this machine or inkledger's database server, never inkledger's own database (the tests' Postgres only; never in production) |
 | `PORT` | `3000` | Production port (Docker: `47823`) |
@@ -129,12 +167,13 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `STORE_URL` | the inkledger store | Module store (Settings → Store); `off` disables it |
 | `INSTANCE_KEY_PATH` | `data/instance.key` | This server's own key for module licences (made once; a copied database is not a copied server) |
 | `WEATHER` | `on` | Real weather for modules that ask for it (Open-Meteo); `off` disables it |
-| `ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the server answers to (LAN and Tailscale names are added from the app) |
+| `ALLOWED_HOSTS` | `localhost,127.0.0.1,::1` | Host names the server answers to (LAN and Tailscale names are added from the app). Set, it replaces the default: behind nginx list the company name, `localhost,127.0.0.1` (health checks) and `inkledger-worker` |
 | `TRUST_FORWARDED_HOST` | off | `1`: the same-origin check compares the browser's Origin with `X-Forwarded-Host`, for a proxy that rewrites `Host` (GitHub Codespaces; on in the demo image only). Never on a server reached directly |
 | `TLS_DIR` | off (Docker stack: `/app/tls`) | Folder with `server.crt` and `server.key`; set, the server also answers over HTTPS |
 | `HTTPS_PORT` | `3443` | HTTPS port, used only with `TLS_DIR` |
-| `TRUST_PROXY` | off | Client IP from `X-Forwarded-For` behind a TLS proxy: `1` for one on this machine or the private network, or the proxies' addresses |
-| `COOKIE_SECURE` | auto | Force `Secure` cookies behind a proxy without `X-Forwarded-Proto` |
+| `CERT_WATCH_FILE` | unset | A certificate a proxy in front serves (PEM, read-only), watched for its end like `TLS_DIR`'s: the alert is raised within 30 days of it. Set where the background jobs run (the cluster's worker) |
+| `TRUST_PROXY` | off | Client IP from `X-Forwarded-For` behind a TLS proxy: `1` for one on this machine or a private network (10/8, 172.16/12, 192.168/16: the cluster's nginx), or a comma-separated list of the proxies' exact addresses |
+| `COOKIE_SECURE` | auto | `1` forces `Secure` cookies (the cluster sets it); auto: when the request came over HTTPS or `X-Forwarded-Proto` says so |
 | `BACKUP_DIR` | Docker: `/backups` | Where scheduled backups are written |
 | `BACKUP_KEY` (and `BACKUP_KEY_OLD` to rotate) | unset | Encrypts off-site S3 copies on this server before upload (AES-256-GCM); never stored in the database. Unset, S3 copies are refused rather than sent in clear. The old key only opens older copies ([restore](it/runbook-restore.md)) |
 | `RESTIC_REPOSITORY`, `RESTIC_PASSWORD` (or `RESTIC_PASSWORD_FILE`) | unset | The restic repository for off-site copies of kind restic (restic encrypts with its password); any other `RESTIC_*`/cloud variable restic reads passes through |
@@ -241,18 +280,18 @@ During an analysis, Claude Code on the runner has two tools for the project's da
 ## Monitoring and alerts
 
 - **`GET /api/health`** is liveness: the database answers, with the server's `version`. The Docker health check and `pnpm docker:update` use it.
-- **`GET /api/ready`** says whether the server can do its work: the database, migrations applied, free space under `BACKUP_DIR`, the age of the last good backup against its schedule (one missed run is tolerated), the background sync alive. JSON with one entry per check (`ok`, `failed`, or `skipped` when the feature is off); `503` when any check failed. It carries booleans and ages only, and the process's `role` (`INKLEDGER_ROLE`).
+- **`GET /api/ready`** says whether the server can do its work: the database, migrations applied, free space under `BACKUP_DIR`, the age of the last good backup against its schedule (one missed run is tolerated), the background sync alive. JSON with one entry per check (`ok`, `failed`, or `skipped` when the feature is off); `503` when any check failed. It carries booleans and ages only, and the process's `role` (`INKLEDGER_ROLE`). A replica that runs no background jobs (`web`, `canary`) also tells `worker`: whether a worker holds the background jobs' lease now (`alive`) and how long ago it renewed it (`ageSeconds`). It is information, never a failed check: a worker stopping or restarting doesn't take the web replicas out of rotation.
 - **`GET /api/metrics`** (Prometheus text) is off until `METRICS_TOKEN` is set. Requests by route template and status, latency histogram, database pool, sync passes and failures by provider type, connections by status, outbox depth, last good backup, refused sign-ins, rate-limit refusals, open live-event streams, plus the process's memory, uptime and event-loop delay. Labels never carry a path, a URL or a user. The scraper's `Host` must be in `ALLOWED_HOSTS` (a request addressed to another name gets 421).
 - Examples for Prometheus (scrape and alert rules) and a Grafana dashboard are in [`deploy/monitoring/`](../deploy/monitoring/).
 - **Tracing** is optional: with `OTEL_EXPORTER_OTLP_ENDPOINT`, one span per request (method, route template, status) goes to that collector over OTLP/HTTP. The address is checked like a tracker's (never this server's neighbours or metadata addresses), so a collector on `localhost` is refused: run it as its own service.
 
-**Alerts.** A connection that stops working (credentials refused or unreadable, out of reach, or `ALERT_FAILURES` failed syncs in a row), a failed backup, a licence that could not be renewed, and an HTTPS certificate within 30 days of its end raise an alert where it happens, with no polling of their own (the certificate is looked at after sync passes, at most daily). Each subject is told once per `ALERT_COOLDOWN_MIN`:
+**Alerts.** A connection that stops working (credentials refused or unreadable, out of reach, or `ALERT_FAILURES` failed syncs in a row), a failed backup, a licence that could not be renewed, and an HTTPS certificate within 30 days of its end (the server's own, or the proxy's in `CERT_WATCH_FILE`) raise an alert where it happens, with no polling of their own (the certificate is looked at after sync passes, at most daily). Each subject is told once per `ALERT_COOLDOWN_MIN`:
 
 1. in the app: the connection's owner, or for the server's own alerts every account with *Server settings*;
 2. in Settings → Network, the alerts firing now;
 3. optionally, a webhook set in Settings → Network (Slack or Mattermost `text`, a Microsoft Teams workflow's Adaptive Card, or plain JSON). Every post carries `X-Inkledger-Timestamp` and `X-Inkledger-Signature: sha256=<HMAC-SHA256 of "<timestamp>.<body>">` with the secret shown once when the URL is saved. The URL is checked when saved and again before each post (no loopback, link-local or metadata addresses, no redirect to another site) and stored sealed like tracker credentials. A read-only server (`PROVIDERS_READ_ONLY`) sends none.
 
-**Rate limits.** Every API call counts against generous per-account and per-address limits (`RATE_LIMIT_*`), beside the stricter sign-in and shared-link limits; a refused call gets `429` with `Retry-After` and is counted in `inkledger_rate_limited_total`. Behind a proxy, set `TRUST_PROXY`, or every client shares the proxy's address. The limits are counted in memory, per process: run **a single replica** per database.
+**Rate limits.** Every API call counts against generous per-account and per-address limits (`RATE_LIMIT_*`), beside the stricter sign-in and shared-link limits; a refused call gets `429` with `Retry-After` and is counted in `inkledger_rate_limited_total`. Behind a proxy, set `TRUST_PROXY`, or every client shares the proxy's address. With `INKLEDGER_ROLE=all` (the default) the limits are counted in memory, per process: run **a single process** per database. Several replicas only with the roles of the cluster ([Behind nginx](#behind-nginx-cluster)), where the security limits are shared and the others count per replica.
 
 ## Security and privacy
 
@@ -264,7 +303,7 @@ During an analysis, Claude Code on the runner has two tools for the project's da
 - Trackers not verified on a real account only read until you allow writes; `PROVIDERS_READ_ONLY=1` refuses every write.
 - `HttpOnly` / `SameSite=Lax` cookies (`Secure` over HTTPS), session ids stored as hashes, `Origin` check on writes, rate-limited sign-in.
 - Remembered devices hold only a rotating token. The remembered token is rotated on every use.
-- Tracker URL guard (no loopback or link-local), host allowlists, security headers, body limits, global per-account and per-address rate limits.
+- Tracker URL guard (no loopback or link-local), host allowlists, security headers, body limits, global per-account and per-address rate limits. With several replicas, the sign-in, single sign-on, SCIM, shared-link, licence-proof and export limits are counted in the database, so they hold for the whole cluster; while the database is unreachable each process counts on its own (up to the limit times the number of replicas).
 - **Roles and teams** (Settings → Users, Settings → Teams). An account holds its role's permissions plus its own grants. The seeded roles are owner (everything), IT admin (accounts, sign-in, server, Store, running backups, the audit log), team lead (reads its own teams' time, read only), auditor (reads and exports the audit log) and member. Nobody reads other people's time without `viewTeamTime`, IT admins included. Only an owner gives or edits `manageUsers` / `manageAuth`, and only an owner restores a backup, because a restore brings back the accounts it holds.
 - **Other people's issues** (the Board's People filter, `viewOthersIssues`; team leads and auditors hold it by default). Someone in charge of oversight picks people per connection and the Board shows the issues assigned to them. They are read live from the tracker with the viewer's own connection, so only what that account may see there, held in memory for about 90 seconds and never written to the catalogue. Every read is recorded in the audit log (`people.issues`, once per person per session). Moving such a card asks for confirmation first and goes through the usual transition, so a read-only server or connection refuses it.
 - **Modules and the Store** (Settings → Store). Every licence belongs to one named person. A Store manager (`manageStore`) can *offer* a module to a person or a team: it shows in their Store and they buy it for themselves. Or they can *assign* it: the admin or a team buys one licence per person, and the person only switches the module on or off and sets it up. `acquireModules` lets someone browse the whole catalogue and buy for themselves. Without offers, assigned modules or that permission, the Store shows nothing. The server enforces all of this and audits each step. The full rules are in [docs/it/who-pays.md](it/who-pays.md).

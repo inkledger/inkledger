@@ -1,5 +1,5 @@
 {
-  "id": "c621bfb0-611b-46f9-bbf3-210ca49ae982",
+  "id": "8232a3a5-6293-4dfe-ac06-1c8b3d5707a1",
   "prevId": "a83bb551-4e92-42ec-b149-fc4a7b54aba4",
   "version": "7",
   "dialect": "postgresql",
@@ -7114,12 +7114,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "repo": {
-          "name": "repo",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "source_id": {
           "name": "source_id",
           "type": "text",
@@ -9573,6 +9567,43 @@
           "value": "\"markdown_notes\".\"kind\" IN ('note', 'folder')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.migration_compat": {
+      "name": "migration_compat",
+      "schema": "",
+      "columns": {
+        "tag": {
+          "name": "tag",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "hash": {
+          "name": "hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "compatible": {
+          "name": "compatible",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.module_closure_claims": {

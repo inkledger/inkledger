@@ -14,7 +14,7 @@ import { openFor, sealFor } from "../lib/crypto";
 import { hmacHex } from "../lib/secrets";
 import { assertSafeUrl, type Network } from "../lib/security";
 import { env } from "../lib/env";
-import { certificateEnd, CERT_WARN_DAYS } from "../lib/tls";
+import { certificateEnd, certificateFileEnd, CERT_WARN_DAYS, watchedCertificateWarning } from "../lib/tls";
 import { safeFetch } from "../providers/core/http";
 import { providerName } from "@contracts/providerNames";
 import { t } from "@contracts/i18n";
@@ -317,14 +317,27 @@ export async function licenceRenewals(results: { id: string; product?: string; o
 let certificateLookedAt = 0;
 const DAY_MS = 86_400_000;
 
-/** The HTTPS certificate's end, looked at most daily (after a sync pass, and at start): told within CERT_WARN_DAYS of it. */
-export async function certificateCheck(o: { dir?: string | null; now?: number; force?: boolean } = {}): Promise<void> {
+/**
+ * The HTTPS certificate's end, looked at most daily (after a sync pass, and at start): told within
+ * CERT_WARN_DAYS of it. This server's own (TLS_DIR), or the one a proxy in front serves, mounted
+ * read-only where the background jobs run (CERT_WATCH_FILE): TLS ended by nginx is still watched.
+ */
+export async function certificateCheck(o: { dir?: string | null; file?: string | null; now?: number; force?: boolean } = {}): Promise<void> {
   const now = o.now ?? Date.now();
   const dir = o.dir !== undefined ? o.dir : env.tlsDir;
-  if (!dir || (!o.force && now - certificateLookedAt < DAY_MS)) return;
+  const file = o.file !== undefined ? o.file : env.certWatchFile;
+  if ((!dir && !file) || (!o.force && now - certificateLookedAt < DAY_MS)) return;
   certificateLookedAt = now;
-  const end = certificateEnd(dir);
-  if (!end) return;
+  const end = file ? certificateFileEnd(file) : dir ? certificateEnd(dir) : null;
+  if (!end) {
+    // A watched file that can't be read would otherwise keep the alert quiet for good.
+    if (file) console.warn(`[alerts] CERT_WATCH_FILE ${file} is not a readable certificate`);
+    return;
+  }
+  if (file) {
+    const warning = watchedCertificateWarning(end, new Date(now));
+    if (warning) console.warn(`[alerts] ${warning}`);
+  }
   const days = Math.ceil((end.getTime() - now) / DAY_MS);
   if (days > CERT_WARN_DAYS) await resolveAlert("certificate");
   else await raiseAlert({ key: "certificate", kind: "certificate", name: "https", count: days }, now);

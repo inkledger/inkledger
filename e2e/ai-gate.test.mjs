@@ -143,12 +143,23 @@ test("the owner: the Desk chat answers and \"a\" opens it; Settings › AI shows
     await confirm.getByRole("button", { name: "Turn off" }).click();
     await saved;
     await until(() => master.getAttribute("aria-checked"), v => v === "false");
-    await mine.getByText("Note tidy — turned off by the administrator").waitFor();
+    // Off: nothing of the AI is drawn (My AI goes), the switch stays here for who turns it back on.
+    await mine.waitFor({ state: "detached" });
 
-    // The Desk: the button stays (the account may use the chat), the chat says the model is off.
+    // The Desk: no button, and "a" is not taken.
     await page.goto(base + "/issues/desk");
     await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor();
-    await page.getByRole("button", { name: "Ask AI" }).click();
-    await page.locator("[data-desk-chat]").getByText("The chat needs a local model").waitFor();
-    assert.equal(await page.locator("[data-desk-chat]").getByRole("textbox").count(), 0);
+    await atRest(page);
+    assert.equal(await page.getByRole("button", { name: "Ask AI" }).count(), 0);
+    assert.equal(await takesA(page), false, "the Desk leaves \"a\" alone while the AI is off");
+
+    // Back on, the chat is there again.
+    await page.goto(base + "/settings/ai");
+    const on = answered(page, "ai.admin.setSwitch");
+    await master.click();
+    await on;
+    await until(() => master.getAttribute("aria-checked"), v => v === "true");
+    await page.goto(base + "/issues/desk");
+    await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor();
+    await page.getByRole("button", { name: "Ask AI" }).waitFor();
   }));

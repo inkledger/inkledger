@@ -8,7 +8,9 @@ import pg from "pg";
 import { env } from "./lib/env";
 import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { recordSystem } from "./lib/audit";
-import { getDb, newestMigration, type Db } from "./queries/connection";
+import { getDb, migrationsFolder, newestMigration, type Db } from "./queries/connection";
+import { readManifest, readMigrations } from "./queries/migrationCompat";
+import { schemaState, type SchemaState } from "./queries/migrationGuard";
 import { keysStatus } from "./queries/sealedValues";
 import { backupDir, isRestoring, listBackups, pgTarget, restoreInto } from "./backup";
 import { raiseAlert, resolveAlert } from "./ops/alerts";
@@ -129,6 +131,7 @@ export function runDrill(opts: { target?: DrillTarget; scheduled?: boolean } = {
       error: null,
     };
     let target: DrillTarget | null = null;
+    let schema: SchemaState | undefined;
     let prepared = false;
     try {
       if (isRestoring()) throw new Error(t("server.backup.drillBusy"));
@@ -144,8 +147,10 @@ export function runDrill(opts: { target?: DrillTarget; scheduled?: boolean } = {
         result.users = await count(scratch.query, "users");
         result.worklogs = await count(scratch.query, "worklogs");
         result.connections = await count(scratch.query, "connections");
-        const head = (await scratch.query("SELECT max(created_at) AS head FROM drizzle.__drizzle_migrations")).rows[0]?.head;
-        result.migrationHead = head === null || head === undefined ? null : Number(head);
+        // As a start on it would judge it: ahead only by compatible migrations, none skipped or changed.
+        const migrations = readMigrations(migrationsFolder());
+        schema = await schemaState(scratch.query, migrations, readManifest(migrationsFolder(), migrations.map((m) => m.tag)));
+        result.migrationHead = schema.head === 0 ? null : schema.head;
         const keys = await keysStatus(scratch.db);
         result.sealed = keys.columns.reduce((n, c) => n + c.total, 0);
         result.sealedUnreadable = keys.columns.reduce((n, c) => n + c.unreadable, 0);
@@ -154,7 +159,8 @@ export function runDrill(opts: { target?: DrillTarget; scheduled?: boolean } = {
       }
       const problems = [
         result.users === 0 ? t("server.backup.drillNoAccounts") : null,
-        result.migrationHead === null ? t("server.backup.drillNoMigrations") : result.migrationHead > buildHead ? t("server.backup.drillNewer") : null,
+        result.migrationHead === null ? t("server.backup.drillNoMigrations") : schema && [...schema.ahead, ...schema.unknown].some((a) => !a.compatible) ? t("server.backup.drillNewer") : null,
+        schema && schema.skipped.length + schema.changed.length > 0 ? t("server.backup.drillChanged", { tags: [...schema.skipped, ...schema.changed].join(", ") }) : null,
         (result.sealedUnreadable ?? 0) > 0 ? t("server.backup.drillSealed", { count: result.sealedUnreadable ?? 0 }) : null,
       ].filter((p): p is string => p !== null);
       if (problems.length > 0) throw new Error(problems.join("; "));

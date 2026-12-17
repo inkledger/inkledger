@@ -8,7 +8,8 @@ import { connections, users, sessions, rememberedDevices, type User } from "@db/
 import { storeSecret } from "../providers/connections";
 import { newSessionId } from "../lib/crypto";
 import { env } from "../lib/env";
-import { createRateLimiter, hashSessionId } from "../lib/security";
+import { hashSessionId } from "../lib/security";
+import { createSharedLimiter } from "../lib/sharedLimiter";
 import { clearedSessionCookies, clientIp, readRememberCookie, rememberCookie, sessionCookie } from "../lib/session";
 import { normalizeSiteUrl } from "../lib/siteUrl";
 import { decoyHash, hashPassword, verifyPassword } from "../lib/password";
@@ -23,9 +24,9 @@ import { aiAccessOf } from "../ai/registry";
 export { normalizeSiteUrl };
 
 /** 10 sign-in attempts per account every 5 minutes. */
-const loginLimiter = createRateLimiter(10, 5 * 60 * 1000);
+const loginLimiter = createSharedLimiter("login", 10, 5 * 60 * 1000);
 /** 30 sign-in attempts per client address every 5 minutes (any account). */
-const ipLimiter = createRateLimiter(30, 5 * 60 * 1000);
+const ipLimiter = createSharedLimiter("login_ip", 30, 5 * 60 * 1000);
 
 /** A remembered device signs in again without the password for this long (renewed on use). */
 const REMEMBER_DAYS = 180;
@@ -53,10 +54,11 @@ export async function publicUser(found: User) {
   };
 }
 
-function throttle(ctx: Ctx, accountKey?: string) {
+/** Counted by every replica together (api/lib/sharedLimiter.ts): a flood spread over them meets the same limit. */
+async function throttle(ctx: Ctx, accountKey?: string) {
   // The address first: a blocked one never counts against an account (it could lock its owner out).
-  const ipWait = ipLimiter.hit(clientIp(ctx.req, ctx.remoteAddress));
-  const wait = ipWait > 0 ? ipWait : accountKey ? loginLimiter.hit(accountKey) : 0;
+  const ipWait = await ipLimiter.hit(clientIp(ctx.req, ctx.remoteAddress));
+  const wait = ipWait > 0 ? ipWait : accountKey ? await loginLimiter.hit(accountKey) : 0;
   if (wait > 0) {
     throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: t("server.auth.tooManyAttempts", { count: wait }) });
   }
@@ -162,7 +164,7 @@ export const authRouter = createRouter({
     .input(z.object({ username: z.string().min(1).max(64), password: passwordInput }))
     .mutation(async ({ input, ctx }) => {
       const key = input.username.toLowerCase();
-      throttle(ctx, key);
+      await throttle(ctx, key);
       const user = await userByUsername(input.username);
       // A missing account costs the same time as a wrong password.
       const ok = await verifyPassword(input.password, user?.passwordHash ?? (await decoyHash()));
@@ -181,7 +183,7 @@ export const authRouter = createRouter({
         await recordSignIn(ctx, { ok: false, method: "password", username: key, reason: user.authSource !== "local" ? "ssoAccount" : "ssoEnforced", userId: user.id });
         throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.useProvider") });
       }
-      loginLimiter.reset(key);
+      await loginLimiter.reset(key);
       return signIn(ctx, user, "password");
     }),
 
@@ -193,7 +195,7 @@ export const authRouter = createRouter({
   activate: publicQuery
     .input(jiraLoginInput.extend({ newUsername: z.string().min(1).max(64), newPassword: passwordInput }))
     .mutation(async ({ input, ctx }) => {
-      throttle(ctx, `${input.siteUrl}|${input.username.toLowerCase()}`);
+      await throttle(ctx, `${input.siteUrl}|${input.username.toLowerCase()}`);
       assertNewPassword(input.newPassword);
       // Activation gives a password: none while single sign-on is enforced.
       if (await ssoEnforced()) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.useProvider") });
@@ -240,7 +242,7 @@ export const authRouter = createRouter({
 
   /** Who an invite link is for (the page greets them and asks for a password). */
   invite: publicQuery.input(z.object({ token: z.string().min(1).max(128) })).query(async ({ input, ctx }) => {
-    throttle(ctx);
+    await throttle(ctx);
     const found = await inviteUser(input.token);
     if (!found) throw new TRPCError({ code: "NOT_FOUND", message: t("server.auth.inviteInvalid") });
     return { username: found.user.username, displayName: found.user.displayName };
@@ -250,7 +252,7 @@ export const authRouter = createRouter({
   acceptInvite: publicQuery
     .input(z.object({ token: z.string().min(1).max(128), password: passwordInput }))
     .mutation(async ({ input, ctx }) => {
-      throttle(ctx);
+      await throttle(ctx);
       assertNewPassword(input.password);
       // A link that doesn't work is refused at once (no hash for it); one that does is
       // checked again after the hash (its maker's rights, the account's access), right
@@ -290,7 +292,7 @@ export const authRouter = createRouter({
   changePassword: signedInProcedure
     .input(z.object({ current: passwordInput, next: passwordInput }))
     .mutation(async ({ input, ctx }) => {
-      throttle(ctx, `change|${ctx.user.id}`);
+      await throttle(ctx, `change|${ctx.user.id}`);
       if (!ctx.user.passwordHash || !(await verifyPassword(input.current, ctx.user.passwordHash))) {
         // Not UNAUTHORIZED: that is the session's own answer, and the app would sign out instead of saying it.
         throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.wrongPassword") });
@@ -324,7 +326,7 @@ export const authRouter = createRouter({
 
   /** Sign in again as the remembered user. No tracker is asked: inkledger's account is the account. */
   resume: publicQuery.mutation(async ({ ctx }) => {
-    throttle(ctx);
+    await throttle(ctx);
     const found = await rememberedUser(ctx.req);
     const refused = () => {
       forgetCookie(ctx);

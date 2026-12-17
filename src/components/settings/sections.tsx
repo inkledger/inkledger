@@ -101,6 +101,8 @@ export type SettingsCategory = {
   permission?: Permission;
   /** Only for an account holding any of these (each sees its own part; the server checks it too). */
   anyPermission?: readonly Permission[];
+  /** While the server's AI switch is off: only for an account holding any of these (the rest sees nothing of it). */
+  whenAiOff?: readonly Permission[];
   Content: () => ReactNode;
   /** One line of current state, under the name in the menu. */
   Summary: () => ReactNode;
@@ -414,6 +416,8 @@ export const CATEGORIES: SettingsCategory[] = [
     get keywords() { return t("settings.categories.ai.keywords"); },
     // One's own AI (useAi) or the server's switch and policies (manageServer; policies also need manageUsers).
     anyPermission: ["manageServer", "manageUsers", "useAi"],
+    // Off, it stays for who turns it back on and who prepares the policies.
+    whenAiOff: ["manageServer", "manageUsers"],
     Content: AiSectionLazy,
     Summary: function AiSummary() {
       const features = useAiStatus().data?.features;
@@ -495,10 +499,10 @@ export const CATEGORIES: SettingsCategory[] = [
  * The categories this window shows: native ones only in the app, desktop
  * ones not on phones, server-wide ones only to who may manage them.
  */
-export function visibleCategories(permissions: readonly Permission[]): SettingsCategory[] {
+export function visibleCategories(permissions: readonly Permission[], aiOn = true): SettingsCategory[] {
   const native = isNative();
   const desktop = detectPlatform(navigator.userAgent, navigator.maxTouchPoints) === "desktop";
   return CATEGORIES.filter(
-    c => (!c.nativeOnly || native) && (!c.desktopOnly || desktop) && (!c.permission || permissions.includes(c.permission)) && (!c.anyPermission || c.anyPermission.some(p => permissions.includes(p))),
+    c => (!c.nativeOnly || native) && (!c.desktopOnly || desktop) && (!c.permission || permissions.includes(c.permission)) && (!c.anyPermission || c.anyPermission.some(p => permissions.includes(p))) && (aiOn || !c.whenAiOff || c.whenAiOff.some(p => permissions.includes(p))),
   );
 }

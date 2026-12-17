@@ -3,9 +3,10 @@
 // sign-in is the device code flow, as GitHub's: inkledger asks Microsoft for a
 // code, the user enters it on microsoft.com, inkledger waits for the tokens. No
 // redirect reaches inkledger, which suits a server on a private address. Only
-// headers are ever read, never a body. Pending sign-ins live in this process.
-import { randomUUID } from "node:crypto";
+// headers are ever read, never a body. Pending sign-ins live in the database (api/lib/deviceLogins.ts):
+// a poll reaching another replica finds them.
 import { eq } from "drizzle-orm";
+import { claimDeviceLogin, endDeviceLogin, saveDeviceLogin, slowDeviceLogin } from "../lib/deviceLogins";
 import { env } from "../lib/env";
 import { openFor, sealFor } from "../lib/crypto";
 import { getDb } from "../queries/connection";
@@ -97,8 +98,6 @@ const tokensOf = (r: TokenAnswer, previous: string | null = null, now = Date.now
   refreshToken: r.refresh_token ?? previous,
 });
 
-type Flow = { userId: number; deviceCode: string; intervalMs: number; nextAt: number; expiresAt: number };
-const flows = new Map<string, Flow>();
 /** Sign-ins one user may have pending at once: a newer one lets the oldest go. */
 const FLOWS_PER_USER = 5;
 
@@ -107,13 +106,9 @@ export async function startMailLogin(userId: number) {
   const { status, body } = await postForm("devicecode", { client_id: clientId(), scope: MAIL_SCOPES });
   if (status !== 200) throw new ProviderError(consentNeeded(body) ? "forbidden" : "invalid", consentNeeded(body) ? t("server.mails.consent") : t("server.mails.loginRefused", { reason: body.error_description?.split("\r\n")[0] ?? `HTTP ${status}` }));
   const r = body as unknown as { device_code: string; user_code: string; verification_uri: string; expires_in: number; interval: number };
-  const id = randomUUID();
   const now = Date.now();
   const interval = Math.max(5, r.interval ?? 5);
-  flows.set(id, { userId, deviceCode: r.device_code, intervalMs: interval * 1000, nextAt: now, expiresAt: now + r.expires_in * 1000 });
-  for (const [k, f] of flows) if (f.expiresAt < now) flows.delete(k);
-  const mine = [...flows].filter(([, f]) => f.userId === userId);
-  for (const [k] of mine.slice(0, Math.max(0, mine.length - FLOWS_PER_USER))) flows.delete(k);
+  const id = await saveDeviceLogin("microsoft", { userId, deviceCode: r.device_code, intervalMs: interval * 1000, expiresAt: now + r.expires_in * 1000 }, FLOWS_PER_USER, now);
   return { flowId: id, userCode: r.user_code, verificationUri: r.verification_uri, intervalSeconds: interval, expiresIn: r.expires_in };
 }
 
@@ -126,33 +121,30 @@ export type MailLoginResult =
 
 /** Asks Microsoft once whether the user signed in (never faster than it allows); signed in, the account is kept. */
 export async function pollMailLogin(userId: number, flowId: string): Promise<MailLoginResult> {
-  const f = flows.get(flowId);
-  if (!f || f.userId !== userId || f.expiresAt < Date.now()) {
-    flows.delete(flowId);
-    return { state: "failed", reason: "expired" };
-  }
-  if (Date.now() < f.nextAt) return { state: "pending", retryInSeconds: Math.ceil((f.nextAt - Date.now()) / 1000) };
-  // Taken before asking: a poll meanwhile waits its turn instead of asking too.
-  f.nextAt = Date.now() + f.intervalMs;
+  // Taken before asking: a poll meanwhile (on any replica) waits its turn instead of asking too.
+  const turn = await claimDeviceLogin("microsoft", userId, flowId);
+  if (turn.kind === "expired") return { state: "failed", reason: "expired" };
+  if (turn.kind === "wait") return { state: "pending", retryInSeconds: Math.ceil(turn.retryInMs / 1000) };
+  const f = turn.flow;
   const { body } = await postForm("token", {
     client_id: clientId(),
     device_code: f.deviceCode,
     grant_type: "urn:ietf:params:oauth:grant-type:device_code",
   });
   if (body.access_token) {
-    flows.delete(flowId);
+    await endDeviceLogin(flowId);
     const tokens = tokensOf(body);
     const me = await graphGet<{ userPrincipalName?: string; mail?: string | null; displayName?: string | null }>(tokens, "/me?$select=userPrincipalName,mail,displayName");
     const account = me.userPrincipalName ?? me.mail ?? "";
     await storeTokens(userId, tokens, { account, displayName: me.displayName ?? null });
     return { state: "authorized", account, displayName: me.displayName ?? null };
   }
-  if (body.error === "slow_down") f.intervalMs += 5000;
-  if (body.error === "authorization_pending" || body.error === "slow_down") {
-    f.nextAt = Date.now() + f.intervalMs;
-    return { state: "pending", retryInSeconds: Math.ceil(f.intervalMs / 1000) };
+  if (body.error === "slow_down") {
+    await slowDeviceLogin(flowId, f.intervalMs + 5000);
+    return { state: "pending", retryInSeconds: Math.ceil((f.intervalMs + 5000) / 1000) };
   }
-  flows.delete(flowId);
+  if (body.error === "authorization_pending") return { state: "pending", retryInSeconds: Math.ceil(f.intervalMs / 1000) };
+  await endDeviceLogin(flowId);
   if (consentNeeded(body)) return { state: "failed", reason: "consent" };
   return { state: "failed", reason: body.error === "authorization_declined" || body.error === "access_denied" ? "denied" : "expired" };
 }

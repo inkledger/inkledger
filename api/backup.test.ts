@@ -172,7 +172,7 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ BEGIN IF EXISTS \(SELECT 1 FROM drizzle\.__drizzle_migrations WHERE created_at > \d+\)[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
@@ -303,6 +303,15 @@ describe("backups on disk", () => {
     const { eq } = await import("drizzle-orm");
     const [user] = await getDb().select().from(users).where(eq(users.id, u.id));
     const admin = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+    // In a cluster: refused from the app, whoever asks (the other replicas would go on writing).
+    const { env } = await import("./lib/env");
+    env.role = "web";
+    try {
+      await expect(admin.backup.restore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: expect.stringContaining("--restore") as unknown });
+      await expect(admin.backup.offsiteRestore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    } finally {
+      env.role = "all";
+    }
     await expect(admin.backup.restore({ name: "../etc/passwd" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     await expect(admin.backup.restore({ name: "inkledger-19990101-000000.dump" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
@@ -329,5 +338,71 @@ describe("backups on disk", () => {
     await expect(b.runBackup()).rejects.toThrow(/not writable/);
     expect((await b.getBackupState()).lastError).toMatch(/not writable/);
     process.env.BACKUP_DIR = DIR;
+  });
+});
+
+describe("a backup ahead of this build", () => {
+  it("restores when ahead only by compatible migrations; never by a breaking or unrecorded one, nor with a file changed since", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { pg_trgm } = await import("@electric-sql/pglite/contrib/pg_trgm");
+    const { drizzle } = await import("drizzle-orm/pglite");
+    const { migrate: up } = await import("drizzle-orm/pglite/migrator");
+    const { newerBackupRefused } = await import("./backup");
+    const { readMigrations } = await import("./queries/migrationCompat");
+    const folder = path.resolve(process.cwd(), "drizzle");
+    const ms = readMigrations(folder);
+    // The restored database, as psql would leave it before the commit.
+    const client = new PGlite({ extensions: { pg_trgm } });
+    await up(drizzle(client), { migrationsFolder: folder });
+    const check = (migrations = ms) => client.exec(newerBackupRefused(migrations));
+    await expect(check()).resolves.toBeDefined();
+    const ahead = ms.at(-1)!.when + 1000;
+    await client.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('h', $1)", [ahead]);
+    await expect(check()).rejects.toThrow(/newer inkledger/);
+    await client.query("INSERT INTO migration_compat (tag, hash, created_at, compatible) VALUES ('9990_next', 'h', $1, true)", [ahead]);
+    await expect(check()).resolves.toBeDefined();
+    await client.query("UPDATE migration_compat SET hash = 'other'");
+    await expect(check()).rejects.toThrow(/newer inkledger/);
+    await client.query("UPDATE migration_compat SET hash = 'h', compatible = false");
+    await expect(check()).rejects.toThrow(/newer inkledger/);
+    // A dump from before the registry: never ahead.
+    await client.query("DROP TABLE migration_compat");
+    await expect(check()).rejects.toThrow(/newer inkledger/);
+    // A build that knows the migration: it must be the same file.
+    const known = [...ms, { tag: "9990_next", when: ahead, sql: "", hash: "h" }];
+    await expect(check(known)).resolves.toBeDefined();
+    await client.query("UPDATE drizzle.__drizzle_migrations SET hash = 'edited' WHERE created_at = $1", [ahead]);
+    await expect(check(known)).rejects.toThrow(/differ from this version/);
+    // A migration of this build older than the backup's newest, missing: drizzle would never apply it.
+    await client.query("UPDATE drizzle.__drizzle_migrations SET hash = 'h' WHERE created_at = $1", [ahead]);
+    const skipping = [...ms, { tag: "9989_before", when: ahead - 500, sql: "", hash: "b" }, { tag: "9990_next", when: ahead, sql: "", hash: "h" }];
+    await expect(check(skipping)).rejects.toThrow(/lacks migrations older than its newest/);
+    await client.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('b', $1)", [ahead - 500]);
+    await expect(check(skipping)).resolves.toBeDefined();
+    // Before the registry's migration a when may have changed after it shipped: never counted as missing.
+    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ms[5].when]);
+    await expect(check(skipping)).resolves.toBeDefined();
+    await client.close();
+  });
+
+  it("refuses a migration from 0.3.1 on that this build doesn't know, unless recorded compatible (a canary's that never shipped)", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const { pg_trgm } = await import("@electric-sql/pglite/contrib/pg_trgm");
+    const { drizzle } = await import("drizzle-orm/pglite");
+    const { migrate: up } = await import("drizzle-orm/pglite/migrator");
+    const { newerBackupRefused } = await import("./backup");
+    const { readMigrations } = await import("./queries/migrationCompat");
+    const folder = path.resolve(process.cwd(), "drizzle");
+    const ms = readMigrations(folder);
+    const client = new PGlite({ extensions: { pg_trgm } });
+    await up(drizzle(client), { migrationsFolder: folder });
+    // This build knows a later migration (+2000); the backup holds one it never heard of (+1000).
+    const later = [...ms, { tag: "9991_next", when: ms.at(-1)!.when + 2000, sql: "", hash: "later" }];
+    const abandoned = ms.at(-1)!.when + 1000;
+    await client.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('gone', $1)", [abandoned]);
+    await expect(client.exec(newerBackupRefused(later))).rejects.toThrow(/newer inkledger/);
+    await client.query("INSERT INTO migration_compat (tag, hash, created_at, compatible) VALUES ('9990_gone', 'gone', $1, true)", [abandoned]);
+    await expect(client.exec(newerBackupRefused(later))).resolves.toBeDefined();
+    await client.close();
   });
 });

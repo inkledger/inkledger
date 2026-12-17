@@ -16,11 +16,12 @@ import type { Account } from "../../queries/accounts";
 import { resolutionFor } from "../registry";
 import { featureOf, planningResultSchema, PLAYBOOK_VERSION } from "./schema";
 import { stopRunning } from "./inflight";
-import { dropProgress, progressOf } from "./progress";
-import { denySnapshot, scopeFor, type Tracker } from "./scopes";
+import { dropProgress, progressOfRow } from "./progress";
+import { denySnapshot, scopeFor } from "./scopes";
 
-/** An issue as a run is anchored: its tracker and its id there (stable when it moves). */
-export type Anchor = Tracker & { remoteId: string };
+// Anchors live with issue work (the agent API reads them without the AI layer).
+import { anchorOf, issueRowOf, type Anchor, type IssueRow } from "../../work/anchor";
+export { anchorOf, issueRowOf, type Anchor, type IssueRow };
 
 /** Runs one person may have waiting or under way at once (a bulk reassignment stays bounded). */
 export const QUEUE_CAP = 5;
@@ -30,19 +31,6 @@ export const SERVER_PAY_MODES: readonly PayMode[] = ["simulator", "org", "person
 
 const anchorIs = (a: Anchor) => and(eq(aiAnalyses.trackerType, a.trackerType), eq(aiAnalyses.trackerBase, a.trackerBase), eq(aiAnalyses.issueRemoteId, a.remoteId));
 const isActive = inArray(aiAnalyses.status, [...ACTIVE_STATUSES]);
-
-/** The issue row a person holds for a key on a connection (what planning reads of it). */
-export async function issueRowOf(userId: number, connectionId: number, key: string) {
-  const [row] = await getDb()
-    .select({ remoteId: issues.remoteId, key: issues.key, summary: issues.summary, projectKey: issues.projectKey, category: issues.category, hidden: issues.hidden, remoteUpdatedAt: issues.remoteUpdatedAt })
-    .from(issues)
-    .where(and(eq(issues.userId, userId), eq(issues.connectionId, connectionId), eq(issues.key, key)))
-    .limit(1);
-  return row ?? null;
-}
-export type IssueRow = NonNullable<Awaited<ReturnType<typeof issueRowOf>>>;
-
-export const anchorOf = (conn: Pick<Connection, "type" | "baseUrl">, remoteId: string): Anchor => ({ trackerType: conn.type, trackerBase: conn.baseUrl, remoteId });
 
 /** The run under way for an issue (queued or running), if any. */
 export async function activeRun(anchor: Anchor): Promise<AiAnalysis | null> {
@@ -240,7 +228,7 @@ export function runView(run: AiAnalysis, names: ReadonlyMap<number, string>): Ai
     createdAt: run.createdAt.getTime(),
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
-    progress: run.status === "running" ? progressOf(run.id) : null,
+    progress: progressOfRow(run),
   };
 }
 

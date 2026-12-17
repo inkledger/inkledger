@@ -14,7 +14,7 @@ import { oidcCallback, oidcStart, SsoError } from "./oidc";
 import { samlAcs, samlMetadata, samlStart } from "./saml";
 import { activeProvider } from "./store";
 import { safeRelay } from "./urls";
-import { userIdentities } from "@db/schema";
+import { ssoTestResults, userIdentities } from "@db/schema";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../queries/connection";
 
@@ -32,9 +32,17 @@ export type SsoTestResult = {
   linked?: boolean;
 };
 
-const g = globalThis as { __iklSsoTests?: Map<number, SsoTestResult> };
-/** The last test per admin (in memory: a test is looked at right away). */
-export const ssoTests = (g.__iklSsoTests ??= new Map<number, SsoTestResult>());
+/** An admin's last test kept (one per admin, in the database: the page asking may reach another replica). */
+export async function saveSsoTest(userId: number, result: SsoTestResult): Promise<void> {
+  const row = { userId, providerId: result.providerId, at: new Date(result.at), result: JSON.stringify(result) };
+  await getDb().insert(ssoTestResults).values(row).onConflictDoUpdate({ target: ssoTestResults.userId, set: { providerId: row.providerId, at: row.at, result: row.result } });
+}
+
+/** The admin's last test, or null. */
+export async function ssoTestOf(userId: number): Promise<SsoTestResult | null> {
+  const [row] = await getDb().select({ result: ssoTestResults.result }).from(ssoTestResults).where(eq(ssoTestResults.userId, userId)).limit(1);
+  return row ? (JSON.parse(row.result) as SsoTestResult) : null;
+}
 
 const ctxOf = (c: C): Ctx => ({ req: c.req.raw, resHeaders: new Headers(), remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress });
 
@@ -56,7 +64,7 @@ async function finish(c: C, ctx: Ctx, p: IdentityProvider, out: { identity: Iden
   const { identity, state } = out;
   if (state.mode === "test") {
     const [link] = await getDb().select({ id: userIdentities.id }).from(userIdentities).where(and(eq(userIdentities.providerId, p.id), eq(userIdentities.subject, identity.subject))).limit(1);
-    if (state.userId) ssoTests.set(state.userId, { providerId: p.id, at: Date.now(), ok: true, identity, access: await accessFor(p, identity.groups), linked: Boolean(link) });
+    if (state.userId) await saveSsoTest(state.userId, { providerId: p.id, at: Date.now(), ok: true, identity, access: await accessFor(p, identity.groups), linked: Boolean(link) });
     return redirectWith(c, ctx, `/settings/sso?tested=${p.id}`);
   }
   const found = await accountFor(p, identity, ctx);
@@ -74,7 +82,7 @@ async function failure(c: C, ctx: Ctx, p: IdentityProvider, e: unknown, testerId
   console.warn(`[sso] ${p.name}: ${e.message}`);
   await recordSignIn(ctx, { ok: false, method: "sso", username: "", reason: e.failure });
   if (testerId) {
-    ssoTests.set(testerId, { providerId: p.id, at: Date.now(), ok: false, failure: e.failure });
+    await saveSsoTest(testerId, { providerId: p.id, at: Date.now(), ok: false, failure: e.failure });
     return c.redirect(`/settings/sso?tested=${p.id}`, 303);
   }
   return failed(c, e.failure);

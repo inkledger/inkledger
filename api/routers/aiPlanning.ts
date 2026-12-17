@@ -14,7 +14,7 @@ import { getDb } from "../queries/connection";
 import { holds, userById, withAccess } from "../queries/accounts";
 import { issueConnection } from "../providers/connections";
 import { issueKeyInput } from "../lib/inputs";
-import { aiAccessOf, resolutionFor } from "../ai/registry";
+import { aiAccessOf, aiGrantedTo, resolutionFor } from "../ai/registry";
 import { anchorOf, analysisView, enqueue, finish, issueRowOf, QUEUE_CAP, requesterNames, runsOf, runView, SERVER_PAY_MODES, type EnqueueOutcome } from "../ai/planning/store";
 import { scopeFor } from "../ai/planning/scopes";
 import { kickPlanning } from "../ai/planning/worker";
@@ -59,7 +59,8 @@ function asked(out: EnqueueOutcome) {
 
 /** Publishing needs issue planning in the caller's own AI settings, as asking for a run does. */
 async function mayPublish(user: Parameters<typeof aiAccessOf>[0]): Promise<void> {
-  if (!(await aiAccessOf(user)).features.planning) throw new TRPCError({ code: "FORBIDDEN", message: tr("server.ai.notAllowed") });
+  // Publishing calls no model: with the switch off it stays as it was (the page draws nothing then).
+  if (!(await aiGrantedTo(user, "planning"))) throw new TRPCError({ code: "FORBIDDEN", message: tr("server.ai.notAllowed") });
 }
 
 const isActive = (r: AiAnalysis) => (ACTIVE_STATUSES as readonly string[]).includes(r.status);

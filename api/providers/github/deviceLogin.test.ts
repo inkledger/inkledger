@@ -1,5 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { q, resetDbForTests } from "../../queries/connection";
 import { pollDeviceLogin, startDeviceLogin } from "./deviceLogin";
+
+// Flows are kept in the database (api/lib/deviceLogins.ts), for the users they belong to.
+beforeAll(async () => {
+  await resetDbForTests();
+  for (const id of [1, 7]) await q("INSERT INTO users (id, username, display_name, created_at) VALUES (?, ?, ?, 1)", id, `u${id}`, `U${id}`);
+});
 
 const answering = (status: number) =>
   vi.fn(async () => new Response("", { status }));
@@ -71,6 +78,29 @@ describe("GitHub device login", () => {
     // The first one (and the oldest of the later ones) were dropped.
     await expect(pollDeviceLogin(7, flow.flowId)).resolves.toEqual({ state: "failed", reason: "expired" });
     await expect(pollDeviceLogin(7, later[0].flowId)).resolves.toEqual({ state: "failed", reason: "expired" });
+  });
+
+  it("kept in the database with its code sealed; a slow_down's longer interval is kept for every replica", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(2_000_000);
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ device_code: "dev-secret-code", user_code: "ABCD", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 }))
+        .mockResolvedValueOnce(Response.json({ error: "slow_down", interval: 10 })),
+    );
+    const flow = await startDeviceLogin(1, "GitHub");
+    const [row] = await q<{ secret_enc: string }>("SELECT secret_enc FROM device_login_flows WHERE id = ?", flow.flowId);
+    expect(row.secret_enc).not.toContain("dev-secret-code");
+    await expect(pollDeviceLogin(1, flow.flowId)).resolves.toEqual({ state: "pending", retryInSeconds: 10 });
+    const [slowed] = await q<{ interval_ms: number; next_at: number }>("SELECT interval_ms, next_at FROM device_login_flows WHERE id = ?", flow.flowId);
+    expect(slowed).toEqual({ interval_ms: 10_000, next_at: 2_010_000 });
+    // Asked again too early (from anywhere): told to wait, GitHub not asked.
+    vi.setSystemTime(2_004_000);
+    await expect(pollDeviceLogin(1, flow.flowId)).resolves.toEqual({ state: "pending", retryInSeconds: 6 });
+    // Someone else's flow is no flow.
+    await expect(pollDeviceLogin(7, flow.flowId)).resolves.toEqual({ state: "failed", reason: "expired" });
   });
 
   it("still accepts a long-lived token without refresh fields", async () => {

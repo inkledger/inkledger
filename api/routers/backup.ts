@@ -34,8 +34,15 @@ function rememberedDeviceId(req: Request): string | undefined {
 /** Server-wide: for whoever may run backups (and set their schedule). */
 const backups = permProcedure("runBackups");
 
-/** Restoring one: restoreBackups, and an owner besides (see restore). */
-const restoring = permProcedure("restoreBackups");
+/**
+ * Restoring one: restoreBackups, and an owner besides (see restore). Only on a server running alone:
+ * in a cluster the other replicas would go on writing to the database being replaced (the
+ * maintenance switch is per process), so it is done by the deploy script with the stack stopped.
+ */
+const restoring = permProcedure("restoreBackups").use(({ next }) => {
+  if (env.role !== "all") throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.backup.clusterRestore") });
+  return next();
+});
 
 /**
  * What went wrong, said to whoever manages backups: a name or file that can't be, or the

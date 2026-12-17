@@ -1,11 +1,14 @@
 // The global rate limits: every tRPC call, per signed-in account and per client
 // address, generous enough that nobody working meets them, only a runaway script
-// or a flood. In memory, per process: one replica (docs/self-hosting.md). The
-// sign-in, shared-link and module limits stay where they are, stricter.
+// or a flood. In memory, per process: behind a sticky proxy each replica counts its
+// own (docs/self-hosting.md). Single sign-on, SCIM and exports are security limits:
+// counted by every replica together (api/lib/sharedLimiter.ts), as the sign-in,
+// shared-link and licence-proof ones, which stay where they are, stricter.
 import { TRPCError } from "@trpc/server";
 import type { Context, MiddlewareHandler } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { createRateLimiter } from "../lib/security";
+import { createSharedLimiter } from "../lib/sharedLimiter";
 import { clientIp } from "../lib/session";
 import { sha256Hex } from "../lib/hash";
 import { t } from "@contracts/i18n";
@@ -19,15 +22,15 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     user: createRateLimiter(l.perUser, l.windowMs, { name: "trpc_user" }),
     ip: createRateLimiter(l.perIp, l.windowMs, { name: "trpc_ip" }),
     /** Single sign-on starts and callbacks, per address. */
-    sso: createRateLimiter(l.sso, l.windowMs, { name: "sso" }),
+    sso: createSharedLimiter("sso", l.sso, l.windowMs),
     /** SCIM provisioning, per token. */
-    scim: createRateLimiter(l.scim, l.windowMs, { name: "scim" }),
+    scim: createSharedLimiter("scim", l.scim, l.windowMs),
     /** The agent API (api/agent), per key. */
     agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
     /** The agent API's writes (api/agent/work.ts), per key: a bucket of their own, apart from its reads. */
     agentWrite: createRateLimiter(l.agentWrite, l.windowMs, { name: "agent_write" }),
     /** Exports (audit log, personal data), per account (exportWait). */
-    export: createRateLimiter(l.export, l.windowMs, { name: "export" }),
+    export: createSharedLimiter("export", l.export, l.windowMs),
   };
 }
 
@@ -36,7 +39,7 @@ const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
 export const limiters = () => (g.__iklLimiters ??= makeLimiters());
 
 /** For an export route: seconds to wait, 0 when allowed. */
-export const exportWait = (userId: number): number => limiters().export.hit(`u:${userId}`);
+export const exportWait = (userId: number): Promise<number> => limiters().export.hit(`u:${userId}`);
 
 type CallCtx = { user: { id: number } | null; req: Request; remoteAddress?: string; resHeaders: Headers };
 
@@ -66,12 +69,12 @@ export function noteSignIn(path: string, code: string | undefined): void {
 
 /** A REST route limited by `key` (null: not limited); 429 with Retry-After past it. */
 export function limitRoute(
-  limiter: () => ReturnType<typeof createRateLimiter>,
+  limiter: () => { hit(key: string): number | Promise<number> },
   key: (c: Context<{ Bindings: HttpBindings }>) => string | null,
 ): MiddlewareHandler<{ Bindings: HttpBindings }> {
   return async (c, next) => {
     const k = key(c);
-    const wait = k ? limiter().hit(k) : 0;
+    const wait = k ? await limiter().hit(k) : 0;
     if (wait > 0) {
       c.header("Retry-After", String(wait));
       return c.json({ error: t("server.rateLimit.tooMany", { count: wait }) }, 429);

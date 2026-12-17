@@ -33,6 +33,11 @@ export function useAiAllowed(feature: AiFeature): boolean {
   return useAuth().user?.ai?.features[feature] ?? false;
 }
 
+/** Whether the server's AI switch is on, as auth.me last said (an older server says nothing: on). */
+export function useAiEnabled(): boolean {
+  return useAuth().user?.ai?.enabled !== false;
+}
+
 /** One feature: allowed (auth.me, synchronous) and available (ai.status), kept apart. */
 export function useAi(feature: AiFeature): AiUse {
   const allowed = useAiAllowed(feature);

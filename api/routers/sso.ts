@@ -20,7 +20,7 @@ import { activeProviders, claimMapOf, defaultAccessOf, groupMapOf, providerById,
 import { assertIdpUrl, forgetProvider, SsoError } from "../sso/oidc";
 import { spUrls } from "../sso/urls";
 import { linkedCount } from "../sso/accounts";
-import { ssoTests } from "../sso/routes";
+import { ssoTestOf } from "../sso/routes";
 
 const manage = permProcedure("manageAuth");
 
@@ -164,7 +164,7 @@ export const ssoRouter = createRouter({
   }),
 
   /** What the admin's last test sign-in found (the identity, the access it would get). */
-  testResult: manage.query(({ ctx }) => ssoTests.get(ctx.user.id) ?? null),
+  testResult: manage.query(({ ctx }) => ssoTestOf(ctx.user.id)),
 
   createProvider: manage.input(providerInput).mutation(async ({ input, ctx }) => {
     await assertWithinCaller(ctx.user, input);

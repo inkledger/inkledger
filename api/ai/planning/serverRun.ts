@@ -36,6 +36,8 @@ export const RUN_UNITS_HELD = 600_000;
 export const RUNNER_MAX_TURNS = 60;
 export const RUNNER_MAX_USD = 5;
 export const RUNNER_TIMEOUT_MS = 11 * 60_000;
+/** How often a run on the runner checks its claim still holds (a cancel from another replica, lost on the way). */
+export const CLAIM_CHECK_MS = 30_000;
 
 type Clock = () => number;
 
@@ -89,15 +91,17 @@ export function labelsFor(names: readonly string[]): string[] {
  * A run's held units released, once whoever asks (the worker at the run's end, the boot after a
  * crash): settled with what the run used, or given back with the run itself when it used nothing.
  */
-export async function releaseReservation(runId: number, usage: AiUsage | null): Promise<void> {
+export async function releaseReservation(runId: number, usage: AiUsage | null, generation?: number): Promise<void> {
+  // Of that claim only: a late release (a stop that outlived its claim) never settles the next claim's.
+  const mine = and(eq(aiAnalyses.id, runId), generation === undefined ? undefined : eq(aiAnalyses.generation, generation));
   const held = await getDb().transaction(async (tx) => {
     const [row] = await tx
       .select({ units: aiAnalyses.reservedUnits, day: aiAnalyses.reservedDay, orgKeyId: aiAnalyses.orgKeyId, userId: aiAnalyses.requestedBy, trigger: aiAnalyses.trigger })
       .from(aiAnalyses)
-      .where(and(eq(aiAnalyses.id, runId), gt(aiAnalyses.reservedUnits, 0)))
+      .where(and(mine, gt(aiAnalyses.reservedUnits, 0)))
       .for("update");
     if (!row) return null;
-    await tx.update(aiAnalyses).set({ reservedUnits: 0 }).where(eq(aiAnalyses.id, runId));
+    await tx.update(aiAnalyses).set({ reservedUnits: 0 }).where(mine);
     return row;
   });
   // A requester erased since: their day's rows went with them.
@@ -204,6 +208,20 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
 
   const stop = new AbortController();
   const untrack = trackRun(run.id, stop);
+  // A cancel told from another replica may be lost on the way (ikl_ai_cancel): the row says it too.
+  // Looked at now and then; no longer this claim's, the runner is told to stop.
+  const watching = setInterval(() => {
+    void getDb()
+      .select({ id: aiAnalyses.id })
+      .from(aiAnalyses)
+      .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
+      .limit(1)
+      .then(([still]) => {
+        if (!still) stop.abort("ended");
+      })
+      .catch(() => undefined);
+  }, CLAIM_CHECK_MS);
+  watching.unref?.();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(RUNNER_TIMEOUT_MS + 60_000), ...(c.signal ? [c.signal] : [])]);
   let used: AiUsage | null = null;
   // The run's databases open to it from here to its end, with a token of its own.
@@ -214,7 +232,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
     try {
       // Its phase and turns as they come, for the issue's viewers (a step lost to a failing call is no loss).
-      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => void noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
+      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
       outcome = await runner.run(sent, { signal, onProgress });
       noteRunner(true);
     } catch (e) {
@@ -293,8 +311,9 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     noteAiRun(run.payMode, "done", used);
     if (done) await tellViewers(done);
   } finally {
+    clearInterval(watching);
     closeRunData(run.id);
     untrack();
-    if (org) await releaseReservation(run.id, used);
+    if (org) await releaseReservation(run.id, used, run.generation);
   }
 }

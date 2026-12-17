@@ -23,8 +23,7 @@ import { StoreError } from "../store/client";
 import { proofFile, proofOf } from "../modules/proof";
 import { claimClosures } from "../modules/closures";
 import { runToken } from "../modules/runToken";
-import { createRateLimiter } from "../lib/security";
-import { throttle } from "../workspace/limits";
+import { createSharedLimiter } from "../lib/sharedLimiter";
 import { LICENSE_FILE_FORMAT } from "@contracts/store";
 import {
   isActive,
@@ -48,7 +47,7 @@ async function heldLicence(id: string): Promise<string> {
 }
 
 /** Each proof check asks the store and an explorer: per user, generous for a person, not for a loop. */
-const proofLimiter = createRateLimiter(30, 10 * 60_000);
+const proofLimiter = createSharedLimiter("licence_proof", 30, 10 * 60_000);
 
 /** Server-wide: for whoever may manage the Store and licences. */
 const store = permProcedure("manageStore");
@@ -176,7 +175,8 @@ const activationMessage = (reason: string) =>
 export const modulesRouter = createRouter({
   /** Where a licence stands on Bitcoin, verified here (docs/work/ideas/onchain-licences.md R-4.6). */
   licenceProof: protectedProcedure.input(z.object({ id: z.string().min(1).max(64) })).query(async ({ input, ctx }) => {
-    throttle(proofLimiter, ctx.user.id);
+    const wait = await proofLimiter.hit(String(ctx.user.id));
+    if (wait > 0) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: t("server.workspace.tooMany", { count: wait }) });
     return proofOf(input.id, await heldLicence(input.id));
   }),
 

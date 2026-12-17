@@ -1850,6 +1850,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
       sendAwayTitle: "Far uscire l'AI?",
       sendAwayBody: "Smette di leggere questa chat e una risposta in corso viene scartata. Ciò che ha scritto resta. Chiunque nella chat può farla rientrare più tardi.",
       privacy: "Dal {date}, ciò che si scrive qui può essere letto da un modello AI ogni volta che qualcuno glielo chiede, e può uscire da questa rete; ogni risposta diventa anche il piano AI dell'issue, che legge chiunque sia autorizzato e veda l'issue. Chi non usa l'AI vede che ha scritto, non cosa. Chiunque nella chat può farla uscire.",
+      off: "L'AI è spenta su questo server: non si può interpellare finché un amministratore non la riaccende.",
       howToAsk: "Per chiederle qualcosa, apri le azioni di un tuo messaggio e scegli Chiedi all'AI.",
       ask: "Chiedi all'AI",
       asked: "Chiesto: l'AI risponde qui",

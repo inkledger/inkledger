@@ -7,7 +7,8 @@ import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/s
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { decisions, rememberedDevices, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
-import { getDb, migrateDb, newestMigration } from "./queries/connection";
+import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
+import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
 import { enterMaintenance, leaveMaintenance } from "./lib/maintenance";
 import { lastAuditHash, recordRestoreFile, recordSystem } from "./lib/audit";
 import { t } from "@contracts/i18n";
@@ -172,9 +173,37 @@ export class BackupError extends Error {
   }
 }
 
-const newerBackupRefused = (newest: number) =>
-  `DO $$ BEGIN IF EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations WHERE created_at > ${newest}) THEN ` +
-  `RAISE EXCEPTION 'This backup comes from a newer inkledger: restore it there, or one taken with this version.'; END IF; END $$;\n`;
+/**
+ * The last statement of a restore, on one line: refuses a backup this build can't start on, as a
+ * start on it would (migrationGuard.ts). Migrations from 0.3.1 on that this build doesn't know (a
+ * newer version's, or a canary's that never shipped) only when the registry calls them compatible;
+ * a dump from before the registry may have none. From 0.3.1 on, none of this build's migrations
+ * older than the backup's newest may be missing (drizzle would never apply it), and each must be
+ * this build's file (same hash as drizzle stored).
+ */
+export function newerBackupRefused(migrations: readonly MigrationFile[]): string {
+  const newest = migrations.at(-1)?.when ?? 0;
+  const baseline = Math.min(baselineWhen(migrations), newest);
+  // Hashes are hex and whens numbers: nothing here needs quoting beyond the literal quotes.
+  const whens = migrations.length ? migrations.map((m) => m.when + "::bigint").join(", ") : "0::bigint";
+  const ours = migrations.filter((m) => m.when > baseline).map((m) => "(" + m.when + "::bigint, '" + m.hash + "')");
+  const foreign = "m.created_at > " + baseline + " AND m.created_at NOT IN (" + whens + ")";
+  const changed = ours.length
+    ? "SELECT count(*) INTO changed FROM drizzle.__drizzle_migrations m JOIN (VALUES " + ours.join(", ") + ") AS f(created_at, hash) ON f.created_at = m.created_at WHERE f.hash <> m.hash; "
+    : "";
+  return (
+    "DO $$ DECLARE ahead bigint; changed bigint := 0; skipped bigint; BEGIN " +
+    "IF to_regclass('public.migration_compat') IS NULL THEN SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE " + foreign + "; " +
+    "ELSE SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE " + foreign + " AND NOT EXISTS " +
+    "(SELECT 1 FROM public.migration_compat c WHERE c.created_at = m.created_at AND c.hash = m.hash AND c.compatible); END IF; " +
+    changed +
+    "SELECT count(*) INTO skipped FROM unnest(ARRAY[" + ours.map((o) => o.slice(1, o.indexOf(","))).concat(["0::bigint"]).join(", ") + "]) AS f(created_at) WHERE f.created_at > 0 AND f.created_at <= (SELECT coalesce(max(created_at), 0) FROM drizzle.__drizzle_migrations) " +
+    "AND NOT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations m WHERE m.created_at = f.created_at); " +
+    "IF ahead > 0 THEN RAISE EXCEPTION 'This backup comes from a newer inkledger: restore it there, or one taken with this version.'; END IF; " +
+    "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; " +
+    "IF skipped > 0 THEN RAISE EXCEPTION 'This backup lacks migrations older than its newest one: restore it on the version that took it.'; END IF; END $$;\n"
+  );
+}
 
 export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -207,7 +236,7 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
       // Ended in the same transaction too: the backup's sessions and remembered devices,
       // so none of them ever lets in whoever was signed out since. (Schema-qualified: the
       // dump's SQL empties the search path.)
-      if (code === 0) psql.stdin.end(`DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n${newerBackupRefused(newestMigration())}`);
+      if (code === 0) psql.stdin.end(`DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
     });
     psql.on("close", (code) => {

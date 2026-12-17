@@ -37,9 +37,14 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=2s -
 CMD ["node", "dist/ai-runner.js"]
 
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS app
+# The commit built (docker build --build-arg INKLEDGER_COMMIT=…: CI and scripts/docker-update.mjs),
+# and that this server knows INKLEDGER_ROLE: the cluster's script refuses an image without them.
+ARG INKLEDGER_COMMIT=""
 LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
       org.opencontainers.image.description="inkledger — your time, from every tracker" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      io.inkledger.roles="1" \
+      io.inkledger.commit="${INKLEDGER_COMMIT}"
 WORKDIR /app
 # 1 only for an image CI builds from a release tag: the apps may then be sent to that release (api/lib/version.ts).
 ARG INKLEDGER_RELEASED=0

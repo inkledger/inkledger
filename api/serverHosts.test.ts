@@ -98,4 +98,31 @@ describe("server hosts added at runtime (local network sharing)", () => {
     const anon = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user: null, sessionId: null });
     await expect(anon.info.addHosts({ hosts: ["192.168.1.30"] })).rejects.toThrow();
   });
+
+  it("another replica's change is heard (ikl_hosts); one not heard shows within the cache's life", async () => {
+    const hosts = await import("./lib/serverHosts");
+    const { notify } = await import("./lib/pgListen");
+    const { q } = await import("./queries/connection");
+    const now = Date.now();
+    expect(await hosts.extraHosts(now)).not.toContain("10.0.0.77");
+    // Another replica adds a name: the row, then its notification.
+    await q("INSERT INTO server_hosts (host, created_at) VALUES ('10.0.0.77', 1)");
+    expect(await hosts.extraHosts(now)).not.toContain("10.0.0.77");
+    notify("ikl_hosts", "");
+    expect(await hosts.extraHosts(now)).toContain("10.0.0.77");
+    // Its notification lost: read again once the copy is older than its life.
+    await q("INSERT INTO server_hosts (host, created_at) VALUES ('10.0.0.78', 1)");
+    expect(await hosts.extraHosts(now + 1_000)).not.toContain("10.0.0.78");
+    expect(await hosts.extraHosts(now + hosts.HOSTS_TTL_MS)).toContain("10.0.0.78");
+  });
+
+  it("a worker answers to the name the AI runner calls it by, and only a worker", async () => {
+    const { internalHosts } = await import("./lib/serverHosts");
+    const { isAllowedHost } = await import("./lib/security");
+    const callback = "http://inkledger-worker:47823";
+    expect(internalHosts("worker", callback)).toEqual(["inkledger-worker"]);
+    expect(isAllowedHost("inkledger-worker:47823", ["ikl.example.com", ...internalHosts("worker", callback)])).toBe(true);
+    for (const role of ["web", "canary", "all"] as const) expect(internalHosts(role, callback)).toEqual([]);
+    expect(internalHosts("worker", null)).toEqual([]);
+  });
 });
