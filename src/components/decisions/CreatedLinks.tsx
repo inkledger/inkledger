@@ -4,7 +4,7 @@ import { safeExternalUrl } from "@contracts/links";
 import { t } from "@/i18n";
 import { inWidget, openInApp, type CreatedIssue } from "./createdIssue";
 
-const LINK = "inline-flex min-h-target items-center gap-1 rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const LINK = "inline-flex min-h-target items-center gap-1 rounded-sm font-medium text-primary-strong underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** A new issue's two ways in: its page here, and its page on the tracker (when it has one). */
 export function CreatedLinks({ issue }: { issue: CreatedIssue }) {
