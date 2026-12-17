@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Refuses a push of main whose commit has not passed `pnpm ci:local` (scripts/ci-local.mjs).
+# Refuses a push of main whose commit has passed neither `pnpm ci:local` (scripts/ci-local.mjs) nor
+# the GitHub CI workflow (a successful run on that exact commit, e.g. on a land/<sha> branch:
+# git push origin <sha>:refs/heads/land/<sha>, then gh workflow run ci.yml --ref land/<sha>).
 # Installed by `pnpm hooks:install`. Bypass on purpose only: git push --no-verify.
 set -euo pipefail
 stamps="$(git rev-parse --path-format=absolute --git-common-dir)/ci-local"
@@ -8,8 +10,10 @@ status=0
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$remote_ref" = "refs/heads/main" ] || continue
   [ "$local_sha" = "$zero" ] && continue
-  if [ ! -f "$stamps/$local_sha" ]; then
-    echo "pre-push: main at ${local_sha:0:8} has not passed ci:local. Run: pnpm ci:local (it tests HEAD), then push." >&2
+  [ -f "$stamps/$local_sha" ] && continue
+  green="$(gh run list --workflow ci.yml --commit "$local_sha" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length' 2>/dev/null || echo 0)"
+  if [ "${green:-0}" -lt 1 ]; then
+    echo "pre-push: main at ${local_sha:0:8} has passed neither ci:local nor GitHub CI. Run: pnpm ci:local, or push it to land/<sha> and run the CI workflow there, then push." >&2
     status=1
   fi
 done
