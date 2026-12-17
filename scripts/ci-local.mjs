@@ -275,7 +275,8 @@ async function main() {
     if (!(await job("setup", [["pnpm", ["install", "--frozen-lockfile"]]]))) return false;
     // check and audit, as CI runs them side by side.
     const [check] = await Promise.all([
-      job("check", [["pnpm", ["lint"]], ["pnpm", ["check"]], ["pnpm", ["test"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
+      // migrate-race: several processes migrating one real Postgres at once, on the test-db (`pnpm test:db`): required here.
+      job("check", [["pnpm", ["lint"]], ["pnpm", ["check"]], ["pnpm", ["test"]], ["node", ["scripts/migrate-race.mjs", "--require"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
       job("audit", [["pnpm", ["audit", "--prod", "--audit-level=high"]]]),
     ]);
     if (!check) return false;

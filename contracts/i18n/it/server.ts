@@ -305,6 +305,7 @@ export const server: Shape<typeof en> = {
     drillNoAccounts: "il backup non contiene account",
     drillNoMigrations: "il backup non contiene migrazioni",
     drillNewer: "il backup viene da una versione più recente di inkledger",
+    drillChanged: "le migrazioni del backup non corrispondono a quelle di questa versione ({tags})",
     drillSealed: "{count} valori sigillati non si aprono con le chiavi configurate ora (CREDENTIALS_KEY / CREDENTIALS_KEY_OLD)",
     drillNotDropped: "il database di prova {name} non è stato eliminato: {error}",
   },

@@ -36,6 +36,25 @@ jobs:
           TAG: ${{ github.ref_name }}
         # The tag, package.json, src-tauri/Cargo.toml and inkledger.minClient agree; the updater has its real key.
         run: node scripts/check-release.mjs "$TAG"
+      - name: Fetch the migrations' base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        # check-migrations (pnpm lint) compares drizzle/ with it: a PR's target branch, a push's commit
+        # before; anything else main. The checkout is shallow: the base is fetched on its own.
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+            base="origin/$BASE_REF"
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            git fetch --no-tags --depth=1 origin "$BEFORE"
+            base="$BEFORE"
+          else
+            git fetch --no-tags --depth=1 origin refs/heads/main:refs/remotes/origin/main
+            base=origin/main
+          fi
+          echo "CHECK_MIGRATIONS_BASES=$base" >> "$GITHUB_ENV"
       - run: pnpm lint
       - run: pnpm check
       - run: pnpm test

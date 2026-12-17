@@ -305,6 +305,7 @@ export const server = {
     drillNoAccounts: "the backup holds no accounts",
     drillNoMigrations: "the backup holds no migrations",
     drillNewer: "the backup comes from a newer inkledger",
+    drillChanged: "the backup's migrations don't match this version's ({tags})",
     drillSealed: "{count} sealed value(s) don't open with the keys configured now (CREDENTIALS_KEY / CREDENTIALS_KEY_OLD)",
     drillNotDropped: "the scratch database {name} was not dropped: {error}",
   },

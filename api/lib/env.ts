@@ -156,11 +156,12 @@ export const env = {
   /** It runs the background jobs: "all" or "worker" */
   runsBackground: roleRunsBackground(role),
   /**
-   * It owns the database it opens: marks it as production's, runs the data migrations and seals
-   * credentials again. A production process that is not a canary; a canary only ever adds what the
-   * running version can live with (api/queries/migrationCompat.ts).
+   * It owns the database it opens ("all" or "worker"): it migrates, runs the data migrations and
+   * seals credentials again (unless a production server of another process marked the database),
+   * and in production marks the database as its own. A canary only ever adds what the running
+   * version can live with (api/queries/migrationCompat.ts); a web replica waits for the worker.
    */
-  ownsDb: isProduction && roleRunsBackground(role),
+  ownsDb: roleRunsBackground(role),
   /** The canonical external URL (PUBLIC_URL), for links and sign-in redirects; null when unset */
   publicUrl: publicUrl(process.env.PUBLIC_URL),
   /** An identity provider on this machine over plain http (SSO_ALLOW_LOCAL_IDP=1: tests' simulated one only) */
