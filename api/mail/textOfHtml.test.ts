@@ -43,11 +43,23 @@ describe("text from a mail with only HTML", () => {
   });
 
   it("a hostile mail (unclosed <script, no >) takes linear time, not minutes", () => {
+    // Timed against itself, never against a budget in ms (a loaded machine is slower, not quadratic): 16x the input
+    // takes about 16x the time when linear (up to ~40x here, as the input outgrows the caches), 256x when quadratic.
+    // The bar sits between the two (their geometric mean). Warmed up first, best of three for each size.
+    const best = (html: string) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const t0 = performance.now();
+          textOfHtml(html);
+          return performance.now() - t0;
+        }),
+      );
     for (const unit of ["<script", "<style", "<", "<script></style>"]) {
-      const html = unit.repeat(Math.ceil((4 * 1024 * 1024) / unit.length));
-      const t0 = performance.now();
-      textOfHtml(html);
-      expect(performance.now() - t0, unit).toBeLessThan(1500);
+      const of = (bytes: number) => unit.repeat(Math.ceil(bytes / unit.length));
+      textOfHtml(of(256 * 1024));
+      const small = best(of(256 * 1024));
+      const large = best(of(4 * 1024 * 1024));
+      expect(large / Math.max(small, 0.5), `${unit}: ${small.toFixed(1)} ms → ${large.toFixed(1)} ms`).toBeLessThan(100);
     }
   });
 });
