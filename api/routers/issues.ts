@@ -222,7 +222,7 @@ async function otherTracker(user: User, key: string, connectionId?: number) {
   return { conn, bound: conn.type === "jira" ? null : await boundOn(user, key, conn) };
 }
 
-type ManageOp = "assignable" | "assign" | "labelOptions" | "setLabels" | "edit";
+type ManageOp = "assignable" | "assign" | "labelOptions" | "setLabels" | "edit" | "issueVersions" | "addVersion";
 
 /** The issue's tracker can't do that (its provider named). */
 const cannotManage = (type: string) => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.issues.cannotManage", { provider: providerName(type) }) });
@@ -987,6 +987,29 @@ export const issuesRouter = createRouter({
     const { b, container } = await managed(ctx.user, input.key, input.connectionId, "labelOptions");
     return providerCall(() => b.manage!.labelOptions!(callMeta(), container));
   }),
+
+  /**
+   * The issue's release versions (Jira's Fix versions), whether they can be changed on it, and its project's:
+   * archived ones only by name (a version of that name is refused), the rest the latest 200, as the tracker orders them.
+   */
+  versions: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const m = await managed(ctx.user, input.key, input.connectionId, "issueVersions");
+    const [mine, all] = await Promise.all([
+      providerCall(() => m.b.manage!.issueVersions!(callMeta(), m.ref)),
+      providerCall(() => m.b.manage!.versionOptions!(callMeta(), m.container)),
+    ]);
+    const shown = (v: { id: string; name: string; released: boolean }) => ({ id: v.id, name: v.name, released: v.released });
+    return { onIssue: mine.versions.map(shown), editable: mine.editable, project: all.filter((v) => !v.archived).slice(-200).map(shown), archived: all.filter((v) => v.archived).map((v) => v.name) };
+  }),
+
+  /** The version of that name added to the issue's (the others kept), created in its project when it has none. */
+  addVersion: protectedProcedure
+    .input(z.object({ ...onConnection, key: issueKeyInput, name: z.string().trim().min(1).max(255) }))
+    .mutation(async ({ ctx, input }) => {
+      const m = await managed(ctx.user, input.key, input.connectionId, "addVersion");
+      const r = await providerCall(() => m.b.manage!.addVersion!(callMeta(), m.ref, input.name));
+      return { ...(await refreshManaged(ctx.user.id, m, null)), version: r.version, created: r.created, alreadySet: r.alreadySet };
+    }),
 
   /** The issue's labels become exactly these. */
   setLabels: protectedProcedure

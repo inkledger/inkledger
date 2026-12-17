@@ -39,7 +39,14 @@ export type AgentWriteAsk =
   | AgentWorklogAsk
   | AgentTimerStartAsk
   | AgentTimerStopAsk
-  | AgentTieAsk;
+  | AgentTieAsk
+  | AgentVersionAsk;
+
+/**
+ * A release version (Fix version) to add to an issue (set_fix_version, api/agent/issueWrite.ts), by its name: whether
+ * it exists, and which one it is, is read again when the user approves (they may change the name on the card).
+ */
+export type AgentVersionAsk = { write: "version"; issueKey: string; connectionId?: number; name: string };
 
 /**
  * A coding agent's timer to start on an issue (start_tracking, api/agent/timers.ts): from when, as the
@@ -80,7 +87,7 @@ export type AgentTieAsk =
   | { write: "watcher"; issueKey: string; connectionId?: number; action: "add" | "remove"; person: { remoteId: string; name: string; handle: string | null } };
 
 /** Every kind of write, as the agent reads it back. */
-export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher"] as const;
+export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher", "version"] as const;
 export type AgentWriteKind = (typeof AGENT_WRITE_KINDS)[number];
 
 /**
@@ -182,6 +189,9 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
         return { p: ask.parent };
       case "watcher":
         return { a: ask.action, w: ask.person.remoteId };
+      // A version: one open per name (any case).
+      case "version":
+        return { n: ask.name.trim().toLowerCase() };
     }
   })();
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
@@ -340,6 +350,8 @@ export type AgentWriteRunner = {
   worklog: (p: AgentWorklogAsk & { agentKeyId: number }, opId: string) => Promise<{ worklogId: number; started: string; seconds: number }>;
   /** The agent's timer started as the card chose (api/agent/timers.ts startApproved); refused, it throws and the request stays open. */
   timerStart: (p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string) => Promise<Record<string, unknown>>;
+  /** The version of that name added to the issue (created in its project when it has none). */
+  version: (p: AgentVersionAsk & { agentKeyId: number }, name: string) => Promise<{ versionId: string; version: string; created: boolean; alreadySet: boolean }>;
   /** The timer stopped where the card ends it (api/agent/timers.ts stopApproved). */
   timerStop: (p: AgentTimerStopAsk & { agentKeyId: number }, end: Date) => Promise<Record<string, unknown>>;
   /** A tie or a watcher, as asked: what was written. */
@@ -366,6 +378,7 @@ type IssuesCaller = {
     removeLink(i: { key: string; connectionId?: number; linkId: string; otherKey?: string }): Promise<{ linkId: string }>;
     setParent(i: { key: string; connectionId?: number; parent: string | null }): Promise<{ parent: string | null }>;
     setWatcher(i: { key: string; connectionId?: number; person: { remoteId: string; name: string; handle: string | null }; watch: boolean }): Promise<{ watching: boolean }>;
+    addVersion(i: { key: string; name: string; connectionId?: number }): Promise<{ version: { id: string; name: string }; created: boolean; alreadySet: boolean }>;
   };
   worklogs: {
     create(i: { issueKey: string; connectionId?: number; started: string; seconds: number; comment: string; opId: string }): Promise<{ id: number; started: Date; timeSpentSeconds: number }>;
@@ -392,6 +405,14 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, commentId: added.id },
       });
       return { commentId: added.id };
+    },
+    version: async (p, name) => {
+      const r = await (await asKey(p)).issues.addVersion({ key: p.issueKey, name, ...(p.connectionId ? { connectionId: p.connectionId } : {}) });
+      await record(keyWho(p), "agentIssues.version", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, versionId: r.version.id, created: r.created, alreadySet: r.alreadySet },
+      });
+      return { versionId: r.version.id, version: r.version.name, created: r.created, alreadySet: r.alreadySet };
     },
     transition: async (p) => {
       if (p.write !== "transition") throw new TRPCError({ code: "BAD_REQUEST" });
@@ -518,7 +539,7 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
 export async function approveAgentWrite(
   who: AuditRequest & { user: User },
   ref: { id: string; revision: number },
-  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk; worklog?: WorklogEdit; timer?: TimerStartEdit; stop?: TimerStopEdit },
+  edit: { text?: string; title?: string; description?: string; create?: AgentCreateAsk; worklog?: WorklogEdit; timer?: TimerStartEdit; stop?: TimerStopEdit; version?: { name: string } },
   by: Actor,
   run: AgentWriteRunner,
 ): Promise<AgentWriteStatus> {
@@ -569,6 +590,13 @@ export async function approveAgentWrite(
           const asked = JSON.stringify(classified(p));
           edited = summary !== p.summary.trim() || description.trim() !== p.description.trim() || JSON.stringify(classified(chosen)) !== asked;
           const r: Record<string, unknown> = { ...(await run.create({ ...chosen, summary, description, agentKeyId: p.agentKeyId })) };
+          return r;
+        }
+        if (p.write === "version") {
+          // The name as left on the card (checked before: 1 to 255 characters); which version it is, read now.
+          const name = edit.version?.name.trim() || p.name;
+          edited = name.toLowerCase() !== p.name.trim().toLowerCase();
+          const r: Record<string, unknown> = { ...(await run.version(p, name)) };
           return r;
         }
         if (p.write === "worklog") {

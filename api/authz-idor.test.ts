@@ -486,6 +486,8 @@ const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number
   ["issues.assign", (c, r) => c.issues.assign({ ...r, people: [] })],
   ["issues.labelOptions", (c, r) => c.issues.labelOptions(r)],
   ["issues.setLabels", (c, r) => c.issues.setLabels({ ...r, labels: ["x"] })],
+  ["issues.versions", (c, r) => c.issues.versions(r)],
+  ["issues.addVersion", (c, r) => c.issues.addVersion({ ...r, name: "1.0.0" })],
   ["issues.edit", (c, r) => c.issues.edit({ ...r, title: "mine" })],
   ["issues.transitions", (c, r) => c.issues.transitions(r)],
   ["issues.transition", (c, r) => c.issues.transition({ ...r, toStatus: "Done" })],

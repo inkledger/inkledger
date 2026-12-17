@@ -622,6 +622,8 @@ export const server: Shape<typeof en> = {
   },
   issues: {
     cannotManage: "{provider} non permette ancora di farlo da qui.",
+    versionNotEditable: "Le Fix version di {key} non si possono cambiare: il campo non è nella schermata di modifica, o non hai il permesso.",
+    versionArchived: 'La versione "{name}" è archiviata nel progetto di {key}: ripristinala prima nel tracker.',
     syncBusy: "Un sync di questa connessione è già in corso in un altro processo del server: riprova tra un minuto.",
     invalidKey: "Chiave issue non valida",
     shuttingDown: "Server in arresto, riprova tra poco",

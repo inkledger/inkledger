@@ -72,6 +72,8 @@ export const decisionsRouter = createRouter({
           .optional(),
         /** An agent's timer to stop: where it ends (else when it was asked) */
         stop: z.object({ end: z.iso.datetime({ offset: true }) }).optional(),
+        /** A release version to add: its name as left on the card */
+        version: z.object({ name: z.string().trim().min(1).max(255) }).optional(),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -83,7 +85,7 @@ export const decisionsRouter = createRouter({
       return approveAgentWrite(
         ctx,
         { id: input.id, revision: input.revision },
-        { text: input.text, title: input.title, description: input.description, create, worklog, timer: input.timer, stop: input.stop },
+        { text: input.text, title: input.title, description: input.description, create, worklog, timer: input.timer, stop: input.stop, version: input.version },
         { client: w.client, label: w.label },
         agentWriteRunner(ctx),
       );
