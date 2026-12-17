@@ -7,6 +7,7 @@ import { useThemeSync } from "@/hooks/useThemeColor";
 import { useWidgetLive } from "@/components/widget/useWidgetLive";
 import { AgentWriteAlert, AlertBody, QuietTimerAlert, TimerLogAlert } from "@/components/widget/WidgetAlert";
 import { WidgetPill } from "@/components/widget/WidgetPill";
+import { useDragButton } from "@/components/widget/useDragButton";
 import { TimerStack } from "@/components/TimerStack";
 import { BrandMark } from "@/components/app/BrandMark";
 import { Chip } from "@/components/app/Chip";
@@ -189,7 +190,7 @@ function Widget() {
       <div {...surface("panel")} className="flex min-h-0 flex-1 flex-col overflow-clip rounded-2xl border bg-card">
         {/* The window has no title bar: its header moves it (data-tauri-drag-region on what is not a control). */}
         <header data-tauri-drag-region className="flex min-h-target shrink-0 items-center gap-2 border-b px-3 py-1.5">
-          <span data-tauri-drag-region className="flex shrink-0">
+          <span data-tauri-drag-region="deep" className="flex shrink-0">
             <BrandMark className="h-6 w-6" />
           </span>
           <h1 data-tauri-drag-region className="min-w-0 flex-1 truncate font-display text-body-sm font-semibold">
@@ -242,15 +243,17 @@ function Widget() {
 /**
  * Signed out or the server away: said in the widget, with the way to the app's window. Left minimised,
  * the window stays the pill (only the user or a new alert restores it): the note then is a pill too,
- * the mark and the way to the app, or the text cut to its width (whole in its title). The pill's window
+ * the mark and the way to the app, or the text cut to its width (whole in its title), moved as the pill
+ * (`WidgetPill`: the whole of it, its button once a press moves). The pill's window
  * is told by its height (under 6rem: the pill's is 52 px, the full widget's at least 220).
  */
 function Note({ text, action = false }: { text: string; action?: boolean }): ReactNode {
+  const drag = useDragButton(() => openApp());
   return (
     <>
-      <div data-tauri-drag-region className="hidden h-dvh min-h-0 items-center bg-canvas p-1 [@media(max-height:6rem)]:flex">
-        <div {...surface("panel")} data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1 rounded-full border bg-card p-1">
-          <span data-tauri-drag-region className="flex shrink-0">
+      <div data-tauri-drag-region="deep" className="hidden h-dvh min-h-0 cursor-move items-center bg-canvas p-1 [@media(max-height:6rem)]:flex">
+        <div {...surface("panel")} className="flex min-w-0 flex-1 items-center gap-1 rounded-full border bg-card p-1">
+          <span className="flex shrink-0">
             <BrandMark className="size-8 rounded-full" />
           </span>
           {action ? (
@@ -258,12 +261,12 @@ function Note({ text, action = false }: { text: string; action?: boolean }): Rea
               <span role="status" className="sr-only">
                 {text}
               </span>
-              <Button variant="ghost" size="sm" className="min-w-0 flex-1 rounded-full pill-ends" title={text} onClick={() => openApp()}>
+              <Button variant="ghost" size="sm" className="min-w-0 flex-1 cursor-move rounded-full pill-ends" title={text} {...drag}>
                 <span className="truncate">{t("ui.widget.openApp")}</span>
               </Button>
             </>
           ) : (
-            <p role="status" title={text} data-tauri-drag-region className="min-w-0 flex-1 truncate px-2 text-body-sm text-muted-foreground">
+            <p role="status" title={text} className="min-w-0 flex-1 truncate px-2 text-body-sm text-muted-foreground">
               {text}
             </p>
           )}
@@ -276,7 +279,7 @@ function Note({ text, action = false }: { text: string; action?: boolean }): Rea
 
 function NoteFull({ text, action }: { text: string; action: boolean }): ReactNode {
   return (
-    <div data-tauri-drag-region className="flex h-dvh flex-col items-center justify-center gap-3 bg-canvas p-4 text-center [@media(max-height:6rem)]:hidden">
+    <div data-tauri-drag-region="deep" className="flex h-dvh flex-col items-center justify-center gap-3 bg-canvas p-4 text-center [@media(max-height:6rem)]:hidden">
       <BrandMark className="h-8 w-8" />
       <p role="status" className="text-body-sm text-muted-foreground">
         {text}
