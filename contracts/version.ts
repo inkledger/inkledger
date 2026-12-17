@@ -5,6 +5,9 @@
 /** The public repository whose GitHub Releases carry the apps (desktop updater, bootstrap links, APK). */
 export const RELEASE_REPO = "inkledger/inkledger";
 
+/** On a 503 of a canary switched off from the Cluster page (api/cluster/canary.ts): an open page reloads into its notice. */
+export const CANARY_OFF_HEADER = "x-ikl-canary-off";
+
 /** The lowest app version this server still works with, per native shell. */
 export type MinClient = { desktop: string; android: string };
 

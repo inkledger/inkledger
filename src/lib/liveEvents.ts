@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { LIVE_EVENTS, type LiveEventType } from "@contracts/liveEvents";
+import { checkCanaryOff } from "@/lib/canaryOff";
 
 /**
  * The page's line to /api/events: what changed for the user elsewhere (a
@@ -58,7 +59,11 @@ export const liveEvents = {
     };
     for (const type of LIVE_EVENTS) src.addEventListener(type, heard(type));
     src.onopen = () => set("live");
-    src.onerror = () => set(navigator.onLine === false ? "offline" : "connecting");
+    src.onerror = () => {
+      set(navigator.onLine === false ? "offline" : "connecting");
+      // Closed for good (a 503 isn't retried): a canary switched off reloads the page into its notice.
+      if (src.readyState === EventSource.CLOSED) checkCanaryOff();
+    };
     const offline = () => set("offline");
     const online = () => set("connecting");
     window.addEventListener("offline", offline);

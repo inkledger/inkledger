@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { clusterFlag, colourOf, otherColour, parseArgs, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
+import { canarySwitchNote, clusterFlag, colourOf, otherColour, parseArgs, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
 
 describe("docker-update --cluster", () => {
   it("the new image's own report decides: compatible only when every pending migration is, and nothing else would change", () => {
@@ -69,5 +69,12 @@ describe("docker-update --cluster", () => {
     expect(setsHttpsPublicUrl("PUBLIC_URL=https://time.example.com:8443\n")).toBe(true);
     expect(setsHttpsPublicUrl("PUBLIC_URL=http://time.example.com:8443")).toBe(false);
     expect(setsHttpsPublicUrl("# PUBLIC_URL=https://x\n")).toBe(false);
+  });
+
+  it("a canary redeployed while switched off in the app: said, with where to turn it on; on or never set: nothing", () => {
+    expect(canarySwitchNote("false\n")).toMatch(/switched OFF.*\/cluster/);
+    expect(canarySwitchNote("true")).toBeNull();
+    expect(canarySwitchNote("")).toBeNull();
+    expect(canarySwitchNote(undefined)).toBeNull();
   });
 });

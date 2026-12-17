@@ -1,8 +1,9 @@
 // The Cluster page's one read (cluster.status): the processes on this database, who runs the
 // background jobs and what they are doing, where the schema stands, and the canary. Everything comes
-// from the database (rows each process writes, api/cluster/registry.ts), so any replica answers the
-// same; the answering process writes its own row first, so it is never missing from what it says.
-import { count, inArray, max, sql } from "drizzle-orm";
+// from the database (rows each process writes on its beat, api/cluster/registry.ts), so any replica
+// answers the same; the answering process adds itself as it is now, never missing from what it says.
+// A read writes nothing.
+import { count, inArray, sql } from "drizzle-orm";
 import { aiAnalyses, connectionSync } from "@db/schema";
 import { getDb, migrationsFolder } from "../queries/connection";
 import { classifyAll, readManifest, readMigrations, type Compat, type CompatManifest, type MigrationFile } from "../queries/migrationCompat";
@@ -10,10 +11,12 @@ import { schemaState, type RawQuery } from "../queries/migrationGuard";
 import { backgroundBeat } from "../lib/jobLeases";
 import { getBackupSettings, getBackupState, nextRun } from "../backup";
 import { canaryEnabled } from "./canary";
-import { beatProcess, PROCESS_NAME, readProcesses, SILENT_MS, type ProcessRow } from "./registry";
+import { ownFacts, readProcesses, SILENT_MS, type ProcessFacts, type ProcessRow } from "./registry";
 
-export type ProcessView = Omit<ProcessRow, "seenAgoMs"> & {
+export type ProcessView = Omit<ProcessRow, "seenAgoMs" | "uptimeMs" | "syncBeatAgoMs"> & {
   seenAgoSeconds: number;
+  /** How long it has been up (on the database's clock) */
+  uptimeSeconds: number;
   /** Not heard from for SILENT_MS: stopped without a word, or stuck */
   silent: boolean;
   /** The process answering this request */
@@ -42,7 +45,6 @@ export type ClusterSnapshot = {
   };
   database: {
     head: MigrationView | null;
-    headAt: number | null;
     /** The newest applied migrations of this build, newest first */
     recent: MigrationView[];
     /** This build's migrations not applied yet */
@@ -63,12 +65,13 @@ export type ClusterSnapshot = {
 
 const RECENT = 5;
 
-let shipped: { migrations: MigrationFile[]; manifest: CompatManifest } | undefined;
-/** This build's migrations and verdicts (read once: the files never change under a running process). */
+let shipped: { migrations: MigrationFile[]; manifest: CompatManifest; verdicts: ReturnType<typeof classifyAll> } | undefined;
+/** This build's migrations and their verdicts (worked out once: the files never change under a running process). */
 function shippedMigrations() {
   if (!shipped) {
     const migrations = readMigrations(migrationsFolder());
-    shipped = { migrations, manifest: readManifest(migrationsFolder(), migrations.map((m) => m.tag)) };
+    const manifest = readManifest(migrationsFolder(), migrations.map((m) => m.tag));
+    shipped = { migrations, manifest, verdicts: classifyAll(migrations, manifest) };
   }
   return shipped;
 }
@@ -80,9 +83,8 @@ const rawQuery: RawQuery = async (text, params) => {
 };
 
 async function databaseView(): Promise<Omit<ClusterSnapshot["database"], "pool">> {
-  const { migrations, manifest } = shippedMigrations();
+  const { migrations, manifest, verdicts } = shippedMigrations();
   const state = await schemaState(rawQuery, migrations, manifest);
-  const verdicts = classifyAll(migrations, manifest);
   const applied = verdicts.filter((m) => m.when <= state.head);
   const headKnown = verdicts.find((m) => m.when === state.head);
   const headAhead = state.ahead.find((a) => a.createdAt === state.head);
@@ -93,7 +95,6 @@ async function databaseView(): Promise<Omit<ClusterSnapshot["database"], "pool">
       : null;
   return {
     head,
-    headAt: state.head > 0 ? state.head : null,
     recent: applied
       .slice(-RECENT)
       .reverse()
@@ -114,7 +115,7 @@ async function jobsView(): Promise<ClusterSnapshot["jobs"]> {
       .groupBy(aiAnalyses.status),
     db
       .select({
-        lastOkAt: max(connectionSync.lastOkAt),
+        lastOkAt: sql<number | string | null>`max(${connectionSync.lastOkAt})`,
         running: sql<number>`count(*) filter (where ${connectionSync.leaseUntil} > ${now})`,
         failing: sql<number>`count(*) filter (where ${connectionSync.failures} > 0)`,
       })
@@ -133,7 +134,7 @@ async function jobsView(): Promise<ClusterSnapshot["jobs"]> {
       nextAt: nextRun(settings, new Date(now))?.getTime() ?? null,
     },
     sync: {
-      lastOkAt: sync?.lastOkAt?.getTime() ?? null,
+      lastOkAt: sync?.lastOkAt == null ? null : Number(sync.lastOkAt),
       running: Number(sync?.running ?? 0),
       failing: Number(sync?.failing ?? 0),
       passAgeSeconds: null,
@@ -147,22 +148,47 @@ export function mixedVersions(processes: readonly Pick<ProcessView, "role" | "ve
   return new Set(live.map((p) => `${p.version} ${p.build ?? ""}`)).size > 1;
 }
 
-/** The snapshot, read now. `self` is the answering process (tests name their own). */
-export async function clusterSnapshot(o: { self?: string; beat?: () => Promise<void> } = {}): Promise<ClusterSnapshot> {
-  const self = o.self ?? PROCESS_NAME;
-  // Its own row first: never missing from what it tells, even before its first beat landed.
-  await (o.beat ?? (() => beatProcess()))();
-  const [rows, lease, database, jobs, canaryOn] = await Promise.all([readProcesses(), backgroundBeat(), databaseView(), jobsView(), canaryEnabled()]);
+/** The processes as the rows tell them, the answering one as it is now (`self`: tests pass their own). */
+export async function processRows(self: ProcessFacts = ownFacts()): Promise<ProcessRow[]> {
+  const rows = await readProcesses();
+  const own = rows.find((r) => r.instance === self.instance);
+  // Answering: alive now, whatever its last beat said (and there before its first beat landed).
+  const now: ProcessRow = { ...self, seenAgoMs: 0, uptimeMs: own ? Math.max(own.uptimeMs, self.uptimeMs) : self.uptimeMs };
+  return [now, ...rows.filter((r) => r.instance !== self.instance)];
+}
+
+/** How many processes beat on this database, and how many went silent: Settings' summary, one light read. */
+export async function processCount(self?: ProcessFacts): Promise<{ live: number; silent: number }> {
+  const rows = await processRows(self);
+  const silent = rows.filter((r) => r.seenAgoMs >= SILENT_MS).length;
+  return { live: rows.length - silent, silent };
+}
+
+/** The snapshot, read now. `self` is the answering process (tests pass their own). */
+export async function clusterSnapshot(o: { self?: ProcessFacts } = {}): Promise<ClusterSnapshot> {
+  const facts = o.self ?? ownFacts();
+  const self = facts.instance;
+  const [rows, lease, database, jobs, canaryOn] = await Promise.all([processRows(facts), backgroundBeat(), databaseView(), jobsView(), canaryEnabled()]);
   const single = rows.find((r) => r.role === "all" && r.seenAgoMs < SILENT_MS);
   const holder = single ? single.instance : lease?.holder ?? null;
-  const processes: ProcessView[] = rows.map(({ seenAgoMs, ...r }) => ({
-    ...r,
-    seenAgoSeconds: Math.round(seenAgoMs / 1000),
-    silent: seenAgoMs >= SILENT_MS,
+  const processes: ProcessView[] = rows.map((r) => ({
+    instance: r.instance,
+    role: r.role,
+    version: r.version,
+    build: r.build,
+    commit: r.commit,
+    host: r.host,
+    pid: r.pid,
+    publicUrl: r.publicUrl,
+    bus: r.bus,
+    pool: r.pool,
+    seenAgoSeconds: Math.round(r.seenAgoMs / 1000),
+    uptimeSeconds: Math.round(r.uptimeMs / 1000),
+    silent: r.seenAgoMs >= SILENT_MS,
     self: r.instance === self,
     runsJobs: r.instance === holder && (single !== undefined || lease?.alive === true),
   }));
-  const runner = processes.find((p) => p.runsJobs);
+  const runner = rows.find((r) => r.instance === processes.find((p) => p.runsJobs)?.instance);
   const worker: ClusterSnapshot["worker"] = single
     ? { mode: "single", holder, alive: true, beatAgeSeconds: Math.round(single.seenAgoMs / 1000) }
     : { mode: "lease", holder, alive: lease?.alive ?? false, beatAgeSeconds: lease?.ageSeconds ?? null };
@@ -175,7 +201,7 @@ export async function clusterSnapshot(o: { self?: string; beat?: () => Promise<v
     worker,
     jobs: {
       ...jobs,
-      sync: { ...jobs.sync, passAgeSeconds: runner?.syncBeatAt ? Math.max(0, Math.round((Date.now() - runner.syncBeatAt) / 1000)) : null },
+      sync: { ...jobs.sync, passAgeSeconds: runner?.syncBeatAgoMs == null ? null : Math.round(runner.syncBeatAgoMs / 1000) },
     },
     database: {
       ...database,

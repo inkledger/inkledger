@@ -15,7 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
+import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
 
 const WORKER = "inkledger-worker";
 const CANARY = "inkledger-canary";
@@ -395,6 +395,10 @@ export async function main(cfg) {
     nginxSh(`cp /etc/nginx/inkledger/canary.conf ${STATE}/canary.conf.next && ${swapState("canary.conf")}`);
     prune();
     console.log(`✓ Canary ${short} up on :8443`);
+    // The switch outlives a redeploy: said, never moved (read-only).
+    const stored = spawnSync("docker", ["exec", dbContainer(), "psql", "-U", "inkledger", "-d", "inkledger", "-Atc", "select value from server_settings where key = 'canary.enabled'"], { cwd: root, encoding: "utf8" });
+    const note = stored.status === 0 ? canarySwitchNote(stored.stdout) : null;
+    if (note) console.log(note);
     return;
   }
 

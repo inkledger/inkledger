@@ -10,3 +10,4 @@ export function parseArgs(argv: string[]): { dry: boolean; noBackup: boolean; re
 export function clusterFlag(raw: string | undefined): boolean;
 export function parseDotEnv(text: string): Record<string, string>;
 export function setsHttpsPublicUrl(text: string): boolean;
+export function canarySwitchNote(stored: string | undefined): string | null;

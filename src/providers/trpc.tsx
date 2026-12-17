@@ -22,6 +22,7 @@ import { onPreconditionFailed } from "@/lib/preconditionFailed";
 import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
 import { buildRefused, pageBuild } from "@/lib/updateGate";
 import { lazyDemoLink } from "@/demo/lazyLink";
+import { reloadIfCanaryOff } from "@/lib/canaryOff";
 
 /**
  * The server runs a newer build: reload once to get it (the service worker
@@ -121,8 +122,11 @@ function createTRPCContext(existing?: QueryClient) {
         url: "/api/trpc",
         transformer: superjson,
         headers: () => ({ "x-locale": currentLocale(), "x-device-id": deviceId(), "x-client-id": clientId(), ...(pageBuild ? { [APP_BUILD_HEADER]: pageBuild } : {}) }),
-        fetch(input, init) {
-          return globalThis.fetch(input, { ...(init ?? {}), credentials: "include" });
+        async fetch(input, init) {
+          const res = await globalThis.fetch(input, { ...(init ?? {}), credentials: "include" });
+          // A canary switched off: the page reloads into its notice instead of showing errors.
+          reloadIfCanaryOff(res);
+          return res;
         },
       }),
     ],

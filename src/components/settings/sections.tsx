@@ -453,8 +453,8 @@ export const CATEGORIES: SettingsCategory[] = [
     Content: ClusterSection,
     Summary: function ClusterSummary() {
       // The processes beating now: what a glance at the list should tell.
-      const s = trpc.cluster.status.useQuery(undefined, { staleTime: 60_000 }).data;
-      return s === undefined ? null : t("settings.categories.cluster.count", { count: s.processes.filter(p => !p.silent).length });
+      const s = trpc.cluster.summary.useQuery(undefined, { staleTime: 60_000 }).data;
+      return s === undefined ? null : t("settings.categories.cluster.count", { count: s.live });
     },
   },
   {

@@ -1,6 +1,7 @@
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../api/router";
 import { formatDurationLong } from "@contracts/time";
+import { t } from "@/i18n";
 
 /** What cluster.status answers (api/cluster/snapshot.ts). */
 export type ClusterSnapshot = inferRouterOutputs<AppRouter>["cluster"]["status"];
@@ -9,8 +10,8 @@ export type ClusterProcess = ClusterSnapshot["processes"][number];
 /** How long, said short: "12 s" under a minute, "4 min", "3 h 2 min", "5 d" from a day. */
 export function elapsed(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
-  if (s < 60) return `${s} s`;
-  if (s >= 86_400) return `${Math.floor(s / 86_400)} d`;
+  if (s < 60) return t("pages.cluster.unit.seconds", { count: s });
+  if (s >= 86_400) return t("pages.cluster.unit.days", { count: Math.floor(s / 86_400) });
   return formatDurationLong(s);
 }
 
@@ -31,9 +32,9 @@ export function figures(s: ClusterSnapshot) {
   return {
     processes: s.processes.filter((p) => !p.silent).length,
     silent: s.processes.filter((p) => p.silent).length,
-    /** Production's version when one; null when mixed or none */
-    version: !s.mixedVersions && versions.length === 1 ? versions[0] : null,
-    jobs: s.processes.some((p) => p.runsJobs) ? ("running" as const) : ("none" as const),
+    /** Production's version; "mixed" when its live processes disagree; "unknown" when none tells (a production older than 0.3.2) */
+    version: s.mixedVersions ? ("mixed" as const) : versions.length === 1 ? { version: versions[0] } : ("unknown" as const),
+    jobs: s.worker.alive ? ("running" as const) : ("none" as const),
     head: s.database.head ? migrationNumber(s.database.head.tag) : null,
     pending: s.database.pending.length,
   };

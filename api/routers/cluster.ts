@@ -1,11 +1,14 @@
 import { z } from "zod";
 import { createRouter, permProcedure } from "../middleware";
-import { clusterSnapshot } from "../cluster/snapshot";
+import { clusterSnapshot, processCount } from "../cluster/snapshot";
 import { CANARY_KEY, setCanaryEnabled } from "../cluster/canary";
 
 /** The Cluster page (manageServer): the processes on this database, their jobs, the schema, the canary's switch. */
 export const clusterRouter = createRouter({
   status: permProcedure("manageServer").query(() => clusterSnapshot()),
+
+  /** How many processes beat, and how many went silent: Settings' summary line, without the whole read. */
+  summary: permProcedure("manageServer").query(() => processCount()),
 
   /**
    * The canary's light switch: off, it keeps running but answers every page with a link to

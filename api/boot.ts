@@ -289,10 +289,15 @@ const gc = globalThis as { __iklStopBeat?: () => Promise<void>; __iklStopCanaryW
 void gc.__iklStopBeat?.();
 gc.__iklStopCanaryWatch?.();
 const canary = env.role === "canary";
-// Not under the unit tests: they reset the database under it (cluster.status writes the answering process's row itself).
-const stopBeat = process.env.VITEST ? () => Promise.resolve() : startProcessBeat(canary ? { onBeat: () => refreshCanary().then(() => undefined) } : {});
+// Not under the unit tests: they reset the database under it (cluster.status adds the answering process itself).
+const beat = process.env.VITEST ? { first: Promise.resolve(), stop: () => Promise.resolve() } : startProcessBeat(canary ? { onBeat: () => refreshCanary().then(() => undefined) } : {});
+const stopBeat = beat.stop;
 gc.__iklStopBeat = stopBeat;
 gc.__iklStopCanaryWatch = canary ? watchCanary() : undefined;
+// Registered, and a canary's switch read, before the first request is served: a canary starts closed
+// and stays so until it has read the switch (a failed read: closed, read again on the next beat).
+await beat.first;
+if (canary) await refreshCanary().catch((e: unknown) => console.warn(`[cluster] canary switch not read: ${String(e)}`));
 
 if (env.isProduction || env.serveBuild) {
   const { serve } = await import("@hono/node-server");

@@ -1896,6 +1896,11 @@ export const pages: Shape<(typeof en)["pages"]> = {
     },
     silentCount: { one: "1 silenzioso", other: "{count} silenziosi" },
     mixed: "Miste",
+    versionUnknown: "Sconosciuta",
+    unit: {
+      seconds: { one: "{count} s", other: "{count} s" },
+      days: { one: "{count} giorno", other: "{count} giorni" },
+    },
     jobsRunning: "In esecuzione",
     jobsNone: "Fermi",
     upToDate: "aggiornato",

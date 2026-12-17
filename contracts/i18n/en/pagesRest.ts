@@ -1190,6 +1190,11 @@ export const pagesRest = {
     },
     silentCount: { one: "1 silent", other: "{count} silent" },
     mixed: "Mixed",
+    versionUnknown: "Unknown",
+    unit: {
+      seconds: { one: "{count} s", other: "{count} s" },
+      days: { one: "{count} day", other: "{count} days" },
+    },
     jobsRunning: "Running",
     jobsNone: "Not running",
     upToDate: "up to date",

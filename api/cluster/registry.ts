@@ -21,8 +21,10 @@ export const PROCESS_NAME = `${os.hostname()}:${process.pid}:${PROCESS_ID.slice(
 export const PROCESS_BEAT_MS = 15_000;
 /** A row not written for this long (three beats) is a silent process: stopped without a word, or stuck. */
 export const SILENT_MS = 45_000;
-/** A silent row is purged after this long (by whoever runs the background jobs). */
+/** A silent row is purged after this long (by every process, on its beat: no worker of this version needed). */
 export const PURGE_AFTER_MS = 10 * 60_000;
+/** Every this many beats a process purges the rows silent past PURGE_AFTER_MS (about every 5 minutes). */
+const PURGE_EVERY_BEATS = 20;
 
 /** Now on the database's clock, in epoch milliseconds (the columns' unit). */
 export const dbNow = sql`(extract(epoch from clock_timestamp()) * 1000)::bigint`;
@@ -36,11 +38,13 @@ export type ProcessFacts = {
   commit: string | null;
   host: string;
   pid: number;
-  startedAt: number;
+  /** How long it has been up: its start is written on the database's clock from this */
+  uptimeMs: number;
   publicUrl: string | null;
   bus: "local" | "up" | "down";
   pool: { total: number; inUse: number } | null;
-  syncBeatAt: number | null;
+  /** How long ago its sync scheduler last passed, or null (written on the database's clock) */
+  syncBeatAgoMs: number | null;
 };
 
 /** The commit the image was built from (Dockerfile: INKLEDGER_COMMIT), or null. */
@@ -61,16 +65,24 @@ export function ownFacts(): ProcessFacts {
     commit: commitOf(process.env.INKLEDGER_COMMIT),
     host: os.hostname(),
     pid: process.pid,
-    startedAt: Math.round(Date.now() - process.uptime() * 1000),
+    uptimeMs: Math.round(process.uptime() * 1000),
     publicUrl: env.publicUrl,
     bus: busState(),
     pool: pool ? { total: pool.total, inUse: Math.max(0, pool.total - pool.idle) } : null,
-    syncBeatAt: sync?.at ?? null,
+    syncBeatAgoMs: sync ? Math.max(0, Date.now() - sync.at) : null,
   };
 }
 
-/** Writes this process's row (made or renewed), seen now. */
+/** `ms` before the database's now. */
+const dbAgo = (ms: number) => sql`${dbNow} - ${Math.max(0, Math.trunc(ms))}::bigint`;
+
+// Set by the beat's stop: a beat already on its way doesn't write this process's row back after the
+// stop deleted it.
+let stopping = false;
+
+/** Writes this process's row (made or renewed), seen now; its start is kept from the first write. */
 export async function beatProcess(f: ProcessFacts = ownFacts()): Promise<void> {
+  if (stopping && f.instance === PROCESS_NAME) return;
   const row = {
     role: f.role,
     version: f.version,
@@ -78,17 +90,16 @@ export async function beatProcess(f: ProcessFacts = ownFacts()): Promise<void> {
     commit: f.commit,
     host: f.host,
     pid: f.pid,
-    startedAt: new Date(f.startedAt),
     seenAt: dbNow,
     publicUrl: f.publicUrl,
     bus: f.bus,
     poolTotal: f.pool?.total ?? null,
     poolInUse: f.pool?.inUse ?? null,
-    syncBeatAt: f.syncBeatAt === null ? null : new Date(f.syncBeatAt),
+    syncBeatAt: f.syncBeatAgoMs === null ? null : dbAgo(f.syncBeatAgoMs),
   };
   await getDb()
     .insert(serverProcesses)
-    .values({ instance: f.instance, ...row })
+    .values({ instance: f.instance, startedAt: dbAgo(f.uptimeMs), ...row })
     .onConflictDoUpdate({ target: serverProcesses.instance, set: row });
 }
 
@@ -106,13 +117,11 @@ export async function purgeSilentProcesses(afterMs = PURGE_AFTER_MS): Promise<nu
   return gone.length;
 }
 
-/** A row as the page reads it: how long since it was seen, on the database's clock. */
-export type ProcessRow = Omit<ProcessFacts, "startedAt" | "syncBeatAt" | "role" | "bus"> & {
+/** A row as the page reads it: its ages on the database's clock. */
+export type ProcessRow = Omit<ProcessFacts, "role" | "bus"> & {
   role: string;
   bus: string;
-  startedAt: number;
   seenAgoMs: number;
-  syncBeatAt: number | null;
 };
 
 /** Every row, the newest start first. */
@@ -126,12 +135,12 @@ export async function readProcesses(): Promise<ProcessRow[]> {
       commit: serverProcesses.commit,
       host: serverProcesses.host,
       pid: serverProcesses.pid,
-      startedAt: serverProcesses.startedAt,
+      uptimeMs: sql<string | number>`${dbNow} - ${serverProcesses.startedAt}`,
       publicUrl: serverProcesses.publicUrl,
       bus: serverProcesses.bus,
       poolTotal: serverProcesses.poolTotal,
       poolInUse: serverProcesses.poolInUse,
-      syncBeatAt: serverProcesses.syncBeatAt,
+      syncBeatAgoMs: sql<string | number | null>`${dbNow} - ${serverProcesses.syncBeatAt}`,
       seenAgoMs: sql<string | number>`${dbNow} - ${serverProcesses.seenAt}`,
     })
     .from(serverProcesses);
@@ -144,55 +153,66 @@ export async function readProcesses(): Promise<ProcessRow[]> {
       commit: r.commit,
       host: r.host,
       pid: r.pid,
-      startedAt: r.startedAt.getTime(),
+      uptimeMs: Math.max(0, Number(r.uptimeMs)),
       publicUrl: r.publicUrl,
       bus: r.bus,
       pool: r.poolTotal === null || r.poolInUse === null ? null : { total: r.poolTotal, inUse: r.poolInUse },
-      syncBeatAt: r.syncBeatAt?.getTime() ?? null,
+      syncBeatAgoMs: r.syncBeatAgoMs === null ? null : Math.max(0, Number(r.syncBeatAgoMs)),
       seenAgoMs: Math.max(0, Number(r.seenAgoMs)),
     }))
-    .sort((a, b) => b.startedAt - a.startedAt || a.instance.localeCompare(b.instance));
+    .sort((a, b) => a.uptimeMs - b.uptimeMs || a.instance.localeCompare(b.instance));
 }
 
 /**
- * Production's address as its processes wrote it (the freshest non-canary row with one), for a
- * canary switched off to link to; null when none tells it (a production older than 0.3.2).
+ * Production's addresses as its processes wrote them, for a canary switched off to link to: the web
+ * replicas' (and a single process's) first, then the worker's, the freshest first; none when no
+ * process tells one (a production older than 0.3.2). As written: the reader checks them.
  */
-export async function productionUrl(): Promise<string | null> {
-  const [row] = await getDb()
+export async function productionUrls(): Promise<string[]> {
+  const rows = await getDb()
     .select({ url: serverProcesses.publicUrl })
     .from(serverProcesses)
     .where(and(sql`${serverProcesses.role} <> 'canary'`, sql`${serverProcesses.publicUrl} is not null`, sql`${serverProcesses.seenAt} >= ${dbNow} - ${PURGE_AFTER_MS}::bigint`))
-    .orderBy(sql`${serverProcesses.seenAt} desc`)
-    .limit(1);
-  return row?.url ?? null;
+    .orderBy(sql`(${serverProcesses.role} in ('web', 'all')) desc`, sql`${serverProcesses.seenAt} desc`)
+    .limit(10);
+  return rows.flatMap((r) => (r.url ? [r.url] : []));
 }
 
 export type Stop = () => Promise<void>;
 
 /**
  * Writes this process's row now and every PROCESS_BEAT_MS (each beat also runs `onBeat`: the
- * canary's switch read again); the returned stop ends the beat and deletes the row.
+ * canary's switch read again; every PURGE_EVERY_BEATS-th purges rows long silent). `first` settles
+ * when the first beat did (written or failed, never rejects); `stop` ends the beat and deletes the row.
  */
-export function startProcessBeat(o: { onBeat?: () => Promise<void> } = {}): Stop {
+export function startProcessBeat(o: { onBeat?: () => Promise<void> } = {}): { first: Promise<void>; stop: Stop } {
+  stopping = false;
   let stopped = false;
+  let beats = 0;
   let beating: Promise<void> = Promise.resolve();
+  const warn = (what: string) => (e: unknown) => console.warn(`[cluster] ${what}: ${e instanceof Error ? e.message : String(e)}`);
   const beat = () => {
     beating = beating
       .then(async () => {
         if (stopped) return;
         await beatProcess();
+        if (++beats % PURGE_EVERY_BEATS === 0) await purgeSilentProcesses().catch(warn("purge"));
         await o.onBeat?.();
       })
-      .catch((e: unknown) => console.warn(`[cluster] heartbeat: ${e instanceof Error ? e.message : String(e)}`));
+      .catch(warn("heartbeat"));
+    return beating;
   };
-  beat();
+  const first = beat();
   const timer = setInterval(beat, PROCESS_BEAT_MS);
   timer.unref?.();
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await beating;
-    await dropProcess().catch(() => undefined);
+  return {
+    first,
+    stop: async () => {
+      stopped = true;
+      stopping = true;
+      clearInterval(timer);
+      await beating;
+      await dropProcess().catch(() => undefined);
+    },
   };
 }

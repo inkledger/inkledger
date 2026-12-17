@@ -145,3 +145,15 @@ export function setsHttpsPublicUrl(text) {
   const url = parseDotEnv(text).PUBLIC_URL ?? "";
   return /^https:\/\/[^\s/]+/.test(url);
 }
+
+/**
+ * What the deploy says about the canary's light switch (the Cluster page, server setting
+ * "canary.enabled"), given its stored JSON as psql prints it: null when the canary serves the app
+ * (on, or never set), a line saying how to turn it back on when it was switched off. The deploy never
+ * moves the switch: who turned it off turns it on, from the page.
+ */
+export function canarySwitchNote(stored) {
+  return String(stored ?? "").trim() === "false"
+    ? "! The canary is switched OFF in the app: it answers every page with a link to production. Turn it on from the Cluster page (/cluster) when it should serve."
+    : null;
+}

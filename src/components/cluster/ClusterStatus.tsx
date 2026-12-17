@@ -44,8 +44,8 @@ export function ClusterFigures({ s }: { s: ClusterSnapshot }) {
     },
     {
       label: t("pages.cluster.figure.version"),
-      value: f.version ?? t("pages.cluster.mixed"),
-      tone: f.version === null ? "danger" : undefined,
+      value: f.version === "mixed" ? t("pages.cluster.mixed") : f.version === "unknown" ? t("pages.cluster.versionUnknown") : f.version.version,
+      tone: f.version === "mixed" ? "danger" : undefined,
     },
     {
       label: t("pages.cluster.figure.jobs"),
@@ -77,7 +77,7 @@ function ProcessRow({ p, odd }: { p: ClusterProcess; odd: boolean }) {
     t("pages.cluster.versionLabel", { version: p.version }),
     build ? t("pages.cluster.build", { build }) : t("pages.cluster.devBuild"),
     `${p.host} · ${p.pid}`,
-    t("pages.cluster.up", { time: elapsed((Date.now() - p.startedAt) / 1000) }),
+    t("pages.cluster.up", { time: elapsed(p.uptimeSeconds) }),
   ].join(" · ");
   return (
     <ListRow

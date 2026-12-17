@@ -906,7 +906,6 @@ async function snapshot(): Promise<Map<string, string[]>> {
 /** Tables a refused or empty answer may still write, with why. */
 const MAY_CHANGE: Record<string, string> = {
   egress_hosts: "the outbound call log, not anyone's data",
-  server_processes: "the answering process's own heartbeat row (the Cluster page), no person",
   audit_events: "the audit log records every attempt, refused ones included (api/audit-coverage.test.ts)",
 };
 
@@ -1153,6 +1152,7 @@ const PERMISSION_OF: Record<string, Permission> = {
   "info.setAccess": "manageServer",
   "egress.list": "manageServer",
   "cluster.status": "manageServer",
+  "cluster.summary": "manageServer",
   "cluster.setCanary": "manageServer",
   "alerts.summary": "manageServer",
   "alerts.webhook": "manageServer",

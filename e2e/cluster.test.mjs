@@ -3,10 +3,12 @@
 // own choice in Settings › Cluster; someone without the permission gets neither the page nor its data.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { withApp } from "./harness.mjs";
+import { answered, withApp } from "./harness.mjs";
 
 test("an admin: one process running the jobs, no canary, and the page in the menu on request", () =>
   withApp({}, async ({ page, base, db }) => {
+    // The process registered itself as it started, before any page asked (the status read writes nothing).
+    assert.deepEqual(await db.q("SELECT role, version FROM server_processes"), [{ role: "all", version: (await (await fetch(base + "/api/version")).json()).version }]);
     await page.goto(base + "/cluster");
     const processes = page.getByRole("list", { name: "Processes" });
     await processes.getByText("Single process · answering you").waitFor();
@@ -20,20 +22,20 @@ test("an admin: one process running the jobs, no canary, and the page in the men
     // No canary on this database: said, and no switch to turn.
     await page.getByText(/^No canary runs on this database/).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Serve the app on the canary" }).count(), 0);
-    // The process is registered as it beats.
-    const rows = await db.q("SELECT role FROM server_processes");
-    assert.deepEqual(rows, [{ role: "all" }]);
 
     // Not in the menu until asked for in Settings › Cluster (each admin's own choice).
-    const nav = page.getByRole("navigation").first();
-    assert.equal(await nav.getByRole("link", { name: "Cluster" }).count(), 0, "not in the menu by default");
+    const nav = page.getByRole("navigation", { name: "Main navigation" });
+    await nav.getByRole("link", { name: "Dashboard", exact: true }).waitFor();
+    assert.equal(await nav.getByRole("link", { name: "Cluster", exact: true }).count(), 0, "not in the menu by default");
     await page.goto(base + "/settings/cluster");
     const inMenu = page.getByRole("switch", { name: "Show in the main menu" });
+    const saved = answered(page, "settings.update");
     await inMenu.click();
-    await nav.getByRole("link", { name: "Cluster" }).waitFor();
+    await saved;
+    await nav.getByRole("link", { name: "Cluster", exact: true }).waitFor();
     const [{ cluster_in_menu }] = await db.q("SELECT cluster_in_menu FROM settings WHERE user_id = 1");
     assert.equal(cluster_in_menu, 1);
-    await nav.getByRole("link", { name: "Cluster" }).click();
+    await nav.getByRole("link", { name: "Cluster", exact: true }).click();
     await page.waitForURL((u) => u.pathname === "/cluster");
     await page.getByRole("heading", { level: 1, name: "Cluster" }).waitFor();
   }));

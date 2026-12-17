@@ -34,7 +34,7 @@ import { purgeSsoStates } from "./sso/store";
 import { purgeChat } from "./chat/purge";
 import { purgeDeviceLogins } from "./lib/deviceLogins";
 import { purgeRateLimits } from "./lib/sharedLimiter";
-import { PROCESS_NAME, purgeSilentProcesses } from "./cluster/registry";
+import { PROCESS_NAME } from "./cluster/registry";
 
 /** Stops what was started; resolves once the running passes ended (each bounded by its own stop). */
 export type Stop = () => Promise<void>;
@@ -62,10 +62,6 @@ export function startJobs(): Stop {
   // Issue planning paid by this server (docs/work/ai-layer.md §7): runs whose claim ran out are taken back, then what waits runs.
   void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
   stops.push(() => stopPlanningWorker());
-  // Processes of the Cluster page silent for long (stopped without a word): their rows go.
-  const processPurge = setInterval(() => void purgeSilentProcesses().catch((e: unknown) => console.warn(`[purge] processes: ${String(e)}`)), 5 * 60_000);
-  processPurge.unref();
-  stops.push(() => Promise.resolve(clearInterval(processPurge)));
   if (env.isProduction) stops.push(startHousekeeping());
   return async () => {
     await Promise.all(stops.map((s) => s().catch((e: unknown) => console.warn(`[background] stop: ${String(e)}`))));
