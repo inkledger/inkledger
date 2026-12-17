@@ -77,7 +77,7 @@ const minutes = text => {
   return Number(m?.[1] ?? 0) * 60 + Number(m?.[2] ?? 0);
 };
 
-/** The number under a dashboard card's label ("This week"). */
+/** The number under a dashboard label, to the minute: "Hours logged today" (the "This week" card rounds to hours). */
 const card = (page, label) => page.getByText(label, { exact: true }).first().locator("xpath=..").innerText().then(t => minutes(t.replace(label, "").split("\n").find(l => /\d/.test(l)) ?? ""));
 
 for (const zone of ZONES) {
@@ -133,7 +133,7 @@ test("a gap filled shows on the dashboard, the timesheet and the issue, and stay
     await gap().click();
     const dialog = page.getByRole("dialog", { name: "Fill the gap" });
     const key = /^Extend ([A-Z]+-\d+)/.exec(await dialog.getByRole("button", { name: /^Extend [A-Z]+-\d+/ }).first().innerText())[1];
-    const before = { week: await card(page, "This week"), issue: await myTime(page, key), timesheet: await weekOn(page, key) };
+    const before = { today: await card(page, "Hours logged today"), issue: await myTime(page, key), timesheet: await weekOn(page, key) };
 
     await page.goto(base + "/");
     await atRest(page);
@@ -142,7 +142,7 @@ test("a gap filled shows on the dashboard, the timesheet and the issue, and stay
     await dialog.getByRole("button", { name: "Log", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     await atRest(page);
-    assert.equal(await card(page, "This week"), before.week + gapMinutes, "the week's total on the dashboard");
+    assert.equal(await card(page, "Hours logged today"), before.today + gapMinutes, "today's total on the dashboard");
     assert.equal(await weekOn(page, key), before.timesheet + gapMinutes, `${key} on the timesheet`);
     // A reload keeps it: the change is the tab's until it closes.
     await page.reload();
