@@ -9,6 +9,13 @@ import type { JiraCredentials } from "@contracts/types";
 import { toJiraStarted } from "@contracts/time";
 import { instant, instantFrom, jsonPayload } from "@contracts/values";
 import {
+  addFixVersion,
+  createVersion,
+  deleteVersion,
+  fetchIssueVersions,
+  fetchProjectVersions,
+  fetchVersionEditable,
+  type JiraVersion,
   createIssue,
   fetchCreateIssueTypes,
   fetchOtherFields,
@@ -82,7 +89,8 @@ export const jiraCapabilities: TrackerCapabilities = {
   // Someone's issues by JQL (Cloud: accountId, Server/DC: username), on a simulator so far (verify: jira-people)
   people: true,
   // A new issue has a type, chosen among the project's.
-  manage: { assign: false, labels: false, create: true, edit: false, types: true },
+  // and an issue's Fix versions are added to (a version created by its name when the project has none).
+  manage: { assign: false, labels: false, create: true, edit: false, types: true, versions: true },
   watch: true,
   // Link types by id (their names are translated on a localized site), the parent as the site keeps it
   // (Cloud's parent, Server's Epic Link), on a simulator so far (verify: jira-links)
@@ -178,6 +186,15 @@ const bothRead = (since: number, a: number, b: number): number => {
 type X = CallContext<"jira", JiraOptions>;
 
 /** The Jira client's credentials for a call. */
+/** A Jira version in the layer's words. */
+const versionOf = (v: JiraVersion) => ({ id: String(v.id), name: v.name, released: v.released === true, archived: v.archived === true });
+
+/** The version of that name (any case): one not archived first, then the oldest. */
+function pickVersion(list: JiraVersion[], name: string): JiraVersion | undefined {
+  const same = list.filter((v) => v.name.trim().toLowerCase() === name.toLowerCase());
+  return same.sort((a, b) => Number(a.archived === true) - Number(b.archived === true) || Number(a.id) - Number(b.id))[0];
+}
+
 async function credsOf(x: X): Promise<JiraCredentials> {
   const secret = secretOf(await x.conn.credential());
   return { siteUrl: x.conn.baseUrl, deployment: x.conn.options.deployment, authType: x.conn.options.authType, username: x.conn.options.username, secret };
@@ -534,6 +551,43 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
   },
 
   manage: {
+    async issueVersions(x, ref) {
+      const creds = await credsOf(x);
+      const [i, editable] = await Promise.all([fetchIssueVersions(creds, ref.key), fetchVersionEditable(creds, ref.key)]);
+      return { projectId: i.projectId, versions: i.versions.map(versionOf), editable };
+    },
+    async versionOptions(x, container) {
+      return (await fetchProjectVersions(await credsOf(x), container.key)).map(versionOf);
+    },
+    async addVersion(x, ref, name) {
+      const creds = await credsOf(x);
+      const want = name.trim();
+      if (!want) throw new ProviderError("invalid", "A version needs a name");
+      const issue = await fetchIssueVersions(creds, ref.key);
+      const set = pickVersion(issue.versions, want);
+      if (set) return { version: versionOf(set), created: false, alreadySet: true };
+      let found = pickVersion(await fetchProjectVersions(creds, issue.projectKey), want);
+      if (found?.archived) throw new ProviderError("invalid", `The version ${found.name} is archived in ${issue.projectKey}: restore it in Jira first`);
+      let created = false;
+      if (!found) {
+        try {
+          found = await createVersion(creds, issue.projectId, want);
+          created = true;
+        } catch (e) {
+          // Made meanwhile by someone else (Jira refuses a second of the same name): that one.
+          found = pickVersion(await fetchProjectVersions(creds, issue.projectKey), want);
+          if (!found || found.archived) throw e;
+        }
+      }
+      try {
+        await addFixVersion(creds, ref.key, found.id);
+      } catch (e) {
+        // Nothing left behind: the version made just now has no issue.
+        if (created) await deleteVersion(creds, found.id).catch(() => undefined);
+        throw e;
+      }
+      return { version: versionOf(found), created, alreadySet: false };
+    },
     async createTypes(x, container) {
       return (await fetchCreateIssueTypes(await credsOf(x), container.key)).filter((t) => !t.subtask).map((t) => ({ id: t.id, name: t.name }));
     },

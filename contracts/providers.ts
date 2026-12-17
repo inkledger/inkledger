@@ -298,7 +298,15 @@ export const trackerCapabilitiesSchema = z.strictObject({
    */
   people: z.boolean(),
   /** Managing issues from the app: assignees, labels, new issues, title and body */
-  manage: z.object({ assign: z.boolean(), labels: z.boolean(), create: z.boolean(), edit: z.boolean(), types: z.boolean() }),
+  manage: z.object({
+    assign: z.boolean(),
+    labels: z.boolean(),
+    create: z.boolean(),
+    edit: z.boolean(),
+    types: z.boolean(),
+    /** Release versions: an issue's (Jira's Fix version) read and added to, a new one created in its project by name */
+    versions: z.boolean().optional(),
+  }),
   /** Setting watching on or off (setting it again is a success) */
   watch: z.boolean(),
   /**

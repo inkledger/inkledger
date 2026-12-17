@@ -234,6 +234,9 @@ export type RemoteStatus = {
   order?: number;
 };
 
+/** A release version of a project (Jira's versions): released or not, archived ones kept apart. */
+export type VersionOption = { id: string; name: string; released: boolean; archived: boolean };
+
 /** An issue, card, task, story or work item, in the layer's words. */
 export type RemoteIssue = {
   /** Stable id on the tracker. A move that gives a new id is a gone "transferred" with a successor. */
@@ -843,6 +846,30 @@ export interface TrackerProvider<
       ref: IssueRef,
       patch: { title?: string; body?: Markdown }
     ): Promise<RemoteIssue | null>;
+    /**
+     * manage.versions: the release versions the issue has (Jira's Fix versions), its project's id, and whether
+     * they can be changed on it (the field on its edit screen, the user allowed to).
+     */
+    issueVersions?(
+      x: CallContext<T, O>,
+      ref: IssueRef
+    ): Promise<{ projectId: string; versions: VersionOption[]; editable: boolean }>;
+    /** manage.versions: the release versions of a container (project), archived ones included, as the service orders them */
+    versionOptions?(
+      x: CallContext<T, O>,
+      container: ContainerHint
+    ): Promise<VersionOption[]>;
+    /**
+     * manage.versions: the version named so (trimmed, any case) added to the issue's, the others kept; created in its
+     * project when it has none of that name. Safe to run again: one already on the issue is alreadySet, nothing written;
+     * an archived one is refused (invalid); a version created here and then refused on the issue is deleted again,
+     * so a failure leaves nothing written.
+     */
+    addVersion?(
+      x: CallContext<T, O>,
+      ref: IssueRef,
+      name: string
+    ): Promise<{ version: VersionOption; created: boolean; alreadySet: boolean }>;
     /** manage.types: the issue types a new issue can have in a container (sub-tasks left out: they need a parent) */
     createTypes?(
       x: CallContext<T, O>,
@@ -1127,6 +1154,9 @@ export type TrackerShape = {
     createTypes?: Op;
     createFields?: Op;
     createExtras?: Op;
+    issueVersions?: Op;
+    versionOptions?: Op;
+    addVersion?: Op;
   };
   watch?: Op;
   links?: { types?: Op; add?: Op; remove?: Op; setParent?: Op };
