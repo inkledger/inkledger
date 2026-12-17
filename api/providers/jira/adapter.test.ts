@@ -510,6 +510,8 @@ describe("jira: links, parent and watchers written from inkledger", () => {
     expect((await b.watchers!.list!(meta(), ref(sim, "APP-1"))).map((p) => p.remoteId)).toEqual(["acc-other"]);
     await b.watchers!.remove!(meta(), ref(sim, "APP-1"), { remoteId: "acc-other", name: "Giulia Bianchi" });
     expect(sim.issues.get("APP-1")!.watchers.size).toBe(0);
+  });
+});
 
 describe("jira: an issue's Fix versions (manage.versions)", () => {
   const app = { remoteId: "APP", key: "APP" };

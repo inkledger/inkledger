@@ -28,6 +28,11 @@ const transitionBody = z
   })
   .refine((b) => Boolean(b.toStatus) !== Boolean(b.transitionId), { message: "give toStatus or transitionId (one of them)" });
 
+const versionsQuery = z.object({ key: issueKeyInput, connectionId });
+const versionBody = z.object({ key: issueKeyInput, connectionId, name: z.string().trim().min(1).max(255) });
+/** A version's name as it is compared: trimmed, any case. */
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
 const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
 /** Who made the request, as the audit log keeps it (the key's id among it). */
@@ -93,6 +98,39 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
           titleOf(issue),
         ),
       );
+    }),
+  );
+
+  /** The issue's release versions (Fix versions) and its project's, to pick a name from. Any key of the user. */
+  app.get(`${AGENT_BASE}/issue/versions`, (c) =>
+    asOwner(c, async (user, keyId) => {
+      const p = versionsQuery.safeParse(c.req.query());
+      if (!p.success) return bad(c, p.error);
+      const v = await callerFor(c, user, keyId).issues.versions({ key: p.data.key, connectionId: p.data.connectionId });
+      return answer(c, { key: p.data.key, ...v });
+    }),
+  );
+
+  /**
+   * A release version (Fix version) added to the issue, asked of the user: created in its project when it has none
+   * of that name. Checked first, without a card: one already on the issue is done at once (nothing written); the
+   * field not changeable on the issue, or an archived version of that name, is a 400.
+   */
+  app.post(`${AGENT_BASE}/issue/version`, (c) =>
+    asOwner(c, "issues:write", async (user, keyId) => {
+      const raw = await bodyOf(c);
+      if (!raw) return badBody(c);
+      const p = versionBody.safeParse(raw);
+      if (!p.success) return bad(c, p.error);
+      const { key, name, connectionId: conn } = p.data;
+      const caller = callerFor(c, user, keyId);
+      const issue = await caller.issues.get({ key, connectionId: conn });
+      const v = await caller.issues.versions({ key, connectionId: conn });
+      const set = v.onIssue.find((x) => sameName(x.name, name));
+      if (set) return answer(c, { requestId: "", status: "done", issueKey: key, write: "version", result: { alreadySet: true, versionId: set.id, version: set.name, created: false } });
+      if (!v.editable) return answer(c, { error: t("server.issues.versionNotEditable", { key }) }, 400);
+      if (v.archived.some((n) => sameName(n, name))) return answer(c, { error: t("server.issues.versionArchived", { name, key }) }, 400);
+      return answer(c, await askAgentWrite(who(c, user, keyId), { write: "version", issueKey: key, ...(conn ? { connectionId: conn } : {}), name }, titleOf(issue)));
     }),
   );
 

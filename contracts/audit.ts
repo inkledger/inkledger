@@ -62,6 +62,8 @@ export const AUDIT_ACTIONS = {
   // What an agent key wrote on a tracker as the user (api/agent/issueWrite.ts): never the comment's text
   "agentIssues.comment": ["issueKey", "connectionId", "commentId"],
   "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],
+  // A release version added (set_fix_version): which one and whether it was made, never more than its id
+  "agentIssues.version": ["issueKey", "connectionId", "versionId", "created", "alreadySet"],
   // A new issue: its key, where and of which type, never its summary or description
   "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
   // Time logged for a session that already happened (log_work): how long, never the comment

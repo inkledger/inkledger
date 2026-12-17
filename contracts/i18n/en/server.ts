@@ -588,6 +588,8 @@ export const server = {
   placement,
   issues: {
     cannotManage: "{provider} can't do this from here yet.",
+    versionNotEditable: "{key}'s Fix versions can't be changed: the field isn't on its edit screen, or you may not change it.",
+    versionArchived: 'The version "{name}" is archived in {key}\'s project: restore it in the tracker first.',
     syncBusy: "A sync of this connection is already running on another server process: try again in a minute.",
     invalidKey: "Invalid issue key",
     shuttingDown: "Server is shutting down, try again shortly",

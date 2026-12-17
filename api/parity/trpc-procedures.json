@@ -924,6 +924,10 @@
     "type": "mutation"
   },
   {
+    "path": "issues.addVersion",
+    "type": "mutation"
+  },
+  {
     "path": "issues.all",
     "type": "query"
   },
@@ -1117,6 +1121,10 @@
   },
   {
     "path": "issues.unreadCount",
+    "type": "query"
+  },
+  {
+    "path": "issues.versions",
     "type": "query"
   },
   {

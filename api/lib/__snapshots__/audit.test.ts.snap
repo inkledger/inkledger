@@ -126,6 +126,16 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.version": {
+    "kept": [
+      "alreadySet",
+      "connectionId",
+      "created",
+      "issueKey",
+      "versionId",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.watcher": {
     "kept": [
       "action",
