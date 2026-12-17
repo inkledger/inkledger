@@ -37,6 +37,9 @@ jobs:
         # The tag, package.json, src-tauri/Cargo.toml and inkledger.minClient agree; the updater has its real key.
         run: node scripts/check-release.mjs "$TAG"
       - run: pnpm lint
+        # Type-aware lint over the whole repo needs more than node's default ~4 GB heap on the runner.
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
       - run: pnpm check
       - run: pnpm test
       - run: pnpm build
