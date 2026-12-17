@@ -24,6 +24,7 @@ import { DEFAULT_ADMIN } from "@contracts/accounts";
 import { roleByKey } from "../queries/accounts";
 import { hashPassword } from "../lib/password";
 import { sealSecret } from "../lib/crypto";
+import { seedDemoTeam } from "./team";
 
 export const DEMO_USERNAME = "alex";
 export const DEMO_JIRA = "https://jira.lumen-robotics.example";
@@ -124,6 +125,7 @@ export async function seedDemo(o: { now?: number; password?: string } = {}): Pro
   const password = o.password ?? randomBytes(9).toString("base64url");
   const passwordHash = await hashPassword(password);
   const owner = await roleByKey("owner");
+  const member = await roleByKey("member");
   // Deterministic randomness: the same data every run.
   let s = 42;
   const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
@@ -301,6 +303,8 @@ export async function seedDemo(o: { now?: number; password?: string } = {}): Pro
       createdAt: T,
       updatedAt: T,
     });
+
+    await seedDemoTeam({ tx, now, today, userId, jira, jiraBase: DEMO_JIRA, memberRoleId: member?.id ?? null, at, localKey });
   });
   return { username: DEMO_USERNAME, password };
 }

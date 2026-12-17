@@ -69,14 +69,17 @@ All data shown is fictional. The captures are listed in [docs/media/SHOTLIST.md]
 | ![Day timeline](docs/media/timeline.webp) | ![Fill the gap](docs/media/fill-the-gap.webp) |
 | **Day timeline** with a running timer | **Fill the gap**: cut a hole, assign the pieces |
 | ![Timesheet](docs/media/timesheet-week.webp) | ![Board](docs/media/board.webp) |
-| **Timesheet**: the week at a glance | **Board** with the pinboard |
+| **Timesheet**: the week at a glance | **Board**, one per tracker, with its workflow |
 | ![Issue details and worklogs](docs/media/issue.webp) | ![Reports](docs/media/reports.webp) |
 | **Issue details** with worklogs and time totals | **Reports** by day, issue, project or client |
-
-<p align="center">
-  <!-- docs/media/clip-fill-the-gap.mp4: see docs/media/SHOTLIST.md -->
-  <a href="docs/media/clip-fill-the-gap.mp4">Clip: filling a gap in the day (19 s)</a>
-</p>
+| ![Team time](docs/media/team-time.webp) | ![Issue chat](docs/media/chat.webp) |
+| **Team time** against each person's schedule | **Issue chat** with the teammates who hold the issue |
+| ![Notifications](docs/media/notifications.webp) | ![Desk](docs/media/desk.webp) |
+| **Notifications**: one page to triage | **Desk**: issues side by side |
+| ![Private notes](docs/media/notes.webp) | ![Plans kept with the issue](docs/media/work.webp) |
+| **Private notes**, linked to issues | **Notes › Work**: a coding agent's plan and its resolution |
+| ![Dark theme](docs/media/dashboard-dark.webp) | ![On a phone](docs/media/mobile-dashboard.webp) |
+| **Dark theme** | **On a phone** |
 
 ## Quick start (Docker)
 

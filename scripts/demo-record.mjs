@@ -35,19 +35,29 @@ export const DEMO_ROUTES = [
   "/notifications",
   "/pinboard",
   "/notes",
+  "/notes/diary",
+  "/notes/work",
+  "/ideas",
   "/todos",
   "/issues/desk",
   "/team",
   "/settings",
+  "/settings/users",
+  "/settings/teams",
+  "/settings/statusPolicies",
+  "/settings/agents",
+  "/settings/audit",
+  "/info",
 ];
 
 /**
- * A fixed-offset zone where it is now about 16:40 (Etc/GMT names count the other way round).
+ * A fixed-offset zone where it is now between 16:40 and 17:40 (Etc/GMT names count the other way
+ * round): the timer, started 52 minutes before, never overlaps the day's last worklog (15:30).
  * Returns the zone and its offset in minutes east of UTC.
  */
 function afternoonZone(now = new Date()) {
   const utc = now.getUTCHours() + now.getUTCMinutes() / 60;
-  let offset = Math.round(16 + 40 / 60 - utc);
+  let offset = Math.ceil(16 + 40 / 60 - utc);
   if (offset > 14) offset -= 24;
   if (offset < -12) offset += 24;
   return { zone: offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`, offsetMinutes: offset * 60 };
@@ -163,13 +173,29 @@ async function main() {
     // Every issue's page too (by connection and remote id: GitHub keys hold a "#").
     const db = new pg.Client({ connectionString: dbUrl.toString() });
     await db.connect();
-    const issueRows = (await db.query("SELECT key, connection_id, jira_id, summary, reporter_name, jira_created_at, status_category FROM issues ORDER BY id")).rows;
+    // The demo account's issues (its teammates hold copies of the Jira ones: api/demo/team.ts).
+    const issueRows = (await db.query("SELECT key, connection_id, jira_id, summary, reporter_name, jira_created_at, status_category FROM issues WHERE user_id = (SELECT id FROM users WHERE username = 'alex') ORDER BY id")).rows;
     const issueRoutes = issueRows.flatMap((r) => [
       `/issues/${r.connection_id}/${encodeURIComponent(r.jira_id)}`,
       // Links by key too (favorites, search), for the keys that make a path.
       ...(/^[A-Z][A-Z0-9]*-\d+$/.test(r.key) ? [`/issues/${r.key}`] : []),
     ]);
-    for (const route of [...DEMO_ROUTES, ...issueRoutes]) {
+    // What opens from those pages by a click: each note, each chat, each plan or resolution (api/demo/team.ts).
+    const alex = "(SELECT id FROM users WHERE username = 'alex')";
+    const noteIds = (await db.query(`SELECT id FROM markdown_notes WHERE user_id = ${alex} AND kind = 'note' ORDER BY id`)).rows.map((r) => r.id);
+    const threadIds = (await db.query(`SELECT thread_id FROM chat_members WHERE user_id = ${alex} ORDER BY thread_id`)).rows.map((r) => r.thread_id);
+    const workIds = (await db.query("SELECT id FROM issue_work ORDER BY id")).rows.map((r) => r.id);
+    const work = "/notes/work?view=all&state=all";
+    const openedRoutes = [
+      ...noteIds.map((id) => `/notes/${id}`),
+      "/notifications?tab=chat",
+      ...threadIds.map((id) => `/notifications?tab=chat&thread=${id}`),
+      work,
+      `${work}&layout=table`,
+      "/notes/work?view=batches&state=all",
+      ...workIds.map((id) => `${work}&sel=${id}`),
+    ];
+    for (const route of [...DEMO_ROUTES, ...issueRoutes, ...openedRoutes]) {
       perRoute.count = 0;
       await page.goto(`${base}${route}`);
       await atRest(page);
@@ -204,7 +230,7 @@ async function main() {
     }
     // The trackers' own reads, for every issue: what api/demo/details.ts says, unless the page got a real answer.
     for (const r of issueRows) {
-      const own = (await db.query("SELECT jira_worklog_id, started, time_spent_seconds, comment FROM worklogs WHERE issue_key = $1 ORDER BY started DESC", [r.key])).rows;
+      const own = (await db.query("SELECT jira_worklog_id, started, time_spent_seconds, comment FROM worklogs WHERE issue_key = $1 AND user_id = (SELECT id FROM users WHERE username = 'alex') ORDER BY started DESC", [r.key])).rows;
       const details = demoIssueDetails(
         { key: r.key, connectionId: r.connection_id, summary: r.summary, reporter: r.reporter_name, createdAt: r.jira_created_at === null ? null : Number(r.jira_created_at), status: r.status_category },
         own.map((w) => ({ remoteId: w.jira_worklog_id, start: Number(w.started), seconds: w.time_spent_seconds, comment: w.comment })),

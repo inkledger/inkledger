@@ -84,18 +84,23 @@ const FEATURES: { title: string; text: string }[] = [
   { title: "Timers and quick log", text: "Live timers, familiar syntax (2h 30m, 1d), idle detection and an end-of-day review." },
   { title: "Timesheet and reports", text: "Week and month views, close a week, any date range grouped by day, issue, project or client, CSV export." },
   { title: "Board", text: "One per tracker with its own workflow, by category or with your own columns, plus a pinboard of post-its." },
-  { title: "Private notes", text: "Dated notes on any issue, kept in inkledger and never sent to the tracker." },
+  { title: "Private notes", text: "Markdown notes in folders, on their own or linked to an issue, with a diary of each day; kept in inkledger and never sent to the tracker." },
+  { title: "Team time", text: "Everyone's logged hours against their own schedule, day by day, for a team lead or an admin; a cell opens that person's day." },
+  { title: "Issue chat", text: "Threads about an issue with the teammates who hold it: rich text, files, reactions, permalinks and live updates; a message can become a tracker comment." },
+  { title: "Notifications", text: "One triage page for assignments, mentions, status changes, chats, TODOs and the projects you follow, with a preview beside the list." },
+  { title: "Desk, TODO and ideas", text: "Issues side by side on a desk, a plan for today and someday, and raw ideas that grow until they become issues." },
   { title: "Search", text: "One query language for every tracker, also sent to the trackers themselves." },
   { title: "Trackers", text: "Jira, GitHub and GitLab verified on real accounts; eighteen more trackers and five time trackers built against simulators, read-only until you allow writes." },
   { title: "Offline queue", text: "Worklogs wait while a tracker is unreachable and are replayed without duplicates." },
   { title: "Backups, accounts, devices", text: "Scheduled Postgres backups with restore, local accounts with invitations, native apps for macOS, Windows and Android, an installable web app for iPhone." },
+  { title: "Teams and sign-on", text: "Roles and teams, single sign-on with OIDC or SAML, SCIM provisioning and an append-only audit log." },
   { title: "Made to be used every day", text: "English and Italian, light and dark themes, a ⌘K command palette and keyboard alternatives to every drag and drop." },
 ];
 
 export const features: Page = {
   path: "features/",
   title: "Features",
-  description: "What inkledger does: day timeline, timers, timesheet, reports, board, private notes, one search for every tracker, an offline queue, backups and native apps.",
+  description: "What inkledger does: day timeline, timers, timesheet, reports, board, team time, issue chat, notes, one search for every tracker, an offline queue, backups and native apps.",
   body: (
     <section className="site-row">
       <h1>Features</h1>
@@ -110,9 +115,17 @@ export const features: Page = {
       </div>
       <div className="shots">
         <Shot src="timeline.webp" alt="The day timeline with a running timer" caption="Day timeline with a running timer" />
-        <Shot src="board.webp" alt="The board with the pinboard" caption="Board with the pinboard" />
+        <Shot src="board.webp" alt="The board with the pinboard" caption="Board, one per tracker, with its workflow" />
         <Shot src="issue.webp" alt="An issue with its worklogs" caption="Issue details with worklogs and totals" />
         <Shot src="reports.webp" alt="Reports grouped by issue" caption="Reports by day, issue, project or client" />
+        <Shot src="team-time.webp" alt="Team time: each person's logged hours by day" caption="Team time against each person's schedule" />
+        <Shot src="chat.webp" alt="A chat about an issue with two teammates" caption="Chat about an issue with the teammates who hold it" />
+        <Shot src="notifications.webp" alt="The notifications triage page" caption="Notifications: one page to triage" />
+        <Shot src="desk.webp" alt="Three issues side by side on the desk" caption="The desk: issues side by side" />
+        <Shot src="notes.webp" alt="A private note linked to an issue" caption="Private notes, linked to issues" />
+        <Shot src="ideas.webp" alt="Ideas from raw to ready" caption="Ideas, from raw to ready for an issue" />
+        <Shot src="dashboard-dark.webp" alt="The dashboard in the dark theme" caption="Light and dark, in every look" />
+        <Shot src="mobile-dashboard.webp" alt="The dashboard on a phone" caption="On a phone" />
       </div>
       <p className="more">
         The tracker capabilities, one by one: <a href={to("docs/trackers/")}>the capability matrix</a>.
@@ -148,6 +161,7 @@ export const claude: Page = {
           first, then approve or reject.
         </li>
       </ul>
+      <Shot src="work.webp" alt="Notes › Work: a plan an agent made for an issue, with its resolution" caption="A plan and its resolution, kept with the issue (Notes › Work)" />
       <h2>Coming next</h2>
       <p>Built and tested against simulators, being tried on real work before we call them done:</p>
       <ul>
