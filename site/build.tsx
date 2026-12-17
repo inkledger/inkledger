@@ -1,6 +1,6 @@
 // Writes the site's pages as static HTML into site/.gen, for vite.site.config.ts to build into
 // dist-pages (with the demo beside it). Run with: tsx site/build.tsx
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fromMarkdown } from "@contracts/richtextMarkdown";
@@ -100,7 +100,8 @@ for (const page of pages) {
 // The public files: the pictures the pages show, the mark, and the sitemap.
 const media = path.join(GEN, "public/media");
 mkdirSync(media, { recursive: true });
-for (const f of ["dashboard.png", "hero.webp", "fill-the-gap.webp", "timesheet-week.webp", "timeline.webp", "board.webp", "issue.webp", "reports.webp"]) copyFileSync(path.join(ROOT, "docs/media", f), path.join(media, f));
+// Every screenshot (docs/media/SHOTLIST.md) and the social preview.
+for (const f of readdirSync(path.join(ROOT, "docs/media")).filter((name) => name.endsWith(".webp") || name === "dashboard.png")) copyFileSync(path.join(ROOT, "docs/media", f), path.join(media, f));
 copyFileSync(path.join(ROOT, "docs/brand/logo-light.svg"), path.join(media, "logo.svg"));
 copyFileSync(path.join(ROOT, "public/favicon.svg"), path.join(GEN, "public/favicon.svg"));
 const urls = pages.map((p) => `  <url><loc>${ORIGIN}${BASE}${p.path}</loc></url>`).join("\n");
