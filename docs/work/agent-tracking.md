@@ -39,6 +39,10 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 - An older app (no `confirm`) is told to update. The session's heartbeat is registered when the start is pending, so a late
   approval is live at once; what the app measures meanwhile is not kept (no row followed yet: agent-activity, informative).
 - Plan: ~/.claude/plans/joyful-bubbling-gray.md (three review passes).
+- 2026-12-17 (user, after GEOC-23403): a session following the user's own timer never lets it run unnoticed: at work done,
+  and on stop_tracking, the user gets the stop card too (Stop, or Let it go: it runs on, unfollowed); a paused timer asks
+  nothing. track answers noteSaved (the note became the timer's, or the timer had one). Plan:
+  ~/.claude/plans/followed-timer-stop-card.md.
 
 ## Batches
 - [x] 1 Server: agent-owned timers (heldElsewhere/startTimerIn/list.byAgent), agent_tracking table, scope timer:write,
