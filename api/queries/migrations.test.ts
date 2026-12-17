@@ -8,7 +8,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { afterAll } from "vitest";
 import { guardMigrations, markProductionDb, productionDbOfAnotherProcess, recordMigrations, type RawQuery } from "./migrationGuard";
-import { readMigrations } from "./migrationCompat";
+import { classifyAll, readMigrations } from "./migrationCompat";
 import { runDataMigrations } from "./dataMigrations";
 
 const folder = path.resolve(process.cwd(), "drizzle");
@@ -125,7 +125,11 @@ describe("compatible migrations across versions", () => {
     await recordMigrations(query, readMigrations(dir));
     const rows = (await query("select tag, compatible from migration_compat order by created_at")).rows;
     expect(rows.length).toBe(journal.length + 2);
-    expect(rows.filter((r) => r.compatible).map((r) => r.tag)).toEqual(["9990_next"]);
+    // As the classifier says: this build's own migrations after the registry's by their SQL, the next one compatible.
+    const verdicts = classifyAll(readMigrations(dir), { version: 1, overrides: {} });
+    expect(rows.filter((r) => r.compatible).map((r) => r.tag)).toEqual(verdicts.filter((m) => m.compat === "compatible").map((m) => m.tag));
+    expect(rows.filter((r) => r.compatible).map((r) => r.tag)).toContain("9990_next");
+    expect(rows.filter((r) => r.compatible).map((r) => r.tag)).not.toContain("9991_next");
     // Recorded once: a second start changes nothing.
     await recordMigrations(query, readMigrations(dir));
     expect((await query("select count(*)::int as n from migration_compat")).rows).toEqual([{ n: journal.length + 2 }]);

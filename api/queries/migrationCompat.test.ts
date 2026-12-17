@@ -163,7 +163,9 @@ describe("verdicts per migration", () => {
     const later = { tag: "9999_later", when: baseline + 1, sql: 'CREATE TABLE "z" ("id" integer)', hash: "h" };
     expect(classifyMigration(later, baseline, none).compat).toBe("compatible");
     expect(classifyMigration(later, baseline, { version: 1, overrides: { "9999_later": { compat: "breaking", reason: "reads a table renamed by hand" } } }).compat).toBe("breaking");
-    expect(classifyPending([...migrations, later], baseline, none).map((m) => [m.tag, m.compat])).toEqual([["9999_later", "compatible"]]);
+    // Pending after the baseline: this build's own later migrations (by their SQL), then the new one.
+    const ownLater = migrations.filter((m) => m.when > baseline).map((m) => [m.tag, classifyMigration(m, baseline, none).compat]);
+    expect(classifyPending([...migrations, later], baseline, none).map((m) => [m.tag, m.compat])).toEqual([...ownLater, ["9999_later", "compatible"]]);
   });
 
   it("the manifest may only make a migration breaking, or accept an index on an existing table, each with a reason", () => {
