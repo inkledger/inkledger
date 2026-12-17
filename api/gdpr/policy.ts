@@ -42,6 +42,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   module_licences: { kind: "global", reason: "the server's licences and who holds each (an erased holder's seat frees: holder set to none)" },
   server_settings: { kind: "global", reason: "server configuration" },
   server_hosts: { kind: "global", reason: "the server's own host names" },
+  migration_compat: { kind: "global", reason: "what each applied migration is to the version before it" },
   egress_hosts: { kind: "global", reason: "outbound call counts per host, no person" },
   identity_providers: { kind: "global", reason: "the server's identity providers (the person's links are in user_identities)" },
   scim_tokens: { kind: "global", reason: "the server's SCIM tokens (hashed); who made one is set null with the account" },
