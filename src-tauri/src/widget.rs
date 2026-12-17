@@ -8,6 +8,7 @@
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_store::StoreExt;
 
@@ -26,6 +27,11 @@ const PILL_SIZE: (f64, f64) = (196.0, 52.0);
 const MARGIN: f64 = 16.0;
 /// How much of a remembered frame must fall on a screen for it to be kept there.
 const MIN_VISIBLE: f64 = 48.0;
+/// The widget's page keeps running while its window is hidden: it is the page that hears of a new
+/// alert (live events) and brings the window forward. WebKit's default (macOS 14+) suspends the
+/// page of a hidden window, which then never learns of a request and never shows. Ignored where
+/// the platform has no such policy (Windows, Linux).
+const THROTTLING: BackgroundThrottlingPolicy = BackgroundThrottlingPolicy::Disabled;
 
 /// A rectangle in desktop coordinates (a window frame or a screen's work area): pixels on
 /// Windows, where screens of different scale sit side by side in pixels, logical points
@@ -271,6 +277,7 @@ fn create(app: &AppHandle, origin: &Url, settings: &Settings) -> tauri::Result<W
         // A click on it while another app is in front acts at once (answer an alert). macOS
         // only, like visible_on_all_workspaces: on Windows any click on it acts at once anyway.
         .accept_first_mouse(true)
+        .background_throttling(THROTTLING)
         .disable_drag_drop_handler();
     // Windows: no maximize (double click on the drag region, snap): a maximize would go through
     // tao's window flags, which take the natively shown widget for hidden (see `native`).
@@ -590,8 +597,8 @@ pub fn widget_hide(app: AppHandle, webview: tauri::Webview) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::{
-        is_pill, pill_offset, pill_placement, placement, saved_frame, Area, Rect, Settings, DEFAULT_SIZE, MARGIN, MAX_SIZE, MIN_SIZE,
-        PILL_SIZE,
+        is_pill, pill_offset, pill_placement, placement, saved_frame, Area, BackgroundThrottlingPolicy, Rect, Settings, DEFAULT_SIZE,
+        MARGIN, MAX_SIZE, MIN_SIZE, PILL_SIZE, THROTTLING,
     };
 
     fn r(x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -601,6 +608,13 @@ mod tests {
     /// Screens of scale 1 (or macOS, where the desktop is in points).
     fn one(rects: &[Rect]) -> Vec<Area> {
         rects.iter().map(|&rect| Area { rect, unit: 1.0 }).collect()
+    }
+
+    /// Hidden, the page must still hear of a new alert: suspended (WebKit's default for a hidden
+    /// window), it never called widget_attention and the widget never came forward.
+    #[test]
+    fn the_hidden_widget_s_page_is_never_suspended() {
+        assert_eq!(THROTTLING, BackgroundThrottlingPolicy::Disabled);
     }
 
     #[test]

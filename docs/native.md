@@ -126,8 +126,11 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     the system's calls (SetWindowPos topmost with SWP_NOACTIVATE, ShowWindow hide), never tao's,
     whose show activates the window; tao then takes the widget for hidden, so nothing may change
     its window flags afterwards (no maximize: not maximizable there). It floats above other apps'
-    windows (always on top). No bouncing Dock icon. Not checked on screen yet (Windows: no
-    activation, mixed-scale placement); macOS full-screen Spaces of other apps are not covered.
+    windows (always on top). No bouncing Dock icon. Its page runs while the window is hidden
+    (background throttling disabled, macOS 14+): WebKit's default suspends a hidden window's page,
+    which then never hears of a new alert and never shows the window. Not checked on screen yet
+    (Windows: no activation, mixed-scale placement); macOS full-screen Spaces of other apps are
+    not covered.
   - **Pill:** the header's minimise button (`widget_minimize`, apps from 0.3.1: `WIDGET_PILL_SINCE`
     in `src/lib/native.ts`; older apps get no button) shrinks the same window to a 196×52 pill,
     still always on top: the brand mark and the pill's edge drag it, the rest is one button (click,
