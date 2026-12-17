@@ -318,7 +318,7 @@ pub(crate) fn tls_acceptor(cert_pem: &str, key_pem: &str, ca_pem: &str) -> Resul
         CertificateDer::from(pem_der(ca_pem).ok_or_else(|| tr("lan.bad_ca").to_string())?),
     ];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pem_der(key_pem).ok_or_else(|| tr("lan.bad_key").to_string())?));
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(fault)?
         .with_no_client_auth()
@@ -631,7 +631,7 @@ mod tests {
 
             let mut roots = rustls::RootCertStore::empty();
             roots.add(rustls::pki_types::CertificateDer::from(pem_der(&ca.cert_pem).unwrap())).unwrap();
-            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
                 .unwrap()
                 .with_root_certificates(roots)
