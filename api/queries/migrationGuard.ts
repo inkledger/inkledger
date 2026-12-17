@@ -93,7 +93,7 @@ export type SchemaState = {
    * (a canary's migration that never shipped), as the registry describes them
    */
   unknown: { createdAt: number; tag: string | null; compatible: boolean }[];
-  /** Migrations of this build older than the newest applied one, yet never applied (drizzle would skip them for good) */
+  /** Migrations of this build from 0.3.1 on older than the newest applied one, yet never applied (drizzle would skip them for good) */
   skipped: string[];
   /** Migrations from 0.3.1 on applied from a file other than this build's (a migration edited after it shipped) */
   changed: string[];
@@ -121,7 +121,8 @@ export async function schemaState(query: RawQuery, migrations: readonly Migratio
   const ahead = described.filter((a) => a.createdAt > newest);
   const unknown = described.filter((a) => a.createdAt <= newest);
   const byWhen = new Map(applied.map((a) => [a.createdAt, a.hash]));
-  const skipped = migrations.filter((m) => m.when <= head && !byWhen.has(m.when)).map((m) => m.tag);
+  // From the registry's migration on, as hashes: older journal entries had their when changed after they shipped.
+  const skipped = migrations.filter((m) => m.when > baseline && m.when <= head && !byWhen.has(m.when)).map((m) => m.tag);
   const changed = migrations.filter((m) => m.when > baseline && byWhen.has(m.when) && byWhen.get(m.when) !== m.hash).map((m) => m.tag);
   const pending = classifyAll(migrations, manifest).filter((m) => m.when > head);
   return { head, ahead, unknown, skipped, changed, pending };

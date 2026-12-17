@@ -177,9 +177,9 @@ export class BackupError extends Error {
  * The last statement of a restore, on one line: refuses a backup this build can't start on, as a
  * start on it would (migrationGuard.ts). Migrations from 0.3.1 on that this build doesn't know (a
  * newer version's, or a canary's that never shipped) only when the registry calls them compatible;
- * a dump from before the registry may have none. None of this build's migrations older than the
- * backup's newest may be missing (drizzle would never apply it), and those from 0.3.1 on must be
- * this build's files (same hash as drizzle stored).
+ * a dump from before the registry may have none. From 0.3.1 on, none of this build's migrations
+ * older than the backup's newest may be missing (drizzle would never apply it), and each must be
+ * this build's file (same hash as drizzle stored).
  */
 export function newerBackupRefused(migrations: readonly MigrationFile[]): string {
   const newest = migrations.at(-1)?.when ?? 0;
@@ -197,7 +197,7 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
     "ELSE SELECT count(*) INTO ahead FROM drizzle.__drizzle_migrations m WHERE " + foreign + " AND NOT EXISTS " +
     "(SELECT 1 FROM public.migration_compat c WHERE c.created_at = m.created_at AND c.hash = m.hash AND c.compatible); END IF; " +
     changed +
-    "SELECT count(*) INTO skipped FROM unnest(ARRAY[" + whens + "]) AS f(created_at) WHERE f.created_at <= (SELECT coalesce(max(created_at), 0) FROM drizzle.__drizzle_migrations) " +
+    "SELECT count(*) INTO skipped FROM unnest(ARRAY[" + ours.map((o) => o.slice(1, o.indexOf(","))).concat(["0::bigint"]).join(", ") + "]) AS f(created_at) WHERE f.created_at > 0 AND f.created_at <= (SELECT coalesce(max(created_at), 0) FROM drizzle.__drizzle_migrations) " +
     "AND NOT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations m WHERE m.created_at = f.created_at); " +
     "IF ahead > 0 THEN RAISE EXCEPTION 'This backup comes from a newer inkledger: restore it there, or one taken with this version.'; END IF; " +
     "IF changed > 0 THEN RAISE EXCEPTION 'This backup''s migrations differ from this version''s: restore it on the version that took it.'; END IF; " +

@@ -364,11 +364,15 @@ describe("a backup ahead of this build", () => {
     await expect(check(known)).resolves.toBeDefined();
     await client.query("UPDATE drizzle.__drizzle_migrations SET hash = 'edited' WHERE created_at = $1", [ahead]);
     await expect(check(known)).rejects.toThrow(/differ from this version/);
-    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ahead]);
-    await expect(check()).resolves.toBeDefined();
     // A migration of this build older than the backup's newest, missing: drizzle would never apply it.
-    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ms.at(-2)!.when]);
-    await expect(check()).rejects.toThrow(/lacks migrations older than its newest/);
+    await client.query("UPDATE drizzle.__drizzle_migrations SET hash = 'h' WHERE created_at = $1", [ahead]);
+    const skipping = [...ms, { tag: "9989_before", when: ahead - 500, sql: "", hash: "b" }, { tag: "9990_next", when: ahead, sql: "", hash: "h" }];
+    await expect(check(skipping)).rejects.toThrow(/lacks migrations older than its newest/);
+    await client.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('b', $1)", [ahead - 500]);
+    await expect(check(skipping)).resolves.toBeDefined();
+    // Before the registry's migration a when may have changed after it shipped: never counted as missing.
+    await client.query("DELETE FROM drizzle.__drizzle_migrations WHERE created_at = $1", [ms[5].when]);
+    await expect(check(skipping)).resolves.toBeDefined();
     await client.close();
   });
 

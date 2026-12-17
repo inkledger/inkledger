@@ -175,11 +175,16 @@ describe("compatible migrations across versions", () => {
     await expect(guardMigrations(query, next, dev)).rejects.toThrow(/differ from this build's files: 9990_next/);
   });
 
-  it("a migration older than the newest applied one, never applied, refuses the start (drizzle would skip it for good)", async () => {
+  it("a migration from 0.3.1 on older than the newest applied one, never applied, refuses the start (drizzle would skip it for good)", async () => {
     const { query, up } = await fresh();
-    await up();
-    await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal.at(-2)!.when]);
-    await expect(guardMigrations(query, journal, dev)).rejects.toThrow(new RegExp("never applied: " + journal.at(-2)!.tag));
+    const dir = nextVersion('CREATE TABLE "first" ("id" integer)', 'CREATE TABLE "second" ("id" integer)');
+    await up(dir);
+    const next = readMigrations(dir);
+    await query("delete from drizzle.__drizzle_migrations where created_at = $1", [next.at(-2)!.when]);
+    await expect(guardMigrations(query, next, dev)).rejects.toThrow(/never applied: 9990_next/);
+    // Older journal entries had their when changed after they shipped: a gap there is no refusal.
+    await query("delete from drizzle.__drizzle_migrations where created_at = $1", [journal[5].when]);
+    await expect(guardMigrations(query, next, dev)).rejects.toThrow(/never applied: 9990_next\. /);
   });
 
   it("a migration from 0.3.1 on that this build doesn't know (a canary's that never shipped): compatible is warned about, anything else refused", async () => {
