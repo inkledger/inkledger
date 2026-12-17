@@ -1,0 +1,15 @@
+{
+  // inkledger in GitHub Codespaces: the demo image (fictional data, never writes to a tracker)
+  // beside its own throwaway Postgres. Open the forwarded port 47823 and sign in as alex.
+  "name": "inkledger demo",
+  "dockerComposeFile": "compose.yml",
+  "service": "workspace",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "runServices": ["workspace", "app", "db"],
+  "forwardPorts": ["app:47823"],
+  "portsAttributes": {
+    "app:47823": { "label": "inkledger", "onAutoForward": "openBrowser" }
+  },
+  "postAttachCommand": "echo 'inkledger demo: open the forwarded port 47823 and sign in as alex / inkledger-demo (fictional data).'",
+  "hostRequirements": { "cpus": 2, "memory": "4gb" }
+}

@@ -7,7 +7,7 @@ import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
   // Build outputs (the native shell's Rust and Android builds write JS there too), and the local-only studio
-  globalIgnores(['dist', 'coverage', 'drizzle', 'drizzle.config.ts', 'src-tauri/target', 'src-tauri/gen', '.claude', 'studio']),
+  globalIgnores(['dist', 'coverage', 'drizzle', 'drizzle.config.ts', 'src-tauri/target', 'src-tauri/gen', '.claude', 'studio', 'dist-pages', 'site/.gen']),
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -32,6 +32,11 @@ export default defineConfig([
       // tRPC procedures and mocks are async by contract, awaiting or not.
       '@typescript-eslint/require-await': 'off',
     },
+  },
+  {
+    // The public site's pages are rendered once to static HTML: no fast refresh to keep.
+    files: ['site/**/*.tsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
   },
   {
     // Tests poke at untyped mock bodies and JSON on purpose.

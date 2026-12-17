@@ -39,6 +39,8 @@ function markRunning(surfaceId: string, delta: 1 | -1): void {
 }
 
 export function startFlowCollection(options: FlowCollectionOptions): (stop?: { optedOut?: boolean }) => void {
+  // The static demo has no server to tell.
+  if (import.meta.env.VITE_DEMO) return () => undefined;
   const { scope, descriptor, clientInstanceId, presentationEpoch, activationId, send, early = [] } = options;
   let queue: FlowEvent[] = [];
   let sequence = 0;

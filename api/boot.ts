@@ -11,6 +11,7 @@ import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 import { appRouter } from "./router";
 import { createContext } from "./context";
 import { env } from "./lib/env";
+import { requestHost } from "./lib/requestHost";
 import { closeDb, initDb, pingDb } from "./queries/connection";
 import { registerAttachmentRoutes, UPLOAD_MAX_BYTES } from "./attachments";
 import { registerIdeaFileRoutes } from "./ideaFiles";
@@ -185,7 +186,8 @@ app.use("/api/*", async (c, next) => {
   // Queries too (some write): a browser without Sec-Fetch-Site still says Origin.
   if ((c.req.method !== "GET" && c.req.method !== "HEAD") || c.req.path.startsWith("/api/trpc/")) {
     const origin = c.req.header("origin");
-    const host = c.req.header("host");
+    // Behind a proxy that rewrites Host (Codespaces), the host the browser addressed (TRUST_FORWARDED_HOST).
+    const host = requestHost((name) => c.req.header(name), env.trustForwardedHost);
     if (origin && host) {
       // "null" (sandboxed/opaque origins) and garbage fail to parse: refuse.
       let originHost: string | null;

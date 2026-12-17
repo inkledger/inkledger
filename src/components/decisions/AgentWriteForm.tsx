@@ -5,7 +5,7 @@ import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
-import { formatDate, hhmm } from "@contracts/time";
+import { formatDate, formatDuration, hhmm } from "@contracts/time";
 import { conflictMessage, type Occupied } from "@contracts/placement";
 import { useBlockPlacement } from "@/hooks/useBlockPlacement";
 import { agentWriteTitle, createClassification, str, type AgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
@@ -46,7 +46,15 @@ export function AgentWriteForm({
         title: agentWriteTitle(d),
         description: (
           <>
-            {a.isWorklog ? t("ui.agentWrite.worklogAsked", { agent }) : t("ui.agentWrite.asked", { agent })}
+            {a.isWorklog
+              ? t("ui.agentWrite.worklogAsked", { agent })
+              : a.isTimerStart
+                ? t("ui.agentWrite.timerStartAsked", { agent, time: hhmm(a.askedAt) })
+                : a.isTimerStop
+                  ? p.auto === true
+                    ? t("ui.agentWrite.timerAutoStopAsked", { time: hhmm(a.askedAt) })
+                    : t("ui.agentWrite.timerStopAsked", { agent, time: hhmm(a.askedAt) })
+                  : t("ui.agentWrite.asked", { agent })}
             {!a.isCreate && title && <span className="mt-1 block truncate text-foreground">{title}</span>}
           </>
         ),
@@ -71,7 +79,8 @@ export function AgentWriteForm({
         </div>
       )}
       {a.isWorklog && <WorklogFields d={d} a={a} size={size} />}
-      {!a.isComment && !a.isCreate && !a.isWorklog && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
+      {(a.isTimerStart || a.isTimerStop) && <TimerFields d={d} a={a} size={size} />}
+      {!a.isComment && !a.isCreate && !a.isWorklog && !a.isTimerStart && !a.isTimerStop && <p className={cn(size === "sm" ? "text-body-sm" : "text-body", "[overflow-wrap:anywhere]")}>{t("ui.agentWrite.move", { status: str(p.toStatus), transition: str(p.transitionName) })}</p>}
       {a.hasText && (
         <div className="grid gap-1.5">
           <label htmlFor={`agent-write-${d.id}`} className="text-body-sm text-muted-foreground">
@@ -80,7 +89,9 @@ export function AgentWriteForm({
           <Textarea id={`agent-write-${d.id}`} value={a.text} onChange={e => a.setText(e.target.value)} disabled={a.busy} rows={a.isWorklog ? Math.min(rows, 4) : rows} className="text-body-sm" />
         </div>
       )}
-      <p className="text-body-sm text-muted-foreground">{a.isWorklog ? t("ui.agentWrite.worklogEveryone") : t("ui.agentWrite.everyone")}</p>
+      <p className="text-body-sm text-muted-foreground">
+        {a.isWorklog ? t("ui.agentWrite.worklogEveryone") : a.isTimerStart || a.isTimerStop ? t("ui.agentWrite.timerYours") : t("ui.agentWrite.everyone")}
+      </p>
       {a.failed && (
         <p role="alert" className="text-body-sm text-destructive [overflow-wrap:anywhere]">
           {a.failed}
@@ -92,11 +103,26 @@ export function AgentWriteForm({
             {t("ui.agentWrite.later")}
           </Button>
           <Button variant="outline" size={size} onClick={a.reject} disabled={a.busy}>
-            {t("ui.agentWrite.reject")}
+            {a.isTimerStop && a.own && !a.own.byAgent ? t("ui.agentWrite.timerKeepRunning") : t("ui.agentWrite.reject")}
           </Button>
-          <Button size={size} onClick={a.approve} disabled={a.busy || (a.isWorklog ? !a.time : a.isCreate ? !a.title.trim() : a.hasText && !a.text.trim())}>
-            {a.isWorklog ? t("ui.agentWrite.logIt") : a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
-          </Button>
+          {a.isTimerStart && a.running.length > 0 ? (
+            <>
+              <Button variant="outline" size={size} onClick={() => a.approveTimer("alongside")} disabled={a.busy || !a.timersReady || a.parallelBlocked}>
+                {t("ui.agentWrite.timerParallel")}
+              </Button>
+              <Button size={size} onClick={() => a.approveTimer("switch")} disabled={a.busy || !a.timersReady}>
+                {t("ui.agentWrite.timerSwitch")}
+              </Button>
+            </>
+          ) : a.isTimerStart || a.isTimerStop ? (
+            <Button size={size} onClick={() => a.approveTimer()} disabled={a.busy || !a.timersReady || a.timerBadClock}>
+              {a.isTimerStart ? t("ui.agentWrite.timerStart") : t("ui.agentWrite.timerStop")}
+            </Button>
+          ) : (
+            <Button size={size} onClick={a.approve} disabled={a.busy || (a.isWorklog ? !a.time : a.isCreate ? !a.title.trim() : a.hasText && !a.text.trim())}>
+              {a.isWorklog ? t("ui.agentWrite.logIt") : a.isCreate ? t("ui.agentWrite.createIt") : a.isComment ? t("ui.agentWrite.publish") : t("ui.agentWrite.moveIt")}
+            </Button>
+          )}
         </>
       )}
     </>
@@ -149,6 +175,42 @@ function WorklogFields({ d, a, size }: { d: AgentWriteView; a: AgentWriteAnswer;
           {t("ui.agentWrite.worklogOverlap", { message: overlap })}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * A coding agent's timer to start or stop: from when it starts (proposed: when the work began, earlier
+ * today) or where it ends (when it was asked), editable; for a start, the timers running now, among
+ * which the user chooses Switch or Parallel (then it starts now: that time would count twice).
+ */
+function TimerFields({ d, a, size }: { d: AgentWriteView; a: AgentWriteAnswer; size: "default" | "sm" }) {
+  const text = size === "sm" ? "text-body-sm" : "text-body";
+  const note = str(d.payload.note);
+  return (
+    <div className="grid gap-2">
+      {a.isTimerStart && a.running.length > 0 ? (
+        <div className={cn(text, "grid gap-0.5")}>
+          <p>{t("ui.agentWrite.timerRunning", { keys: a.running.map(x => x.issueKey).join(", ") })}</p>
+          <p className="text-body-sm text-muted-foreground">{a.parallelBlocked ? t("ui.agentWrite.timerParallelBlocked") : t("ui.agentWrite.timerNowOnly")}</p>
+        </div>
+      ) : (
+        <div className="grid max-w-[12rem] gap-1.5">
+          <Label htmlFor={`agent-write-clock-${d.id}`}>{a.isTimerStart ? t("ui.agentWrite.timerFrom") : t("ui.agentWrite.timerEnd")}</Label>
+          <Input
+            id={`agent-write-clock-${d.id}`}
+            type="time"
+            value={a.timerClock}
+            onChange={e => a.setTimerClock(e.target.value)}
+            disabled={a.busy}
+            aria-invalid={a.timerBadClock || undefined}
+          />
+          {a.isTimerStart && !a.timerClock && <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.timerFromNow")}</p>}
+        </div>
+      )}
+      {a.isTimerStop && a.own && !a.own.byAgent && <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.timerUsersOwn")}</p>}
+      {a.isTimerStop && a.own && <p className="text-body-sm text-muted-foreground tabular">{t("ui.agentWrite.timerRanFor", { duration: formatDuration(a.own.elapsedSeconds) })}</p>}
+      {a.isTimerStart && note && <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">{t("ui.agentWrite.timerNote", { note })}</p>}
     </div>
   );
 }

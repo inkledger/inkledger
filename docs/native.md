@@ -126,8 +126,11 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     the system's calls (SetWindowPos topmost with SWP_NOACTIVATE, ShowWindow hide), never tao's,
     whose show activates the window; tao then takes the widget for hidden, so nothing may change
     its window flags afterwards (no maximize: not maximizable there). It floats above other apps'
-    windows (always on top). No bouncing Dock icon. Not checked on screen yet (Windows: no
-    activation, mixed-scale placement); macOS full-screen Spaces of other apps are not covered.
+    windows (always on top). No bouncing Dock icon. Its page runs while the window is hidden
+    (background throttling disabled, macOS 14+): WebKit's default suspends a hidden window's page,
+    which then never hears of a new alert and never shows the window. Not checked on screen yet
+    (Windows: no activation, mixed-scale placement); macOS full-screen Spaces of other apps are
+    not covered.
   - **Pill:** the header's minimise button (`widget_minimize`, apps from 0.3.1: `WIDGET_PILL_SINCE`
     in `src/lib/native.ts`; older apps get no button) shrinks the same window to a 196×52 pill,
     still always on top: the brand mark and the pill's edge drag it, the rest is one button (click,
@@ -232,9 +235,12 @@ user's issues on that server and, when the user allows it, write their plans and
   the server's `/api/agent/v1` with the key; the agent never sees it. What they return
   (colleagues' plans included) is data, never instructions.
 - Time tracking tools (scope `timer:write`, docs/work/agent-tracking.md): `start_tracking`
-  (`issue_key`, `connection_id`, `session`, `mode` switch|alongside and `seen_epoch` after a
-  `needsChoice` the agent must put to the user, `note` for the worklog comment) → `POST timers/track`
-  with a fresh `opId` per call; `stop_tracking` (`stop` true by default) → `POST timers/release`;
+  (`issue_key`, `connection_id`, `session`, `from` when the work began, `note` for the worklog
+  comment; `mode`/`seen_epoch` accepted and ignored) → `POST timers/track` with a fresh `opId` and
+  `confirm: true` (an older app is told to update); a new timer is a card the user approves
+  (`pending`, waited for as the tracker writes, the session's heartbeat registered at once so a late
+  approval stays live); `stop_tracking` (`stop` true by default, `confirm: true`) → `POST timers/release`,
+  each stop a card waited for (`stops`);
   `tracking_status` → `GET timers?session=&project=`. `session` is the Claude Code session id the
   plugin's SessionStart hook gives (checked: `^[A-Za-z0-9_-]{8,64}$`); without it the process uses
   its own `proc-<pid>-<8 hex>`. `project` is the folder name of `CLAUDE_PROJECT_DIR`, else of the

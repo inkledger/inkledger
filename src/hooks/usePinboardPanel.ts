@@ -4,6 +4,7 @@ import { deviceSetting } from "@/lib/storage";
 import { pinboardFloat, pinboardFloatFocus, pinboardSheet } from "@/lib/flag";
 import { trpc } from "@/lib/trpc";
 import { createStore } from "@/lib/store";
+import { appPath } from "@/lib/appPath";
 
 export type PinboardPanel = "closed" | "open" | "wide";
 const panel = deviceSetting<PinboardPanel>("ikl-pinboard-panel", raw => (raw === "open" || raw === "wide" ? raw : "closed"));
@@ -88,7 +89,7 @@ export function usePinboardTarget(pathname: string, panelFirst = false): Pinboar
 }
 
 /** Sidebar button, "p", palette, toasts: show or hide the pinboard where it lives (pinboardTarget). */
-export function togglePinboard(pathname = window.location.pathname, panelFirst = false) {
+export function togglePinboard(pathname = appPath(), panelFirst = false) {
   switch (pinboardTarget(pathname, isWide(), surfaces.get(), panelFirst)) {
     case "panel":
       pinboardPanel.set(panel.get() === "closed" ? "open" : "closed");
@@ -111,10 +112,10 @@ export function togglePinboard(pathname = window.location.pathname, panelFirst =
 }
 
 /** Whether "Open" after a pin has somewhere to open the pinboard (not where it already is, not when every place is off). */
-export const canShowPinboard = (pathname = window.location.pathname) => pinboardTarget(pathname, isWide(), surfaces.get()) !== null;
+export const canShowPinboard = (pathname = appPath()) => pinboardTarget(pathname, isWide(), surfaces.get()) !== null;
 
 /** Show the pinboard where it lives (opening, never closing it): after a pin, "Open". */
-export function showPinboard(pathname = window.location.pathname) {
+export function showPinboard(pathname = appPath()) {
   const target = pinboardTarget(pathname, isWide(), surfaces.get());
   if (target === "panel") pinboardPanel.set(panel.get() === "closed" ? "open" : panel.get());
   else if (target === "sheet") pinboardSheet.set(true);

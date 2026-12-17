@@ -45,7 +45,8 @@ export function ProjectAvatar({
   const [seen, setSeen] = useState(() => ({ id, loaded: false, failed: missing.has(id) }));
   const { loaded, failed } = seen.id === id ? seen : { loaded: false, failed: missing.has(id) };
   const src =
-    icon && !failed && PROJECT_KEY.test(project)
+    // The static demo has no tracker to ask: its avatars are the coloured initials.
+    icon && !failed && PROJECT_KEY.test(project) && !import.meta.env.VITE_DEMO
       ? `/api/projects/${project}/avatar${connectionId ? `?c=${connectionId}` : ""}`
       : null;
   return (

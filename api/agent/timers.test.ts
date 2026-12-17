@@ -1,5 +1,6 @@
-// A coding agent's timers through the agent API (docs/work/agent-tracking.md): starting, the
-// Switch/Parallel choice, the user's own actions on them, quiet sessions and auto-stop.
+// A coding agent's timers through the agent API (docs/work/agent-tracking.md): starting and stopping
+// confirmed by the user on a card (Switch/Parallel chosen there), the user's own actions on them,
+// quiet sessions and auto-stop.
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { jiraSignIn } from "../testing/signIn";
 
@@ -63,7 +64,33 @@ const body = async <T>(res: Response) => (await res.json()) as T;
 
 const post = (path: string, key: string, payload: unknown) =>
   app.request(`http://localhost/api/agent/v1${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(payload) });
-type Track = { status: string; epoch: number; running?: { issueKey: string }[]; parallelAllowed?: boolean; timer?: { issueKey: string; state: string; owner: string } | null };
+type Track = { status: string; epoch: number; requestId?: string; timer?: { issueKey: string; state: string; owner: string } | null };
+type Status = { requestId: string; status: string; write: string; issueKey: string; result?: Record<string, unknown>; error?: string };
+
+/** The epoch of what a card shows: the highest of the user's timers. */
+const epochOf = async (caller: Caller) => Math.max(0, ...(await caller.timers.list()).map((t) => t.epoch));
+const decisionOf = async (caller: Caller, id: string) => {
+  const d = (await caller.decisions.list()).find((x) => x.id === id);
+  if (!d) throw new Error(`no decision ${id}`);
+  return d;
+};
+/** A timer's start approved on its card, as the user chose it (from now, beside what runs, unless said). */
+const approveStart = async (caller: Caller, id: string, timer: { from?: string | null; mode?: "switch" | "alongside"; seenEpoch?: number } = {}) => {
+  const d = await decisionOf(caller, id);
+  return caller.decisions.approveAgentWrite({ id, revision: d.revision, timer: { from: null, seenEpoch: await epochOf(caller), ...timer } });
+};
+const approveStop = async (caller: Caller, id: string, end?: string) => {
+  const d = await decisionOf(caller, id);
+  return caller.decisions.approveAgentWrite({ id, revision: d.revision, ...(end ? { stop: { end } } : {}) });
+};
+/** The open timer-stop card of an issue, if any. */
+const stopAsked = async (userId: number, issueKey: string) =>
+  (
+    await q<{ id: string; payload: string }>("SELECT id, payload FROM decisions WHERE user_id = ? AND kind = 'agent-write' AND state = 'open'", userId)
+  ).find((d) => {
+    const p = JSON.parse(d.payload) as { write: string; issueKey: string };
+    return p.write === "timer-stop" && p.issueKey === issueKey;
+  })?.id;
 const S1 = "session-one-0001";
 const S2 = "session-two-0002";
 
@@ -73,9 +100,16 @@ describe("a coding agent's timers", () => {
   let readKey = "";
   const timer = async (k: string) => (await ann.caller.timers.list()).find((t) => t.issueKey === k);
   const track = async (payload: Record<string, unknown>) => {
-    const res = await post("/timers/track", key, { project: "web", ...payload });
+    const res = await post("/timers/track", key, { project: "web", confirm: true, ...payload });
     expect(res.status).toBe(200);
     return body<Track>(res);
+  };
+  /** Asked and approved on the card (beside what runs, unless said): the start's own status. */
+  const tracked = async (issueKey: string, session: string, mode?: "switch" | "alongside") => {
+    const r = await track({ issueKey, session });
+    if (r.status !== "pending") return r;
+    const s = await approveStart(ann.caller, r.requestId ?? "", { mode });
+    return { status: String(s.result?.status ?? s.status) };
   };
 
   beforeAll(async () => {
@@ -94,9 +128,12 @@ describe("a coding agent's timers", () => {
     expect((await body<{ error: string }>(res)).error).toMatch(/Settings › Agent access › Link again, and allow tracking time/);
   });
 
-  it("starts with nothing else running, labelled as the session's, and the user's pages see it", async () => {
+  it("starts with nothing else running once the user approves it, labelled as the session's", async () => {
     const r = await track({ issueKey: "PRJ-1", session: S1 });
-    expect(r.status).toBe("started");
+    expect(r.status).toBe("pending");
+    expect(await timer("PRJ-1")).toBeUndefined();
+    const s = await approveStart(ann.caller, r.requestId ?? "");
+    expect(s).toMatchObject({ status: "done", write: "timer-start", result: { status: "started" } });
     const t = await timer("PRJ-1");
     expect(t?.state).toBe("running");
     expect(t?.byAgent).toEqual({ label: "Claude Code · web", live: true });
@@ -104,26 +141,25 @@ describe("a coding agent's timers", () => {
     expect(t?.heldElsewhere).toBe(false);
   });
 
-  it("asks Switch or Parallel while another timer runs, and asks again when what runs changed", async () => {
-    const ask = await track({ issueKey: "PRJ-2", session: S1 });
-    expect(ask.status).toBe("needsChoice");
-    expect(ask.running?.map((t) => t.issueKey)).toEqual(["PRJ-1"]);
-    expect((await timer("PRJ-2"))).toBeUndefined();
-    // The user started something meanwhile: the choice was made on another picture.
+  it("Switch or Parallel is chosen on the card, and chosen again when what runs changed", async () => {
+    const ask = await track({ issueKey: "PRJ-2", session: S1, mode: "alongside", seenEpoch: 1 });
+    // An older agent's choice is no answer: the user's is.
+    expect(ask.status).toBe("pending");
+    expect(await timer("PRJ-2")).toBeUndefined();
+    const seen = await epochOf(ann.caller);
+    // The user started something meanwhile: the card showed another picture.
     await ann.caller.timers.start({ issueKey: "PRJ-3", mode: "alongside" });
-    expect((await track({ issueKey: "PRJ-2", session: S1, mode: "alongside", seenEpoch: ask.epoch })).status).toBe("needsChoice");
-    const again = await track({ issueKey: "PRJ-2", session: S1 });
-    const ran = await track({ issueKey: "PRJ-2", session: S1, mode: "alongside", seenEpoch: again.epoch });
-    expect(ran.status).toBe("started");
+    await expect(approveStart(ann.caller, ask.requestId ?? "", { mode: "alongside", seenEpoch: seen })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await body<Status>(await get(`/issue/write/${ask.requestId}`, key))).status).toBe("pending");
+    const ran = await approveStart(ann.caller, ask.requestId ?? "", { mode: "alongside" });
+    expect(ran.result?.status).toBe("started");
     expect((await ann.caller.timers.list()).filter((t) => t.state === "running").map((t) => t.issueKey).sort()).toEqual(["PRJ-1", "PRJ-2", "PRJ-3"]);
   });
 
   it("switch pauses what runs and asks to log it, as the user's own switch", async () => {
     // They ran ten minutes (a switch away from less than a minute drops it, as the user's own).
     await q("UPDATE timers SET started_at = started_at - 600000 WHERE user_id = ? AND state = 'running'", ann.userId);
-    const ask = await track({ issueKey: "PRJ-4", session: S2 });
-    const r = await track({ issueKey: "PRJ-4", session: S2, mode: "switch", seenEpoch: ask.epoch });
-    expect(r.status).toBe("started");
+    expect((await tracked("PRJ-4", S2, "switch")).status).toBe("started");
     const list = await ann.caller.timers.list();
     expect(list.filter((t) => t.state === "running").map((t) => t.issueKey)).toEqual(["PRJ-4"]);
     const open = await q<{ kind: string }>("SELECT kind FROM decisions WHERE user_id = ? AND state = 'open'", ann.userId);
@@ -146,8 +182,7 @@ describe("a coding agent's timers", () => {
   });
 
   it("a quiet session's timer is orphaned; an active one following it takes it at its heartbeat", async () => {
-    const ask = await track({ issueKey: "PRJ-6", session: S1 });
-    expect((await track({ issueKey: "PRJ-6", session: S1, mode: "alongside", seenEpoch: ask.epoch })).status).toBe("started");
+    expect((await tracked("PRJ-6", S1)).status).toBe("started");
     const ask2 = await track({ issueKey: "PRJ-6", session: S2 });
     expect(ask2.status).toBe("following");
     // S1 goes quiet: its lease runs out (as 90 s without a heartbeat would).
@@ -159,7 +194,7 @@ describe("a coding agent's timers", () => {
     expect((await timer("PRJ-6"))?.byAgent?.live).toBe(true);
   });
 
-  it("stops by itself once the work is done: resolution with commits, closed, no comment waiting", async () => {
+  it("asks to stop once the work is done (resolution with commits, closed, no comment waiting), once", async () => {
     const { savePlan } = await import("../work/store");
     void savePlan;
     await ann.caller.work.savePlan({ issueKey: "PRJ-6", text: "# Plan\nFix it" });
@@ -173,8 +208,15 @@ describe("a coding agent's timers", () => {
     expect(res.status).toBe(200);
     expect((await timer("PRJ-6"))?.state).toBe("running");
     await q("UPDATE decisions SET state = 'resolved' WHERE user_id = ? AND kind = 'agent-write'", ann.userId);
-    const hb = await body<{ stopped: string[] }>(await post("/timers/heartbeat", key, { sessions: [S2] }));
-    expect(hb.stopped).toEqual(["PRJ-6"]);
+    const hb = await body<{ stopped: string[]; stopAsked: string[] }>(await post("/timers/heartbeat", key, { sessions: [S2] }));
+    expect(hb).toMatchObject({ stopped: [], stopAsked: ["PRJ-6"] });
+    // Asked, not stopped: it runs until the user approves.
+    expect((await timer("PRJ-6"))?.state).toBe("running");
+    const card = await stopAsked(ann.userId, "PRJ-6");
+    expect(card).toBeDefined();
+    // Asked once: the next heartbeat asks nothing more.
+    expect((await body<{ stopAsked: string[] }>(await post("/timers/heartbeat", key, { sessions: [S2] }))).stopAsked).toEqual([]);
+    expect((await approveStop(ann.caller, card ?? "")).result?.status).toBe("stopped");
     expect((await timer("PRJ-6"))?.state).toBe("paused");
     const asked = await q<{ n: number }>("SELECT count(*)::int AS n FROM decisions WHERE user_id = ? AND kind = 'timer-log' AND state = 'open' AND payload LIKE '%PRJ-6%'", ann.userId);
     expect(asked[0].n).toBe(1);
@@ -183,12 +225,12 @@ describe("a coding agent's timers", () => {
   it("the user's Play on an issue an agent runs leaves it the agent's", async () => {
     await q("DELETE FROM timers WHERE user_id = ?", ann.userId);
     await q("DELETE FROM agent_tracking WHERE user_id = ?", ann.userId);
-    expect((await track({ issueKey: "PRJ-1", session: S1 })).status).toBe("started");
+    expect((await tracked("PRJ-1", S1)).status).toBe("started");
     await ann.caller.timers.start({ issueKey: "PRJ-1" });
     expect((await timer("PRJ-1"))?.byAgent).toEqual({ label: "Claude Code · web", live: true });
   });
 
-  it("release lets go (orphaned, the user's), status lists it for a resumed session; release with stop asks Log time", async () => {
+  it("release lets go (orphaned, the user's), status lists it for a resumed session; a stop is asked, and Log time once approved", async () => {
     const r = await body<{ released: string[] }>(await post("/timers/release", key, { session: S1, issueKey: "PRJ-1" }));
     expect(r.released).toEqual(["PRJ-1"]);
     expect((await timer("PRJ-1"))?.orphaned).toBe(true);
@@ -197,12 +239,18 @@ describe("a coding agent's timers", () => {
     // A new session (after /clear) takes it back, no new run.
     expect((await track({ issueKey: "PRJ-1", session: "session-new-0003" })).status).toBe("running");
     expect((await timer("PRJ-1"))?.byAgent?.live).toBe(true);
-    const s = await body<{ stopped: string[] }>(await post("/timers/release", key, { session: "session-new-0003", stop: true }));
-    expect(s.stopped).toEqual(["PRJ-1"]);
+    // An older app's stop is refused: the user would never see it.
+    expect((await post("/timers/release", key, { session: "session-new-0003", stop: true })).status).toBe(400);
+    const s = await body<{ stopped: string[]; released: string[]; pending: { issueKey: string; requestId: string }[] }>(
+      await post("/timers/release", key, { session: "session-new-0003", stop: true, confirm: true }),
+    );
+    expect(s).toMatchObject({ stopped: [], released: [], pending: [{ issueKey: "PRJ-1" }] });
+    expect((await timer("PRJ-1"))?.state).toBe("running");
+    expect((await approveStop(ann.caller, s.pending[0].requestId)).result?.status).toBe("stopped");
     expect((await timer("PRJ-1"))?.state).toBe("paused");
   });
 
-  it("never stops the user's own timer, even when the work is done", async () => {
+  it("never stops the user's own timer by itself, even when the work is done", async () => {
     const { workDone } = await import("./timers");
     await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-5'", ann.userId);
     await ann.caller.work.savePlan({ issueKey: "PRJ-5", text: "# Plan\nx" });
@@ -223,14 +271,16 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
   const timer = async (k: string) => (await bob.caller.timers.list()).find((t) => t.issueKey === k);
   const rows = async () => (await q<{ issue_key: string; session_id: string }>("SELECT issue_key, session_id FROM agent_tracking WHERE user_id = ? ORDER BY issue_key, session_id", bob.userId)).map((r) => `${r.issue_key} ${r.session_id}`);
   const track = async (payload: Record<string, unknown>) => {
-    const res = await post("/timers/track", key, { project: "api", ...payload });
+    const res = await post("/timers/track", key, { project: "api", confirm: true, ...payload });
     expect(res.status).toBe(200);
     return body<Track>(res);
   };
-  /** Tracked beside whatever runs, as when the user chose Parallel. */
+  /** Tracked beside whatever runs, as when the user approved it with Parallel. */
   const tracked = async (issueKey: string, session: string) => {
     const r = await track({ issueKey, session });
-    return r.status === "needsChoice" ? track({ issueKey, session, mode: "alongside", seenEpoch: r.epoch }) : r;
+    if (r.status !== "pending") return r;
+    const s = await approveStart(bob.caller, r.requestId ?? "");
+    return { status: String(s.result?.status ?? s.status) };
   };
   const logAsked = async (k: string) =>
     (await q<{ payload: string }>("SELECT payload FROM decisions WHERE user_id = ? AND kind = 'timer-log' AND state = 'open'", bob.userId)).map((d) => JSON.parse(d.payload) as { issueKey: string; end: string; seconds: number }).find((p) => p.issueKey === k);
@@ -245,7 +295,7 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
   it("an agent's track never ends the user's TODO; the user's TODO without an issue pauses the agent's timer", async () => {
     const reading = await bob.caller.todos.add({ text: "read the RFC" });
     await bob.caller.todos.startWork({ id: reading.id });
-    expect((await track({ issueKey: "PRJ-21", session: A })).status).toBe("started");
+    expect((await tracked("PRJ-21", A)).status).toBe("started");
     // keepTodo: the user's own focus is not the agent's to end.
     expect(await bob.caller.todos.working()).toMatchObject({ todoId: reading.id, linked: false });
     // Ten minutes on it, so the switch asks to log it (less than a minute is dropped).
@@ -277,7 +327,7 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     expect(Math.abs((asked?.seconds ?? 0) - 60 * 60)).toBeLessThanOrEqual(60);
   });
 
-  it("the auto-stop of an orphaned agent timer asks to log all its time up to now, as the user's stop", async () => {
+  it("the auto-stop of an orphaned agent timer, approved, asks to log all its time up to when it was asked", async () => {
     expect((await tracked("PRJ-29", A)).status).toBe("started");
     const now = Date.now();
     // An hour running; the session went quiet 40 minutes ago (as a stale session id would): the lease ran out.
@@ -288,6 +338,9 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-29'", bob.userId);
     const res = await post("/work/resolution", key, { issueKey: "PRJ-29", commits: [{ hash: "abcdef2", repo: "api", date: "2026-12-16", subject: "fix" }] });
     expect(res.status).toBe(200);
+    expect((await timer("PRJ-29"))?.state).toBe("running");
+    const card = await stopAsked(bob.userId, "PRJ-29");
+    expect((await approveStop(bob.caller, card ?? "")).result?.status).toBe("stopped");
     expect((await timer("PRJ-29"))?.state).toBe("paused");
     const asked = await logAsked("PRJ-29");
     expect(Math.abs(new Date(asked?.end ?? 0).getTime() - Date.now())).toBeLessThan(60_000);
@@ -325,7 +378,7 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
 
     // Switched away from before a whole minute: dropped as a discard, its rows too.
     await q("UPDATE timers SET state = 'paused' WHERE user_id = ? AND state = 'running'", bob.userId);
-    expect((await track({ issueKey: "PRJ-27", session: A })).status).toBe("started");
+    expect((await tracked("PRJ-27", A)).status).toBe("started");
     await bob.caller.timers.start({ issueKey: "PRJ-28", mode: "switch" });
     expect((await timer("PRJ-27"))).toBeUndefined();
     expect((await rows()).filter((r) => r.startsWith("PRJ-27 "))).toEqual([]);
@@ -354,11 +407,10 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     await bob.caller.work.saveResolution({ issueKey: "PRJ-23", commits: [{ hash: "abcdef3", repo: "api", date: "2026-12-15", subject: "fix" }] });
     // Saved well before the tracking (never the same millisecond).
     await q("UPDATE issue_work SET updated_at = updated_at - 600000 WHERE author_id = ? AND issue_key = 'PRJ-23'", bob.userId);
-    const r = await track({ issueKey: "PRJ-23", session: A });
-    expect(r.status).toBe("started");
-    expect(r.timer?.state).toBe("running");
-    const hb = await body<{ stopped: string[] }>(await post("/timers/heartbeat", key, { sessions: [A] }));
-    expect(hb.stopped).toEqual([]);
+    expect((await tracked("PRJ-23", A)).status).toBe("started");
+    expect((await timer("PRJ-23"))?.state).toBe("running");
+    const hb = await body<{ stopped: string[]; stopAsked: string[] }>(await post("/timers/heartbeat", key, { sessions: [A] }));
+    expect(hb).toMatchObject({ stopped: [], stopAsked: [] });
     expect((await timer("PRJ-23"))?.state).toBe("running");
   });
 
@@ -379,5 +431,287 @@ describe("an agent's tracking follows the timer, and the user's focus stays the 
     warn.mockRestore();
     expect((await bob.caller.decisions.list()).find((x) => x.id === d!.id)?.state ?? "gone").not.toBe("open");
     await expect(bob.caller.decisions.approveAgentWrite({ id: d!.id, revision: d!.revision + 1 })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+});
+
+describe("an agent's timer starts and stops only once the user approves it on its card", () => {
+  let cid: Awaited<ReturnType<typeof signedIn>>;
+  let key = "";
+  const A = "session-cid-a001";
+  const B = "session-cid-b002";
+  const timer = async (k: string) => (await cid.caller.timers.list()).find((t) => t.issueKey === k);
+  const track = async (payload: Record<string, unknown>) => {
+    const res = await post("/timers/track", key, { project: "app", confirm: true, ...payload });
+    expect(res.status).toBe(200);
+    return body<Track>(res);
+  };
+  const statusOf = async (id: string) => body<Status>(await get(`/issue/write/${id}`, key));
+  const reset = async () => {
+    await q("DELETE FROM timers WHERE user_id = ?", cid.userId);
+    await q("DELETE FROM agent_tracking WHERE user_id = ?", cid.userId);
+    await q("DELETE FROM decisions WHERE user_id = ?", cid.userId);
+  };
+
+  beforeAll(async () => {
+    cid = await signedIn("cid@x.it");
+    for (const k of ["PRJ-41", "PRJ-42", "PRJ-43", "PRJ-44", "PRJ-45", "PRJ-46"]) await issue(cid.userId, cid.conn, k, { summary: `Work on ${k}` });
+    key = (await cid.caller.agentKeys.create({ label: "inkledger app · http://localhost:3002", scopes: ["read", "work:write", "timer:write"] })).key;
+  });
+
+  it("an older app (no confirm) is told to update, and nothing starts", async () => {
+    const res = await post("/timers/track", key, { project: "app", issueKey: "PRJ-41", session: A });
+    expect(res.status).toBe(400);
+    expect((await body<{ error: string }>(res)).error).toMatch(/Update the inkledger app/);
+    expect(await timer("PRJ-41")).toBeUndefined();
+  });
+
+  it("asks once per session: the same start asked again is the same card, with the issue and from when", async () => {
+    const from = new Date(Date.now() - 20 * 60_000);
+    const r = await track({ issueKey: "PRJ-41", session: A, from: from.toISOString(), note: "Fix the login" });
+    expect(r.status).toBe("pending");
+    expect((await track({ issueKey: "PRJ-41", session: A, from: new Date().toISOString() })).requestId).toBe(r.requestId);
+    const d = (await cid.caller.decisions.list()).filter((x) => x.kind === "agent-write");
+    expect(d).toHaveLength(1);
+    expect(d[0].payload).toMatchObject({ write: "timer-start", issueKey: "PRJ-41", from: from.toISOString(), note: "Fix the login", session: A, issueTitle: "Work on PRJ-41" });
+    expect(await timer("PRJ-41")).toBeUndefined();
+    // A moment the server can't read is refused at once.
+    expect((await post("/timers/track", key, { project: "app", confirm: true, issueKey: "PRJ-42", session: A, from: "yesterday" })).status).toBe(400);
+  });
+
+  it("approved with nothing else running, it counts from when the work began, with the note", async () => {
+    const r = await track({ issueKey: "PRJ-41", session: A });
+    const d = await decisionOf(cid.caller, r.requestId ?? "");
+    const from = String(d.payload.from);
+    const s = await approveStart(cid.caller, d.id, { from });
+    expect(s).toMatchObject({ status: "done", edited: false, result: { status: "started", from } });
+    const t = await timer("PRJ-41");
+    expect(t?.runningSince?.toISOString()).toBe(from);
+    expect(t?.note).toBe("Fix the login");
+    expect(t?.byAgent?.label).toBe("Claude Code · app");
+    // The session follows it: a heartbeat keeps it live.
+    expect((await body<{ timers: { issueKey: string }[] }>(await post("/timers/heartbeat", key, { sessions: [A] }))).timers.map((x) => x.issueKey)).toEqual(["PRJ-41"]);
+  });
+
+  it("a start from before another timer's pause is refused and stays open to choose again", async () => {
+    await reset();
+    // PRJ-43 ran until 10 minutes ago.
+    await cid.caller.timers.start({ issueKey: "PRJ-43" });
+    await q("UPDATE timers SET started_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", Date.now() - 40 * 60_000, cid.userId);
+    await cid.caller.timers.pause({ issueKey: "PRJ-43" });
+    await q("UPDATE timers SET paused_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", Date.now() - 10 * 60_000, cid.userId);
+    const r = await track({ issueKey: "PRJ-42", session: A, from: new Date(Date.now() - 30 * 60_000).toISOString() });
+    const d = await decisionOf(cid.caller, r.requestId ?? "");
+    await expect(approveStart(cid.caller, d.id, { from: String(d.payload.from) })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await statusOf(d.id)).status).toBe("pending");
+    expect(await timer("PRJ-42")).toBeUndefined();
+    // Chosen again from after the pause: it starts there.
+    const after = new Date(Date.now() - 5 * 60_000).toISOString();
+    expect((await approveStart(cid.caller, d.id, { from: after })).result).toMatchObject({ status: "started", from: after });
+  });
+
+  it("with another timer running it starts now: Switch pauses the other, a from is not taken", async () => {
+    await reset();
+    await cid.caller.timers.start({ issueKey: "PRJ-43" });
+    await q("UPDATE timers SET started_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", Date.now() - 600_000, cid.userId);
+    const r = await track({ issueKey: "PRJ-44", session: A, from: new Date(Date.now() - 30 * 60_000).toISOString() });
+    const d = await decisionOf(cid.caller, r.requestId ?? "");
+    const s = await approveStart(cid.caller, d.id, { from: String(d.payload.from), mode: "switch" });
+    expect(s.result?.status).toBe("started");
+    expect(Math.abs(new Date(String(s.result?.from)).getTime() - Date.now())).toBeLessThan(60_000);
+    expect((await timer("PRJ-43"))?.state).toBe("paused");
+    expect((await timer("PRJ-44"))?.state).toBe("running");
+  });
+
+  it("rejected, nothing starts and the agent reads rejected", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-45", session: A });
+    const d = await decisionOf(cid.caller, r.requestId ?? "");
+    await cid.caller.decisions.rejectAgentWrite({ id: d.id, revision: d.revision });
+    expect((await statusOf(d.id)).status).toBe("rejected");
+    expect(await timer("PRJ-45")).toBeUndefined();
+  });
+
+  it("the issue's timer started or paused by the user meanwhile: followed, never taken nor resumed", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-45", session: A });
+    await cid.caller.timers.start({ issueKey: "PRJ-45" });
+    expect((await approveStart(cid.caller, r.requestId ?? "")).result?.status).toBe("following");
+    expect((await timer("PRJ-45"))?.byAgent).toBeNull();
+    await reset();
+    const r2 = await track({ issueKey: "PRJ-46", session: A });
+    await cid.caller.timers.start({ issueKey: "PRJ-46" });
+    await cid.caller.timers.pause({ issueKey: "PRJ-46" });
+    expect((await approveStart(cid.caller, r2.requestId ?? "")).result?.status).toBe("paused");
+    expect((await timer("PRJ-46"))?.state).toBe("paused");
+  });
+
+  it("an orphaned agent timer is taken back without a card, beside another running, which runs on", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-41", session: A });
+    await approveStart(cid.caller, r.requestId ?? "");
+    await cid.caller.timers.start({ issueKey: "PRJ-43", mode: "alongside" });
+    // Session A went quiet: its lease ran out. A new session (after /clear) takes it back at once.
+    await q("UPDATE timers SET lease_until = ? WHERE user_id = ? AND issue_key = 'PRJ-41'", Date.now() - 1000, cid.userId);
+    expect((await track({ issueKey: "PRJ-41", session: B })).status).toBe("running");
+    expect((await timer("PRJ-41"))?.byAgent?.live).toBe(true);
+    expect((await timer("PRJ-43"))?.state).toBe("running");
+    expect((await cid.caller.decisions.list()).filter((d) => d.kind === "agent-write" && d.state === "open")).toHaveLength(0);
+  });
+
+  it("a stop runs on until approved, and ends when it was asked; a start still open is withdrawn", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-41", session: A });
+    await approveStart(cid.caller, r.requestId ?? "");
+    await q("UPDATE timers SET started_at = ? WHERE user_id = ? AND issue_key = 'PRJ-41'", Date.now() - 3_600_000, cid.userId);
+    const open = await track({ issueKey: "PRJ-42", session: A });
+    const s = await body<{ pending: { issueKey: string; requestId: string }[] }>(await post("/timers/release", key, { session: A, stop: true, confirm: true }));
+    expect(s.pending.map((p) => p.issueKey)).toEqual(["PRJ-41"]);
+    expect((await statusOf(open.requestId ?? "")).status).toBe("withdrawn");
+    expect((await timer("PRJ-41"))?.state).toBe("running");
+    // Approved 20 minutes after it was asked: the wait never counts.
+    const asked = Date.now() - 20 * 60_000;
+    await q("UPDATE decisions SET created_at = ? WHERE id = ?", asked, s.pending[0].requestId);
+    const done = await approveStop(cid.caller, s.pending[0].requestId);
+    expect(done.result?.status).toBe("stopped");
+    expect(Math.abs(new Date(String(done.result?.end)).getTime() - asked)).toBeLessThan(1000);
+    expect((await timer("PRJ-41"))?.state).toBe("paused");
+    expect(Math.abs((done.result?.seconds as number) - 40 * 60)).toBeLessThanOrEqual(60);
+  });
+
+  it("a stop whose key was revoked since is still the user's to approve", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-41", session: A });
+    await approveStart(cid.caller, r.requestId ?? "");
+    const s = await body<{ pending: { requestId: string }[] }>(await post("/timers/release", key, { session: A, stop: true, confirm: true }));
+    await q("UPDATE agent_keys SET revoked_at = ? WHERE user_id = ?", Date.now(), cid.userId);
+    try {
+      expect((await cid.caller.decisions.list()).find((d) => d.id === s.pending[0].requestId)?.state).toBe("open");
+      expect((await approveStop(cid.caller, s.pending[0].requestId)).result?.status).toBe("stopped");
+    } finally {
+      await q("UPDATE agent_keys SET revoked_at = NULL WHERE user_id = ?", cid.userId);
+    }
+  });
+
+  it("a session's stop rejected on a closed issue: the server never asks it again", async () => {
+    await reset();
+    const r = await track({ issueKey: "PRJ-46", session: A });
+    await approveStart(cid.caller, r.requestId ?? "");
+    await cid.caller.work.savePlan({ issueKey: "PRJ-46", text: "# Plan\nx" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-46'", cid.userId);
+    const s = await body<{ pending: { requestId: string }[] }>(await post("/timers/release", key, { session: A, stop: true, confirm: true }));
+    await cid.caller.work.saveResolution({ issueKey: "PRJ-46", commits: [{ hash: "abcdef9", repo: "app", date: "2026-12-16", subject: "fix" }] });
+    const d = await decisionOf(cid.caller, s.pending[0].requestId);
+    await cid.caller.decisions.rejectAgentWrite({ id: d.id, revision: d.revision });
+    expect((await timer("PRJ-46"))?.state).toBe("running");
+    expect((await body<{ stopAsked: string[] }>(await post("/timers/heartbeat", key, { sessions: [A] }))).stopAsked).toEqual([]);
+    expect(await stopAsked(cid.userId, "PRJ-46")).toBeUndefined();
+  });
+});
+
+describe("a session following the user's own timer: its stop is asked too, never left to run unnoticed", () => {
+  let dee: Awaited<ReturnType<typeof signedIn>>;
+  let key = "";
+  const A = "session-dee-a001";
+  const B = "session-dee-b002";
+  const timer = async (k: string) => (await dee.caller.timers.list()).find((t) => t.issueKey === k);
+  const rows = async (k: string) => (await q<{ session_id: string }>("SELECT session_id FROM agent_tracking WHERE user_id = ? AND issue_key = ? ORDER BY session_id", dee.userId, k)).map((r) => r.session_id);
+  const track = async (payload: Record<string, unknown>) => {
+    const res = await post("/timers/track", key, { project: "app", confirm: true, ...payload });
+    expect(res.status).toBe(200);
+    return body<Track & { noteSaved?: boolean }>(res);
+  };
+  const statusOf = async (id: string) => body<Status>(await get(`/issue/write/${id}`, key));
+  const reject = async (id: string) => {
+    const d = await decisionOf(dee.caller, id);
+    return dee.caller.decisions.rejectAgentWrite({ id, revision: d.revision });
+  };
+  /** The user's own timer on k, followed by session A, then the work done on it (resolution with commits, closed). */
+  const followedThenDone = async (k: string) => {
+    await dee.caller.timers.start({ issueKey: k, mode: "alongside" });
+    expect((await track({ issueKey: k, session: A })).status).toBe("following");
+    await dee.caller.work.savePlan({ issueKey: k, text: "# Plan\nFix it" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = ?", dee.userId, k);
+    expect((await post("/work/resolution", key, { issueKey: k, commits: [{ hash: "abcdef9", repo: "app", date: "2026-12-17", subject: "fix" }] })).status).toBe(200);
+    await post("/timers/heartbeat", key, { sessions: [A] });
+  };
+
+  beforeAll(async () => {
+    dee = await signedIn("dee@x.it");
+    for (const k of ["PRJ-61", "PRJ-62", "PRJ-63", "PRJ-64", "PRJ-65", "PRJ-66"]) await issue(dee.userId, dee.conn, k, { summary: `Work on ${k}` });
+    key = (await dee.caller.agentKeys.create({ label: "inkledger app · http://localhost:3004", scopes: ["read", "work:write", "timer:write"] })).key;
+  });
+
+  it("the work done, the user is asked to stop their own timer; Let it go keeps it running, unfollowed, asked once", async () => {
+    await followedThenDone("PRJ-61");
+    const card = await stopAsked(dee.userId, "PRJ-61");
+    expect(card).toBeDefined();
+    expect((await decisionOf(dee.caller, card ?? "")).payload).toMatchObject({ write: "timer-stop", issueKey: "PRJ-61", auto: true });
+    expect((await timer("PRJ-61"))?.state).toBe("running");
+    expect(await rows("PRJ-61")).toEqual([A]);
+    expect((await reject(card ?? "")).status).toBe("rejected");
+    expect((await timer("PRJ-61"))?.state).toBe("running");
+    expect((await timer("PRJ-61"))?.byAgent).toBeNull();
+    expect(await rows("PRJ-61")).toEqual([]);
+    // Never asked again for it.
+    await post("/timers/heartbeat", key, { sessions: [A] });
+    expect(await stopAsked(dee.userId, "PRJ-61")).toBeUndefined();
+  });
+
+  it("Stop approved on it ends the user's timer when it was asked, and asks to log its time", async () => {
+    await followedThenDone("PRJ-62");
+    const card = await stopAsked(dee.userId, "PRJ-62");
+    expect((await approveStop(dee.caller, card ?? "")).result).toMatchObject({ status: "stopped" });
+    expect((await timer("PRJ-62"))?.state).toBe("paused");
+    expect(await rows("PRJ-62")).toEqual([]);
+    const asked = await q<{ n: number }>("SELECT count(*)::int AS n FROM decisions WHERE user_id = ? AND kind = 'timer-log' AND state = 'open' AND payload LIKE '%PRJ-62%'", dee.userId);
+    expect(asked[0].n).toBe(1);
+  });
+
+  it("the user's timer paused when the work is done: nothing to ask, the session lets it go", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-63", mode: "alongside" });
+    expect((await track({ issueKey: "PRJ-63", session: A })).status).toBe("following");
+    await dee.caller.timers.pause({ issueKey: "PRJ-63" });
+    await dee.caller.work.savePlan({ issueKey: "PRJ-63", text: "# Plan\nx" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-63'", dee.userId);
+    await post("/work/resolution", key, { issueKey: "PRJ-63", commits: [{ hash: "abcdef8", repo: "app", date: "2026-12-17", subject: "fix" }] });
+    await post("/timers/heartbeat", key, { sessions: [A] });
+    expect(await stopAsked(dee.userId, "PRJ-63")).toBeUndefined();
+    expect(await rows("PRJ-63")).toEqual([]);
+  });
+
+  it("stop_tracking on the user's timer it follows asks too: rejected lets it go, approved stops it", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-64", mode: "alongside" });
+    expect((await track({ issueKey: "PRJ-64", session: A })).status).toBe("following");
+    const r = await body<{ released: string[]; pending: { issueKey: string; requestId: string }[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-64", stop: true, confirm: true }));
+    expect(r).toMatchObject({ released: [], pending: [{ issueKey: "PRJ-64" }] });
+    expect((await timer("PRJ-64"))?.state).toBe("running");
+    expect((await reject(r.pending[0].requestId)).status).toBe("rejected");
+    expect((await statusOf(r.pending[0].requestId)).status).toBe("rejected");
+    expect((await timer("PRJ-64"))?.state).toBe("running");
+    expect(await rows("PRJ-64")).toEqual([]);
+    // Followed again, stopped again: approved this time.
+    await track({ issueKey: "PRJ-64", session: A });
+    const again = await body<{ pending: { requestId: string }[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-64", stop: true, confirm: true }));
+    expect((await approveStop(dee.caller, again.pending[0].requestId)).result).toMatchObject({ status: "stopped" });
+    expect((await timer("PRJ-64"))?.state).toBe("paused");
+  });
+
+  it("another active session still following it: the stop only lets this one go, no card", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-65", mode: "alongside" });
+    await track({ issueKey: "PRJ-65", session: A });
+    await track({ issueKey: "PRJ-65", session: B });
+    const r = await body<{ released: string[]; pending: unknown[] }>(await post("/timers/release", key, { session: A, issueKey: "PRJ-65", stop: true, confirm: true }));
+    expect(r).toMatchObject({ released: ["PRJ-65"], pending: [] });
+    expect(await rows("PRJ-65")).toEqual([B]);
+    expect((await timer("PRJ-65"))?.state).toBe("running");
+  });
+
+  it("says whether its note became the timer's: only when the timer had none", async () => {
+    await dee.caller.timers.start({ issueKey: "PRJ-66", mode: "alongside" });
+    expect(await track({ issueKey: "PRJ-66", session: A, note: "Correggo il login" })).toMatchObject({ status: "following", noteSaved: true });
+    expect((await timer("PRJ-66"))?.note).toBe("Correggo il login");
+    expect(await track({ issueKey: "PRJ-66", session: B, note: "Altro" })).toMatchObject({ status: "following", noteSaved: false });
+    expect((await timer("PRJ-66"))?.note).toBe("Correggo il login");
+    expect((await track({ issueKey: "PRJ-66", session: B })).noteSaved).toBeUndefined();
   });
 });

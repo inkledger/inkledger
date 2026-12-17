@@ -1,0 +1,32 @@
+# The Codespaces demo (devcontainer.json): a workspace to look at the code, the published demo
+# image and a database that lives as long as the codespace. The secrets below are demo-only:
+# nothing here holds real data.
+services:
+  workspace:
+    image: mcr.microsoft.com/devcontainers/base:ubuntu
+    command: sleep infinity
+    volumes:
+      - ../..:/workspaces:cached
+
+  app:
+    image: ghcr.io/inkledger/inkledger-demo:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://inkledger:demo-only@db:5432/inkledger
+      SESSION_SECRET: demo-only-session-secret-not-for-real-use-0123456789abcdef
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: inkledger
+      POSTGRES_PASSWORD: demo-only
+      POSTGRES_DB: inkledger
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inkledger -d inkledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 20

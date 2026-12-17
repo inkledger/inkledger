@@ -129,12 +129,14 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     "kept": [
       "connectionId",
       "issueKey",
+      "requestId",
     ],
     "redacted": 17,
   },
   "agentTimers.release": {
     "kept": [
       "issueKey",
+      "pending",
       "stop",
       "stopped",
     ],
@@ -143,6 +145,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "agentTimers.track": {
     "kept": [
       "connectionId",
+      "from",
       "issueKey",
       "mode",
       "status",

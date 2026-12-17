@@ -405,6 +405,11 @@ export const server = {
     worklogLength: "Time to log lasts from 1 minute to 24 hours, and ends after it starts.",
     worklogFuture: "Only time already worked can be logged: this ends after now. Track what is still going on with start_tracking.",
   },
+  agentTimers: {
+    changed: "The timers running changed since this card showed them: check them again and choose.",
+    chooseOnCard: "Choose on the card from when the timer starts.",
+    updateApp: "This inkledger app is too old for this server: timers an agent starts or stops are now confirmed in the app. Update the inkledger app (and its Claude Code plugin), then ask again.",
+  },
   agent: {
     keyNotFound: "Agent key not found",
     badKey: "This agent key is not valid any more: link the server again in the inkledger app.",

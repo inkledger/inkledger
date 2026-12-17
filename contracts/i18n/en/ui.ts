@@ -781,4 +781,11 @@ export const ui = {
   moduleFocus: {
     badge: "{name} — module",
   },
+  /** The static demo on the project's site (src/demo). */
+  demo: {
+    notice: "Demo with fictional data: nothing leaves your browser.",
+    tryFull: "Try the full app",
+    reset: "Reset demo",
+    notInDemo: "Not available in the demo: try the full app in Codespaces.",
+  },
 } satisfies Tree;

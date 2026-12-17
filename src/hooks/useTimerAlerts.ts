@@ -5,6 +5,7 @@ import { formatDuration } from "@contracts/time";
 import { showBrowserNotification } from "@/lib/browserNotifications";
 import { t } from "@/i18n";
 import { issueId } from "@/lib/issues";
+import { appPath } from "@/lib/appPath";
 
 /** Browser notification text for a timer running past the threshold. */
 export function timerAlertText(
@@ -106,7 +107,7 @@ export function useTimerAlerts() {
   useEffect(() => {
     const quiet = quietAgentTimers(timers.data ?? [], agentLive.current);
     const s = settings.data;
-    if (!s || s.notifyEnabled !== 1 || quiet.length === 0 || !notifiesHere(window.location.pathname)) return;
+    if (!s || s.notifyEnabled !== 1 || quiet.length === 0 || !notifiesHere(appPath())) return;
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     for (const { timer, id } of quiet) {
       const { title, body } = agentQuietText(timer.issueKey, timer.byAgent?.label ?? "");
@@ -117,7 +118,7 @@ export function useTimerAlerts() {
 
   useEffect(() => {
     const s = settings.data;
-    if (!s || s.notifyEnabled !== 1 || s.timerAlertMinutes <= 0 || !notifiesHere(window.location.pathname)) return;
+    if (!s || s.notifyEnabled !== 1 || s.timerAlertMinutes <= 0 || !notifiesHere(appPath())) return;
     if (!("Notification" in window) || Notification.permission !== "granted")
       return;
 

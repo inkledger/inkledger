@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { appPath } from "@/lib/appPath";
 
 /**
  * Which page read each query (the path it was last read on), so a Retry after
@@ -7,7 +8,7 @@ import type { QueryClient } from "@tanstack/react-query";
  * the cache for the query (`build`), so a page that throws on its first draw,
  * before it ever watches what it read, counts too.
  */
-export function pageQueries(client: QueryClient, path: () => string = () => window.location.pathname) {
+export function pageQueries(client: QueryClient, path: () => string = () => appPath()) {
   const cache = client.getQueryCache();
   const readOn = new Map<string, string>();
   const build = cache.build.bind(cache);

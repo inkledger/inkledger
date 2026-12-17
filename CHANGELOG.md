@@ -8,6 +8,14 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 - The floating widget minimizes to a small always-on-top pill (the running timer and how many requests
   wait) from the button in its header; a click restores it, a new request brings it back by itself,
   and it stays a pill across restarts until you restore it.
+- A public website and an interactive demo on GitHub Pages: the app in your browser on fictional data,
+  with changes kept in the tab and nothing sent anywhere (`pnpm pages:build`, `.github/workflows/pages.yml`).
+- GitHub Codespaces: the demo image (`ghcr.io/inkledger/inkledger-demo`) with its own database, from the
+  repository's `.devcontainer`.
+- `install.sh`, attached to each release: Docker Compose with Postgres in one command, run again to update.
+- `TRUST_FORWARDED_HOST=1`: the same-origin check reads X-Forwarded-Host, for a proxy that rewrites
+  Host (off by default; on only in the demo image).
+- `seed-demo` CLI command: the fictional demo company on a brand-new server.
 
 ## 0.3.0 — 2026-12-15
 

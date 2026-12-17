@@ -125,6 +125,8 @@ export function shownGate(gates: UpdateGate[], seen: Record<BarKind, string | nu
 
 
 async function readVersion(): Promise<VersionInfo | null> {
+  // The static demo has no server: nothing to read, nothing gated.
+  if (import.meta.env.VITE_DEMO) return null;
   try {
     const res = await fetch("/api/version", { cache: "no-store", credentials: "same-origin" });
     if (!res.ok) return null;
