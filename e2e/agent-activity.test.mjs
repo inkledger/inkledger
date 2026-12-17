@@ -40,8 +40,18 @@ const agent = (page, base, path, body) => page.request.post(base + "/api/agent/v
 
 /** The session tracks DEMO-101 from 30 min ago (moved back in the db, as if started then) and sends its split. */
 async function measured(page, base, db) {
-  const track = await agent(page, base, "track", { issueKey: "DEMO-101", session: SESSION, project: "web", opId: "e2e-split-op-01" });
-  assert.equal((await track.json()).status, "started");
+  // An agent's timer starts once the user approves its card (here through the app's own API).
+  const track = await agent(page, base, "track", { issueKey: "DEMO-101", session: SESSION, project: "web", opId: "e2e-split-op-01", confirm: true });
+  const asked = await track.json();
+  assert.equal(asked.status, "pending");
+  const listed = await page.request.get(base + "/api/trpc/decisions.list");
+  const card = (await listed.json()).result.data.json.find(d => d.id === asked.requestId);
+  assert.ok(card, "the start card is among the open decisions");
+  const approved = await page.request.post(base + "/api/trpc/decisions.approveAgentWrite", {
+    data: { json: { id: card.id, revision: card.revision, timer: { from: null, seenEpoch: asked.epoch } } },
+  });
+  assert.equal(approved.status(), 200, await approved.text());
+  assert.equal((await db.q("SELECT count(*)::int AS n FROM timers WHERE issue_key = 'DEMO-101' AND state = 'running'"))[0].n, 1);
   const back = 30 * MIN;
   await db.q("UPDATE timers SET started_at = started_at - ?::bigint, created_at = created_at - ?::bigint WHERE issue_key = 'DEMO-101'", back, back);
   await db.q("UPDATE timer_runs SET started_at = started_at - ?::bigint WHERE issue_key = 'DEMO-101'", back);
