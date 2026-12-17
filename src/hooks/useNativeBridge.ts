@@ -1,5 +1,6 @@
 import { toastError } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router";
 import { trpc } from "@/lib/trpc";
 import { useTimers } from "@/hooks/useTimers";
 import { useStartTimer } from "@/hooks/useStartTimer";
@@ -133,6 +134,15 @@ export function useNativeBridge() {
   useEffect(() => {
     latest.current = { current, timers, start, pause, stop };
   });
+
+  // One of the app's pages asked from another window (the widget's "Open issue": show_window with a path).
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!native) return;
+    return onNativeEvent<string>("open-path", path => {
+      if (typeof path === "string" && path.startsWith("/") && !path.startsWith("//")) void navigate(path);
+    });
+  }, [native, navigate]);
 
   useEffect(() => {
     if (!native) return;

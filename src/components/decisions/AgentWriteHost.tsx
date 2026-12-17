@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { AgentWriteForm } from "./AgentWriteForm";
 import { useAgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
+import { announceCreated } from "./createdToast";
+import { createdIssueOf } from "./createdIssue";
 
 type View = AgentWriteView;
 
@@ -26,6 +28,29 @@ export function AgentWriteHost() {
   const waiting = pending.filter(d => later.has(d.id));
   // A request new to this page: told by the system too when the page is in the background.
   const known = useRef<Set<string> | null>(null);
+  // A new issue approved anywhere (another page, device, the widget) while this page is open: its toast
+  // here too (the same one, by its request's id, on the page that approved it), and the lists know it.
+  const utils = trpc.useUtils();
+  const created = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!list) return;
+    const made = list.flatMap(d => {
+      if (d.kind !== "agent-write" || d.payload.write !== "create" || d.state === "open" || d.state === "resolving" || d.resolution.choice !== "approved") return [];
+      const issue = createdIssueOf(d.resolution.result);
+      return issue ? [{ id: d.id, issue }] : [];
+    });
+    if (created.current === null) {
+      // Answered before this page opened: not news here.
+      created.current = new Set(made.map(m => m.id));
+      return;
+    }
+    const fresh = made.filter(m => !created.current?.has(m.id));
+    for (const m of fresh) {
+      created.current.add(m.id);
+      announceCreated(m.id, m.issue);
+    }
+    if (fresh.length) void Promise.all([utils.issues.invalidate(), utils.work.invalidate()]);
+  }, [list, utils]);
   useEffect(() => {
     if (!list) return;
     const ids = pending.map(d => d.id);

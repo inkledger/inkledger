@@ -26,6 +26,22 @@ export function hostAllowed(host: string, allowed: readonly string[]): boolean {
   return allowed.some(d => h === d || h.endsWith(`.${d}`));
 }
 
+/**
+ * The app's path to an issue: by its identity on its connection when known (it survives a key
+ * change), else by its key (the page resolves it, old keys included). The client's issuePath
+ * (src/lib/issues.ts) is this; the server uses it for the links it hands out (an agent's new issue).
+ */
+export function issueAppPath(issue: { key: string; connectionId?: number | null; remoteId?: string | null }): string {
+  // The key goes along: an issue not in the catalogue (a search hit) still opens live from its tracker.
+  if (issue.connectionId && issue.remoteId) {
+    const key = issue.key ? `?k=${encodeURIComponent(issue.key)}` : "";
+    return `/issues/${issue.connectionId}/${encodeURIComponent(issue.remoteId)}${key}`;
+  }
+  // Its connection known, its id not (a timer, a notification): the key on that connection.
+  const on = issue.connectionId ? `?c=${issue.connectionId}` : "";
+  return `/issues/${encodeURIComponent(issue.key)}${on}`;
+}
+
 /** Only these open from Jira text; anything else (javascript:, data:) stays text. */
 export function safeExternalUrl(raw: string): URL | null {
   try {

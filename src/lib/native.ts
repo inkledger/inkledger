@@ -152,8 +152,13 @@ export async function notifyNative(title: string, body?: string): Promise<void> 
   await invokeNative("notify", { title, body });
 }
 
-export async function showNativeWindow(): Promise<void> {
-  await invokeNative("show_window");
+/**
+ * Brings the app's main window forward, on one of its pages when `path` names one (the widget's "Open
+ * issue": the main page goes there on `open-path`). An app from before it ignores the path and only
+ * shows the window.
+ */
+export async function showNativeWindow(path?: string): Promise<void> {
+  await invokeNative("show_window", path ? { path } : undefined);
 }
 
 export type NativeInfo = {

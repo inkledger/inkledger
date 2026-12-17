@@ -5,6 +5,8 @@ import { t } from "@/i18n";
 import { toast } from "sonner";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../api/router";
+import { announceCreated } from "./createdToast";
+import { createdIssueOf } from "./createdIssue";
 
 /** A question of decisions.list; here one of kind "agent-write". */
 export type AgentWriteView = inferRouterOutputs<AppRouter>["decisions"]["list"][number];
@@ -21,13 +23,20 @@ export const str = (v: unknown, fallback = ""): string => (typeof v === "string"
 export function useAgentWriteAnswer(d: AgentWriteView) {
   const utils = trpc.useUtils();
   const done = () => void utils.decisions.list.invalidate();
+  // A new issue shows in the lists at once (the catalogue has it: api/routers/issues.ts createIn).
+  const listsChanged = () => void Promise.all([utils.issues.invalidate(), utils.work.invalidate()]);
   const approve = trpc.decisions.approveAgentWrite.useMutation({
     onSettled: done,
     onSuccess: s => {
       if (s.status === "failed") toast.error(t("ui.agentWrite.failed", { error: s.error ?? "" }));
       else if (s.status === "unknown") toast.warning(t("ui.agentWrite.unknown", { error: s.error ?? "" }));
       else if (typeof s.result?.commentError === "string") toast.warning(t("ui.agentWrite.commentFailed", { error: s.result.commentError }));
-      else if (s.write === "create" && s.status === "done") toast.success(t("ui.agentWrite.created", { key: s.issueKey }));
+      else if (s.write === "create" && s.status === "done") {
+        const made = createdIssueOf(s.result, s.issueKey);
+        if (made) announceCreated(s.requestId, made);
+        else toast.success(t("ui.agentWrite.created", { key: s.issueKey }));
+        listsChanged();
+      }
       else if (s.write === "worklog" && s.status === "done" && typeof s.result?.seconds === "number") toast.success(t("ui.agentWrite.logged", { duration: formatDuration(s.result.seconds), key: s.issueKey }));
       else if (s.write === "timer-start" && s.status === "done") toast.success(t(s.result?.status === "started" ? "ui.agentWrite.timerStarted" : s.result?.status === "paused" ? "ui.agentWrite.timerWasPaused" : "ui.agentWrite.timerFollowed", { key: s.issueKey }));
       else if (s.write === "timer-stop" && s.status === "done") toast.success(t(s.result?.status === "stopped" ? "ui.agentWrite.timerStopped" : "ui.agentWrite.timerLetGo", { key: s.issueKey }));

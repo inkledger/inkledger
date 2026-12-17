@@ -53,10 +53,13 @@ const toWindow = (command: () => Promise<void>) => {
 const seenAlerts = new Set<string>();
 const knownAlerts = new Set<string>();
 
-/** The app's window, brought forward (a browser tab: the app in its own tab). */
-const openApp = () => {
-  if (isNative()) void showNativeWindow().catch(() => undefined);
-  else window.open("/", "inkledger");
+/**
+ * The app's window, brought forward (a browser tab: the app in its own tab), on one of its pages when given
+ * (an issue the widget links to), else as it is.
+ */
+const openApp = (path?: string) => {
+  if (isNative()) void showNativeWindow(path).catch(() => undefined);
+  else window.open(path ?? "/", "inkledger");
 };
 
 /**
@@ -150,9 +153,12 @@ function Widget() {
   // An issue's link leads to the app's window: this one stays the widget.
   const keepHere = (e: MouseEvent<HTMLDivElement>) => {
     const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
-    if (!(a instanceof HTMLAnchorElement) || new URL(a.href).origin !== window.location.origin) return;
+    if (!(a instanceof HTMLAnchorElement)) return;
+    const url = new URL(a.href);
+    if (url.origin !== window.location.origin) return;
     e.preventDefault();
-    openApp();
+    // The page it names, in the app's window (an issue's link opens that issue there).
+    openApp(url.pathname === "/" ? undefined : url.pathname + url.search + url.hash);
   };
 
   // Minimised and restored by the user: the keyboard goes on to the control that takes the place of
@@ -207,7 +213,7 @@ function Widget() {
               {head.kind === "agent-write" ? (
                 <AgentWriteAlert d={head.decision} onLater={() => setMemory(m => putOff(m, head.id))} />
               ) : head.kind === "timer-log" ? (
-                <TimerLogAlert d={head.decision} onOpenApp={openApp} onAnswered={() => setMemory(m => answeredHere(m, head.id))} />
+                <TimerLogAlert d={head.decision} onOpenApp={() => openApp()} onAnswered={() => setMemory(m => answeredHere(m, head.id))} />
               ) : (
                 <QuietTimerAlert timer={head.timer} onKeep={() => setMemory(m => keepRunning(m, head.id))} />
               )}
@@ -252,7 +258,7 @@ function Note({ text, action = false }: { text: string; action?: boolean }): Rea
               <span role="status" className="sr-only">
                 {text}
               </span>
-              <Button variant="ghost" size="sm" className="min-w-0 flex-1 rounded-full pill-ends" title={text} onClick={openApp}>
+              <Button variant="ghost" size="sm" className="min-w-0 flex-1 rounded-full pill-ends" title={text} onClick={() => openApp()}>
                 <span className="truncate">{t("ui.widget.openApp")}</span>
               </Button>
             </>
@@ -276,7 +282,7 @@ function NoteFull({ text, action }: { text: string; action: boolean }): ReactNod
         {text}
       </p>
       {action && (
-        <Button size="sm" variant="outline" onClick={openApp}>
+        <Button size="sm" variant="outline" onClick={() => openApp()}>
           {t("ui.widget.openApp")}
         </Button>
       )}

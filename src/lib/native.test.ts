@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isExternalHref, isNative, nativeCommandOf, setWidgetEnabled, TRAY_TIMERS_SINCE, versionAtLeast, WIDGET_PILL_SINCE, WIDGET_SINCE, widgetAttention, widgetHide, widgetMinimize, widgetShow, widgetStatus } from "./native";
+import { isExternalHref, isNative, nativeCommandOf, setWidgetEnabled, showNativeWindow, TRAY_TIMERS_SINCE, versionAtLeast, WIDGET_PILL_SINCE, WIDGET_SINCE, widgetAttention, widgetHide, widgetMinimize, widgetShow, widgetStatus } from "./native";
 
 describe("native bridge", () => {
   it("is off in the browser", () => {
@@ -67,6 +67,9 @@ describe("the floating widget's commands", () => {
     await widgetShow();
     await widgetHide();
     await widgetMinimize(true);
+    // The main window forward, on one of its pages when given (the widget's "Open issue").
+    await showNativeWindow();
+    await showNativeWindow("/issues/3/10042?k=APP-7");
     expect(calls).toEqual([
       ["set_widget_enabled", { enabled: false }],
       ["widget_status", undefined],
@@ -74,6 +77,8 @@ describe("the floating widget's commands", () => {
       ["widget_show", undefined],
       ["widget_hide", undefined],
       ["widget_minimize", { minimized: true }],
+      ["show_window", undefined],
+      ["show_window", { path: "/issues/3/10042?k=APP-7" }],
     ]);
   });
 });

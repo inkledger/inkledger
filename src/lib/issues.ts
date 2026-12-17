@@ -1,6 +1,7 @@
 import { DAY_MS, startOfDay } from "@contracts/time";
 import { relativeFormat, t } from "@contracts/i18n";
 import { withoutControls } from "@contracts/analyze";
+import { issueAppPath } from "@contracts/links";
 
 /** Issue fields used by the helpers below (any issue list row fits). */
 type ActivityFields = {
@@ -146,14 +147,7 @@ export function issueId(i: { key?: string; issueKey?: string; connectionId?: num
  * included). The only place issue links are made (lint rule).
  */
 export function issuePath(issue: { key: string; connectionId?: number | null; remoteId?: string | null }): string {
-  // The key goes along: an issue not in the catalogue (a search hit) still opens live from its tracker.
-  if (issue.connectionId && issue.remoteId) {
-    const key = issue.key ? `?k=${encodeURIComponent(issue.key)}` : "";
-    return `/issues/${issue.connectionId}/${encodeURIComponent(issue.remoteId)}${key}`;
-  }
-  // Its connection known, its id not (a timer, a notification): the key on that connection.
-  const on = issue.connectionId ? `?c=${issue.connectionId}` : "";
-  return `/issues/${encodeURIComponent(issue.key)}${on}`;
+  return issueAppPath(issue);
 }
 
 /** What an issue link names: its identity on a connection, or its key (and connection when the link says). */

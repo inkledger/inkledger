@@ -171,6 +171,10 @@ describe("creating an issue through the agent API", () => {
     const done = await ivy.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision, title: "Export CSV degli ordini", text: "Colonne A, B e C" });
     expect(done.error).toBeUndefined();
     expect(done).toMatchObject({ status: "done", write: "create", issueKey: "NEW-77", result: { key: "NEW-77", url: `${SITE}/browse/NEW-77`, connectionId: ivy.conn }, edited: true });
+    // Both ways in: the tracker's page and the app's, by the issue's identity on its connection.
+    const remoteId = String(done.result?.remoteId ?? "");
+    expect(remoteId).toMatch(/\S/);
+    expect(done.result?.appPath).toBe(`/issues/${ivy.conn}/${encodeURIComponent(remoteId)}?k=NEW-77`);
     expect(posted).toHaveLength(1);
     expect(posted[0].fields).toMatchObject({ summary: "Export CSV degli ordini", issuetype: { id: "10001" }, project: { key: "NEW" }, assignee: { accountId: "acc-1" } });
     expect(JSON.stringify(posted[0].fields.description)).toContain("Colonne A, B e C");

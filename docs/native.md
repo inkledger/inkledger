@@ -150,7 +150,7 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     changes (resizable is only toggled on macOS); `remember_frame` tells the pill's frames from the
     full widget's by their size. Windows not checked on screen yet.
   - **Permissions:** `capabilities/widget.json` (window `widget` only, the same pages as
-    `remote.json`): events, dragging, `native_info`, `show_window` (open the app from an alert)
+    `remote.json`): events, dragging, `native_info`, `show_window` (open the app from an alert, on a page of its own when given a path: the main page goes there on `open-path`)
     and the widget's own commands; nothing else of the app. Saved servers outside that scope get
     it at runtime with `remote.json`'s grant. No global shortcut.
 - **Global shortcuts:** ⌥⇧T starts a timer, ⌥⇧P pauses/resumes, ⌥⇧J shows inkledger.

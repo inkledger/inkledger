@@ -9,6 +9,7 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { agentKeys, decisions, type Decision, type User } from "@db/schema";
 import { t } from "@contracts/i18n";
+import { issueAppPath } from "@contracts/links";
 import { getDb } from "../queries/connection";
 import { record, type AuditRequest } from "../lib/audit";
 import { answer, told, type Actor } from "../decisions/store";
@@ -119,7 +120,7 @@ export type AgentWriteStatus = {
   status: "pending" | "done" | "rejected" | "expired" | "revoked" | "failed" | "unknown" | "withdrawn";
   issueKey: string;
   write: AgentWriteAsk["write"];
-  /** Set when the user approved: the comment's id, the status reached, the new issue's key and url, or the worklog's id, start and seconds. */
+  /** Set when the user approved: the comment's id, the status reached, the new issue's key, url (the tracker's page), connectionId, remoteId and appPath (the app's page), or the worklog's id, start and seconds. */
   result?: Record<string, unknown>;
   /** The user changed the text before approving it. */
   edited?: boolean;
@@ -307,7 +308,7 @@ export async function createEditOf(ctx: CallerCtx, id: string, change: CreateCha
 export type AgentWriteRunner = {
   comment: (p: AgentWritePayload, text: string) => Promise<{ commentId: string }>;
   transition: (p: AgentWritePayload) => Promise<{ to: string; commentId?: string; commentError?: string }>;
-  create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number }>;
+  create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number; remoteId: string; appPath: string }>;
   /** Logged by worklogs.create, once per request (`opId`: a retry gets the first answer back). */
   worklog: (p: AgentWorklogAsk & { agentKeyId: number }, opId: string) => Promise<{ worklogId: number; started: string; seconds: number }>;
   /** The agent's timer started as the card chose (api/agent/timers.ts startApproved); refused, it throws and the request stays open. */
@@ -330,7 +331,7 @@ type IssuesCaller = {
       type?: string;
       fields?: Record<string, FieldInput>;
       assignToMe?: boolean;
-    }): Promise<{ key: string; connectionId: number }>;
+    }): Promise<{ key: string; connectionId: number; remoteId: string }>;
     get(i: { key: string; connectionId?: number }): Promise<{ url?: string | null } | null>;
   };
   worklogs: {
@@ -416,7 +417,8 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         .get({ key: made.key, connectionId: made.connectionId })
         .then((i) => (typeof i?.url === "string" ? i.url : null))
         .catch(() => null);
-      return { key: made.key, url, connectionId: made.connectionId };
+      // Both ways in: the tracker's page (url) and the app's (appPath; the agent's reply makes it a full link).
+      return { key: made.key, url, connectionId: made.connectionId, remoteId: made.remoteId, appPath: issueAppPath({ key: made.key, connectionId: made.connectionId, remoteId: made.remoteId }) };
     },
     worklog: async (p, opId) => {
       // The app's own Log time (week lock, overlap policy, write lease, sinks, audit), so every
