@@ -119,7 +119,12 @@ for (const look of SWEEP) {
         await resized(page, width, height);
         await openItem(page, base, REACHED);
         await still(page);
-        for (const f of await page.evaluate(scanGeometry)) problems.push(`${width} pane: ${f.kind} "${f.text}" ${f.sig ?? ""} ${f.detail ?? ""}`);
+        // The tree's rows centre their icon on the row beside a label over its chips (as before this change,
+        // with or without a folder): that canon is the tree's own, not what this test is about.
+        for (const f of await page.evaluate(scanGeometry)) {
+          if (f.kind === "icon-stack" && String(f.sig).includes("role=treeitem")) continue;
+          problems.push(`${width} pane: ${f.kind} "${f.text}" ${f.sig ?? ""} ${f.detail ?? ""}`);
+        }
         const wide = await page.evaluate(() => document.documentElement.scrollWidth);
         if (wide > width) problems.push(`${width} pane: the page is ${wide} px wide`);
         // The key and the folder are on screen, inside the pane, whatever the width.

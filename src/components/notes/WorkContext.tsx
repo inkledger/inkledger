@@ -28,7 +28,8 @@ const linkClass = "rounded-sm font-medium text-primary-strong underline-offset-4
 export function IssueKeyLink({ issue, className }: { issue: Pick<WorkTreeIssue, "issueKey" | "connectionId">; className?: string }) {
   if (issue.connectionId === null) return <span className={cn("font-medium", className)}>{issue.issueKey}</span>;
   return (
-    <Link to={issuePath({ key: issue.issueKey, connectionId: issue.connectionId })} className={cn(linkClass, className)}>
+    // A target a finger and a pointer reach, however small its text (an overline heading).
+    <Link to={issuePath({ key: issue.issueKey, connectionId: issue.connectionId })} className={cn("inline-flex min-h-target items-center", linkClass, className)}>
       {issue.issueKey}
     </Link>
   );
