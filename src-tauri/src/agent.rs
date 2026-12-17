@@ -464,6 +464,7 @@ const READ_TOOLS: &[&str] = &[
     "list_worklogs",
     "list_link_types",
     "list_watchers",
+    "list_versions",
 ];
 
 /// What a tie or a watcher tool answers where the issue's tracker can't do it.
@@ -705,6 +706,23 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "list_versions",
+            "description": format!("The release versions of an issue's project on its tracker (Jira's versions), to pick the one a change ships in: onIssue (its Fix versions now), project (the project's, latest 200, with released), archived (names only: refused by set_fix_version), editable (whether its Fix versions can be changed). Read it before set_fix_version. {DATA_NOTE}"),
+            "inputSchema": { "type": "object", "properties": { "account": account, "key": key, "connectionId": connection }, "required": ["key"], "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
+            "name": "set_fix_version",
+            "description": format!("Adds a release version to an issue's Fix versions on its tracker (Jira), as the user: the others stay; when the issue's project has no version of that name it is created (not released: releasing it stays the user's, in the tracker). Use the exact name list_versions gives when the project has it, in the project's own naming; never a variant of an existing one. Already on the issue: done at once, nothing written (result.alreadySet). The user may change the name on the card. Done, the result has versionId, version and created. {TRACKER_WRITE_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": { "account": account, "key": key, "connectionId": connection, "name": { "type": "string", "maxLength": 255, "description": "The version's name, as the project names its versions (e.g. 4.12.0)." } },
+                "required": ["key", "name"],
+                "additionalProperties": false
+            },
+            "annotations": tracker_writes
+        },
+        {
             "name": "add_comment",
             "description": format!("Adds a comment to an issue on its tracker (Jira, GitHub, GitLab…), as the user: text in Markdown, converted for the tracker. Done, the result has the comment's id. {TRACKER_WRITE_NOTE}"),
             "inputSchema": {
@@ -735,7 +753,7 @@ fn tools() -> Value {
         },
         {
             "name": "write_status",
-            "description": format!("How a write asked before (add_comment, transition_issue, create_issue, advance_issue, log_work, link_issues, unlink_issues, set_parent, add_watcher, remove_watcher, a timer's start_tracking or stop_tracking) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text or the time), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day), revoked (the link was removed) or withdrawn (a start ended by stop_tracking). {DATA_NOTE}"),
+            "description": format!("How a write asked before (add_comment, transition_issue, create_issue, advance_issue, set_fix_version, log_work, link_issues, unlink_issues, set_parent, add_watcher, remove_watcher, a timer's start_tracking or stop_tracking) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text, the version's name or the time), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day), revoked (the link was removed) or withdrawn (a start ended by stop_tracking). {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "requestId": { "type": "string", "description": "The requestId the write (add_comment, transition_issue, link_issues…) answered." } }, "required": ["requestId"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
@@ -1434,6 +1452,26 @@ async fn call(name: &str, args: &Value) -> Said {
                 }
             },
         },
+        "list_versions" => match pick(&links, s("account")) {
+            Err(e) => Err(e),
+            Ok(l) => match s("key").filter(|k| !k.trim().is_empty()) {
+                None => Err("\"key\" is required.".into()),
+                Some(key) => {
+                    let mut q = vec![("key", key.to_string())];
+                    if let Some(c) = args.get("connectionId").and_then(Value::as_u64) {
+                        q.push(("connectionId", c.to_string()));
+                    }
+                    ask(l, "issue/versions", &q).await.map(|v| json!({ "account": l.origin, "result": v }))
+                }
+            },
+        },
+        "set_fix_version" => match tracker_body(args, &["name"]) {
+            Err(e) => Err(e),
+            Ok(body) if body.get("name").and_then(Value::as_str).is_none_or(|n| n.trim().is_empty()) => {
+                Err("\"name\" is required: the version's name, as list_versions shows the project's.".into())
+            }
+            Ok(body) => request_write(&links, s("account"), "issue/version", body).await,
+        },
         "add_comment" => match tracker_body(args, &["text"]) {
             Err(e) => Err(e),
             Ok(body) if body.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty()) => {
@@ -1556,7 +1594,7 @@ pub async fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "inkledger", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue, advance_issue, create_issue, link_issues, unlink_issues, set_parent, add_watcher and remove_watcher write on the tracker itself (for a new issue, suggest_issue_placement first says where it goes and how to classify it) (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation, list_link_types the tracker's link types, list_watchers who watches an issue): {TRACKER_WRITE_NOTE} Links, parents and watchers are the tracker's own (set_issue_info's related issues stay in inkledger); {TIE_UNSUPPORTED_NOTE} {DATA_NOTE}")
+                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue, advance_issue, set_fix_version, create_issue, link_issues, unlink_issues, set_parent, add_watcher and remove_watcher write on the tracker itself (for a new issue, suggest_issue_placement first says where it goes and how to classify it) (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation, list_link_types the tracker's link types, list_watchers who watches an issue, list_versions the versions an issue's project has): {TRACKER_WRITE_NOTE} Links, parents and watchers are the tracker's own (set_issue_info's related issues stay in inkledger); {TIE_UNSUPPORTED_NOTE} {DATA_NOTE}")
             }))
         }
         "ping" => ok(json!({})),
@@ -2368,6 +2406,8 @@ mod tests {
                 "set_issue_info",
                 "remove_work",
                 "list_transitions",
+                "list_versions",
+                "set_fix_version",
                 "add_comment",
                 "transition_issue",
                 "write_status",
@@ -2927,6 +2967,26 @@ mod tests {
     }
 
     // Agent timers
+
+    #[test]
+    fn lists_the_version_tools_and_builds_their_body() {
+        let all = tools();
+        let tool = |name: &str| all.as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap();
+        let list = tool("list_versions");
+        assert_eq!(list["annotations"]["readOnlyHint"], true);
+        assert_eq!(list["inputSchema"]["required"], json!(["key"]));
+        let set = tool("set_fix_version");
+        assert_eq!(set["inputSchema"]["required"], json!(["key", "name"]));
+        assert_eq!(set["annotations"]["readOnlyHint"], false);
+        let said = set["description"].as_str().unwrap();
+        for words in ["the others stay", "it is created", "list_versions", "never a variant", "alreadySet"] {
+            assert!(said.contains(words), "set_fix_version says {words}");
+        }
+        assert_eq!(
+            tracker_body(&json!({ "key": "APP-7", "connectionId": 2, "name": "4.12.0", "other": 1 }), &["name"]).unwrap(),
+            json!({ "key": "APP-7", "connectionId": 2, "name": "4.12.0" })
+        );
+    }
 
     #[test]
     fn lists_the_tracking_tools_with_their_schemas() {
