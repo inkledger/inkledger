@@ -1,6 +1,6 @@
 // How the time of an issue tracked from Claude Code splits between the user and Claude
 // (docs/work/agent-activity.md): stretches the app measured, cut to the timer's runs, kept once.
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { jiraSignIn } from "../testing/signIn";
 
 process.env.DATABASE_URL = ":memory:";
@@ -100,6 +100,9 @@ describe("my work vs. Claude's", () => {
   };
 
   beforeAll(async () => {
+    // The report reads whole local days: pin the wall clock to a midday so the hour before "now" never
+    // straddles midnight (only Date is faked; the clock still runs, so durations stay real).
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 5, 15, 12, 0), shouldAdvanceTime: true });
     vi.stubGlobal("fetch", fetchMock);
     app = (await import("../boot")).default;
     await (await import("../queries/connection")).resetDbForTests();
@@ -108,6 +111,10 @@ describe("my work vs. Claude's", () => {
     for (const k of ["PRJ-1", "PRJ-2", "PRJ-3", "PRJ-4", "PRJ-5", "PRJ-6"]) await issue(ann.userId, ann.conn, k);
     key = (await ann.caller.agentKeys.create({ label: "inkledger app · http://localhost:3000", scopes: ["read", "work:write", "timer:write"] })).key;
     T0 = Date.now() - 60 * MIN;
+  });
+
+  afterAll(() => {
+    vi.useRealTimers();
   });
 
   it("keeps nothing until the user turns it on, and says so", async () => {
