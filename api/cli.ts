@@ -21,7 +21,8 @@
 // that can't start (docs/it/runbook-restore.md).
 //   node dist/cli.js migrations-compat [--db]
 // This build's migrations as JSON, each compatible with the version before or breaking
-// (api/queries/migrationCompat.ts); --db adds what DATABASE_URL's database lacks, read only.
+// (api/queries/migrationCompat.ts); --db adds what DATABASE_URL's database lacks (migrations and
+// data steps), read only. docker-update.mjs --cluster asks the new image this before a swap.
 import "./lib/tz";
 import fs from "node:fs";
 import { eq } from "drizzle-orm";
@@ -30,6 +31,10 @@ import pg from "pg";
 import { closeDb, getDb, initDb, migrationsFolder } from "./queries/connection";
 import { classifyAll, readManifest, readMigrations } from "./queries/migrationCompat";
 import { schemaState } from "./queries/migrationGuard";
+import { pendingDataMigrations } from "./queries/dataMigrations";
+import { drizzle } from "drizzle-orm/node-postgres";
+import * as schema from "@db/schema";
+import * as relations from "@db/relations";
 import { env } from "./lib/env";
 import { signOutEverywhere, userByUsername } from "./queries/accounts";
 import { revokeAgentKeysOf } from "./agent/keys";
@@ -61,6 +66,8 @@ async function migrationsCompat(args: string[]) {
         unknown: state.unknown,
         skipped: state.skipped,
         changed: state.changed,
+        // The data steps this build would run on start (a blue/green swap takes any as breaking).
+        dataPending: await pendingDataMigrations(drizzle(client, { schema: { ...schema, ...relations } })),
       };
     } finally {
       await client.end();

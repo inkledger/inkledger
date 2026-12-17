@@ -88,7 +88,7 @@ With `deploy/cluster.yml` ([self-hosting: Behind nginx](../self-hosting.md#behin
 - **One checkout.** nginx reads its configuration from the `deploy/nginx` folder of the checkout compose ran from. Run the script (and any `docker compose` on the stack) from the deploy runner's checkout: each run brings nginx in line with its compose file (recreated when that changed, another checkout's path included) and reloads it.
 - `--dry-run` reads the database (the real path: blue/green or full stop) and changes nothing; it classifies the image as it is now, not the one the run would build.
 
-**Which update.** After building or pulling the new image, the script compares its migrations with the database's. When the running version can live with every pending one (none pending, or each classified compatible) the update is blue/green; otherwise it is a full stop. Until the migration classification lands, any pending migration counts as breaking.
+**Which update.** After building or pulling the new image, the script compares its migrations with the database's. The new image answers itself (`node dist/cli.js migrations-compat --db`, read only, on the stack's network): when every pending migration is classified compatible, no data step would run and the database holds no migration the image doesn't know, the update is blue/green; otherwise it is a full stop. A report that can't be read counts as breaking.
 
 ### Blue/green (compatible migrations)
 

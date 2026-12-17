@@ -3,23 +3,24 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { clusterFlag, colourOf, otherColour, parseArgs, parseDotEnv, pendingMigrations, pendingMigrationsCompat, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
-
-const journal = { entries: [{ tag: "0000_baseline", when: 100 }, { tag: "0001_next", when: 200 }, { tag: "0002_last", when: 300 }] };
+import { clusterFlag, colourOf, otherColour, parseArgs, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
 
 describe("docker-update --cluster", () => {
-  it("pending migrations are those after the newest applied, null when the journal can't be read", () => {
-    expect(pendingMigrations(journal, 300)).toEqual([]);
-    expect(pendingMigrations(journal, 100)).toEqual(["0001_next", "0002_last"]);
-    expect(pendingMigrations(journal, 0)).toHaveLength(3);
-    expect(pendingMigrations(null, 0)).toBeNull();
-    expect(pendingMigrations({ entries: [{ tag: "x" }] }, 0)).toBeNull();
-  });
-
-  it("only nothing pending is compatible until migrations are classified; unknown is breaking", () => {
-    expect(pendingMigrationsCompat([]).verdict).toBe("compatible");
-    expect(pendingMigrationsCompat(["0001_next"])).toMatchObject({ verdict: "breaking", pending: ["0001_next"] });
-    expect(pendingMigrationsCompat(null).verdict).toBe("breaking");
+  it("the new image's own report decides: compatible only when every pending migration is, and nothing else would change", () => {
+    const report = (db: Record<string, unknown>) => ({ migrations: [], db: { pending: [], skipped: [], changed: [], unknown: [], dataPending: [], ...db } });
+    expect(migrationVerdict(report({})).verdict).toBe("compatible");
+    expect(migrationVerdict(report({ pending: [{ tag: "0082_a", compat: "compatible" }] }))).toMatchObject({ verdict: "compatible", pending: ["0082_a"] });
+    expect(migrationVerdict(report({ pending: [{ tag: "0082_a", compat: "compatible" }, { tag: "0083_b", compat: "breaking" }] }))).toMatchObject({ verdict: "breaking", pending: ["0082_a", "0083_b"] });
+    expect(migrationVerdict(report({ pending: [{ tag: "0082_a", compat: "compatible" }] })).reason).not.toContain("0083");
+    // A data step would run on start: the old version may not read what it writes.
+    expect(migrationVerdict(report({ dataPending: ["fill-x"] })).verdict).toBe("breaking");
+    // Rows the image doesn't know (an abandoned canary, a skipped or rewritten migration).
+    for (const k of ["skipped", "changed", "unknown"]) expect(migrationVerdict(report({ [k]: [{ tag: "0081_x" }] })).verdict).toBe("breaking");
+    // An image from before dataPending, or a report that can't be read.
+    expect(migrationVerdict({ db: { pending: [] } }).verdict).toBe("breaking");
+    expect(migrationVerdict(null).verdict).toBe("breaking");
+    expect(migrationVerdict({ migrations: [] }).verdict).toBe("breaking");
+    expect(migrationVerdict(report({ pending: [{ tag: 1 }] })).verdict).toBe("breaking");
   });
 
   it("the upstream names its colour, and the first start's file is blue's", () => {

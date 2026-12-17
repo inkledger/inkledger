@@ -48,37 +48,32 @@ export function colourOf(conf) {
 }
 
 /**
- * The migrations of a journal (drizzle/meta/_journal.json) a database hasn't applied: drizzle
- * applies those whose \`when\` is past the newest \`created_at\` it recorded. Null for a journal that
- * can't be read (nothing is known: the caller takes the careful way).
- * @param {unknown} journal
- * @param {number} appliedMax
- * @returns {string[] | null}
- */
-export function pendingMigrations(journal, appliedMax) {
-  const entries = journal && typeof journal === "object" && "entries" in journal ? journal.entries : null;
-  if (!Array.isArray(entries)) return null;
-  const pending = [];
-  for (const e of entries) {
-    if (!e || typeof e.tag !== "string" || typeof e.when !== "number") return null;
-    if (e.when > appliedMax) pending.push(e.tag);
-  }
-  return pending;
-}
-
-/**
- * Whether the version running now can live with the pending migrations ("compatible": blue/green,
- * the canary may apply them) or not ("breaking": everything stops, then migrates).
- * Nothing pending is compatible. Anything else is breaking until the classification is wired.
- * TODO(S2 feat/migration-compat): classify with api/queries/migrationCompat.ts classifyPending
- * (the new image's journal and SQL files against the database's migration_compat registry).
- * @param {string[] | null} pending
+ * Whether the version running now can live with what the new image would do to the database
+ * ("compatible": blue/green, the canary may apply it) or not ("breaking": everything stops, then
+ * migrates). The report is the new image's own `node dist/cli.js migrations-compat --db` (its
+ * classifier, api/queries/migrationCompat.ts, against the database's migration_compat registry).
+ * Unreadable, a schema the image doesn't know (skipped, changed, unknown rows), a data step to run
+ * or a pending migration not compatible: breaking.
+ * @param {unknown} report
  * @returns {{ verdict: "compatible" | "breaking", pending: string[], reason: string }}
  */
-export function pendingMigrationsCompat(pending) {
-  if (pending === null) return { verdict: "breaking", pending: [], reason: "the new image's migrations can't be read" };
+export function migrationVerdict(report) {
+  const db = report && typeof report === "object" && "db" in report ? /** @type {Record<string, unknown>} */ (report.db) : null;
+  const list = (v) => (Array.isArray(v) ? v : null);
+  const pendingRows = list(db?.pending);
+  if (!db || !pendingRows || !pendingRows.every((m) => m && typeof m.tag === "string" && typeof m.compat === "string")) {
+    return { verdict: "breaking", pending: [], reason: "the new image's migrations can't be read" };
+  }
+  const pending = pendingRows.map((m) => m.tag);
+  const odd = ["skipped", "changed", "unknown"].flatMap((k) => (list(db[k]) ?? []).map((m) => `${k} ${typeof m === "string" ? m : (m?.tag ?? m?.createdAt ?? "?")}`));
+  if (odd.length) return { verdict: "breaking", pending, reason: `the database has migrations this image doesn't know as applied: ${odd.join(", ")}` };
+  const dataPending = list(db.dataPending);
+  if (!dataPending) return { verdict: "breaking", pending, reason: "the new image doesn't say which data steps it would run" };
+  if (dataPending.length) return { verdict: "breaking", pending, reason: `data steps to run: ${dataPending.join(", ")}` };
   if (pending.length === 0) return { verdict: "compatible", pending, reason: "no migration pending" };
-  return { verdict: "breaking", pending, reason: "pending migrations are not classified yet (taken as breaking)" };
+  const breaking = pendingRows.filter((m) => m.compat !== "compatible").map((m) => m.tag);
+  if (breaking.length) return { verdict: "breaking", pending, reason: `not compatible with the running version: ${breaking.join(", ")}` };
+  return { verdict: "compatible", pending, reason: "every pending migration is compatible with the running version" };
 }
 
 /** A short or full commit id. */

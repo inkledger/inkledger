@@ -15,7 +15,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { colourOf, otherColour, parseDotEnv, pendingMigrations, pendingMigrationsCompat, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
+import { colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
 
 const WORKER = "inkledger-worker";
 const CANARY = "inkledger-canary";
@@ -136,19 +136,33 @@ export async function main(cfg) {
     return /__drizzle_migrations" does not exist|schema "drizzle" does not exist/.test(r.stderr ?? "") ? 0 : null;
   }
 
-  /** The migration journal inside an image, or null. */
-  function journalOf(ref) {
-    const r = spawnSync("docker", ["run", "--rm", "--entrypoint", "cat", ref, "/app/drizzle/meta/_journal.json"], { cwd: root, encoding: "utf8" });
+  /**
+   * What the image would do to the database, in its own words: its migrations-compat report
+   * (node dist/cli.js migrations-compat --db, read only) run on the stack's network with the stack's
+   * secrets. Null when it can't be read.
+   */
+  function compatReportOf(ref) {
+    const envRaw = composeVar("INKLEDGER_ENV_FILE") || "../.env.inkledger";
+    const envFile = isAbsolute(envRaw) ? envRaw : resolve(composeDir, envRaw);
+    const r = spawnSync(
+      "docker",
+      ["run", "--rm", "--network", `${project}_default`, "--env-file", envFile, "-e", "NODE_ENV=production", "-e", "INKLEDGER_ROLE=web", "-e", "PG_POOL_MAX=1", "--entrypoint", "node", ref, "dist/cli.js", "migrations-compat", "--db"],
+      { cwd: root, encoding: "utf8" },
+    );
+    if (r.status !== 0) {
+      console.error(`! ${ref} migrations-compat failed: ${(r.stderr ?? "").trim().split("\n").slice(-3).join(" ")}`);
+      return null;
+    }
     try {
-      return r.status === 0 ? JSON.parse(r.stdout) : null;
+      return JSON.parse(r.stdout);
     } catch {
       return null;
     }
   }
 
-  /** Whether the running version can live with what the image would apply (see pendingMigrationsCompat). */
+  /** Whether the running version can live with what the image would apply (see migrationVerdict). */
   function compatOf(ref, applied) {
-    const verdict = pendingMigrationsCompat(applied === null ? null : pendingMigrations(journalOf(ref), applied));
+    const verdict = applied === null ? migrationVerdict(null) : migrationVerdict(compatReportOf(ref));
     const note = dry ? " (dry run: the image as it is now, not the one this run would build)" : "";
     console.log(`Migrations: ${verdict.verdict} (${verdict.reason}${verdict.pending.length ? `: ${verdict.pending.join(", ")}` : ""})${note}`);
     return verdict;
