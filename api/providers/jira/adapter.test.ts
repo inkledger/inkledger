@@ -510,5 +510,76 @@ describe("jira: links, parent and watchers written from inkledger", () => {
     expect((await b.watchers!.list!(meta(), ref(sim, "APP-1"))).map((p) => p.remoteId)).toEqual(["acc-other"]);
     await b.watchers!.remove!(meta(), ref(sim, "APP-1"), { remoteId: "acc-other", name: "Giulia Bianchi" });
     expect(sim.issues.get("APP-1")!.watchers.size).toBe(0);
+
+describe("jira: an issue's Fix versions (manage.versions)", () => {
+  const app = { remoteId: "APP", key: "APP" };
+  const ref = (key: string, sim: ReturnType<typeof jiraSimulator>) => ({ remoteId: sim.issues.get(key)!.id, key });
+  const names = (sim: ReturnType<typeof jiraSimulator>, key: string) => (sim.issues.get(key)!.fixVersions ?? []).map((id) => sim.versions.get(id)!.name);
+
+  it("lists a project's versions and an issue's, and whether they can be changed on it", async () => {
+    const { sim, conn } = simulated();
+    const v1 = sim.addVersion("APP", "1.0.0", { released: true });
+    sim.addVersion("APP", "1.1.0");
+    sim.addVersion("APP", "0.9.0", { archived: true });
+    sim.issues.get("APP-1")!.fixVersions = [v1.id];
+    const b = bindTracker(jiraProvider, conn);
+    expect((await b.manage!.versionOptions!(meta(), app)).map((v) => [v.name, v.released, v.archived])).toEqual([["1.0.0", true, false], ["1.1.0", false, false], ["0.9.0", false, true]]);
+    expect(await b.manage!.issueVersions!(meta(), ref("APP-1", sim))).toEqual({ projectId: sim.projectId("APP"), versions: [{ id: v1.id, name: "1.0.0", released: true, archived: false }], editable: true });
+    sim.issues.get("APP-2")!.noVersionField = true;
+    expect((await b.manage!.issueVersions!(meta(), ref("APP-2", sim))).editable).toBe(false);
+  });
+
+  it("adds an existing one (any case, trimmed), the others kept; one already there writes nothing", async () => {
+    const { sim, conn } = simulated();
+    const old = sim.addVersion("APP", "1.0.0");
+    sim.addVersion("APP", "1.1.0");
+    sim.issues.get("APP-1")!.fixVersions = [old.id];
+    const b = bindTracker(jiraProvider, conn);
+    const r = await b.manage!.addVersion!(meta(), ref("APP-1", sim), "  1.1.0 ");
+    expect(r).toMatchObject({ version: { name: "1.1.0" }, created: false, alreadySet: false });
+    expect(names(sim, "APP-1")).toEqual(["1.0.0", "1.1.0"]);
+    const before = sim.issues.get("APP-1")!.updated;
+    expect(await b.manage!.addVersion!(meta(), ref("APP-1", sim), "1.1.0")).toMatchObject({ alreadySet: true, created: false });
+    expect(sim.issues.get("APP-1")!.updated).toBe(before);
+    expect([...sim.versions.values()].filter((v) => v.projectKey === "APP")).toHaveLength(2);
+  });
+
+  it("creates a version the project hasn't, only by its name, then adds it", async () => {
+    const { sim, conn } = simulated();
+    const b = bindTracker(jiraProvider, conn);
+    const r = await b.manage!.addVersion!(meta(), ref("APP-2", sim), "2.0.0");
+    expect(r).toMatchObject({ version: { name: "2.0.0", released: false, archived: false }, created: true, alreadySet: false });
+    expect(names(sim, "APP-2")).toEqual(["2.0.0"]);
+    // Another issue of the project gets the same one, never a second.
+    expect(await b.manage!.addVersion!(meta(), ref("APP-1", sim), "2.0.0")).toMatchObject({ created: false, version: { id: r.version.id } });
+  });
+
+  it("an archived version of that name is refused, never made twice", async () => {
+    const { sim, conn } = simulated();
+    sim.addVersion("APP", "0.9.0", { archived: true });
+    const b = bindTracker(jiraProvider, conn);
+    await expect(b.manage!.addVersion!(meta(), ref("APP-1", sim), "0.9.0")).rejects.toMatchObject({ kind: "invalid" });
+    expect([...sim.versions.values()]).toHaveLength(1);
+  });
+
+  it("made meanwhile by someone else (the creation refused as a duplicate), the existing one is used", async () => {
+    const { sim, conn } = simulated();
+    let other = "";
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "POST" && String(input).endsWith("/version") && !other) other = sim.addVersion("APP", "4.0.0").id;
+      return sim.fetch(input, init);
+    });
+    const b = bindTracker(jiraProvider, conn);
+    expect(await b.manage!.addVersion!(meta(), ref("APP-1", sim), "4.0.0")).toMatchObject({ version: { id: other }, created: false, alreadySet: false });
+    expect(names(sim, "APP-1")).toEqual(["4.0.0"]);
+    expect([...sim.versions.values()]).toHaveLength(1);
+  });
+
+  it("a version made just now and refused on the issue is deleted again: nothing left behind", async () => {
+    const { sim, conn } = simulated();
+    sim.issues.get("APP-1")!.noVersionField = true;
+    const b = bindTracker(jiraProvider, conn);
+    await expect(b.manage!.addVersion!(meta(), ref("APP-1", sim), "3.0.0")).rejects.toBeInstanceOf(ProviderError);
+    expect([...sim.versions.values()]).toHaveLength(0);
   });
 });

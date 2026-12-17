@@ -93,7 +93,7 @@ function trackerProblems(p: TrackerShape): Problems {
   op(out, "people.search", pp.search, c.people);
   op(out, "people.issuesOf", pp.issuesOf, c.people);
   if (c.manage.types && !c.manage.create) out.push("manage.types needs manage.create");
-  const mg = group(out, "manage", p.manage, c.manage.assign || c.manage.labels || c.manage.create || c.manage.edit);
+  const mg = group(out, "manage", p.manage, c.manage.assign || c.manage.labels || c.manage.create || c.manage.edit || c.manage.versions === true);
   op(out, "manage.assignable", mg.assignable, c.manage.assign);
   op(out, "manage.assign", mg.assign, c.manage.assign);
   op(out, "manage.labelOptions", mg.labelOptions, c.manage.labels);
@@ -103,6 +103,9 @@ function trackerProblems(p: TrackerShape): Problems {
   op(out, "manage.createTypes", mg.createTypes, c.manage.types);
   op(out, "manage.createFields", mg.createFields, c.manage.types);
   op(out, "manage.createExtras", mg.createExtras, c.manage.types);
+  op(out, "manage.issueVersions", mg.issueVersions, c.manage.versions === true);
+  op(out, "manage.versionOptions", mg.versionOptions, c.manage.versions === true);
+  op(out, "manage.addVersion", mg.addVersion, c.manage.versions === true);
   op(out, "watch", p.watch, c.watch);
   const ln = group(out, "links", p.links, c.links.write || c.links.parent);
   op(out, "links.types", ln.types, c.links.write);
@@ -237,7 +240,7 @@ export function trackerProbeExceeds(d: TrackerCapabilities, probe: TrackerProbe)
   flag(out, "containers", d.containers, e.containers);
   flag(out, "containerFeed", d.containerFeed, e.containerFeed);
   flag(out, "people", d.people, e.people);
-  for (const k of ["assign", "labels", "create", "edit", "types"] as const) flag(out, `manage.${k}`, d.manage[k], e.manage[k]);
+  for (const k of ["assign", "labels", "create", "edit", "types", "versions"] as const) flag(out, `manage.${k}`, d.manage[k] ?? false, e.manage[k] ?? false);
   flag(out, "watch", d.watch, e.watch);
   flag(out, "links.write", d.links.write, e.links.write);
   flag(out, "links.parent", d.links.parent, e.links.parent);

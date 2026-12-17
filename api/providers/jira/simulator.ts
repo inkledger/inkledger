@@ -30,7 +30,12 @@ type Issue = {
   description?: unknown;
   /** Files attached to it (served at /secure/attachment/<id>/<name>) */
   attachments?: { id: string; filename: string; mimeType: string; bytes: Uint8Array }[];
+  /** Its Fix versions (ids), none unless set */
+  fixVersions?: string[];
+  /** Its edit screen has no Fix versions (or the user may not change them) */
+  noVersionField?: boolean;
 };
+type Version = { id: string; name: string; projectKey: string; released: boolean; archived: boolean };
 type LinkType = { id: string; name: string; inward: string; outward: string };
 
 /** Jira Software's Epic Link and Epic Name on a Server site (their ids differ per site; their schema types don't). */
@@ -90,6 +95,19 @@ export function jiraSimulator(
   const person = (id: string) => (server ? { name: id, key: id, displayName: users.get(id) ?? id } : { accountId: id, displayName: users.get(id) ?? id, accountType: "atlassian" });
   const worklogs = new Map<string, Worklog>();
   const deleted: { id: string; at: number }[] = [];
+  /** Release versions of every project, by id; a project's id is its key's position among those seen, from 10000. */
+  const versions = new Map<string, Version>();
+  const projectIds = new Map<string, string>();
+  const projectId = (key: string) => {
+    if (!projectIds.has(key)) projectIds.set(key, String(10000 + projectIds.size));
+    return projectIds.get(key)!;
+  };
+  const versionView = (v: Version) => ({ id: v.id, name: v.name, released: v.released, archived: v.archived, projectId: Number(projectId(v.projectKey)) });
+  const addVersion = (projectKey: string, name: string, o: { released?: boolean; archived?: boolean } = {}) => {
+    const v: Version = { id: String(++seq), name, projectKey, released: o.released === true, archived: o.archived === true };
+    versions.set(v.id, v);
+    return v;
+  };
   let seq = 100;
   let clock = Date.UTC(2026, 9, 1);
   const tick = () => (clock += 1000);
@@ -268,13 +286,54 @@ export function jiraSimulator(
       return json({ isLast: true, values: createScreen(m[2]) });
     }
     if (path === "/issue" && method === "POST") return createIssue(body.fields as Record<string, unknown> | undefined);
+    // Release versions: a project's, a new one (a name taken is refused, any case), one deleted; an issue's edit screen and its Fix versions added to.
+    if ((m = /^\/project\/([^/]+)\/versions$/.exec(path)) && method === "GET") {
+      const key = decodeURIComponent(m[1]);
+      return json([...versions.values()].filter((v) => v.projectKey === key).map(versionView));
+    }
+    if (path === "/version" && method === "POST") {
+      const key = [...projectIds.entries()].find(([, id]) => id === String(body.projectId))?.[0];
+      if (!key) return json({ errorMessages: ["Project does not exist"] }, 404);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if ([...versions.values()].some((v) => v.projectKey === key && v.name.toLowerCase() === name.toLowerCase())) {
+        return json({ errorMessages: [], errors: { name: "A version with this name already exists in this project." } }, 400);
+      }
+      return json(versionView(addVersion(key, name)), 201);
+    }
+    if ((m = /^\/version\/([^/]+)$/.exec(path)) && method === "DELETE") {
+      return versions.delete(decodeURIComponent(m[1])) ? json(undefined, 204) : json({ errorMessages: ["Version does not exist"] }, 404);
+    }
+    if ((m = /^\/issue\/([^/]+)\/editmeta$/.exec(path)) && method === "GET") {
+      const i = issues.get(decodeURIComponent(m[1]));
+      if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);
+      return json({ fields: i.noVersionField ? {} : { fixVersions: { operations: ["set", "add", "remove"] } } });
+    }
+    if ((m = /^\/issue\/([^/]+)$/.exec(path)) && method === "PUT" && (body.update as { fixVersions?: unknown } | undefined)?.fixVersions) {
+      const i = issues.get(decodeURIComponent(m[1]));
+      if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);
+      const ops = ((body.update as { fixVersions?: { add?: { id?: string } }[] } | undefined)?.fixVersions ?? []);
+      if (i.noVersionField && ops.length) return json({ errorMessages: [], errors: { fixVersions: "Field 'fixVersions' cannot be set. It is not on the appropriate screen, or unknown." } }, 400);
+      for (const op of ops) {
+        const v = op.add?.id ? versions.get(op.add.id) : undefined;
+        if (!v || v.projectKey !== i.key.split("-")[0] || v.archived) return json({ errorMessages: [], errors: { fixVersions: "Version is not valid" } }, 400);
+        i.fixVersions = [...new Set([...(i.fixVersions ?? []), v.id])];
+      }
+      i.updated = new Date(tick()).toISOString();
+      return json(undefined, 204);
+    }
     if ((m = /^\/issue\/([^/]+)$/.exec(path)) && method === "PUT") {
       const i = issues.get(decodeURIComponent(m[1]));
       return i ? editIssue(i, body) : json({ errorMessages: ["Issue does not exist"] }, 404);
     }
     if ((m = /^\/issue\/([^/]+)$/.exec(path)) && method === "GET") {
       const i = issues.get(decodeURIComponent(m[1]));
-      return i ? json({ ...view(i), changelog: { histories: i.histories } }) : json({ errorMessages: ["Issue does not exist"] }, 404);
+      if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);
+      // Its Fix versions and its project with its id, as asked by the versions' read (fields=fixVersions,project).
+      if ((url.searchParams.get("fields") ?? "").includes("fixVersions")) {
+        const k = i.key.split("-")[0];
+        return json({ id: i.id, key: i.key, fields: { project: { id: projectId(k), key: k }, fixVersions: (i.fixVersions ?? []).flatMap((id) => (versions.has(id) ? [versionView(versions.get(id)!)] : [])) } });
+      }
+      return json({ ...view(i), changelog: { histories: i.histories } });
     }
     // Links: the site's types, a link made (inwardIssue does the outward words to outwardIssue), a link removed by id.
     if (path === "/issueLinkType" && method === "GET") return json({ issueLinkTypes: linkTypes });
@@ -489,5 +548,5 @@ export function jiraSimulator(
 
   /** Whether the account may add and remove other people as watchers (Jira's Manage watcher list) */
   const permissions = { set manageWatchers(on: boolean) { manageWatchers = on; }, get manageWatchers() { return manageWatchers; } };
-  return { site, me, add, addUser, move, outside, relate, issues, worklogs, fetch: handle, byId, failNext, slow, permissions };
+  return { site, me, add, addUser, move, outside, relate, issues, worklogs, versions, addVersion, projectId, fetch: handle, byId, failNext, slow, permissions };
 }

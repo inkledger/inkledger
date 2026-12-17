@@ -52,4 +52,23 @@ describe("provider contract", () => {
     const probe = await base.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
     expect(trackerProbeExceeds(base.capabilities, { ...probe, capabilities: { ...probe.capabilities, people: true } })).toContain("people");
   });
+
+  it("release versions are declared with their three operations, and a probe never claims them beyond its provider", async () => {
+    const base = fakeTracker();
+    expect(base.capabilities.manage.versions ?? false).toBe(false);
+    expect(providerProblems(base)).toEqual([]);
+    const declaredOnly = { ...base, capabilities: { ...base.capabilities, manage: { ...base.capabilities.manage, versions: true } } };
+    expect(providerProblems(declaredOnly)).toContain("manage.addVersion is declared but not implemented");
+    const ops = {
+      issueVersions: async () => ({ projectId: "1", versions: [], editable: true }),
+      versionOptions: async () => [],
+      addVersion: async () => ({ version: { id: "1", name: "1.0", released: false, archived: false }, created: false, alreadySet: false }),
+    };
+    const implementedOnly = { ...base, manage: { ...base.manage, ...ops } };
+    expect(providerProblems(implementedOnly)).toContain("manage.addVersion is implemented but not declared");
+    expect(providerProblems({ ...implementedOnly, capabilities: declaredOnly.capabilities })).toEqual([]);
+    const { trackerProbeExceeds } = await import("./validate");
+    const probe = await base.probe({ conn: {} as never, signal: new AbortController().signal, correlationId: "t" });
+    expect(trackerProbeExceeds(base.capabilities, { ...probe, capabilities: { ...probe.capabilities, manage: { ...probe.capabilities.manage, versions: true } } })).toContain("manage.versions");
+  });
 });

@@ -1021,6 +1021,56 @@ export async function createIssue(
   });
 }
 
+/** A project's release version as Jira gives it. */
+export type JiraVersion = { id: string; name: string; released?: boolean; archived?: boolean; projectId?: number | string };
+
+/** The Fix versions an issue has, and its project (id and key). */
+export async function fetchIssueVersions(
+  creds: JiraCredentials,
+  issueKey: string,
+): Promise<{ projectId: string; projectKey: string; versions: JiraVersion[] }> {
+  const i = await jiraFetch<{ fields?: { fixVersions?: JiraVersion[]; project?: { id?: string; key?: string } } }>(
+    creds,
+    `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}?fields=fixVersions,project`,
+  );
+  return { projectId: String(i.fields?.project?.id ?? ""), projectKey: i.fields?.project?.key ?? "", versions: i.fields?.fixVersions ?? [] };
+}
+
+/** Whether the issue's Fix versions can be added to by this user (the field on its edit screen, with "add"). */
+export async function fetchVersionEditable(creds: JiraCredentials, issueKey: string): Promise<boolean> {
+  const meta = await jiraFetch<{ fields?: Record<string, { operations?: string[] }> }>(
+    creds,
+    `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/editmeta`,
+  );
+  return (meta.fields?.fixVersions?.operations ?? []).includes("add");
+}
+
+/** A project's release versions, as Jira orders them (archived ones included). */
+export async function fetchProjectVersions(creds: JiraCredentials, projectKey: string): Promise<JiraVersion[]> {
+  return jiraFetch<JiraVersion[]>(creds, `${apiBase(creds)}/project/${encodeURIComponent(projectKey)}/versions`);
+}
+
+/** A new release version in a project: only its name (not released, no dates: the release is the user's, in Jira). */
+export async function createVersion(creds: JiraCredentials, projectId: string, name: string): Promise<JiraVersion> {
+  return jiraFetch<JiraVersion>(creds, `${apiBase(creds)}/version`, {
+    method: "POST",
+    body: JSON.stringify({ name, projectId: Number(projectId) }),
+  });
+}
+
+/** The version added to the issue's Fix versions, the others kept. */
+export async function addFixVersion(creds: JiraCredentials, issueKey: string, versionId: string): Promise<void> {
+  await jiraFetch<void>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}`, {
+    method: "PUT",
+    body: JSON.stringify({ update: { fixVersions: [{ add: { id: versionId } }] } }),
+  });
+}
+
+/** A version deleted (only one just created that no issue has). */
+export async function deleteVersion(creds: JiraCredentials, versionId: string): Promise<void> {
+  await jiraFetch<void>(creds, `${apiBase(creds)}/version/${encodeURIComponent(versionId)}`, { method: "DELETE" });
+}
+
 export async function addWorklog(
   creds: JiraCredentials,
   issueKey: string,
