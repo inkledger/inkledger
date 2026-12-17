@@ -227,6 +227,9 @@ user's issues on that server and, when the user allows it, write their plans and
   questions on the user's own row; `keep_open`: a resolved plan's questions that stay open),
   `answer_question` (any row the user sees; `null` opens it again), `save_resolution` (`keep_open` too),
   `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions.
+  Release versions (Jira's Fix versions; `set_fix_version` approved in the app like `add_comment`):
+  `list_versions` (read only, `GET issue/versions`), `set_fix_version` (`key`, `name` → `POST issue/version`: added to the
+  issue's, the others kept, created in the project when missing; already there answers done at once).
   New issues (scope `issues:write`, approved in the app like `add_comment`): `suggest_issue_placement`
   (read only: ranked projects with why and classification, `POST issue/placement`),
   `list_create_targets` (read only: trackers, projects, types, required fields and classification,
