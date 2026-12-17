@@ -2,12 +2,35 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## Unreleased
+## 0.3.1 — 2026-12-18
 
 ### Added
+- Forced updates: the server says the lowest app version it works with (`inkledger.minClient`) and
+  whether it runs a release (`GET /api/version`); an app under it, on a released server, offers only its
+  update, and an app behind or ahead of its server says so. The desktop app installs the update itself,
+  from the server's own release and signed with the updater key; Android links the signed APK.
+- Agent timers are confirmed in the app: a start or stop a coding agent asks for is a card you approve
+  (start time and end editable, Switch or Parallel when another timer runs), here and in the widget.
+- A coding agent following your own timer asks before stopping it, and the card can let it go on.
+- Your time and Claude's: on an issue tracked from a Claude Code session, the time is split into your own
+  work, Claude working while you wait, testing and elsewhere (opt-in in Settings › Agent access), shown
+  on the issue, in Reports (Claude Code tab) and in the timer stack.
 - The floating widget minimizes to a small always-on-top pill (the running timer and how many requests
   wait) from the button in its header; a click restores it, a new request brings it back by itself,
   and it stays a pill across restarts until you restore it.
+- Agents link issues, set parents and add watchers, each held for your approval like a comment (Jira,
+  GitHub, Gitea where the tracker supports it).
+- A created issue opens from its toast, in inkledger or on its tracker; a plan shows its issue and the
+  folder it was written in, in Notes › Work and on the issue's page.
+- A cluster on a Linux host: several web replicas and one worker behind nginx with the company
+  certificate, answering only the server's own name; blue/green updates, a canary build on production's
+  database, and a restore mode (`docs/self-hosting.md`, "Behind nginx").
+- Replicas share live events (a LISTEN/NOTIFY bus), device sign-ins, rate limits and background-job
+  leases; the worker's lease shows in `/api/ready`, and `CERT_WATCH_FILE` watches the proxy's certificate.
+- Migrations are classified as compatible or breaking: an update, a canary or a restore refuses unknown
+  ones, and a server tolerates a database a compatible migration ahead.
+- A master switch for AI (off on new installations): off hides every AI feature and never runs one, while
+  the coding-agent MCP stays free.
 - A public website and an interactive demo on GitHub Pages: the app in your browser on fictional data,
   with changes kept in the tab and nothing sent anywhere (`pnpm pages:build`, `.github/workflows/pages.yml`).
 - GitHub Codespaces: the demo image (`ghcr.io/inkledger/inkledger-demo`) with its own database, from the
@@ -16,6 +39,19 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 - `TRUST_FORWARDED_HOST=1`: the same-origin check reads X-Forwarded-Host, for a proxy that rewrites
   Host (off by default; on only in the demo image).
 - `seed-demo` CLI command: the fictional demo company on a brand-new server.
+
+### Changed
+- Local macOS builds are signed with a stable identity, so the Keychain doesn't ask again after an update.
+- The agent's MCP tools tell what a followed timer's stop did and whether its note was saved.
+
+### Fixed
+- The floating widget always comes up on a new request: its hidden page is no longer suspended.
+- A stop by an agent logs all the time up to now.
+- A restore brings the dump back when data steps already ran; a backup ahead by unknown migrations is
+  refused.
+- The background-jobs lease follows the database clock and a replica that loses it stops its jobs.
+- Links in an agent's toast stay readable in the strong primary look; an issue key link meets the
+  target size.
 
 ## 0.3.0 — 2026-12-15
 
