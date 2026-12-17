@@ -655,13 +655,22 @@ fn open_system_settings(app: AppHandle, pane: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(fault)
 }
 
-/// Bring the main window forward (the page asks, e.g. after an away stretch).
+/// Bring the main window forward (the page asks, e.g. after an away stretch), on one of its own
+/// pages when `path` names one (the widget's "Open issue"): the main page goes there itself
+/// (`open-path`). Anything but a path of the app's own ("/…", never "//host") is ignored.
 #[tauri::command]
-fn show_window(app: AppHandle) {
+fn show_window(app: AppHandle, path: Option<String>) {
     #[cfg(desktop)]
     tray::show_main(&app);
-    #[cfg(mobile)]
-    let _ = app;
+    if let Some(p) = path.filter(|p| app_path(p)) {
+        use tauri::Emitter;
+        let _ = app.emit_to("main", "open-path", p);
+    }
+}
+
+/// A path of the app's own pages: "/…", never another host ("//host", "/\\host"), a scheme or a control character.
+fn app_path(p: &str) -> bool {
+    p.starts_with('/') && !p.starts_with("//") && !p.starts_with("/\\") && p.len() <= 2000 && !p.chars().any(|c| c.is_control() || c == '\\')
 }
 
 /// A system notification (Notification Center on macOS).
@@ -969,7 +978,18 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{native_scope, needs_grant, parse_server, trusted_url};
+    use super::{app_path, native_scope, needs_grant, parse_server, trusted_url};
+
+    /// The widget's "Open issue" opens one of the app's own pages, never anything else.
+    #[test]
+    fn show_window_opens_only_the_apps_own_paths() {
+        assert!(app_path("/issues/3/10042?k=APP-7"));
+        assert!(app_path("/issues/APP-7?c=3"));
+        for bad in ["", "issues/1", "//evil.example/x", "/\\evil.example", "https://evil.example/", "/a\nb", "/a\\b"] {
+            assert!(!app_path(bad), "{bad}");
+        }
+        assert!(!app_path(&format!("/{}", "a".repeat(2000))));
+    }
 
     fn capability(json: &str) -> serde_json::Value {
         serde_json::from_str(json).unwrap()

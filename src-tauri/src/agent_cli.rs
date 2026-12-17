@@ -1,7 +1,7 @@
 //! `inkledger work …`: issue work from a shell (docs/native.md §2), the same calls as the MCP
 //! tools (agent.rs) with the same linked server and stored key (Keychain, Credential Manager), for scripts and hooks.
 //!
-//! - `work save-plan --key K --file F [--connection N] [--pending] [--source-id S] [--session-id I] [--session-title T] [--project P] [--account A] [--timeout SECS]`
+//! - `work save-plan --key K --file F [--connection N] [--pending] [--source-id S] [--session-id I] [--session-title T] [--project P] [--repo R] [--account A] [--timeout SECS]`
 //!   prints one line `outcome<TAB>number<TAB>id` (exit 0), or an error line on stderr (exit 1; 2 for a usage error).
 //! - `work import --file F.json [--account A] [--timeout SECS]`: F is a JSON array of
 //!   `{issueKey, connectionId?, issue?, items[]}`, each posted to POST work/import; one line per issue,
@@ -25,12 +25,12 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::agent::{activity_dir, current_project, load_links, pick, send, status_query, valid_session, DEFAULT_TIMEOUT};
+use crate::agent::{activity_dir, current_project, load_links, pick, send, status_query, this_folder, valid_session, with_folder, without_repo, DEFAULT_TIMEOUT};
 
 /// How long save-plan waits for the server unless told (it runs in a hook: quick or not at all).
 const SAVE_PLAN_TIMEOUT: u64 = 6;
 
-const USAGE: &str = "usage: inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S] [--session-id I] [--session-title T] [--project P] [--account A] [--timeout SECS]\n       inkledger work import --file F.json [--account A] [--timeout SECS]\n       inkledger work answers --key K [--connection N] [--since ISO] [--since-my-last-plan] [--account A] [--timeout SECS]";
+const USAGE: &str = "usage: inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S] [--session-id I] [--session-title T] [--project P] [--repo R] [--account A] [--timeout SECS]\n       inkledger work import --file F.json [--account A] [--timeout SECS]\n       inkledger work answers --key K [--connection N] [--since ISO] [--since-my-last-plan] [--account A] [--timeout SECS]";
 
 #[derive(Debug, PartialEq)]
 pub struct SavePlan {
@@ -42,6 +42,8 @@ pub struct SavePlan {
     pub session_id: Option<String>,
     pub session_title: Option<String>,
     pub project: Option<String>,
+    /// The folder's git remote (who else may see the folder is decided by it; credentials are never kept).
+    pub repo: Option<String>,
     pub account: Option<String>,
     pub timeout: Duration,
 }
@@ -90,7 +92,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let take = |k: &str| opts.get(k).and_then(Value::as_str).map(str::to_string);
     let known: &[&str] = match sub.as_str() {
         "save-plan" => {
-            &["key", "file", "connection", "pending", "source-id", "session-id", "session-title", "project", "account", "timeout"]
+            &["key", "file", "connection", "pending", "source-id", "session-id", "session-title", "project", "repo", "account", "timeout"]
         }
         "import" => &["file", "account", "timeout"],
         "answers" => &["key", "connection", "since", "since-my-last-plan", "account", "timeout"],
@@ -129,6 +131,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             session_id: take("session-id"),
             session_title: take("session-title"),
             project: take("project"),
+            repo: take("repo").and_then(|r| crate::agent::remote_without_credentials(&r)),
             account: take("account"),
             timeout: secs(SAVE_PLAN_TIMEOUT)?,
         }),
@@ -210,7 +213,7 @@ pub fn answers_line(answer: &Value) -> Result<String, String> {
 pub fn plan_body(p: &SavePlan, text: String) -> Value {
     let mut body = json!({ "issueKey": p.key, "text": text });
     let mut session = Map::new();
-    for (k, v) in [("id", &p.session_id), ("title", &p.session_title), ("project", &p.project)] {
+    for (k, v) in [("id", &p.session_id), ("title", &p.session_title), ("project", &p.project), ("repo", &p.repo)] {
         if let Some(v) = v {
             session.insert(k.into(), Value::String(v.clone()));
         }
@@ -275,7 +278,14 @@ async fn save_plan(p: SavePlan) -> Result<String, String> {
     let text = read(&p.file)?;
     let links = load_links();
     let link = pick(&links, p.account.as_deref())?;
-    let answer = send(link, reqwest::Method::POST, "work/plan", &[], Some(&plan_body(&p, text)), p.timeout).await?;
+    // The folder it was written in, where the command line names none (a hook runs in the session's folder).
+    let (name, remote) = this_folder();
+    let body = with_folder(plan_body(&p, text), name, remote);
+    let answer = match send(link, reqwest::Method::POST, "work/plan", &[], Some(&body), p.timeout).await {
+        // A server from before plans recorded their repository refuses the field: the same save without it.
+        Err(e) if body.pointer("/session/repo").is_some() && e.contains("repo") => send(link, reqwest::Method::POST, "work/plan", &[], Some(&without_repo(body)), p.timeout).await?,
+        out => out?,
+    };
     plan_line(&answer)
 }
 
@@ -502,6 +512,8 @@ mod tests {
             "t",
             "--project",
             "app",
+            "--repo",
+            "https://u:tok@github.com/acme/app.git",
             "--account",
             "Dev",
             "--timeout",
@@ -513,7 +525,7 @@ mod tests {
         assert_eq!(p.timeout, Duration::from_secs(20));
         assert_eq!(
             plan_body(&p, "Plan".into()),
-            json!({ "issueKey": "APP-1", "text": "Plan", "connectionId": 3, "pending": true, "sourceId": "s", "session": { "id": "i", "title": "t", "project": "app" } })
+            json!({ "issueKey": "APP-1", "text": "Plan", "connectionId": 3, "pending": true, "sourceId": "s", "session": { "id": "i", "title": "t", "project": "app", "repo": "https://github.com/acme/app.git" } })
         );
     }
 
