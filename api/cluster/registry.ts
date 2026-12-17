@@ -203,7 +203,7 @@ export function startProcessBeat(o: { onBeat?: () => Promise<void> } = {}): { fi
     return beating;
   };
   const first = beat();
-  const timer = setInterval(beat, PROCESS_BEAT_MS);
+  const timer = setInterval(() => void beat(), PROCESS_BEAT_MS);
   timer.unref?.();
   return {
     first,

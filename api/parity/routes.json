@@ -12,6 +12,10 @@
     "guard": "RequireAuth"
   },
   {
+    "path": "/cluster",
+    "guard": "RequireAuth"
+  },
+  {
     "path": "/feedback",
     "guard": "RequireAuth"
   },

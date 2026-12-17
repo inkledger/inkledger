@@ -21,14 +21,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { busSummary, elapsed, figures, migrationName, migrationNumber, processOrder, shortId, type ClusterProcess, type ClusterSnapshot } from "./clusterView";
 
-/** How often the page reads the cluster again (the processes beat every 15 s). */
-export const CLUSTER_REFRESH_MS = 15_000;
-
-/** The snapshot, read again on the product's own beat while the page is open. */
-export function useClusterStatus(enabled: boolean) {
-  return trpc.cluster.status.useQuery(undefined, { enabled, refetchInterval: CLUSTER_REFRESH_MS, refetchIntervalInBackground: false });
-}
-
 const roleText = (role: string): string =>
   role === "all" || role === "web" || role === "worker" || role === "canary" ? t(`pages.cluster.role.${role}`) : role;
 

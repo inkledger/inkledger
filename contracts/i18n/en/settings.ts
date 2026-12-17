@@ -1207,6 +1207,9 @@ export const settings = {
         importProgress: "Imported module progress",
         configure: "Changed a module's settings",
       },
+      cluster: {
+        setCanary: "Turned the canary off or on",
+      },
       backup: {
         update: "Changed the backup schedule",
         run: "Made a backup",

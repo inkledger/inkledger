@@ -528,6 +528,18 @@
     "type": "query"
   },
   {
+    "path": "cluster.setCanary",
+    "type": "mutation"
+  },
+  {
+    "path": "cluster.status",
+    "type": "query"
+  },
+  {
+    "path": "cluster.summary",
+    "type": "query"
+  },
+  {
     "path": "connections.addJira",
     "type": "mutation"
   },

@@ -1,7 +1,7 @@
 // Production's processes (INKLEDGER_ROLE all here; web and worker mount the same app) never read the
 // canary's switch: off, they serve as ever.
 import { jiraSignIn } from "../testing/signIn";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 

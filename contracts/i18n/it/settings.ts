@@ -1207,6 +1207,9 @@ export const settings: Shape<typeof en> = {
         importProgress: "Ha importato i progressi di un modulo",
         configure: "Ha cambiato le impostazioni di un modulo",
       },
+      cluster: {
+        setCanary: "Ha spento o acceso il canary",
+      },
       backup: {
         update: "Ha cambiato la pianificazione dei backup",
         run: "Ha fatto un backup",

@@ -7,7 +7,8 @@ import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { errorText } from "@/lib/errorText";
 import { t } from "@/i18n";
-import { CanaryBlock, ClusterFigures, DatabaseBlock, JobsBlock, ProcessesBlock, useClusterStatus } from "@/components/cluster/ClusterStatus";
+import { CanaryBlock, ClusterFigures, DatabaseBlock, JobsBlock, ProcessesBlock } from "@/components/cluster/ClusterStatus";
+import { useClusterStatus } from "@/components/cluster/useClusterStatus";
 
 /**
  * The Cluster page (manageServer): every server process on this database, who runs the background

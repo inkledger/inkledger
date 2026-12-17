@@ -9,7 +9,8 @@ import { ErrorState } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { CanaryBlock, DatabaseBlock, JobsBlock, ProcessesBlock, useClusterStatus } from "@/components/cluster/ClusterStatus";
+import { CanaryBlock, DatabaseBlock, JobsBlock, ProcessesBlock } from "@/components/cluster/ClusterStatus";
+import { useClusterStatus } from "@/components/cluster/useClusterStatus";
 
 /**
  * Settings › Cluster (manageServer): the same status as the Cluster page, group by group, the way to
