@@ -1,7 +1,8 @@
 // Notes › Work's tree (docs/work/issue-work.md, batch 4), pure: the issues of work.tree as the vault's
 // folders ("KEY Summary", the issue note, then "plan N" and "resolution N"), narrowed by the page's
 // view, filters and search, and the links between a plan, its revisions and its resolutions.
-import { questionState, type IssueState, type WorkItemView, type WorkQuestionView, type WorkStatus, type WorkTreeIssue, type WorkTreeView } from "@contracts/work";
+import { questionState, type IssueState, type WorkFolder, type WorkItemView, type WorkQuestionView, type WorkStatus, type WorkTreeIssue, type WorkTreeView } from "@contracts/work";
+import { baseFolder } from "@contracts/repo";
 
 export const WORK_VIEWS = ["mine", "all", "check", "questions", "author", "plans", "resolutions", "batches"] as const;
 export type WorkView = (typeof WORK_VIEWS)[number];
@@ -53,6 +54,9 @@ export type WorkNode =
   | { kind: "item"; id: string; label: string; target: string; issue: WorkTreeIssue; item: WorkItemView };
 
 /** A folder's name, as the commit message inkledger copies: "KEY Summary", or the key alone. */
+/** A plan's folder as shown: its name, else its repository's last part ("" when none is known to the caller). */
+export const folderLabel = (folder: WorkFolder | null | undefined): string => (folder ? folder.name || (folder.repo ? baseFolder(folder.repo) : "") : "");
+
 export const folderName = (issue: Pick<WorkTreeIssue, "issueKey" | "title">) => (issue.title ? `${issue.issueKey} ${issue.title}` : issue.issueKey);
 
 export const itemLabel = (item: Pick<WorkItemView, "kind" | "number">, labels: Pick<WorkLabels, "plan" | "resolution" | "assessment">) => labels[item.kind](item.number);

@@ -9,7 +9,7 @@ import {
   type WorkTreeIssue,
   type WorkTreeView,
 } from "@contracts/work";
-import { itemLabel, noteTarget, type WorkLabels } from "./workTreeModel";
+import { folderLabel, itemLabel, noteTarget, type WorkLabels } from "./workTreeModel";
 
 export const WORK_TABLES = [
   "check",
@@ -31,6 +31,7 @@ export const TABLE_COLUMNS = [
   "tags",
   "topic",
   "author",
+  "folder",
   "session",
   "resume",
   "revisionOf",
@@ -61,10 +62,13 @@ export const COLUMNS_OF: Record<WorkTable, readonly TableColumn[]> = {
     "tags",
     "updated",
   ],
+  // The issue's title beside its key, and where each was written (the folder, when the caller may see it).
   plans: [
     "name",
+    "title",
     "topic",
     "author",
+    "folder",
     "session",
     "resume",
     "relation",
@@ -72,8 +76,8 @@ export const COLUMNS_OF: Record<WorkTable, readonly TableColumn[]> = {
     "tags",
     "date",
   ],
-  resolutions: ["name", "plan", "date"],
-  authors: ["name", "topic", "state", "session", "resume", "date"],
+  resolutions: ["name", "title", "plan", "date"],
+  authors: ["name", "title", "topic", "state", "folder", "session", "resume", "date"],
 };
 
 /** One line of a table: an issue (its note) or one of its plans or resolutions. */
@@ -205,6 +209,8 @@ export function sortValue(
       return item?.topic ?? "";
     case "author":
       return item ? authorOf(item, labels) : "";
+    case "folder":
+      return item ? folderLabel(item.folder) : "";
     case "session":
       return item?.session?.title ?? "";
     case "resume":

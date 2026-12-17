@@ -23,7 +23,8 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/useAuth";
-import { folderName, itemLabel, linksOf, noteTarget, STATE_TONE, STATUS_TONE } from "./workTreeModel";
+import { folderLabel, folderName, itemLabel, linksOf, noteTarget, STATE_TONE, STATUS_TONE } from "./workTreeModel";
+import { FolderChip, IssueKeyLink, TrackerLink } from "./WorkContext";
 import { workLabels } from "./workLabels";
 import { RemovePlanButton } from "./RemovePlanButton";
 import { WorkChatForward } from "./WorkChatForward";
@@ -275,8 +276,18 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
   return (
     <article aria-busy={full.isPending ? true : undefined} className="grid min-w-0 content-start gap-5 p-4 md:p-6">
       <header className="grid min-w-0 gap-1">
-        <p className="truncate text-caption text-muted-foreground">{folderName(issue)}</p>
+        {/* The issue it belongs to (its page one click away), and where it was written. */}
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-caption text-muted-foreground">
+          <IssueKeyLink issue={issue} />
+          {issue.title && <span className="min-w-0 [overflow-wrap:anywhere]">{issue.title}</span>}
+        </p>
         <h2 className="font-display text-title [overflow-wrap:anywhere]">{itemLabel(item, labels)}</h2>
+        {(folderLabel(item.folder) || issue.url) && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <FolderChip folder={item.folder} />
+            <TrackerLink url={issue.url} />
+          </div>
+        )}
         {item.topic && <p className="text-body text-muted-foreground [overflow-wrap:anywhere]">{item.topic}</p>}
         {item.kind === "plan" && me && item.authorId === me.id && (
           <RemovePlanButton item={item} label={itemLabel(item, labels)} resolved={links.implementedBy.length > 0} done={() => select(noteTarget(issue))} />
@@ -317,6 +328,14 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
           <Property label={t("pages.notes.work.created")}>{when(item.createdAt)}</Property>
           <Property label={t("pages.notes.work.updated")}>{when(item.updatedAt)}</Property>
           {item.kind === "plan" && <Property label={t("pages.notes.work.implemented")}>{item.implemented ? t("pages.notes.work.yes") : t("pages.notes.work.no")}</Property>}
+          {folderLabel(item.folder) && (
+            <Property label={t("pages.notes.work.folder")}>
+              <span className="grid min-w-0">
+                <span className="[overflow-wrap:anywhere]">{folderLabel(item.folder)}</span>
+                {item.folder?.repo && <span className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{item.folder.repo}</span>}
+              </span>
+            </Property>
+          )}
           {item.session && (item.session.title || resume) && (
             <Property label={t("pages.notes.work.session")}>
               <span className="flex flex-wrap items-center gap-2">
@@ -395,6 +414,8 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
   const description = info.data?.info.description ?? "";
   const related = info.data?.info.related ?? [];
   const rows = [...issue.items].sort((a, b) => (a.kind === b.kind ? a.number - b.number : a.kind === "plan" ? -1 : 1));
+  // Where its work was written, once each (the ones the caller may see).
+  const folders = [...new Map(issue.items.flatMap(i => (i.folder && folderLabel(i.folder) ? [[i.folder.repo ?? folderLabel(i.folder), i.folder] as const] : []))).values()];
   return (
     <article aria-busy={held && info.isPending ? true : undefined} className="grid min-w-0 content-start gap-5 p-4 md:p-6">
       <header className="grid min-w-0 gap-2">
@@ -420,8 +441,17 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
               </Link>
             </Button>
           )}
+          <TrackerLink url={issue.url} />
         </div>
       </header>
+      {folders.length > 0 && (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="text-caption text-muted-foreground">{t("pages.notes.work.folders")}</span>
+          {folders.map(f => (
+            <FolderChip key={f.repo ?? f.name ?? ""} folder={f} />
+          ))}
+        </div>
+      )}
       {!held && (
         <p role="status" className="text-body-sm text-muted-foreground">
           {t("pages.notes.work.notHeld")}

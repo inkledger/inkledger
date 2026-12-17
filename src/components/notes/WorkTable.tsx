@@ -27,6 +27,7 @@ import {
   type TableSort,
 } from "./workTableModel";
 import { workLabels } from "./workLabels";
+import { FolderChip } from "./WorkContext";
 
 const day = (ms: number) => dateFormat({ dateStyle: "medium" }).format(ms);
 
@@ -167,6 +168,8 @@ export function WorkTable({
         return item ? (
           <span title={authorFullName(item)}>{authorOf(item, labels)}</span>
         ) : null;
+      case "folder":
+        return item ? <FolderChip folder={item.folder} /> : null;
       case "session":
         return item?.session?.title;
       case "resume":

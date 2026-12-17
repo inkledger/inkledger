@@ -6,6 +6,7 @@ import { ToggleChip } from "@/components/app/ToggleChip";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import type { QuestionGroup } from "./workTreeModel";
+import { FolderChip, IssueKeyLink } from "./WorkContext";
 
 /**
  * Notes › Work's Open questions view: every unanswered question of the rows kept by the filters and
@@ -43,7 +44,11 @@ export function WorkQuestionList({
         <ul className="grid grid-cols-[minmax(0,1fr)] gap-3">
           {groups.map(group => (
             <li key={group.issue.id} className="grid min-w-0 gap-1">
-              <h2 className="truncate px-2 text-overline text-muted-foreground">{group.label}</h2>
+              {/* The issue: its key opens its page; its title reads beside it. */}
+              <h2 className="flex min-w-0 items-baseline gap-1.5 px-2 text-overline text-muted-foreground">
+                <IssueKeyLink issue={group.issue} className="shrink-0" />
+                {group.issue.title && <span className="min-w-0 truncate">{group.issue.title}</span>}
+              </h2>
               <ul className="grid grid-cols-[minmax(0,1fr)] gap-0.5">
                 {group.items.map(({ item, label, questions }) => {
                   const active = item.id === selected;
@@ -59,7 +64,10 @@ export function WorkQuestionList({
                           active && "bg-primary-soft text-primary-strong"
                         )}
                       >
-                        <span className="font-medium">{label}</span>
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-medium">{label}</span>
+                          <FolderChip folder={item.folder} />
+                        </span>
                         {questions.map(q => {
                           const shut = questionState(q, item.hasResolution) === "closedByResolution";
                           return (

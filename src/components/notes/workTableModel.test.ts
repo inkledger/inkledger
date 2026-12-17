@@ -60,6 +60,7 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   openQuestions: 0,
   hasResolution: false,
   session: null,
+  folder: null,
   hash: null,
   originalNumber: null,
   createdAt: 0,
@@ -75,6 +76,7 @@ const issue = (over: Partial<WorkTreeIssue>): WorkTreeIssue => ({
   verifiedAt: null,
   openQuestions: 0,
   trackerStatus: null,
+  url: null,
   updatedAt: 0,
   items: [],
   ...over,
@@ -266,5 +268,18 @@ it("orders rows inside a group by name by default, keys and numbers naturally", 
       "tags",
       "updated",
     ]);
+  });
+
+  it("shows each plan's issue title and the folder it was written in, sorted by its name", () => {
+    expect(COLUMNS_OF.plans.slice(0, 5)).toEqual(["name", "title", "topic", "author", "folder"]);
+    expect(COLUMNS_OF.authors).toContain("folder");
+    expect(COLUMNS_OF.resolutions).toContain("title");
+    const i = issue({ title: "Export" });
+    const named = item({ folder: { name: "web", repo: "github.com/acme/web" } });
+    const repoOnly = item({ folder: { name: null, repo: "gitlab.example.com/group/api" } });
+    expect(sortValue({ id: "a", issue: i, item: named }, "folder", labels)).toBe("web");
+    expect(sortValue({ id: "b", issue: i, item: repoOnly }, "folder", labels)).toBe("api");
+    expect(sortValue({ id: "c", issue: i, item: item({}) }, "folder", labels)).toBe("");
+    expect(sortValue({ id: "d", issue: i, item: null }, "folder", labels)).toBe("");
   });
 });

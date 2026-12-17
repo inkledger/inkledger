@@ -5,6 +5,7 @@ import { surface } from "@/components/app/surface";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { STATE_TONE, STATUS_TONE, type WorkNode } from "./workTreeModel";
+import { FolderChip } from "./WorkContext";
 
 /** Wide enough for the tree and the pane side by side (lg), as NoteTree reads it. */
 const sideBySide = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
@@ -209,6 +210,7 @@ export function WorkTree({
                 <Chip variant="dot" tone={STATUS_TONE[node.item.status]}>
                   {status}
                 </Chip>
+                <FolderChip folder={node.item.folder} />
               </span>
             )}
           </span>

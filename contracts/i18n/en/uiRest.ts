@@ -171,6 +171,8 @@ export const uiRest = {
     descriptionLabel: "Description (Markdown): change it before creating if needed",
     createIt: "Create",
     created: "{key} created",
+    openIssue: "Open issue",
+    openTracker: "Open on the tracker",
     asked: "{agent} asks to write this on the tracker, in your name.",
     anAgent: "A coding agent",
     textLabel: "The comment (Markdown): change it before publishing if needed",

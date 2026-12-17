@@ -10,6 +10,7 @@ import { surface } from "@/components/app/surface";
 import { Button } from "@/components/ui/button";
 import { workLabels } from "@/components/notes/workLabels";
 import { itemLabel, latestPlan, STATE_TONE, STATUS_TONE } from "@/components/notes/workTreeModel";
+import { FolderChip } from "@/components/notes/WorkContext";
 
 // Every issue state and the plain tree: the row linked is in the list whatever the issue's work state.
 const workPath = (item: Pick<WorkItemView, "id">) => `/notes/work?view=all&state=all&sel=${encodeURIComponent(item.id)}`;
@@ -86,6 +87,7 @@ export function IssueWorkSection({ issueKey, connectionId, lazy = false }: { iss
                   {t(`pages.notes.work.statuses.${row.status}`)}
                 </Chip>
                 <span className="text-caption text-muted-foreground">{row.authorName ?? t("pages.notes.work.formerMember")}</span>
+                <FolderChip folder={row.folder} />
               </li>
             );
           })}

@@ -614,6 +614,8 @@ export const ui: Shape<(typeof en)["ui"]> = {
     descriptionLabel: "Descrizione (Markdown): modificala prima di creare se serve",
     createIt: "Crea",
     created: "{key} creata",
+    openIssue: "Apri la issue",
+    openTracker: "Apri sul tracker",
     asked: "{agent} chiede di scrivere questo sul tracker, a tuo nome.",
     anAgent: "Un agente di programmazione",
     textLabel: "Il commento (Markdown): modificalo prima di pubblicarlo se serve",
