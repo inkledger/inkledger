@@ -11,7 +11,7 @@ import { t } from "@contracts/i18n";
 import { questionState, type WorkAnswerPlan, type WorkAnswersView, type WorkStatus } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
-import type { Anchor } from "../ai/planning/store";
+import type { Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { visibleRow } from "./store";
 import { hasResolution, questionsOf, viewContext } from "./view";

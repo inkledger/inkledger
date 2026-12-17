@@ -252,6 +252,18 @@ describe("aiPlanning.publish", () => {
     expect(await row(id)).toMatchObject({ published_by: mario.id });
   });
 
+  it("with the AI switch off, an existing analysis publishes as before (it calls no model); who may not plan still can't", async () => {
+    const id = await done(mario.id, mario.conn);
+    await q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.enabled', 'false', 1)");
+    try {
+      await expect(mario.c.aiPlanning.comment({ id })).resolves.toMatchObject({ issueKey: KEY });
+      await expect(barred.c.aiPlanning.publish({ id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+      await expect(mario.c.aiPlanning.publish({ id })).resolves.toMatchObject({ issueKey: KEY });
+    } finally {
+      await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+    }
+  });
+
   it("the comment itself doesn't make the plan \"changed since\"; an edit made before publishing still does", async () => {
     const commented = Date.parse("2026-12-05T10:00:00.000Z");
     const setUpdated = (ms: number) => q("UPDATE issues SET jira_updated_at = ? WHERE key = ? AND user_id IN (?, ?)", ms, KEY, mario.id, anna.id);

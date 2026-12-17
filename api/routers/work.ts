@@ -11,7 +11,7 @@ import type { IssueWork } from "@db/schema";
 import { createRouter, protectedProcedure } from "../middleware";
 import { record, type AuditRequest } from "../lib/audit";
 import { issueConnection } from "../providers/connections";
-import { anchorOf, issueRowOf } from "../ai/planning/store";
+import { anchorOf, issueRowOf } from "../work/anchor";
 import { getDb } from "../queries/connection";
 import { addTag, answerQuestion, classify, issueWorkOf, listWork, move, remove, saveAssessment, saveResolution, savePlan, setIssue, tagsOf, update, visibleRow, type SideEffect, type WorkAnchor } from "../work/store";
 import { workTree } from "../work/tree";

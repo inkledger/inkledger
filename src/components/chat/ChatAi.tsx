@@ -13,6 +13,7 @@ import { toastError } from "@/lib/errorText";
 import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
 import { invalidateChats } from "./chatLive";
+import { useAiEnabled } from "@/hooks/useAi";
 import { aiTurnText, hostPhrase, hostProblemText, useChatAiAllowed } from "./chatAiText";
 
 /**
@@ -36,6 +37,7 @@ export function AiAvatar({ className }: { className?: string }) {
 export function AiPresence({ thread, self }: { thread: ChatThreadView; self: number | null }) {
   const ai = thread.ai;
   const allowed = useChatAiAllowed();
+  const aiOn = useAiEnabled();
   const [dialog, setDialog] = useState<"host" | "leave" | null>(null);
   if (!ai) return null;
   const host = ai.hostId === null ? null : hostPhrase(thread.members, ai.hostId, self);
@@ -58,6 +60,7 @@ export function AiPresence({ thread, self }: { thread: ChatThreadView; self: num
           {ai.busy && <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">{aiTurnText(thread, self)}</p>}
           <p className="text-body-sm [overflow-wrap:anywhere]">{host === null ? t("pages.chat.ai.noHost") : t("pages.chat.ai.hostIs", { host })}</p>
           <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{t("pages.chat.ai.privacy", { date: since })}</p>
+          {!aiOn && <p className="text-body-sm [overflow-wrap:anywhere]">{t("pages.chat.ai.off")}</p>}
           {allowed && <p className="text-caption text-muted-foreground [overflow-wrap:anywhere]">{t("pages.chat.ai.howToAsk")}</p>}
           <div className="flex flex-wrap gap-1.5 pt-1">
             {allowed && (

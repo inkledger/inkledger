@@ -246,3 +246,28 @@ describe("the organisation's caps", () => {
     expect((await owner.c.ai.admin.get()).effective.claude.enabled).toBe(true);
   });
 });
+
+describe("keys with the server's AI switch off", () => {
+  it("nothing is tried against Anthropic: set, create, rotate and test are refused as off, and the refusal carries its mark", async () => {
+    vi.stubGlobal("fetch", sim.fetch);
+    const tom = await account({ permissions: ["useAi"] });
+    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal"], features: features({ tidy: { allowed: true, modes: ["personal"] } }), planningTrigger: "manual" });
+    await claudeOn(true);
+    const made = await owner.c.ai.orgKeys.create({ name: "Before off", key: ORG, monthlyUnitCap: null });
+    if (!made.ok) throw new Error("the key was refused");
+    sim.reset();
+    await owner.c.ai.admin.setSwitch({ enabled: false });
+    try {
+      const refused = { code: "PRECONDITION_FAILED", message: "AI is turned off on this server by the administrator." };
+      await expect(tom.c.ai.me.setKey({ key: KEY })).rejects.toMatchObject(refused);
+      await expect(owner.c.ai.orgKeys.create({ name: "Off", key: ORG2, monthlyUnitCap: null })).rejects.toMatchObject(refused);
+      await expect(owner.c.ai.orgKeys.rotate({ id: made.id, key: ORG2 })).rejects.toMatchObject(refused);
+      await expect(owner.c.ai.orgKeys.test({ id: made.id })).rejects.toMatchObject(refused);
+      expect(sim.requests).toHaveLength(0);
+      const { AiOffCause } = await import("./off");
+      await expect(tom.c.ai.me.setKey({ key: KEY })).rejects.toMatchObject({ cause: expect.any(AiOffCause) });
+    } finally {
+      await owner.c.ai.admin.setSwitch({ enabled: true });
+    }
+  });
+});

@@ -18,6 +18,7 @@ import { clientId, deviceId } from "@/lib/device";
 import { pageQueriesOf } from "@/lib/pageQueries";
 import { restartFirstReads } from "@/lib/firstReads";
 import { logFault } from "@/lib/errorText";
+import { onPreconditionFailed } from "@/lib/preconditionFailed";
 import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
 import { buildRefused, pageBuild } from "@/lib/updateGate";
 
@@ -60,10 +61,7 @@ function isUnauthorized(error: unknown): boolean {
 /** Session expiry and tracker failures update only this browser's/request's cache. */
 function onAuthError(queryClient: QueryClient, error: unknown, queryKey?: readonly unknown[]) {
   if (reloadForNewBuild(error)) return;
-  if (error instanceof TRPCClientError && (error.data as { code?: string } | undefined)?.code === "PRECONDITION_FAILED") {
-    void queryClient.invalidateQueries({ queryKey: [["connections", "list"]] });
-    return;
-  }
+  if (onPreconditionFailed(queryClient, error)) return;
   if (!isUnauthorized(error)) return;
   const isMeQuery = Array.isArray(queryKey?.[0]) && (queryKey[0] as unknown[]).join(".") === "auth.me";
   if (isMeQuery) return;

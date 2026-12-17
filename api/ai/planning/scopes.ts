@@ -7,12 +7,12 @@ import { aiProjectScopes, type AiProjectScope } from "@db/schema";
 import type { AiScopeView } from "@contracts/aiPlanning";
 import { parseStringList } from "../../lib/json";
 import { getDb } from "../../queries/connection";
+import type { Tracker } from "../../work/anchor";
 
 /** Never read, in every scope: environment files, keys and certificates, secret folders, and an agent's own settings. */
 export const DENY_DEFAULTS: readonly string[] = [".env", ".env.*", "**/*.pem", "**/*.key", "**/secrets/**", "**/.ssh/**", ".claude/**", ".mcp.json", "**/id_rsa*", "**/id_ed25519*"];
 
-/** A tracker, as a scope and an analysis name it. */
-export type Tracker = { trackerType: string; trackerBase: string };
+export type { Tracker };
 
 export const scopeView = (s: AiProjectScope, repositoryIds: number[] = [], dataSourceIds: number[] = []): AiScopeView => ({
   id: s.id,

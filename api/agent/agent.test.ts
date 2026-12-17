@@ -1,5 +1,5 @@
 // The agent API (docs/work/agent-mcp.md): what an agent key opens, and what it never does.
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { jiraSignIn } from "../testing/signIn";
 
 process.env.DATABASE_URL = ":memory:";
@@ -626,5 +626,45 @@ describe("writing on the tracker through the agent API", () => {
     } finally {
       g.__iklLimiters = kept;
     }
+  });
+});
+
+describe("the agent API with the AI layer off", () => {
+  let gus: Awaited<ReturnType<typeof signedIn>>;
+  let key = "";
+  const send = (method: string, path: string, body?: unknown) =>
+    app.request(`http://localhost/api/agent/v1${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+  afterAll(async () => {
+    await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+  });
+
+  beforeAll(async () => {
+    // The server's master switch off, and an account that never held useAi: MCP doesn't depend on either.
+    await q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.enabled', 'false', 1) ON CONFLICT (key) DO UPDATE SET value = 'false'");
+    gus = await signedIn("gus@x.it");
+    await q("UPDATE users SET role = 'member', permissions = '[]' WHERE id = ?", gus.userId);
+    await issue(gus.userId, gus.conn, "TRK-1", { summary: "Off and working" });
+    key = (await gus.caller.agentKeys.create({ label: "all", scopes: ["read", "work:write", "issues:write"] })).key;
+  });
+
+  it("the account has no AI at all, and the agent API still reads, copies, plans, assesses and asks for a comment", async () => {
+    const me = await gus.again();
+    expect((await me.auth.me())?.ai).toMatchObject({ enabled: false, features: { planning: false, chatAgent: false, deskChat: false } });
+    expect((await get("/me", key)).status).toBe(200);
+    const list = await get("/issues", key);
+    expect(list.status).toBe(200);
+    expect(JSON.stringify(await body(list))).toContain("TRK-1");
+    const copy = await get(`/issue?key=TRK-1&connectionId=${gus.conn}`, key);
+    expect(copy.status).toBe(200);
+    expect((await body<{ markdown: string }>(copy)).markdown).toContain("TRK-1");
+    const plan = await send("POST", "/work/plan", { issueKey: "TRK-1", text: "A plan with the AI off" });
+    expect(plan.status).toBe(200);
+    expect(await body(plan)).toMatchObject({ outcome: "created", item: { kind: "plan" } });
+    const assessment = await send("POST", "/work/assessment", { issueKey: "TRK-1", batch: "off", sections: { verdict: "needsInfo", comment: "More data" } });
+    expect(assessment.status).toBe(200);
+    const ask = await send("POST", "/issue/comment", { key: "TRK-1", text: "Checked with the AI off" });
+    expect([200, 202]).toContain(ask.status);
+    expect(await body(ask)).toMatchObject({ status: "pending", write: "comment" });
   });
 });

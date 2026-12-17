@@ -210,6 +210,26 @@ describe("auth: sessions, cookies, login hardening", () => {
       }
     });
 
+    it("a new server starts with the AI off, an existing switch is never touched", async () => {
+      const { ensureAdmin } = await import("../queries/accounts");
+      const stored = async () => (await q<{ value: string }>("SELECT value FROM server_settings WHERE key = 'ai.enabled'")).map((r) => r.value);
+      await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+      await q("UPDATE users SET role = 'member'");
+      try {
+        expect(await ensureAdmin({ password: "x-first-pass" })).toBe(true);
+        expect(await stored()).toEqual(["false"]);
+        // An admin turned it on, then the admin account went: a new one leaves the choice alone.
+        await q("UPDATE server_settings SET value = 'true' WHERE key = 'ai.enabled'");
+        await q("DELETE FROM users WHERE username = 'admin'");
+        expect(await ensureAdmin({ password: "x-first-pass" })).toBe(true);
+        expect(await stored()).toEqual(["true"]);
+      } finally {
+        await q("DELETE FROM server_settings WHERE key = 'ai.enabled'");
+        await q("DELETE FROM users WHERE username = 'admin'");
+        await q("UPDATE users SET role = 'admin' WHERE username = 'mario'");
+      }
+    });
+
     it("starts with one admin whose default password opens only the change of password", async () => {
       const { ensureAdmin, defaultAdminPending } = await import("../queries/accounts");
       await q("UPDATE users SET role = 'member'");

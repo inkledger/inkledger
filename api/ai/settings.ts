@@ -1,5 +1,6 @@
 // The AI layer's server-wide switches (docs/work/ai-layer.md §2): the master switch
-// ("ai.enabled", on unless an admin turns it off) and the providers ("ai.providers"),
+// ("ai.enabled": unset reads as on, so servers from before keep working; a new server stores it off
+// when it makes its first admin, see ensureAdmin) and the providers ("ai.providers"),
 // whose fields override the environment's only when set. OLLAMA_ALLOW_PUBLIC and the
 // simulator stay environment-only. Read on each call: tests change env while running.
 import { z } from "zod";
