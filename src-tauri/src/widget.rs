@@ -683,6 +683,22 @@ mod tests {
     }
 
     #[test]
+    fn a_dragged_pill_opens_where_it_was_left() {
+        // The widget on the first screen, its pill dragged onto the second: what remember_frame keeps.
+        let screens = one(&[r(0.0, 25.0, 1440.0, 875.0), r(1440.0, 0.0, 1920.0, 1080.0)]);
+        let full = r(800.0, 100.0, 340.0, 440.0);
+        let dragged = r(2500.0, 600.0, PILL_SIZE.0, PILL_SIZE.1);
+        let kept = Settings { enabled: true, frame: None, bounds: Some(full), minimized: true, pill: pill_offset(&dragged, &full) };
+        // The next start reads the store back and places the pill where the user put it.
+        let read = Settings::from_value(Some(serde_json::to_value(&kept).unwrap()));
+        assert_eq!(read, kept);
+        let at = |areas: &[Area]| pill_placement(placement(saved_frame(&read, areas), areas).unwrap(), read.pill, areas);
+        assert_eq!(at(&screens), dragged);
+        // That screen gone: on the widget's screen, as near as it fits.
+        assert_eq!(at(&screens[..1]), r(1440.0 - PILL_SIZE.0, 600.0, PILL_SIZE.0, PILL_SIZE.1));
+    }
+
+    #[test]
     fn mixed_scales_size_the_pill_in_its_screen_s_pixels() {
         let areas = mixed();
         // The widget on the 2x screen: the pill is twice as many pixels, at its corner.

@@ -147,6 +147,15 @@ export async function widgetMinimize(minimized: boolean): Promise<void> {
   await invokeNative("widget_minimize", { minimized });
 }
 
+/**
+ * The page's own window follows the pointer until its button goes up (the system's window drag, Tauri's
+ * start_dragging, granted to the widget's window since WIDGET_SINCE): what `data-tauri-drag-region` does
+ * on a press, for a control that drags only once the press moves (`pressOrDrag`).
+ */
+export async function startWindowDrag(): Promise<void> {
+  await invokeNative("plugin:window|start_dragging");
+}
+
 /** A system notification through the app (Notification Center). */
 export async function notifyNative(title: string, body?: string): Promise<void> {
   await invokeNative("notify", { title, body });

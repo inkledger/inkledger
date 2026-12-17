@@ -133,8 +133,11 @@ pass, CI attaches both installers and their SHA-256 checksums to the GitHub Rele
     not covered.
   - **Pill:** the header's minimise button (`widget_minimize`, apps from 0.3.1: `WIDGET_PILL_SINCE`
     in `src/lib/native.ts`; older apps get no button) shrinks the same window to a 196×52 pill,
-    still always on top: the brand mark and the pill's edge drag it, the rest is one button (click,
-    Enter or Space) back to the full widget, which returns to the frame the user left it at. The
+    still always on top: the whole pill drags it (move cursor). The mark and the edge start the
+    window's drag at a press (`data-tauri-drag-region="deep"`); the rest is one button that drags
+    once a press on it moves past `DRAG_SLOP` (`useDragButton`, `pressOrDrag`: Tauri's
+    `start_dragging`, already granted to the widget's window: no new command) and otherwise
+    (click, Enter or Space) brings back the full widget, which returns to the frame the user left it at. The
     pill shows the running timer (the user's focus among the running ones) and how many alerts wait.
     It sits at the full frame's top right; dragged, its offset from that corner is remembered (it
     follows the widget when the widget moves) and kept on screen like the frame (`pill_placement`,

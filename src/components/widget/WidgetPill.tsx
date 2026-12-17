@@ -6,11 +6,13 @@ import { Chip } from "@/components/app/Chip";
 import { surface } from "@/components/app/surface";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
+import { useDragButton } from "./useDragButton";
 
 /**
  * The floating widget minimised (the native app shrinks its window to this pill, always on top): the
- * brand mark, the running timer's time and how many alerts wait. The mark and the pill's edge move the
- * window (`data-tauri-drag-region`); the rest is one button that brings the whole widget back. Pills in
+ * brand mark, the running timer's time and how many alerts wait. The whole pill moves the window: the mark
+ * and the edge at a press (`data-tauri-drag-region="deep"`: everything in it but the button), the button
+ * once a press on it moves (`useDragButton`), its click bringing the whole widget back. Pills in
  * a pill: the mark and the button sit at one inset from every edge, rounded-full, so their ends are
  * concentric with the pill's (docs/design-system.md §4.5, 1).
  */
@@ -29,13 +31,14 @@ export function WidgetPill({
   onRestore: () => void;
   buttonRef?: Ref<HTMLButtonElement>;
 }) {
+  const drag = useDragButton(onRestore);
   return (
-    <div data-tauri-drag-region className="flex h-dvh min-h-0 items-center bg-canvas p-1">
-      <div {...surface("panel")} data-tauri-drag-region className="flex min-w-0 flex-1 items-center gap-1 rounded-full border bg-card p-1">
-        <span data-tauri-drag-region className="flex shrink-0">
+    <div data-tauri-drag-region="deep" className="flex h-dvh min-h-0 cursor-move items-center bg-canvas p-1">
+      <div {...surface("panel")} className="flex min-w-0 flex-1 items-center gap-1 rounded-full border bg-card p-1">
+        <span className="flex shrink-0">
           <BrandMark className="size-8 rounded-full" />
         </span>
-        <Button ref={buttonRef} variant="ghost" size="sm" className="min-w-0 flex-1 justify-start rounded-full pill-ends" onClick={onRestore}>
+        <Button ref={buttonRef} variant="ghost" size="sm" className="min-w-0 flex-1 cursor-move justify-start rounded-full pill-ends" {...drag}>
           {timer ? <TickingElapsed state={timer.state} elapsedSeconds={timer.elapsedSeconds} fetchedAt={fetchedAt} className="text-foreground" /> : null}
           {waiting > 0 && (
             <Chip tone="warning" title={t("ui.widget.pillWaiting", { count: waiting })}>

@@ -327,6 +327,33 @@ test("geometry of the widget's stack (no alert), both densities", { timeout: 600
 // brings the whole widget back by itself, so a request never waits in the pill; the app keeps the choice.
 
 const minimizeCalls = async page => (await calls(page)).filter(([c]) => c === "widget_minimize").map(([, a]) => a.minimized);
+/**
+ * Whether a press at (x, y) moves the window by itself: Tauri's rule for `data-tauri-drag-region` (drag.js
+ * in the tauri crate), walked from the element under the point: a control without the attribute stops it,
+ * "deep" takes everything in it, a bare one only itself.
+ */
+const dragsAt = (page, x, y) =>
+  page.evaluate(([x, y]) => {
+    const target = document.elementFromPoint(x, y);
+    const clickable = el =>
+      ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "LABEL", "SUMMARY"].includes(el.tagName) ||
+      (el.hasAttribute("tabindex") && el.getAttribute("tabindex") !== "-1") ||
+      ["button", "link", "menuitem", "tab", "checkbox", "radio", "switch", "option"].includes(el.getAttribute("role"));
+    for (let el = target; el; el = el.parentElement) {
+      if (!(el instanceof HTMLElement)) continue;
+      const attr = el.getAttribute("data-tauri-drag-region");
+      if (clickable(el) && attr === null) return false;
+      if (attr === null) continue;
+      if (attr === "false") return false;
+      if (attr === "deep") return true;
+      return el === target;
+    }
+    return false;
+  }, [x, y]);
+const centre = async locator => {
+  const b = await locator.boundingBox();
+  return [b.x + b.width / 2, b.y + b.height / 2];
+};
 const focused = page => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.textContent ?? "");
 
 test("an app without the pill has no minimise button", () =>
@@ -354,7 +381,7 @@ test("minimised to a pill and back by the user; alerts already known keep the pi
     assert.match((await pill.textContent()) ?? "", /0:0[45]:\d\d/, "the running timer's time");
     assert.match((await pill.textContent()) ?? "", /3 waiting/);
     assert.deepEqual(await minimizeCalls(page), [true]);
-    assert.equal(await page.locator("[data-tauri-drag-region]").filter({ has: page.locator('[data-surface="picture"]') }).count() > 0, true, "the mark moves the window");
+    assert.equal(await dragsAt(page, ...(await centre(page.locator('[data-surface="picture"]')))), true, "the mark moves the window");
     assert.match(await focused(page), /Show the whole widget/, "the keyboard on the pill");
 
     // Restored with the keyboard: the alert in front again, the keyboard on the minimise button.
@@ -427,6 +454,53 @@ test("left as a pill, the widget opens as one: shaped before it shows", () =>
     await pill.click();
     await page.locator('section[aria-label="Timers"]').waitFor();
     assert.deepEqual(await minimizeCalls(page), [true, false]);
+  }));
+
+test("the pill moves with the pointer: a press that moves drags the window, a click restores", () =>
+  withApp({ viewport: PILL, seed: seedUserTimer }, async ({ page, context, base }) => {
+    await mockNative(context, PILL_LEFT);
+    await openWidget(page, base);
+    const pill = page.getByRole("button", { name: /Show the whole widget/ });
+    await pill.waitFor();
+    await painted(page);
+    const drags = () => count(page, "plugin:window|start_dragging");
+    // Everything but the button moves the window at a press (the mark, the edge); the button waits for a move.
+    assert.equal(await dragsAt(page, ...(await centre(page.locator('[data-surface="picture"]')))), true, "the mark");
+    assert.equal(await dragsAt(page, 1, PILL.height / 2), true, "the pill's edge");
+    const [x, y] = await centre(pill);
+    assert.equal(await dragsAt(page, x, y), false, "the button");
+    assert.equal(await page.evaluate(([x, y]) => getComputedStyle(document.elementFromPoint(x, y)).cursor, [x, y]), "move", "the move cursor on it");
+
+    // Pressed and moved: the window's drag, once, and the release restores nothing.
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 12, y + 2, { steps: 4 });
+    await page.mouse.move(x + 30, y + 6, { steps: 4 });
+    await page.mouse.up();
+    await atRest(page);
+    assert.equal(await drags(), 1, "the window dragged once");
+    assert.deepEqual(await minimizeCalls(page), [true], "still a pill");
+    assert.equal(await pill.count(), 1);
+
+    // Pressed at the button's top edge and moved off it: still the window's drag.
+    const top = (await pill.boundingBox()).y + 2;
+    await page.mouse.move(x, top);
+    await page.mouse.down();
+    await page.mouse.move(x, top - 6, { steps: 3 });
+    await page.mouse.move(x + 10, top - 6, { steps: 3 });
+    await page.mouse.up();
+    await atRest(page);
+    assert.equal(await drags(), 2, "dragged from the edge");
+    assert.deepEqual(await minimizeCalls(page), [true], "still a pill");
+
+    // A press that barely moves is a click: the whole widget back.
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y + 1);
+    await page.mouse.up();
+    await page.locator('section[aria-label="Timers"]').waitFor();
+    assert.deepEqual(await minimizeCalls(page), [true, false]);
+    assert.equal(await drags(), 2, "no drag for a click");
   }));
 
 test("signed out while left as a pill: the note is a pill too, its way to the app inside the window", () =>
