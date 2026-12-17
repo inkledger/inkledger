@@ -159,7 +159,7 @@ export function runDrill(opts: { target?: DrillTarget; scheduled?: boolean } = {
       }
       const problems = [
         result.users === 0 ? t("server.backup.drillNoAccounts") : null,
-        result.migrationHead === null ? t("server.backup.drillNoMigrations") : schema?.ahead.some((a) => !a.compatible) ? t("server.backup.drillNewer") : null,
+        result.migrationHead === null ? t("server.backup.drillNoMigrations") : schema && [...schema.ahead, ...schema.unknown].some((a) => !a.compatible) ? t("server.backup.drillNewer") : null,
         schema && schema.skipped.length + schema.changed.length > 0 ? t("server.backup.drillChanged", { tags: [...schema.skipped, ...schema.changed].join(", ") }) : null,
         (result.sealedUnreadable ?? 0) > 0 ? t("server.backup.drillSealed", { count: result.sealedUnreadable ?? 0 }) : null,
       ].filter((p): p is string => p !== null);
