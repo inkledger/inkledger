@@ -25,7 +25,10 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::agent::{activity_dir, current_project, load_links, pick, send, status_query, this_folder, valid_session, with_folder, without_repo, DEFAULT_TIMEOUT};
+use crate::agent::{
+    activity_dir, current_project, load_links, pick, send, status_query, this_folder, valid_session, with_folder, without_repo,
+    DEFAULT_TIMEOUT,
+};
 
 /// How long save-plan waits for the server unless told (it runs in a hook: quick or not at all).
 const SAVE_PLAN_TIMEOUT: u64 = 6;
@@ -283,7 +286,9 @@ async fn save_plan(p: SavePlan) -> Result<String, String> {
     let body = with_folder(plan_body(&p, text), name, remote);
     let answer = match send(link, reqwest::Method::POST, "work/plan", &[], Some(&body), p.timeout).await {
         // A server from before plans recorded their repository refuses the field: the same save without it.
-        Err(e) if body.pointer("/session/repo").is_some() && e.contains("repo") => send(link, reqwest::Method::POST, "work/plan", &[], Some(&without_repo(body)), p.timeout).await?,
+        Err(e) if body.pointer("/session/repo").is_some() && e.contains("repo") => {
+            send(link, reqwest::Method::POST, "work/plan", &[], Some(&without_repo(body)), p.timeout).await?
+        }
         out => out?,
     };
     plan_line(&answer)

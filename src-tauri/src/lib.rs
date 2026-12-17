@@ -670,7 +670,11 @@ fn show_window(app: AppHandle, path: Option<String>) {
 
 /// A path of the app's own pages: "/…", never another host ("//host", "/\\host"), a scheme or a control character.
 fn app_path(p: &str) -> bool {
-    p.starts_with('/') && !p.starts_with("//") && !p.starts_with("/\\") && p.len() <= 2000 && !p.chars().any(|c| c.is_control() || c == '\\')
+    p.starts_with('/')
+        && !p.starts_with("//")
+        && !p.starts_with("/\\")
+        && p.len() <= 2000
+        && !p.chars().any(|c| c.is_control() || c == '\\')
 }
 
 /// A system notification (Notification Center on macOS).
