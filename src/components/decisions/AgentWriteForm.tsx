@@ -103,7 +103,7 @@ export function AgentWriteForm({
             {t("ui.agentWrite.later")}
           </Button>
           <Button variant="outline" size={size} onClick={a.reject} disabled={a.busy}>
-            {t("ui.agentWrite.reject")}
+            {a.isTimerStop && a.own && !a.own.byAgent ? t("ui.agentWrite.timerKeepRunning") : t("ui.agentWrite.reject")}
           </Button>
           {a.isTimerStart && a.running.length > 0 ? (
             <>
@@ -208,6 +208,7 @@ function TimerFields({ d, a, size }: { d: AgentWriteView; a: AgentWriteAnswer; s
           {a.isTimerStart && !a.timerClock && <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.timerFromNow")}</p>}
         </div>
       )}
+      {a.isTimerStop && a.own && !a.own.byAgent && <p className="text-body-sm text-muted-foreground">{t("ui.agentWrite.timerUsersOwn")}</p>}
       {a.isTimerStop && a.own && <p className="text-body-sm text-muted-foreground tabular">{t("ui.agentWrite.timerRanFor", { duration: formatDuration(a.own.elapsedSeconds) })}</p>}
       {a.isTimerStart && note && <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">{t("ui.agentWrite.timerNote", { note })}</p>}
     </div>

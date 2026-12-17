@@ -68,3 +68,26 @@ test("a Claude Code session's timer starts once approved, with its label; with t
     await stopCard.waitFor({ state: "detached" });
     assert.equal((await list()).find(t => t.issueKey === "DEMO-103")?.state, "paused");
   }));
+
+test("a session following the user's own timer asks to stop it too: Let it go keeps it running", () =>
+  withApp({ viewport: { width: 1280, height: 800 }, seed }, async ({ page, base }) => {
+    await page.goto(base + "/");
+    await atRest(page);
+    const mine = await page.evaluate(() =>
+      fetch("/api/trpc/timers.start", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ json: { issueKey: "DEMO-104" } }),
+      }).then(r => r.status));
+    assert.equal(mine, 200);
+    const follow = await call(page, base, "track", { issueKey: "DEMO-104", session: SESSION, project: "web", opId: "e2e-op-0101", confirm: true });
+    assert.equal((await follow.json()).status, "following");
+    const stop = await call(page, base, "release", { session: SESSION, issueKey: "DEMO-104", stop: true, confirm: true });
+    assert.deepEqual((await stop.json()).pending.map(p => p.issueKey), ["DEMO-104"]);
+    const stopCard = card(page, "Stop the timer on DEMO-104?");
+    await stopCard.getByText("It's your own timer: the session was following it.", { exact: false }).waitFor();
+    await stopCard.getByRole("button", { name: "Let it go", exact: true }).click();
+    await stopCard.waitFor({ state: "detached" });
+    const list = await page.evaluate(() => fetch("/api/trpc/timers.list").then(r => r.json()).then(b => b.result.data.json));
+    assert.equal(list.find(t => t.issueKey === "DEMO-104")?.state, "running");
+  }));

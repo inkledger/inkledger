@@ -657,6 +657,8 @@ export const ui: Shape<(typeof en)["ui"]> = {
     timerYours: "Non parte né si ferma niente finché non lo dici tu; il tempo registrato lo confermi dopo, come per ogni timer.",
     timerStart: "Avvia",
     timerStop: "Ferma",
+    timerUsersOwn: "È il tuo timer: la sessione lo seguiva. Lascia andare lo lascia acceso, senza più la sessione.",
+    timerKeepRunning: "Lascia andare",
     timerSwitch: "Cambia",
     timerParallel: "In parallelo",
     timerStarted: "Timer avviato su {key}",

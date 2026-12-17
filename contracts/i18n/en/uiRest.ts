@@ -214,6 +214,8 @@ export const uiRest = {
     timerYours: "Nothing starts or stops until you say so; you confirm the time logged afterwards, as for any timer.",
     timerStart: "Start",
     timerStop: "Stop",
+    timerUsersOwn: "It's your own timer: the session was following it. Let it go keeps it running, without the session.",
+    timerKeepRunning: "Let it go",
     timerSwitch: "Switch",
     timerParallel: "Parallel",
     timerStarted: "Timer started on {key}",
