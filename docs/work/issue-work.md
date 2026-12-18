@@ -276,5 +276,5 @@ each batch green on its own checks before the next starts.
   `inkledger work` against a live server (unit tests use a loopback listener). Windows linking not added.
 - Batch 5: not committed (as asked). Not tried in a real app session: `answer_question` against a live server (cargo
   tests stop before the network).
-- In src-tauri/src/lib.rs `#[cfg_attr(mobile, tauri::mobile_entry_point)]` sits above `run_mcp` (desktop only),
-  not `run`: pre-existing, left as it was.
+- In src-tauri/src/lib.rs `#[cfg_attr(mobile, tauri::mobile_entry_point)]` sat above `run_mcp` (desktop only),
+  not `run`: fixed, the attribute is back on `run` (the Android build failed on it).

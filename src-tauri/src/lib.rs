@@ -789,13 +789,13 @@ fn attach_console() {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// `inkledger mcp`: the MCP server coding agents start (agent.rs); no window, no Tauri.
 #[cfg(desktop)]
 pub fn run_mcp() {
     agent::run_mcp();
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(navigation_guard())
