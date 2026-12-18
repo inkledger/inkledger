@@ -2,6 +2,31 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## 0.3.2 — 2026-12-18
+
+### Added
+- Fix versions on Jira: a coding agent lists a project's versions (`list_versions`) and sets an issue's
+  fix version (`set_fix_version`), held for your approval on a card like any other agent write.
+- A Cluster page for administrators (`/cluster`, and Settings › Cluster): the running processes from a
+  registry with a heartbeat on the database clock, the worker and its jobs, the database and its
+  migrations, and the canary. The canary has a switch (audited, confirmed in the app): off, it answers
+  503 with a link to production and does no work; it starts closed until it has read the switch.
+- The demo company has a team at work (teammates, chats, notes, ideas, plans), and the website and
+  README show fresh screenshots.
+
+### Changed
+- The widget's pill moves from anywhere on it: its mark and border drag at once, its middle once a press
+  moves; a click, Enter or Space still restores the widget. The full widget's logo drags it too.
+- The desktop app's TLS (LAN devices, local HTTPS) uses rustls' default aws-lc-rs provider, with
+  post-quantum key exchange preferred, instead of the deprecated ring provider.
+- Dependencies: the minor and patch updates, the GitHub Actions updates, `@types/better-sqlite3` 9,
+  `globals` 17 and `windows-sys` 0.101.
+
+### Fixed
+- Tests that read the wall clock or a time budget no longer fail near midnight or on a slow machine.
+- Release builds: CI signs the macOS app with the self-signed identity again, and the Android app builds
+  again (its entry point and a resource comment), so a tag publishes its GitHub Release.
+
 ## 0.3.1 — 2026-12-18
 
 ### Added
