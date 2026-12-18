@@ -400,7 +400,9 @@ How the update is done:
   means no app can update itself again: keep a copy offline.
 - macOS: the self-signed identity of `pnpm dist --mac` exported as `.p12`, base64 in
   `APPLE_CERTIFICATE`, its password in `APPLE_CERTIFICATE_PASSWORD`, its name in
-  `APPLE_SIGNING_IDENTITY`.
+  `APPLE_SIGNING_IDENTITY`. CI imports it into a keychain of the job and trusts it for code signing
+  (tauri's own `APPLE_CERTIFICATE` import accepts only Apple-issued identities), then checks that the
+  app and the DMG carry it and prints its SHA-1 to compare with `security find-identity -p codesigning`.
 - Android: a new keystore (`keytool -genkeypair -v -keystore release.jks -alias inkledger -keyalg RSA
   -keysize 4096 -validity 10000`), base64 in `ANDROID_KEYSTORE_BASE64`, with
   `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`; its certificate's
