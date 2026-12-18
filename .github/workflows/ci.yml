@@ -319,16 +319,16 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             test -n "$MAC_P12_BASE64" -a -n "$MAC_P12_PASSWORD" -a -n "$APPLE_SIGNING_IDENTITY" || { echo "The macOS signing identity is not set"; exit 1; }
             # The identity in a keychain of this job, trusted for code signing as on the Mac that made it;
-            # keychain, trust, .p12 and certificate leave the runner however the build ends.
+            # keychain, .p12 and certificate leave the runner however the build ends.
             keychain="$RUNNER_TEMP/signing.keychain-db"
             p12="$RUNNER_TEMP/signing.p12"
             cert="$RUNNER_TEMP/signing.pem"
             searched=()
             while read -r k; do searched+=("$(echo "$k" | tr -d '"')"); done < <(security list-keychains -d user)
-            trusted=
             cleanup() {
               security list-keychains -d user -s "${searched[@]}" || true
-              if [ -n "$trusted" ]; then sudo security remove-trusted-cert -d "$cert" || true; fi
+              # No remove-trusted-cert: it asks for authorization in a dialog and hangs the headless runner
+              # until the timeout; the hosted runner's VM is thrown away with its trust settings.
               security delete-keychain "$keychain" 2>/dev/null || true
               rm -f "$p12" "$cert" "$RUNNER_TEMP/signing-probe"
             }
@@ -344,7 +344,6 @@ jobs:
             security find-certificate -c "$APPLE_SIGNING_IDENTITY" -p "$keychain" > "$cert"
             test -s "$cert" || { echo "The .p12 has no certificate named as APPLE_SIGNING_IDENTITY"; exit 1; }
             sudo security add-trusted-cert -d -r trustRoot -p codeSign -k "$keychain" "$cert"
-            trusted=1
             echo "Signing identity SHA-1: $(openssl x509 -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
             # Fails in seconds, not after the whole build, when codesign cannot use the identity.
             cp /usr/bin/true "$RUNNER_TEMP/signing-probe"
