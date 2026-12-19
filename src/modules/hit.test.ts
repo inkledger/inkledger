@@ -58,6 +58,22 @@ describe("module hit areas", () => {
     expect(reached).toEqual([]);
   });
 
+  // A right click on the shape (no click after it) left it owning the gesture: the next click anywhere, a keyboard's too, activated it (19 Dec).
+  it("a right or middle press on the shape claims nothing: the next click elsewhere stays the page's", () => {
+    for (const button of [1, 2]) {
+      const { win, reached, fire, pageListens } = page();
+      let opened = 0;
+      createHitAreas(win).add(box(), leftHalf, () => opened++);
+      pageListens();
+      const press = (type: string) => win.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), { clientX: 20, clientY: 20, pointerType: "mouse", button }));
+      for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup"]) press(type);
+      // Enter on a control of the page: a click with no press before it.
+      fire("click", 300, 300);
+      expect(opened).toBe(0);
+      expect(reached).toContain("click");
+    }
+  });
+
   it("leaves everything off the shape to the page (a gap under the tree)", () => {
     const { win, reached, fire, pageListens } = page();
     let opened = 0;

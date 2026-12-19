@@ -204,7 +204,8 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
       owner = null;
       return;
     }
-    if (e.type === "pointerdown" || (e.type === "mousedown" && !owner)) owner = at(p.clientX, p.clientY);
+    // Only the main button's press is a gesture of the shape's: a right or middle one has no click to end it.
+    if (e.type === "pointerdown" || (e.type === "mousedown" && !owner)) owner = p.button > 0 ? null : at(p.clientX, p.clientY);
     if (!owner) return;
     if (e.type === "pointerdown" && owner.drag) {
       const touch = p.pointerType === "touch";
