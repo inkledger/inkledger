@@ -238,6 +238,12 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
     }
   };
 
+  // A context menu (a right click, a Mac's ctrl+click, a long touch) ends the press: no click follows it. The menu is the page's.
+  const onMenu = () => {
+    unpress();
+    owner = null;
+  };
+
   const onMove = (e: Event) => {
     const p = e as PointerEvent;
     if (press && p.pointerId === press.id && Math.hypot(p.clientX - press.x, p.clientY - press.y) > DRAG_SLOP) {
@@ -258,6 +264,7 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
     const method = on ? "addEventListener" : "removeEventListener";
     for (const type of POINTER_EVENTS) win[method](type, onPointer, { capture: true });
     win[method]("pointermove", onMove, { capture: true, passive: true });
+    win[method]("contextmenu", onMenu, { capture: true });
   };
 
   return {

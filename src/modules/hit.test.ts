@@ -74,6 +74,20 @@ describe("module hit areas", () => {
     }
   });
 
+  // A Mac's ctrl+click (the main button, then a context menu, no click) left it owning the gesture too (19 Dec).
+  it("a context menu opened on the shape ends its gesture: the next click elsewhere stays the page's", () => {
+    const { win, reached, fire, pageListens } = page();
+    let opened = 0;
+    createHitAreas(win).add(box(), leftHalf, () => opened++);
+    pageListens();
+    fire("pointerdown", 20, 20);
+    fire("pointerup", 20, 20);
+    fire("contextmenu", 20, 20);
+    fire("click", 300, 300);
+    expect(opened).toBe(0);
+    expect(reached).toContain("click");
+  });
+
   it("leaves everything off the shape to the page (a gap under the tree)", () => {
     const { win, reached, fire, pageListens } = page();
     let opened = 0;
