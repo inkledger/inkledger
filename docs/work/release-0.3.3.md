@@ -10,11 +10,15 @@
 - Heavy work under /tmp/ikl-heavy.lock (load < 7, nice). Test servers with PROVIDERS_READ_ONLY=1.
 
 ## Decisions
+- Jira calls: 15 s until Jira's headers (unreachable = offline), then up to 120 s for a read's body; writes keep 15 s overall (user decision, 19 Dec).
+- High-contrast chart tones: three series + Other in high contrast only, every tone in use at least 3:1 (user decision, 19 Dec, after a shorter step and a second hue both failed the distance floors); other looks byte-identical. In the agent activity split, away takes Other's grey in high contrast.
+- Dedup: provider capability tables (shortcut/wrike/redmine/openproject, plane/todoist/notion, linear/youtrack/basecamp/asana…) are left as they are: declarative per-adapter contracts checked by api/providers/core/validate.ts; a shared default would hide each provider's contract.
+- The main checkout's hooks (core.hooksPath is absolute → its scripts/hooks) can be older than main's: push main with `git -c core.hooksPath=<this worktree>/scripts/hooks push` to run the hook as it is on main.
 - vite held at 8.4.3 for 0.3.3 (user decision, 19 Dec): 8.4.4 / rolldown 1.5 emits ~5% more first-load code from the same modules (899 → 944 KiB, 279 → 296 KiB gzip; codeSplitting minSize/inlineChunks don't change it). Look into it in 0.3.4.
 - Local `pnpm lint` needs `NODE_OPTIONS=--max-old-space-size=8192`, as CI (ci.yml:61): with the default heap eslint runs out of memory.
 
 ## Batches
-- [ ] Batch 0: commit-msg hook in the tree, PR #60 bumps + lint fix, land
+- [x] Batch 0: commit-msg hook in the tree, PR #60 bumps (vite held) + lint fix, midnight flake; landed f91f8135 (CI run 50492929190 green)
 - [ ] Batch 1: stability (classify red runs, ci:local baseline, flakes at the cause)
 - [ ] Batch 2: bugfix from code review (sandbox, time/sync, client)
 - [ ] Batch 3: measured dedup (jscpd before/after)
@@ -34,6 +38,29 @@
 - Real: api/agent/timers.test.ts (fixed, 097c4cd5).
 - Artefacts of the sweep, not bugs: connections.github.test.ts and desk/chat.test.ts call vi.useRealTimers(), which jumps the clock from the fake hour back to the real one (token "expired", rate windows going back). The 9 that fail at 12:00 too are artefacts of a global fake Date.
 - richtext "a marker with no partner" (708 ms > 500 under load): an ms budget, like the textOfHtml one fixed by ratio → Batch 1 flake list.
+
+### Batch 1: red runs of the last 30 (classified)
+| Run | Job | Cause | Class | Outcome |
+|---|---|---|---|---|
+| 50466734345, 50180097797 | check | lint no-unnecessary-type-assertion (typescript-eslint 8.76) | real catch | fixed ee1b67e6 |
+| 50305819589 | e2e (1) | manage-issue assignee test | flake | already fixed 0a2546b0 |
+| 50252706115 | desktop macOS, android | signing; "--" in colors.xml | real catch | fixed in 0.3.2 |
+| 50183904624 | check | activity "counts an instant once" (701 > 701) | flake (clock) | already fixed 71f0ccef |
+| 50178630702 | check | agent timer cards near midnight | flake (date) | fixed 097c4cd5 |
+| 50099489739, 50085383693 | check | textOfHtml linear-time ms budget | flake (load) | already fixed a28129fa/a9882a7b (ratio) |
+| 50085383693 | native | rustls ring provider deprecated | real catch | fixed 08a50884 |
+| local | ci:local check | eslint OOM at 4 GB | infra | fixed 799fc966 (8 GB as on the runner) |
+
+### Batch 2: code review findings (3 read-only reviewers, each finding checked on the code)
+- Sandbox (A1–A6): held call after dispose, unanswered refusals (size/schema/flood → per-key write queue hung), right-click owner, Esc-cancelled carry's click, waiting port of a gone view, wall-clock pacing → 8 commits.
+- Time/sync (B1–B4): Everhour day totals vs unique remote id, sink entry landing mid-delete, Jira 15 s cap on read bodies, first import checkpoint on Jira's clock → 4 commits.
+- Client (C1, C2, C4): pinboard rereads over unsaved places, remove/move outside the per-note queue, error page kept across settings sections → 3 commits; C3: high contrast now draws three series + Other; lowest tone contrast standard/high 2.42 → 6.47 light, 1.99 → 9.88 dark; soft/high 2.41 → 6.49, 1.81 → 8.98 → 1 commit.
+
+### Batch 3: duplication (jscpd@4, `--min-lines 10 --min-tokens 70`, tests/e2e/i18n/drizzle/vendor/parity excluded)
+- Before: 35 clones, 558 lines, 0.23% (246,669 lines).
+- Named for merging: Workspace.tsx internal (61), WeekGrid↔WeekView (56 + 22), ReportMatrix↔WeekGrid (47). Provider capability tables excluded (see Decisions).
+- Merged: Workspace details/summary, week types/helpers + DaySelect, GridIssueLabel (3 commits; the "+"/duplicate buttons and the column headers left: different in meaning).
+- After: 32 clones, 418 lines, 0.17%.
 
 ## Blocks and next action
 Batch 0 on land/<sha>.
