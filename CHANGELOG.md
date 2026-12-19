@@ -2,6 +2,33 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## 0.3.3 — 2026-12-20
+
+A stability release: no new features, bug fixes from a review of the busiest code, steadier tests and less
+duplicated code.
+
+### Changed
+- High contrast: charts by issue type show the three busiest types and Other (tones at least 3:1 apart
+  and from the background), where five could not keep that distance. The normal looks are unchanged.
+  In the agent activity bar, "away" takes Other's grey in high contrast.
+- Jira: a read whose answer is slow to arrive gets two minutes after the headers; writes keep 15 s.
+- Dependencies: the minor and patch updates; Vite stays at 8.4.3 (8.4.4 grows the first load by 5%).
+
+### Fixed
+- Modules: a call that arrived after a module closed no longer leaves click areas or lights behind;
+  calls refused for size, schema or a flood are answered, so later writes on the same key no longer
+  hang; a right click or Esc while dragging a shape no longer passes the click to the page; a closed
+  view's waiting port is dropped; frame calls are paced on a monotonic clock.
+- Everhour and the other day-total trackers: two entries on one issue on the same day share one entry
+  instead of failing; an entry that lands while it is being deleted is deleted too.
+- The first import from Jira starts its checkpoint on Jira's clock, not the local one.
+- Pinboard: moves are no longer lost during a sync, and remove and move wait for a save in flight.
+- A page error clears when you go to another section.
+- GitHub and Microsoft sign-ins: when more than a few are under way, the oldest is dropped, even when
+  two start in the same millisecond.
+- Tests that failed near midnight or on a loaded machine (agent timer cards, long rich-text inputs,
+  report colours in high contrast).
+
 ## 0.3.2 — 2026-12-18
 
 ### Added
