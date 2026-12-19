@@ -654,17 +654,21 @@ function WorkspaceEditor({ scopeKey }: { scopeKey: ScopeKey }) {
     setSelected(null);
     if (anchorId) requestAnimationFrame(() => [...document.querySelectorAll<HTMLElement>("[data-layout-canvas] [data-anchor]")].find(element => element.getAttribute("data-anchor") === anchorId)?.querySelector<HTMLElement>("[data-select]")?.focus({ preventScroll: true }));
   };
-  const details = selectedPlacement ? (
+  // The chosen block's details, beside the canvas or (on a phone) in a sheet with its own title and close.
+  const blockDetails = (placement: NonNullable<typeof selectedPlacement>, inSheet = false) => (
     <BlockDetails
-      block={blockInfo(selectedPlacement)}
+      block={blockInfo(placement)}
       data={dataState}
       period={period?.label ?? null}
       busy={busy || applying}
       actions={blockActions}
       onClose={closeDetails}
       titleId={detailsTitleId}
+      closable={!inSheet}
+      Title={inSheet ? SheetTitleTag : undefined}
     />
-  ) : (
+  );
+  const summary = (
     <PageSummary
       data={dataState}
       period={period?.label ?? null}
@@ -678,6 +682,7 @@ function WorkspaceEditor({ scopeKey }: { scopeKey: ScopeKey }) {
       onDiscovery={(item, placed) => void markDiscovery(item.id, placed, item.kind)}
     />
   );
+  const details = selectedPlacement ? blockDetails(selectedPlacement) : summary;
 
   const legend = [
     on.has("use") && <HeatLegend key="use" />,
@@ -776,20 +781,7 @@ function WorkspaceEditor({ scopeKey }: { scopeKey: ScopeKey }) {
               {details}
             </aside>
           ) : (
-            <div className="border-t pt-4">
-              <PageSummary
-                data={dataState}
-                period={period?.label ?? null}
-                top={top}
-                gaps={gaps}
-                news={newItems}
-                table={table}
-                busy={busy || applying || feedback.isPending}
-                onGap={(gap, status) => void judge(gap, status)}
-                onUseGap={useGap}
-                onDiscovery={(item, placed) => void markDiscovery(item.id, placed, item.kind)}
-              />
-            </div>
+            <div className="border-t pt-4">{summary}</div>
           )}
         </div>
         <p aria-live="polite" className="sr-only">{announcement}</p>
@@ -799,19 +791,7 @@ function WorkspaceEditor({ scopeKey }: { scopeKey: ScopeKey }) {
       {!isDesktop && (
         <Sheet open={selectedPlacement !== null} onOpenChange={open => { if (!open) closeDetails(); }}>
           <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] overflow-y-auto rounded-t-2xl px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4">
-            {selectedPlacement && (
-              <BlockDetails
-                block={blockInfo(selectedPlacement)}
-                data={dataState}
-                period={period?.label ?? null}
-                busy={busy || applying}
-                actions={blockActions}
-                onClose={closeDetails}
-                titleId={detailsTitleId}
-                closable={false}
-                Title={SheetTitleTag}
-              />
-            )}
+            {selectedPlacement && blockDetails(selectedPlacement, true)}
           </SheetContent>
         </Sheet>
       )}
