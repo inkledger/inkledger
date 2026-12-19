@@ -310,7 +310,7 @@ export function createRpcPeer(o: RpcPeerOptions) {
     // An oversized one cost the page its copy all the same: counted at the cap.
     if (!afford(size ? size.copied : RPC_MAX_BYTES)) {
       o.onFlood?.();
-      return refuse("flood");
+      return refuse("flood", undefined, callId(e.data));
     }
     // Unread past its id: a call is still answered (a frame's caller would wait forever).
     if (size === null) return refuse("size", undefined, callId(e.data));

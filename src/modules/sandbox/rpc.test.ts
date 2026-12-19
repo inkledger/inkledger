@@ -142,6 +142,14 @@ describe("framed module messages", () => {
     ]);
   });
 
+  // A burst of calls the host can't read (a Date written to four keys at once) ran out of the page's budget: the last one waited forever.
+  it("a call dropped for a flood is still answered", () => {
+    const { p, sent } = peer();
+    const outs = [61, 62, 63, 64].map(id => p.receive({ source: frame, origin: "null", data: { v: 1, t: "call", id, m: "echo", a: [new Date()] } }));
+    expect(outs.map(o => (o.ok ? "ok" : o.why))).toEqual(["size", "size", "size", "flood"]);
+    expect(sent.at(-1)).toEqual({ v: 1, t: "res", id: 64, ok: false, error: "flood" });
+  });
+
   it("drops an oversized message unread", () => {
     const { call, sent } = peer();
     expect(call("echo", ["x".repeat(RPC_MAX_BYTES)])).toEqual({ ok: false, why: "size" });
