@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APP, allDaySchedule, answered, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, painted, settled, start, startTimer, until, withApp, atRest, scrollStill, apiIdle } from "./harness.mjs";
+import { APP, allDaySchedule, answered, dayKey, fakeProcedures, holdRoute, lastWorkday, minutesToday, mockNative, painted, settled, start, startTimer, until, withApp, atRest, scrollStill, apiIdle, trpcProcs } from "./harness.mjs";
 
 const note = (db, text, x, y) => {
   const now = Date.now();
@@ -236,6 +236,61 @@ test("a private note from the issue page hangs on the pinboard, tied by a red st
     // Gone once the delete has reached the server (a fixed wait was too short on a slower machine).
     const left = async () => (await db.q("SELECT count(*)::int AS n FROM pinboard_notes WHERE issue_note_id IS NOT NULL"))[0].n;
     assert.equal(await until(left, n => n === 0, { timeout: 10_000 }), 0);
+  }));
+
+test("a post-it moved to another board while its text is saving: the new text goes with it", () =>
+  withApp({ seed: db => note(db, "old text", 60, 60) }, async ({ page, base, db }) => {
+    await db.q("INSERT INTO pinboards (user_id, name, position, created_at) VALUES (1, 'Sprint', 1, ?)", Date.now());
+    const board = await openPinboard(page, base);
+    const card = board.locator("[data-postit]").first();
+    // The text's save takes a while: the move asked meanwhile waits for it.
+    const { release } = await holdRoute(page, /\/api\/trpc\/[^?]*pinboard\.update/);
+    const saving = page.waitForRequest(r => trpcProcs(r.url()).includes("pinboard.update"));
+    await card.focus();
+    await page.keyboard.press("Enter");
+    const text = card.getByRole("textbox", { name: "Note text" });
+    await text.fill("new text");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await saving;
+    const moved = answered(page, "pinboard.copy");
+    await card.getByRole("button", { name: /^Actions for the note/ }).click();
+    await page.getByRole("menuitem", { name: "Move to" }).click();
+    await page.getByRole("menuitem", { name: "Sprint" }).click();
+    await painted(page);
+    release();
+    await moved;
+    await atRest(page);
+    const rows = await db.q("SELECT b.name, n.note FROM pinboard_notes n JOIN pinboards b ON b.id = n.board_id");
+    assert.deepEqual(rows.map(r => [r.name, r.note]), [["Sprint", "new text"]]);
+    assert.equal(await page.locator('[data-sonner-toast][data-type="error"]').count(), 0, "no error toast");
+  }));
+
+test("a post-it taken off right after a drop: no false error, and Undo puts it back where it was dropped", () =>
+  withApp({ seed: db => note(db, "reminder", 60, 60) }, async ({ page, base, db }) => {
+    const board = await openPinboard(page, base);
+    const card = board.getByRole("group", { name: /reminder/ });
+    const { release } = await holdRoute(page, /\/api\/trpc\/[^?]*pinboard\.update/);
+    const saving = page.waitForRequest(r => trpcProcs(r.url()).includes("pinboard.update"));
+    const before = await card.boundingBox();
+    await page.mouse.move(before.x + 40, before.y + 60);
+    await page.mouse.down();
+    await page.mouse.move(before.x + 240, before.y + 160, { steps: 6 });
+    await page.mouse.up();
+    await saving;
+    const removed = answered(page, "pinboard.remove");
+    await card.focus();
+    await page.keyboard.press("Delete");
+    await painted(page);
+    release();
+    await removed;
+    await atRest(page);
+    assert.equal(await page.locator('[data-sonner-toast][data-type="error"]').count(), 0, "no error toast");
+    assert.deepEqual(await db.q("SELECT count(*)::int AS n FROM pinboard_notes"), [{ n: 0 }]);
+    const restored = answered(page, "pinboard.restore");
+    await page.locator("[data-sonner-toast]").getByRole("button", { name: "Undo" }).click();
+    await restored;
+    const [row] = await db.q("SELECT x, y FROM pinboard_notes");
+    assert.deepEqual([row.x, row.y], [260, 160], "back where it was dropped");
   }));
 
 test("the pinboard has no scrollbars and pans by dragging its background", () =>

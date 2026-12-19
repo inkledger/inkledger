@@ -289,7 +289,7 @@ export function Pinboard({
   };
   // One request at a time per note, so quick moves land in order.
   const chains = useRef(new Map<number, Promise<unknown>>());
-  const queue = (id: number, send: () => Promise<unknown>) => {
+  const queue = <T,>(id: number, send: () => Promise<T>): Promise<T> => {
     const next = (chains.current.get(id) ?? Promise.resolve()).then(send, send);
     chains.current.set(id, next.catch(() => undefined));
     return next;
@@ -352,10 +352,11 @@ export function Pinboard({
     // A read on its way would bring the post-it back.
     void utils.pinboard.list.cancel(listInput);
     setNotes(old => old.filter(x => x.id !== n.id));
+    // Behind its own saves under way (a drop, its text): taken off as it is once they land, and the
+    // list read again only after it is gone.
+    saving.current++;
     try {
-      const removed = await utils.client.pinboard.remove.mutate({ id: n.id });
-      // The read dropped above is made again now that it can't bring the post-it back (after a drag or the saves under way).
-      if (saving.current === 0) reread();
+      const removed = await queue(n.id, () => utils.client.pinboard.remove.mutate({ id: n.id }));
       void utils.pinboard.boards.invalidate();
       void utils.pinboard.where.invalidate();
       if (n.issueNoteId && n.issueKey) void utils.issueNotes.list.invalidate({ issueKey: n.issueKey, connectionId: n.connectionId ?? undefined });
@@ -368,6 +369,9 @@ export function Pinboard({
       });
     } catch (e) {
       fail(e);
+    } finally {
+      // The read dropped above is made again now that it can't bring the post-it back (after a drag or the saves under way).
+      if (--saving.current === 0) reread();
     }
   };
 
@@ -381,6 +385,8 @@ export function Pinboard({
   /** A post-it to another board, moved or copied; from a followed board, its issue pinned there. */
   const copy = async (n: PostItData, to: number, move: boolean) => {
     const name = n.issueKey ?? t("views.board.pinboard.theNote");
+    // A move takes the post-it off here: no read of the list until it has gone (as for remove).
+    let held = false;
     try {
       if (n.id < 0) {
         // Shown by a followed board, never stored: the issue is pinned there.
@@ -393,8 +399,11 @@ export function Pinboard({
       if (move) {
         void utils.pinboard.list.cancel(listInput);
         setNotes(old => old.filter(x => x.id !== n.id));
+        saving.current++;
+        held = true;
       }
-      const r = await utils.client.pinboard.copy.mutate({ id: n.id, boardId: to, move });
+      // Behind the note's own saves under way: what goes there is its last text and place.
+      const r = await queue(n.id, () => utils.client.pinboard.copy.mutate({ id: n.id, boardId: to, move }));
       void refresh();
       const removed = r.removed;
       toast.success(
@@ -413,6 +422,8 @@ export function Pinboard({
       );
     } catch (e) {
       fail(e);
+    } finally {
+      if (held && --saving.current === 0) reread();
     }
   };
 
