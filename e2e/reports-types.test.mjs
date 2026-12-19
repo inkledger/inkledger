@@ -1,5 +1,5 @@
 // Reports: the trend's bars by issue type wear chart-focus and its tones (the five types with the most
-// hours; the rest and "no type" are Other, chart-other), named in a legend and a tooltip, in every look,
+// hours, three in high contrast; the rest and "no type" are Other, chart-other), named in a legend and a tooltip, in every look,
 // clean for axe (high contrast against the enhanced, AAA rule too); no patterns; one type is plain
 // chart-focus with no legend; the rows are always chart-focus. The colours follow a theme switch without
 // a reload. THEME_SHOTS=<dir> saves screenshots (mono-*, hc-*).
@@ -103,16 +103,20 @@ test("Reports colour the trend by issue type (chart-focus, its tones, Other), wi
       const look = `${scheme}/${variant}/${contrast}`;
       const legend = page.getByRole("list", { name: "Tipi di issue" });
 
-      // The five busiest types by name, then Other (the other three types and the issue without one).
+      // The five busiest types by name (three in high contrast, where only three tones keep 3:1 apart),
+      // then Other (the remaining types and the issue without one).
+      const shown = contrast === "high" ? ["Attività", "Bug", "Storia"] : ["Attività", "Bug", "Storia", "Epic", "Miglioramento"];
       const names = await legend.locator("li").allInnerTexts();
-      assert.equal(names.length, 6, `${look}: five types and Other (${names.join(" | ")})`);
-      for (const type of ["Attività", "Bug", "Storia", "Epic", "Miglioramento"]) assert.ok(names.some(n => n.includes(type)), `${look}: ${type} in the legend`);
+      assert.equal(names.length, shown.length + 1, `${look}: ${shown.length} types and Other (${names.join(" | ")})`);
+      for (const type of shown) assert.ok(names.some(n => n.includes(type)), `${look}: ${type} in the legend`);
       assert.match(names.at(-1), /^Altro/, `${look}: Other last`);
-      for (const type of ["Sottotask", "Supporto", "Analisi", "Senza tipo"]) assert.ok(!names.some(n => n.startsWith(type)), `${look}: ${type} is in Other`);
+      const inOther = ["Epic", "Miglioramento", "Sottotask", "Supporto", "Analisi", "Senza tipo"].filter(t => !shown.includes(t));
+      for (const type of inOther) assert.ok(!names.some(n => n.startsWith(type)), `${look}: ${type} is in Other`);
 
       const m = await marks(page);
-      assert.deepEqual(m.swatches.map(s => s.cls), ["bg-chart-focus", "bg-chart-tone-2", "bg-chart-tone-3", "bg-chart-tone-4", "bg-chart-tone-5", "bg-chart-other"], `${look}: chart-focus and its tones in order, then Other`);
-      assert.equal(new Set(m.swatches.map(s => s.bg)).size, 6, `${look}: six different fills`);
+      const tones = ["bg-chart-focus", "bg-chart-tone-2", "bg-chart-tone-3", "bg-chart-tone-4", "bg-chart-tone-5"].slice(0, shown.length);
+      assert.deepEqual(m.swatches.map(s => s.cls), [...tones, "bg-chart-other"], `${look}: chart-focus and its tones in order, then Other`);
+      assert.equal(new Set(m.swatches.map(s => s.bg)).size, shown.length + 1, `${look}: ${shown.length + 1} different fills`);
       assert.ok(m.segments.length >= 20, `${look}: the bars are stacked by type (${m.segments.length})`);
       // No patterns, in any look.
       assert.deepEqual(m.segments.filter(s => s.image !== "none"), [], `${look}: no pattern`);
