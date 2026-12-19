@@ -2,7 +2,6 @@ import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router";
 import { AlertTriangle, CopyPlus, Lock, Pencil, Plus, Trash2 } from "lucide-react";
 import { formatDuration, formatSeconds } from "@contracts/time";
-import { isPendingId } from "@contracts/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -14,37 +13,18 @@ import { projectOf } from "@/lib/projectColors";
 import { goalTone } from "@/lib/goalTone";
 import { issueId, issuePath } from "@/lib/issues";
 import { nextIndex, useGridFocus } from "@/lib/roving";
-import { allSelected, selectionOf } from "@/lib/selection";
 import { workedSeconds } from "@/lib/worked";
-import { dayMonth } from "@/lib/dates";
 import { cn } from "@/lib/utils";
 import { surface } from "@/components/app/surface";
-import { t, dateFormat } from "@/i18n";
-import type { TimesheetLog } from "./WeekView";
+import { t } from "@/i18n";
+import { DaySelect, type TimesheetDay as Day, type TimesheetLog, type TimesheetWeekProps } from "./WeekView";
+import { dayLabel, isPending, weekday } from "./week";
 
-type Day = { date: Date; key: string };
-
-type Props = {
-  days: Day[];
-  byDay: Map<string, TimesheetLog[]>;
-  summaries: Map<string, { summary: string; remoteId: string | null }>;
-  targetFor: (day: Date) => number;
-  todayKey: string;
-  locked: boolean;
-  selected: Set<number>;
-  busy: boolean;
-  onToggle: (id: number) => void;
-  onToggleDay: (ids: number[], on: boolean) => void;
-  onEdit: (w: TimesheetLog) => void;
-  onDelete: (w: TimesheetLog) => void;
-  onDuplicate: (day: Day) => void;
-  onAdd?: (date: Date) => void;
-};
+type Props = Omit<TimesheetWeekProps, "pending">;
+/** What an entry's row does with it (the cell's popover, the phone's day). */
+type EntryActions = Pick<Props, "locked" | "selected" | "onToggle" | "onEdit" | "onDelete">;
 
 type Row = { id: string; key: string; connectionId?: number | null; remoteId: string | null; summary?: string; perDay: Map<string, TimesheetLog[]>; total: number };
-
-const weekday = () => dateFormat({ weekday: "short" });
-const isPending = (w: TimesheetLog) => isPendingId(w.remoteId);
 
 /**
  * A week as a timesheet (Harvest's and Timely's week grid): one row per issue, the seven days and the
@@ -160,7 +140,7 @@ function Grid({ days, todayKey, targetFor, locked, selected, busy, onToggle, onT
             <th scope="row" className="px-2 pt-2 text-left align-top text-caption font-medium text-muted-foreground">{t("views.timesheet.grid.dayTotal")}</th>
             {days.map((day, d) => {
               const entries = rows.flatMap(row => row.perDay.get(day.key) ?? []);
-              const label = `${weekday().format(day.date)} ${dayMonth(day.date)}`;
+              const label = dayLabel(day.date);
               const target = targetFor(day.date);
               const pct = target > 0 ? Math.round((dayTotals[d] / target) * 100) : 0;
               const today = day.key === todayKey;
@@ -170,14 +150,7 @@ function Grid({ days, todayKey, targetFor, locked, selected, busy, onToggle, onT
                   {target > 0 && <Meter value={dayTotals[d]} max={Math.max(target, dayTotals[d], 1)} size="xs" tone={goalTone(pct)} label={t("views.timesheet.week.goalOf", { label })} valueNow={pct} className="mt-1" />}
                   {!locked && (
                     <span className="mt-1 flex flex-wrap justify-center">
-                      {entries.length > 0 && (
-                        <Checkbox
-                          className="m-1.5"
-                          aria-label={t("views.timesheet.week.selectDay", { label })}
-                          checked={selectionOf(entries.map(w => w.id), selected)}
-                          onCheckedChange={() => onToggleDay(entries.map(w => w.id), !allSelected(entries.map(w => w.id), selected))}
-                        />
-                      )}
+                      {entries.length > 0 && <DaySelect className="m-1.5" entries={entries} label={label} selected={selected} onToggleDay={onToggleDay} />}
                       {onAdd && (
                         <Button variant="ghost" size="icon-sm" className="size-7" aria-label={t("views.timesheet.week.logOn", { label })} title={t("views.timesheet.week.logOn", { label })} onClick={() => onAdd(day.date)}>
                           <Plus className="h-3.5 w-3.5" />
@@ -202,21 +175,15 @@ function Grid({ days, todayKey, targetFor, locked, selected, busy, onToggle, onT
 }
 
 /** One cell: the hours of an issue on a day; its entries in a popover (or, empty, a way to log there). */
-function Cell({ cell, tabIndex, onFocus, issueKey, day, entries, locked, selected, onToggle, onEdit, onDelete, onAdd }: {
+function Cell({ cell, tabIndex, onFocus, issueKey, day, entries, locked, selected, onToggle, onEdit, onDelete, onAdd }: EntryActions & Pick<Props, "onAdd"> & {
   cell: string;
   tabIndex: number;
   onFocus: () => void;
   issueKey: string;
   day: Day;
   entries: TimesheetLog[];
-  locked: boolean;
-  selected: Set<number>;
-  onToggle: (id: number) => void;
-  onEdit: (w: TimesheetLog) => void;
-  onDelete: (w: TimesheetLog) => void;
-  onAdd?: (date: Date) => void;
 }) {
-  const label = `${weekday().format(day.date)} ${dayMonth(day.date)}`;
+  const label = dayLabel(day.date);
   const base = "flex h-9 w-full items-center justify-center gap-1 rounded-md tabular outline-clear transition-colors focus-visible:ring-2 focus-visible:ring-ring";
   if (entries.length === 0)
     return (
@@ -277,7 +244,7 @@ function Cell({ cell, tabIndex, onFocus, issueKey, day, entries, locked, selecte
 }
 
 /** An entry as one row (the grid's popover, the phone's day): select, its time and note, its state, edit and delete. */
-function EntryRow({ w, locked, selected, onToggle, onEdit, onDelete, showKey = false }: { w: TimesheetLog; locked: boolean; selected: Set<number>; onToggle: (id: number) => void; onEdit: (w: TimesheetLog) => void; onDelete: (w: TimesheetLog) => void; showKey?: boolean }) {
+function EntryRow({ w, locked, selected, onToggle, onEdit, onDelete, showKey = false }: EntryActions & { w: TimesheetLog; showKey?: boolean }) {
   return (
     <ListRow
       lead={
@@ -327,7 +294,7 @@ function DayStrip({ days, byDay, todayKey, targetFor, locked, selected, busy, on
   const day = days[Math.min(chosen, days.length - 1)];
   if (!day) return null;
   const entries = byDay.get(day.key) ?? [];
-  const label = `${weekday().format(day.date)} ${dayMonth(day.date)}`;
+  const label = dayLabel(day.date);
   const target = targetFor(day.date);
   const total = dayTotals[chosen] ?? 0;
   const pct = target > 0 ? Math.round((total / target) * 100) : 0;
@@ -357,7 +324,7 @@ function DayStrip({ days, byDay, todayKey, targetFor, locked, selected, busy, on
               {...surface("control", { on })}
               aria-checked={on}
               tabIndex={on ? 0 : -1}
-              aria-label={`${weekday().format(d.date)} ${dayMonth(d.date)}: ${formatDuration(dayTotals[i] ?? 0)}`}
+              aria-label={`${dayLabel(d.date)}: ${formatDuration(dayTotals[i] ?? 0)}`}
               onClick={() => setChosen(i)}
               className={cn(
                 "grid min-h-touch place-items-center rounded-lg border py-1 text-caption outline-clear transition-colors focus-visible:ring-2 focus-visible:ring-ring",
@@ -377,14 +344,7 @@ function DayStrip({ days, byDay, todayKey, targetFor, locked, selected, busy, on
         <div className="flex items-center justify-between gap-2">
           <span className="text-body-sm font-semibold capitalize">{label}</span>
           <span className="flex items-center gap-1">
-            {!locked && entries.length > 0 && (
-              <Checkbox
-                className="m-1.5"
-                aria-label={t("views.timesheet.week.selectDay", { label })}
-                checked={selectionOf(entries.map(w => w.id), selected)}
-                onCheckedChange={() => onToggleDay(entries.map(w => w.id), !allSelected(entries.map(w => w.id), selected))}
-              />
-            )}
+            {!locked && entries.length > 0 && <DaySelect className="m-1.5" entries={entries} label={label} selected={selected} onToggleDay={onToggleDay} />}
             {!locked && onAdd && (
               <Button variant="ghost" size="icon-sm" aria-label={t("views.timesheet.week.logOn", { label })} onClick={() => onAdd(day.date)}>
                 <Plus className="h-4 w-4" />

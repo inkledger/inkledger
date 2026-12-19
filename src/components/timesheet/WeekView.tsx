@@ -1,7 +1,6 @@
 import { Link } from "react-router";
 import { CopyPlus, Lock, Pencil, Plus, Trash2 } from "lucide-react";
 import { formatDuration } from "@contracts/time";
-import { isPendingId } from "@contracts/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Chip } from "@/components/app/Chip";
@@ -12,12 +11,13 @@ import { Meter } from "@/components/app/Meter";
 import { surface } from "@/components/app/surface";
 import { goalTone } from "@/lib/goalTone";
 import { usePendingSeconds } from "@/hooks/useTimers";
-import { t, dateFormat } from "@/i18n";
+import { t } from "@/i18n";
 import { issuePath, issueId } from "@/lib/issues";
 import { workedSeconds } from "@/lib/worked";
 import { ActionRow } from "@/components/app/ActionRow";
 import { dayMonth } from "@/lib/dates";
 import { allSelected, selectionOf } from "@/lib/selection";
+import { dayLabel, isPending, weekday } from "./week";
 
 export type TimesheetLog = {
   id: number;
@@ -31,10 +31,16 @@ export type TimesheetLog = {
   sink?: { state: string | null; locked: { cause: string; message?: string } | null } | null;
 };
 
-const weekday = () => dateFormat({ weekday: "short" });
-
-function isPending(w: TimesheetLog): boolean {
-  return isPendingId(w.remoteId);
+/** The checkbox that puts a day's entries in or out of the selection. */
+export function DaySelect({ entries, label, selected, onToggleDay, className }: { entries: TimesheetLog[]; label: string; selected: Set<number>; onToggleDay: (ids: number[], on: boolean) => void; className: string }) {
+  return (
+    <Checkbox
+      className={className}
+      aria-label={t("views.timesheet.week.selectDay", { label })}
+      checked={selectionOf(entries.map(w => w.id), selected)}
+      onCheckedChange={() => onToggleDay(entries.map(w => w.id), !allSelected(entries.map(w => w.id), selected))}
+    />
+  );
 }
 
 function DayProgress({
@@ -68,8 +74,10 @@ function DayProgress({
   );
 }
 
-type Props = {
-  days: { date: Date; key: string }[];
+export type TimesheetDay = { date: Date; key: string };
+
+export type TimesheetWeekProps = {
+  days: TimesheetDay[];
   byDay: Map<string, TimesheetLog[]>;
   /** Per issueId: summary and remote id (for the link) */
   summaries: Map<string, { summary: string; remoteId: string | null }>;
@@ -87,7 +95,7 @@ type Props = {
   onToggleDay: (ids: number[], on: boolean) => void;
   onEdit: (w: TimesheetLog) => void;
   onDelete: (w: TimesheetLog) => void;
-  onDuplicate: (day: { date: Date; key: string }) => void;
+  onDuplicate: (day: TimesheetDay) => void;
   /** Log time on an empty day ("+"). */
   onAdd?: (date: Date) => void;
 };
@@ -108,7 +116,7 @@ export function WeekView({
   onDelete,
   onDuplicate,
   onAdd,
-}: Props) {
+}: TimesheetWeekProps) {
   return (
     <ol className="stagger grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
       {days.map(day => {
@@ -116,7 +124,7 @@ export function WeekView({
         // The hours worked that day: parallel work once.
         const total = workedSeconds(entries);
         const isToday = day.key === todayKey;
-        const label = `${weekday().format(day.date)} ${dayMonth(day.date)}`;
+        const label = dayLabel(day.date);
         return (
           <li
             key={day.key}
@@ -134,14 +142,7 @@ export function WeekView({
             {/* Narrow columns (four, seven): the day's name gives way (truncates) before its total and its actions. */}
             <div className="flex min-w-0 items-start justify-between gap-2">
               <div className="flex min-w-0 items-start gap-2">
-                {!locked && entries.length > 0 && (
-                  <Checkbox
-                    className="mt-0.5"
-                    aria-label={t("views.timesheet.week.selectDay", { label })}
-                    checked={selectionOf(entries.map(w => w.id), selected)}
-                    onCheckedChange={() => onToggleDay(entries.map(w => w.id), !allSelected(entries.map(w => w.id), selected))}
-                  />
-                )}
+                {!locked && entries.length > 0 && <DaySelect className="mt-0.5" entries={entries} label={label} selected={selected} onToggleDay={onToggleDay} />}
               <div className="min-w-0">
                 <h3 className="truncate text-body-sm font-semibold capitalize">
                   {weekday().format(day.date)}
