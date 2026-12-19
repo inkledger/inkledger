@@ -16,6 +16,7 @@ import { nextIndex, useGridFocus } from "@/lib/roving";
 import { workedSeconds } from "@/lib/worked";
 import { cn } from "@/lib/utils";
 import { surface } from "@/components/app/surface";
+import { GridIssueLabel } from "./GridIssueLabel";
 import { t } from "@/i18n";
 import { DaySelect, type TimesheetDay as Day, type TimesheetLog, type TimesheetWeekProps } from "./WeekView";
 import { dayLabel, isPending, weekday } from "./week";
@@ -99,15 +100,7 @@ function Grid({ days, todayKey, targetFor, locked, selected, busy, onToggle, onT
           {rows.map((row, r) => (
             <tr key={row.id} className="group/row">
               <th scope="row" className="min-w-0 border-b px-2 py-1.5 text-left font-normal">
-                <span className="flex min-w-0 items-center gap-2">
-                  <ProjectAvatar project={projectOf(row.key)} size="xs" />
-                  <span className="grid min-w-0">
-                    <Link data-cell={`${r},0`} tabIndex={tab(r, 0)} onFocus={() => setActive([r, 0])} to={issuePath({ key: row.key, connectionId: row.connectionId, remoteId: row.remoteId })} className="truncate font-medium underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring">
-                      {row.key}
-                    </Link>
-                    {row.summary && <span className="truncate text-caption text-muted-foreground">{row.summary}</span>}
-                  </span>
-                </span>
+                <GridIssueLabel issue={row} title={row.key} sub={row.summary} cell={`${r},0`} tabIndex={tab(r, 0)} onFocus={() => setActive([r, 0])} />
               </th>
               {days.map((day, d) => {
                 const entries = row.perDay.get(day.key) ?? [];

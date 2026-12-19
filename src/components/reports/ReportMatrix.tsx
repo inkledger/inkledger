@@ -1,18 +1,15 @@
 import { useRef, useState } from "react";
-import { Link } from "react-router";
 import { dayKey, formatDuration, formatSeconds } from "@contracts/time";
 import { matrixDays } from "@/lib/matrixDays";
 import { Button } from "@/components/ui/button";
 import { Meter } from "@/components/app/Meter";
-import { ProjectAvatar } from "@/components/app/ProjectAvatar";
-import { projectOf } from "@/lib/projectColors";
 import { goalTone } from "@/lib/goalTone";
-import { issuePath } from "@/lib/issues";
 import { useGridFocus } from "@/lib/roving";
 import { dayMonth } from "@/lib/dates";
 import { splitLabel, type ReportRow } from "@/lib/reportLabel";
 import { cn } from "@/lib/utils";
 import { t, dateFormat } from "@/i18n";
+import { GridIssueLabel } from "@/components/timesheet/GridIssueLabel";
 import type { ReportDay } from "./ReportDays";
 
 /** Rows shown before "Show all": the busiest issues of the range. */
@@ -68,15 +65,7 @@ export function ReportMatrix({ days, issues, targetFor }: { days: ReportDay[]; i
               return (
                 <tr key={row.id ?? row.key}>
                   <th scope="row" className="sticky left-0 z-10 min-w-0 border-b bg-card px-2 py-1.5 text-left font-normal">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <ProjectAvatar project={projectOf(row.key)} size="xs" />
-                      <span className="grid min-w-0">
-                        <Link data-cell={`${r},0`} tabIndex={tab(r, 0)} onFocus={() => setActive([r, 0])} to={issuePath({ key: row.key, connectionId: row.connectionId, remoteId: row.remoteId })} className="truncate font-medium underline-offset-4 hover:underline focus-visible:rounded focus-visible:outline-clear focus-visible:ring-2 focus-visible:ring-ring">
-                          {head}
-                        </Link>
-                        {tail && <span className="truncate text-caption text-muted-foreground">{tail}</span>}
-                      </span>
-                    </span>
+                    <GridIssueLabel issue={row} title={head} sub={tail} cell={`${r},0`} tabIndex={tab(r, 0)} onFocus={() => setActive([r, 0])} />
                   </th>
                   {dates.map((d, c) => {
                     const key = dayKey(d);
