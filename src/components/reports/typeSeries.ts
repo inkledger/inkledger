@@ -30,9 +30,10 @@ export type TypeSeries = {
 /**
  * A range's issue types as chart series: the five with the most hours (ties by name) take chart-focus and
  * its four tones in that order, in the bars and the legend; every other type and "No type" are summed as
- * Other (chart-other). `split`: two series or more (one series is plain chart-focus, no legend).
+ * Other (chart-other). `slots`: fewer in high contrast (seriesSlots), the types past them are Other there.
+ * `split`: two series or more (one series is plain chart-focus, no legend).
  */
-export function typeSeries(types: { type: string; seconds: number }[]): TypeSeries {
+export function typeSeries(types: { type: string; seconds: number }[], slots: number = DATA_SLOTS): TypeSeries {
   const totals = new Map<string, number>();
   for (const x of types) {
     const key = x.type.trim() || NO_TYPE;
@@ -41,7 +42,7 @@ export function typeSeries(types: { type: string; seconds: number }[]): TypeSeri
   const ranked = [...totals.entries()]
     .filter(([key]) => key !== NO_TYPE)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, DATA_SLOTS)
+    .slice(0, Math.min(slots, DATA_SLOTS))
     .map(([key]) => key);
   const slotOf = new Map(ranked.map((key, i) => [key, i]));
   const keyOf = (issueType: string | undefined) => {

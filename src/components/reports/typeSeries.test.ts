@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { typeSeries } from "./typeSeries";
+import { seriesSlots } from "@/lib/dataColors";
 
 describe("issue types as chart series", () => {
   it("gives the five types with the most hours the five tones, ties by name, in that order", () => {
@@ -27,6 +28,18 @@ describe("issue types as chart series", () => {
     expect(s.order.at(-1)).toBe(other);
     expect(s.legend.find(l => l.key === other)?.seconds).toBe(995 + 994 + 50);
     expect(s.nameOf(other)).toMatch(/Other|Altro/);
+  });
+
+  it("high contrast draws three series before Other; the other looks keep five", () => {
+    const types = Array.from({ length: 6 }, (_, i) => ({ type: `T${i}`, seconds: 1000 - i }));
+    const high = typeSeries(types, seriesSlots(true));
+    expect(high.order.slice(0, -1)).toEqual(["T0", "T1", "T2"]);
+    expect(high.order.map(k => high.colourOf(k).fill)).toEqual(["bg-chart-focus", "bg-chart-tone-2", "bg-chart-tone-3", "bg-chart-other"]);
+    expect(high.legend.at(-1)?.seconds).toBe(997 + 996 + 995);
+    const normal = typeSeries(types, seriesSlots(false));
+    expect(normal.order).toHaveLength(6);
+    expect(normal.order.map(k => normal.colourOf(k).fill)).toEqual(["bg-chart-focus", "bg-chart-tone-2", "bg-chart-tone-3", "bg-chart-tone-4", "bg-chart-tone-5", "bg-chart-other"]);
+    expect(typeSeries(types).order).toEqual(normal.order);
   });
 
   it("one type is one series: no split, no Other", () => {

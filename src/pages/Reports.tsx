@@ -30,6 +30,8 @@ import { ReportDays } from "@/components/reports/ReportDays";
 import { PeriodPicker } from "@/components/reports/PeriodPicker";
 import { DataLegend } from "@/components/reports/DataLegend";
 import { typeSeries } from "@/components/reports/typeSeries";
+import { useHighContrast } from "@/hooks/useHighContrast";
+import { seriesSlots } from "@/lib/dataColors";
 import {
   activePreset,
   presetRange,
@@ -154,7 +156,9 @@ export default function Reports() {
     return list;
   }, [from, to, rangeValid]);
 
-  const types = useMemo(() => typeSeries(byType.data?.types ?? []), [byType.data]);
+  // High contrast draws fewer series (its band holds three tones at 3:1): the rest are Other there.
+  const highContrast = useHighContrast();
+  const types = useMemo(() => typeSeries(byType.data?.types ?? [], seriesSlots(highContrast)), [byType.data, highContrast]);
   const stacks: DayStack[] = useMemo(() => {
     const byKey = new Map((byType.data?.days ?? []).map(d => [d.day, d]));
     return days.map(day => {

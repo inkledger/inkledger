@@ -117,6 +117,11 @@ const tri = (c: Oklch) => toHslTriplet(oklchToRgb({ ...c, h: wrap(c.h) }));
  * (`--chart-other`, the neutral). Stack order: neighbours two or more steps apart; any two at least one.
  */
 export const CHART_TONE_TOKENS = [2, 3, 4, 5].map(i => `--chart-tone-${i}`);
+/**
+ * High contrast draws three series before Other (chart-focus, chart-tone-2, chart-tone-3): every mark there stands
+ * out at 3:1, and only three steps of one hue fit that band. The other tones stay defined, unused there.
+ */
+export const HIGH_CONTRAST_SERIES = 3;
 /** One step: series that touch in a stack (any two, when a type has no hours that day) differ by this much. */
 export const CHART_TONE_STEP_L = 0.08;
 /** Never near-black (heavy) nor near-white (glare). */
@@ -132,8 +137,12 @@ const TONE_ORDERS = [
   [4, 1, 3, 0, 2],
 ] as const;
 
-/** The four tones after chart-focus, from its colour and Other's. */
-function chartTones(focusTriplet: string, otherTriplet: string, dark: boolean): ThemeVars {
+/**
+ * The four tones after chart-focus, from its colour and Other's. `fits` (high contrast): where a tone in use
+ * may sit (3:1 on the grounds); the two nearest chart-focus that fit become chart-tone-2 (the farther, two steps
+ * from chart-focus in a stack) and chart-tone-3, the same five lightnesses otherwise.
+ */
+function chartTones(focusTriplet: string, otherTriplet: string, dark: boolean, fits?: (col: Oklch) => boolean): ThemeVars {
   const focus = rgbToOklch(parseTriplet(focusTriplet));
   const otherL = rgbToOklch(parseTriplet(otherTriplet)).l;
   const away = dark ? 1 : -1;
@@ -144,9 +153,15 @@ function chartTones(focusTriplet: string, otherTriplet: string, dark: boolean): 
   const others = [...grid, ...back].filter(l => Math.abs(l - otherL) >= OTHER_GAP_L).slice(0, 4);
   const ls = [focus.l, ...others].sort((a, b) => a - b);
   const order = TONE_ORDERS[ls.indexOf(focus.l)];
+  const tones = order.slice(1).map(k => ls[k] ?? focus.l);
+  const near = fits
+    ? tones.filter(l => fits({ ...focus, l })).sort((a, b) => Math.abs(a - focus.l) - Math.abs(b - focus.l)).slice(0, HIGH_CONTRAST_SERIES - 1)
+    : [];
+  const used = near.length === HIGH_CONTRAST_SERIES - 1 ? near.reverse() : [];
+  const placed = [...used, ...tones.filter(l => !used.includes(l))];
   const vars: ThemeVars = {};
-  order.slice(1).forEach((k, i) => {
-    vars[CHART_TONE_TOKENS[i]] = tri({ ...focus, l: ls[k] ?? focus.l });
+  placed.forEach((l, i) => {
+    vars[CHART_TONE_TOKENS[i]] = tri({ ...focus, l });
   });
   return vars;
 }
@@ -620,8 +635,11 @@ function deriveLook(baseHex: string, standard: Palette, look: ThemeLook): Palett
       const inkC = dark ? 0.03 : 0.035;
       vars["--cover-ink"] = T({ l: solveAgainst(h, limit(inkC), tiles.map(rgb), target.text, dark ? 0.97 : 0.2, dark ? 1 : 0), c: inkC, h });
     }
-    // The chart tones follow this look's chart-focus (in high contrast, solved to 3:1 above).
-    Object.assign(vars, chartTones(vars["--chart-focus"] ?? from["--chart-focus"], vars["--chart-other"] ?? from["--chart-other"], dark));
+    // The chart tones follow this look's chart-focus (in high contrast, solved to 3:1 above); in high contrast the
+    // tones in use stand out of the grounds at 3:1 too.
+    const grounds = [s.card, s.canvas, s.muted].map(rgb);
+    const fits = (col: Oklch) => grounds.every(bg => contrast(oklchToRgb(col), bg) >= target.ui);
+    Object.assign(vars, chartTones(vars["--chart-focus"] ?? from["--chart-focus"], vars["--chart-other"] ?? from["--chart-other"], dark, high ? fits : undefined));
     // State colours: text on its soft fill and on every surface, at this level's target.
     for (const [name, hue] of Object.entries(STATUS_HUES)) {
       const fillCol: Oklch = dark ? { l: high ? 0.22 : 0.3, c: 0.04, h: hue } : { l: high ? 0.955 : 0.93, c: 0.035, h: hue };

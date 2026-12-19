@@ -23,6 +23,7 @@ import {
   CHART_TONE_TOKENS,
   CHART_TONE_STEP_L,
   CHART_TONE_BAND,
+  HIGH_CONTRAST_SERIES,
   type ThemeLook,
 } from "./derive";
 
@@ -422,6 +423,45 @@ describe("chart tones: chart-focus and four lightness steps of it (every base ×
   it("in light, chart-focus is the palest and the tones step deeper (pastel first)", () => {
     const ls = TONES.map(k => rgbToOklch(rgbOf(derivePalette(DEFAULT_BASE).light[k])).l);
     expect(Math.max(...ls)).toBe(ls[0]);
+  });
+  // High contrast promises 3:1 for data bars (CONTRAST_TARGETS.high.ui): every tone it uses (chart-focus and the
+  // first HIGH_CONTRAST_SERIES - 1 tones; the series past them are Other there), not only chart-focus.
+  const USED_IN_HIGH = CHART_TONE_TOKENS.slice(0, HIGH_CONTRAST_SERIES - 1);
+  const TONE_GROUNDS = ["--card", "--canvas", "--muted"];
+  for (const look of LOOKS.filter(l => l.contrast === "high")) {
+    it(`${lookName(look)}: every tone in use stands out of the card, the canvas and the muted ground`, () => {
+      const target = CONTRAST_TARGETS.high.ui;
+      const failures: string[] = [];
+      const lowest: Record<string, number> = {};
+      for (const hex of bases) {
+        const pal = derivePalette(hex, look);
+        for (const mode of ["light", "dark"] as const) {
+          const v = pal[mode];
+          for (const tone of USED_IN_HIGH) {
+            for (const ground of TONE_GROUNDS) {
+              const ratio = contrast(rgbOf(v[tone]), rgbOf(v[ground]));
+              const key = `${mode} ${hex === DEFAULT_BASE ? "default" : "any"}`;
+              lowest[key] = Math.min(lowest[key] ?? Infinity, ratio);
+              if (hex === DEFAULT_BASE) lowest[`${mode} default ${tone}`] = Math.min(lowest[`${mode} default ${tone}`] ?? Infinity, ratio);
+              if (ratio < target - 0.05) failures.push(`${hex} ${mode} ${tone} on ${ground} ${ratio.toFixed(2)} < ${target}`);
+            }
+          }
+        }
+      }
+      console.log(`chart tone contrast, ${lookName(look)}:`, Object.entries(lowest).map(([k, r]) => `${k} ${r.toFixed(2)}`).join(" | "));
+      expect(failures.slice(0, 20)).toEqual([]);
+    });
+  }
+
+  it("the normal looks' tones are untouched by the high-contrast solve", () => {
+    // FNV-1a of every normal look's tones for the presets: a change here is a change of colours users see.
+    let hash = 0x811c9dc5;
+    for (const look of LOOKS.filter(l => l.contrast === "normal"))
+      for (const { hex } of THEME_PRESETS)
+        for (const mode of ["light", "dark"] as const)
+          for (const ch of TONES.map(k => derivePalette(hex, look)[mode][k]).join(";") + "|")
+            hash = Math.imul(hash ^ ch.charCodeAt(0), 0x01000193) >>> 0;
+    expect(hash.toString(16)).toBe("a82d9655");
   });
 });
 

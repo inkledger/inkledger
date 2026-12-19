@@ -13,6 +13,13 @@ export const FILL: Record<AgentGroup | "noSession", string> = {
   noSession: "bg-muted",
 };
 
+/**
+ * The fill in this look: high contrast draws three series before Other (chart-focus and two tones at 3:1), so
+ * "away" takes Other's neutral there (still its own segment and legend line).
+ */
+export const fillOf = (key: AgentGroup | "noSession", highContrast: boolean) =>
+  highContrast && key === "idle" ? FILL.unknown : FILL[key];
+
 export type Part = { key: AgentGroup | "noSession"; seconds: number };
 
 export const partsOf = (buckets: BucketSeconds, noSession: number): Part[] => {
@@ -23,7 +30,7 @@ export const partsOf = (buckets: BucketSeconds, noSession: number): Part[] => {
 export const nameOf = (key: AgentGroup | "noSession") => t(`ui.agentSplit.groups.${key}`);
 
 /** The groups as a legend (in the bar's order). */
-export function splitLegend(buckets: BucketSeconds, noSession = 0): LegendItem[] {
-  return partsOf(buckets, noSession).map((p) => ({ key: p.key, name: nameOf(p.key), seconds: p.seconds, colour: { slot: 0, fill: FILL[p.key] } }));
+export function splitLegend(buckets: BucketSeconds, noSession = 0, highContrast = false): LegendItem[] {
+  return partsOf(buckets, noSession).map((p) => ({ key: p.key, name: nameOf(p.key), seconds: p.seconds, colour: { slot: 0, fill: fillOf(p.key, highContrast) } }));
 }
 
