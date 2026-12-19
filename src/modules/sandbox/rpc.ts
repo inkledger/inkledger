@@ -328,6 +328,8 @@ export function createRpcPeer(o: RpcPeerOptions) {
       void (async () => {
         try {
           if (held) await held;
+          // Torn down while it waited: its method never runs (nothing it set would be undone).
+          if (disposed) return;
           const value: unknown = await def.invoke(msg.a, ctx);
           post({ v: RPC_VERSION, t: "res", id, ok: true, value: value ?? null });
         } catch (err) {

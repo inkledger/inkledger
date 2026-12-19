@@ -80,6 +80,26 @@ describe("framed module messages", () => {
     expect(sent).toEqual([{ v: 1, t: "res", id: 7, ok: true, value: "HI" }]);
   });
 
+  // A call held for its gestures (g) that the peer's end overtook: its method never runs after teardown.
+  it("a call held for its gestures never runs once the peer is disposed", async () => {
+    let release = () => {};
+    const gate = new Promise<void>(r => (release = r));
+    let runs = 0;
+    const p = createRpcPeer({
+      source: () => frame,
+      post: () => {},
+      capabilities: [],
+      settle: () => gate,
+      methods: { touch: method({ args: z.tuple([]), rate: [10, 10], run: () => void runs++ }) },
+    });
+    expect(p.receive({ source: frame, origin: "null", data: { v: 1, t: "call", id: 41, m: "touch", a: [], g: 1 } })).toEqual({ ok: true });
+    p.dispose();
+    release();
+    await gate;
+    await Promise.resolve();
+    expect(runs).toBe(0);
+  });
+
   it("hands a frame's heartbeat to the watchdog, and drops a malformed one", () => {
     const beats: number[] = [];
     const p = createRpcPeer({ source: () => frame, post: () => {}, capabilities: [], methods: {}, onBeat: b => beats.push(b) });
