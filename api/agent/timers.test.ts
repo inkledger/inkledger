@@ -8,6 +8,11 @@ process.env.DATABASE_URL = ":memory:";
 
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]) }));
 
+/** Midday, local: "earlier today" is always today, whatever the hour the suite runs at (it failed at 00:00). */
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 5, 15, 12, 0), shouldAdvanceTime: true });
+});
+
 const SITE = "https://acme.atlassian.net";
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
