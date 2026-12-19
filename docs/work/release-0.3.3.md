@@ -37,6 +37,7 @@
 | 20 runs, `E2E_CPU_THROTTLE=4` | e2e notes folders | 20/20 green: not reproduced |
 | richtext ratio, best of 3, 16x input | 4 long-input cases | ratios 14-24 (bar 100, quadratic ~256) |
 | macOS crash reports 13:31, 18:13 | catalog-cache SIGSEGV | V8 MarkCompact → ClearStaleLeftTrimmedPointerVisitor, Node 24.18.1: runtime, not the test |
+| `pnpm ci:local -- --slow` on 1c14da4c | baseline | check red: catalog-cache SIGSEGV (3rd, Node 24.18.1 vs CI 24.22.3) and deviceLogin "oldest sign-ins" → real bug (ties on createdAt), fixed with a test red 3/3 before, green 5/5 after; e2e not reached |
 | `pnpm test` | Batch 0 | 5998/5999; one vitest worker SIGSEGV in api/store/catalog-cache.test.ts, which passes 3/3 alone → Batch 1 |
 
 ### Midnight sweep (unit suite with a fake clock at 00:05, 23:50 and a 12:00 control)
