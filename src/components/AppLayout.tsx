@@ -853,7 +853,8 @@ export function AppLayout() {
               {/* The page alone waits for its code or fails: the shell (sidebar, header, timer) stays.
                   Outside the page's keyed box, so they outlive a navigation: the page on screen
                   stays until the next one's code is there (the router navigates in a transition). */}
-              <ErrorBoundary resetKey={pageKey} onRetry={() => pageQueriesOf(queryClient).dropInactive(location.pathname)}>
+              {/* Any other address clears a caught error, a settings section or note of the same page too. */}
+              <ErrorBoundary resetKey={location.pathname} onRetry={() => pageQueriesOf(queryClient).dropInactive(location.pathname)}>
                 <Suspense fallback={<PageSpinner />}>
                   {/* The page is one layer (isolate): its sticky header and in-page module overlays stack
                       inside it, all under what is drawn over the whole window (a page overlay, z-15), with

@@ -90,6 +90,37 @@ test("a page that throws while drawing: the shell stays, retry draws it again, l
   }
 });
 
+test("a settings section that throws while drawing: another section clears it", async () => {
+  const app = await start();
+  try {
+    const { page } = app;
+    // teams.list answers its teams as a number: the Teams section's teams.map throws while drawing.
+    await page.route(u => new URL(u).pathname.startsWith("/api/trpc/") && trpcProcs(u.toString()).includes("teams.list"), async route => {
+      const res = await route.fetch();
+      const procs = trpcProcs(route.request().url());
+      const body = await res.json();
+      body[procs.indexOf("teams.list")].result.data.json.teams = 42;
+      return route.fulfill({ response: res, json: body });
+    });
+    await page.goto(app.base + "/settings/account");
+    await page.locator('main a[href="/settings/teams"]').first().click();
+    const alert = page.getByRole("alert").filter({ hasText: "Something went wrong" });
+    await alert.waitFor();
+    assert.ok(app.errors.every(e => /\.map|is not a function/.test(e)), `only the section's own error: ${app.errors.join(" | ")}`);
+    app.errors.length = 0;
+
+    // Another section of the same page: it draws, the error is gone.
+    await page.goBack();
+    await page.waitForURL("**/settings/account");
+    await page.locator('main a[href="/settings/teams"]').first().waitFor();
+    assert.equal(await alert.count(), 0);
+    assert.ok(await sidebarLink(page, "/").isVisible(), "the sidebar stayed throughout");
+  } finally {
+    await app.page.unrouteAll({ behavior: "ignoreErrors" });
+    await app.stop();
+  }
+});
+
 test("a page's code on its way: the page on screen stays until it is there, no spinner in between", async () => {
   const app = await start();
   try {
