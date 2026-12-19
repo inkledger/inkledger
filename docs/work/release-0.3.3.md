@@ -10,6 +10,7 @@
 - Heavy work under /tmp/ikl-heavy.lock (load < 7, nice). Test servers with PROVIDERS_READ_ONLY=1.
 
 ## Decisions
+- vite held at 8.4.3 for 0.3.3 (user decision, 19 Dec): 8.4.4 / rolldown 1.5 emits ~5% more first-load code from the same modules (899 → 944 KiB, 279 → 296 KiB gzip; codeSplitting minSize/inlineChunks don't change it). Look into it in 0.3.4.
 - Local `pnpm lint` needs `NODE_OPTIONS=--max-old-space-size=8192`, as CI (ci.yml:61): with the default heap eslint runs out of memory.
 
 ## Batches
@@ -25,6 +26,8 @@
 | test commit with a Claude co-author trailer | commit-msg hook in the worktree | trailer removed |
 | `pnpm lint` (8 GB heap) | Batch 0 | green |
 | `pnpm check` | Batch 0 | green |
+| land/b8971aea (GitHub CI) | Batch 0 | red: test:smoke first-load 944/296 KiB over 925/295 → vite held, back to 899.0/278.8 locally |
+| clock pinned at 00:10 / 12:00 | api/agent/timers.test.ts | 2 failed (the CI failure of 17 Dec 23:00 UTC) / 36 passed ×3 |
 | `pnpm test` | Batch 0 | 5998/5999; one vitest worker SIGSEGV in api/store/catalog-cache.test.ts, which passes 3/3 alone → Batch 1 |
 
 ## Blocks and next action
