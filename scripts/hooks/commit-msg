@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Removes every Claude / Anthropic co-author trailer from the message: the repo's history credits its
+# human authors only. Installed by `pnpm hooks:install` (core.hooksPath = scripts/hooks).
+set -euo pipefail
+msg="$1"
+tmp="$(mktemp)"
+grep -viE '^[[:space:]]*co-authored-by:.*(claude|anthropic)' "$msg" > "$tmp" || true
+cat "$tmp" > "$msg"
+rm -f "$tmp"
