@@ -3,7 +3,7 @@
 // sealed like any secret; a flow lives minutes and goes with the purge. Each poll claims its turn in
 // one statement, so two polls at once (on one replica or two) ask the provider once.
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
 import { deviceLoginFlows } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { openFor, sealFor } from "./crypto";
@@ -23,6 +23,11 @@ export async function saveDeviceLogin(
 ): Promise<ReturnType<typeof randomUUID>> {
   const id = randomUUID();
   const db = getDb();
+  // Created strictly after the user's newest: two starts in one millisecond still leave oldest first
+  // (the id breaking a tie is random).
+  const mineOf = and(eq(deviceLoginFlows.userId, f.userId), eq(deviceLoginFlows.provider, provider));
+  const [newest] = await db.select({ at: deviceLoginFlows.createdAt }).from(deviceLoginFlows).where(mineOf).orderBy(desc(deviceLoginFlows.createdAt)).limit(1);
+  const createdAt = Math.max(now, (newest?.at.getTime() ?? 0) + 1);
   await db.insert(deviceLoginFlows).values({
     id,
     provider,
@@ -32,13 +37,13 @@ export async function saveDeviceLogin(
     nextAt: new Date(now),
     expiresAt: new Date(f.expiresAt),
     label: f.label ?? "",
-    createdAt: new Date(now),
+    createdAt: new Date(createdAt),
   });
   await db.delete(deviceLoginFlows).where(lt(deviceLoginFlows.expiresAt, new Date(now)));
   const mine = await db
     .select({ id: deviceLoginFlows.id })
     .from(deviceLoginFlows)
-    .where(and(eq(deviceLoginFlows.userId, f.userId), eq(deviceLoginFlows.provider, provider)))
+    .where(mineOf)
     .orderBy(asc(deviceLoginFlows.createdAt), asc(deviceLoginFlows.id));
   for (const old of mine.slice(0, Math.max(0, mine.length - maxPerUser))) await endDeviceLogin(old.id);
   return id;

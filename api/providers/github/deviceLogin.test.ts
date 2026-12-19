@@ -80,6 +80,25 @@ describe("GitHub device login", () => {
     await expect(pollDeviceLogin(7, later[0].flowId)).resolves.toEqual({ state: "failed", reason: "expired" });
   });
 
+  it("sign-ins started in the same millisecond still leave oldest first", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(3_000_000);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).includes("/login/device/code")
+          ? Response.json({ device_code: "dev", user_code: "ABCD", verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 })
+          : Response.json({ error: "authorization_pending" }),
+      ),
+    );
+    await q("INSERT INTO users (id, username, display_name, created_at) VALUES (9, 'u9', 'U9', 1)");
+    const flows = [];
+    for (let i = 0; i < 8; i++) flows.push(await startDeviceLogin(9, "GitHub"));
+    const states = [];
+    for (const f of flows) states.push((await pollDeviceLogin(9, f.flowId)).state);
+    expect(states).toEqual(["failed", "failed", "failed", "pending", "pending", "pending", "pending", "pending"]);
+  });
+
   it("kept in the database with its code sealed; a slow_down's longer interval is kept for every replica", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(2_000_000);
