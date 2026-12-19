@@ -270,15 +270,31 @@ export function Pinboard({
   // A post-it being dragged (raised locally): the read waits for its end, or it sinks mid-drag.
   const dragging = useRef(false);
   const owed = useRef(false);
+  // What was changed here and not yet confirmed (places, raised z, text): kept over a read of the list
+  // that lands meanwhile, wherever it was asked (a sync, a TODO ticked elsewhere), until the saves are
+  // done and the drag is over; then the list is read again and the server's word stands.
+  const local = useRef(new Map<number, Partial<PostItData>>());
+  const keep = (id: number, p: Partial<PostItData>) => local.current.set(id, { ...local.current.get(id), ...p });
+  useLayoutEffect(() => {
+    const kept = local.current;
+    const stale = (n: Note) => {
+      const p = kept.get(n.id);
+      return p !== undefined && (Object.keys(p) as (keyof PostItData)[]).some(k => n[k] !== p[k]);
+    };
+    if (kept.size > 0 && list.data?.some(stale)) setNotes(old => old.map(n => (stale(n) ? { ...n, ...kept.get(n.id) } : n)));
+  });
   const reread = () => {
     owed.current = dragging.current;
-    if (!dragging.current) void utils.pinboard.list.invalidate(listInput);
+    if (dragging.current) return;
+    local.current.clear();
+    void utils.pinboard.list.invalidate(listInput);
   };
   /** Optimistic local change, then the server; any error reloads the truth. */
   const patch = (id: number, p: Partial<PostItData>, send: () => Promise<unknown>) => {
     // A read already on its way (a refresh, a live event) would land with the old places: dropped,
     // and read again after the saves, so what it was for still arrives.
     void utils.pinboard.list.cancel(listInput);
+    keep(id, p);
     setNotes(old => old.map(n => (n.id === id ? { ...n, ...p } : n)));
     saving.current++;
     queue(id, send)
@@ -314,11 +330,13 @@ export function Pinboard({
   // A followed board's post-its (negative ids, never stored as pins) are placed on that board.
   const onFollowed = (id: number) => (id < 0 && boardId !== undefined ? { boardId } : {});
   // Raise by z only: reordering the list would move the DOM node mid-drag.
-  const toFront = (id: number) =>
-    setNotes(old => {
-      const top = Math.max(0, ...old.map(x => x.z));
-      return old.map(x => (x.id === id && x.z !== top ? { ...x, z: top + 1 } : x));
-    });
+  const toFront = (id: number) => {
+    const old = utils.pinboard.list.getData(listInput) ?? [];
+    const top = Math.max(0, ...old.map(x => x.z));
+    if (!old.some(x => x.id === id && x.z !== top)) return;
+    keep(id, { z: top + 1 });
+    setNotes(o => o.map(x => (x.id === id ? { ...x, z: top + 1 } : x)));
+  };
 
   const add = async (input: { issueKey?: string; connectionId?: number; x?: number; y?: number; note?: string }) => {
     try {
@@ -519,8 +537,11 @@ export function Pinboard({
       drag: (id, p) => {
         pinboardLive.set(id, p);
         dragging.current = !!p;
-        // Ended with no save (cancelled, dropped in place): the read held for it now.
-        if (!p && owed.current && saving.current === 0) reread();
+        // Ended with no save (cancelled, dropped in place): the read held for it now; nothing left to keep.
+        if (!p && saving.current === 0) {
+          if (owed.current) reread();
+          else local.current.clear();
+        }
       },
       nudge,
       move: (n, x, y) =>

@@ -293,6 +293,36 @@ test("a post-it taken off right after a drop: no false error, and Undo puts it b
     assert.deepEqual([row.x, row.y], [260, 160], "back where it was dropped");
   }));
 
+test("three arrow nudges while a sync reads the pinboard again: the post-it ends three steps on", () =>
+  withApp({ seed: db => note(db, "reminder", 60, 60) }, async ({ page, base, db }) => {
+    // A sync that brings nothing new: its refresh still reads the pinboard again (what Jira would answer, never reached).
+    await fakeProcedures(page, { "issues.sync": { synced: 0, failed: [] } });
+    const board = await openPinboard(page, base);
+    const card = board.locator("[data-postit]").first();
+    const sent = [];
+    page.on("request", r => trpcProcs(r.url()).includes("pinboard.update") && sent.push(r.postData() ?? ""));
+    // The first save takes a while: the second waits behind it, the third comes after the sync's read.
+    const { release } = await holdRoute(page, /\/api\/trpc\/[^?]*pinboard\.update/);
+    const first = page.waitForRequest(r => trpcProcs(r.url()).includes("pinboard.update"));
+    await card.focus();
+    await page.keyboard.press("ArrowRight");
+    await first;
+    await page.keyboard.press("ArrowRight");
+    const reread = answered(page, "pinboard.list");
+    await page.getByRole("button", { name: /^Sync Jira/ }).first().click();
+    await reread;
+    await painted(page);
+    await card.focus();
+    await page.keyboard.press("ArrowRight");
+    release();
+    await until(() => sent.length, n => n >= 3);
+    await atRest(page);
+    const xs = sent.map(body => Number(/"x":(-?[\d.]+)/.exec(body)?.[1]));
+    assert.deepEqual(xs, [70, 80, 90], "each nudge a step on from the last");
+    const [row] = await db.q("SELECT x FROM pinboard_notes");
+    assert.equal(row.x, 90);
+  }));
+
 test("the pinboard has no scrollbars and pans by dragging its background", () =>
   withApp({ seed: async db => { await note(db, "near", 40, 40); await note(db, "far", 1300, 80); } }, async ({ page, base }) => {
     const board = await openPinboard(page, base);
