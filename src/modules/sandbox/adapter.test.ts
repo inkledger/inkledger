@@ -764,6 +764,19 @@ describe("storage writes from a frame", () => {
     expect(s.calls.set).toBeLessThanOrEqual(2);
   });
 
+// A value the host never takes (a Date) was refused unanswered: that key's queue waited forever (19 Dec).
+  it("a write the host refuses rejects in the frame, and the key's next write still goes", async () => {
+    const s = store();
+    const results: string[] = [];
+    run(s.methods, host => {
+      void host.storage.set("k", { at: new Date() }).then(() => results.push("set"), (e: Error) => results.push(e.message));
+      void host.storage.set("k", 1).then(() => results.push("then 1"), (e: Error) => results.push(e.message));
+    });
+    await settle();
+    expect(results).toEqual(["size", "then 1"]);
+    expect(s.rows.get("k")?.value).toBe(1);
+  });
+
   it("reads for updates of many keys keep the host's pace too (more than its burst, none refused)", async () => {
     const s = store();
     const errors: string[] = [];

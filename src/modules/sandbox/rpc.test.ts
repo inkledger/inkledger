@@ -124,14 +124,34 @@ describe("framed module messages", () => {
     expect(peer().call("echo", ["hi"], 1, frame, "http://localhost")).toEqual({ ok: false, why: "origin" });
   });
 
+// A frame's write queue waited forever on a call refused unanswered (a Date in storage.set, 19 Dec).
+  it("a call refused before it is read (a value the host never takes, too many values, a bad shape) is still answered", () => {
+    const { p, sent, tick } = peer();
+    // A second apart: each one unread costs the page a whole message's copy (flood).
+    const send = (data: unknown) => (tick(1000), p.receive({ source: frame, origin: "null", data }));
+    expect(send({ v: 1, t: "call", id: 51, m: "echo", a: [{ at: new Date() }] })).toEqual({ ok: false, why: "size" });
+    expect(send({ v: 1, t: "call", id: 52, m: "echo", a: [new Array(5000).fill(1)] })).toEqual({ ok: false, why: "size" });
+    expect(send({ v: 1, t: "call", id: 53, m: "x".repeat(49), a: [] })).toEqual({ ok: false, why: "schema" });
+    // No call's id to answer: nothing sent.
+    expect(send({ v: 1, t: "call", id: "54", m: "echo", a: [new Date()] })).toEqual({ ok: false, why: "size" });
+    expect(send([{ id: 55 }, new Date()])).toEqual({ ok: false, why: "size" });
+    expect(sent).toEqual([
+      { v: 1, t: "res", id: 51, ok: false, error: "size" },
+      { v: 1, t: "res", id: 52, ok: false, error: "size" },
+      { v: 1, t: "res", id: 53, ok: false, error: "schema" },
+    ]);
+  });
+
   it("drops an oversized message unread", () => {
     const { call, sent } = peer();
     expect(call("echo", ["x".repeat(RPC_MAX_BYTES)])).toEqual({ ok: false, why: "size" });
     expect(call("echo", [new Array(5000).fill(1)])).toEqual({ ok: false, why: "size" });
-    expect(sent).toEqual([]);
+    // Unread but for its call's id: its caller hears it was refused.
+    const refusedUnread = { v: 1, t: "res", id: 1, ok: false, error: "size" };
+    expect(sent).toEqual([refusedUnread, refusedUnread]);
     // A Blob past it is a handle (nothing copied): read far enough to answer that call.
     expect(call("echo", [new Blob([new Uint8Array(RPC_MAX_BYTES + 1)])], 2)).toEqual({ ok: false, why: "size" });
-    expect(sent).toEqual([{ v: 1, t: "res", id: 2, ok: false, error: "size" }]);
+    expect(sent).toEqual([refusedUnread, refusedUnread, { v: 1, t: "res", id: 2, ok: false, error: "size" }]);
   });
 
   it("a Blob past the message cap only for a method that takes a large one, up to its own cap", async () => {

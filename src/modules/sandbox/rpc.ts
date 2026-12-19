@@ -240,6 +240,14 @@ export type RpcPeerOptions = {
 
 export type ReceiveResult = { ok: true } | { ok: false; why: Refusal };
 
+/** A call's id, read off a message refused before it is parsed (its own property only): its caller still hears. */
+const callId = (data: unknown): number | undefined => {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  if (!Object.hasOwn(data, "t") || !Object.hasOwn(data, "id") || !("t" in data) || !("id" in data) || data.t !== "call") return undefined;
+  const id = data.id;
+  return typeof id === "number" && Number.isInteger(id) && id >= 1 && id <= 2 ** 31 ? id : undefined;
+};
+
 /** One frame's peer: `receive` every window message; it reads only its frame's. */
 export function createRpcPeer(o: RpcPeerOptions) {
   const now = o.now ?? (() => performance.now());
@@ -304,9 +312,10 @@ export function createRpcPeer(o: RpcPeerOptions) {
       o.onFlood?.();
       return refuse("flood");
     }
-    if (size === null) return refuse("size");
+    // Unread past its id: a call is still answered (a frame's caller would wait forever).
+    if (size === null) return refuse("size", undefined, callId(e.data));
     const parsed = frameMessageSchema.safeParse(e.data);
-    if (!parsed.success) return refuse("schema");
+    if (!parsed.success) return refuse("schema", undefined, callId(e.data));
     const msg = parsed.data;
     if (msg.t === "ready") o.onReady?.();
     else if (msg.t === "mounted") o.onMounted?.();
