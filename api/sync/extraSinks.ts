@@ -12,7 +12,7 @@
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { connections, issues, outbox, sinkMappings, worklogs, worklogSinks, type Connection, type Worklog } from "@db/schema";
 import { TIME_SINK_TYPES, type TimeSinkType, type TrackerType } from "@contracts/providers";
-import { instant, localDate, localDateOf, type TimeZone } from "@contracts/values";
+import { instant, instantAtLocal, localDate, localDateOf, type TimeZone } from "@contracts/values";
 import { getDb } from "../queries/connection";
 import { liveConnections } from "../queries/liveConnections";
 import { issueAt } from "../queries/issueAt";
@@ -103,6 +103,8 @@ export async function holdSinkDeletes(w: Worklog): Promise<void> {
       started: worklogSinks.sentStarted,
       comment: worklogSinks.sentComment,
       lastSentAt: worklogSinks.lastSentAt,
+      pushedDay: worklogSinks.pushedDay,
+      sinkConn: connections,
     })
     .from(worklogSinks)
     .innerJoin(connections, eq(connections.id, worklogSinks.sinkConnectionId))
@@ -112,9 +114,18 @@ export async function holdSinkDeletes(w: Worklog): Promise<void> {
   const values = rows.flatMap((r) => {
     if (r.sink === w.connectionId) return [];
     const held = { userId: w.userId, connectionId: r.sink, itemId: item?.id ?? null, kind: "delete", issueKey: w.issueKey, worklogId: w.id };
+    const entries = sinkAdapter(r.type as TimeSinkType)?.capabilities.entries;
+    if (entries?.model === "dayTotals") {
+      // The issue's one entry that day, shared by its worklogs (no id of its own): the day last
+      // set for it is set again without it. Never set there: nothing to recount.
+      if (!r.pushedDay && !r.remoteId) return [];
+      const zone = connOf(r.sinkConn).timeZone;
+      const day = r.pushedDay ? localDate(r.pushedDay) : null;
+      const started = !day || localDateOf(instant(w.started.getTime()), zone) === day ? w.started : new Date(instantAtLocal(day, 12, zone));
+      return [{ ...held, remoteId: r.remoteId ?? "", timeSpentSeconds: w.timeSpentSeconds, started }];
+    }
     if (r.remoteId) return [{ ...held, remoteId: r.remoteId, timeSpentSeconds: w.timeSpentSeconds, started: w.started }];
     // No id there yet, sent (its answer lost, or under way): it may land. Looked for by the values sent.
-    const entries = sinkAdapter(r.type as TimeSinkType)?.capabilities.entries;
     if (entries?.model !== "entries" || entries.idempotency !== "local" || !r.sentAt || !r.lastSentAt || r.seconds === null || !r.started) return [];
     return [{ ...held, remoteId: "", timeSpentSeconds: r.seconds, started: r.started, comment: r.comment ?? "", landedAfter: r.sentAt, landedBefore: new Date(r.lastSentAt.getTime() + ADOPT_WINDOW_MS) }];
   });
@@ -325,7 +336,8 @@ export async function pushOne(b: BoundSink, sink: Connection, w: Worklog, remote
       landed = await b.entries.update(meta(), found.e.remoteId, input, {});
     } else landed = found?.e ?? (await createOnce(b, sink, w, ref, target, input));
   }
-  const sent = { remoteId: landed?.remoteId ?? remoteId, version: landed?.version ?? null, lastError: null, syncedAt: new Date(), ...(day ? { pushedDay: day } : {}) };
+  // A day's total is the issue's entry, the same for every worklog of that day: never one link's own id (pushedDay says where it is).
+  const sent = { remoteId: day ? remoteId : (landed?.remoteId ?? remoteId), version: landed?.version ?? null, lastError: null, syncedAt: new Date(), ...(day ? { pushedDay: day } : {}) };
   const done = await getDb()
     .update(worklogSinks)
     .set({ ...sent, state: "synced" })

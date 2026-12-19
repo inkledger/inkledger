@@ -21,7 +21,8 @@ vi.mock("../providers/registry", async (importOriginal) => {
         const edit = during.edit;
         during.edit = null;
         if (edit) await edit();
-        return null;
+        // As Everhour answers: the issue's one entry that day, the same for every worklog on it.
+        return seconds === 0 ? null : { remoteId: `${ref.issue.key}@${date}`, span: { kind: "dayTotal", date, seconds } };
       },
     },
   };
@@ -112,5 +113,38 @@ describe("a day-totals sink after a delete", () => {
     await pushSinks(userId);
     expect(calls).toContainEqual({ trackerConnectionId: a, key: "FAKE-1", date: "2026-10-24", seconds: 2400 });
     expect(await q("SELECT state FROM worklog_sinks WHERE worklog_id = ? AND sink_connection_id = ?", w.id, sinkId)).toEqual([{ state: "synced" }]);
+  });
+
+  it("two worklogs on one issue and day share its entry: both synced, and deleting one sets the day to the other's time", async () => {
+    const { holdSinkDeletes, markForSinks, pushSinks } = await import("./extraSinks");
+    const wl = async (remoteId: string, seconds: number, at: string) =>
+      (
+        await q<{ id: number }>(
+          "INSERT INTO worklogs (user_id, connection_id, issue_key, jira_worklog_id, time_spent_seconds, started, comment, synced_at) VALUES (?, ?, 'FAKE-1', ?, ?, ?, '', 1) RETURNING id",
+          userId,
+          a,
+          remoteId,
+          seconds,
+          Date.parse(at),
+        )
+      )[0].id;
+    const first = await wl("a-day-1", 1500, "2026-10-26T09:00:00+01:00");
+    const second = await wl("a-day-2", 900, "2026-10-26T11:00:00+01:00");
+    await markForSinks(userId, first);
+    await markForSinks(userId, second);
+    await pushSinks(userId);
+    const link = (id: number) => q("SELECT state, last_error, pushed_day FROM worklog_sinks WHERE worklog_id = ? AND sink_connection_id = ?", id, sinkId);
+    expect(await link(first)).toEqual([{ state: "synced", last_error: null, pushed_day: "2026-10-26" }]);
+    expect(await link(second)).toEqual([{ state: "synced", last_error: null, pushed_day: "2026-10-26" }]);
+    // The second deleted, as the route does: held, then gone, then the pass.
+    const { getDb } = await import("../queries/connection");
+    const { worklogs } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [w] = await getDb().select().from(worklogs).where(eq(worklogs.id, second));
+    await holdSinkDeletes(w);
+    await q("DELETE FROM worklogs WHERE id = ?", second);
+    calls.length = 0;
+    await pushSinks(userId);
+    expect(calls).toEqual([{ trackerConnectionId: a, key: "FAKE-1", date: "2026-10-26", seconds: 1500 }]);
   });
 });
