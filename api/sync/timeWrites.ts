@@ -23,7 +23,7 @@ import type { IssueRef, RemoteWorklog } from "../providers/types";
 import { boundTracker } from "./engine";
 import { createThere, deleteThere, dropOld, entriesOf, landed, linkSink, pushCreate, pushUpdate, roundingSlack, sameTime, stampedStart, stampsStart, startOf } from "./worklogs";
 import { oneReplay, withOutboxLock, type ReplayResult } from "./outboxLocks";
-import { trackerOfSink } from "./extraSinks";
+import { holdLandedSinkDeletes, trackerOfSink } from "./extraSinks";
 import { callMeta } from "../lib/callMeta";
 import { recordSystem } from "../lib/audit";
 
@@ -172,6 +172,7 @@ export async function deleteThrough(t: ContractTime, current: Worklog): Promise<
   }
   await withDeleteReason("user", async (tx) => {
     await dropQueuedUpdates(older, tx);
+    await holdLandedSinkDeletes(tx, current);
     await tx.delete(worklogs).where(eq(worklogs.id, current.id));
   });
 }

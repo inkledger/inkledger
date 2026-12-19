@@ -12,7 +12,7 @@ import { getDb } from "../queries/connection";
 import { withDeleteReason } from "../queries/trash";
 import { goneIsDone, ProviderError } from "../providers/core/errors";
 import { certainRefusal } from "../providers/trpc";
-import { boundSink, pushOne, sinksSoon, trackerOfSink } from "./extraSinks";
+import { boundSink, holdLandedSinkDeletes, pushOne, sinksSoon, trackerOfSink } from "./extraSinks";
 import { ADOPT_WINDOW_MS } from "./timeWrites";
 import { callMeta } from "../lib/callMeta";
 
@@ -157,6 +157,7 @@ export async function deleteViaCompanion(entry: { sink: Connection; remoteId: st
         ...bounds,
       });
     }
+    await holdLandedSinkDeletes(tx, current);
     await tx.delete(worklogs).where(eq(worklogs.id, current.id));
   });
   if (bounds) sinksSoon(current.userId);

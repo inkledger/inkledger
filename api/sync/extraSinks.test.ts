@@ -445,6 +445,48 @@ describe("time sinks beside the trackers: every worklog filed there too, in the 
     expect((await sinkEntries()).map((e) => e.comment)).not.toContain("in flight");
   });
 
+  it("a create to the sink landing while its worklog's delete is under way at the tracker: the entry it left goes too", async () => {
+    // Writes not allowed yet: no background pass sends it before the delete starts.
+    fakes.sinkStatus = "experimental";
+    const tracker = fakes.tracker as { worklogs: { delete: (...a: unknown[]) => Promise<unknown> } };
+    const real = tracker.worklogs.delete;
+    let release: () => void = () => undefined;
+    let started: () => void = () => undefined;
+    const inFlight = new Promise<void>((r) => (started = r));
+    tracker.worklogs.delete = async (...a: unknown[]) => {
+      started();
+      await new Promise<void>((r) => (release = r));
+      return real(...a);
+    };
+    try {
+      const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 660, started: "2026-10-27T09:00:00+01:00", comment: "landed meanwhile" });
+      expect(await sinkRow(made.id)).toMatchObject({ state: "pending", remote_id: null });
+      const deleting = caller.worklogs.delete({ id: made.id });
+      try {
+        // Its sink deletes held (none: nothing sent yet), the tracker's delete on its way:
+        // a push's create lands now, its id kept on the link, as pushOne does.
+        await inFlight;
+        const sink = fakes.sink as { entries: { create: (...a: unknown[]) => Promise<{ remoteId: string }> } };
+        const entry = await sink.entries.create(
+          { conn: { remoteAccountId: "me" } },
+          { issue: { remoteId: "r-1", key: "FAKE-1" } },
+          { remoteId: "t-1", name: "Build", path: [] },
+          { time: { kind: "date", date: "2026-10-27", seconds: 660 }, comment: "landed meanwhile", activityId: "dev" },
+        );
+        await q("UPDATE worklog_sinks SET state = 'synced', remote_id = ?, synced_at = ? WHERE worklog_id = ? AND sink_connection_id = ?", entry.remoteId, Date.now(), made.id, sinkId);
+      } finally {
+        release();
+        await deleting;
+      }
+    } finally {
+      tracker.worklogs.delete = real;
+      fakes.sinkStatus = "built";
+    }
+    expect(await q("SELECT count(*)::int AS n FROM worklogs WHERE comment = 'landed meanwhile'")).toEqual([{ n: 0 }]);
+    await push();
+    expect((await sinkEntries()).map((e) => e.comment)).not.toContain("landed meanwhile");
+  });
+
   it("a worklog back from the trash is restored once however many asks race, and reaches the sinks again", async () => {
     const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 1500, started: "2026-10-23T09:00:00+02:00", comment: "binned" });
     await push();

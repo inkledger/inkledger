@@ -1,6 +1,6 @@
 import { answer } from "../decisions/store";
 import { whoOf } from "./timers";
-import { companionOf, dropHeldSinkDeletes, holdSinkDeletes, markForSinks, sinksSoon } from "../sync/extraSinks";
+import { companionOf, dropHeldSinkDeletes, holdLandedSinkDeletes, holdSinkDeletes, markForSinks, sinksSoon } from "../sync/extraSinks";
 import { companionEntry, createViaCompanion, deleteViaCompanion, updateViaCompanion } from "../sync/companion";
 import { ProviderError } from "../providers/core/errors";
 import { worklogScope } from "../queries/worklogScope";
@@ -192,8 +192,11 @@ async function updateLocalWorklog(
 }
 
 /** The user's own delete: the worklog goes to the trash as such. */
-async function deleteLocalWorklog(userId: number, issueKey: string, remoteId: string, connectionId?: number) {
-  await withDeleteReason("user", (db) => db.delete(worklogs).where(worklogWhere(userId, issueKey, remoteId, connectionId)));
+async function deleteLocalWorklog(userId: number, issueKey: string, remoteId: string, connectionId?: number, whole?: Worklog) {
+  await withDeleteReason("user", async (db) => {
+    if (whole) await holdLandedSinkDeletes(db, whole);
+    await db.delete(worklogs).where(worklogWhere(userId, issueKey, remoteId, connectionId));
+  });
 }
 
 
@@ -721,7 +724,7 @@ export const worklogsRouter = createRouter({
         async function deleteNow() {
           // Kept only in inkledger: it goes to the trash, no tracker to tell.
           if (isLocalId(input.remoteId)) {
-            await deleteLocalWorklog(ctx.user.id, input.issueKey, input.remoteId, conn.id);
+            await deleteLocalWorklog(ctx.user.id, input.issueKey, input.remoteId, conn.id, whole);
             return deleted();
           }
           // Pending worklog: its queued create goes (a delete looks for it there, should it have landed).
@@ -732,6 +735,7 @@ export const worklogsRouter = createRouter({
               await withDeleteReason("user", async (tx) => {
                 const [taken] = await tx.delete(outbox).where(stillQueued(ctx.user.id, oid)).returning();
                 if (!taken) throw new TRPCError({ code: "CONFLICT", message: t("server.worklogs.justSynced") });
+                if (whole) await holdLandedSinkDeletes(tx, whole);
                 await tx.delete(worklogs).where(where);
                 // Its create may have landed, the answer lost: looked for there and deleted.
                 await buryLostCreate(taken, tx);

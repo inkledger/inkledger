@@ -139,6 +139,31 @@ export async function holdSinkDeletes(w: Worklog): Promise<void> {
   });
 }
 
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+
+/**
+ * In the transaction deleting a worklog's row, just before it: a create on a sink that landed
+ * after its sink deletes were held (holdSinkDeletes runs before the tracker's delete, a network
+ * call) left its id on the link, which goes with the row: that entry's delete is held by its id
+ * instead. The links are locked: a create landing later finds its link gone (pushOne drops it).
+ */
+export async function holdLandedSinkDeletes(tx: Tx, w: Worklog): Promise<void> {
+  const links = await tx
+    .select({ sink: worklogSinks.sinkConnectionId, remoteId: worklogSinks.remoteId })
+    .from(worklogSinks)
+    .innerJoin(connections, eq(connections.id, worklogSinks.sinkConnectionId))
+    .where(and(eq(worklogSinks.worklogId, w.id), inArray(connections.type, TIME_SINK_TYPES.filter(BESIDE))))
+    .for("update", { of: worklogSinks });
+  for (const l of links) {
+    if (!l.remoteId || l.sink === w.connectionId) continue;
+    const mine = and(heldSinkDelete, eq(outbox.worklogId, w.id), eq(outbox.connectionId, l.sink));
+    const held = await tx.select().from(outbox).where(mine);
+    if (held.some((h) => h.remoteId === l.remoteId)) continue;
+    await tx.delete(outbox).where(mine);
+    await tx.insert(outbox).values({ userId: w.userId, connectionId: l.sink, itemId: held[0]?.itemId ?? null, kind: "delete", issueKey: w.issueKey, worklogId: w.id, remoteId: l.remoteId, timeSpentSeconds: w.timeSpentSeconds, started: w.started });
+  }
+}
+
 /** The worklog stayed (its tracker refused the delete): its held sink deletes go. */
 export async function dropHeldSinkDeletes(worklogId: number): Promise<void> {
   await getDb().delete(outbox).where(and(heldSinkDelete, eq(outbox.worklogId, worklogId)));
