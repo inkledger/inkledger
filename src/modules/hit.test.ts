@@ -385,6 +385,26 @@ describe("carrying a module's shape (drag)", () => {
     s.key("Escape");
     expect(s.got.at(-1)).toEqual({ phase: "end", x: 200, y: 20, vx: 0, vy: 0 });
     expect(s.released()).toBe(1);
+    // Its release, later, is still the carry's: the page under it hears none of it (19 Dec).
+    s.fire("pointerup", 200, 20);
+    s.fire("click", 200, 20);
+    expect(s.reached).toEqual([]);
+    // Picked up by holding, let go by Esc, released on the shape: no click, the page's or the module's.
+    const h = setup();
+    h.fire("pointerdown", 20, 20);
+    vi.advanceTimersByTime(DRAG_HOLD_MS);
+    h.key("Escape");
+    h.fire("pointerup", 20, 20);
+    h.fire("click", 20, 20);
+    expect(h.reached).toEqual([]);
+    expect(h.opened()).toBe(0);
+    // Let go as the window lost the focus (its release may never come): a later click elsewhere is the page's.
+    const b = setup();
+    b.fire("pointerdown", 20, 20);
+    vi.advanceTimersByTime(DRAG_HOLD_MS);
+    b.win.dispatchEvent(new Event("blur"));
+    b.fire("click", 300, 300);
+    expect(b.reached).toEqual(["click"]);
   });
 
   it("let go with the pointer's speed over its last moves", () => {

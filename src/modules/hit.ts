@@ -84,6 +84,8 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
   let drag: { area: Area; id: number; samples: { x: number; y: number; t: number }[]; origin: { x: number; y: number }; far: boolean; next: { x: number; y: number } | null; release: () => void } | null = null;
   /** A drag just ended: the click its release makes is no click. */
   let swallowClick = false;
+  /** The pointer of a carry called off (Esc, the window left, its area gone) still pressed: its release is the carry's too. */
+  let letGo: number | null = null;
 
   const at = (x: number, y: number): Area | null => {
     // The oldest first: a module come later never takes the clicks of one already there.
@@ -159,12 +161,18 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
       if (n) d.area.drag?.({ phase: "move", ...inBox(d.area, n.x, n.y) });
     });
   };
+  /** The person called the carry off: it is put down where it is, and the pointer's release that follows is still its. */
+  const callOff = () => {
+    if (!drag) return;
+    letGo = drag.id;
+    putDown(false);
+  };
   const onDragKey = (e: Event) => {
     if ((e as KeyboardEvent).key !== "Escape") return;
     take(e);
-    putDown(false);
+    callOff();
   };
-  const onDragBlur = () => putDown(false);
+  const onDragBlur = () => callOff();
   // A carried shape: the page under the finger never scrolls.
   const onTouchMove = (e: Event) => e.cancelable && e.preventDefault();
   const listenDrag = (on: boolean) => {
@@ -193,11 +201,19 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
       }
       return;
     }
+    if (letGo !== null && p.pointerId === letGo && (e.type === "pointerup" || e.type === "pointercancel")) {
+      letGo = null;
+      swallowClick = e.type === "pointerup";
+      return take(e);
+    }
     if (e.type === "click" && swallowClick) {
       swallowClick = false;
       return take(e);
     }
-    if (e.type === "pointerdown") swallowClick = false;
+    if (e.type === "pointerdown") {
+      swallowClick = false;
+      letGo = null;
+    }
     if (e.type === "pointercancel") {
       // The browser took the gesture (a swipe that scrolls): nothing of the module's.
       unpress();
@@ -295,7 +311,7 @@ export function createHitAreas(win: Window = window, o: { layer?: DragLayer; fra
         }
         if (owner === area) owner = null;
         if (press?.area === area) unpress();
-        if (drag?.area === area) putDown(false);
+        if (drag?.area === area) callOff();
         if (areas.size === 0) {
           listen(false);
           hovering = false;
