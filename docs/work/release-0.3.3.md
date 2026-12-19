@@ -19,10 +19,10 @@
 
 ## Batches
 - [x] Batch 0: commit-msg hook in the tree, PR #60 bumps (vite held) + lint fix, midnight flake; landed f91f8135 (CI run 50492929190 green)
-- [ ] Batch 1: stability (classify red runs, ci:local baseline, flakes at the cause)
-- [ ] Batch 2: bugfix from code review (sandbox, time/sync, client)
-- [ ] Batch 3: measured dedup (jscpd before/after)
-- [ ] Batch 4: release 0.3.3 (land/native, land, tag with OK)
+- [x] Batch 1: stability: red runs classified; flakes fixed at the cause (midnight timers, richtext ratio) or documented (notes folders not reproduced 20/20, catalog-cache SIGSEGV = V8 GC crash on Node 24.18.1 macOS); ci:local --slow baseline in Checks
+- [x] Batch 2: bugfix from code review (sandbox, time/sync, client): 16 commits, each with a test red before
+- [x] Batch 3: measured dedup (jscpd before/after): 0.23% → 0.17%
+- [ ] Batch 4: release 0.3.3: chore(release) commit done; land/native + land runs; tag waits for the user's OK
 
 ## Checks
 | Command | Scope | Result |
@@ -32,6 +32,11 @@
 | `pnpm check` | Batch 0 | green |
 | land/b8971aea (GitHub CI) | Batch 0 | red: test:smoke first-load 944/296 KiB over 925/295 → vite held, back to 899.0/278.8 locally |
 | clock pinned at 00:10 / 12:00 | api/agent/timers.test.ts | 2 failed (the CI failure of 17 Dec 23:00 UTC) / 36 passed ×3 |
+| full local gate on a3addca5 | Batches 1-3 | lint, check, build, smoke (899.3/279.3 KiB) green; test 6019/6020 (the SIGSEGV below) |
+| land/a3addca5 (GitHub CI run 50516220261) | Batches 1-3 | red: e2e reports-types still expected five series in high contrast → fixed 6e5bd397, green locally |
+| 20 runs, `E2E_CPU_THROTTLE=4` | e2e notes folders | 20/20 green: not reproduced |
+| richtext ratio, best of 3, 16x input | 4 long-input cases | ratios 14-24 (bar 100, quadratic ~256) |
+| macOS crash reports 13:31, 18:13 | catalog-cache SIGSEGV | V8 MarkCompact → ClearStaleLeftTrimmedPointerVisitor, Node 24.18.1: runtime, not the test |
 | `pnpm test` | Batch 0 | 5998/5999; one vitest worker SIGSEGV in api/store/catalog-cache.test.ts, which passes 3/3 alone → Batch 1 |
 
 ### Midnight sweep (unit suite with a fake clock at 00:05, 23:50 and a 12:00 control)
@@ -63,4 +68,4 @@
 - After: 32 clones, 418 lines, 0.17%.
 
 ## Blocks and next action
-Batch 0 on land/<sha>.
+Release candidate on land/<sha> and land/native-<sha>; then push main; tag v0.3.3 and its deploy only with the user's OK.
