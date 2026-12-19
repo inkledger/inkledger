@@ -30,5 +30,10 @@
 | clock pinned at 00:10 / 12:00 | api/agent/timers.test.ts | 2 failed (the CI failure of 17 Dec 23:00 UTC) / 36 passed ×3 |
 | `pnpm test` | Batch 0 | 5998/5999; one vitest worker SIGSEGV in api/store/catalog-cache.test.ts, which passes 3/3 alone → Batch 1 |
 
+### Midnight sweep (unit suite with a fake clock at 00:05, 23:50 and a 12:00 control)
+- Real: api/agent/timers.test.ts (fixed, 097c4cd5).
+- Artefacts of the sweep, not bugs: connections.github.test.ts and desk/chat.test.ts call vi.useRealTimers(), which jumps the clock from the fake hour back to the real one (token "expired", rate windows going back). The 9 that fail at 12:00 too are artefacts of a global fake Date.
+- richtext "a marker with no partner" (708 ms > 500 under load): an ms budget, like the textOfHtml one fixed by ratio → Batch 1 flake list.
+
 ## Blocks and next action
 Batch 0 on land/<sha>.

@@ -276,7 +276,8 @@ async function main() {
     // check and audit, as CI runs them side by side.
     const [check] = await Promise.all([
       // migrate-race: several processes migrating one real Postgres at once, on the test-db (`pnpm test:db`): required here.
-      job("check", [["pnpm", ["lint"]], ["pnpm", ["check"]], ["pnpm", ["test"]], ["node", ["scripts/migrate-race.mjs", "--require"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
+      // Type-aware lint over the whole repo needs more than node's default ~4 GB heap, as on the runner (ci.yml).
+      job("check", [["pnpm", ["lint"], { env: { NODE_OPTIONS: "--max-old-space-size=8192" } }], ["pnpm", ["check"]], ["pnpm", ["test"]], ["node", ["scripts/migrate-race.mjs", "--require"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
       job("audit", [["pnpm", ["audit", "--prod", "--audit-level=high"]]]),
     ]);
     if (!check) return false;
