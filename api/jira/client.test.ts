@@ -231,6 +231,87 @@ describe("Jira Server / DC 8.x mode", () => {
     const body = JSON.parse(String(init?.body));
     expect(body.comment).toBe("test server");
   });
+
+  describe("slow answers", () => {
+    // Jira's deadlines on the fake clock, however the client sets them.
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+        const c = new AbortController();
+        setTimeout(() => c.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")), ms);
+        return c.signal;
+      });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    });
+
+    /** An answer whose headers come at once and whose body the test sends; a cancelled call errors it. */
+    const slowBody = () => {
+      let send: (body: unknown) => void = () => undefined;
+      (fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(async (_url: unknown, init: RequestInit) => {
+        const signal = init.signal;
+        const stream = new ReadableStream<Uint8Array>({
+          start(c) {
+            send = (body) => {
+              // Cut already: nothing more reaches the client.
+              if (signal?.aborted) return;
+              c.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+              c.close();
+            };
+            signal?.addEventListener("abort", () => c.error(signal.reason));
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+      });
+      return (body: unknown) => send(body);
+    };
+
+    it("a read whose body takes 30 s (a heavy page on Jira Server) is read to the end, not cut as offline", async () => {
+      const send = slowBody();
+      const me = getMyself(serverCreds);
+      const result = me.then((v) => ({ ok: v }), (e: unknown) => ({ failed: e }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      send({ name: "mario.rossi", displayName: "Mario Rossi" });
+      expect(await result).toEqual({ ok: expect.objectContaining({ name: "mario.rossi" }) });
+    });
+
+    it("a read whose body never ends is given up after 2 minutes", async () => {
+      slowBody();
+      const result = getMyself(serverCreds).then(() => null, (e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(119_000);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(isNetworkError(await result)).toBe(true);
+    });
+
+    it("a write keeps its 15 s for the whole answer", async () => {
+      slowBody();
+      const result = addWorklog(serverCreds, "SRV-1", { timeSpentSeconds: 60, started: "2026-07-20T10:00:00.000+0200", comment: "" }).then(() => null, (e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(isNetworkError(await result)).toBe(true);
+    });
+
+    it("Jira not answering at all is offline after 15 s", async () => {
+      (fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        (_url: unknown, init: RequestInit) => new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason instanceof Error ? init.signal.reason : new Error("aborted")))),
+      );
+      let settled = false;
+      const result = getMyself(serverCreds).then(
+        () => null,
+        (e: unknown) => {
+          settled = true;
+          return e;
+        },
+      );
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const e = await result;
+      expect(isNetworkError(e)).toBe(true);
+      expect((e as Error).name).toBe("TimeoutError");
+    });
+  });
 });
 
 describe("Jira Server's refusals", () => {

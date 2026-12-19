@@ -1,6 +1,6 @@
 import type { JiraCredentials } from "@contracts/types";
 import { originate, originOf } from "../providers/core/origin";
-import { discardBody, safeFetch, type Intent } from "../providers/core/http";
+import { discardBody, intentOf, safeFetch, type Intent } from "../providers/core/http";
 import { NETWORK_CODES } from "../providers/core/errors";
 import { t } from "@contracts/i18n";
 import { SIGN_IN_DENIED } from "@contracts/sync";
@@ -43,8 +43,11 @@ function signInDenied(status: number, headers: Headers): string | null {
   return (status === 403 ? /AUTHENTICATION_DENIED|AUTHENTICATED_FAILED/ : /AUTHENTICATION_DENIED/).test(login) ? login.split(",")[0].trim() : null;
 }
 
-/** Upper bound for a single Jira HTTP call. */
+/** How long Jira has to answer a call (its headers): past this it counts as unreachable. */
 const JIRA_TIMEOUT_MS = 15_000;
+
+/** A read's body once Jira answered (a heavy search page, 1000 worklogs on Jira Server): it may take this long. */
+const JIRA_READ_BODY_MS = 120_000;
 
 /**
  * True when Jira could not be reached at all (DNS, connection, timeout),
@@ -113,8 +116,25 @@ async function jiraFetch<T>(
 
 async function jiraCall<T>(creds: JiraCredentials, path: string, init: RequestInit, intent?: Intent): Promise<T> {
   const url = `${normalizeSiteUrl(creds.siteUrl)}${path}`;
+  // Jira has JIRA_TIMEOUT_MS to answer; a read's body then has JIRA_READ_BODY_MS more, a write's none.
+  const deadline = new AbortController();
+  const cut = () => deadline.abort(new DOMException("Jira took too long to answer", "TimeoutError"));
+  let timer = setTimeout(cut, JIRA_TIMEOUT_MS);
+  try {
+    return await answerOf<T>(creds, url, init, intent, deadline.signal, () => {
+      if (intentOf(init.method, intent) !== "read") return;
+      clearTimeout(timer);
+      timer = setTimeout(cut, JIRA_READ_BODY_MS);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One call's answer: `answered` runs once Jira's headers are in. */
+async function answerOf<T>(creds: JiraCredentials, url: string, init: RequestInit, intent: Intent | undefined, signal: AbortSignal, answered: () => void): Promise<T> {
   const res = await siteFetch(creds, url, {
-    signal: AbortSignal.timeout(JIRA_TIMEOUT_MS),
+    signal,
     ...init,
     headers: {
       Authorization: authHeader(creds),
@@ -124,6 +144,7 @@ async function jiraCall<T>(creds: JiraCredentials, path: string, init: RequestIn
       ...(init.headers ?? {}),
     },
   }, { intent });
+  answered();
   if (!res.ok) {
     let detail = res.statusText;
     try {
