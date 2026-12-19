@@ -446,22 +446,36 @@ describe("fromMarkdown", () => {
     expect(md("at 10:30:45 ok", "gfm")).toEqual([p(t("at 10:30:45 ok"))]);
   });
 
+  // Timed against itself, never against a budget in ms (a loaded machine is slower, not quadratic): 16x the
+  // input takes about 16x the time when linear, 256x when quadratic; the bar sits between the two (as
+  // api/mail/textOfHtml.test.ts). Warmed up first, best of three for each size.
+  const grows = (unit: string, times: number, flavor: "commonmark" | "gfm" | "glfm") => {
+    const best = (text: string) =>
+      Math.min(
+        ...[0, 1, 2].map(() => {
+          const t0 = performance.now();
+          fromMarkdown(text, flavor);
+          return performance.now() - t0;
+        }),
+      );
+    const small = unit.repeat(Math.ceil(times / 16));
+    fromMarkdown(small, flavor);
+    const a = best(small);
+    const b = best(unit.repeat(times));
+    return { ratio: b / Math.max(a, 0.5), label: `${unit}: ${a.toFixed(1)} ms → ${b.toFixed(1)} ms` };
+  };
+
   it("a marker with no partner never scans the rest of a long text again for each occurrence", () => {
-    const quick = (text: string, flavor: "commonmark" | "gfm" | "glfm") => {
-      const t0 = performance.now();
-      fromMarkdown(text, flavor);
-      return performance.now() - t0;
-    };
     // About a megabyte each: seconds when every occurrence scanned (or lowercased) the rest of the text.
-    expect(quick("[a](<".repeat(200_000), "gfm")).toBeLessThan(500);
-    expect(quick("<script></script>".repeat(40_000), "gfm")).toBeLessThan(500);
-    expect(quick("$a$ ".repeat(150_000), "glfm")).toBeLessThan(500);
+    for (const [unit, times, flavor] of [["[a](<", 200_000, "gfm"], ["<script></script>", 40_000, "gfm"], ["$a$ ", 150_000, "glfm"]] as const) {
+      const { ratio, label } = grows(unit, times, flavor);
+      expect(ratio, label).toBeLessThan(100);
+    }
   });
 
   it("a link title that never closes is not looked for in the rest of the text", () => {
-    const t0 = performance.now();
-    fromMarkdown("[a](b (".repeat(150_000), "gfm");
-    expect(performance.now() - t0).toBeLessThan(500);
+    const { ratio, label } = grows("[a](b (", 150_000, "gfm");
+    expect(ratio, label).toBeLessThan(100);
   });
 
   it("a quote nested past any real depth keeps its text, never the whole description lost", () => {
