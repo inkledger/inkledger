@@ -61,6 +61,8 @@ const jira = {
   duringList: null as null | (() => Promise<void>),
   /** Where each pass asked the updated feed to start. */
   sinces: [] as number[],
+  /** Jira's clock (serverInfo), when it isn't ours (default: ours). */
+  serverTime: 0,
 };
 
 vi.stubGlobal(
@@ -69,6 +71,7 @@ vi.stubGlobal(
     const url = new URL(String(input));
     const p = url.pathname;
     if (p.endsWith("/myself")) return json({ accountId: "acc-1", displayName: "Mario", avatarUrls: {} });
+    if (p.endsWith("/serverInfo")) return json({ serverTime: iso(jira.serverTime || Date.now()) });
     if (p.endsWith("/search/jql")) {
       const jql = url.searchParams.get("jql") ?? "";
       if (jira.big && jql.includes("worklogAuthor")) {
@@ -137,6 +140,21 @@ describe("worklogs from Jira", () => {
     const passes = (await q<{ action: string; actor_kind: string; after: string | null; before: string | null }>("SELECT action, actor_kind, after, before FROM audit_events ORDER BY id")).filter((e) => e.action === "worklog.sync");
     expect(passes.map((e) => [e.actor_kind, JSON.parse(e.after ?? "{}") as unknown])).toEqual([["sync", expect.objectContaining({ imported: 1, deleted: 0, initial: true })]]);
     expect((await q("SELECT key FROM issues"))).toEqual([{ key: "PRJ-1" }]);
+  });
+
+  it("first run with our clock ahead of Jira's: the next pass starts from Jira's time when it began, so an edit made meanwhile is still read", async () => {
+    const { syncWorklogs } = await import("./worklogSync");
+    // Jira 10 minutes behind us; it stamps an edit made during the pass with its own time.
+    const jiraStart = Math.floor(Date.now() / 1000) * 1000 - 10 * 60_000;
+    jira.serverTime = jiraStart;
+    try {
+      expect((await syncWorklogs(user, { reimport: true })).initial).toBe(true);
+    } finally {
+      jira.serverTime = 0;
+    }
+    const [s] = await q<{ checkpoint: string }>("SELECT checkpoint FROM connection_sync WHERE stream = 'worklogs'");
+    expect(Number(s.checkpoint)).toBeLessThanOrEqual(jiraStart);
+    expect(Number(s.checkpoint)).toBeGreaterThan(jiraStart - 60_000);
   });
 
   it("then only what changed: new (on an issue not in the catalog), edited, deleted — never touching queued edits", async () => {

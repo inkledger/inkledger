@@ -862,6 +862,12 @@ export async function fetchWorklogs(
   return out;
 }
 
+/** Jira's own clock now (serverInfo's serverTime), epoch ms; null when it doesn't say. */
+export async function fetchServerTime(creds: JiraCredentials): Promise<number | null> {
+  const info = await jiraFetch<{ serverTime?: string } | undefined>(creds, `${apiBase(creds)}/serverInfo`);
+  return parseJiraDate(info?.serverTime);
+}
+
 /** Ids of worklogs changed (or deleted) since `since` (epoch ms), all pages; `until` = Jira's clock. */
 async function worklogIdsSince(
   creds: JiraCredentials,

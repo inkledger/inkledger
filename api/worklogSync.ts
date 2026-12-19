@@ -5,10 +5,12 @@ import { issueAt } from "./queries/issueAt";
 import {
   fetchDeletedWorklogIds,
   fetchIssueById,
+  fetchServerTime,
   fetchUpdatedWorklogIds,
   fetchWorklogs,
   fetchWorklogsByIds,
   isAuthor,
+  isNetworkError,
   JiraApiError,
   searchIssues,
   type JiraWorklog,
@@ -133,6 +135,9 @@ type Ctx = ReturnType<typeof contextFor>;
 type Buried = (issueKey: string, w: JiraWorklog) => boolean;
 
 async function initial({ user, creds }: Ctx, queued: Set<string>, buried: Buried): Promise<Pass> {
+  // Where the next pass starts: Jira's clock as this one begins, the clock its feeds stamp
+  // changes with (ours may be ahead: an edit made meanwhile would fall before it, never read).
+  const until = await jiraClock(creds);
   const from = Date.now() - WORKLOG_HISTORY_DAYS * 86_400_000;
   // Every page, however many: the checkpoint written after this pass says the history is
   // complete, so a cap here would leave the rest out for good. Each issue once (paging over
@@ -186,7 +191,17 @@ async function initial({ user, creds }: Ctx, queued: Set<string>, buried: Buried
     deleted += await dropMissing(user.id, user.connectionId, key, rows, mine.map((w) => w.id), queued, from);
   }
   if (added) await refreshActivity(user.id);
-  return { imported, deleted };
+  return { imported, deleted, until: until ?? undefined };
+}
+
+/** Jira's clock now; null when it doesn't say (the pass then goes by ours). Unreachable: the pass fails, as any call. */
+async function jiraClock(creds: Ctx["creds"]): Promise<number | null> {
+  try {
+    return await fetchServerTime(creds);
+  } catch (e) {
+    if (isNetworkError(e)) throw e;
+    return null;
+  }
 }
 
 /** An issue's worklogs read directly; [] when the issue is gone, null when it can't be read now (kept as is). */
