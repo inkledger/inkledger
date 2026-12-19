@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lookup, type Tree } from "../i18n/core";
+import { lookup } from "../i18n/core";
 import { en } from "../i18n/en";
 import { it as italian } from "../i18n/it";
 import { CATALOG_V1 } from "./catalogV1";
@@ -13,7 +13,7 @@ const keys = [...new Set([
 describe("workspace catalog labels", () => {
   for (const [locale, tree] of [["en", en], ["it", italian]] as const) {
     it(`resolves every block and control name in ${locale}`, () => {
-      expect(keys.filter(key => lookup(tree as unknown as Tree, key) === undefined)).toEqual([]);
+      expect(keys.filter(key => lookup(tree, key) === undefined)).toEqual([]);
     });
   }
 });
