@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SURFACES } from "@/components/app/surface";
 import { z } from "zod";
 import { capabilityMethods, type CapabilityDeps } from "./capabilities";
@@ -775,6 +775,27 @@ describe("storage writes from a frame", () => {
     await settle();
     expect(results).toEqual(["size", "then 1"]);
     expect(s.rows.get("k")?.value).toBe(1);
+  });
+
+  // The frame's pace ran on the wall clock: set back a minute, every write waited that minute (19 Dec).
+  it("a wall clock set back never holds a write: the pace runs on the frame's own monotonic clock", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let wall = Date.now();
+      const s = store();
+      const mounted = new Promise<HostApiV2>(r => bootFrame({ capabilities: [], mod: { id: "m", hostApi: 2, mount: { "dashboard-widget": (_el: unknown, h: HostApiV2) => (r(h), () => {}) } }, methods: s.methods, globals: { Date: { now: () => wall } } }));
+      const host = await mounted;
+      await host.storage.set("k", 1);
+      wall -= 60_000;
+      let done = false;
+      void host.storage.set("k", 2).then(() => (done = true));
+      // A second of the frame's timers, well past the pace of one write.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(s.rows.get("k")?.value).toBe(2);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads for updates of many keys keep the host's pace too (more than its burst, none refused)", async () => {

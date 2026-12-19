@@ -138,10 +138,11 @@ const alphaMask = (pic) => {
 // Storage at the host's pace (writes 4 a second, 16 at once; reads 10 and 30; a little under it here,
 // the clocks differ): a burst waits here instead of being refused there.
 const pacer = (rate, burst) => {
-  let tokens = burst, at = Date.now();
+  // The frame's monotonic clock: a wall clock set back would hold every call for as long.
+  let tokens = burst, at = performance.now();
   return () => new Promise((resolve) => {
     const go = () => {
-      const now = Date.now();
+      const now = performance.now();
       tokens = Math.min(burst, tokens + ((now - at) / 1000) * rate);
       at = now;
       if (tokens >= 1) { tokens -= 1; resolve(); }
@@ -363,7 +364,7 @@ async function start(init, port) {
     let lightAt = -1000, lightTimer = 0, lightNext = null, lightWaiting = [];
     const castLight = () => {
       lightTimer = 0;
-      lightAt = Date.now();
+      lightAt = performance.now();
       const args = lightNext, waiting = lightWaiting;
       lightNext = null;
       lightWaiting = [];
@@ -374,7 +375,7 @@ async function start(init, port) {
         const v = vars == null ? null : Object.fromEntries(Object.entries(vars).map(([k, x]) => [k, String(x)]));
         lightNext = off == null ? [v] : [v, Array.from(off, String)];
         lightWaiting.push({ resolve, reject });
-        if (!lightTimer) lightTimer = setTimeout(castLight, Math.max(0, lightAt + 34 - Date.now()));
+        if (!lightTimer) lightTimer = setTimeout(castLight, Math.max(0, lightAt + 34 - performance.now()));
       });
       // A caller that ignores it (the refusal is reported above) leaves no unhandled rejection.
       p.catch(quiet);
@@ -459,7 +460,7 @@ async function start(init, port) {
       let hitAt = -1000, hitTimer = 0, hitNext = null, hitOpts = {};
       const sendHit = () => {
         hitTimer = 0;
-        hitAt = Date.now();
+        hitAt = performance.now();
         const shape = hitNext;
         hitNext = null;
         if (Array.isArray(shape)) return fire("hit.set", [shape, hitOpts]);
@@ -476,7 +477,7 @@ async function start(init, port) {
           if (opts && typeof opts.label === "string") hitOpts.label = opts.label.slice(0, 120);
           if (opts && opts.focusable === true) hitOpts.focusable = true;
           hitNext = shape;
-          if (!hitTimer) hitTimer = setTimeout(sendHit, Math.max(0, hitAt + 100 - Date.now()));
+          if (!hitTimer) hitTimer = setTimeout(sendHit, Math.max(0, hitAt + 100 - performance.now()));
         },
       };
       if (has("runtime")) {
