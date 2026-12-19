@@ -28,6 +28,7 @@ import { budgetOf, markStopped, watchFrame } from "./watchdog";
 import { createFrameBudget } from "./budget";
 import { createPaintClip } from "./paintClip";
 import { moduleSessions } from "./session";
+import { linkView, runtimeReady, type RuntimeLinks } from "./runtimeLinks";
 import { pageFocusBadge } from "./focusBadge";
 
 /**
@@ -514,7 +515,7 @@ function openFrame(
 // ---- Runtime frames: one per module, in a container that never moves ----
 
 /** `views`: the peers of the views linked to it, told when it goes. */
-type Runtime = { hub: Hub; frame: Frame | null; ready: boolean; waiting: [MessagePort, ViewSlot][]; peer: RpcPeer | null; views: Set<RpcPeer>; offKill: () => void };
+type Runtime = RuntimeLinks & { hub: Hub; frame: Frame | null; offKill: () => void };
 const runtimes = new Map<string, Runtime>();
 /** Modules whose runtime failed: not made again this session (each new view would only fail it again). */
 const failedRuntimes = new Set<string>();
@@ -568,9 +569,7 @@ function connectRuntime(hub: Hub, entry: ModuleListEntry, slot: ViewSlot, port: 
       shelfEl(),
       "runtime",
       peer => {
-        made.ready = true;
-        made.peer = peer;
-        queueMicrotask(() => made.waiting.splice(0).forEach(([p, s]) => peer.send({ v: RPC_VERSION, t: "port", slot: s }, [p])));
+        runtimeReady(made, peer);
         return [];
       },
       () => {
@@ -585,11 +584,7 @@ function connectRuntime(hub: Hub, entry: ModuleListEntry, slot: ViewSlot, port: 
     made.offKill = whenKilled(entry.id, () => stopRuntime(entry.id));
     r = made;
   }
-  if (r.ready && r.peer) r.peer.send({ v: RPC_VERSION, t: "port", slot }, [port]);
-  else r.waiting.push([port, slot]);
-  const linked = r;
-  linked.views.add(view);
-  return () => void linked.views.delete(view);
+  return linkView(r, slot, port, view);
 }
 
 /** Lets go of the runtimes of modules no longer running (all of them with no list). */
