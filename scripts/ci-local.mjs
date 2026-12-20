@@ -182,7 +182,7 @@ async function linuxShards(shards, env) {
 docker network create --label ${LABEL} ${net} >/dev/null
 docker run -d --label ${LABEL} --name ${pg} --network ${net} -e POSTGRES_PASSWORD=postgres postgres:17-alpine >/dev/null
 until docker exec ${pg} pg_isready -U postgres >/dev/null 2>&1; do sleep 0.5; done
-docker run --rm --label ${LABEL} --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && { apt-get update -qq && apt-get install -y -qq make g++ && npm i -g n && n -q ${CI_NODE()} && hash -r && node -v; } > /logs/install.log 2>&1 && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >> /logs/install.log 2>&1 && pnpm install --frozen-lockfile >> /logs/install.log 2>&1 && { ${each} wait; }'
+docker run --rm --label ${LABEL} --network ${net} --shm-size=1g -v ${work}:/src:ro -v ${logs}:/logs ${exports} ${LINUX_IMAGE()} bash -c 'cp -a /src /w && cd /w && rm -rf node_modules && { apt-get update -qq && apt-get install -y -qq make g++ python3 && npm i -g n && n -q ${CI_NODE()} && hash -r && node -v; } > /logs/install.log 2>&1 && npm i -g pnpm@${JSON.parse(readFileSync(join(work, "package.json"), "utf8")).packageManager?.split("@")[1] ?? "11"} >> /logs/install.log 2>&1 && pnpm install --frozen-lockfile >> /logs/install.log 2>&1 && { ${each} wait; }'
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
