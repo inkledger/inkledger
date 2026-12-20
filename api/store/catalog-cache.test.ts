@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 process.env.STORE_URL = "https://store.example";
@@ -7,6 +7,7 @@ const item = { id: "hello", product: "inkledger.hello", version: "1.0.0", hostAp
 const catalog = { v: 1, items: [item] };
 
 describe("the catalog copy kept between restarts", () => {
+  afterAll(async () => (await import("../queries/connection")).closeDb());
   const seen: { inm: string | null }[] = [];
   let mode: "etag" | "plain" | "down" = "etag";
   const stub = () =>
@@ -43,6 +44,9 @@ describe("the catalog copy kept between restarts", () => {
     mode = "plain";
     // A restart: fresh modules (no memory copy) over a database that keeps the stored one.
     const restart = async (stored: unknown) => {
+      // The old module's database closed first: each reset loads a fresh PGlite, and the
+      // ones left open crashed a loaded worker (SIGSEGV).
+      await (await import("../queries/connection")).closeDb();
       vi.resetModules();
       await (await import("../queries/connection")).resetDbForTests();
       await (await import("../lib/serverSettings")).setServerSetting("store.catalog", stored);
