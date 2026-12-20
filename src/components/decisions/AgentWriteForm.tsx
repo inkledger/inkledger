@@ -11,6 +11,7 @@ import { useBlockPlacement } from "@/hooks/useBlockPlacement";
 import {
   agentWriteTitle,
   createClassification,
+  fieldLines,
   str,
   tieApproveLabel,
   tieLines,
@@ -113,7 +114,12 @@ export function AgentWriteForm({
               {t("ui.agentWrite.createType", { type: str(p.typeName) })}
             </p>
           )}
-          {createClassification(p).map(line => (
+          {p.assignToMe === true && (
+            <p className="text-body-sm text-muted-foreground">
+              {t("ui.agentWrite.createAssigned")}
+            </p>
+          )}
+          {[...createClassification(p), ...fieldLines(p)].map(line => (
             <p
               key={line}
               className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]"
@@ -157,6 +163,15 @@ export function AgentWriteForm({
           })}
         </p>
       )}
+      {a.isTransition &&
+        fieldLines(p).map(line => (
+          <p
+            key={line}
+            className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]"
+          >
+            {line}
+          </p>
+        ))}
       {a.isTie && (
         <div
           className={cn(

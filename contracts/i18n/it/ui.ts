@@ -611,6 +611,8 @@ export const ui: Shape<(typeof en)["ui"]> = {
     createComponents: "Componenti: {components}",
     createPriority: "Priorità: {priority}",
     createParent: "Sotto: {parent}",
+    createAssigned: "Assegnata a te",
+    fieldValue: "{name}: {value}",
     summaryLabel: "Titolo",
     descriptionLabel: "Descrizione (Markdown): modificala prima di creare se serve",
     createIt: "Crea",

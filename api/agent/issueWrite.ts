@@ -94,7 +94,7 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
         c,
         await askAgentWrite(
           who(c, user, keyId),
-          { write: "transition", issueKey: key, ...(conn ? { connectionId: conn } : {}), transitionId: target.id, transitionName: target.name, toStatus: target.toStatus, ...(fields ? { fields } : {}) },
+          { write: "transition", issueKey: key, ...(conn ? { connectionId: conn } : {}), transitionId: target.id, transitionName: target.name, toStatus: target.toStatus, ...(fields ? { fields, fieldNames: Object.fromEntries(target.requirements.filter((r) => r.id in fields).map((r) => [r.id, r.name])) } : {}) },
           titleOf(issue),
         ),
       );

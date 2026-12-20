@@ -396,6 +396,28 @@ export function createClassification(p: Record<string, unknown>): string[] {
   ];
 }
 
+/** A field's value as the card shows it: a name or value of an option, lists joined, anything else as JSON. */
+function fieldValueText(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  if (Array.isArray(v)) return (v as unknown[]).map(fieldValueText).join(", ");
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    for (const k of ["name", "value", "displayName", "key", "id"]) if (typeof o[k] === "string" || typeof o[k] === "number") return String(o[k]);
+  }
+  return JSON.stringify(v) ?? "";
+}
+
+/**
+ * Every field a move or a new issue writes, one line each (its name as asked, else its id, and
+ * the value): the card shows all that approving writes, nothing kept out of sight.
+ */
+export function fieldLines(p: Record<string, unknown>): string[] {
+  const fields = p.fields && typeof p.fields === "object" && !Array.isArray(p.fields) ? (p.fields as Record<string, unknown>) : {};
+  const names = p.fieldNames && typeof p.fieldNames === "object" ? (p.fieldNames as Record<string, unknown>) : {};
+  return Object.entries(fields).map(([id, v]) => t("ui.agentWrite.fieldValue", { name: str(names[id], id), value: fieldValueText(v) }));
+}
+
 /** The kinds of write that tie issues or change who watches one (api/agent/issueTies.ts). */
 const TIE_WRITES = ["link", "unlink", "parent", "watcher"];
 export const isTieWrite = (write: unknown): boolean =>

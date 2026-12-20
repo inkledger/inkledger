@@ -167,6 +167,8 @@ export const uiRest = {
     createComponents: "Components: {components}",
     createPriority: "Priority: {priority}",
     createParent: "Under: {parent}",
+    createAssigned: "Assigned to you",
+    fieldValue: "{name}: {value}",
     summaryLabel: "Summary",
     descriptionLabel: "Description (Markdown): change it before creating if needed",
     createIt: "Create",

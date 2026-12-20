@@ -30,6 +30,8 @@ export type AgentWriteAsk =
       transitionName: string;
       toStatus: string;
       fields?: Record<string, unknown>;
+      /** The names of those fields as the transition asked for them, by id: the card shows each. */
+      fieldNames?: Record<string, string>;
       /** Asked as a situation (advance_issue, contracts/statusPolicies.ts): which one. */
       situation?: string;
       /** A comment written after the move (advance_issue), on approval too. */
