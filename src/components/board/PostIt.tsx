@@ -19,6 +19,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -474,42 +476,26 @@ export function PostIt({
               {formatDate(new Date(n.noteCreatedAt), "short")}
             </span>
           )}
-          {!isNote &&
-            TAPE_ORDER.map((c, i) => (
-              <button
-                key={c}
-                type="button"
-                aria-label={t("views.board.postit.tape", { n: i + 1 })}
-                aria-pressed={c === color}
-                {...surface("chip")}
-                onClick={() => onColor(c)}
-                className={cn(
-                  "h-3 w-3 rounded-full outline-clear focus-visible:ring-2 focus-visible:ring-ring",
-                  c === color &&
-                    "ring-1 ring-foreground/50 ring-offset-1 ring-offset-transparent"
-                )}
-                style={{ background: tape(c) }}
-              />
-            ))}
           {!isNote && n.status && (
             <span className="ml-1.5 truncate text-2xs font-normal opacity-70">
               {n.status}
             </span>
           )}
-          <span className="ml-auto flex items-center">
+          {/* Each button a 24 px target with a mouse, 44 px on a touch screen (side by side: none overlaps). */}
+          <span className="-my-1 ml-auto flex items-center">
             {!readOnly && !n.issueKey && !todo && !mail && (
               <button
                 type="button"
                 aria-label={t("views.board.postit.createIssueLabel")}
                 title={t("views.board.postit.createIssue")}
                 onClick={onCreateIssue}
-                className="rounded p-0.5 opacity-60 outline-clear hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
+                className="grid size-target place-items-center rounded opacity-60 coarse:size-touch outline-clear hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <FilePlus2 className="h-3.5 w-3.5" />
               </button>
             )}
             {/* Move, copy, unpin: one small menu (read-only, a copy onto a board pinned by hand only). */}
-            {(!readOnly || (n.issueKey && boards.length > 0)) && (
+            {(!readOnly || !isNote || (n.issueKey && boards.length > 0)) && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -518,7 +504,7 @@ export function PostIt({
                       name: n.issueKey ?? t("views.board.postit.free"),
                     })}
                     title={t("views.board.postit.actionsTitle")}
-                    className="rounded p-0.5 opacity-60 outline-clear hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:opacity-100"
+                    className="grid size-target place-items-center rounded opacity-60 coarse:size-touch outline-clear hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:opacity-100"
                   >
                     <MoreHorizontal className="h-3.5 w-3.5" />
                   </button>
@@ -527,6 +513,28 @@ export function PostIt({
                   align="end"
                   onCloseAutoFocus={e => e.preventDefault()}
                 >
+                  {/* The tape's colour: in here, where each choice is a full-size item (it was a row of 12 px dots). */}
+                  {!isNote && (
+                    <DropdownMenuSub>
+                      <DropdownMenuSubTrigger>
+                        <span aria-hidden className="h-3 w-3 rounded-full" style={{ background: tape(color) }} />
+                        {t("views.board.postit.colour")}
+                      </DropdownMenuSubTrigger>
+                      <DropdownMenuSubContent>
+                        <DropdownMenuRadioGroup value={color} onValueChange={v => {
+                            const picked = TAPE_ORDER.find(c => c === v);
+                            if (picked) onColor(picked);
+                          }}>
+                          {TAPE_ORDER.map((c, i) => (
+                            <DropdownMenuRadioItem key={c} value={c}>
+                              <span aria-hidden className="h-3 w-3 rounded-full" style={{ background: tape(c) }} />
+                              {t("views.board.postit.tape", { n: i + 1 })}
+                            </DropdownMenuRadioItem>
+                          ))}
+                        </DropdownMenuRadioGroup>
+                      </DropdownMenuSubContent>
+                    </DropdownMenuSub>
+                  )}
                   {!readOnly && (
                     <BoardsSub
                       label={t("views.board.postit.moveTo")}

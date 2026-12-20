@@ -88,6 +88,53 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
   });
 }
 
+// A post-it's own controls (not in the catalog): 44 px on a touch screen, 24 px with a mouse.
+test("a post-it's controls are 44 px on touch and 24 px with a mouse", { timeout: 180_000 }, async () => {
+  let boardId = 0;
+  const seed = async db => {
+    const now = Date.now();
+    const [{ id }] = await db.q("INSERT INTO pinboards (user_id, name, position, created_at) VALUES (1, 'Targets', 0, ?) RETURNING id", now);
+    await db.q("INSERT INTO pinboard_notes (user_id, board_id, note, x, y, z, created_at, updated_at) VALUES (1, ?, 'Call the printer', 40, 40, 1, ?, ?)", id, now, now);
+    boardId = id;
+  };
+  const reach = page => page.evaluate(() => [...document.querySelectorAll("[data-postit] button")].filter(b => b.getBoundingClientRect().width > 0).map(element => {
+    const rect = element.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const hits = r => [[cx - r, cy], [cx + r, cy], [cx, cy - r], [cx, cy + r]].every(([x, y]) => {
+      const at = document.elementFromPoint(x, y);
+      return at && (at === element || element.contains(at));
+    });
+    let r = 0;
+    while (r < 30 && hits(r + 1)) r += 1;
+    return { label: element.getAttribute("aria-label") ?? "", size: r * 2 + 1 };
+  }));
+  for (const touch of [true, false]) {
+    const viewport = { width: 1280, height: 800 };
+    const app = await start({ viewport, seed });
+    const context = await app.context.browser().newContext({ viewport, isMobile: touch, hasTouch: touch, baseURL: app.base, storageState: await app.page.context().storageState() });
+    const page = tracked(await context.newPage());
+    try {
+      // The pinboard panel open on the seeded board.
+      await page.addInitScript(id => {
+        localStorage.setItem("ikl-pinboard-panel", "open");
+        localStorage.setItem("ikl-pinboard-board", String(id));
+      }, boardId);
+      await page.goto(app.base + "/board");
+      await page.getByText("Call the printer").waitFor();
+      await atRest(page);
+      const need = touch ? 44 : 24;
+      const sizes = await reach(page);
+      assert.ok(sizes.length >= 2, "the post-it's buttons");
+      // The probe steps 1 px from the centre on both sides: a 44 px target reads 43.
+      assert.deepEqual(sizes.filter(s => s.size + 2 < need), [], `every post-it control reaches ${need} px`);
+    } finally {
+      await context.close();
+      await app.stop();
+    }
+  }
+});
+
 test("a dialog's and a sheet's close button is a 24 px target where the icon always was", { timeout: 180_000 }, () =>
   withApp({ viewport: { width: 1280, height: 800 } }, async ({ page, base }) => {
     // Measured at rest: the opening zoom would shrink it for a moment.
