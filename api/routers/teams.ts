@@ -8,7 +8,7 @@ import { roleAssignments, teamMembers, teams, users } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb, uniqueViolation } from "../queries/connection";
-import { roleByKey, userById, within, type Account } from "../queries/accounts";
+import { mayJoin, roleByKey, userById, within, type Account } from "../queries/accounts";
 
 const manage = permProcedure("manageTeams");
 
@@ -91,6 +91,7 @@ export const teamsRouter = createRouter({
       const [was] = await getDb().select({ role: teamMembers.role }).from(teamMembers).where(and(eq(teamMembers.teamId, team.id), eq(teamMembers.userId, person.id)));
       // Making or unmaking a lead changes what someone may read: held to the guard both ways.
       if (input.role === "lead" || was?.role === "lead") await assertMayLead(ctx.user, team.id);
+      else if (!was && !(await mayJoin(ctx.user, [team.id], person.id))) throw notAllowed();
       await getDb().transaction(async (tx) => {
         await tx
           .insert(teamMembers)

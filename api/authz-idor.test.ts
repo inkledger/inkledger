@@ -1504,6 +1504,25 @@ describe("each system role reaches what its permissions hold", () => {
     expect(await q("SELECT * FROM role_assignments WHERE team_id = ?", team.id)).toEqual([]);
   });
 
+  it("an IT admin puts no one under a lead it doesn't hold the team's time of", async () => {
+    const root = await roled("owner");
+    const it_ = await roled("it-admin");
+    const lea = await account("member", []);
+    const tom = await account("member", []);
+    const sam = await account("member", []);
+    const team = await one<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('led', 1) RETURNING id");
+    const free = await one<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('unled', 1) RETURNING id");
+    await root.caller.teams.setMember({ teamId: team.id, userId: lea.id, role: "lead" });
+    await expect(it_.caller.teams.setMember({ teamId: team.id, userId: tom.id, role: "member" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(it_.caller.users.setAccess({ id: tom.id, permissions: [], modules: [], teams: [{ teamId: team.id, lead: false }] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(it_.caller.users.invite({ username: "newbie", displayName: "Newbie", permissions: [], modules: [], teams: [{ teamId: team.id }] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await q("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id", team.id)).toEqual([{ user_id: lea.id }]);
+    // A team with no lead, or one the person already is in, stays the IT admin's to manage.
+    await it_.caller.teams.setMember({ teamId: free.id, userId: sam.id, role: "member" });
+    await root.caller.teams.setMember({ teamId: team.id, userId: sam.id, role: "member" });
+    await it_.caller.users.setAccess({ id: sam.id, permissions: [], modules: [], teams: [{ teamId: team.id, lead: false }, { teamId: free.id, lead: false }] });
+  });
+
   it("only an owner edits a role holding manageUsers or manageAuth; system roles stay as seeded", async () => {
     const root = await roled("owner");
     const it_ = await roled("it-admin");

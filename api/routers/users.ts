@@ -19,6 +19,7 @@ import {
   grantsOf,
   holdsOwnerOnly,
   lockOwners,
+  mayJoin,
   assertOwnerStays,
   breakGlassOwners,
   OwnerLockError,
@@ -291,6 +292,7 @@ export const usersRouter = createRouter({
       const me = await actingNow(ctx.user);
       const want = await wanted(input);
       assertWithin(me, want.granted);
+      if (!(await mayJoin(me, (want.teams ?? []).map((p) => p.teamId), null))) throw notAllowed();
       if (!want.owner) await assertSeats(0, [], input.modules);
       const username = input.username.trim().toLowerCase();
       await assertFreeUsername(username);
@@ -333,6 +335,8 @@ export const usersRouter = createRouter({
     assertWithin(ctx.user, want.granted);
     if (!want.owner) await assertSeats(user.id, grantsOf(user), input.modules);
     const before = await placesOf(user.id);
+    const joining = (want.teams ?? []).filter((p) => !before.some((b) => b.teamId === p.teamId)).map((p) => p.teamId);
+    if (!(await mayJoin(ctx.user, joining, user.id))) throw notAllowed();
     const [updated] = await writeAccount(ctx.user, user, !want.owner, async (db, me) => {
       assertWithin(me, want.granted);
       const out = await db

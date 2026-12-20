@@ -194,6 +194,21 @@ export async function roleByKey(key: string, db: Reader = getDb()): Promise<Role
   return row ? roleAccess(row) : undefined;
 }
 
+/**
+ * `me` may put someone (`userId`, none yet for an invite) into these teams: a member widens
+ * what the team's lead reads, so a team led by someone else takes what a lead holds there.
+ */
+export async function mayJoin(me: Account, teamIds: readonly number[], userId: number | null): Promise<boolean> {
+  if (me.access.owner || teamIds.length === 0) return true;
+  const led = await getDb()
+    .selectDistinct({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(and(inArray(teamMembers.teamId, [...teamIds]), eq(teamMembers.role, "lead"), userId === null ? undefined : ne(teamMembers.userId, userId)));
+  if (led.length === 0) return true;
+  const lead = await roleByKey("team-lead");
+  return !!lead && within(me, { owner: false, permissions: [], teams: led.map((r) => ({ teamId: r.teamId, permissions: lead.permissions })), modules: [] });
+}
+
 export async function roleById(id: number, db: Reader = getDb()): Promise<RoleAccess | undefined> {
   return (await rolesById([id], db)).get(id);
 }
