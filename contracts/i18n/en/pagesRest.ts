@@ -935,6 +935,7 @@ export const pagesRest = {
     search: "Search chats",
     searchPlaceholder: "Issue, person or words",
     searchMessages: "Messages with “{q}”",
+    loadMore: "Show older chats",
     noResults: "No message has these words.",
     empty: {
       unread: "No unread chats",

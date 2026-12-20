@@ -171,6 +171,24 @@ const CEILING: Record<string, number> = {
   typing: 1,
 };
 
+describe("the inbox page by page", () => {
+  it("every chat once, newest first after the pinned ones, whatever the page", async () => {
+    await q("UPDATE chat_threads SET last_message_at = ? WHERE issue_key IN ('APP-41', 'APP-42', 'APP-43')", 1_760_000_000_000 + 40 * 60_000);
+    const seen: { id: number; pinned: boolean; at: number }[] = [];
+    let page = await c.chat.threads({ filter: "all" });
+    seen.push(...page.threads.map((th) => ({ id: th.id, pinned: th.pinned, at: th.lastMessageAt })));
+    while (page.more) {
+      const last = seen.filter((s) => !s.pinned).at(-1)!;
+      page = await c.chat.threads({ filter: "all", before: last.at, beforeId: last.id });
+      seen.push(...page.threads.map((th) => ({ id: th.id, pinned: th.pinned, at: th.lastMessageAt })));
+    }
+    expect(new Set(seen.map((s) => s.id)).size).toBe(THREADS);
+    expect(seen).toHaveLength(THREADS);
+    const unpinned = seen.filter((s) => !s.pinned).map((s) => s.at);
+    expect(unpinned).toEqual([...unpinned].sort((a, b) => b - a));
+  });
+});
+
 describe("chat cost per call", () => {
   it("measures the procedures the page calls often", async () => {
     const mid = bigIds[1500];

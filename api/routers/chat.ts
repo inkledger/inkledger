@@ -67,6 +67,7 @@ export const chatRouter = createRouter({
         filter: z.enum(CHAT_FILTERS).default("all"),
         q: z.string().max(200).optional(),
         before: z.number().int().positive().optional(),
+        beforeId: id.optional(),
         keep: z.array(id).max(CHAT_KEEP_MAX).optional(),
       }),
     )
