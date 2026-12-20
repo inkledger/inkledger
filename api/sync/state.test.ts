@@ -31,6 +31,24 @@ describe("a sync stream's lease across processes", () => {
     expect(await q("SELECT checkpoint, lease_owner FROM connection_sync WHERE connection_id = ?", connId)).toEqual([{ checkpoint: "old", lease_owner: "other" }]);
   });
 
+  it("two passes of one process at once: the second is told busy, the first ends as usual", async () => {
+    const { withStream } = await import("./engine");
+    let release = () => undefined as void;
+    const held = new Promise<void>((r) => (release = r));
+    let entered = () => undefined as void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const first = withStream({ id: connId }, "issues", { full: false, background: false }, async () => {
+      entered();
+      await held;
+      return { result: 1 };
+    });
+    await inside;
+    const second = await withStream({ id: connId }, "issues", { full: false, background: false }, async () => ({ result: 2 }));
+    release();
+    expect(second).toMatchObject({ ran: false, reason: "busy" });
+    expect(await first).toEqual({ ran: true, result: 1 });
+  });
+
   it("a long pass keeps its lease alive (heartbeat), so no other process takes the stream meanwhile", async () => {
     const { withStream } = await import("./engine");
     const { HEARTBEAT_MS, LEASE_MS } = await import("./state");
