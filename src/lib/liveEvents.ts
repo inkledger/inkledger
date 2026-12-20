@@ -8,7 +8,7 @@ import { checkCanaryOff } from "@/lib/canaryOff";
  * AppLayout. While it is down the timers poll faster, and the page says its
  * view may be behind.
  *   live        — connected
- *   connecting  — reconnecting (the browser retries by itself)
+ *   connecting  — reconnecting (the browser retries by itself; a stream it gave up on, here)
  *   offline     — no network
  */
 export type LiveState = "live" | "connecting" | "offline";
@@ -27,6 +27,10 @@ const set = (next: LiveState) => {
   state = next;
   listeners.forEach(l => l());
 };
+
+/** A stream the browser gave up on is opened again after 1 s, then twice as long each time up to 30 s. */
+const RETRY_FIRST_MS = 1000;
+const RETRY_MAX_MS = 30_000;
 
 const parsed = (data: unknown): unknown => {
   try {
@@ -48,7 +52,6 @@ export const liveEvents = {
       set("offline");
       return () => undefined;
     }
-    const src = new EventSource("/api/events");
     const heard = (type: LiveEventType) => (e: MessageEvent) => {
       set("live");
       const data = parsed(e.data);
@@ -57,18 +60,44 @@ export const liveEvents = {
       }
       on(type, data);
     };
-    for (const type of LIVE_EVENTS) src.addEventListener(type, heard(type));
-    src.onopen = () => set("live");
-    src.onerror = () => {
-      set(navigator.onLine === false ? "offline" : "connecting");
-      // Closed for good (a 503 isn't retried): a canary switched off reloads the page into its notice.
-      if (src.readyState === EventSource.CLOSED) checkCanaryOff();
+    let src: EventSource;
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let wait = RETRY_FIRST_MS;
+    const connect = () => {
+      retry = undefined;
+      src = new EventSource("/api/events");
+      for (const type of LIVE_EVENTS) src.addEventListener(type, heard(type));
+      src.onopen = () => {
+        wait = RETRY_FIRST_MS;
+        set("live");
+      };
+      src.onerror = () => {
+        set(navigator.onLine === false ? "offline" : "connecting");
+        if (src.readyState !== EventSource.CLOSED || closed) return;
+        // Closed for good (a 502/503 isn't retried by the browser): a canary switched off reloads the
+        // page into its notice; anything else is opened again here, a little later each time.
+        checkCanaryOff();
+        if (retry === undefined) retry = setTimeout(connect, wait * (0.75 + Math.random() / 2));
+        wait = Math.min(RETRY_MAX_MS, wait * 2);
+      };
     };
+    connect();
     const offline = () => set("offline");
-    const online = () => set("connecting");
+    const online = () => {
+      set("connecting");
+      // Back on the network: a stream given up on opens now, not at its next try.
+      if (retry !== undefined && !closed) {
+        clearTimeout(retry);
+        wait = RETRY_FIRST_MS;
+        connect();
+      }
+    };
     window.addEventListener("offline", offline);
     window.addEventListener("online", online);
     return () => {
+      closed = true;
+      if (retry !== undefined) clearTimeout(retry);
       src.close();
       window.removeEventListener("offline", offline);
       window.removeEventListener("online", online);
