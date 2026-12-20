@@ -2036,6 +2036,15 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The sessions of `origin` (or of no server still tracked) forget what they measured.
+fn forget_sessions_of(m: &mut Measuring, origin: &str, origins: &std::collections::BTreeMap<String, String>) {
+    for (id, s) in &mut m.sessions {
+        if origins.get(id).is_none_or(|o| o == origin) {
+            s.forget();
+        }
+    }
+}
+
 /// One sample of every active session whose server measures.
 fn sample_tick() {
     let snapshot = match TRACKED.lock() {
@@ -2105,6 +2114,9 @@ fn measured_for(origin: &str, tracked: &std::collections::BTreeMap<String, Track
 
 /// The server's answer: whether its user measures, the testing apps, how far each session was taken.
 fn took_measured(origin: &str, answer: &Value, sent_apps: bool) {
+    // Read before MEASURING is taken, in the order sample_tick takes them.
+    let origins: std::collections::BTreeMap<String, String> =
+        TRACKED.lock().map(|t| t.iter().map(|(id, t)| (id.clone(), t.origin.clone())).collect()).unwrap_or_default();
     let Ok(mut m) = MEASURING.lock() else { return };
     if let Some(on) = answer.get("activityOn").and_then(Value::as_bool) {
         let testing = answer
@@ -2112,11 +2124,12 @@ fn took_measured(origin: &str, answer: &Value, sent_apps: bool) {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
             .unwrap_or_default();
-        m.on.insert(origin.to_string(), (on, testing));
         if !on {
-            // Turned off: what was measured and not sent goes.
-            m.sessions.clear();
+            // Turned off on this server: what its sessions measured and did not send goes (another
+            // server's sessions measure on).
+            forget_sessions_of(&mut m, origin, &origins);
         }
+        m.on.insert(origin.to_string(), (on, testing));
     }
     for a in answer.get("acked").and_then(Value::as_array).into_iter().flatten() {
         let (Some(id), Some(inst), Some(up)) =
@@ -2260,6 +2273,29 @@ fn tool_names() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measuring_off_on_one_server_keeps_numbering_and_the_others() {
+        let mut m = Measuring::default();
+        for id in ["a1", "b1"] {
+            let s = m.sessions.entry(id.to_string()).or_default();
+            for i in 0..4u64 {
+                s.tick(1_000 + i * 1_000, Some(presence::Bucket::You));
+                s.tick(1_500 + i * 1_000, Some(presence::Bucket::Idle));
+            }
+        }
+        let origins: std::collections::BTreeMap<String, String> =
+            [("a1".to_string(), "https://a".to_string()), ("b1".to_string(), "https://b".to_string())].into();
+        let last_a = m.sessions["a1"].segments.last().map(|s| s.seq).unwrap_or(0);
+        let kept_b = m.sessions["b1"].segments.len();
+        forget_sessions_of(&mut m, "https://a", &origins);
+        assert!(m.sessions["a1"].segments.is_empty());
+        assert_eq!(m.sessions["b1"].segments.len(), kept_b);
+        let a = m.sessions.get_mut("a1").expect("kept");
+        a.tick(20_000, Some(presence::Bucket::You));
+        a.tick(21_000, Some(presence::Bucket::You));
+        assert!(a.segments.iter().all(|s| s.seq > last_a));
+    }
 
     #[test]
     fn a_remote_never_keeps_credentials() {
