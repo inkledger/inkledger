@@ -23,6 +23,8 @@ import { licenceRenewals } from "../ops/alerts";
 const ACTIVATION_CONTEXT = "inkledger-activation-v1\n";
 const TOKENS_KEY = "modules.activations";
 const GRACE_KEY = "modules.grace";
+/** Licences freed here (Deactivate, or a slot released at the store), by server: no renewal takes them back. */
+const FREED_KEY = "modules.freedHere";
 /** Renewed when less than this is left. */
 const RENEW_BEFORE_MS = 30 * DAY_MS;
 /** The store unreachable when renewing (network, 5xx): a token keeps working this long past its end. */
@@ -80,6 +82,15 @@ async function dropTokenIf(licenseId: string, expected: string): Promise<boolean
     return { ...all, [instance().id]: mine };
   });
   return dropped;
+}
+
+const freedHere = async (): Promise<string[]> => (await getServerSetting<Record<string, string[]>>(FREED_KEY, {}))[instance().id] ?? [];
+
+async function setFreed(licenseId: string, freed: boolean) {
+  await updateServerSetting<Record<string, string[]>>(FREED_KEY, {}, (all) => {
+    const mine = (all[instance().id] ?? []).filter((id) => id !== licenseId);
+    return { ...all, [instance().id]: freed ? [...mine, licenseId] : mine };
+  });
 }
 
 async function setGrace(licenseId: string, until: number | null) {
@@ -176,7 +187,16 @@ export async function deactivate(license: string, licenseId: string): Promise<vo
   const { nonce } = (await (await postStore("/nonce", undefined, "GET")).json()) as { nonce: string };
   await postStore("/deactivate", { license, instanceId: me.id, pubkey: me.pubkey, nonce, sig: me.sign(proofMessage("deactivate", nonce, me.id, licenseId)) });
   await saveToken(licenseId, null);
+  // Off means off: no grace left over, and no renewal pass taking the slot back.
+  await setGrace(licenseId, null);
+  await setFreed(licenseId, true);
   forgetActivations();
+}
+
+/** Activated by hand (Settings, a licence just added): a slot freed here before is taken again. */
+export async function activateByHand(license: string, licenseId: string, now = Date.now()): Promise<ActivateResult> {
+  await setFreed(licenseId, false);
+  return activate(license, licenseId, now);
 }
 
 /** The servers a licence is active on (ids only), and how many it may be. */
@@ -202,6 +222,7 @@ export async function acceptToken(token: string, licenseId: string, product: str
   if (!p || p.inst !== instance().id || p.lic !== licenseId || p.product !== product) return false;
   await saveToken(licenseId, token.trim());
   await setGrace(licenseId, null);
+  await setFreed(licenseId, false);
   forgetActivations();
   return true;
 }
@@ -213,14 +234,18 @@ export async function acceptToken(token: string, licenseId: string, product: str
 export async function renewActivations(licenses: { id: string; product: string; text: string }[], now = Date.now()) {
   if (!activationRequired() || !env.storeUrl) return [];
   const mine = (await tokens())[instance().id] ?? {};
+  const freed = await freedHere();
   const out: { id: string; result: ActivateResult }[] = [];
   for (const l of licenses) {
+    // Freed here: stays off until activated by hand.
+    if (freed.includes(l.id) && !mine[l.id]) continue;
     const p = mine[l.id] ? readActivation(mine[l.id]) : null;
     if (p && p.inst === instance().id && p.exp - now > RENEW_BEFORE_MS) {
       // Its slot freed at the store (deactivated, released): the token stops now, not at its end.
       // Activated again while the store was asked: that token stays.
       if ((await released(l.text)) && (await dropTokenIf(l.id, mine[l.id]))) {
         await setGrace(l.id, null);
+        await setFreed(l.id, true);
         forgetActivations();
         out.push({ id: l.id, result: { ok: false, reason: "revoked" } });
       }
@@ -252,5 +277,5 @@ export async function tokenFor(licenseId: string): Promise<string | undefined> {
 
 /** A licence just added (store, file): activated here at once when this server needs it. */
 export async function activateNew(license: string, licenseId: string): Promise<ActivateResult | null> {
-  return activationRequired() ? activate(license, licenseId) : null;
+  return activationRequired() ? activateByHand(license, licenseId) : null;
 }

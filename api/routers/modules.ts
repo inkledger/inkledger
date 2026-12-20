@@ -18,7 +18,7 @@ import { realSecondsByDay, realSecondsTotal } from "@contracts/placement";
 import { geocode, weatherAt } from "../weather/openMeteo";
 import { t } from "@contracts/i18n";
 import { extraKey } from "../modules/keys";
-import { acceptToken, activate, activationsOf, activationStates, deactivate, offlineCode } from "../modules/activation";
+import { acceptToken, activateByHand, activationsOf, activationStates, deactivate, offlineCode } from "../modules/activation";
 import { StoreError } from "../store/client";
 import { proofFile, proofOf } from "../modules/proof";
 import { claimClosures } from "../modules/closures";
@@ -237,7 +237,7 @@ export const modulesRouter = createRouter({
   /** Activates (or renews) the licence on this server now. */
   activate: store.input(z.object({ product: z.string().min(1) })).mutation(async ({ input }) => {
     const l = await licenseOf(input.product);
-    const r = await activate(l.text, l.id);
+    const r = await activateByHand(l.text, l.id);
     if (!r.ok) throw new TRPCError({ code: r.reason === "limit" ? "PRECONDITION_FAILED" : "BAD_REQUEST", message: activationMessage(r.reason) });
     return r;
   }),

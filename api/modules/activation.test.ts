@@ -186,6 +186,34 @@ describe("module licences active per server (WP-19)", () => {
     expect(worker.slots.get("L-4")!.size).toBe(0);
   });
 
+  it("deactivated stays off: no renewal takes the slot back, no grace keeps it on, until activated by hand", async () => {
+    const L6 = { id: "L-6", product: "inkledger.hello", text: "L-6:inkledger.hello" };
+    await a.activate(L6.text, L6.id);
+    await a.deactivate(L6.text, L6.id);
+    worker.calls = [];
+    expect(await a.renewActivations([L6])).toEqual([]);
+    expect(worker.calls).not.toContain("/activate");
+    a.forgetActivations();
+    expect((await a.activationStates([L6])).get("L-6")).toEqual({ state: "missing" });
+    expect((await a.activateByHand(L6.text, L6.id)).ok).toBe(true);
+    a.forgetActivations();
+    expect((await a.activationStates([L6])).get("L-6")).toMatchObject({ state: "active" });
+
+    const L7 = { id: "L-7", product: "inkledger.hello", text: "L-7:inkledger.hello" };
+    worker.exp = Date.now() + 1000;
+    await a.activate(L7.text, L7.id);
+    worker.exp = 0;
+    worker.mode = "down";
+    try {
+      expect((await a.renewActivations([L7], Date.now() + 2 * DAY))[0].result).toEqual({ ok: false, reason: "unreachable" });
+    } finally {
+      worker.mode = "ok";
+    }
+    await a.deactivate(L7.text, L7.id);
+    a.forgetActivations();
+    expect((await a.activationStates([L7], Date.now() + 2 * DAY)).get("L-7")).toEqual({ state: "missing" });
+  });
+
   it("a token activated again while the pass asked the store about the old one stays", async () => {
     const L5 = { id: "L-5", product: "inkledger.hello", text: "L-5:inkledger.hello" };
     await a.activate(L5.text, L5.id);
