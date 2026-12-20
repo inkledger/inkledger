@@ -29,7 +29,8 @@ upstream web {
     zone web 64k;
     # Sticky by session: a user's live events and desk chat stay on one replica. The plain cookie
     # name holds while prod is on 443 (an explicit port goes into the name: ikl_session_<port>).
-    hash $cookie_${cookie} consistent;
+    # Not "consistent": with servers found by "resolve" it spread one session over every replica.
+    hash $cookie_${cookie};
     server ${webService(colour)}:47823 resolve;
 }
 

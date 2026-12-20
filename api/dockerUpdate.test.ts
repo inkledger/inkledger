@@ -28,8 +28,10 @@ describe("docker-update --cluster", () => {
     expect(upstreamConf("green")).toContain("server inkledger-web-green:47823 resolve;");
     expect(colourOf("upstream web {}")).toBeNull();
     // Another HTTPS port (a test copy): the cookie's name carries it, the hash reads that one.
-    expect(upstreamConf("blue", 8444)).toContain("hash $cookie_ikl_session_8444 consistent;");
-    expect(upstreamConf("blue", 443)).toContain("hash $cookie_ikl_session consistent;");
+    expect(upstreamConf("blue", 8444)).toContain("hash $cookie_ikl_session_8444;");
+    expect(upstreamConf("blue", 443)).toContain("hash $cookie_ikl_session;");
+    // "consistent" with resolved servers spreads one session over every replica (nginx 1.31).
+    expect(upstreamConf("blue", 443)).not.toMatch(/hash [^;]* consistent;/);
     // The plain-HTTP redirect keeps a port other than 443.
     expect(upstreamConf("blue", 443)).toContain("return 301 https://$host$request_uri;");
     expect(upstreamConf("blue", 8444)).toContain("return 301 https://$host:8444$request_uri;");
