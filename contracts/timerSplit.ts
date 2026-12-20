@@ -48,7 +48,14 @@ export function stretchesOf(target: string, runs: SplitRun[], shares: SplitShare
   const order = [...first.keys()].sort((a, b) => first.get(a)! - first.get(b)! || a.localeCompare(b));
   const alone: Stretches["alone"] = [];
   const stretches: Stretch[] = [];
-  const cuts = [...new Set(runs.flatMap((r) => [r.start, r.end]))].sort((a, b) => a - b);
+  // Cut where a run or another timer's share starts or ends: a share taken of part of a stretch counts there only.
+  const cuts = [...new Set([...runs, ...shares.filter((x) => x.timer !== target)].flatMap((r) => [r.start, r.end]))].sort((a, b) => a - b);
+  const recordedOn = (others: string[], start: number, end: number) => {
+    const recorded: Record<string, number> = {};
+    for (const x of shares) if (x.timer !== target && others.includes(x.timer) && x.start <= start && end <= x.end) recorded[x.timer] = x.bp;
+    return recorded;
+  };
+  const sameShares = (a: Record<string, number>, b: Record<string, number>) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
   for (let i = 0; i + 1 < cuts.length; i++) {
     const start = cuts[i];
     const end = cuts[i + 1];
@@ -60,19 +67,14 @@ export function stretchesOf(target: string, runs: SplitRun[], shares: SplitShare
       else alone.push({ start, end });
       continue;
     }
+    const recorded = recordedOn(others, start, end);
     const last = stretches.at(-1);
-    if (last && last.end === start && groupKey(last.others) === groupKey(others)) {
+    if (last && last.end === start && groupKey(last.others) === groupKey(others) && sameShares(last.recorded, recorded)) {
       last.end = end;
       continue;
     }
-    stretches.push({ start, end, others, recorded: {}, defaultBp: 0 });
-  }
-  for (const s of stretches) {
-    for (const x of shares) {
-      if (x.timer !== target && s.others.includes(x.timer) && x.start <= s.start && s.end <= x.end) s.recorded[x.timer] = x.bp;
-    }
     // A stop logs the whole time its timer ran: sharing it out is the user's choice, never the default.
-    s.defaultBp = FULL_BP;
+    stretches.push({ start, end, others, recorded, defaultBp: FULL_BP });
   }
   return { alone, stretches, order };
 }
