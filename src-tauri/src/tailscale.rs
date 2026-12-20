@@ -65,10 +65,20 @@ fn json_of(bin: &str, args: &[&str]) -> Value {
     Command::new(bin).args(args).output().ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or(Value::Null)
 }
 
-#[tauri::command]
-pub fn tailscale_info() -> TailscaleInfo {
+fn info_now() -> TailscaleInfo {
     let Some(bin) = binary() else { return TailscaleInfo::default() };
     parse(&json_of(&bin, &["status", "--json"]), &json_of(&bin, &["serve", "status", "--json"]))
+}
+
+/// Off the main thread (the window keeps drawing while the CLI answers), and given up after 5 s:
+/// a CLI that hangs reads as Tailscale not answering.
+#[tauri::command]
+pub async fn tailscale_info() -> TailscaleInfo {
+    let asked = tauri::async_runtime::spawn_blocking(info_now);
+    match tokio::time::timeout(Duration::from_secs(5), asked).await {
+        Ok(Ok(info)) => info,
+        _ => TailscaleInfo::default(),
+    }
 }
 
 /// The first https URL in Tailscale's output (an approval link).
@@ -104,7 +114,7 @@ pub async fn tailscale_serve(app: tauri::AppHandle, webview: tauri::Webview, por
         tauri::async_runtime::spawn_blocking(move || run_with_timeout(&bin, &["serve", "--bg", &https, &target], Duration::from_secs(15)))
             .await
             .map_err(fault)??;
-    let info = tailscale_info();
+    let info = tailscale_info().await;
     if info.serves.iter().any(|s| s.port == port && s.target == format!("http://127.0.0.1:{port}")) {
         return Ok(info);
     }

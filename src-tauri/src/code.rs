@@ -728,20 +728,26 @@ pub struct RootStatus {
 
 /// Which of these roots this server's page may read. Nothing is looked at on disk for a
 /// root that isn't allowed (a page can't probe the folders of this computer).
+/// Off the main thread: resolving a root reads the disk, and git is asked whether it is there.
 #[tauri::command]
-pub fn code_roots(app: AppHandle, webview: Webview, roots: Vec<String>) -> Result<Vec<RootStatus>, String> {
+pub async fn code_roots(app: AppHandle, webview: Webview, roots: Vec<String>) -> Result<Vec<RootStatus>, String> {
     let origin = origin_of(&webview)?;
-    let allowed = allowed_roots(&app, &origin);
-    let home = home_dir();
-    Ok(roots
-        .into_iter()
-        .take(50)
-        .map(|raw| {
-            let real = allowed.iter().find_map(|a| resolve_root(&raw, home.as_deref()).ok().filter(|r| Path::new(a) == r));
-            let git = real.as_ref().is_some_and(|r| r.join(".git").exists() && git_available());
-            RootStatus { root: raw, allowed: real.is_some(), git }
-        })
-        .collect())
+    tauri::async_runtime::spawn_blocking(move || {
+        let allowed = allowed_roots(&app, &origin);
+        let home = home_dir();
+        roots
+            .into_iter()
+            .take(50)
+            .map(|raw| {
+                // Resolved once, compared with each allowed root.
+                let real = resolve_root(&raw, home.as_deref()).ok().filter(|r| allowed.iter().any(|a| Path::new(a) == r));
+                let git = real.as_ref().is_some_and(|r| r.join(".git").exists() && git_available());
+                RootStatus { root: raw, allowed: real.is_some(), git }
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Asks the user to let this server's chat read a repository (a native dialog); kept.

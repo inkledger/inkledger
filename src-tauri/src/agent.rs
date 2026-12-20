@@ -305,9 +305,14 @@ pub fn scopes_for(write: bool, issues: bool, timers: bool) -> Vec<&'static str> 
 static CONFIRMED: Mutex<Option<Confirmed>> = Mutex::new(None);
 type Confirmed = (String, Instant, bool, bool, bool);
 
+/// Off the main thread: the Keychain may ask the user (after a re-sign) and wait for them.
 #[tauri::command]
-pub fn agent_link_status(webview: tauri::Webview) -> Result<AgentLink, String> {
+pub async fn agent_link_status(webview: tauri::Webview) -> Result<AgentLink, String> {
     let origin = crate::code::origin_of(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || link_status_of(origin)).await.map_err(fault)?
+}
+
+fn link_status_of(origin: String) -> Result<AgentLink, String> {
     let supported = LINK_SUPPORTED;
     let link = load_links().into_iter().find(|l| l.origin == origin);
     let linked = supported && link.is_some() && key_of(&origin).is_some();
@@ -353,22 +358,27 @@ pub async fn agent_link_confirm(app: tauri::AppHandle, webview: tauri::Webview) 
 }
 
 /// Keeps the key the page just made, for the server the user said yes to a moment ago.
+/// Off the main thread, as agent_link_status.
 #[tauri::command]
-pub fn agent_link_store(app: tauri::AppHandle, webview: tauri::Webview, key: String) -> Result<(), String> {
+pub async fn agent_link_store(app: tauri::AppHandle, webview: tauri::Webview, key: String) -> Result<(), String> {
     let origin = crate::code::origin_of(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || link_store_for(&app, origin, &key)).await.map_err(fault)?
+}
+
+fn link_store_for(app: &tauri::AppHandle, origin: String, key: &str) -> Result<(), String> {
     let confirmed = CONFIRMED.lock().map_err(fault)?.take();
     let (write, issues, timers) = match confirmed {
         Some((o, at, write, issues, timers)) if o == origin && at.elapsed() < CONFIRM_TTL => (write, issues, timers),
         _ => return Err(tr("agent.not_confirmed").into()),
     };
-    if !is_agent_key(&key) {
+    if !is_agent_key(key) {
         return Err(tr("agent.bad_key").into());
     }
     if !linkable(&origin) {
         return Err(tr("agent.not_linkable").into());
     }
-    keep_key(&origin, &key)?;
-    let name = crate::profiles::load(&app).list.into_iter().find(|p| p.url == origin).map(|p| p.name).unwrap_or_else(|| origin.clone());
+    keep_key(&origin, key)?;
+    let name = crate::profiles::load(app).list.into_iter().find(|p| p.url == origin).map(|p| p.name).unwrap_or_else(|| origin.clone());
     let mut links: Vec<Link> = load_links().into_iter().filter(|l| l.origin != origin).collect();
     links.push(Link { origin, name, write, issues, timers });
     save_links(&links)
