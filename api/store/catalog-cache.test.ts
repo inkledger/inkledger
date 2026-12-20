@@ -42,15 +42,13 @@ describe("the catalog copy kept between restarts", () => {
     stub();
     seen.length = 0;
     mode = "plain";
-    // A restart: fresh modules (no memory copy) over a database that keeps the stored one.
+    // A restart: no memory copy, over a database that keeps the stored one. Not by reloading the
+    // modules: each reload loads another PGlite, and a loaded worker crashed on them (SIGSEGV).
     const restart = async (stored: unknown) => {
-      // The old module's database closed first: each reset loads a fresh PGlite, and the
-      // ones left open crashed a loaded worker (SIGSEGV).
-      await (await import("../queries/connection")).closeDb();
-      vi.resetModules();
-      await (await import("../queries/connection")).resetDbForTests();
+      const client = await import("./client");
+      await client.forgetCatalog();
       await (await import("../lib/serverSettings")).setServerSetting("store.catalog", stored);
-      return (await import("./client")).fetchCatalog;
+      return client.fetchCatalog;
     };
     let fetchCatalog = await restart({ at: 5_000_000, raw: catalog });
     expect(await fetchCatalog(5_000_100)).toHaveLength(1);
