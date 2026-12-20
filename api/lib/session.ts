@@ -83,6 +83,17 @@ export function readSsoCookie(req: Request, cookies: Record<string, string>): st
   return cookies[portScoped(req, SSO_COOKIE)];
 }
 
+/** The cookie binding a SAML sign-in to this browser: None, as the provider posts back from its own site. */
+const SAML_COOKIE = "ikl_saml";
+
+export function samlCookie(req: Request, binding: string, maxAgeSeconds: number): string {
+  return [`${portScoped(req, SAML_COOKIE)}=${encodeURIComponent(binding)}`, "Path=/api/sso/", "HttpOnly", "SameSite=None", "Secure", `Max-Age=${maxAgeSeconds}`].join("; ");
+}
+
+export function readSamlCookie(req: Request, cookies: Record<string, string>): string | undefined {
+  return cookies[portScoped(req, SAML_COOKIE)];
+}
+
 export function readRememberCookie(req: Request, cookies: Record<string, string>): string | undefined {
   return cookies[rememberCookieName(req)];
 }

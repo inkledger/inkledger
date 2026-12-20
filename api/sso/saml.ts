@@ -1,14 +1,17 @@
 // SAML 2.0 sign-in, SP-initiated only: the request's id is kept on the server (sso_states)
-// and the response must answer it (InResponseTo, taken once), because the SameSite=Lax
-// cookie never comes with the provider's cross-site POST. Signed assertions are required;
+// and the response must answer it (InResponseTo, taken once), and come back to the browser
+// that asked (a SameSite=None cookie holding a secret whose hash the state keeps: the
+// session's Lax cookie never comes with the provider's cross-site POST). Signed assertions are required;
 // audience, Destination, Recipient, clock skew and replays are checked (@node-saml/node-saml,
 // and Destination/Recipient here, which that library only warns about).
+import { randomBytes } from "node:crypto";
 import { SAML, ValidateInResponseTo, type CacheProvider, type Profile } from "@node-saml/node-saml";
 import { DOMParser } from "@xmldom/xmldom";
 import type { IdentityProvider } from "@db/schema";
 import { SSO_STATE_MINUTES } from "@contracts/sso";
 import { claimMapOf, dropState, firstSighting, peekState, saveState, takeState, type SsoState, type StateInput } from "./store";
 import { spUrls, type SpUrls } from "./urls";
+import { sha256Hex } from "../lib/hash";
 import { SsoError } from "./oidc";
 import type { Identity } from "./accounts";
 
@@ -81,10 +84,12 @@ const needUrls = (p: IdentityProvider): SpUrls => {
 };
 
 /** Where the browser goes to sign in (the request's id kept for the answer). */
-export async function samlStart(p: IdentityProvider, s: Omit<StateInput, "nonce" | "pkceVerifier">): Promise<{ url: string }> {
+/** A sign-in started: where to send the browser, and the secret its cookie keeps (`binding`). */
+export async function samlStart(p: IdentityProvider, s: Omit<StateInput, "nonce" | "pkceVerifier">): Promise<{ url: string; binding: string }> {
   const urls = needUrls(p);
-  const saml = samlFor(p, urls, cacheFor(p.id, s, { row: null }));
-  return { url: await saml.getAuthorizeUrlAsync("", undefined, {}) };
+  const binding = randomBytes(24).toString("base64url");
+  const saml = samlFor(p, urls, cacheFor(p.id, { ...s, nonce: sha256Hex(binding) }, { row: null }));
+  return { url: await saml.getAuthorizeUrlAsync("", undefined, {}), binding };
 }
 
 /** This server as a service provider, for the IdP's set-up (XML). */
@@ -129,9 +134,10 @@ export function identityFromProfile(p: Pick<IdentityProvider, "claimMap">, profi
 
 /**
  * The provider's POST to the ACS: validated against its certificate, answering a request of
- * this provider (taken once), for this server (audience, Destination, Recipient), in time.
+ * this provider (taken once) made by this browser (`binding`, its cookie), for this server
+ * (audience, Destination, Recipient), in time.
  */
-export async function samlAcs(p: IdentityProvider, body: { SAMLResponse?: string }): Promise<{ identity: Identity; state: SsoState; profile: Profile }> {
+export async function samlAcs(p: IdentityProvider, body: { SAMLResponse?: string }, binding: string | undefined): Promise<{ identity: Identity; state: SsoState; profile: Profile }> {
   const urls = needUrls(p);
   if (!body.SAMLResponse || body.SAMLResponse.length > 512 * 1024) throw new SsoError("invalid", "no SAMLResponse");
   const taken: Taken = { row: null };
@@ -144,6 +150,7 @@ export async function samlAcs(p: IdentityProvider, body: { SAMLResponse?: string
     throw new SsoError(/InResponseTo|already been received/.test(why) ? "expired" : /Status|Responder|Requester|AuthnFailed/.test(why) ? "refused" : "invalid", why);
   }
   if (!profile || !taken.row) throw new SsoError("invalid", "no assertion answering a request");
+  if (!binding || !taken.row.nonce || sha256Hex(binding) !== taken.row.nonce) throw new SsoError("invalid", "not the browser that started the sign-in");
   const assertionXml = profile.getAssertionXml?.() ?? "";
   const { destination, recipients } = addressees(Buffer.from(body.SAMLResponse, "base64").toString("utf8"), assertionXml);
   if (destination !== urls.acs) throw new SsoError("invalid", `Destination ${destination ?? "missing"} is not ${urls.acs}`);

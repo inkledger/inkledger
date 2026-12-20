@@ -6,7 +6,7 @@ import type { HttpBindings } from "@hono/node-server";
 import type { IdentityProvider } from "@db/schema";
 import { SSO_FAILURE_PARAM, SSO_STATE_MINUTES, type SsoFailure } from "@contracts/sso";
 import { parseCookies, restUser, type TrpcContext } from "../context";
-import { readSsoCookie, ssoCookie } from "../lib/session";
+import { readSamlCookie, readSsoCookie, samlCookie, ssoCookie } from "../lib/session";
 import { recordSignIn } from "../lib/audit";
 import { signIn } from "../routers/auth";
 import { accessFor, accountFor, type Identity, type Resolved } from "./accounts";
@@ -102,7 +102,11 @@ export function registerSsoRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
     const ctx = ctxOf(c);
     const s = { relay: safeRelay(c.req.query("return")), mode: test ? ("test" as const) : ("login" as const), userId };
     try {
-      if (p.kind === "saml") return c.redirect((await samlStart(p, s)).url, 302);
+      if (p.kind === "saml") {
+        const { url, binding } = await samlStart(p, s);
+        c.header("Set-Cookie", samlCookie(c.req.raw, binding, SSO_STATE_MINUTES * 60), { append: true });
+        return c.redirect(url, 302);
+      }
       const { url, state } = await oidcStart(p, s);
       ctx.resHeaders.append("Set-Cookie", ssoCookie(c.req.raw, state, SSO_STATE_MINUTES * 60));
       for (const v of ctx.resHeaders.getSetCookie()) c.header("Set-Cookie", v, { append: true });
@@ -134,9 +138,11 @@ export function registerSsoRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
     const ctx = ctxOf(c);
     const body = await c.req.parseBody().catch((): Record<string, unknown> => ({}));
     const response = typeof body.SAMLResponse === "string" ? body.SAMLResponse : undefined;
+    const binding = readSamlCookie(c.req.raw, parseCookies(c.req.header("cookie") ?? null));
+    ctx.resHeaders.append("Set-Cookie", samlCookie(c.req.raw, "deleted", 0));
     let out: Awaited<ReturnType<typeof samlAcs>>;
     try {
-      out = await samlAcs(p, { SAMLResponse: response });
+      out = await samlAcs(p, { SAMLResponse: response }, binding);
     } catch (e) {
       return failure(c, ctx, p, e, null);
     }

@@ -233,8 +233,22 @@ describe("SAML: SP-initiated, signed assertions only", () => {
     p = await insertProvider({ kind: "saml", issuer: sim.entityId, samlEntryPoint: sim.entryPoint, samlIdpCert: sim.certPem, jitEnabled: 1 });
   });
 
-  const start = async () => (await (await import("./saml")).samlStart(p, { relay: "/", mode: "login" })).url;
-  const acs = async (r: { SAMLResponse: string }) => (await import("./saml")).samlAcs(p, r);
+  // The browser's cookie: the secret of the last sign-in started.
+  let binding: string | undefined;
+  const start = async () => {
+    const s = await (await import("./saml")).samlStart(p, { relay: "/", mode: "login" });
+    binding = s.binding;
+    return s.url;
+  };
+  const acs = async (r: { SAMLResponse: string }, cookie = binding) => (await import("./saml")).samlAcs(p, r, cookie);
+
+  it("an answer comes back to the browser that asked: without its cookie, or with another's, no one signs in", async () => {
+    const mine = await start();
+    const theirs = binding;
+    await expect(acs(sim.respond(mine), "")).rejects.toMatchObject({ name: "SsoError" });
+    const again = await start();
+    await expect(acs(sim.respond(again), theirs)).rejects.toMatchObject({ name: "SsoError" });
+  });
 
   it("signs in with a signed assertion that answers this server's request", async () => {
     const url = await start();
