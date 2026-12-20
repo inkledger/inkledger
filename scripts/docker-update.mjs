@@ -189,7 +189,14 @@ const buildMs = Date.now() - b0;
 
 // 4. Swap the app container (the database keeps running).
 const u0 = Date.now();
-run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
+// A container compose can't start is an unhealthy one: rolled back below, never left on the new :latest.
+let notStarted = false;
+try {
+  run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
+} catch (e) {
+  console.error(`✗ ${APP_SERVICE} did not start: ${e instanceof Error ? e.message : String(e)}`);
+  notStarted = true;
+}
 if (dry) {
   if (withRunner) run("docker", compose("--profile", "ai", "up", "-d", "--no-deps", "--no-build", RUNNER_SERVICE));
   process.exit(0);
@@ -197,10 +204,10 @@ if (dry) {
 
 // 5. Healthy, or back to the previous image (and, when it migrated, the previous database).
 const rehearse = args.has("--rehearse-rollback");
-const healthyMs = await waitHealthy(120_000);
+const healthyMs = notStarted ? null : await waitHealthy(120_000);
 if (healthyMs === null || rehearse) {
   if (healthyMs === null) {
-    console.error("✗ Not healthy in 120 s. Last log lines:");
+    console.error(notStarted ? "✗ Not started. Last log lines:" : "✗ Not healthy in 120 s. Last log lines:");
     spawnSync("docker", ["logs", "--tail", "40", APP], { stdio: "inherit" });
   } else console.error("↩ Rehearsing the rollback (the new image was healthy)");
   if (!previous) {
