@@ -3,7 +3,7 @@
 // /api/shared). The type is read from the bytes, never taken from the browser.
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ideaFiles, ideas } from "@db/schema";
 import { IDEA_FILE_MAX_BYTES, IDEA_FILES_PER_IDEA, IDEA_FILES_QUOTA_BYTES, ideaFileIds, ideaFileMarkdown, replaceIdeaFiles } from "@contracts/ideaFiles";
 import { t } from "@contracts/i18n";
@@ -16,6 +16,45 @@ import { signShare } from "./lib/shareLinks";
 import { getSettings } from "./routers/settings";
 
 type App = Hono<{ Bindings: HttpBindings }>;
+
+type Db = ReturnType<typeof getDb>;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** The pictures the user's ideas still show (a trashed idea's too: Undo brings it back whole). */
+async function shownIds(db: Db | Tx, userId: number): Promise<Set<number>> {
+  const bodies = await db.select({ body: ideas.body }).from(ideas).where(eq(ideas.userId, userId));
+  return new Set(bodies.flatMap((b) => ideaFileIds(b.body)));
+}
+
+export type UnusedIdeaFile = { id: number; name: string; size: number; ideaId: number; ideaTitle: string; createdAt: number };
+
+/**
+ * Pictures no idea's text shows any more (taken out of the text, kept for an undo): they still count
+ * toward the caps until the user deletes them from this list (user decision, Dec 2026: never by itself).
+ */
+export async function unusedIdeaFiles(userId: number): Promise<UnusedIdeaFile[]> {
+  const db = getDb();
+  const shown = await shownIds(db, userId);
+  const rows = await db
+    .select({ id: ideaFiles.id, name: ideaFiles.name, size: ideaFiles.size, ideaId: ideaFiles.ideaId, ideaTitle: ideas.title, createdAt: ideaFiles.createdAt })
+    .from(ideaFiles)
+    .innerJoin(ideas, eq(ideas.id, ideaFiles.ideaId))
+    .where(eq(ideaFiles.userId, userId))
+    .orderBy(ideaFiles.id);
+  return rows.filter((r) => !shown.has(r.id)).map((r) => ({ ...r, createdAt: r.createdAt.getTime() }));
+}
+
+/** Deletes those of `ids` that are the user's and still unused (one shown again meanwhile stays). */
+export async function removeUnusedIdeaFiles(userId: number, ids: number[]): Promise<number> {
+  return getDb().transaction(async (tx) => {
+    await xactLockIn(tx, "idea-files", userId);
+    const shown = await shownIds(tx, userId);
+    const gone = ids.filter((id) => !shown.has(id));
+    if (gone.length === 0) return 0;
+    const removed = await tx.delete(ideaFiles).where(and(eq(ideaFiles.userId, userId), inArray(ideaFiles.id, gone))).returning({ id: ideaFiles.id });
+    return removed.length;
+  });
+}
 
 /** The picture types an idea takes, by their first bytes. */
 export function sniffImage(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {

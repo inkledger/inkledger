@@ -15,6 +15,7 @@ import { IdeaCard, type Idea } from "@/components/ideas/IdeaCard";
 import { Collection } from "@/components/app/Collection";
 import { CollapsedColumn, ColumnHeader } from "@/components/app/Columns";
 import { IdeaSheet } from "@/components/ideas/IdeaSheet";
+import { UnusedPictures } from "@/components/ideas/UnusedPictures";
 import { useCollapsedColumns } from "@/hooks/useCollapsedColumns";
 import { toastError } from "@/lib/errorText";
 import { trpc } from "@/lib/trpc";
@@ -176,6 +177,7 @@ export default function IdeasPage() {
         description={t("pages.ideas.description")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <UnusedPictures />
             <Select value={project} onValueChange={setProject}>
               <SelectTrigger className="w-44" aria-label={t("pages.ideas.project")}>
                 <SelectValue />

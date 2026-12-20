@@ -17,6 +17,14 @@ export const pages: Shape<(typeof en)["pages"]> = {
   },
   ideas: {
     title: "Idee",
+    unused: {
+      open: "Immagini inutilizzate ({count})",
+      title: "Immagini inutilizzate",
+      description: "Tolte dal testo di un'idea: tenute perché un annulla le riporti, e contate nel tuo spazio ({size}) finché non le elimini.",
+      none: "Nessuna immagine inutilizzata.",
+      delete: "Elimina {name}",
+      deleteAll: "Elimina tutte ({count})",
+    },
     description: "Le idee grezze, finché non sono abbastanza chiare da diventare issue.",
     capturePlaceholder: "Un'idea per riga. Puoi anche incollare un elenco.",
     captureLabel: "Nuove idee",

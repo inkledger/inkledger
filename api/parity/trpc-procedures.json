@@ -880,6 +880,10 @@
     "type": "mutation"
   },
   {
+    "path": "ideas.removeUnusedFiles",
+    "type": "mutation"
+  },
+  {
     "path": "ideas.reorder",
     "type": "mutation"
   },
@@ -889,6 +893,10 @@
   },
   {
     "path": "ideas.suggest",
+    "type": "query"
+  },
+  {
+    "path": "ideas.unusedFiles",
     "type": "query"
   },
   {

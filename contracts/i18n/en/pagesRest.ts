@@ -569,6 +569,14 @@ export const pagesRest = {
   },
   ideas: {
     title: "Ideas",
+    unused: {
+      open: "Unused pictures ({count})",
+      title: "Unused pictures",
+      description: "Taken out of an idea's text: kept so an undo brings them back, and counted toward your space ({size}) until you delete them.",
+      none: "No unused pictures left.",
+      delete: "Delete {name}",
+      deleteAll: "Delete all ({count})",
+    },
     description: "Raw ideas until they are clear enough to become issues.",
     capturePlaceholder: "One idea per line. Paste a list too.",
     captureLabel: "New ideas",

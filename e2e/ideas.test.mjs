@@ -358,3 +358,32 @@ test("an idea takes pictures (added, or pasted on a phone's picker) and links, s
       assert.ok(overflow <= 1, `horizontal overflow: ${overflow}`);
     }
   ));
+
+test("pictures taken out of an idea's text are listed and deleted by the user", () =>
+  withApp(
+    {
+      seed: async db => {
+        const now = Date.now();
+        await db.q("INSERT INTO ideas (user_id, title, body, state, position, created_at, updated_at) VALUES (1, 'Moodboard', '', 'raw', 0, ?, ?)", now, now);
+      },
+    },
+    async ({ page, base, db }) => {
+      await page.goto(base + "/ideas");
+      const [{ id }] = await db.q("SELECT id FROM ideas WHERE title = 'Moodboard'");
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+      // Uploaded, then never in the text (as when taken out of it).
+      for (const name of ["one.png", "two.png"]) {
+        const res = await page.request.post(`${base}/api/ideas/${id}/files`, { multipart: { file: { name, mimeType: "image/png", buffer: png } } });
+        assert.equal(res.status(), 200);
+      }
+      await page.reload();
+      await page.getByRole("button", { name: "Unused pictures (2)" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("one.png").waitFor();
+      await dialog.getByRole("button", { name: "Delete one.png" }).click();
+      await dialog.getByText("one.png").waitFor({ state: "detached" });
+      await dialog.getByRole("button", { name: "Delete all (1)" }).click();
+      await dialog.getByText("No unused pictures left.").waitFor();
+      assert.deepEqual(await db.q("SELECT id FROM idea_files"), []);
+    }
+  ));
