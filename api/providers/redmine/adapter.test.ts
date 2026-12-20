@@ -20,6 +20,8 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
+// Each simulated server its own connection, as real ones are: the catalogue is kept per connection.
+let nextConnId = 7;
 function simulated(o: { apiBase?: string; token?: string } = {}) {
   const sim = redmineSimulator(o.apiBase);
   sim.add("acme-web", "Login fails on Safari", { description: "h1. Steps\n\n* open\n* *fail*", due: "2026-11-05", start: "2026-10-01", estimated: 4 });
@@ -30,7 +32,7 @@ function simulated(o: { apiBase?: string; token?: string } = {}) {
   sim.add("acme-web", "Delegated", { assignee: 78, author: sim.me.id });
   vi.stubGlobal("fetch", sim.fetch);
   const conn = {
-    id: 7,
+    id: nextConnId++,
     userId: 1,
     type: "redmine" as const,
     baseUrl: sim.apiBase,
@@ -53,6 +55,20 @@ const feed = (b: ReturnType<typeof simulated>["b"], since: Parameters<typeof b.l
 const ref = (i: { id: number }) => ({ remoteId: String(i.id), key: `#${i.id}` });
 const errorOf = async (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as { kind?: string; rateLimit?: { retryAfterMs?: number; remaining?: number }; message: string });
 const input = (seconds: number, d = "2026-10-14") => ({ time: { kind: "date" as const, date: d as never, seconds }, comment: "work" });
+
+describe("redmine, the server's catalogue", () => {
+  it("is read once per connection, whichever request binds it", async () => {
+    const { sim, conn } = simulated();
+    const one = { ...conn, id: 4711 };
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      reads.push(new URL(String(input instanceof Request ? input.url : input)).pathname);
+      return sim.fetch(input, init);
+    });
+    for (const c of [one, { ...one }]) await bindTracker(redmineProvider, c).getIssue(meta(), ref(sim.issues[0]));
+    expect(reads.filter((p) => p.endsWith("/projects.json"))).toHaveLength(1);
+  });
+});
 
 describe("redmine, issues", () => {
   it("lists what is assigned to the user, closed ones too, keyed #id with the project's identifier", async () => {

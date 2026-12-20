@@ -52,6 +52,7 @@ import {
 } from "./client";
 import { redmineDeliveryId, redmineSentAt, verifyRedmineWebhook } from "./webhook";
 import { statusSteps } from "../core/statusSteps";
+import { LruCache } from "../../lib/lruCache";
 
 export { redmineDeliveryId, redmineSentAt, verifyRedmineWebhook };
 
@@ -212,7 +213,8 @@ const statusOf = (id: number, name: string, closed: boolean): RemoteStatus => ({
 
 /** What a server's statuses and projects look like, read at most every so often and when an issue names one not in it. */
 type Catalog = { statuses: Map<number, RmStatus>; projects: Map<number, RmProject>; at: number };
-const catalogs = new WeakMap<object, Catalog>();
+/** By connection and server: each request binds the connection anew, so its object is no key. */
+const catalogs = new LruCache<string, Catalog>({ maxEntries: 500 });
 const RELOAD_MS = 30_000;
 
 /**
@@ -222,7 +224,8 @@ const RELOAD_MS = 30_000;
  * project it doesn't have (an archived or invisible project stays unknown).
  */
 async function catalogFor(x: X, c: RedmineCreds, issues: RmIssue[]): Promise<Catalog> {
-  const known = catalogs.get(x.conn);
+  const key = `${x.conn.id}|${x.conn.baseUrl}`;
+  const known = catalogs.get(key);
   const lacks = (cat: Catalog) => issues.some((i) => !cat.statuses.has(i.status.id) || !cat.projects.has(i.project.id));
   if (known && (!lacks(known) || Date.now() - known.at < RELOAD_MS)) return known;
   const [list, projects] = await Promise.all([rdOk<{ issue_statuses?: RmStatus[] }>(c, "/issue_statuses.json"), rdPages<RmProject>(c, "/projects.json", "projects")]);
@@ -231,7 +234,7 @@ async function catalogFor(x: X, c: RedmineCreds, issues: RmIssue[]): Promise<Cat
     projects: new Map((projects ?? []).map((p) => [p.id, p])),
     at: Date.now(),
   };
-  catalogs.set(x.conn, fresh);
+  catalogs.set(key, fresh);
   return fresh;
 }
 
