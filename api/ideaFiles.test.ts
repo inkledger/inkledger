@@ -96,6 +96,24 @@ describe("idea pictures", () => {
     expect((await app.request(new URL(link!).pathname)).status).not.toBe(200);
   });
 
+  it("pictures taken out of the text are listed, still counted, until the user deletes them; one shown again stays", async () => {
+    const { IDEA_FILES_PER_IDEA } = await import("@contracts/ideaFiles");
+    const { q } = await import("./queries/connection");
+    const [idea] = await caller.ideas.capture({ text: "Moodboard" });
+    const ids: number[] = [];
+    for (let i = 0; i < IDEA_FILES_PER_IDEA; i++) ids.push(((await (await upload(idea.id, PNG)).json()) as { id: number }).id);
+    // Taken out of the text (none in it): full all the same.
+    expect((await upload(idea.id, PNG)).status).toBe(400);
+    const unused = await caller.ideas.unusedFiles();
+    expect(unused.filter((f) => f.ideaId === idea.id).map((f) => f.id)).toEqual(ids);
+    // One put back in the text meanwhile: never deleted.
+    await q("UPDATE ideas SET body = ? WHERE id = ?", `![a](idea-file:${ids[0]})`, idea.id);
+    expect((await caller.ideas.removeUnusedFiles({ ids })).removed).toBe(IDEA_FILES_PER_IDEA - 1);
+    expect((await caller.ideas.unusedFiles()).filter((f) => f.ideaId === idea.id)).toEqual([]);
+    expect((await app.request(`/api/ideas/files/${ids[0]}`, { headers: { cookie } })).status).toBe(200);
+    expect((await upload(idea.id, PNG)).status).toBe(200);
+  });
+
   it("parallel uploads never pass the quota together", async () => {
     const { IDEA_FILES_QUOTA_BYTES } = await import("@contracts/ideaFiles");
     const { q } = await import("./queries/connection");

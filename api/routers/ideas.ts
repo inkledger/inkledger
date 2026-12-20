@@ -28,7 +28,7 @@ import { agentCopy } from "../issues/agentCopy";
 import { aiFor, askAi, requireAi } from "../ai/registry";
 import { ideaPrompt } from "../ai/prompts/idea";
 import { currentLocale } from "@contracts/i18n/core";
-import { withSharedIdeaFiles } from "../ideaFiles";
+import { removeUnusedIdeaFiles, unusedIdeaFiles, withSharedIdeaFiles } from "../ideaFiles";
 import { fromMarkdown } from "../providers/core/richtext";
 import { setPositions } from "../queries/positions";
 
@@ -384,6 +384,13 @@ export const ideasRouter = createRouter({
   /** A mail link asking its open questions (R-2.6): the user's mail program sends it, if they want. */
   askMail: protectedProcedure.input(z.object({ id, to: z.string().trim().email().max(320).nullable() })).query(async ({ ctx, input }) => ({
     url: askMailUrl(await ownIdea(ctx.user.id, input.id), input.to),
+  })),
+
+  /** Pictures no idea shows any more, still counting toward the caps until deleted here. */
+  unusedFiles: protectedProcedure.query(({ ctx }) => unusedIdeaFiles(ctx.user.id)),
+
+  removeUnusedFiles: protectedProcedure.input(z.object({ ids: z.array(id).min(1).max(2000) })).mutation(async ({ ctx, input }) => ({
+    removed: await removeUnusedIdeaFiles(ctx.user.id, input.ids),
   })),
 
   /** To the trash, where Undo finds it for 30 days. */
