@@ -42,6 +42,7 @@ test("client: finds a client's issues by name or other name; a saved search come
     await page.getByText("Billing export is slow").first().waitFor();
     await page.getByRole("button", { name: "Recent and saved searches" }).click();
     await page.getByRole("menuitem", { name: /Acme work/ }).click();
+    await page.getByRole("menuitem", { name: "Search with it" }).click();
     assert.equal(await box.inputValue(), 'client:"acme corp"');
     await page.getByText("Billing export is slow").first().waitFor({ state: "detached" });
     // ⌘K: the saved search, in the palette too.
@@ -50,6 +51,26 @@ test("client: finds a client's issues by name or other name; a saved search come
     await page.getByRole("option", { name: /Acme work/ }).click();
     await page.waitForURL(/\/issues\?q=/);
     await page.getByText("Login fails on Safari").first().waitFor();
+  }));
+
+test("a saved search is deleted with the keyboard alone", () =>
+  withApp({ seed: async db => db.q("INSERT INTO saved_queries (user_id, name, query, created_at) VALUES (1, 'Acme work', 'client:acme', ?)", Date.now()) }, async ({ page, base }) => {
+    await page.goto(`${base}/issues`);
+    const menu = page.getByRole("button", { name: "Recent and saved searches" });
+    // Enabled once the saved searches are read.
+    await page.waitForFunction(() => document.querySelector('button[aria-label="Recent and saved searches"]')?.disabled === false);
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: /Acme work/ }).waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowRight");
+    const focused = name => page.waitForFunction(n => document.activeElement?.getAttribute("role") === "menuitem" && document.activeElement.textContent?.trim() === n, name);
+    await focused("Search with it");
+    await page.keyboard.press("ArrowDown");
+    await focused("Delete");
+    await page.keyboard.press("Enter");
+    // Gone: nothing saved or recent left, the menu has nothing to open.
+    await page.waitForFunction(() => document.querySelector('button[aria-label="Recent and saved searches"]')?.disabled === true);
   }));
 
 test("a pasted link opens its issue, from Issues (Enter) and from ⌘K", () =>

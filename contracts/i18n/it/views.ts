@@ -575,6 +575,8 @@ export const views: Shape<(typeof en)["views"]> = {
       savedHeading: "Salvate",
       recentHeading: "Recenti",
       clearRecent: "Svuota le recenti",
+      use: "Cerca con questa",
+      deleteShort: "Elimina",
       save: "Salva ricerca",
       name: "Nome della ricerca",
       namePlaceholder: "es. I miei bug aperti",
