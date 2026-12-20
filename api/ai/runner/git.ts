@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { globMatch, isPrivateName } from "@contracts/codeTools";
+import { expandBraces, globMatch, isPrivateName } from "@contracts/codeTools";
 import { keyedLock } from "../../lib/locks";
 import type { RepoTestAnswer, RunnerRepo } from "./protocol";
 
@@ -45,7 +45,9 @@ export function sparsePatterns(deny: readonly string[]): string[] {
     const glob = g.trim();
     if (!glob) continue;
     // A glob with a slash is from the repository's root; without, it matches the name anywhere (as globMatch reads it).
-    out.push("!" + (glob.includes("/") && !glob.startsWith("**/") ? "/" + glob : glob));
+    // Sparse-checkout has no {a,b}: each alternative is a pattern of its own, rooted as the whole glob is.
+    const rooted = glob.includes("/");
+    for (const alt of expandBraces(glob)) out.push("!" + (rooted && !alt.startsWith("**/") ? "/" + alt.replace(/^\/+/, "") : alt));
   }
   return out;
 }

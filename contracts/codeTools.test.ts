@@ -29,6 +29,14 @@ describe("repoPathParts", () => {
 });
 
 describe("globMatch", () => {
+  it("reads every alternative of a brace, nested ones and those with a folder", () => {
+    expect(globMatch("{fixtures/**/*.sql,*.csv}", "dump.csv")).toBe(true);
+    expect(globMatch("{fixtures/**/*.sql,*.csv}", "fixtures/x/seed.sql")).toBe(true);
+    expect(globMatch("{a,{b,c},d}", "d")).toBe(true);
+    expect(globMatch("{a,{b,c},d}", "c")).toBe(true);
+    expect(globMatch("{fixtures/**/*.sql,*.csv}", "data/dump.csv")).toBe(false);
+  });
+
   it("a glob without a slash matches the file name anywhere", () => {
     expect(globMatch("*.kt", "src/app/Main.kt")).toBe(true);
     expect(globMatch("*.kt", "src/app/Main.java")).toBe(false);

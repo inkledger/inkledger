@@ -123,6 +123,9 @@ describe("the runner's git", { timeout: 60_000 }, () => {
   });
 
   it("sparse patterns and the sweep read globs as the server does", () => {
+    expect(sparsePatterns(["{fixtures/**/*.sql,*.csv}"]).slice(1, 3)).toEqual(["!/fixtures/**/*.sql", "!/*.csv"]);
+    expect(deniedPath("dump.csv", ["{fixtures/**/*.sql,*.csv}"])).toBe(true);
+    expect(deniedPath("fixtures/a/seed.sql", ["{fixtures/**/*.sql,*.csv}"])).toBe(true);
     expect(sparsePatterns(["secrets/**", "*.p12", "**/*.pem"])).toEqual(["/*", "!/secrets/**", "!*.p12", "!**/*.pem", "!.claude/**", "!.mcp.json", "!**/.claude/**", "!**/.mcp.json"].map((p) => (p === "!.claude/**" ? "!/.claude/**" : p)));
     expect(deniedPath("a/b/.env", [])).toBe(true);
     expect(deniedPath("a/b/.env.example", [])).toBe(false);

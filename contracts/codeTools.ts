@@ -62,13 +62,46 @@ export function repoPathParts(path: string): string[] | null {
   return parts;
 }
 
+const MAX_ALTERNATIVES = 256;
+
+/**
+ * A glob's `{a,b}` alternatives spelled out, nested ones too (`{a,{b,c}}` is a, b and c).
+ * An unbalanced brace stays a literal character.
+ */
+export function expandBraces(glob: string): string[] {
+  const open = glob.indexOf("{");
+  if (open < 0) return [glob];
+  let depth = 0;
+  const commas: number[] = [];
+  let close = -1;
+  for (let i = open; i < glob.length && close < 0; i++) {
+    if (glob[i] === "{") depth++;
+    else if (glob[i] === "}" && --depth === 0) close = i;
+    else if (glob[i] === "," && depth === 1) commas.push(i);
+  }
+  if (close < 0) return [glob];
+  const head = glob.slice(0, open);
+  const bounds = [open, ...commas, close];
+  const parts = bounds.slice(1).map((end, k) => glob.slice(bounds[k] + 1, end));
+  const out: string[] = [];
+  for (const tail of expandBraces(glob.slice(close + 1)))
+    for (const part of parts)
+      for (const inner of expandBraces(part)) {
+        out.push(head + inner + tail);
+        if (out.length >= MAX_ALTERNATIVES) return out;
+      }
+  return out;
+}
+
 /**
  * A glob over repository paths (`/` separated): `*` and `?` within a segment, `**` across
- * segments, `{a,b}` alternatives. Without a slash it matches the file name anywhere.
+ * segments, `{a,b}` alternatives (nested too). Without a slash it matches the file name
+ * anywhere. The same reading as glob_regex in src-tauri/src/code.rs.
  */
 export function globMatch(glob: string, path: string): boolean {
   const target = glob.includes("/") ? path : (path.split("/").pop() ?? path);
   let re = "";
+  let depth = 0;
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i];
     if (ch === "*" && glob[i + 1] === "*") {
@@ -82,10 +115,14 @@ export function globMatch(glob: string, path: string): boolean {
       }
     } else if (ch === "*") re += "[^/]*";
     else if (ch === "?") re += "[^/]";
-    else if (ch === "{") re += "(?:";
-    else if (ch === "}") re += ")";
-    else if (ch === "," && re.lastIndexOf("(?:") > re.lastIndexOf(")")) re += "|";
-    else re += ch.replace(/[.+^$()|[\]\\]/g, "\\$&");
+    else if (ch === "{") {
+      depth++;
+      re += "(?:";
+    } else if (ch === "}" && depth > 0) {
+      depth--;
+      re += ")";
+    } else if (ch === "," && depth > 0) re += "|";
+    else re += ch.replace(/[.+^$()|[\]\\{}]/g, "\\$&");
   }
   try {
     return new RegExp(`^${re}$`, "i").test(target);
