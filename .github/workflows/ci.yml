@@ -504,6 +504,13 @@ jobs:
       # in the code (actions/checkout cleans untracked files, so not deploy/.env here).
       INKLEDGER_SERVER_NAME: ${{ vars.INKLEDGER_SERVER_NAME }}
       INKLEDGER_BIND_IP: ${{ vars.INKLEDGER_BIND_IP }}
+      # The cluster's ports, certificate folder and replicas where the host differs from the defaults
+      # (80/443/8443 taken by another server, say). Unset or empty: compose's defaults.
+      INKLEDGER_HTTP_PORT: ${{ vars.INKLEDGER_HTTP_PORT }}
+      INKLEDGER_HTTPS_PORT: ${{ vars.INKLEDGER_HTTPS_PORT }}
+      INKLEDGER_CANARY_PORT: ${{ vars.INKLEDGER_CANARY_PORT }}
+      INKLEDGER_CERT_DIR: ${{ vars.INKLEDGER_CERT_DIR }}
+      WEB_REPLICAS: ${{ vars.WEB_REPLICAS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
