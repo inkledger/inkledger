@@ -406,6 +406,7 @@ export const settings: Shape<typeof en> = {
     on: "Attivo: {target}",
     off: "Spento. Resta attivo finché l'app è aperta (anche nella barra dei menu).",
     remote: "Si può condividere solo un server di questo computer: collegati tramite localhost.",
+    notAllowed: "Solo chi gestisce il server può condividerlo.",
     step1Title: "Sul telefono, nella stessa Wi-Fi",
     step1: "Inquadra il QR code: apre la pagina di questo computer con il certificato da installare e i passi per iPhone e Android (una volta sola).",
     copy: "Copia",

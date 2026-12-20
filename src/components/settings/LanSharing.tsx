@@ -11,6 +11,8 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { t } from "@/i18n";
 import { surface } from "@/components/app/surface";
+import { useAuth } from "@/hooks/useAuth";
+import { toggleLan } from "./lanToggle";
 
 const isLoopback = (host: string) => /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(host);
 
@@ -25,6 +27,8 @@ export function LanSharing() {
   const addHosts = trpc.info.addHosts.useMutation();
   const custom = trpc.info.get.useQuery().data?.customHosts ?? [];
   const local = isLoopback(window.location.hostname);
+  // Sharing opens the server to the network: a server setting, as the names it accepts are.
+  const mayShare = (useAuth().user?.permissions ?? []).includes("manageServer");
 
   useEffect(() => {
     void lanStatus().then(s => setStatus(s ?? null));
@@ -33,19 +37,10 @@ export function LanSharing() {
   const toggle = async (on: boolean) => {
     setBusy(true);
     try {
-      if (on) {
-        const s = await lanStart(custom);
-        if (s) {
-          // The server must answer to the names phones will use (the user's
-          // DNS names are accepted already, from "How they reach you").
-          const hosts = s.addresses.map(a => new URL(a).hostname).filter(h => !custom.includes(h));
-          if (hosts.length) await addHosts.mutateAsync({ hosts });
-          setStatus(s);
-          toast.success(t("settings.lan.shared"));
-        }
-      } else {
-        setStatus((await lanStop()) ?? null);
-      }
+      const out = await toggleLan(on, { start: lanStart, stop: lanStop, addHosts: hosts => addHosts.mutateAsync({ hosts }), custom });
+      setStatus(out.status);
+      if (out.error) toastError(out.error);
+      else if (out.started) toast.success(t("settings.lan.shared"));
     } catch (e) {
       toastError(e);
     } finally {
@@ -66,14 +61,16 @@ export function LanSharing() {
         htmlFor="lan"
         inline
         hint={
-          local
+          !mayShare
+            ? t("settings.lan.notAllowed")
+            : local
             ? running
               ? t("settings.lan.on", { target: status?.target?.replace(/^https?:\/\//, "") ?? "" })
               : t("settings.lan.off")
             : t("settings.lan.remote")
         }
       >
-        <Switch id="lan" checked={running} disabled={busy || !local} onCheckedChange={v => void toggle(v)} />
+        <Switch id="lan" checked={running} disabled={busy || !local || !mayShare} onCheckedChange={v => void toggle(v)} />
       </SettingsRow>
 
       {running && status && (

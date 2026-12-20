@@ -406,6 +406,7 @@ export const settings = {
     on: "On: {target}",
     off: "Off. Stays on while the app is open (also in the menu bar).",
     remote: "Only a server on this computer can be shared: connect to it through localhost.",
+    notAllowed: "Only someone who manages the server can share it.",
     step1Title: "On the phone, on the same Wi-Fi",
     step1: "Scan the QR code: it opens this computer's page with the certificate to install and the steps for iPhone and Android (once only).",
     copy: "Copy",
