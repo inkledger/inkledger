@@ -317,6 +317,9 @@ describe("legacy Jira connections (0047)", () => {
     await query("insert into connection_sync (connection_id, stream, checkpoint, last_ok_at, last_full_at) values ($1, 'worklogs', '150', 150, null), ($1, 'issues', null, 400, null)", [bobJira]);
     // 0047 again, and what came after it (the migrator runs only what is later than the last applied).
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    await query('DROP TRIGGER "issues_runs_follow_key" ON "issues"'); // 0085
+    await query('DROP FUNCTION "inkledger_runs_follow_issue_key"()'); // 0085
+    for (const i of ["ideas_source_item", "ideas_promoted_item", "issue_notes_item", "mail_links_item", "markdown_notes_item", "notifications_item", "outbox_item", "pinboard_notes_item", "planned_entries_item", "timers_item", "todos_item"]) await query(`DROP INDEX "idx_${i}"`); // 0085
     await query('DROP TABLE "server_processes"'); // 0084
     await query('ALTER TABLE "settings" DROP COLUMN "cluster_in_menu"'); // 0084
     await query('DROP TABLE "job_leases"'); // 0082
@@ -367,6 +370,9 @@ describe("migrations over a draft of 0010", () => {
     // As a dev database left by the draft: the column there, the lease table and the final 0010 not.
     const w10 = journal.find(e => e.tag === "0010_write_claims")!.when;
     for (const t of ["ai_scope_data_sources", "ai_data_sources", "ai_scope_repositories", "ai_repositories", "ai_org_key_users", "ai_usage_daily", "ai_analyses", "ai_org_keys", "ai_project_scopes", "ai_user_policies", "ai_user_settings"]) await query(`DROP TABLE "${t}" CASCADE`); // chat_messages.ai_run_id and ai_analyses.chat_* point at each other (0071)
+    await query('DROP TRIGGER "issues_runs_follow_key" ON "issues"'); // 0085
+    await query('DROP FUNCTION "inkledger_runs_follow_issue_key"()'); // 0085
+    for (const i of ["ideas_source_item", "ideas_promoted_item", "issue_notes_item", "mail_links_item", "markdown_notes_item", "notifications_item", "outbox_item", "pinboard_notes_item", "planned_entries_item", "timers_item", "todos_item"]) await query(`DROP INDEX "idx_${i}"`); // 0085
     await query('DROP TABLE "server_processes"'); // 0084
     await query('ALTER TABLE "settings" DROP COLUMN "cluster_in_menu"'); // 0084
     await query('DROP TABLE "job_leases"'); // 0082
