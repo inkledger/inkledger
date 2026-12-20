@@ -335,6 +335,13 @@ describe("issues: focused views, hidden, favorite order, activity", () => {
     expect(await raw("SELECT key FROM issues ORDER BY key")).toEqual([{ key: "K-1" }, { key: "K-2" }, { key: "K-3" }]);
   });
 
+  it("cleanup keeps the issues I follow", async () => {
+    await seed([{ key: "K-9", assignee: "other" }]);
+    await raw("UPDATE issues SET followed = 1 WHERE key = 'K-9'");
+    await caller.issues.cleanup();
+    expect(await raw("SELECT key FROM issues WHERE key = 'K-9'")).toEqual([{ key: "K-9" }]);
+  });
+
   it("toggle counts match what the list would add", async () => {
     await seed([
       { key: "P-1" },

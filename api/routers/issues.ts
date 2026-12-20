@@ -655,6 +655,7 @@ export const issuesRouter = createRouter({
           favorite: issues.favorite,
           hidden: issues.hidden,
           watching: issues.watching,
+          followed: issues.followed,
           assigneeId: issues.assigneeId,
           category: issues.category,
         })
@@ -671,6 +672,7 @@ export const issuesRouter = createRouter({
           l.favorite !== 1 &&
           l.hidden !== 1 &&
           l.watching !== 1 &&
+          l.followed !== 1 &&
           !(myIds.has(l.assigneeId) && !isClosed(l.category)),
       )
       .map((l) => l.id);
