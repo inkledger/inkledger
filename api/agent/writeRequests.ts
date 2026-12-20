@@ -286,8 +286,9 @@ export async function endStaleAgentWrites(userId: number, now = Date.now()): Pro
   );
   for (const d of open) {
     const p = parse(d.payload);
-    // A timer's stop is the user's to make whatever key asked it (a server linked again revokes the old key).
-    const end = d.createdAt.getTime() < now - AGENT_WRITE_TTL_MS ? "expired" : !live.has(Number(p.agentKeyId)) && p.write !== "timer-stop" ? "revoked" : null;
+    // A timer's stop is the user's to make whatever key asked it (a server linked again revokes the old
+    // key), and whenever they come back: it never expires (a timer must never run on unnoticed).
+    const end = p.write === "timer-stop" ? null : d.createdAt.getTime() < now - AGENT_WRITE_TTL_MS ? "expired" : !live.has(Number(p.agentKeyId)) ? "revoked" : null;
     if (!end) continue;
     const [next] = await db
       .update(decisions)

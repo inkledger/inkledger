@@ -30,7 +30,8 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 ## Decisions (user, 2026-12-16): starts and stops confirmed in the app (GEOC-23359)
 - Every timer an agent would start or stop is a card (agent-write "timer-start" / "timer-stop", api/agent/writeRequests.ts):
   start_tracking and stop_tracking answer pending and wait up to two minutes, as the tracker writes; the auto-stop is a card
-  too (once per tracking). No card where no time starts: following, the agent's own timer taken back (this session's or
+  too (once per tracking; the card never expires, and one put off with Later is asked again 4 h after
+while the timer still runs, user decision 20 Dec 2026). No card where no time starts: following, the agent's own timer taken back (this session's or
   orphaned, beside what runs), paused.
 - The start card proposes `from`: when the work on the topic began (the plugin's hooks print each user message's time and the
   session's start); with another timer running it starts now (Switch or Parallel on the card), else from `from` checked as
