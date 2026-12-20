@@ -83,17 +83,19 @@ function capabilitiesOf(type: string) {
 
 const label = z.string().trim().max(60).default("");
 
-/** A Jira login confirmed live, as a connection's columns. */
-const jiraColumns = (identity: JiraIdentity) => ({
+/** What a Jira login says of itself among a connection's options. */
+const jiraLogin = (identity: JiraIdentity) => ({ deployment: identity.deployment, authType: identity.authType, username: identity.email });
+
+/**
+ * A Jira login confirmed live, as a connection's columns: over the options it had (`kept`), so a
+ * reconnect keeps the user's settings (which issues are "mine", repositories left out…).
+ */
+const jiraColumns = (identity: JiraIdentity, kept: Record<string, unknown> = {}) => ({
   baseUrl: identity.siteUrl,
   remoteAccountId: identity.accountId,
   displayName: identity.displayName,
   avatarUrl: identity.avatarUrl,
-  options: JSON.stringify({
-    deployment: identity.deployment,
-    authType: identity.authType,
-    username: identity.email,
-  }),
+  options: JSON.stringify({ ...kept, ...jiraLogin(identity) }),
   status: "ok" as const,
 });
 
@@ -294,7 +296,7 @@ export const connectionsRouter = createRouter({
         ? await db
             .update(connections)
             .set({
-              ...jiraColumns(identity),
+              ...jiraColumns(identity, connectionOptions(mine)),
               archivedAt: null,
               ...(input.label ? { label: input.label } : {}),
             })
@@ -312,7 +314,12 @@ export const connectionsRouter = createRouter({
             // Added meanwhile (a double click): the same connection, as above.
             .onConflictDoUpdate({
               target: [connections.userId, connections.type, connections.baseUrl, connections.remoteAccountId],
-              set: { ...jiraColumns(identity), archivedAt: null, ...(input.label ? { label: input.label } : {}) },
+              set: {
+                ...jiraColumns(identity),
+                options: sql`(${connections.options}::jsonb || ${JSON.stringify(jiraLogin(identity))}::jsonb)::text`,
+                archivedAt: null,
+                ...(input.label ? { label: input.label } : {}),
+              },
             })
             .returning();
       await storeSecret(saved.id, identity.secret);
@@ -347,7 +354,7 @@ export const connectionsRouter = createRouter({
       }
       const [saved] = await getDb()
         .update(connections)
-        .set(jiraColumns(identity))
+        .set(jiraColumns(identity, connectionOptions(conn)))
         .where(eq(connections.id, conn.id))
         .returning();
       await storeSecret(saved.id, identity.secret);
