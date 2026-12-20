@@ -88,6 +88,19 @@ describe("a manager's change races an admin's promotion", () => {
     expect(await q("SELECT password_hash FROM users WHERE id = ?", pending.id)).toEqual([{ password_hash: null }]);
   });
 
+  it("a link whose maker is gone opens nothing", async () => {
+    const [pending] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('pending3', 'P', 1) RETURNING id");
+    const [m] = await q<{ id: number }>("INSERT INTO users (username, display_name, permissions, created_at) VALUES ('maker3', 'M', '[\"manageUsers\"]', 1) RETURNING id");
+    const { createInvite } = await import("../queries/accounts");
+    const { token } = await createInvite(pending.id, m.id);
+    await q("DELETE FROM users WHERE id = ?", m.id);
+    const { appRouter } = await import("../router");
+    const anon = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user: null, sessionId: null, remoteAddress: "192.0.2.11" });
+    await expect(anon.auth.invite({ token })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(anon.auth.acceptInvite({ token, password: "a link nobody stands behind" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await q("SELECT password_hash FROM users WHERE id = ?", pending.id)).toEqual([{ password_hash: null }]);
+  });
+
   it("a rename of an account promoted since it was read writes nothing", async () => {
     const [p] = await q<{ id: number }>("INSERT INTO users (username, display_name, role, created_at) VALUES ('raised', 'Raised', 'admin', 1) RETURNING id");
     // Read as the member it was; an admin now, beyond the manager.

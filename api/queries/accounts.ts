@@ -415,7 +415,8 @@ export async function inviteUser(token: string): Promise<{ inviteId: string; use
   const found = row.createdBy === null ? undefined : await userById(row.createdBy);
   const maker = found ? await withAccess(found) : null;
   // Its maker must still be able to make it: on, managing accounts, holding what the account has.
-  if (maker && (maker.disabledAt || !can(maker, "manageUsers") || !within(maker, grantedOf(await withAccess(row.user))))) return null;
+  // A maker gone (erased: created_by set null) vouches for nothing.
+  if (!maker || (maker.disabledAt || !can(maker, "manageUsers") || !within(maker, grantedOf(await withAccess(row.user))))) return null;
   return { inviteId: id, user: row.user };
 }
 
