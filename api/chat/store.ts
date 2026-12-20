@@ -444,10 +444,12 @@ const unreadSql = (userId: number) => sql<number>`(
     AND m.kind = 'text' AND m.deleted_at IS NULL AND m.author_id IS DISTINCT FROM ${userId}
 )`;
 
-export type ThreadsQuery = { filter: ChatFilter; q?: string; before?: number; keep?: number[] };
+export type ThreadsQuery = { filter: ChatFilter; q?: string; before?: number; beforeId?: number; keep?: number[] };
 
 /**
- * The user's threads, pinned first then the latest; `before` (a lastMessageAt) pages on.
+ * The user's threads, pinned first then the latest; `before` and `beforeId` (the last unpinned
+ * thread of the page before: its lastMessageAt and id) page on through the unpinned ones (every
+ * pinned one is on the first page).
  * Archived ones only under "archived"; "resolved" shows resolved ones; "unread" those with news, and
  * those in `keep` (read while looked at there: opening a chat reads it, and it must not leave the
  * list from under the reader). `keep` only bends that filter: membership is asked as for any other.
@@ -459,7 +461,11 @@ export async function listThreads(userId: number, query: ThreadsQuery): Promise<
   else where.push(isNull(chatMembers.archivedAt));
   if (query.filter === "resolved") where.push(eq(chatThreads.state, "resolved"));
   if (query.filter === "unread") where.push(query.keep?.length ? sql`(${unread} > 0 OR ${inArray(chatThreads.id, query.keep)})` : sql`${unread} > 0`);
-  if (query.before !== undefined) where.push(lt(chatThreads.lastMessageAt, new Date(query.before)));
+  if (query.before !== undefined) {
+    const at = new Date(query.before);
+    where.push(eq(chatMembers.pinned, 0));
+    where.push(query.beforeId === undefined ? lt(chatThreads.lastMessageAt, at) : (or(lt(chatThreads.lastMessageAt, at), and(eq(chatThreads.lastMessageAt, at), lt(chatThreads.id, query.beforeId))) ?? sql`false`));
+  }
   const text = query.q?.trim();
   if (text) {
     const like = `%${escapeLike(text)}%`;
@@ -472,7 +478,7 @@ export async function listThreads(userId: number, query: ThreadsQuery): Promise<
     .from(chatMembers)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMembers.threadId))
     .where(and(...where))
-    .orderBy(query.before === undefined ? desc(chatMembers.pinned) : sql`1`, desc(chatThreads.lastMessageAt), desc(chatThreads.id))
+    .orderBy(desc(chatMembers.pinned), desc(chatThreads.lastMessageAt), desc(chatThreads.id))
     .limit(CHAT_THREADS_PAGE + 1);
   const page = rows.slice(0, CHAT_THREADS_PAGE);
   return { threads: await threadViews(userId, page), more: rows.length > CHAT_THREADS_PAGE };

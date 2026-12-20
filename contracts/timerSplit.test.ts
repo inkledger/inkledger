@@ -7,6 +7,7 @@ const min = (seconds: number) => seconds / 60;
 const A = "1:A-1";
 const B = "1:B-1";
 const C = "1:C-1";
+const FULL = 10000;
 
 describe("stretchesOf", () => {
   it("a timer alone: all of it alone, nothing to share", () => {
@@ -82,6 +83,13 @@ describe("splitOf", () => {
     const split = splitOf(B, stretchesOf(B, together, []), { [groupKey([A])]: 5000 }, 70 * 60);
     // A's default (all of it) leaves no room: B's half slides back to fit the stretch's end.
     expect(split.pieces).toEqual([{ start: at(10, 40), seconds: 50 * 60 }]);
+  });
+
+  it("a share the other logged mid-run counts on the part it covers", () => {
+    // A runs 9-11 unlogged; B ran 9-10 (logged, with its share) and 10-11 (not yet).
+    const runs = [run(A, at(9), at(11)), run(B, at(9), at(10), true), run(B, at(10), at(11))];
+    const shares: SplitShare[] = [{ timer: B, start: at(9), end: at(10), bp: FULL }];
+    expect(splitOf(A, stretchesOf(A, runs, shares), {}, 2 * 3600).overBp).toBe(2 * FULL);
   });
 
   it("over 100 % together is told, not refused", () => {

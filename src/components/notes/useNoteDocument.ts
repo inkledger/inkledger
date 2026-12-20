@@ -69,6 +69,8 @@ export function useNoteDocument(options: Options) {
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<NoteDocument | null>(null);
   const conflictRef = useRef<NoteDocument | null>(null);
+  /** The revision the editor's text was based on when the conflict began (the confirmed copy moves to the server's). */
+  const conflictBase = useRef(0);
   const [recovery, setRecovery] = useState<NoteDraft | null>(null);
   const [storageUnavailable, setStorageUnavailable] = useState(
     () => !storageProbe()
@@ -185,6 +187,7 @@ export function useNoteDocument(options: Options) {
       setTitleState(local.title);
       setBodyState(local.body);
       conflictRef.current = server;
+      conflictBase.current = local.baseContentRevision;
       setConflict(server);
       setStatus("conflict");
     } else if (
@@ -222,14 +225,20 @@ export function useNoteDocument(options: Options) {
   }, [currentId, dirty, status]);
 
   const persistDraft = useCallback(() => {
-    if (!userId || !loaded || !dirty) return true;
+    // The refs, not the render's dirty: a cleanup right after a save holds the closure from before it.
+    const unsaved = confirmedRef.current
+      ? latest.current.title !== confirmedRef.current.title || latest.current.body !== confirmedRef.current.body
+      : meaningful(latest.current.title, latest.current.body);
+    if (!userId || !loaded || !dirty || !unsaved) return true;
     const draft: NoteDraft = {
       version: 1,
       userId,
       noteId: currentIdRef.current,
       draftId: activeDraftId.current,
       tabId: noteTabId(),
-      baseContentRevision: baseRevision.current,
+      // In a conflict the confirmed copy is the server's: the draft keeps the base it was edited on,
+      // so a reload shows the conflict again instead of offering it as a plain recovery.
+      baseContentRevision: conflictRef.current ? conflictBase.current : baseRevision.current,
       title: latest.current.title,
       body: latest.current.body,
       parentId: optionsRef.current.parentId,
@@ -309,6 +318,7 @@ export function useNoteDocument(options: Options) {
               });
               if (runGeneration !== generation.current) break;
               if (result.status === "conflict") {
+                if (!conflictRef.current) conflictBase.current = baseRevision.current;
                 conflictRef.current = result.current;
                 setConflict(result.current);
                 setConfirmedNote(result.current);
@@ -426,6 +436,7 @@ export function useNoteDocument(options: Options) {
         latest.current.title !== confirmedRef.current?.title ||
         latest.current.body !== confirmedRef.current?.body;
       if (isDirty) {
+        if (!conflictRef.current) conflictBase.current = baseRevision.current;
         conflictRef.current = note;
         setConflict(note);
         setStatus("conflict");
@@ -588,6 +599,7 @@ export function useNoteDocument(options: Options) {
       latest.current.body === note.body,
     getConflict: () => conflictRef.current,
     reportConflict: (current: NoteDocument) => {
+      if (!conflictRef.current) conflictBase.current = baseRevision.current;
       conflictRef.current = current;
       setConflict(current);
       setConfirmedNote(current);

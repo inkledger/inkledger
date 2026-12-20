@@ -1,13 +1,23 @@
 import { toastError } from "@/lib/errorText";
 import { useState } from "react";
-import { History, Trash2, X } from "lucide-react";
+import { History, Search, Trash2 } from "lucide-react";
 import { Bookmark } from "@/components/app/icons";
 import { toast } from "sonner";
 import { formatQuery, parseQuery } from "@contracts/query";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { t, useLocale } from "@/i18n";
 
@@ -46,24 +56,25 @@ export function QueryMenu({ value, onPick }: { value: string; onPick: (query: st
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-72">
           {saved.length > 0 && <DropdownMenuLabel>{t("views.issues.queries.savedHeading")}</DropdownMenuLabel>}
+          {/* Each saved query a submenu: use it or delete it, both items the keyboard reaches. */}
           {saved.map(s => (
-            <DropdownMenuItem key={s.id} onSelect={() => onPick(shown(s.query, lang))} className="gap-2">
-              <Bookmark className="h-4 w-4" />
-              <span className="font-medium">{s.name}</span>
-              <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{shown(s.query, lang)}</span>
-              <button
-                type="button"
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                aria-label={t("views.issues.queries.delete", { name: s.name })}
-                onClick={e => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  remove.mutate({ id: s.id });
-                }}
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </DropdownMenuItem>
+            <DropdownMenuSub key={s.id}>
+              <DropdownMenuSubTrigger className="gap-2">
+                <Bookmark className="h-4 w-4" />
+                <span className="font-medium">{s.name}</span>
+                <span className="min-w-0 flex-1 truncate text-caption text-muted-foreground">{shown(s.query, lang)}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <DropdownMenuItem onSelect={() => onPick(shown(s.query, lang))}>
+                  <Search className="h-4 w-4" />
+                  {t("views.issues.queries.use")}
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={() => remove.mutate({ id: s.id })} aria-label={t("views.issues.queries.delete", { name: s.name })}>
+                  <Trash2 className="h-4 w-4" />
+                  {t("views.issues.queries.deleteShort")}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
           ))}
           {saved.length > 0 && recent.length > 0 && <DropdownMenuSeparator />}
           {recent.length > 0 && <DropdownMenuLabel>{t("views.issues.queries.recentHeading")}</DropdownMenuLabel>}

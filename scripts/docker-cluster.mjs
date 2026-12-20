@@ -64,6 +64,16 @@ export async function main(cfg) {
   const compose = (...argv) => ["compose", "-p", project, "-f", cfg.compose, "--profile", "blue", "--profile", "green", "--profile", "canary", "--profile", "ai", ...argv];
   const up = (...services) => run("docker", compose("up", "-d", "--no-deps", "--no-build", "--force-recreate", ...services));
   const stop = (...services) => run("docker", compose("stop", ...services));
+  /** Started, or said why not: a service compose can't start is an unhealthy one (rolled back, never left half-done). */
+  const started = (service) => {
+    try {
+      up(service);
+      return true;
+    } catch (e) {
+      console.error(`✗ ${service} did not start: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
+  };
   const containersOf = (service) => out("docker", compose("ps", "-q", service)).split("\n").filter(Boolean);
   const imageId = (ref) => out("docker", ["image", "inspect", "-f", "{{.Id}}", ref]);
   const labelOf = (ref, label) => out("docker", ["image", "inspect", "-f", `{{index .Config.Labels "${label}"}}`, ref]).replace(/^<no value>$/, "");
@@ -510,17 +520,14 @@ export async function main(cfg) {
     // The new colour no longer routed (or never was), then the worker back on :prev.
     stop(webService(free));
     stop(WORKER);
-    up(WORKER);
-    const back = await healthy(WORKER);
+    const back = started(WORKER) ? await healthy(WORKER) : null;
     fail(back === null ? "✗ The previous worker is not healthy either: see its logs." : `✓ Rolled back to ${IMAGE}:prev`);
   };
   // The old worker stops before the new one starts: never two schedulers at once (background jobs
   // pause until it is healthy, a run's callback in flight is cut).
   stop(WORKER);
-  up(WORKER);
-  if ((await healthy(WORKER)) === null) return backToPrevious("The new worker is not healthy", false);
-  up(webService(free));
-  if ((await healthy(webService(free))) === null) return backToPrevious(`${free} is not healthy`, false);
+  if (!started(WORKER) || (await healthy(WORKER)) === null) return backToPrevious("The new worker is not healthy", false);
+  if (!started(webService(free)) || (await healthy(webService(free))) === null) return backToPrevious(`${free} is not healthy`, false);
   copyAssets(active ? previous || null : null, `${IMAGE}:latest`);
   routeTo(free);
   if (active) stop(webService(active));

@@ -141,6 +141,15 @@ describe("sync engine, through the provider contract", () => {
     expect(await run()).toMatchObject({ ran: true, result: { missing: 0 } });
   });
 
+  it("a full pass leaves alone what was done long ago and not listed (trackers list done ones only for a while)", async () => {
+    const { fake, run } = await setup();
+    await run({ full: true });
+    await q("UPDATE issues SET jira_updated_at = ? WHERE connection_id = ? AND key = 'OPS-4'", Date.now() - 40 * 86_400_000, connId);
+    fake.outside.vanish("OPS-4");
+    expect(await run({ full: true })).toMatchObject({ ran: true, result: { missing: 0 } });
+    expect((await catalog()).find((r) => r.key === "OPS-4")).toMatchObject({ status_category: "Done", gone_reason: null });
+  });
+
   describe("the stream's state", () => {
     it("one process at a time: a live lease is respected, an expired one taken over", async () => {
       const { run } = await setup();

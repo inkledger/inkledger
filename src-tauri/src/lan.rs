@@ -365,12 +365,31 @@ const HEAD_MAX: usize = 64 * 1024;
 /// Connections at once: anyone on the Wi-Fi reaches this port, and the app's own window lives in this process.
 const PROXY_CONNECTIONS: usize = 256;
 
+/// Pages of the welcome port at once (each a few KB, read in 5 s at most).
+const WELCOME_CONNECTIONS: usize = 32;
+/// The pause after a failed accept (out of file descriptors, say): a retry at once would spin a core.
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// The next connection; a failed accept is retried after ACCEPT_RETRY.
+async fn accept_next<T, F, Fut>(mut accept: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(v) => return v,
+            Err(_) => tokio::time::sleep(ACCEPT_RETRY).await,
+        }
+    }
+}
+
 /// TLS in, plain HTTP to the server: the real Host header, and the phone's address in
 /// X-Forwarded-For as this proxy saw it (the server's limits count it with TRUST_PROXY).
 async fn serve_proxy(listener: TcpListener, tls: tokio_rustls::TlsAcceptor, upstream: SocketAddr) {
     let slots = Arc::new(tokio::sync::Semaphore::new(PROXY_CONNECTIONS));
     loop {
-        let Ok((socket, peer)) = listener.accept().await else { continue };
+        let (socket, peer) = accept_next(|| listener.accept()).await;
         let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
         let tls = tls.clone();
         tauri::async_runtime::spawn(async move {
@@ -416,10 +435,13 @@ struct Welcome {
 }
 
 async fn serve_welcome(listener: TcpListener, page: Arc<Welcome>) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(WELCOME_CONNECTIONS));
     loop {
-        let Ok((mut socket, _)) = listener.accept().await else { continue };
+        let (mut socket, _) = accept_next(|| listener.accept()).await;
+        let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
         let page = page.clone();
         tauri::async_runtime::spawn(async move {
+            let _permit = permit;
             let mut buf = vec![0u8; 4096];
             let Ok(n) = tokio::time::timeout(std::time::Duration::from_secs(5), socket.read(&mut buf)).await else {
                 return;
@@ -520,6 +542,26 @@ pub fn lan_stop(app: AppHandle, state: State<LanState>) -> LanStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failing_accept_waits_before_trying_again() {
+        let calls = std::cell::Cell::new(0u32);
+        let started = std::time::Instant::now();
+        let got = accept_next(|| {
+            calls.set(calls.get() + 1);
+            let n = calls.get();
+            async move {
+                if n <= 3 {
+                    Err(std::io::Error::other("EMFILE"))
+                } else {
+                    Ok(n)
+                }
+            }
+        })
+        .await;
+        assert_eq!(got, 4);
+        assert!(started.elapsed() >= ACCEPT_RETRY * 3);
+    }
 
     #[test]
     fn the_proxy_says_the_phone_address_and_https_itself() {

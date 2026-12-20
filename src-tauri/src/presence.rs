@@ -178,6 +178,14 @@ impl Session {
         phase_at(self.last_event, now_ms / 1000)
     }
 
+    /// Measuring turned off: what was measured and not sent goes, and the next sample counts
+    /// nothing before it. The numbering goes on: the server keeps the seqs it took, and a new
+    /// stretch under an old seq would be taken as already had.
+    pub fn forget(&mut self) {
+        self.segments.clear();
+        self.last_tick = None;
+    }
+
     /// One sample at `now_ms`: the time since the last one (at most MAX_TICK_MS) goes to `bucket`
     /// (none: the time is not counted, as for the first sample).
     pub fn tick(&mut self, now_ms: u64, bucket: Option<Bucket>) {

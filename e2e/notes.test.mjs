@@ -778,3 +778,32 @@ test("a click on a folder acts on that folder only: a parent of the open note cl
     assert.equal(await tree.getByRole("treeitem", { name: "Codemotion, Folder" }).getAttribute("aria-expanded"), "false");
   });
 });
+
+test("a saved note leaves no local draft behind", () =>
+  withApp({}, async ({ page, base, db }) => {
+    await createNote(page, base, db, "Draft-free", "Saved once");
+    await page.getByRole("status").filter({ hasText: /^Saved/ }).first().waitFor();
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:v1:")).length), 0);
+    await page.goto(base + "/notes");
+    await page.getByText("No local drafts to recover.").waitFor();
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:v1:")).length), 0);
+  }));
+
+test("a note changed elsewhere is still a conflict after a reload", () =>
+  withApp({}, async ({ page, base, db }) => {
+    await page.route("**/api/events", route => route.abort());
+    const created = await createNote(page, base, db, "Two devices", "Initial");
+    await db.q(
+      "UPDATE markdown_notes SET body = 'Other device', content_revision = content_revision + 1 WHERE id = ?",
+      created.id
+    );
+    await page.getByLabel("Markdown source").fill("This device");
+    await page.getByText("This note changed elsewhere").waitFor();
+    await page.reload();
+    await page.getByText("This note changed elsewhere").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Recover draft" }).count(), 0);
+    assert.equal(
+      (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0].body,
+      "Other device"
+    );
+  }));

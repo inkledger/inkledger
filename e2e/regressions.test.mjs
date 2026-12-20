@@ -149,7 +149,9 @@ test("a board that follows a component shows my open issues with it; they move a
       await page.mouse.up();
       // Moved where the user drops it, and a colour of their choice: both kept after a reload.
       const colored = answered(page, "pinboard.update", body => body.includes('"color"'));
-      await card.getByRole("button", { name: "Tape 3" }).click();
+      await card.getByRole("button", { name: "Actions for the note DEMO-101" }).click();
+      await page.getByRole("menuitem", { name: "Tape colour" }).click();
+      await page.getByRole("menuitemradio", { name: "Tape 3" }).click();
       await Promise.all([moved, colored]);
       await atRest(page);
       const after = await card.boundingBox();
@@ -164,7 +166,10 @@ test("a board that follows a component shows my open issues with it; they move a
       await atRest(page);
       const reloaded = await board.getByRole("group", { name: /DEMO-101/ }).boundingBox();
       assert.ok(Math.abs(reloaded.x - after.x) < 4 && Math.abs(reloaded.y - after.y) < 4, "same place after a reload");
-      assert.equal(await board.getByRole("group", { name: /DEMO-101/ }).getByRole("button", { name: "Tape 3" }).getAttribute("aria-pressed"), "true");
+      await board.getByRole("group", { name: /DEMO-101/ }).getByRole("button", { name: "Actions for the note DEMO-101" }).click();
+      await page.getByRole("menuitem", { name: "Tape colour" }).click();
+      assert.equal(await page.getByRole("menuitemradio", { name: "Tape 3" }).getAttribute("aria-checked"), "true");
+      await page.keyboard.press("Escape");
       assert.equal(await board.getByRole("group", { name: /DEMO-102/ }).count(), 0);
     },
   ));

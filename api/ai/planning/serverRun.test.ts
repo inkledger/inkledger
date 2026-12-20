@@ -255,7 +255,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     }
   });
 
-  it("cancelled while the runner works: the runner is told to stop, the units given back", async () => {
+  it("cancelled while the runner works: the runner is told to stop, the run counted as all it held", async () => {
     const { drainPlanning } = await import("./worker");
     let started: () => void = () => undefined;
     const working = new Promise<void>((resolve) => (started = resolve));
@@ -273,7 +273,9 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     await user.c.aiPlanning.cancel({ id });
     await draining;
     expect(await runRow(id)).toMatchObject({ status: "cancelled", reserved_units: 0 });
-    expect(await orgUse()).toEqual(before);
+    // It may have spent that much before the stop: the organisation's caps count it (only a run never started is given back).
+    const { RUN_UNITS_HELD } = await import("./serverRun");
+    expect(await orgUse()).toEqual({ ...before, runs: before.runs + 1, input: before.input + RUN_UNITS_HELD });
   });
 
   it("Anthropic refusing the key: failed as such, what was used still counted", async () => {

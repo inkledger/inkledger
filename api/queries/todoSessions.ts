@@ -39,7 +39,7 @@ type IssueRef = { connectionId: number; issueKey: string };
  * timer (timers run side by side: pausing one never ends another's TODO). A
  * stretch whose TODO is gone, or names no issue, goes with any of them.
  */
-async function linkedTo(db: Db | Tx, userId: number, issue: IssueRef) {
+export async function linkedTo(db: Db | Tx, userId: number, issue: IssueRef) {
   const open = await openSession(db, userId);
   if (!open || open.linked !== 1) return undefined;
   if (open.todoId === null) return open;

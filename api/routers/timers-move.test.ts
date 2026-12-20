@@ -104,4 +104,14 @@ describe("moving the timer to another issue", () => {
     await me.timers.move({ issueKey: "APP-3", toIssueKey: "APP-1" });
     expect((await rows()).map((r) => [r.issue_key, r.state])).toEqual([["APP-1", "paused"]]);
   });
+
+  it("moving another timer leaves the TODO worked on where it is", async () => {
+    await q("DELETE FROM timers");
+    await me.timers.start({ issueKey: "APP-9" });
+    await me.timers.pause({ issueKey: "APP-9" });
+    const todo = await me.todos.add({ text: "on its comment", issueKey: "APP-1", connectionId: jira, commentId: "c1" });
+    await me.todos.startWork({ id: todo.id });
+    await me.timers.move({ issueKey: "APP-9", toIssueKey: "APP-10" });
+    expect(await q("SELECT issue_key, comment_id FROM todos WHERE id = ?", todo.id)).toEqual([{ issue_key: "APP-1", comment_id: "c1" }]);
+  });
 });

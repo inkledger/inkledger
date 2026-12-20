@@ -240,14 +240,30 @@ export async function syncIssues(b: BoundTracker, t: Target, opts: { since: Chec
  * user's. Each is asked for: still there (refreshed), or missing, which is
  * only a doubt: kept, marked, never treated as deleted.
  */
+/**
+ * A done issue unchanged for this long is not asked about one by one: trackers that list done
+ * ones only for a window (Asana, ClickUp, Planner: 30 days) would have it asked every full pass,
+ * every hour, for ever. It stays in the catalogue as it was.
+ */
+const RECONCILE_DONE_DAYS = 30;
+
 async function reconcile(b: BoundTracker, t: Target, seen: Set<string>, meta: CallMeta, budget: Budget): Promise<number> {
+  const doneBefore = Date.now() - RECONCILE_DONE_DAYS * 86_400_000;
   // The ones seen left out here, not in the statement: a pass may see more than its 65,535 parameters.
   const rest = (
     await getDb()
       .select({ remoteId: issues.remoteId, key: issues.key, container: issues.projectKey })
       .from(issues)
       // Followed one by one (not the user's): the follow pass asks for those, a reconciliation never marks them.
-      .where(and(eq(issues.userId, t.userId), eq(issues.connectionId, t.connectionId), isNull(issues.goneAt), eq(issues.followed, 0)))
+      .where(
+        and(
+          eq(issues.userId, t.userId),
+          eq(issues.connectionId, t.connectionId),
+          isNull(issues.goneAt),
+          eq(issues.followed, 0),
+          sql`NOT (${issues.statusCategory} = 'Done' AND ${issues.remoteUpdatedAt} IS NOT NULL AND ${issues.remoteUpdatedAt} < ${doneBefore})`,
+        ),
+      )
   ).filter((r) => !seen.has(r.remoteId));
   // Missing marks go together after the loop (before any refresh that would write one of them).
   let missing = 0;

@@ -25,7 +25,7 @@ import { recordSystem } from "../lib/audit";
 
 export type StreamRun<R> =
   | { ran: true; result: R }
-  /** busy: another process holds the stream; waiting: a rate limit or backoff (background passes only) */
+  /** busy: another pass (of this process or another) holds the stream; waiting: a rate limit or backoff (background passes only) */
   | { ran: false; reason: "busy" | "waiting"; until: Date };
 
 /**
@@ -33,11 +33,30 @@ export type StreamRun<R> =
  * wait; one the user asked for goes anyway (it may fail the same way, and
  * says so).
  */
+/** Streams a pass of this process holds: the lease is the process's, so it can't keep two passes apart here. */
+const running = new Set<string>();
+
 export async function withStream<R>(
   conn: Pick<Connection, "id"> & Partial<Pick<Connection, "type">>,
   stream: Stream,
   opts: { full: boolean; background: boolean },
   /** `full`: what the pass ran, when it decides (a first sync is always full). */
+  pass: (checkpoint: Checkpoint | null) => Promise<{ result: R; checkpoint?: Checkpoint | null; full?: boolean }>,
+): Promise<StreamRun<R>> {
+  const key = `${conn.id}:${stream}`;
+  if (running.has(key)) return { ran: false, reason: "busy", until: new Date() };
+  running.add(key);
+  try {
+    return await leased(conn, stream, opts, pass);
+  } finally {
+    running.delete(key);
+  }
+}
+
+async function leased<R>(
+  conn: Pick<Connection, "id"> & Partial<Pick<Connection, "type">>,
+  stream: Stream,
+  opts: { full: boolean; background: boolean },
   pass: (checkpoint: Checkpoint | null) => Promise<{ result: R; checkpoint?: Checkpoint | null; full?: boolean }>,
 ): Promise<StreamRun<R>> {
   let got = await acquire(conn.id, stream);

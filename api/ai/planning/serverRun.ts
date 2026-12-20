@@ -224,6 +224,9 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
   watching.unref?.();
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(RUNNER_TIMEOUT_MS + 60_000), ...(c.signal ? [c.signal] : [])]);
   let used: AiUsage | null = null;
+  // The runner took the job (it told how far it got): a run timed out or cancelled from here on
+  // counts against the organisation's caps as all it held, as it may have spent that much.
+  let started = false;
   // The run's databases open to it from here to its end, with a token of its own.
   const access = sources.length ? openRunData(run, sources) : null;
   const callback = (env.aiRunnerCallbackUrl ?? `http://127.0.0.1:${env.port}`).replace(/\/+$/, "") + runDataPath(run.id);
@@ -232,7 +235,10 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     let outcome: Extract<RunnerEvent, { type: "done" | "failed" }>;
     try {
       // Its phase and turns as they come, for the issue's viewers (a step lost to a failing call is no loss).
-      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
+      const onProgress = (e: { phase: "fetch" | "agent"; turns: number }) => {
+        started = true;
+        return noteProgress(run, { phase: e.phase, steps: e.turns, last: null }).catch(() => undefined);
+      };
       outcome = await runner.run(sent, { signal, onProgress });
       noteRunner(true);
     } catch (e) {
@@ -314,6 +320,6 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     clearInterval(watching);
     closeRunData(run.id);
     untrack();
-    if (org) await releaseReservation(run.id, used, run.generation);
+    if (org) await releaseReservation(run.id, used ?? (started ? { inputUnits: RUN_UNITS_HELD, outputUnits: 0 } : null), run.generation);
   }
 }

@@ -72,6 +72,16 @@ describe("Settings → Connections", () => {
     expect([e.action, e.target_id, JSON.parse(e.after)]).toEqual(["connections.rename", String(c.id), { label: "Client B (old)" }]);
   });
 
+  it("reconnecting or adding the same Jira again keeps its settings", async () => {
+    const [c] = await caller.connections.list();
+    await caller.connections.setOption({ id: c.id, key: "mine", value: "involved" });
+    const mine = async () => (JSON.parse((await q<{ options: string }>("SELECT options FROM connections WHERE id = ?", c.id))[0].options) as Record<string, unknown>).mine;
+    await caller.connections.reconnectJira({ id: c.id, ...login, secret: "again" });
+    expect(await mine()).toBe("involved");
+    await caller.connections.addJira({ ...login, label: "" });
+    expect(await mine()).toBe("involved");
+  });
+
   it("reconnecting takes the same account's new credentials, never another account's", async () => {
     const [c] = await caller.connections.list();
     expect((await caller.connections.reconnectJira({ id: c.id, ...login, secret: "new" })).status).toBe("ok");

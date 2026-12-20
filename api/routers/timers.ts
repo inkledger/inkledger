@@ -18,7 +18,7 @@ import { deviceLabel } from "@contracts/device";
 import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
-import { endLinkedSessionOf, endSession, openSession, trimSession } from "../queries/todoSessions";
+import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
 import { closeRun, consumeRuns, discardRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
 import { groupKey, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
@@ -870,8 +870,8 @@ export const timersRouter = createRouter({
         asked.forEach(decided);
         const moved = asked.some(Boolean) && !running ? await rowOf(tx, ctx.user.id, to.id, input.toIssueKey) : undefined;
         if (moved) decided(await askTimerLogIn(tx, moved, by));
-        // The TODO worked on with it: tied to the new issue now (its comment or note stays on the old one).
-        const working = await openSession(tx, ctx.user.id);
+        // The TODO worked on with it (not another timer's): tied to the new issue now (its comment or note stays on the old one).
+        const working = await linkedTo(tx, ctx.user.id, { connectionId: from.id, issueKey: input.issueKey });
         if (working?.linked === 1 && working.todoId !== null) {
           await tx
             .update(todos)

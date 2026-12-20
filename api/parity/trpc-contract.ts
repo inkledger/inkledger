@@ -129,7 +129,7 @@ export interface FrozenIn {
   "chat.send": { body: string; clientNonce: string; fileIds?: number[] | undefined; refs?: ({ answerTo?: string | undefined; id: string; issueKey: string; kind: "work"; number: number; questions: { id: string; state: "answered" | "closedByResolution" | "open"; text: string }[]; topic: string } | { author: string; commentId: string; created: string; excerpt: string; key: string; kind: "comment" } | { category: string; key: string; kind: "issue"; status: string; title: string } | { comment: string; date: string; key: string; kind: "worklog"; seconds: number })[] | undefined; replyToId?: number | undefined; threadId: number };
   "chat.setState": { state: "open" | "resolved"; threadId: number };
   "chat.thread": { threadId: number };
-  "chat.threads": { before?: number | undefined; filter?: "all" | "archived" | "resolved" | "unread" | undefined; keep?: number[] | undefined; q?: string | undefined };
+  "chat.threads": { before?: number | undefined; beforeId?: number | undefined; filter?: "all" | "archived" | "resolved" | "unread" | undefined; keep?: number[] | undefined; q?: string | undefined };
   "chat.typing": { threadId: number };
   "chat.unreadCount": void;
   "chat.workCard": { messageId: number };

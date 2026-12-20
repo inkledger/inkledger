@@ -332,6 +332,8 @@ export const views = {
       savedHeading: "Saved",
       recentHeading: "Recent",
       clearRecent: "Clear recent",
+      use: "Search with it",
+      deleteShort: "Delete",
       save: "Save search",
       name: "Name of the search",
       namePlaceholder: "e.g. My open bugs",

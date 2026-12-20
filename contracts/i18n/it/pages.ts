@@ -1641,6 +1641,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
     search: "Cerca nelle chat",
     searchPlaceholder: "Issue, persona o parole",
     searchMessages: "Messaggi con “{q}”",
+    loadMore: "Mostra chat più vecchie",
     noResults: "Nessun messaggio contiene queste parole.",
     empty: {
       unread: "Nessuna chat da leggere",

@@ -10,6 +10,7 @@ import { ProjectAvatar } from "@/components/app/ProjectAvatar";
 import { Chip } from "@/components/app/Chip";
 import { SectionLabel } from "@/components/app/PageHeader";
 import { surface } from "@/components/app/surface";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useAuth } from "@/hooks/useAuth";
@@ -95,7 +96,26 @@ export function ChatInbox() {
   const threads = trpc.chat.threads.useQuery({ filter: view.filter, q: view.q || undefined, keep: keep.length > 0 ? keep : undefined }, { placeholderData: (prev) => prev, refetchInterval: poll });
   const found = trpc.chat.search.useQuery({ q: view.q }, { enabled: view.q.trim().length >= CHAT_SEARCH_MIN });
   const unread = trpc.chat.unreadCount.useQuery(undefined, { refetchInterval: poll });
-  const list = threads.data?.threads ?? [];
+  // Older pages asked for with "Show older chats": kept until the filter or the search changes.
+  const pagesKey = `${view.filter}|${view.q}`;
+  const [older, setOlder] = useState<{ key: string; threads: ChatThreadView[]; more: boolean }>({ key: pagesKey, threads: [], more: false });
+  const olderNow = older.key === pagesKey ? older : { key: pagesKey, threads: [], more: false };
+  const first = threads.data?.threads ?? [];
+  const list = [...first, ...olderNow.threads.filter((th) => !first.some((f) => f.id === th.id))];
+  const more = olderNow.threads.length > 0 ? olderNow.more : (threads.data?.more ?? false);
+  const utils = trpc.useUtils();
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadOlder = async () => {
+    const last = list.filter((th) => !th.pinned).at(-1);
+    if (!last) return;
+    setLoadingOlder(true);
+    try {
+      const page = await utils.client.chat.threads.query({ filter: view.filter, q: view.q || undefined, before: last.lastMessageAt, beforeId: last.id });
+      setOlder({ key: pagesKey, threads: [...olderNow.threads, ...page.threads], more: page.more });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
   const keys = list.map((th) => String(th.id));
   const selected = view.thread && (list.some((th) => th.id === view.thread) || view.detail) ? view.thread : null;
 
@@ -286,7 +306,13 @@ export function ChatInbox() {
                     </ul>
                   </section>
                 )}
-                {threads.data?.more && <p className="mt-2 text-center text-caption text-muted-foreground">…</p>}
+                {more && (
+                  <div className="mt-2 flex justify-center">
+                    <Button variant="ghost" size="sm" onClick={() => void loadOlder()} disabled={loadingOlder}>
+                      {t("pages.chat.loadMore")}
+                    </Button>
+                  </div>
+                )}
               </>
             )}
           </div>
