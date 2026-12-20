@@ -83,6 +83,8 @@ const NOT_OWNED: Record<string, string> = {
 
 /** Procedures (or a field of one) not covered here, with why. */
 const SKIPS: Record<string, string> = {
+  "chat.threads beforeId": "a page cursor (the last chat of the page before): the list is filtered by the caller's own membership whatever it says",
+  "ideas.removeUnusedFiles ids": "deletes only the caller's own pictures (user_id in the statement): another's id removes nothing (api/ideaFiles.test.ts, other people's files)",
   "chat.open userIds": "people asked into a chat: teammates only, each checked against the tracker with their own connection (api/chat/chat.test.ts)",
   "chat.send refs[].key": "a card's issue key is a snapshot its writer chose to show, drawn as text: it opens nothing of anyone's",
   "chat.send refs[].id": "a work card in a member's own message is refused (chatSendRefs): only the server writes one (api/chat/workForward.test.ts)",

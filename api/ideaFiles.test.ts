@@ -76,6 +76,10 @@ describe("idea pictures", () => {
       other, theirIdea, Buffer.from([1])
     );
     expect((await app.request(`/api/ideas/files/${theirFile}`, { headers: { cookie } })).status).toBe(404);
+    // Not in my unused list, and never deleted from it (their picture is unused in their idea too).
+    expect((await caller.ideas.unusedFiles()).map((f) => f.id)).not.toContain(theirFile);
+    expect((await caller.ideas.removeUnusedFiles({ ids: [theirFile] })).removed).toBe(0);
+    expect(await q("SELECT id FROM idea_files WHERE id = ?", theirFile)).toHaveLength(1);
     expect(userId).toBeGreaterThan(0);
   });
 
