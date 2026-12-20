@@ -417,17 +417,24 @@ fn clean(p: &Path) -> PathBuf {
 fn rel_to(p: &Path, base: &Path) -> Option<String> {
     let norm = |x: &Path| x.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string();
     let (p, base) = (norm(p), norm(base));
-    let (pl, bl) = (p.to_lowercase(), base.to_lowercase());
-    if pl == bl {
-        return Some(String::new());
-    }
-    let prefix = format!("{bl}/");
-    pl.starts_with(&prefix).then(|| p[prefix.len()..].to_string())
+    // Folder by folder: lowercasing can change a name's length in bytes (İ, ẞ, K), so never slice by it.
+    let (ps, bs): (Vec<&str>, Vec<&str>) = (p.split('/').collect(), base.split('/').collect());
+    let inside = ps.len() >= bs.len() && ps.iter().zip(&bs).all(|(a, b)| a.to_lowercase() == b.to_lowercase());
+    inside.then(|| ps[bs.len()..].join("/"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rel_to_compares_folder_by_folder() {
+        assert_eq!(rel_to(Path::new("/r/İx/secrets/a"), Path::new("/r/İx")), Some("secrets/a".into()));
+        assert_eq!(rel_to(Path::new("/r/İ/öa"), Path::new("/r/İ")), Some("öa".into()));
+        assert_eq!(rel_to(Path::new("/R/Repo/src"), Path::new("/r/repo")), Some("src".into()));
+        assert_eq!(rel_to(Path::new("/r/repo"), Path::new("/r/repo/")), Some(String::new()));
+        assert_eq!(rel_to(Path::new("/r/repository"), Path::new("/r/repo")), None);
+    }
 
     fn observer(deny: &[&str]) -> Observer {
         let deny: Vec<String> = deny.iter().map(|s| s.to_string()).collect();
