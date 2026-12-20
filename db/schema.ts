@@ -708,6 +708,7 @@ export const plannedEntries = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_planned_entries_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_planned_entries_user_interval").on(t.userId, t.startsAt, t.endsAt),
     index("idx_planned_entries_issue").on(t.userId, t.connectionId, t.issueKey),
     uniqueIndex("uq_planned_entries_converted_worklog").on(t.convertedWorklogId),
@@ -903,7 +904,7 @@ export const timers = pgTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (t) => [uniqueIndex("uq_timers_connection_issue").on(t.userId, t.connectionId, t.issueKey)],
+  (t) => [uniqueIndex("uq_timers_connection_issue").on(t.userId, t.connectionId, t.issueKey), index("idx_timers_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`)],
 );
 
 /**
@@ -1088,6 +1089,7 @@ export const outbox = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_outbox_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_outbox_user").on(t.userId),
     index("idx_outbox_connection_kind").on(t.connectionId, t.kind),
     // A worklog's queued operations (held sink deletes, pending changes), and the
@@ -1190,7 +1192,7 @@ export const issueNotes = pgTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (t) => [index("idx_issue_notes_user_issue").on(t.userId, t.issueKey)],
+  (t) => [index("idx_issue_notes_user_issue").on(t.userId, t.issueKey), index("idx_issue_notes_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`)],
 );
 
 export type IssueNote = typeof issueNotes.$inferSelect;
@@ -1233,6 +1235,7 @@ export const markdownNotes = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_markdown_notes_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     uniqueIndex("uq_markdown_notes_id_user").on(t.id, t.userId),
     foreignKey({ columns: [t.parentId, t.userId], foreignColumns: [t.id, t.userId], name: "markdown_notes_parent_user_fk" }),
     index("idx_markdown_notes_active_tree").on(t.userId, t.parentId, t.position, t.id).where(sql`${t.deletedAt} IS NULL`),
@@ -1395,6 +1398,7 @@ export const mailLinks = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_mail_links_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     foreignKey({ columns: [t.noteId, t.userId], foreignColumns: [markdownNotes.id, markdownNotes.userId], name: "mail_links_note_user_fk" }).onDelete("cascade"),
     uniqueIndex("uq_mail_links_issue").on(t.mailId, t.connectionId, t.issueKey).where(sql`${t.issueKey} IS NOT NULL`),
     uniqueIndex("uq_mail_links_note").on(t.mailId, t.noteId).where(sql`${t.noteId} IS NOT NULL`),
@@ -1675,6 +1679,7 @@ export const pinboardNotes = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_pinboard_notes_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_pinboard_user").on(t.userId),
     index("idx_pinboard_board").on(t.boardId),
     // A private note hangs at most once on a board.
@@ -1738,6 +1743,7 @@ export const todos = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_todos_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_todos_user_open").on(t.userId, t.doneAt, t.dueOn),
     index("idx_todos_user_issue").on(t.userId, t.issueKey),
     uniqueIndex("uq_todos_user_source").on(t.userId, t.source).where(sql`${t.source} IS NOT NULL`),
@@ -1871,6 +1877,7 @@ export const notifications = pgTable(
     readAt: ms("read_at"),
   },
   (t) => [
+    index("idx_notifications_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     uniqueIndex("uq_notifications_user_dedupe").on(t.userId, t.dedupe),
     index("idx_notifications_user_dismissed").on(t.userId, t.dismissedAt),
   ],
@@ -2395,6 +2402,8 @@ export const ideas = pgTable(
       .$defaultFn(() => new Date()),
   },
   (t) => [
+    index("idx_ideas_source_item").on(t.sourceItemId).where(sql`${t.sourceItemId} IS NOT NULL`),
+    index("idx_ideas_promoted_item").on(t.promotedItemId).where(sql`${t.promotedItemId} IS NOT NULL`),
     index("idx_ideas_user_state").on(t.userId, t.state, t.position),
     uniqueIndex("uq_ideas_open_source")
       .on(t.userId, t.sourceConnectionId, t.sourceIssueKey)

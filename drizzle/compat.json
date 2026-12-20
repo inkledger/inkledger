@@ -1,4 +1,9 @@
 {
   "version": 1,
-  "overrides": {}
+  "overrides": {
+    "0085_item_indexes_key_follow": {
+      "allow": "index-on-existing-table",
+      "reason": "Eleven partial indexes on item_id: the issue cleanup cascade and key renames scan whole tables without them; small tables, a short write lock."
+    }
+  }
 }

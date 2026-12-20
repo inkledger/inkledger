@@ -177,6 +177,8 @@ describe("verdicts per migration", () => {
     expect(manifestProblems({ version: 1, overrides: { "0090_x": { compat: "breaking" } } }, tags)).not.toEqual([]);
     expect(manifestProblems({ version: 1, overrides: { "0091_y": { compat: "breaking", reason: "r" } } }, tags)).not.toEqual([]);
     expect(manifestProblems({ version: 2, overrides: {} }, tags)).not.toEqual([]);
-    expect(readManifest(folder, migrations.map((m) => m.tag))).toEqual(none);
+    // The shipped manifest: well formed, every entry for a migration of this build.
+    const shipped = readManifest(folder, migrations.map((m) => m.tag));
+    expect(manifestProblems(shipped, migrations.map((m) => m.tag))).toEqual([]);
   });
 });
