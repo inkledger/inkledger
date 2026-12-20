@@ -227,6 +227,31 @@ describe("a coding agent's timers", () => {
     expect(asked[0].n).toBe(1);
   });
 
+  it("a stop asked is never lost: it stays open past a day; put off with Later, it is asked again hours after", async () => {
+    await issue(ann.userId, ann.conn, "PRJ-8");
+    expect((await tracked("PRJ-8", S2)).status).toBe("started");
+    await ann.caller.work.savePlan({ issueKey: "PRJ-8", text: "# Plan\nFix it" });
+    await q("UPDATE issues SET category = 'done' WHERE user_id = ? AND key = 'PRJ-8'", ann.userId);
+    expect((await post("/work/resolution", key, { issueKey: "PRJ-8", commits: [{ hash: "abcdef2", repo: "web", date: "2026-12-15", subject: "fix" }] })).status).toBe(200);
+    await post("/timers/heartbeat", key, { sessions: [S2] });
+    const card = await stopAsked(ann.userId, "PRJ-8");
+    expect(card).toBeDefined();
+    // Back after two days: still there to answer.
+    const { endStaleAgentWrites } = await import("./writeRequests");
+    await endStaleAgentWrites(ann.userId, Date.now() + 48 * 3_600_000);
+    expect(await stopAsked(ann.userId, "PRJ-8")).toBe(card);
+    // Later: not asked again at once, asked again once its hours have passed.
+    const d = await decisionOf(ann.caller, card ?? "");
+    await ann.caller.decisions.dismiss({ id: card ?? "", revision: d.revision });
+    await post("/timers/heartbeat", key, { sessions: [S2] });
+    expect(await stopAsked(ann.userId, "PRJ-8")).toBeUndefined();
+    const { AUTO_STOP_LATER_MS } = await import("./timers");
+    await q("UPDATE decisions SET updated_at = ? WHERE id = ?", Date.now() - AUTO_STOP_LATER_MS - 60_000, card);
+    await post("/timers/heartbeat", key, { sessions: [S2] });
+    expect(await stopAsked(ann.userId, "PRJ-8")).toBeDefined();
+    expect((await timer("PRJ-8"))?.state).toBe("running");
+  });
+
   it("the user's Play on an issue an agent runs leaves it the agent's", async () => {
     await q("DELETE FROM timers WHERE user_id = ?", ann.userId);
     await q("DELETE FROM agent_tracking WHERE user_id = ?", ann.userId);

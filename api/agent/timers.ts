@@ -433,6 +433,9 @@ export async function workDone(userId: number, connectionId: number, issueKey: s
   return state === "resolved" && items.some((r) => r.kind === "resolution" && r.authorId === userId && commitsOf(r).length > 0 && r.updatedAt.getTime() >= since.getTime());
 }
 
+/** A stop card put off with "Later" comes back after this long, while the timer still runs. */
+export const AUTO_STOP_LATER_MS = 4 * 3_600_000;
+
 /**
  * Asks the user to stop the agent's timer on the issue when its work is done (workDone since the
  * earliest tracking of it): a card (agent-write "timer-stop", auto), once per tracking; approved,
@@ -454,7 +457,8 @@ export async function autoStop(userId: number, connectionId: number, issueKey: s
   }
   // Running, the agent's or the user's own followed by a session: the user is asked, never left
   // with a timer running unnoticed (their own, rejected, is let go: letGo).
-  // Asked once per tracking: a stop of it asked since (open or answered, by a session or by the server) is never asked again.
+  // Asked once per tracking: a stop of it asked since (open, or answered by a session or by the server) is
+  // not asked again; one put off with "Later" is asked again AUTO_STOP_LATER_MS after (still running, work done).
   const [asked] = await db
     .select({ id: decisions.id })
     .from(decisions)
@@ -466,6 +470,7 @@ export async function autoStop(userId: number, connectionId: number, issueKey: s
         sql`(${decisions.payload})::jsonb->>'issueKey' = ${issueKey}`,
         sql`(${decisions.payload})::jsonb->>'connectionId' = ${String(connectionId)}`,
         gte(decisions.createdAt, since),
+        sql`NOT (${decisions.state} = 'resolved' AND (${decisions.resolution})::jsonb->>'choice' = 'later' AND ${decisions.updatedAt} < ${Date.now() - AUTO_STOP_LATER_MS})`,
       ),
     )
     .limit(1);
