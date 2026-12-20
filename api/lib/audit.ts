@@ -385,18 +385,21 @@ export async function verifyAudit(pageSize = 1000): Promise<AuditVerifyResult> {
 /** What an erased account is called in the log from then on. */
 export const erasedLabel = (userId: number) => `erased-user-${userId}`;
 
-/** Strings equal to one of `names` replaced, at any depth. */
-function scrub(v: unknown, names: ReadonlySet<string>, pseudonym: string): unknown {
-  if (typeof v === "string") return names.has(v.trim().toLowerCase()) ? pseudonym : v;
-  if (Array.isArray(v)) return v.map((x) => scrub(x, names, pseudonym));
-  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x, names, pseudonym)]));
+/** The field a row names a person by when it is not theirs by id (username, or SCIM's userName). */
+const isHandleKey = (k: string) => k.toLowerCase() === "username";
+
+/** Strings equal to one of `names` replaced, at any depth; with `handlesOnly`, only under a username field. */
+function scrub(v: unknown, names: ReadonlySet<string>, pseudonym: string, handlesOnly: boolean, key = ""): unknown {
+  if (typeof v === "string") return (!handlesOnly || isHandleKey(key)) && names.has(v.trim().toLowerCase()) ? pseudonym : v;
+  if (Array.isArray(v)) return v.map((x) => scrub(x, names, pseudonym, handlesOnly, key));
+  if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x, names, pseudonym, handlesOnly, k)]));
   return v;
 }
 
-const scrubJson = (s: string | null, names: ReadonlySet<string>, pseudonym: string): string | null => {
+const scrubJson = (s: string | null, names: ReadonlySet<string>, pseudonym: string, handlesOnly: boolean): string | null => {
   if (!s || names.size === 0) return s;
   try {
-    return JSON.stringify(scrub(JSON.parse(s), names, pseudonym));
+    return JSON.stringify(scrub(JSON.parse(s), names, pseudonym, handlesOnly));
   } catch {
     return s;
   }
@@ -405,19 +408,25 @@ const scrubJson = (s: string | null, names: ReadonlySet<string>, pseudonym: stri
 /** LIKE's own characters taken literally. */
 const likeLiteral = (s: string) => s.replace(/[%_\\]/g, "\\$&");
 
+const nonEmpty = (names: readonly string[]) => names.map((n) => n.trim()).filter((n) => n.length > 0);
+
+/** A row by or about the account by id: it acted, it owns the target, or it is the target. */
+const isTheirs = (r: Pick<AuditEvent, "actorUserId" | "targetOwnerUserId" | "targetType" | "targetId">, userId: number) =>
+  r.actorUserId === userId || r.targetOwnerUserId === userId || (r.targetType === "user" && r.targetId === String(userId));
+
 /**
- * The rows by or about an account: it acted, it owns the target, it is the target, or one of
- * its names is a value in before/after (a team change names its member only so).
+ * The rows by or about an account: it acted, it owns the target, it is the target, or a
+ * username field in before/after holds one of its handles (a team change names its member
+ * only so). Handles are the unique ones (username, SCIM userName): a display name or an
+ * address is anyone's to pick, and a bare value may be a key or someone else's setting.
  */
-export function auditAbout(userId: number, names: readonly string[]): SQL {
-  const byName = names
-    .map((n) => n.trim())
-    .filter((n) => n.length > 0)
-    .flatMap((n) => {
-      const quoted = `%${likeLiteral(JSON.stringify(n))}%`;
-      return [sql`${auditEvents.before} ILIKE ${quoted}`, sql`${auditEvents.after} ILIKE ${quoted}`];
-    });
-  return or(eq(auditEvents.actorUserId, userId), eq(auditEvents.targetOwnerUserId, userId), and(eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))), ...byName) ?? sql`false`;
+export function auditAbout(userId: number, handles: readonly string[]): SQL {
+  const byHandle = nonEmpty(handles).flatMap((h) => {
+    // Written by JSON.stringify (no spaces); ILIKE takes userName and any case of the value.
+    const field = `%${likeLiteral(`"username":${JSON.stringify(h)}`)}%`;
+    return [sql`${auditEvents.before} ILIKE ${field}`, sql`${auditEvents.after} ILIKE ${field}`];
+  });
+  return or(eq(auditEvents.actorUserId, userId), eq(auditEvents.targetOwnerUserId, userId), and(eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))), ...byHandle) ?? sql`false`;
 }
 
 type AuditTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
@@ -425,35 +434,42 @@ type AuditTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]
 /**
  * An erased account's rows in the log pseudonymised, inside the erasure's transaction: the
  * ones it acted in lose its label (erased-user-<id>), client address and device hash; the
- * ones about it, and those, have its names in before/after replaced. Ids, actions, times and
- * the chain stay (the trigger lets nothing else through); each row is marked, so verify
- * still checks its link. Returns how many rows changed.
+ * ones by or about it by id have its names (`handles` and `names`) in before/after replaced,
+ * the ones naming it only by handle just that username field. Ids, actions, times and the
+ * chain stay (the trigger lets nothing else through); a row that changed is marked, so verify
+ * still checks its link and every other row keeps its hash check. Returns how many rows changed.
  */
-export async function pseudonymiseAudit(tx: AuditTx, userId: number, names: readonly string[], now = Date.now()): Promise<number> {
+export async function pseudonymiseAudit(tx: AuditTx, userId: number, person: { handles: readonly string[]; names: readonly string[] }, now = Date.now()): Promise<number> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
   await tx.execute(sql`SELECT set_config('inkledger.audit_pseudonymise', 'on', true)`);
   const pseudonym = erasedLabel(userId);
-  const known = new Set(names.map((n) => n.trim().toLowerCase()).filter((n) => n.length > 0));
-  const about = auditAbout(userId, names);
+  const lower = (ns: readonly string[]) => new Set(nonEmpty(ns).map((n) => n.toLowerCase()));
+  const handles = lower(person.handles);
+  const known = lower([...person.handles, ...person.names]);
+  const about = auditAbout(userId, person.handles);
   let changed = 0;
   let after = 0;
   for (;;) {
     const rows = await tx.select().from(auditEvents).where(and(gt(auditEvents.id, after), about)).orderBy(asc(auditEvents.id)).limit(500);
     for (const r of rows) {
+      after = r.id;
       const acted = r.actorUserId === userId;
+      const theirs = isTheirs(r, userId);
+      const before = scrubJson(r.before, theirs ? known : handles, pseudonym, !theirs);
+      const afterJson = scrubJson(r.after, theirs ? known : handles, pseudonym, !theirs);
+      if (!acted && before === r.before && afterJson === r.after) continue;
       await tx
         .update(auditEvents)
         .set({
           actorLabel: acted ? pseudonym : r.actorLabel,
           ip: acted ? null : r.ip,
           userAgentHash: acted ? null : r.userAgentHash,
-          before: scrubJson(r.before, known, pseudonym),
-          after: scrubJson(r.after, known, pseudonym),
+          before,
+          after: afterJson,
           pseudonymisedAt: now,
         })
         .where(eq(auditEvents.id, r.id));
       changed++;
-      after = r.id;
     }
     if (rows.length < 500) return changed;
   }

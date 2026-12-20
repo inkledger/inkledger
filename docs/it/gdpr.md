@@ -39,8 +39,8 @@ Automatic purges (every 6 hours): sessions at expiry, deleted worklogs, notes an
     2. Their rows are deleted table by table, each table before the ones it points at. `connection_id` foreign keys don't cascade, so the order matters.
     3. The connections are deleted, together with the rows that hang off them (projects, sync state, mappings).
     4. The account is deleted last.
-  - The audit log is not deleted. In the rows the person did, the actor label becomes `erased-user-<id>`, and the client address and device hash are cleared. In the rows about them, their username, name and email in the recorded values are replaced the same way.
-  - Pseudonymised rows are marked. The hash chain still verifies: each row keeps its link to the one before, and the content hash is no longer checked for a marked row. The database trigger allows only this change, and only during an erasure.
+  - The audit log is not deleted. In the rows the person did, the actor label becomes `erased-user-<id>`, and the client address and device hash are cleared. In the rows about them by id (they own or are the target), their username, name and email in the recorded values are replaced the same way. A row that names them only by username (a team change) has just that username field replaced. A display name or an address never picks a row: anyone may choose the same one.
+  - Rows that changed are marked; a row left as it was is not. The hash chain still verifies: each row keeps its link to the one before, and the content hash is no longer checked for a marked row. The database trigger allows only this change, and only during an erasure.
   - The erasure is itself an audit event (`users.erase`). It names the id and the counts of what went, never who it was.
 - **What erasure does not reach:**
   - the numeric id in audit rows;

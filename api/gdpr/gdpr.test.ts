@@ -462,7 +462,8 @@ describe("erasing a person's data", () => {
     );
     const theirs = rows.filter((r) => r.action !== "users.erase");
     expect(theirs.length).toBeGreaterThan(2);
-    for (const r of theirs) expect.soft(r.pseudonymised_at).not.toBeNull();
+    // Marked where it acted or a name of hers was replaced; a row left as it was keeps its hash check.
+    for (const r of theirs.filter((x) => x.actor_user_id === annId || x.before?.includes("erased-user") || x.after?.includes("erased-user"))) expect.soft(r.pseudonymised_at).not.toBeNull();
     for (const r of theirs.filter((x) => x.actor_user_id === annId)) expect.soft([r.actor_label, r.ip]).toEqual([`erased-user-${annId}`, null]);
     // Nowhere in the log, whichever row named her (a team change names its member by username only).
     const text = JSON.stringify(await q("SELECT actor_label, before, after FROM audit_events"));
@@ -515,3 +516,38 @@ async function bobsRows(n: string): Promise<Row[]> {
   if (p?.kind === "child") return q(`SELECT * FROM "${n}" WHERE "${p.via}" IN (SELECT id FROM "${p.parent}" WHERE user_id = ?) ORDER BY 1`, bobId);
   return q(`SELECT * FROM "${n}" ORDER BY 1`);
 }
+
+describe("the audit rows of a person", () => {
+  const auditRow = (id: number) => one<{ before: string | null; after: string | null; pseudonymised_at: number | null }>("SELECT before, after, pseudonymised_at FROM audit_events WHERE id = ?", id);
+  const rowOf = async (action: string, actor: number) => (await one<{ id: number }>("SELECT id FROM audit_events WHERE action = ? AND actor_user_id = ? ORDER BY id DESC LIMIT 1", action, actor)).id;
+
+  it("are found by id and username, whatever the display name says", async () => {
+    const { flushAudit } = await import("../lib/audit");
+    const eve = await account("eve", "Eve Example", "member");
+    await (await callerOf(eve)).auth.rename({ displayName: "username", username: "eve" });
+    await (await callerOf(eve)).auth.rename({ displayName: "method", username: "eve" });
+    await flushAudit();
+    const events = JSON.parse((await unzip(await exportOf(await cookieOf(eve), eve))).get("audit_events.json")!) as unknown[];
+    expect(events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events)).not.toMatch(/"bob"|"root"/);
+  });
+
+  it("are the only ones an erasure rewrites", async () => {
+    const { record, flushAudit } = await import("../lib/audit");
+    const req = new Request("http://localhost/");
+    const carol = await account("carol", "Sam Doe", "member");
+    const dave = await account("dave", "Sam Doe", "member");
+    const github = await account("github", "password", "member");
+    await record({ req, user: { id: dave, username: "dave", displayName: "Sam Doe" } }, "account.rename", { target: { type: "user", id: dave, ownerUserId: dave }, before: { username: "dave", displayName: "Sam Doe" }, after: { username: "dave", displayName: "Sam Doe" } });
+    await record({ req, user: { id: bobId, username: "bob", displayName: "Bob Other" } }, "auth.signIn", { target: { type: "user", id: bobId, ownerUserId: bobId }, after: { method: "password", username: "bob" } });
+    await record({ req, user: { id: bobId, username: "bob", displayName: "Bob Other" } }, "connections.add", { target: { type: "connection", id: 1, ownerUserId: bobId }, after: { type: "github" } });
+    await flushAudit();
+    const others = [await rowOf("account.rename", dave), await rowOf("auth.signIn", bobId), await rowOf("connections.add", bobId)];
+    const kept = await Promise.all(others.map(auditRow));
+    const root = await callerOf(rootId);
+    await root.users.erase({ id: carol, confirmUsername: "carol" });
+    await root.users.erase({ id: github, confirmUsername: "github" });
+    expect(await Promise.all(others.map(auditRow))).toEqual(kept);
+    expect(kept.every((r) => r.pseudonymised_at === null)).toBe(true);
+  });
+});

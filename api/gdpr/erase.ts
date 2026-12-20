@@ -85,7 +85,7 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
     if (n > 0) rows[name] = n;
   }
   const gone = await deleteRows(tx, connections, "user_id", userId);
-  const auditPseudonymised = await pseudonymiseAudit(tx, userId, [user.username ?? "", user.displayName, user.email, user.scimUserName ?? ""], now.getTime());
+  const auditPseudonymised = await pseudonymiseAudit(tx, userId, { handles: [user.username ?? "", user.scimUserName ?? ""], names: [user.displayName, user.email] }, now.getTime());
   await tx.delete(users).where(eq(users.id, userId));
   return { rows, connections: gone, auditPseudonymised, stoppedRuns: stopped.map((r) => r.id) };
 }

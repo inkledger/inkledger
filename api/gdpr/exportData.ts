@@ -63,14 +63,14 @@ export async function rowsOf(name: string, userId: number): Promise<Record<strin
  * Every audit event by or about the person, oldest first, a page at a time. The client
  * address of someone else acting is left out (the person may export without viewAudit).
  */
-async function auditOf(userId: number, names: readonly string[]): Promise<unknown[]> {
+async function auditOf(userId: number, handles: readonly string[]): Promise<unknown[]> {
   const out: unknown[] = [];
   let after = 0;
   for (;;) {
     const rows = await getDb()
       .select()
       .from(auditEvents)
-      .where(and(gt(auditEvents.id, after), auditAbout(userId, names)))
+      .where(and(gt(auditEvents.id, after), auditAbout(userId, handles)))
       .orderBy(asc(auditEvents.id))
       .limit(500);
     out.push(...rows.map((r) => ({ ...viewOf(r), ip: r.actorUserId === userId ? r.ip : null })));
@@ -187,7 +187,7 @@ export async function* exportEntries(userId: number, now = new Date()): AsyncGen
   files.push({ name: "work.json", rows: work.length });
   yield { name: "work.json", data: json(work) };
 
-  const events = await auditOf(userId, [user.username ?? "", user.displayName, user.email]);
+  const events = await auditOf(userId, [user.username ?? "", user.scimUserName ?? ""]);
   files.push({ name: "audit_events.json", rows: events.length });
   yield { name: "audit_events.json", data: json(events) };
 
