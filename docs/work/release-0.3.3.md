@@ -68,5 +68,15 @@
 - Merged: Workspace details/summary, week types/helpers + DaySelect, GridIssueLabel (3 commits; the "+"/duplicate buttons and the column headers left: different in meaning).
 - After: 32 clones, 418 lines, 0.17%.
 
+### Second round (findings of the December review, 31 fixes) and the release
+- Landed on main d503bc3f with a green ci:local; tagged v0.3.3 on 20 Dec.
+- Migration 0085 (item_id indexes, run rows follow an issue key change): breaking for 0.3.2.
+- ci:local: the Linux e2e container needed python3 (better-sqlite3 builds from source on node 24 arm64); catalog-cache.test.ts closes each PGlite before a module reset (a worker crashed with SIGSEGV).
+- Disk: ci:local needs about 20 GB free; at 3 GB the Docker VM's disk failed and stopped the database (recovered from WAL).
+
+### Production as the cluster
+- Production moved from the single stack to deploy/cluster.yml (step 3 of runbook-move), same database and volumes; rollback rehearsal and a blue/green update passed. The breaking full stop was not exercised (0085 already applied).
+- The CI deploy reads the cluster's ports, certificate folder and replicas from repository variables, for a host where 80/443/8443 are taken.
+
 ## Blocks and next action
-Release candidate on land/<sha> and land/native-<sha>; then push main; tag v0.3.3 and its deploy only with the user's OK.
+None for 0.3.3. Next tag: the first CI deploy of the cluster.
