@@ -6,7 +6,7 @@
 import { sha256Hex } from "../lib/hash";
 import { attestationsOf, merkleRootBytes, OtsError, parseProof, toHex } from "@contracts/ots";
 import { env } from "../lib/env";
-import { getServerSetting, setServerSetting } from "../lib/serverSettings";
+import { getServerSetting, updateServerSetting } from "../lib/serverSettings";
 import { postStore, StoreError } from "../store/client";
 
 export type ProofStatus = "none" | "pending" | "complete" | "verified" | "unverified" | "failed";
@@ -27,7 +27,7 @@ async function fetchProof(id: string): Promise<Kept | null> {
     const body = (await res.json()) as { ots?: unknown; status?: unknown; block?: unknown; backfilled?: unknown };
     if (typeof body.ots !== "string" || (body.status !== "pending" && body.status !== "complete")) return kept[id] ?? null;
     const fresh: Kept = { ots: body.ots, status: body.status, block: typeof body.block === "number" ? body.block : null, backfilled: body.backfilled === true };
-    if (JSON.stringify(kept[id]) !== JSON.stringify(fresh)) await setServerSetting(KEY, { ...kept, [id]: fresh });
+    if (JSON.stringify(kept[id]) !== JSON.stringify(fresh)) await updateServerSetting<Record<string, Kept>>(KEY, {}, (all) => ({ ...all, [id]: fresh }));
     return fresh;
   } catch (e) {
     // Not stamped (404): none; the store out of reach: what was kept.
