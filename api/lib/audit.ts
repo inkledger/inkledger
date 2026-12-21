@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { and, asc, desc, eq, gt, gte, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, like, lt, lte, max, or, sql, type SQL } from "drizzle-orm";
 import { auditEvents, type AuditEvent, type User } from "@db/schema";
 import {
   AUDIT_ACTIONS,
@@ -363,12 +363,17 @@ export async function* auditPages(f: AuditFilters, pageSize = 500): AsyncGenerat
  * before. The oldest row left after a purge points at a removed one: it anchors the walk.
  */
 export async function verifyAudit(pageSize = 1000): Promise<AuditVerifyResult> {
+  // One snapshot for every page: a purge meanwhile never shows as a gap in the middle.
+  return getDb().transaction((tx) => walkChain(tx, pageSize), { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function walkChain(tx: Pick<ReturnType<typeof getDb>, "select">, pageSize: number): Promise<AuditVerifyResult> {
   let checked = 0;
   let prev: string | null = null;
   let anchored = false;
   let after = 0;
   for (;;) {
-    const rows = await getDb().select().from(auditEvents).where(gt(auditEvents.id, after)).orderBy(asc(auditEvents.id)).limit(pageSize);
+    const rows = await tx.select().from(auditEvents).where(gt(auditEvents.id, after)).orderBy(asc(auditEvents.id)).limit(pageSize);
     for (const r of rows) {
       if (prev === null) anchored = r.prevHash !== AUDIT_GENESIS;
       else if (r.prevHash !== prev) return { ok: false, checked, badId: r.id, reason: "link" };
@@ -494,7 +499,10 @@ export async function purgeAudit(now = Date.now()): Promise<number> {
   const gone = await getDb().transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
     await tx.execute(sql`SELECT set_config('inkledger.audit_purge', 'on', true)`);
-    return tx.delete(auditEvents).where(lt(auditEvents.at, before)).returning({ id: auditEvents.id, hash: auditEvents.hash });
+    // Always the oldest stretch of the chain: up to the newest row older than the cutoff, whatever the times between.
+    const [edge] = await tx.select({ id: max(auditEvents.id) }).from(auditEvents).where(lt(auditEvents.at, before));
+    if (edge?.id === null || edge?.id === undefined) return [];
+    return tx.delete(auditEvents).where(lte(auditEvents.id, edge.id)).returning({ id: auditEvents.id, hash: auditEvents.hash });
   });
   if (gone.length > 0) {
     const last = gone.reduce((a, b) => (b.id > a.id ? b : a));
