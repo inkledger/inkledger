@@ -79,7 +79,14 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
     const schedule = scheduleFor(d, versions.get(userId) ?? [], overrides.get(userId));
     const hours = schedule[weekdayIndex(d)];
     const mine = logs.filter((w) => dayKey(new Date(w.started)) === key).sort((a, b) => new Date(a.started).getTime() - new Date(b.started).getTime());
-    const running = blocks.filter(({ b }) => b.start < next && (b.seconds > 0 ? endOf(b) > d : key === today));
+    // A timer across midnight counts on each day only for its part of that day.
+    const running = blocks
+      .filter(({ b }) => b.start < next && (b.seconds > 0 ? endOf(b) > d : key === today))
+      .map(({ x, b }) => {
+        const start = Math.max(b.start.getTime(), d.getTime());
+        const stop = Math.min(endOf(b).getTime(), next.getTime());
+        return { x, b: { start: new Date(start), seconds: Math.max(0, (stop - start) / 1000) } };
+      });
     const occupied = [...mine.map((w) => ({ start: new Date(w.started), seconds: w.timeSpentSeconds })), ...running.map(({ b }) => b)];
     const gaps = key <= today ? missingSpans(d, schedule, occupied, now, planned) : [];
     const target = effectiveTargetSeconds(d, schedule, planned);
