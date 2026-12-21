@@ -6,6 +6,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { agentActivity, agentActivityApps, agentActivityViewers, issues, settings, users } from "@db/schema";
 import { AGENT_BUCKETS, emptyBuckets, sumSeconds, unionSeconds, type AgentSpan, type BucketSeconds } from "@contracts/agentActivity";
+import { addTo } from "@contracts/groups";
 import { addDays, dayKey, startOfDay } from "@contracts/time";
 import { t } from "@contracts/i18n";
 import { issueKeyInput } from "../lib/inputs";
@@ -27,7 +28,7 @@ function byDay(spans: readonly AgentSpan[]): Map<string, AgentSpan[]> {
     while (from < s.to) {
       const next = Math.min(s.to, addDays(startOfDay(new Date(from)), 1).getTime());
       const k = dayKey(new Date(from));
-      out.set(k, [...(out.get(k) ?? []), { from, to: next, bucket: s.bucket }]);
+      addTo(out, k, { from, to: next, bucket: s.bucket });
       from = next;
     }
   }
@@ -107,7 +108,7 @@ export const agentActivityRouter = createRouter({
       if (who !== ctx.user.id && !(await ownersFor(ctx.user.id)).includes(who)) throw new TRPCError({ code: "FORBIDDEN", message: t("server.agentActivity.notShared") });
       const spans = await spansOf(who, from.getTime(), to.getTime());
       const byIssue = new Map<string, typeof spans>();
-      for (const s of spans) byIssue.set(`${s.connectionId}|${s.issueKey}`, [...(byIssue.get(`${s.connectionId}|${s.issueKey}`) ?? []), s]);
+      for (const s of spans) addTo(byIssue, `${s.connectionId}|${s.issueKey}`, s);
       const keys = [...new Set(spans.map((s) => s.issueKey))];
       // Someone else's: the issue keys and the split, not what the issues say (they shared the split, not their issues).
       const titled = keys.length === 0 || who !== ctx.user.id ? [] : await getDb().select({ connectionId: issues.connectionId, key: issues.key, summary: issues.summary }).from(issues).where(and(eq(issues.userId, who), inArray(issues.key, keys)));

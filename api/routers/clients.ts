@@ -6,6 +6,7 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import { clientContainers, clients, connections, containers } from "@db/schema";
+import { addTo } from "@contracts/groups";
 import { t } from "@contracts/i18n";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
@@ -70,7 +71,7 @@ export const clientsRouter = createRouter({
     const groups = new Map<string, number[]>();
     for (const b of await userContainers(ctx.user.id)) {
       if (!b.group || b.clientId !== null || taken.has(b.group.toLowerCase())) continue;
-      groups.set(b.group, [...(groups.get(b.group) ?? []), b.id]);
+      addTo(groups, b.group, b.id);
     }
     return [...groups].map(([group, containerIds]) => ({ name: group, containerIds })).sort((a, b) => a.name.localeCompare(b.name));
   }),
