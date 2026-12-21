@@ -128,6 +128,20 @@ describe("enforced", () => {
     expect(await code(appRouter.createCaller(anon()).auth.login({ username: "demoted1", password: PASSWORD }))).toBe("FORBIDDEN");
   });
 
+  it("a session a local account opened before enforcing no longer signs it in; a break-glass owner's does", async () => {
+    const { userFromRequest } = await import("../context");
+    const { hashSessionId } = await import("../lib/security");
+    const { sessionCookie } = await import("../lib/session");
+    const local = await account("earlybird");
+    const signedIn = async (id: number, token: string) => {
+      await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", hashSessionId(token), id, Date.now() + 3_600_000, Date.now());
+      const cookie = sessionCookie(new Request("http://localhost/"), token, 3600).split(";")[0];
+      return (await userFromRequest(new Request("http://localhost/api/trpc", { headers: { cookie } }))).user?.id ?? null;
+    };
+    expect(await signedIn(local.id, "tok-earlybird-0123456789abcdef0123")).toBeNull();
+    expect(await signedIn(spare.id, "tok-spare-0123456789abcdef0123456789")).toBe(spare.id);
+  });
+
   it("a provider turned off stops enforcing", async () => {
     const { ssoEnforced } = await import("./store");
     expect(await ssoEnforced()).toBe(true);
