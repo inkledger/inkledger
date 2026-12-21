@@ -352,14 +352,7 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
           snapshots.push({ pages: shots, console: consoleLines, server: log });
         }
         await browser.close().catch(() => {});
-        const exited = new Promise(r => server.once("exit", r));
-        server.kill("SIGTERM");
-        let timer;
-        const gone = await Promise.race([exited.then(() => true), new Promise(r => (timer = setTimeout(r, 5000, false)))]);
-        clearTimeout(timer); // or the test file waits it out
-
-        // A server that outlives its test would hold the whole run open.
-        if (!gone && server.exitCode === null && server.signalCode === null) server.kill("SIGKILL");
+        await stopProcess(server);
         try {
           await client.end();
           await admin.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
@@ -669,6 +662,18 @@ export async function holdRoute(target, matcher, { holdAnswer = false, fallback 
 /** The tRPC procedure names a (possibly batched) request url carries. */
 export function trpcProcs(url) {
   return decodeURIComponent(new URL(url).pathname.split("/api/trpc/")[1] ?? "").split(",");
+}
+
+/** Asks a process to stop, for 5 s at most: one that outlives its test would hold the whole run open. One stopped already: nothing to wait for. */
+export async function stopProcess(child) {
+  const stopped = () => child.exitCode !== null || child.signalCode !== null;
+  if (stopped()) return;
+  const exited = new Promise(r => child.once("exit", r));
+  child.kill("SIGTERM");
+  let timer;
+  await Promise.race([exited, new Promise(r => (timer = setTimeout(r, 5000)))]);
+  clearTimeout(timer); // or the test file waits it out
+  if (!stopped()) child.kill("SIGKILL");
 }
 
 /**

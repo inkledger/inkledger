@@ -4,10 +4,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { APP, adminUrl, start, until } from "./harness.mjs";
+import { APP, adminUrl, start, stopProcess, until } from "./harness.mjs";
 import { freePort } from "../scripts/freePort.mjs";
 
 let github = 0;
@@ -49,8 +50,14 @@ async function secondServer(db) {
   );
   if (up === "stopped") throw new Error("the second server stopped");
   if (up !== "up") throw new Error("the second server did not start");
-  return { base, port, stop: () => new Promise(r => { child.once("exit", r); child.kill("SIGTERM"); }) };
+  return { base, port, stop: () => stopProcess(child) };
 }
+
+test("a server that stopped on its own is stopped already: nothing waits for it", { timeout: 20_000 }, async () => {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(child, "exit");
+  await stopProcess(child);
+});
 
 test("two server processes: overlapping worklogs sent to both at once, one lands and one is refused", async () => {
   const app = await start({ seed });
