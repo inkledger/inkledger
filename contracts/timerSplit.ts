@@ -98,6 +98,21 @@ export function clipStretches(s: Stretches, w: SplitWindow): Stretches {
   return { alone: cut(s.alone), stretches: cut(s.stretches), order: s.order };
 }
 
+/**
+ * An interval the user picked is the target's whole: the other timers' time
+ * in it, not logged yet, is no longer theirs (they keep what they ran
+ * outside it). Seconds each other timer gives up, by timer.
+ */
+export function cededOf(target: string, runs: SplitRun[], w: SplitWindow): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of runs) {
+    if (r.timer === target || r.logged) continue;
+    const inside = Math.min(r.end, w.to) - Math.max(r.start, w.from);
+    if (inside > 0) out[r.timer] = (out[r.timer] ?? 0) + sec(inside);
+  }
+  return out;
+}
+
 /** Seconds the target ran in its alone time and stretches (all of each, before any share). */
 export const ownSeconds = (s: Stretches) => [...s.alone, ...s.stretches].reduce((a, x) => a + sec(x.end - x.start), 0);
 

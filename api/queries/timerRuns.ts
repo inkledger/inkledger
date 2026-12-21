@@ -5,7 +5,7 @@
 // run not logged yet, then pruned.
 import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { timerRuns, timerShares } from "@db/schema";
-import { timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
+import { cededOf, timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
 import type { getDb } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
@@ -122,6 +122,50 @@ export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
   // Pieces the log itself cut off are already undone by deleting them.
   await discardRuns(db, t);
   c.added = c.added.filter((id) => !left.some((r) => r.id === id));
+}
+
+/**
+ * An interval the user picked is its timer's whole: the other timers' runs
+ * not logged yet are cut out of it (they keep what they ran outside it), noted
+ * in `c` to be put back if the log fails.
+ */
+export async function cedeRuns(db: Db | Tx, t: TimerRef, from: Date, to: Date, c: Consumed): Promise<Record<string, number>> {
+  const runs = await db
+    .select()
+    .from(timerRuns)
+    .where(
+      and(
+        eq(timerRuns.userId, t.userId),
+        unlogged,
+        lt(timerRuns.startedAt, to),
+        or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)),
+        sql`NOT (${timerRuns.connectionId} = ${t.connectionId} AND ${timerRuns.issueKey} = ${t.issueKey})`,
+      ),
+    );
+  const given = cededOf(
+    timerId(t.connectionId, t.issueKey),
+    runs.map((r) => ({ timer: timerId(r.connectionId, r.issueKey), start: r.startedAt.getTime(), end: (r.endedAt ?? to).getTime(), logged: false })),
+    { from: from.getTime(), to: to.getTime() },
+  );
+  for (const r of runs) {
+    const ref = { userId: r.userId, connectionId: r.connectionId, issueKey: r.issueKey };
+    const before = r.startedAt.getTime() < from.getTime();
+    const after = r.endedAt === null || r.endedAt.getTime() > to.getTime();
+    if (!before && !after) {
+      await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+      c.dropped.push({ ...ref, startedAt: r.startedAt, endedAt: r.endedAt });
+      continue;
+    }
+    c.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
+    if (before) {
+      await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
+      if (after) {
+        const [rest] = await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt }).returning({ id: timerRuns.id });
+        c.added.push(rest.id);
+      }
+    } else await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+  }
+  return given;
 }
 
 /** Puts back what `consumeRuns` (and the shares written with it, the runs dropped with it) changed. */

@@ -251,6 +251,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
       over: "Con quanto già registrato, il {percent} % di quel tempo: conta più di una volta.",
       placed: "Dove è stato fatto, accanto alla parte degli altri: {parts}.",
       outside: "Il timer non è andato in questo intervallo: scegli un inizio e una fine dentro il suo tempo.",
+      picked: "L'intervallo che hai indicato è tutto di questo timer: gli altri timer tengono solo il loro tempo fuori da esso. Cambia una percentuale per ripartire il tempo.",
     },
   },
   quickStart: {

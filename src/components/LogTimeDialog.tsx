@@ -258,8 +258,9 @@ function LogTimeForm({
   const endBeforeStart = endSeconds !== null && endSeconds <= 0;
   const daySeconds = targetFor(placementDay ?? (started ? new Date(started) : openedAt));
   // A timer run beside others, logged for an interval the user picked (a start, an end or a
-  // duration typed): only its time in there, the percentages on the stretches in there with
-  // others, the rest dropped or kept as a single timer's. Untouched, all of it where it ran.
+  // duration typed): the interval is all its own, logged as given (its share of the time with
+  // others in there is 100 %, theirs goes), the rest dropped or kept as a single timer's.
+  // Untouched, all of it where it ran, shared out by the percentages.
   // Where the timer's time ends: its last run (the stop, else when the dialog opened, may be later).
   const lastRan = stretches ? Math.max(...[...stretches.alone, ...stretches.stretches].map(x => x.end)) : -Infinity;
   const until = Number.isFinite(lastRan) ? lastRan : splitRead.data ? new Date(splitRead.data.until).getTime() : null;
@@ -282,16 +283,21 @@ function LogTimeForm({
           ? { from: startMs, to: until }
           : null;
   const inWindow = window && stretches ? clipStretches(stretches, window) : null;
-  const windowSplit = inWindow && splitRead.data ? splitOf(splitRead.data.target, inWindow, given, ownSeconds(inWindow)) : null;
+  const windowSplit = inWindow && splitRead.data ? splitOf(splitRead.data.target, inWindow, {}, ownSeconds(inWindow)) : null;
   // What the dialog shows and logs of the shared time: the interval's, or all of it.
   const sharing = windowSplit ?? sharedTimer;
   // An interval with none of the timer's time in it: nothing to log.
   const emptyWindow = !!windowSplit && windowSplit.toLogSeconds <= 0;
   const timeShown = sharing && !durationEdited ? durationInput(sharing.toLogSeconds) : timeSpent;
+  // Picked, the time is the one given: start to end, or the duration typed (else its time from the start).
   const parsed = picked
-    ? windowSplit && windowSplit.toLogSeconds > 0
-      ? windowSplit.toLogSeconds
-      : null
+    ? !windowSplit || emptyWindow
+      ? null
+      : byEnd
+        ? endSeconds
+        : durationEdited
+          ? typedSeconds
+          : windowSplit.toLogSeconds
     : byEnd
       ? endSeconds !== null && endSeconds > 0
         ? endSeconds
@@ -468,7 +474,8 @@ function LogTimeForm({
           ? {
               split: {
                 until: new Date(splitRead.data.until).toISOString(),
-                shares: sharedTimer.groups.map(g => ({ with: g.others, bp: Math.round(g.bp) })),
+                // An interval picked is all this timer's: its whole share there.
+                shares: sharedTimer.groups.map(g => ({ with: g.others, bp: window ? FULL_BP : Math.round(g.bp) })),
                 ...(window ? { window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString() } } : {}),
               },
             }
@@ -496,8 +503,20 @@ function LogTimeForm({
             id={id}
             split={sharing}
             keyOf={timer => timer.slice(timer.indexOf(":") + 1)}
-            percents={percents}
-            onPercent={(key, value) => setPercents(p => ({ ...p, [key]: value }))}
+            percents={picked ? {} : percents}
+            toLogSeconds={picked && parsed ? parsed : sharing.toLogSeconds}
+            picked={picked}
+            onPercent={(key, value) => {
+              // A percentage typed shares the time out again: back to the timer untouched.
+              if (picked) {
+                setDurationEdited(false);
+                setStartChosen(false);
+                setStartedEdited(false);
+                setStartedTouched(!!worklog || !!prefillStart);
+                timeAs.reset();
+              }
+              setPercents(p => ({ ...p, [key]: value }));
+            }}
           />
         )}
         <div className="grid gap-2">
@@ -717,12 +736,18 @@ function SplitSection({
   split,
   keyOf,
   percents,
+  toLogSeconds,
+  picked,
   onPercent,
 }: {
   id: string;
   split: NonNullable<ReturnType<typeof splitOf>>;
   keyOf: (timer: string) => string;
   percents: Record<string, string>;
+  /** What is logged: the time given, when an interval is picked */
+  toLogSeconds: number;
+  /** An interval picked: all of it this timer's, the others keep their time outside it */
+  picked: boolean;
   onPercent: (key: string, value: string) => void;
 }) {
   const minutes = (seconds: number) => formatDurationLong(Math.round(seconds / 60) * 60);
@@ -759,9 +784,10 @@ function SplitSection({
         })}
         <span className="border-t pt-2 font-medium">{t("ui.logTime.split.toLog")}</span>
         <span className="border-t pt-2 text-right font-medium" aria-live="polite">
-          {minutes(split.toLogSeconds)}
+          {minutes(toLogSeconds)}
         </span>
       </div>
+      {picked && <p className="text-body-sm text-muted-foreground">{t("ui.logTime.split.picked")}</p>}
       {split.overBp > FULL_BP && (
         <p role="status" className="text-body-sm text-warning">
           {t("ui.logTime.split.over", { percent: Math.round(split.overBp / 100) })}

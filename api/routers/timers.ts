@@ -19,8 +19,8 @@ import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } fro
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
 import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
-import { closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
-import { clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
+import { cedeRuns, closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
+import { clipStretches, FULL_BP, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
 import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
 import { t as tr } from "@contracts/i18n";
@@ -228,9 +228,11 @@ const trackedThrough = (t: Timer, until: Date) =>
  * With `split` (it ran beside other timers), the log takes all the time the
  * timer counted up to `until`, though it logs less: the rest of the time it
  * shared is the others' part. Its shares are recorded, so the others' logs
- * default to what is left. With the split's `window`, only the time the
- * timer ran in it: the rest is dropped (its runs too, as a discarded
- * timer's) or kept with `keepRest`, its runs still to be logged.
+ * default to what is left. With the split's `window` (an interval the user
+ * picked), only the time the timer ran in it, and all of it: the time the
+ * others ran there is no longer theirs (their runs and counts lose it); the
+ * rest of this timer is dropped (its runs too, as a discarded timer's) or
+ * kept with `keepRest`, its runs still to be logged.
  */
 export async function claimTimerSeconds(
   userId: number,
@@ -243,6 +245,7 @@ export async function claimTimerSeconds(
   const { split } = o;
   const conn = await issueConnection(userId, issueKey, connectionId);
   let ended: Decision | null = null;
+  const othersEnded: (Decision | null)[] = [];
   const claimed = await withTimerLock(userId, async (tx) => {
     const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
     if (!t) return null;
@@ -264,7 +267,8 @@ export async function claimTimerSeconds(
       const all = stretchesOf(id, runs, read.shares);
       const mine = window ? clipStretches(all, { from: window.from.getTime(), to: window.to.getTime() }) : all;
       windowSeconds = Math.round(ownSeconds(mine));
-      sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: given[groupKey(x.others)] ?? x.defaultBp }));
+      // An interval picked is all this timer's: its share there is the whole time.
+      sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: window ? FULL_BP : (given[groupKey(x.others)] ?? x.defaultBp) }));
     }
     // An interval with none of the timer's time: nothing of it to log (the page refuses it too).
     if (window && windowSeconds <= 0) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.worklogs.emptyWindow") });
@@ -297,12 +301,36 @@ export async function claimTimerSeconds(
     // Gone with the rest of its time dropped: the runs outside the interval go, as a discarded timer's.
     if (window && dropped) await dropRuns(tx, ref, consumed);
     consumed.shares = await recordShares(tx, ref, sharesTaken);
-    return { t, taken, removed, consumed };
+    // The others' time in the interval goes from their runs and their counts; one left with nothing to log goes.
+    const othersBefore: Timer[] = [];
+    if (window) {
+      const ceded = await cedeRuns(tx, ref, window.from, window.to, consumed);
+      for (const [key, secs] of Object.entries(ceded)) {
+        const cut = key.indexOf(":");
+        const [o] = await tx.select().from(timers).where(timerOf(userId, Number(key.slice(0, cut)), key.slice(cut + 1))).limit(1);
+        if (!o) continue;
+        othersBefore.push(o);
+        const lose = Math.round(secs);
+        if (o.state === "running") {
+          // From what it counted before its current run first, then from that run's start.
+          const fromCount = Math.min(o.accumulatedSeconds, lose);
+          const startedAt = new Date(Math.min(now.getTime(), o.startedAt.getTime() + (lose - fromCount) * 1000));
+          await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds - fromCount, startedAt, updatedAt: now, epoch: o.epoch + 1 }).where(eq(timers.id, o.id));
+        } else if (Math.round((o.accumulatedSeconds - lose) / 60) * 60 >= MIN_LEFT_SECONDS) {
+          await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds - lose, updatedAt: now, epoch: o.epoch + 1 }).where(eq(timers.id, o.id));
+        } else {
+          await clearPausedTimer(tx, userId, o.connectionId, o.issueKey);
+          othersEnded.push(await endTimerLogIn(tx, userId, o.connectionId, o.issueKey, "logged", { label: "" }));
+        }
+      }
+    }
+    return { t, taken, removed, consumed, othersBefore };
   });
   if (!claimed) return null;
-  const { t: was, taken, removed, consumed } = claimed;
+  const { t: was, taken, removed, consumed, othersBefore } = claimed;
   publish(userId, { type: "timers", epoch: was.epoch + 1 });
   if (ended) told(userId, ended);
+  for (const d of othersEnded) if (d) told(userId, d);
   return {
     /** Put back `back` seconds (all of them by default; less when part of the time was logged). */
     undo: async (back: number = seconds) => {
@@ -328,8 +356,15 @@ export async function claimTimerSeconds(
             .set({ accumulatedSeconds: t.accumulatedSeconds + putBack, epoch: t.epoch + 1, updatedAt: new Date() })
             .where(eq(timers.id, t.id));
         }
-        // Nothing logged: the runs and shares are as they were.
-        if (returned >= taken) await unconsumeRuns(tx, consumed);
+        // Nothing logged: the runs and shares are as they were, the others' counts too.
+        if (returned >= taken) {
+          await unconsumeRuns(tx, consumed);
+          for (const o of othersBefore) {
+            const [current] = await tx.select().from(timers).where(timerOf(userId, o.connectionId, o.issueKey)).limit(1);
+            if (current) await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds, startedAt: o.startedAt, epoch: current.epoch + 1, updatedAt: new Date() }).where(eq(timers.id, current.id));
+            else await tx.insert(timers).values({ ...o, id: undefined, epoch: o.epoch + 2, updatedAt: new Date() });
+          }
+        }
       });
       publish(userId, { type: "timers", epoch: was.epoch + 2 });
     },

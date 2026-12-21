@@ -250,6 +250,7 @@ export const ui = {
       over: "Together with what is already logged, {percent} % of that time: it counts more than once.",
       placed: "Where it ran, beside the others' part: {parts}.",
       outside: "The timer didn't run in this interval: pick a start and an end within its time.",
+      picked: "The interval you set is all this timer's: the other timers keep only their time outside it. Change a percentage to share the time out instead.",
     },
   },
   toast: {

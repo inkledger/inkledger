@@ -5,7 +5,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "@db/schema";
-import { closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns } from "./timerRuns";
+import { cedeRuns, closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns } from "./timerRuns";
 
 const at = (h: number, m = 0) => new Date(Date.UTC(2026, 10, 3, h, m));
 
@@ -90,6 +90,32 @@ describe("timer runs", () => {
     ]);
     await dropRuns(db, a, consumed);
     expect(await runs()).toEqual([{ key: "A-1", start: at(9, 30).getTime(), end: at(10).getTime(), logged: true }]);
+    await unconsumeRuns(db, consumed);
+    expect(await runs()).toEqual(before);
+    await close();
+  });
+
+  it("an interval picked: the others' unlogged runs are cut out of it, by how much each; undo puts them back", async () => {
+    const { db, connectionId, runs, close } = await database();
+    const a = { userId: 1, connectionId, issueKey: "A-1" };
+    const b = { userId: 1, connectionId, issueKey: "B-1" };
+    const c = { userId: 1, connectionId, issueKey: "C-1" };
+    await openRun(db, a, at(9));
+    await closeRun(db, a, at(12));
+    // B across the whole interval, C inside it, then C open from 11:30.
+    await openRun(db, b, at(8));
+    await closeRun(db, b, at(13));
+    await openRun(db, c, at(10));
+    await closeRun(db, c, at(10, 30));
+    await openRun(db, c, at(11, 30));
+    const before = await runs();
+    const consumed = await consumeRuns(db, a, at(11), at(12), at(9, 30));
+    expect(await cedeRuns(db, a, at(9, 30), at(11), consumed)).toEqual({ [`${connectionId}:B-1`]: 90 * 60, [`${connectionId}:C-1`]: 30 * 60 });
+    expect((await runs()).filter((r) => r.key !== "A-1")).toEqual([
+      { key: "B-1", start: at(8).getTime(), end: at(9, 30).getTime(), logged: false },
+      { key: "B-1", start: at(11).getTime(), end: at(13).getTime(), logged: false },
+      { key: "C-1", start: at(11, 30).getTime(), end: null, logged: false },
+    ]);
     await unconsumeRuns(db, consumed);
     expect(await runs()).toEqual(before);
     await close();

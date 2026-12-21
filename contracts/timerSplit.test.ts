@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, type SplitRun, type SplitShare } from "./timerSplit";
+import { cededOf, clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, type SplitRun, type SplitShare } from "./timerSplit";
 
 const at = (h: number, m = 0) => Date.UTC(2026, 10, 3, h, m);
 const run = (timer: string, from: number, to: number, logged = false): SplitRun => ({ timer, start: from, end: to, logged });
@@ -170,5 +170,21 @@ describe("clipStretches: a log of part of the timer (the interval the user picke
     const split = splitOf(A, s, {}, ownSeconds(s));
     expect(min(split.toLogSeconds)).toBe(60);
     expect(split.pieces).toEqual([{ start: at(10), seconds: 3600 }]);
+  });
+});
+
+describe("an interval picked is the target's whole", () => {
+  it("the user's case: 10:42-13:00 logged all of it, at 100 % of the time with B inside it", () => {
+    const runs = [run(A, at(10, 42), at(13, 10)), run(B, at(12, 15), at(13, 40))];
+    const clipped = clipStretches(stretchesOf(A, runs, []), { from: at(10, 42), to: at(13) });
+    const split = splitOf(A, clipped, {}, ownSeconds(clipped));
+    expect(split.groups.map((g) => [g.key, g.bp, min(g.seconds)])).toEqual([[B, FULL, 45]]);
+    expect(min(split.toLogSeconds)).toBe(138);
+  });
+
+  it("the others give up their unlogged time inside it, and keep the rest", () => {
+    const runs = [run(A, at(10, 42), at(13, 10)), run(B, at(12, 15), at(13, 40)), run(C, at(9), at(10)), run(C, at(12), at(12, 30), true)];
+    expect(cededOf(A, runs, { from: at(10, 42), to: at(13) })).toEqual({ [B]: 45 * 60 });
+    expect(cededOf(A, runs, { from: at(9, 30), to: at(13) })).toEqual({ [B]: 45 * 60, [C]: 30 * 60 });
   });
 });

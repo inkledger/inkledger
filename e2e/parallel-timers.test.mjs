@@ -119,7 +119,7 @@ test("each stop offers all its time; A lowers its share of the 40 min with B to 
   );
 });
 
-/** A from 10:42 to its stop at 13:10, B beside it 11:30-12:15, both stopped on the last working day (GitHub: time kept here). */
+/** A from 10:42 to its stop at 13:10, B beside it from 12:15 to 13:40, both stopped on the last working day (GitHub: time kept here). */
 const besideDay = () => {
   const day = lastWorkday();
   const at = (h, m = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
@@ -142,10 +142,10 @@ const besideDay = () => {
         github, key, startedAt, seconds, pausedAt, pausedAt, pausedAt,
       );
     await timer("acme/web#1", 148 * 60, at(10, 42), at(13, 10));
-    await timer("acme/web#2", 45 * 60, at(11, 30), at(12, 15));
+    await timer("acme/web#2", 85 * 60, at(12, 15), at(13, 40));
     await db.q(
       "INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (1, ?, 'acme/web#1', ?, ?), (1, ?, 'acme/web#2', ?, ?)",
-      github, at(10, 42), at(13, 10), github, at(11, 30), at(12, 15),
+      github, at(10, 42), at(13, 10), github, at(12, 15), at(13, 40),
     );
   };
   return { day, at, seed };
@@ -155,85 +155,88 @@ const localInput = ms => {
   const d = new Date(ms);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+const sharesOf = async (db, key) =>
+  (await db.q("SELECT started_at, ended_at, share_bp FROM timer_shares WHERE issue_key = ?", key)).map(r => [Number(r.started_at), Number(r.ended_at), r.share_bp]);
 
-test("a timer that ran beside another is logged for the interval picked by its end: 10:42-13:00, the rest dropped", () => {
-  const { day, at, seed } = besideDay();
-  return withApp(
-    {
-      viewport: { width: 1400, height: 900 },
-      seed,
-    },
-    async ({ page, base, db }) => {
-      // The page's day is the one the timers ran on, a few minutes after the stop.
-      await page.clock.install({ time: at(13, 15) });
-      await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
-      await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
-      const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
-      await a.getByLabel(/^Your share of the 45 min with acme\/web#2/).waitFor();
-      assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 28m");
-      // Duration or end time, as for a timer alone: by end, from where it started to its stop.
-      await a.getByRole("radiogroup", { name: "Time as" }).getByRole("radio", { name: "End time" }).click();
-      assert.equal(await a.getByLabel("Start", { exact: true }).inputValue(), localInput(at(10, 42)));
-      const end = a.getByLabel("End", { exact: true });
-      assert.equal(await end.inputValue(), localInput(at(13, 10)));
-      await end.fill(localInput(at(13)));
-      await a.getByText("= 2h 18m").waitFor();
-      await a.getByText("10 min left on the timer").waitFor();
-      const rest = a.getByRole("radiogroup", { name: "What to do with the rest" });
-      assert.equal(await rest.getByRole("radio", { name: "Discard" }).getAttribute("aria-checked"), "true", "dropped unless asked");
-      await a.getByRole("button", { name: "Log", exact: true }).click();
-      await a.waitFor({ state: "detached" });
-      const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
-      assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 138 * 60]);
-      assert.deepEqual(
-        (await db.q("SELECT issue_key FROM timers ORDER BY issue_key")).map(r => r.issue_key),
-        ["acme/web#2"],
-        "A goes with the 10 min after 13:00",
-      );
-      assert.deepEqual(
-        (await db.q("SELECT started_at, ended_at, share_bp FROM timer_shares WHERE issue_key = 'acme/web#1'")).map(r => [Number(r.started_at), Number(r.ended_at), r.share_bp]),
-        [[at(11, 30), at(12, 15), 10000]],
-      );
-
-      // B, untouched: all of its time, where it ran.
-      await page.getByRole("button", { name: /^acme\/web#2, .* tracked and not logged yet: log it$/ }).first().click();
-      const b = page.getByRole("dialog", { name: "Log time on acme/web#2" });
-      await b.getByLabel(/^Your share of the 45 min with acme\/web#1/).waitFor();
-      assert.equal(await b.getByLabel(/^Time spent/).inputValue(), "45m");
-      await b.getByRole("button", { name: "Log", exact: true }).click();
-      await b.waitFor({ state: "detached" });
-      const [logB] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#2'");
-      assert.deepEqual([Number(logB.started), logB.time_spent_seconds], [at(11, 30), 45 * 60]);
-    },
-  );
-});
-
-test("beside another at 60 %, End time and back to Duration trims nothing: all of its time taken, its share as given", () => {
+test("a timer that ran beside another, logged 10:42-13:00 by its end: exactly that, all of it its own; the other keeps only its time after", () => {
   const { day, at, seed } = besideDay();
   return withApp({ viewport: { width: 1400, height: 900 }, seed }, async ({ page, base, db }) => {
+    // The page's day is the one the timers ran on, a few minutes after both stopped.
+    await page.clock.install({ time: at(13, 45) });
     await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
     await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
     const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
-    await a.getByLabel(/^Your share of the 45 min with acme\/web#2/).fill("60");
-    // 1 h 43 alone and 60 % of the 45 min with B.
-    await a.getByText("→ 27 min").waitFor();
-    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 10m");
+    await a.getByLabel(/^Your share of the 55 min with acme\/web#2/).waitFor();
+    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 28m");
+    // Duration or end time, as for a timer alone: by end, from where it started to its stop.
+    await a.getByRole("radiogroup", { name: "Time as" }).getByRole("radio", { name: "End time" }).click();
+    assert.equal(await a.getByLabel("Start", { exact: true }).inputValue(), localInput(at(10, 42)));
+    const end = a.getByLabel("End", { exact: true });
+    assert.equal(await end.inputValue(), localInput(at(13, 10)));
+    await end.fill(localInput(at(13)));
+    await a.getByText("= 2h 18m").waitFor();
+    // The 45 min with B inside the interval are all A's.
+    assert.equal(await a.getByLabel(/^Your share of the 45 min with acme\/web#2/).inputValue(), "100");
+    await a.getByText(/^The interval you set is all this timer's/).waitFor();
+    await a.getByText("10 min left on the timer").waitFor();
+    const rest = a.getByRole("radiogroup", { name: "What to do with the rest" });
+    assert.equal(await rest.getByRole("radio", { name: "Discard" }).getAttribute("aria-checked"), "true", "dropped unless asked");
+    await a.getByRole("button", { name: "Log", exact: true }).click();
+    await a.waitFor({ state: "detached" });
+    const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
+    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 138 * 60]);
+    assert.deepEqual(await sharesOf(db, "acme/web#1"), [[at(12, 15), at(13), 10000]]);
+    // A goes with its 10 min after 13:00; B keeps its 40 min after the interval.
+    assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 40 * 60 }]);
+
+    // B: only its time outside A's interval, alone now (nothing counted twice).
+    await page.getByRole("button", { name: /^acme\/web#2, .* tracked and not logged yet: log it$/ }).first().click();
+    const b = page.getByRole("dialog", { name: "Log time on acme/web#2" });
+    assert.equal(await b.getByLabel(/^Time spent/).inputValue(), "40m");
+    assert.equal(await b.getByLabel(/^Your share of/).count(), 0);
+    await b.getByRole("button", { name: "Log", exact: true }).click();
+    await b.waitFor({ state: "detached" });
+    const [logB] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#2'");
+    assert.deepEqual([Number(logB.started), logB.time_spent_seconds], [at(13), 40 * 60]);
+  });
+});
+
+test("a share typed, then End time: the interval is all A's; a percentage typed again shares it out as before; back to Duration logs the length", () => {
+  const { day, at, seed } = besideDay();
+  return withApp({ viewport: { width: 1400, height: 900 }, seed }, async ({ page, base, db }) => {
+    await page.clock.install({ time: at(13, 45) });
+    await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
+    await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
+    const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
+    const share = a.getByLabel(/^Your share of the 55 min with acme\/web#2/);
+    const time = a.getByLabel(/^Time spent/);
     const timeAs = a.getByRole("radiogroup", { name: "Time as" });
+    await share.fill("60");
+    // 1 h 33 alone and 60 % of the 55 min with B.
+    await a.getByText("→ 33 min").waitFor();
+    assert.equal(await time.inputValue(), "2h 6m");
+    // End time: the whole timer picked, at 100 %.
     await timeAs.getByRole("radio", { name: "End time" }).click();
     assert.equal(await a.getByLabel("End", { exact: true }).inputValue(), localInput(at(13, 10)));
+    assert.equal(await share.inputValue(), "100");
+    await a.getByText("= 2h 28m").waitFor();
+    // A percentage typed: shared out again, untouched.
+    await share.fill("60");
+    await a.getByText("→ 33 min").waitFor();
+    assert.equal(await timeAs.getByRole("radio", { name: "Duration" }).getAttribute("aria-checked"), "true");
+    assert.equal(await time.inputValue(), "2h 6m");
+    // End time and back to Duration: the interval's length, logged as it is.
+    await timeAs.getByRole("radio", { name: "End time" }).click();
     await timeAs.getByRole("radio", { name: "Duration" }).click();
-    // The interval kept: its length typed, what it logs said below it, nothing left over.
-    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 28m");
-    await a.getByText("= 2h 10m", { exact: true }).waitFor();
+    assert.equal(await time.inputValue(), "2h 28m");
+    await a.getByText("= 2h 28m", { exact: true }).waitFor();
     assert.equal(await a.getByRole("radiogroup", { name: "What to do with the rest" }).count(), 0);
     await a.getByRole("button", { name: "Log", exact: true }).click();
     await a.waitFor({ state: "detached" });
     const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
-    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 130 * 60]);
-    assert.deepEqual(
-      (await db.q("SELECT started_at, ended_at, share_bp FROM timer_shares WHERE issue_key = 'acme/web#1'")).map(r => [Number(r.started_at), Number(r.ended_at), r.share_bp]),
-      [[at(11, 30), at(12, 15), 6000]],
-    );
-    assert.deepEqual((await db.q("SELECT issue_key FROM timers")).map(r => r.issue_key), ["acme/web#2"]);
+    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 148 * 60]);
+    assert.deepEqual(await sharesOf(db, "acme/web#1"), [[at(12, 15), at(13, 10), 10000]]);
+    // B keeps its 30 min after A's stop.
+    assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 30 * 60 }]);
   });
 });
