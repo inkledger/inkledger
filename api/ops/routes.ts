@@ -103,7 +103,7 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
     streams: streamCount,
   });
 
-  if (opsConfig.otelEndpoint) void startTracing();
+  if (opsConfig.otelEndpoint) void startTracing().catch((e: unknown) => console.warn(`[otel] tracing stays off: ${e instanceof Error ? e.message : String(e)}`));
   // The certificate's end, said at start (then after sync passes, at most daily): this server's own,
   // or the proxy's (CERT_WATCH_FILE, set where the background jobs run: the worker in a cluster).
   if (env.isProduction && (env.tlsDir || env.certWatchFile)) void certificateCheck().catch(() => undefined);

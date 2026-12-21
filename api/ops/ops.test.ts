@@ -247,4 +247,15 @@ describe("tracing (OTLP)", () => {
     expect(tracesUrl("http://c:4318/")).toBe("http://c:4318/v1/traces");
     expect(parseOtlpHeaders("api-key=abc,x-tenant=t%201")).toEqual({ "api-key": "abc", "x-tenant": "t 1" });
   });
+
+  it("a header value with a stray % is skipped, tracing still starts", async () => {
+    const { parseOtlpHeaders } = await import("./otel");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(parseOtlpHeaders("bad=abc%,good=ok")).toEqual({ good: "ok" });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
