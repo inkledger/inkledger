@@ -439,7 +439,7 @@ released, is published only after that release (`scripts/check-release.mjs` chec
 2. Build an older debug app with that public key and plain http allowed, for this Mac's target
    (`aarch64-apple-darwin`, or `x86_64-apple-darwin` on an Intel Mac):
    `pnpm tauri build --debug --target aarch64-apple-darwin --config '{"plugins":{"updater":{"pubkey":"<test public key>","dangerousInsecureTransportProtocol":true}}}'`.
-3. Bump the version, build again with the same `--config` plus `"bundle":{"createUpdaterArtifacts":true}`
+3. Bump the version, build again with the same `--target` and `--config` plus `"bundle":{"createUpdaterArtifacts":true}`
    and `TAURI_SIGNING_PRIVATE_KEY=/tmp/ikl-test.key`.
 4. `node scripts/updater-manifest.mjs src-tauri/target/aarch64-apple-darwin/debug/bundle /tmp/ikl-release/v<new> --version <new> --base-url http://127.0.0.1:8765/v<new>/ --partial`
    (the target directory says which Mac the build is for: a plain `target/debug/bundle` is refused),
