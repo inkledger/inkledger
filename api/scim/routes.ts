@@ -200,7 +200,7 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
   const update = async (c: C, fields: ReturnType<typeof userFields>, action: "scim.replaceUser" | "scim.patchUser") => {
     if (fields.active === false) intents.set(c.req.raw, "scim.deactivateUser");
     const u = await scimUserById(who(c), c.req.param("id") ?? "");
-    const out = await updateUser(u, fields);
+    const out = await updateUser(who(c), u, fields);
     await audit(c, out.deactivated ? "scim.deactivateUser" : out.reactivated ? "scim.reactivateUser" : action, { target: userTarget(out.user), before: { username: u.username, userName: u.scimUserName, active: !u.disabledAt }, after: { username: out.user.username, userName: out.user.scimUserName, active: !out.user.disabledAt } });
     return send(c, await userResource(out.user));
   };

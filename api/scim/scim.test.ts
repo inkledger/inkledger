@@ -97,6 +97,16 @@ describe("SCIM users", () => {
 });
 
 describe("SCIM user updates", () => {
+  it("a full update that also turns off the last owner changes nothing", async () => {
+    const made = await sim.okta.create({ userName: "solo@example.com" });
+    const id = Number(made.body?.id);
+    await q("UPDATE users SET disabled_at = 1 WHERE role = 'admin' AND id <> ?", id);
+    await q("UPDATE users SET role = 'admin', disabled_at = NULL WHERE id = ?", id);
+    const out = await sim.okta.replace(String(id), { userName: "renamed@example.com", displayName: "Renamed", active: false });
+    expect(out.status).toBe(400);
+    expect(await q("SELECT scim_user_name, display_name, disabled_at IS NULL AS on FROM users WHERE id = ?", id)).toEqual([{ scim_user_name: "solo@example.com", display_name: "solo@example.com", on: true }]);
+  });
+
   it("a token of one provider reaches only the accounts that provider provisioned", async () => {
     const made = await sim.okta.create({ userName: "gil@example.com", externalId: "oid-gil" });
     const id = String(made.body?.id);
