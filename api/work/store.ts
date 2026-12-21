@@ -373,6 +373,19 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
 
 export type ClassifyInput = { relation: "new" } | { revisionOf: string };
 
+/** Whether `from` is a revision, directly or through others, of the plan `id` (a circle from before is walked once). */
+async function revises(tx: Tx, from: IssueWork, id: string): Promise<boolean> {
+  const seen = new Set<string>();
+  let next = from.revisionOf;
+  while (next !== null && !seen.has(next)) {
+    if (next === id) return true;
+    seen.add(next);
+    const [row] = await tx.select({ revisionOf: issueWork.revisionOf }).from(issueWork).where(eq(issueWork.id, next));
+    next = row?.revisionOf ?? null;
+  }
+  return false;
+}
+
 /**
  * What a plan of the caller's is: the issue's new direction, or a revision of another plan of the
  * same issue (anyone's they can see), which it supersedes. Saying it again undoes the earlier link.
@@ -384,7 +397,7 @@ export async function classify(userId: number, id: string, input: ClassifyInput,
     let other: IssueWork | null = null;
     if ("revisionOf" in input) {
       other = await visibleRow(tx, userId, input.revisionOf);
-      if (other.kind !== "plan" || other.id === row.id || other.revisionOf === row.id || !sameAnchor(other, row)) throw badRevision();
+      if (other.kind !== "plan" || other.id === row.id || !sameAnchor(other, row) || (await revises(tx, other, row.id))) throw badRevision();
     }
     const effects = await undoRevision(tx, row, now);
     let relation: WorkRelation = "new";

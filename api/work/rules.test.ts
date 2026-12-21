@@ -262,6 +262,17 @@ describe("classifying, editing, moving, removing", () => {
     for (const revisionOf of [p.row.id, r.row.id, far.row.id]) await expect(classify(me.id, p.row.id, { revisionOf }, at(4))).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
+  it("refuses a revision that would close a circle, however long, and leaves the plans as they were", async () => {
+    const me = await person("Circle");
+    const a = anchor("APP-23");
+    const [first, second, third] = [await savePlan(me.id, a, { text: "1" }, at(1)), await savePlan(me.id, a, { text: "2" }, at(2)), await savePlan(me.id, a, { text: "3" }, at(3))].map((s) => s.row.id);
+    await classify(me.id, first, { revisionOf: second }, at(4));
+    await classify(me.id, second, { revisionOf: third }, at(5));
+    await expect(classify(me.id, third, { revisionOf: first }, at(6))).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(await row(first)).toMatchObject({ status: "approved", superseded_by: null });
+    expect(await row(third)).toMatchObject({ status: "superseded", revision_of: null });
+  });
+
   it("validates tags on an edit and keeps the plan text", async () => {
     const me = await person("Tags");
     const p = await savePlan(me.id, anchor("APP-23"), { text: "keep me" }, at(1));
