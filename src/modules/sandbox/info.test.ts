@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
-import { FIXED, INFO_MARGIN, createInfoSource, mergeSurfaces, scanInfo, scrollerIds, type InfoEl, type InfoEnv, type InfoPage, type InfoStyle, type ScrollEvent } from "./info";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FIXED, INFO_MARGIN, createInfoSource, mergeSurfaces, scanInfo, scrollerIds, watchBrowserPage, type InfoEl, type InfoEnv, type InfoPage, type InfoStyle, type ScrollEvent } from "./info";
 
 type Box = [left: number, top: number, w: number, h: number];
 type F = { tag?: string; role?: string; editable?: boolean; under?: boolean; r: Box; st?: Partial<InfoStyle>; text?: Box[]; kids?: F[]; scroll?: { w: number; h: number; x?: number; y?: number } };
@@ -224,6 +224,39 @@ function env(kids: F[]) {
   };
   return { e, frames, scans: () => scans, on: () => watcher };
 }
+
+describe("watching the browser's page", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a text ticking in place is no change; one of another length is, and so is any element", () => {
+    let tell: (records: unknown[]) => void = () => {};
+    vi.stubGlobal(
+      "MutationObserver",
+      class {
+        constructor(fn: (records: unknown[]) => void) {
+          tell = fn;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("Element", class {});
+    vi.stubGlobal("document", { body: {} });
+    vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
+    let changes = 0;
+    const off = watchBrowserPage({ change: () => changes++, scroll() {} });
+    const parentElement = { closest: () => null };
+    const text = (oldValue: string, nodeValue: string) => ({ type: "characterData", oldValue, target: { nodeValue, parentElement } });
+    tell([text("0:05:12", "0:05:13")]);
+    tell([text("0:05:13", "0:05:14"), text("12 s", "13 s")]);
+    expect(changes).toBe(0);
+    tell([text("0:05:14", "0:05:15"), text("9:59", "10:00")]);
+    expect(changes).toBe(1);
+    tell([{ type: "childList", oldValue: null, target: { nodeValue: null, parentElement } }]);
+    expect(changes).toBe(2);
+    off();
+  });
+});
 
 describe("page.info source", () => {
   const list: F = { r: [500, 100, 340, 500], st: { overflowX: "hidden", overflowY: "auto" }, scroll: { w: 340, h: 3000 }, kids: [{ r: [520, 150, 300, 80], st: CARD, text: [[530, 160, 100, 18]] }] };

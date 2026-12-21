@@ -473,10 +473,12 @@ export function watchBrowserPage(on: { change: () => void; scroll: (key: object,
     const e = n instanceof Element ? n : n.parentElement;
     return !!e?.closest(OVERLAY);
   };
+  // A text as long as it was (a clock ticking in its place) takes the room it had.
+  const ticks = (r: MutationRecord) => r.type === "characterData" && r.oldValue?.length === r.target.nodeValue?.length;
   const mo = new MutationObserver(records => {
-    if (records.some(r => !mine(r.target))) on.change();
+    if (records.some(r => !ticks(r) && !mine(r.target))) on.change();
   });
-  mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true, characterDataOldValue: true });
   const onScroll = (ev: Event) => {
     const t = ev.target;
     if (t instanceof Element) on.scroll(t, t.scrollLeft, t.scrollTop);
