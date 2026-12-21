@@ -29,7 +29,7 @@ import { told } from "../decisions/store";
 import { AGENT_WRITE, askAgentWrite, openAgentWrite, type AgentTimerStartAsk, type AgentTimerStopAsk, type TimerStartEdit } from "./writeRequests";
 import { instantOf } from "./worklogs";
 import { activityInput, appsInput, recordActivity, type ActivityInput, type AppsInput } from "./activity";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, type C } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf } from "./http";
 
 type Db = ReturnType<typeof getDb>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -526,25 +526,18 @@ export async function sweepAgentTimers(now = new Date()): Promise<void> {
   await getDb().delete(agentTracking).where(and(lt(agentTracking.lastSeen, new Date(now.getTime() - 86_400_000)), ne(agentTracking.sessionId, "")));
 }
 
-const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
 const TIMERS = `${AGENT_BASE}/timers`;
 
 export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
-  const who = (c: C, user: User, keyId: number): AuditRequest & { user: User } => ({
-    req: c.req.raw,
-    remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
-    user,
-    agentKeyId: keyId,
-  });
   app.post(`${TIMERS}/track`, (c) =>
     asOwner(c, "timer:write", async (user, keyId) => {
       const body = await bodyOf(c);
       if (!body) return badBody(c);
       const p = trackInput.safeParse(body);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       if (!p.data.confirm) return answer(c, { error: tr("server.agentTimers.updateApp") }, 400);
-      return answer(c, await track(who(c, user, keyId), keyId, p.data));
+      return answer(c, await track(agentWho(c, user, keyId), keyId, p.data));
     }),
   );
   app.post(`${TIMERS}/heartbeat`, (c) =>
@@ -555,7 +548,7 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
         const body = await bodyOf(c);
         if (!body) return badBody(c);
         const p = heartbeatInput.safeParse(body);
-        if (!p.success) return bad(c, p.error);
+        if (!p.success) return badInput(c, p.error);
         const activity = p.data.activity === undefined ? undefined : activityInput.safeParse(p.data.activity);
         const apps = p.data.apps === undefined ? undefined : appsInput.safeParse(p.data.apps);
         if (activity?.success === false || apps?.success === false) console.warn(`[agent-activity] measured stretches refused: ${(activity?.error ?? apps?.error)?.issues[0]?.message ?? ""}`);
@@ -569,9 +562,9 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
       const body = await bodyOf(c);
       if (!body) return badBody(c);
       const p = releaseInput.safeParse(body);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       if (p.data.stop && !p.data.confirm) return answer(c, { error: tr("server.agentTimers.updateApp") }, 400);
-      return answer(c, await release(who(c, user, keyId), keyId, p.data));
+      return answer(c, await release(agentWho(c, user, keyId), keyId, p.data));
     }),
   );
   app.get(TIMERS, (c) =>
@@ -580,7 +573,7 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
       "timer:write",
       async (user, keyId) => {
         const p = statusQuery.safeParse(c.req.query());
-        if (!p.success) return bad(c, p.error);
+        if (!p.success) return badInput(c, p.error);
         return answer(c, await status(user.id, keyId, p.data));
       },
       { bucket: false },

@@ -14,7 +14,7 @@ import { liveConnections } from "../queries/liveConnections";
 import { agentCopy } from "../issues/agentCopy";
 import { issueKeyInput } from "../lib/inputs";
 import { record } from "../lib/audit";
-import { AGENT_BASE, answer, asOwner, callerFor } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, callerFor } from "./http";
 import { registerAgentWorkRoutes } from "./work";
 import { registerAgentIssueWriteRoutes } from "./issueWrite";
 import { registerAgentAdvanceRoutes } from "./advance";
@@ -138,7 +138,7 @@ export function registerAgentRoutes(app: Hono<{ Bindings: HttpBindings }>): void
         .returning({ id: agentKeys.id, label: agentKeys.label });
       if (row) {
         await record(
-          { req: c.req.raw, remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress, user },
+          agentWho(c, user),
           "agentKeys.revokeSelf",
           { target: { type: "agentKey", id: row.id, ownerUserId: user.id }, before: { label: row.label } },
         );

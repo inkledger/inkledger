@@ -9,7 +9,6 @@
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
-import type { User } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { providerName } from "@contracts/providerNames";
 import { liveConnections } from "../queries/liveConnections";
@@ -17,7 +16,7 @@ import { boundTracker } from "../sync/engine";
 import { checkCreate, createInput, projectOf, typeOf } from "./createCheck";
 import { askAgentWrite } from "./writeRequests";
 import { placementFor } from "./placement";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, type C } from "./http";
 
 const targetsQuery = z.object({
   connectionId: z.coerce.number().int().positive().optional(),
@@ -33,16 +32,8 @@ const placementBody = z.object({
   connectionId: z.number().int().positive().optional(),
 });
 
-const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 const refuse = (c: C, error: string) => answer(c, { error }, 400);
 
-/** Who made the request, as the audit log keeps it (the key's id among it). */
-const who = (c: C, user: User, keyId: number) => ({
-  req: c.req.raw,
-  remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
-  user,
-  agentKeyId: keyId,
-});
 
 export function registerAgentIssueCreateRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
   /**
@@ -53,7 +44,7 @@ export function registerAgentIssueCreateRoutes(app: Hono<{ Bindings: HttpBinding
   app.get(`${AGENT_BASE}/issue/create-targets`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = targetsQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { connectionId, project, type } = p.data;
       const caller = callerFor(c, user, keyId);
       const able = (await caller.issues.createTargets()).filter((x) => !connectionId || x.connectionId === connectionId);
@@ -84,7 +75,7 @@ export function registerAgentIssueCreateRoutes(app: Hono<{ Bindings: HttpBinding
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = placementBody.safeParse(raw);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       return answer(c, await placementFor(callerFor(c, user, keyId), user, p.data));
     }),
   );
@@ -98,10 +89,10 @@ export function registerAgentIssueCreateRoutes(app: Hono<{ Bindings: HttpBinding
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = createInput.safeParse(raw);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const checked = await checkCreate(callerFor(c, user, keyId), user, p.data);
       if (!checked.ok) return refuse(c, checked.error);
-      return answer(c, await askAgentWrite(who(c, user, keyId), checked.ask, checked.ask.summary));
+      return answer(c, await askAgentWrite(agentWho(c, user, keyId), checked.ask, checked.ask.summary));
     }),
   );
 }

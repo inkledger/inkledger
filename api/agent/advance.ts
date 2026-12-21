@@ -11,7 +11,7 @@ import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { rulesFor } from "../status/policies";
 import { askAgentWrite } from "./writeRequests";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, type C } from "./http";
 
 const connectionId = z.coerce.number().int().positive().optional();
 const query = z.object({ key: issueKeyInput, connectionId, situation: z.enum(SITUATIONS) });
@@ -72,12 +72,12 @@ export function registerAgentAdvanceRoutes(app: Hono<{ Bindings: HttpBindings }>
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = advanceBody.safeParse(raw);
-      if (!p.success) return answer(c, { error: p.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+      if (!p.success) return badInput(c, p.error);
       const { key, situation, comment } = p.data;
       const r = await preview(c, user, keyId, key, p.data.connectionId, situation);
       if (r.advance.kind !== "move") return c.json({ error: why(r.advance, situation), advance: r.advance }, 409, { "cache-control": "no-store" });
       const tr = r.advance.transition;
-      const who = { req: c.req.raw, remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress, user, agentKeyId: keyId };
+      const who = agentWho(c, user, keyId);
       return answer(
         c,
         await askAgentWrite(
@@ -89,4 +89,3 @@ export function registerAgentAdvanceRoutes(app: Hono<{ Bindings: HttpBindings }>
     }),
   );
 }
-

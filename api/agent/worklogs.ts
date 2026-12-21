@@ -20,7 +20,7 @@ import { assertNoOverlap } from "../queries/overlap";
 import { assertWeekOpen } from "../routers/weeks";
 import { issueKeyInput } from "../lib/inputs";
 import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type WorklogEdit } from "./writeRequests";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 /** The longest range one call reads. */
 export const WORKLOG_DAYS_MAX = 31;
@@ -235,7 +235,7 @@ export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>
   app.get(`${AGENT_BASE}/worklogs`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = worklogsQuery.safeParse(c.req.query());
-      if (!p.success) return answer(c, { error: p.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+      if (!p.success) return badInput(c, p.error);
       const out = await worklogDays(callerFor(c, user, keyId), user.id, p.data);
       return "error" in out ? answer(c, out, 400) : answer(c, out);
     }),
@@ -251,13 +251,13 @@ export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = logBody.safeParse(raw);
-      if (!p.success) return answer(c, { error: p.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+      if (!p.success) return badInput(c, p.error);
       const { issueKey, connectionId, comment } = p.data;
       const { started, seconds } = worklogAsk(p.data);
       const issue = await callerFor(c, user, keyId).issues.get({ key: issueKey, connectionId });
       const overlaps = await checkWorklogTime(user.id, started, seconds);
-      const who = { req: c.req.raw, remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress, user, agentKeyId: keyId };
-      const title = issue && typeof issue === "object" && "summary" in issue && typeof issue.summary === "string" ? issue.summary.slice(0, 300) : "";
+      const who = agentWho(c, user, keyId);
+      const title = issueTitle(issue);
       const status = await askAgentWrite(who, { write: "worklog", issueKey, ...(connectionId ? { connectionId } : {}), started: started.toISOString(), seconds, comment, overlaps }, title);
       // What it overlaps, for the agent to tell the user too (the dialog flags it).
       return answer(c, { ...status, started: started.toISOString(), seconds, overlaps });
