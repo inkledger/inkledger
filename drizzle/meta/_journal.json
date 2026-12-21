@@ -617,6 +617,13 @@
       "when": 1797880321806,
       "tag": "0087_issues_user_connection_key_index",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797888718281,
+      "tag": "0088_mail_id_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -1692,6 +1692,8 @@ export const pinboardNotes = pgTable(
     uniqueIndex("uq_pinboard_todo").on(t.boardId, t.todoId),
     // A mail too.
     uniqueIndex("uq_pinboard_mail").on(t.boardId, t.mailId),
+    // The notes of a mail, on any board: its delete and the copies' orphan purge.
+    index("idx_pinboard_notes_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
   ],
 );
 
@@ -1750,6 +1752,8 @@ export const todos = pgTable(
     index("idx_todos_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_todos_user_open").on(t.userId, t.doneAt, t.dueOn),
     index("idx_todos_user_issue").on(t.userId, t.issueKey),
+    // The TODOs of a mail: its delete and the copies' orphan purge look them up by it.
+    index("idx_todos_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
     uniqueIndex("uq_todos_user_source").on(t.userId, t.source).where(sql`${t.source} IS NOT NULL`),
     check("todos_issue_has_connection", sql`${t.issueKey} IS NULL OR ${t.connectionId} IS NOT NULL`),
   ],
@@ -2409,6 +2413,7 @@ export const ideas = pgTable(
     index("idx_ideas_source_item").on(t.sourceItemId).where(sql`${t.sourceItemId} IS NOT NULL`),
     index("idx_ideas_promoted_item").on(t.promotedItemId).where(sql`${t.promotedItemId} IS NOT NULL`),
     index("idx_ideas_user_state").on(t.userId, t.state, t.position),
+    index("idx_ideas_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
     uniqueIndex("uq_ideas_open_source")
       .on(t.userId, t.sourceConnectionId, t.sourceIssueKey)
       .where(sql`${t.sourceIssueKey} IS NOT NULL AND ${t.state} NOT IN ('promoted','discarded') AND ${t.deletedAt} IS NULL`),
