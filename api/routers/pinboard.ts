@@ -900,6 +900,15 @@ export const pinboardRouter = createRouter({
       // Counted and hung under the board's lock: two at once can't pass the cap.
       await getDb().transaction(async (tx) => {
         await xactLockIn(tx, "pinboard-place", board.id);
+        if (input.issueKey && connectionId !== null && !input.issueNoteId) {
+          // The issue pinned again meanwhile: it is there already, and comes to the front.
+          const twin = await tx
+            .update(pinboardNotes)
+            .set({ z, updatedAt: new Date() })
+            .where(and(eq(pinboardNotes.boardId, board.id), eq(pinboardNotes.connectionId, connectionId), eq(pinboardNotes.issueKey, input.issueKey), isNull(pinboardNotes.issueNoteId)))
+            .returning({ id: pinboardNotes.id });
+          if (twin.length > 0) return;
+        }
         const [c] = await tx
           .select({ n: sql<number>`count(*)` })
           .from(pinboardNotes)

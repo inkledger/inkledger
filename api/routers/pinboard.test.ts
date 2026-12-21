@@ -139,6 +139,15 @@ describe("pinboard", () => {
     await me.pinboard.deleteBoard({ id: second });
   });
 
+  it("an issue pinned again before its Undo is there once", async () => {
+    const [first] = await me.pinboard.boards();
+    await me.pinboard.add({ boardId: first.id, issueKey: "TWIN-1" });
+    const removed = await me.pinboard.unpinIssue({ boardId: first.id, issueKey: "TWIN-1" });
+    const again = await me.pinboard.add({ boardId: first.id, issueKey: "TWIN-1" });
+    await me.pinboard.restore({ boardId: first.id, issueKey: "TWIN-1", note: removed.note, color: "yellow", x: removed.x, y: removed.y, rotation: removed.rotation });
+    expect((await me.pinboard.list({ boardId: first.id })).filter((n) => n.issueKey === "TWIN-1").map((n) => n.id)).toEqual([again.id]);
+  });
+
   it("boards are private", async () => {
     const [mine] = await me.pinboard.boards();
     await expect(other.pinboard.list({ boardId: mine.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
