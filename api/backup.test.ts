@@ -195,7 +195,7 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
@@ -312,8 +312,11 @@ describe("backups on disk", () => {
     const later = Date.now() + 86_400_000;
     await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('mine', ?, ?, 1), ('revoked-but-back', ?, ?, 1)", me.id, later, other.id, later);
     await q("INSERT INTO remembered_devices (id, user_id, expires_at, last_used_at, created_at) VALUES ('dev', ?, ?, 1, 1), ('my-dev', ?, ?, 7, 3), ('my-old-dev', ?, 5, 1, 1)", other.id, later, me.id, later, me.id);
+    await q("INSERT INTO mail_addin_keys (user_id, key_hash, created_at) VALUES (?, 'hash-other', 1), (?, 'hash-mine', 1)", other.id, me.id);
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
     await b.restoreBackup("inkledger-20200102-000000.dump", { keepSession: { id: "mine", userId: me.id, username: "restorer", deviceId: "my-dev" } });
+    // The Outlook add-in's keys too: a new one is made in Settings.
+    expect(await q("SELECT id FROM mail_addin_keys")).toEqual([]);
     expect(await q("SELECT id, user_id FROM sessions")).toEqual([{ id: "mine", user_id: me.id }]);
     // The restorer's device stays remembered too; everyone else's goes.
     expect(await q("SELECT id, user_id, last_used_at, created_at FROM remembered_devices")).toEqual([{ id: "my-dev", user_id: me.id, last_used_at: 7, created_at: 3 }]);

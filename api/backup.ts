@@ -5,7 +5,7 @@ import { z } from "zod";
 import { env } from "./lib/env";
 import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
-import { decisions, rememberedDevices, sessions, settings, users } from "@db/schema";
+import { decisions, mailAddinKeys, rememberedDevices, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
 import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
 import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
@@ -209,6 +209,15 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
   );
 }
 
+/**
+ * What a backup must not let in again: its sessions, remembered devices and Outlook add-in
+ * keys, whoever was signed out (or revoked one) since. The add-in keys came with a later
+ * version: an older backup has no such table yet.
+ */
+const END_ACCESS =
+  "DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n" +
+  "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n";
+
 export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const restoreBin = process.env.PG_RESTORE_BIN ?? "pg_restore";
@@ -237,10 +246,9 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
     dump.on("close", (code) => {
       // Last, before the commit: a backup from a newer build (migrations this one doesn't
       // know) is refused, or the server would be left on a schema it can't start on.
-      // Ended in the same transaction too: the backup's sessions and remembered devices,
-      // so none of them ever lets in whoever was signed out since. (Schema-qualified: the
-      // dump's SQL empties the search path.)
-      if (code === 0) psql.stdin.end(`DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n${newerBackupRefused(readMigrations(migrationsFolder()))}`);
+      // In the same transaction too: the backup's sessions, devices and add-in keys end.
+      // (Schema-qualified: the dump's SQL empties the search path.)
+      if (code === 0) psql.stdin.end(`${END_ACCESS}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
     });
     psql.on("close", (code) => {
@@ -386,9 +394,9 @@ export async function restoreBackup(
 }
 
 /**
- * The sessions and remembered devices the backup held would let in again whoever
- * was signed out since (a reset, an account turned off): everyone signs in again,
- * but whoever restored (only as themselves: an id may be someone else's in the backup).
+ * The sessions, remembered devices and add-in keys the backup held would let in again
+ * whoever was signed out since (a reset, an account turned off): everyone signs in again
+ * (and makes a new key for Outlook), but whoever restored (only as themselves: an id may be someone else's in the backup).
  */
 type Keep = { id: string; userId: number; username: string; deviceId?: string };
 
@@ -396,6 +404,7 @@ async function signOutAfterRestore(keep?: Keep, device?: { expiresAt: Date; last
   const db = getDb();
   await db.delete(rememberedDevices);
   await db.delete(sessions);
+  await db.delete(mailAddinKeys);
   // Share links signed before (revoked since the backup or not) stop: above any generation used,
   // for every account (one whose settings came after the backup too).
   await db.execute(

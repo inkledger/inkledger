@@ -14,7 +14,7 @@ Restoring replaces the whole database with the contents of a backup file: accoun
 1. Settings → Backup → the file → **Restore**, and confirm.
 2. The server finishes syncs under way, then **takes a safety backup of the current data first** (a new file in the same list; its name is shown when the restore ends).
 3. The database is emptied and the backup loaded in a single transaction: if anything fails, nothing changes. If it fails after the data was replaced, the safety backup is put back automatically; the error names it.
-4. The sessions and remembered devices in the backup are removed in the same transaction, so everyone signs in again. The admin who restored stays signed in when their account exists in the backup.
+4. The sessions, remembered devices and Outlook add-in keys in the backup are removed in the same transaction, so everyone signs in again (whoever uses the add-in makes a new key in Settings → Outlook). The admin who restored stays signed in when their account exists in the backup.
 5. The audit log is the backup's. The file copy in `AUDIT_DIR` records the restore before and after, and the first event afterwards, `restore.completed`, carries the hash of the last event before it ([audit.md](audit.md)).
 
 ### A newer backup is refused
