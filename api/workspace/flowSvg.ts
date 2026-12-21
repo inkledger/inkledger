@@ -1,20 +1,11 @@
 import type { EvidenceSet, FlowMapView } from "@contracts/workspace/flowMap";
 import type { ResolvedPlacement } from "@contracts/workspace/model";
-import { CATALOG_V1 } from "@contracts/workspace/catalogV1";
+import { anchorLabel as anchorName, areaLabel as areaName, controlLabel as controlName } from "@contracts/workspace/labels";
 import { blocksIn, dashboardSegments, heatLayerOf, hitStep, sidebarActionSegments, sketchFor, HIT_GRID_SIZE, type HeatLayer, type Sketch, type SketchArea } from "@contracts/workspace/sketch";
-import { t, withoutPlaceholders, type MessageKey } from "@contracts/i18n";
+import { t } from "@contracts/i18n";
 
 const escape = (value: string) => value.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 // The picture is shown and shared: controls, areas and the period by name, never by internal id.
-const controlName = (controlId: string) => {
-  const control = CATALOG_V1.controls.find(item => item.id === controlId);
-  return control ? withoutPlaceholders(t(control.accessibility.labelKey as MessageKey, { provider: t("common.tracker") })) : controlId;
-};
-const anchorName = (anchorId: string) => {
-  const anchor = CATALOG_V1.anchors.find(item => item.id === anchorId);
-  return anchor ? t(anchor.accessibility.labelKey as MessageKey, { provider: t("common.tracker") }) : anchorId;
-};
-const areaName = (areaId: string) => t(`settings.categories.workspace.areaNames.${areaId.replace(/[.-]/g, "_")}` as MessageKey);
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const short = (value: string) => value.length > 52 ? `${value.slice(0, 49)}...` : value;
 const text = (x: number, y: number, value: string, size = 13, fill = "#172033") => `<text x="${x}" y="${y}" font-family="system-ui,sans-serif" font-size="${size}" fill="${fill}">${escape(value)}</text>`;

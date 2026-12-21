@@ -1,6 +1,4 @@
-import { CATALOG_V1 } from "@contracts/workspace/catalogV1";
-import { t, type MessageKey } from "@/i18n";
-import { withoutPlaceholders } from "@contracts/i18n/core";
+import { t } from "@/i18n";
 import type { EvidenceSet } from "@contracts/workspace/flowMap";
 import { dayMonth } from "@/lib/dates";
 import type { BlockFriction } from "@/lib/workspace/layers";
@@ -9,23 +7,7 @@ import type { BlockFriction } from "@/lib/workspace/layers";
 export const frictionText = (friction: BlockFriction): string =>
   t("settings.categories.workspace.frictionDetail", { abandoned: friction.abandoned, failures: friction.failures, backtracks: friction.backtracks });
 
-/** An area by its name in the user's language, never its catalogue id. */
-export const areaLabel = (areaId: string): string =>
-  t(`settings.categories.workspace.areaNames.${areaId.replace(/[.-]/g, "_")}` as MessageKey);
-
-/** A catalogued control by the name its button carries. */
-export function controlLabel(controlId: string): string {
-  const control = CATALOG_V1.controls.find(item => item.id === controlId);
-  // Some name a button of one issue or count ("Start timer {key}"): the control, not that use.
-  return control ? withoutPlaceholders(t(control.accessibility.labelKey as MessageKey, { provider: t("common.tracker") })) : controlId;
-}
-
-/** A block of the layout by the name the Studio shows for it. */
-/** A block by its name; a name that speaks of the tracker gets `provider` (the generic word when not given). */
-export function anchorLabel(anchorId: string, vars: { provider?: string } = {}): string {
-  const anchor = CATALOG_V1.anchors.find(item => item.id === anchorId);
-  return anchor ? t(anchor.accessibility.labelKey as MessageKey, { provider: vars.provider ?? t("common.tracker") }) : anchorId;
-}
+export { anchorLabel, areaLabel, controlLabel } from "@contracts/workspace/labels";
 
 /** Areas top to bottom as the page shows them (the catalogue keeps them sorted by id). */
 const PAGE_ORDER = [
