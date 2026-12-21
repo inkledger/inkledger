@@ -25,4 +25,13 @@ describe("the CI workflow", () => {
     expect(jobs.get("audit")).not.toMatch(/\n    if:/);
     expect(ci).not.toMatch(/group: ci-\$\{\{ github\.ref \}\}\n/);
   });
+
+  it("the AI runner's image stage is written to the build cache, not only read", () => {
+    const runner = [...builds("docker"), ...builds("image")].filter((s) => /target: runner/.test(s));
+    expect(runner).toHaveLength(2);
+    for (const step of runner) {
+      expect(step).toMatch(/cache-to: type=gha,scope=runner,mode=max/);
+      expect(step).toMatch(/type=gha,scope=runner\n/);
+    }
+  });
 });

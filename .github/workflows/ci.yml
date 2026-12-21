@@ -179,7 +179,11 @@ jobs:
           push: false
           load: true
           tags: inkledger-ai-runner:ci
-          cache-from: type=gha
+          # Its own stages in a cache scope of their own (the app's build writes only its target's).
+          cache-from: |
+            type=gha
+            type=gha,scope=runner
+          cache-to: type=gha,scope=runner,mode=max
       - name: Run the AI runner
         run: node scripts/runner-image-check.mjs inkledger-ai-runner:ci inkledger:ci
       # The forecast sidecar: its tests, then the image as it runs, with the stand-in model (no download).
@@ -256,7 +260,10 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}-ai-runner:${{ github.ref_name }}
             ghcr.io/${{ github.repository }}-ai-runner:latest
-          cache-from: type=gha
+          cache-from: |
+            type=gha
+            type=gha,scope=runner
+          cache-to: type=gha,scope=runner,mode=max
       # The demo image for GitHub Codespaces (.devcontainer/), from the same app stage.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
