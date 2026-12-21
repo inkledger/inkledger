@@ -155,3 +155,19 @@ describe("enforced", () => {
     expect(await ssoEnforced()).toBe(false);
   });
 });
+
+describe("enforcing while the last break-glass owner gives it up", () => {
+  it("whichever comes first, an owner keeps password sign-in while enforced", async () => {
+    const { ssoEnforced } = await import("./store");
+    const { breakGlassOwners } = await import("../queries/accounts");
+    const enforce = () => appRouter.createCaller(as(owner)).sso.setEnforced({ id: providerId, enforced: true });
+    const giveUp = () => appRouter.createCaller(as(owner)).users.setBreakGlass({ id: owner.id, breakGlass: false });
+    for (const pair of [[enforce, giveUp], [giveUp, enforce]]) {
+      await q("UPDATE identity_providers SET disabled_at = NULL, enforced = 0 WHERE id = ?", providerId);
+      await q("UPDATE users SET break_glass = CASE WHEN id = ? THEN 1 ELSE 0 END", owner.id);
+      const done = await Promise.allSettled(pair.map((run) => run()));
+      expect(done.filter((d) => d.status === "fulfilled")).toHaveLength(1);
+      if (await ssoEnforced()) expect(await breakGlassOwners()).toEqual([owner.id]);
+    }
+  });
+});

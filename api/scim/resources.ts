@@ -235,19 +235,19 @@ const ownerRefusal = (e: unknown): unknown =>
   e instanceof OwnerLockError ? new ScimError(400, e.kind === "lastOwner" ? "The last owner can't be deactivated" : "The last break-glass owner can't be deactivated while single sign-on is enforced", "mutability") : e;
 
 /** Inside a transaction: the account turned off through the owner lock (never the last owner). */
-async function turnOff(tx: Tx, id: number, enforced: boolean): Promise<User> {
+async function turnOff(tx: Tx, id: number): Promise<User> {
   const owners = await lockOwners(tx);
-  await assertOwnerStays(tx, owners, id, true, enforced);
+  // Read under the owners' lock, which enforcing takes too: one waits for the other.
+  await assertOwnerStays(tx, owners, id, true, await ssoEnforced(tx));
   const [now] = await tx.update(users).set({ disabledAt: new Date() }).where(eq(users.id, id)).returning();
   return now;
 }
 
 /** Turns the account off: through the owner lock (never the last owner), then signed out everywhere. */
 export async function deactivate(u: User): Promise<User> {
-  const enforced = await ssoEnforced();
   let out: User;
   try {
-    out = await getDb().transaction((tx) => turnOff(tx, u.id, enforced));
+    out = await getDb().transaction((tx) => turnOff(tx, u.id));
   } catch (e) {
     throw ownerRefusal(e);
   }
@@ -270,10 +270,11 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
   if (f.email !== undefined) values.email = f.email;
   if (f.externalId !== undefined) values.externalId = f.externalId;
   const turnsOff = f.active === false && !u.disabledAt;
-  const enforced = turnsOff ? await ssoEnforced() : false;
   let out: { user: User; deactivated: boolean; reactivated: boolean };
   try {
     out = await getDb().transaction(async (tx) => {
+      // The owners before the account's own row, the order every other change takes them in.
+      if (turnsOff) await lockOwners(tx);
       let user = u;
       if (Object.keys(values).length) [user] = await tx.update(users).set(values).where(eq(users.id, u.id)).returning();
       const link = and(eq(userIdentities.userId, u.id), eq(userIdentities.providerId, actor.provider.id));
@@ -283,7 +284,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       }
       // Signed in by its externalId: a new one moves the link with it.
       if (relink) await tx.update(userIdentities).set({ subject: relink }).where(link);
-      if (turnsOff) return { user: await turnOff(tx, u.id, enforced), deactivated: true, reactivated: false };
+      if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
         return { user, deactivated: false, reactivated: true };

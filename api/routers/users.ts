@@ -225,10 +225,11 @@ async function actingNow(me: User): Promise<Account> {
 }
 
 async function writeAccount<T>(me: User, target: Account, takesAway: boolean, write: (db: Tx, me: Account) => Promise<T>): Promise<T> {
-  const enforced = await ssoEnforced();
   try {
     return await getDb().transaction(async (tx) => {
       const owners = await lockOwners(tx);
+      // Read under the owners' lock, which enforcing takes too: one waits for the other.
+      const enforced = await ssoEnforced(tx);
       // Whoever acts, as now, not as signed in: still on, still managing accounts, still
       // above the account as it was checked (turned off or demoted meanwhile, it writes nothing).
       const [found] = await tx.select().from(users).where(eq(users.id, me.id)).for("share");
@@ -403,7 +404,6 @@ export const usersRouter = createRouter({
       const found = await userById(input.id);
       if (!found) throw new TRPCError({ code: "NOT_FOUND" });
       if ((found.username ?? "").toLowerCase() !== input.confirmUsername.toLowerCase()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.users.eraseConfirm") });
-      const enforced = await ssoEnforced();
       const erased = await getDb().transaction(async (tx) => {
         // The owners locked first (as writeAccount does): two erasures at once can't leave none.
         const owners = await lockOwners(tx);
@@ -413,7 +413,7 @@ export const usersRouter = createRouter({
         const [now] = await tx.select({ role: users.role, disabledAt: users.disabledAt }).from(users).where(eq(users.id, input.id));
         if (!now) throw new TRPCError({ code: "NOT_FOUND" });
         // Never the last owner, nor the last break-glass owner while single sign-on is enforced.
-        await assertOwnerStays(tx, owners, input.id, true, enforced);
+        await assertOwnerStays(tx, owners, input.id, true, await ssoEnforced(tx));
         return eraseUser(tx, input.id);
       }).catch((e: unknown) => {
         throw e instanceof OwnerLockError ? ownerLockRefusal(e) : e;
@@ -436,9 +436,8 @@ export const usersRouter = createRouter({
     // One's own too: a single owner must be able to keep password sign-in before enforcing.
     const user = input.id === ctx.user.id ? await actingNow(ctx.user) : await target(input.id, ctx.user);
     if (input.breakGlass && user.authSource !== "local") throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
-    const enforced = await ssoEnforced();
     const [updated] = await writeAccount(ctx.user, user, false, async (db, me) => {
-      if (!input.breakGlass && enforced) {
+      if (!input.breakGlass && (await ssoEnforced(db))) {
         const spare = (await breakGlassOwners(db)).filter((id) => id !== user.id);
         if (spare.length === 0 && (await breakGlassOwners(db)).includes(user.id)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.sso.lastBreakGlass") });
       }

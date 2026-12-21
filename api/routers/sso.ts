@@ -13,7 +13,7 @@ import { PERMISSIONS } from "@contracts/accounts";
 import type { User } from "@db/schema";
 import { createRouter, permProcedure, publicQuery } from "../middleware";
 import { getDb } from "../queries/connection";
-import { breakGlassOwners, roleById, roleByKey, userById, withAccess, within } from "../queries/accounts";
+import { breakGlassOwners, lockOwners, roleById, roleByKey, userById, withAccess, within } from "../queries/accounts";
 import { sha256Hex } from "../lib/hash";
 import { env } from "../lib/env";
 import { activeProviders, claimMapOf, defaultAccessOf, groupMapOf, providerById, sealClientSecret } from "../sso/store";
@@ -209,8 +209,12 @@ export const ssoRouter = createRouter({
   setEnforced: manage.input(z.object({ id: z.number().int().positive(), enforced: z.boolean() })).mutation(async ({ input, ctx }) => {
     const before = await existing(input.id);
     if (input.enforced && before.disabledAt) throw notFound();
-    if (input.enforced && (await breakGlassOwners()).length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.sso.noBreakGlass") });
-    const [after] = await getDb().update(identityProviders).set({ enforced: input.enforced ? 1 : 0 }).where(eq(identityProviders.id, before.id)).returning();
+    const [after] = await getDb().transaction(async (tx) => {
+      // The owners locked first, as any change to one does: counted and enforced as one step.
+      await lockOwners(tx);
+      if (input.enforced && (await breakGlassOwners(tx)).length === 0) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.sso.noBreakGlass") });
+      return tx.update(identityProviders).set({ enforced: input.enforced ? 1 : 0 }).where(eq(identityProviders.id, before.id)).returning();
+    });
     ctx.audit.set({ target: providerTarget(after), before: { name: before.name, enforced: before.enforced === 1 }, after: { name: after.name, enforced: after.enforced === 1 } });
     return providerRow(after);
   }),

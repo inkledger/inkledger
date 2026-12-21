@@ -161,12 +161,11 @@ async function refreshAccess(provider: IdentityProvider, user: User, identity: I
   const access = await accessFor(provider, identity.groups);
   const managed = managedTeams(groupMapOf(provider), defaultAccessOf(provider));
   const before = await withAccess(user);
-  const enforced = await ssoEnforced();
   const updated = await getDb().transaction(async (tx) => {
     const owners = await lockOwners(tx);
     let wanted = access;
     try {
-      await assertOwnerStays(tx, owners, user.id, !access.owner, enforced);
+      await assertOwnerStays(tx, owners, user.id, !access.owner, await ssoEnforced(tx));
     } catch (e) {
       if (!(e instanceof OwnerLockError)) throw e;
       wanted = { ...access, owner: true, roleId: before.roleId };
