@@ -15,6 +15,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 let nextId = 1;
 /** The next worklog the tracker refuses (a log that then fails: its timer's time goes back). */
 let refuseWorklog = false;
+/** What happens elsewhere while the refused worklog is on its way (another device), before the answer. */
+let meanwhile: (() => Promise<void>) | null = null;
 
 vi.stubGlobal(
   "fetch",
@@ -24,6 +26,9 @@ vi.stubGlobal(
     if (url.endsWith("/myself")) return json({ accountId: "acc-1", displayName: "Mario", avatarUrls: {} });
     if (url.endsWith("/worklog") && method === "POST" && refuseWorklog) {
       refuseWorklog = false;
+      const other = meanwhile;
+      meanwhile = null;
+      await other?.();
       return json({ errorMessages: ["Worklog refused"] }, 400);
     }
     if (url.endsWith("/worklog") && method === "POST") {
@@ -292,6 +297,65 @@ describe("timers side by side", () => {
     expect(await q("SELECT issue_key, state, accumulated_seconds FROM timers ORDER BY issue_key")).toEqual(timersBefore);
     expect(await q("SELECT issue_key, started_at, ended_at, logged_at FROM timer_runs ORDER BY issue_key, started_at")).toEqual(runsBefore);
     expect(await q("SELECT count(*)::int AS n FROM timer_shares")).toEqual([{ n: 0 }]);
+  });
+
+  /** A paused 3 h to 1 h ago; B running beside it from 100 min ago. */
+  const besideRunning = async () => {
+    await reset();
+    const now = Date.now();
+    const ago = (min: number) => now - min * 60_000;
+    await caller.timers.start({ issueKey: "PAR-1" });
+    await caller.timers.stop({ issueKey: "PAR-1" });
+    await caller.timers.start({ issueKey: "PAR-2", mode: "alongside" });
+    await q("DELETE FROM timer_runs");
+    await q("INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (?, ?, 'PAR-1', ?, ?)", userId, conn, ago(180), ago(60));
+    await q("INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at) VALUES (?, ?, 'PAR-2', ?)", userId, conn, ago(100));
+    await q("UPDATE timers SET accumulated_seconds = 7200, paused_at = ? WHERE issue_key = 'PAR-1'", ago(60));
+    await q("UPDATE timers SET accumulated_seconds = 0, started_at = ? WHERE issue_key = 'PAR-2'", ago(100));
+    return { ago };
+  };
+  /** A logs the 2 h it ran, an interval: B gives up its 40 min beside it; the worklog then fails. */
+  const failingInterval = async (ago: (min: number) => number) => {
+    const a = await caller.timers.split({ issueKey: "PAR-1" });
+    refuseWorklog = true;
+    await expect(
+      caller.worklogs.create({
+        issueKey: "PAR-1",
+        seconds: 120 * 60,
+        started: new Date(ago(180)).toISOString(),
+        fromTimer: true,
+        split: { until: a.until.toISOString(), shares: [], window: { from: new Date(ago(180)).toISOString(), to: new Date(ago(60)).toISOString() } },
+      }),
+    ).rejects.toBeTruthy();
+  };
+
+  it("B paused from another device while A's log was on its way, then the log failed: B gets its 40 min back as a delta, its run stays closed", async () => {
+    const { ago } = await besideRunning();
+    meanwhile = async () => {
+      // B as cut: its count and runs from 60 min ago, then paused now elsewhere.
+      await on("other-device").timers.pause({ issueKey: "PAR-2", force: true });
+    };
+    await failingInterval(ago);
+    const [b] = await q("SELECT state, accumulated_seconds, paused_at FROM timers WHERE issue_key = 'PAR-2'");
+    expect(b.state).toBe("paused");
+    // All of its 100 min (the pause's own seconds aside).
+    const counted = Number(b.accumulated_seconds);
+    const ran = Math.floor((Number(b.paused_at) - ago(100)) / 1000);
+    expect(Math.abs(counted - ran)).toBeLessThanOrEqual(2);
+    const runs = await q("SELECT started_at, ended_at, logged_at FROM timer_runs WHERE issue_key = 'PAR-2' ORDER BY started_at");
+    expect(runs.map((r) => [Number(r.started_at), r.ended_at === null ? null : Number(r.ended_at), r.logged_at])).toEqual([[ago(100), Number(b.paused_at), null]]);
+  });
+
+  it("B logged while A's log was on its way, then A's log failed: B stays logged, never back, nothing counted twice", async () => {
+    const { ago } = await besideRunning();
+    meanwhile = async () => {
+      // B logged elsewhere: its timer gone, its runs consumed.
+      await q("DELETE FROM timers WHERE issue_key = 'PAR-2'");
+      await q("UPDATE timer_runs SET logged_at = ?, ended_at = coalesce(ended_at, ?) WHERE issue_key = 'PAR-2'", Date.now(), Date.now());
+    };
+    await failingInterval(ago);
+    expect(await q("SELECT issue_key FROM timers ORDER BY issue_key")).toEqual([{ issue_key: "PAR-1" }]);
+    expect(await q("SELECT count(*)::int AS n FROM timer_runs WHERE issue_key = 'PAR-2' AND logged_at IS NULL")).toEqual([{ n: 0 }]);
   });
 
   it("an interval with none of the timer's time is refused, the timer left as it was", async () => {

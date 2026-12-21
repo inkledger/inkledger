@@ -124,17 +124,20 @@ export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
   c.added = c.added.filter((id) => !left.some((r) => r.id === id));
 }
 
+/** What the other timers gave up to an interval picked: seconds and the pieces of their runs, by timer. */
+export type Ceded = Record<string, { ref: TimerRef; seconds: number; pieces: { start: number; end: number }[] }>;
+
 /**
  * An interval the user picked is its timer's whole: the other timers' runs
  * not logged yet are cut out of `within` (its stretches beside them in the
- * interval; they keep the rest), noted in `c` to be put back if the log
- * fails. Seconds each one gave up, by timer.
+ * interval; they keep the rest). What each one gave up, to give back with
+ * `uncedeRuns` if the log fails.
  */
-export async function cedeRuns(db: Db | Tx, t: TimerRef, within: { start: number; end: number }[], c: Consumed): Promise<Record<string, number>> {
+export async function cedeRuns(db: Db | Tx, t: TimerRef, within: { start: number; end: number }[]): Promise<Ceded> {
   const others = sql`NOT (${timerRuns.connectionId} = ${t.connectionId} AND ${timerRuns.issueKey} = ${t.issueKey})`;
   const overlapping = (from: Date, to: Date) =>
     db.select().from(timerRuns).where(and(eq(timerRuns.userId, t.userId), unlogged, lt(timerRuns.startedAt, to), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)), others));
-  const given: Record<string, number> = {};
+  const ceded: Ceded = {};
   for (const w of within) {
     const from = new Date(w.start);
     const to = new Date(w.end);
@@ -144,36 +147,42 @@ export async function cedeRuns(db: Db | Tx, t: TimerRef, within: { start: number
       runs.map((r) => ({ timer: timerId(r.connectionId, r.issueKey), start: r.startedAt.getTime(), end: (r.endedAt ?? to).getTime(), logged: false })),
       [w],
     );
-    for (const [k, s] of Object.entries(part)) given[k] = (given[k] ?? 0) + s;
     for (const r of runs) {
       const ref = { userId: r.userId, connectionId: r.connectionId, issueKey: r.issueKey };
-      // A piece this log cut off itself goes on undo anyway: only the first change of a run is noted.
-      const ours = c.added.includes(r.id);
-      const noted = ours || c.restore.some((x) => x.id === r.id);
+      const key = timerId(r.connectionId, r.issueKey);
+      const entry = (ceded[key] ??= { ref, seconds: 0, pieces: [] });
+      entry.pieces.push({ start: Math.max(r.startedAt.getTime(), w.start), end: Math.min((r.endedAt ?? to).getTime(), w.end) });
       const before = r.startedAt.getTime() < from.getTime();
       const after = r.endedAt === null || r.endedAt.getTime() > to.getTime();
-      if (!before && !after) {
-        await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
-        if (ours) c.added = c.added.filter((id) => id !== r.id);
-        else if (noted) {
-          // Changed earlier by this log: put back from its first state, then re-made.
-          const first = c.restore.find((x) => x.id === r.id)!;
-          c.restore = c.restore.filter((x) => x.id !== r.id);
-          c.dropped.push({ ...ref, startedAt: first.startedAt, endedAt: first.endedAt });
-        } else c.dropped.push({ ...ref, startedAt: r.startedAt, endedAt: r.endedAt });
-        continue;
-      }
-      if (!noted) c.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
-      if (before) {
+      if (!before && !after) await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+      else if (before) {
         await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
-        if (after) {
-          const [rest] = await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt }).returning({ id: timerRuns.id });
-          c.added.push(rest.id);
-        }
+        if (after) await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt });
       } else await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
     }
+    for (const [k, s] of Object.entries(part)) ceded[k].seconds += s;
   }
-  return given;
+  return ceded;
+}
+
+/**
+ * Gives a timer back the pieces of its runs `cedeRuns` took, as runs not
+ * logged yet, closed (never reopening a run), joined to a run not logged
+ * yet that ends or starts where a piece does.
+ */
+export async function uncedeRuns(db: Db | Tx, ref: TimerRef, pieces: { start: number; end: number }[]) {
+  for (const p of pieces) {
+    const start = new Date(p.start);
+    const end = new Date(p.end);
+    const [before] = await db.select().from(timerRuns).where(and(runsOf(ref), unlogged, eq(timerRuns.endedAt, start))).limit(1);
+    const [after] = await db.select().from(timerRuns).where(and(runsOf(ref), unlogged, eq(timerRuns.startedAt, end))).limit(1);
+    if (before && after) {
+      await db.delete(timerRuns).where(eq(timerRuns.id, after.id));
+      await db.update(timerRuns).set({ endedAt: after.endedAt }).where(eq(timerRuns.id, before.id));
+    } else if (before) await db.update(timerRuns).set({ endedAt: end }).where(eq(timerRuns.id, before.id));
+    else if (after) await db.update(timerRuns).set({ startedAt: start }).where(eq(timerRuns.id, after.id));
+    else await db.insert(timerRuns).values({ ...ref, startedAt: start, endedAt: end });
+  }
 }
 
 /** Puts back what `consumeRuns` (and the shares written with it, the runs dropped with it) changed. */

@@ -19,7 +19,7 @@ import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } fro
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
 import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
-import { cedeRuns, closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
+import { cedeRuns, closeRun, consumeRuns, uncedeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
 import { clipStretches, FULL_BP, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
 import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
@@ -307,16 +307,17 @@ export async function claimTimerSeconds(
     if (window && dropped) await dropRuns(tx, ref, consumed);
     consumed.shares = await recordShares(tx, ref, sharesTaken);
     // The others' time in the interval goes from their runs and their counts; one left with nothing to log goes.
-    const othersBefore: Timer[] = [];
+    const othersCeded: OtherCeded[] = [];
     if (window) {
-      const ceded = await cedeRuns(tx, ref, within, consumed);
-      for (const [key, secs] of Object.entries(ceded)) {
-        const cut = key.indexOf(":");
-        const [o] = await tx.select().from(timers).where(timerOf(userId, Number(key.slice(0, cut)), key.slice(cut + 1))).limit(1);
+      const ceded = await cedeRuns(tx, ref, within);
+      for (const { ref: oref, seconds: secs, pieces } of Object.values(ceded)) {
+        const [o] = await tx.select().from(timers).where(timerOf(userId, oref.connectionId, oref.issueKey)).limit(1);
+        // Runs of a timer already gone (pruned soon): nothing to count.
         if (!o) continue;
-        othersBefore.push(o);
         othersEpoch = Math.max(othersEpoch, o.epoch + 1);
         const lose = Math.round(secs);
+        const one: OtherCeded = { ref: oref, id: o.id, seconds: lose, pieces, gone: null };
+        othersCeded.push(one);
         if (o.state === "running") {
           // From what it counted before its current run first, then from that run's start.
           const fromCount = Math.min(o.accumulatedSeconds, lose);
@@ -326,14 +327,16 @@ export async function claimTimerSeconds(
           await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds - lose, updatedAt: now, epoch: o.epoch + 1 }).where(eq(timers.id, o.id));
         } else {
           await clearPausedTimer(tx, userId, o.connectionId, o.issueKey);
-          othersEnded.push(await endTimerLogIn(tx, userId, o.connectionId, o.issueKey, "logged", { label: "" }));
+          const asked = await endTimerLogIn(tx, userId, o.connectionId, o.issueKey, "logged", { label: "" });
+          othersEnded.push(asked);
+          one.gone = { row: o, asked: asked !== null };
         }
       }
     }
-    return { t, taken, removed, consumed, othersBefore };
+    return { t, taken, removed, consumed, othersCeded };
   });
   if (!claimed) return null;
-  const { t: was, taken, removed, consumed, othersBefore } = claimed;
+  const { t: was, taken, removed, consumed, othersCeded } = claimed;
   publish(userId, { type: "timers", epoch: Math.max(was.epoch + 1, othersEpoch) });
   if (ended) told(userId, ended);
   for (const d of othersEnded) if (d) told(userId, d);
@@ -346,6 +349,7 @@ export async function claimTimerSeconds(
       // Back goes what the timer lost and wasn't logged: never more than it lost (a log
       // asking for more than the timer counted took only what it had).
       const putBack = Math.max(0, removed - logged);
+      const asked: Decision[] = [];
       const epoch = await withTimerLock(userId, async (tx) => {
         const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
         if (!t) {
@@ -362,20 +366,50 @@ export async function claimTimerSeconds(
             .set({ accumulatedSeconds: t.accumulatedSeconds + putBack, epoch: t.epoch + 1, updatedAt: new Date() })
             .where(eq(timers.id, t.id));
         }
-        // Nothing logged: the runs and shares are as they were, the others' counts too.
+        // Nothing logged: the runs and shares are as they were, and the others get back what they gave up.
         if (returned >= taken) {
           await unconsumeRuns(tx, consumed);
-          for (const o of othersBefore) {
-            const [current] = await tx.select().from(timers).where(timerOf(userId, o.connectionId, o.issueKey)).limit(1);
-            if (current) await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds, startedAt: o.startedAt, epoch: current.epoch + 1, updatedAt: new Date() }).where(eq(timers.id, current.id));
-            else await tx.insert(timers).values({ ...o, id: undefined, epoch: o.epoch + 2, updatedAt: new Date() });
-          }
+          for (const o of othersCeded) asked.push(...(await giveBack(tx, userId, o)));
         }
-        return Math.max(was.epoch + 2, othersBefore.length ? await epochOf(tx, userId) : 0);
+        return Math.max(was.epoch + 2, othersCeded.length ? await epochOf(tx, userId) : 0);
       });
       publish(userId, { type: "timers", epoch });
+      for (const d of asked) told(userId, d);
     },
   };
+}
+
+/** What an other timer gave up to an interval picked, to give back if the log fails. */
+type OtherCeded = {
+  ref: TimerRef;
+  /** The timer as it was then (a log or a discard since, and it is another timer or none) */
+  id: number;
+  seconds: number;
+  pieces: { start: number; end: number }[];
+  /** Left with nothing, it went: as it was, and whether its question to log it was open */
+  gone: { row: Timer; asked: boolean } | null;
+};
+
+/**
+ * Gives an other timer back what an interval took, relative to the timer as
+ * it is now: its seconds added to its count, the pieces of its runs as runs
+ * not logged yet. One logged or discarded since (gone, or another timer now)
+ * gets nothing back: that time is lost to it, never counted twice. One the
+ * interval took whole comes back as it was, its question asked again, unless
+ * its issue has a timer again.
+ */
+async function giveBack(tx: Tx, userId: number, o: OtherCeded): Promise<Decision[]> {
+  const [current] = await tx.select().from(timers).where(timerOf(userId, o.ref.connectionId, o.ref.issueKey)).limit(1);
+  if (current) {
+    if (current.id !== o.id) return [];
+    await tx.update(timers).set({ accumulatedSeconds: current.accumulatedSeconds + o.seconds, epoch: current.epoch + 1, updatedAt: new Date() }).where(eq(timers.id, current.id));
+    await uncedeRuns(tx, o.ref, o.pieces);
+    return [];
+  }
+  if (!o.gone) return [];
+  const [back] = await tx.insert(timers).values({ ...o.gone.row, id: undefined, epoch: o.gone.row.epoch + 2, updatedAt: new Date() }).returning();
+  await uncedeRuns(tx, o.ref, o.pieces);
+  return o.gone.asked ? [await askTimerLogIn(tx, back, { label: "" })] : [];
 }
 
 /**
