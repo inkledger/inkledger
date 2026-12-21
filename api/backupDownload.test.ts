@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -64,6 +64,19 @@ describe("downloading a backup", () => {
     expect((await get(await signedIn({ role: "it-admin" }))).status).toBe(403);
     expect((await get(await signedIn({ permissions: ["runBackups"] }))).status).toBe(403);
     expect((await get("nope=1")).status).toBe(401);
+  });
+
+  it("a HEAD answers the headers without opening the dump", async () => {
+    const cookie = await signedIn({ permissions: ["downloadBackups"] });
+    const opened = vi.spyOn(fs, "createReadStream");
+    try {
+      const res = await app.request(`http://localhost/api/backups/${NAME}`, { method: "HEAD", headers: { cookie } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-length")).toBe(String("PGDMP-everyone".length));
+      expect(opened).not.toHaveBeenCalled();
+    } finally {
+      opened.mockRestore();
+    }
   });
 
   it("serves only a backup the folder lists, by its exact name", async () => {

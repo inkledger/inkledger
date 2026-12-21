@@ -1,11 +1,11 @@
 import fs from "node:fs";
-import { Readable } from "node:stream";
 import path from "node:path";
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { DOWNLOADS_PATH, type DownloadsManifest } from "@contracts/downloads";
 import { downloadsManifestSchema } from "@contracts/downloadsSchema";
 import { env } from "./lib/env";
+import { fileResponse } from "./lib/fileResponse";
 
 const EMPTY: DownloadsManifest = { android: null };
 
@@ -55,8 +55,6 @@ export function registerDownloadRoutes(app: Hono<{ Bindings: HttpBindings }>) {
       "Content-Length": String(size),
       "Cache-Control": "no-cache",
     };
-    // A HEAD (answered by this route) drops the body unread: a stream opened for it would hold its file open.
-    if (c.req.method === "HEAD") return new Response(null, { status: 200, headers });
-    return new Response(Readable.toWeb(fs.createReadStream(full)) as ReadableStream<Uint8Array>, { status: 200, headers });
+    return fileResponse(c.req.method, full, headers);
   });
 }
