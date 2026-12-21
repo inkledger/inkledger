@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { relativeTime } from "./initials";
 import { activityText, branchName, issueTransitionName, byRelevance, commitMessage, issuePath, parseIssuePath, readIssueDragData, relevanceText, setIssueDragData, ISSUE_DRAG_TYPE } from "./issues";
 
 describe("branchName", () => {
@@ -135,5 +136,15 @@ describe("issueTransitionName", () => {
   it("is unique per connection, not only per key", () => {
     expect(issueTransitionName({ connectionId: 1, key: "APP-12" })).not.toBe(issueTransitionName({ connectionId: 2, key: "APP-12" }));
     expect(issueTransitionName({ connectionId: 1, key: "APP-12" })).toBe(issueTransitionName({ connectionId: 1, key: "APP-12" }));
+  });
+});
+
+describe("time ago, one rule everywhere", () => {
+  it("a card and a comment say the same of the same moment (whole units, never rounded up)", () => {
+    const now = Date.UTC(2026, 5, 15, 12, 0);
+    for (const minutes of [5, 59, 90, 150, 23 * 60 + 50]) {
+      const at = now - minutes * 60_000;
+      expect(relevanceText(at, now), String(minutes)).toBe(relativeTime(new Date(at), now));
+    }
   });
 });

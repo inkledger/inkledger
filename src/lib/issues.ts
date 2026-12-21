@@ -2,6 +2,7 @@ import { DAY_MS, startOfDay } from "@contracts/time";
 import { relativeFormat, t } from "@contracts/i18n";
 import { withoutControls } from "@contracts/analyze";
 import { issueAppPath } from "@contracts/links";
+import { relativeTime } from "./initials";
 
 /** The view-transition name of an issue's picture: one per document, so with its connection (two trackers can share a key). */
 export const issueTransitionName = (issue: { connectionId: number; key: string }): string => `issue-${issue.connectionId}-${issue.key}`;
@@ -45,11 +46,9 @@ export function byRelevance<T extends { relevantAt: number | null }>(
 
 /** "2 h ago", "yesterday", "3 days ago"… for a card. */
 export function relevanceText(ms: number, now = Date.now()): string {
-  const min = Math.floor((now - ms) / 60_000);
-  if (min < 1) return t("ui.rel.now");
-  if (min < 60) return relativeFormat().format(-min, "minute");
-  const h = Math.round(min / 60);
-  if (h < 24) return relativeFormat().format(-h, "hour");
+  if (now - ms < 60_000) return t("ui.rel.now");
+  // Within a day, the app's one rule (whole units); older, in calendar days.
+  if (now - ms < DAY_MS) return relativeTime(new Date(ms), now);
   return ago(ms, now);
 }
 

@@ -2,15 +2,14 @@ import { useEffect, useRef } from "react";
 import { useNow } from "@/hooks/useTimers";
 import { trpc } from "@/lib/trpc";
 import { invalidateJiraData } from "@/hooks/useSync";
-import { relativeFormat, t } from "@/i18n";
+import { t } from "@/i18n";
+import { relativeTime } from "@/lib/initials";
 import { syncFailureText } from "@/lib/syncFailure";
 
-/** "just now", "2 minutes ago", "1 hour ago". */
+/** "just now", "2 minutes ago", "1 hour ago": whole units, as everywhere else. */
 function ago(date: Date, now: number): string {
-  const min = Math.round((now - date.getTime()) / 60_000);
-  if (min < 1) return t("ui.layout.now");
-  if (min < 60) return relativeFormat().format(-min, "minute");
-  return relativeFormat().format(-Math.round(min / 60), "hour");
+  if (now - date.getTime() < 60_000) return t("ui.layout.now");
+  return relativeTime(date, now);
 }
 
 /**
