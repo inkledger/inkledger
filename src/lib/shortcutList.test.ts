@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { shortcutGroups, shortcutsByPlatform } from "./shortcutList";
-import { shortcuts } from "../src/lib/shortcuts";
-import { APPLE } from "../src/lib/dom";
+import { shortcutGroups, shortcutsByPlatform } from "@contracts/shortcutList";
+import { shortcuts } from "./shortcuts";
+import { APPLE } from "./dom";
 
 describe("keyboard shortcut list", () => {
   it("the site page lists what the \"?\" dialog shows (same source), for this platform and the other", () => {
