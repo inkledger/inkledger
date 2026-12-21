@@ -12,9 +12,9 @@ pub mod stream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -464,10 +464,56 @@ enum Msg {
     Cancel,
 }
 
+/// A run's program, held where whoever stops the run can end it at once.
+#[derive(Default)]
+struct RunChild(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    child: Option<Child>,
+    stopped: bool,
+}
+
+impl RunChild {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn hold(&self, child: Child) {
+        let mut held = self.held();
+        held.child = Some(child);
+        if held.stopped {
+            held.end();
+        }
+    }
+
+    fn end(&self) -> bool {
+        self.held().end()
+    }
+
+    /// The run is stopped: its program is ended now, or as soon as it starts.
+    fn stop(&self) {
+        let mut held = self.held();
+        held.stopped = true;
+        held.end();
+    }
+}
+
+impl Held {
+    /// Ends the program (if it still runs) and waits for it: whether it had ended well by itself.
+    fn end(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|c| {
+            let _ = c.kill();
+            c.wait().is_ok_and(|s| s.success())
+        })
+    }
+}
+
 struct Running {
     origin: String,
     run_id: i64,
     cancel: Sender<Msg>,
+    program: Arc<RunChild>,
 }
 
 /// The runs of this app: at most one at a time (a run uses the user's own Claude allowance).
@@ -483,11 +529,12 @@ impl AiLocalState {
         self.running.lock().map(|r| r.is_some()).unwrap_or(false)
     }
 
-    /// The app quits: the run is stopped (its child with it).
+    /// The app quits or restarts: the run is stopped, its program ended when this returns.
     pub fn stop_all(&self) {
         if let Ok(r) = self.running.lock() {
             if let Some(r) = r.as_ref() {
                 let _ = r.cancel.send(Msg::Cancel);
+                r.program.stop();
             }
         }
     }
@@ -551,7 +598,7 @@ fn execute(
     job: &Job,
     roots: Vec<(Root, PathBuf)>,
     run_dir: &RunDir,
-    (lines, events): (Sender<Msg>, Receiver<Msg>),
+    (lines, events, held): (Sender<Msg>, Receiver<Msg>, &RunChild),
     limit: Duration,
     on_call: impl Fn(usize, Option<&Observed>),
 ) -> (Observer, Option<Stop>, bool, bool) {
@@ -598,6 +645,7 @@ fn execute(
             let _ = lines.send(Msg::End);
         }
     }
+    held.hold(child);
     let deadline = std::time::Instant::now() + limit;
     let (mut stopped, mut cancelled) = (None, false);
     let mut calls = 0usize;
@@ -625,8 +673,7 @@ fn execute(
             }
         }
     }
-    let _ = child.kill();
-    let exit_ok = child.wait().is_ok_and(|s| s.success());
+    let exit_ok = held.end();
     (obs, stopped, cancelled, exit_ok)
 }
 
@@ -808,12 +855,13 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
     std::fs::write(run_dir.0.join("settings.json"), serde_json::to_vec_pretty(&settings).map_err(fault)?).map_err(fault)?;
     std::fs::write(run_dir.0.join("playbook.md"), job.playbook.as_bytes()).map_err(fault)?;
     let (tx, rx) = channel();
+    let held = Arc::new(RunChild::default());
     {
         let mut running = state.running.lock().map_err(fault)?;
         if running.is_some() {
             return Err(tr("ai.busy").into());
         }
-        *running = Some(Running { origin: origin.clone(), run_id: job.run_id, cancel: tx.clone() });
+        *running = Some(Running { origin: origin.clone(), run_id: job.run_id, cancel: tx.clone(), program: held.clone() });
     }
     let run_id = job.run_id;
     let handle = app.clone();
@@ -822,7 +870,7 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
         let progress = |calls, last: Option<&Observed>| {
             let _ = handle.emit_to("main", "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
         };
-        let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx), RUN_LIMIT, progress);
+        let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx, &held), RUN_LIMIT, progress);
         drop(run_dir);
         let repos = labels.iter().filter(|(_, p)| p.join(".git").exists()).map(|(l, p)| repo_state(l, p)).collect();
         let outcome = conclude(&job, obs, stopped, cancelled, exit_ok, skipped, repos);
@@ -1089,7 +1137,7 @@ mod tests {
             tx.send(Msg::Cancel).unwrap();
         }
         let (obs, stopped, cancelled, exit_ok) =
-            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx), limit, |_, _| {});
+            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx, &RunChild::default()), limit, |_, _| {});
         conclude(&j, obs, stopped, cancelled, exit_ok, vec![], vec![])
     }
 
@@ -1119,7 +1167,10 @@ mod tests {
             &j,
             vec![(root, PathBuf::from("/work/repo"))],
             &run_dir,
-            channel(),
+            {
+                let (tx, rx) = channel();
+                (tx, rx, &RunChild::default())
+            },
             Duration::from_secs(30),
             |calls, last| {
                 told.borrow_mut().push((calls, last.cloned()));
@@ -1153,6 +1204,28 @@ mod tests {
         assert_eq!(out.error_code.as_deref(), Some("timeout"));
         let out = run_fake(&fake, Duration::from_secs(60), true);
         assert_eq!(out.error_code.as_deref(), Some("cancelled"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_every_run_ends_the_program_before_it_returns() {
+        let hang = || Command::new("tail").args(["-f", "/dev/null"]).spawn().unwrap();
+        let ended = |p: &RunChild| p.held().child.as_mut().is_none_or(|c| c.try_wait().unwrap().is_some());
+        let state = AiLocalState::default();
+        let running = Arc::new(RunChild::default());
+        running.hold(hang());
+        let (cancel, _events) = channel();
+        *state.running.lock().unwrap() = Some(Running { origin: "https://a".into(), run_id: 1, cancel, program: running.clone() });
+        state.stop_all();
+        let first = ended(&running);
+        // Stopped while its program was starting: ended as soon as it is there.
+        let starting = RunChild::default();
+        starting.stop();
+        starting.hold(hang());
+        let second = ended(&starting);
+        running.end();
+        starting.end();
+        assert_eq!((first, second), (true, true));
     }
 
     #[cfg(unix)]
