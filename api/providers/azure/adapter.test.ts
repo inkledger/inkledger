@@ -127,6 +127,27 @@ describe("azure: reading the user's items", () => {
     expect(rest.pages).toBe(2);
   });
 
+  it("continues a long pass without a gap when an item already read changes meanwhile", async () => {
+    const { b, sim } = simulated();
+    for (let n = 0; n < 150; n++) sim.add("Web", `Bulk ${n}`);
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    expect(first.last).toBe(false);
+    if (first.last) return;
+    // An item of the first page changes after the pass began: it leaves the window, the ids behind it must not shift.
+    sim.advance(60_000);
+    sim.outside.change(5, { "System.Title": "late" });
+    const ids = first.items.map((i) => i.remoteId);
+    let page: typeof first.next | null = first.next;
+    while (page !== null) {
+      const p = await b.listChanged(meta(), { since: null, page });
+      ids.push(...p.items.map((i) => i.remoteId));
+      page = p.last ? null : p.next;
+    }
+    // Every item of the pass is read (Web#5 on the first page), none twice.
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toHaveLength(153);
+  });
+
   it("an answer cut at the ceiling is not mistaken for a whole pass: the checkpoint stops at the last change read", async () => {
     // The service's ceiling and the adapter's $top both 3; five items, an hour apart.
     const { b, sim, conn } = simulated({ wiqlLimit: 3 }, { wiqlTop: 3 });

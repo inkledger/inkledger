@@ -17,6 +17,7 @@ import { optionsParser } from "../core/options";
 import { htmlParagraphs, markdownWarnings } from "../core/richtext/toHtml";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
 import type { CallContext, Instant, IssueRef, Limited, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, ReportedIssueGone, TrackerProvider, Transition } from "../types";
 import {
   COMMENTS_API_VERSION,
@@ -97,8 +98,10 @@ type X = CallContext<"azure", AzureOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-/** Where a pass is: the server's clock when it began (every page asks the same window) and how many ids were already handed over. */
-type PageAt = { asOf: number; offset: number };
+/** An item's place in the window ordered by change (core/keyset.ts). */
+const stampOf = (w: AzureWorkItem) => ({ id: String(w.id), stamp: w.fields["System.ChangedDate"] ?? "" });
+/** Where a pass is: `asOf`, the server's clock when it began (the window's upper bound), and its keyset page (core/keyset.ts). */
+type PageAt = { asOf: number } & Keyset;
 
 /** Read again at each pass: the server's clock and a change's date can disagree by a little, and the reporting feed lags. */
 const OVERLAP_MS = 5 * 60_000;
@@ -466,14 +469,20 @@ export const azureProvider: TrackerProvider<"azure", AzureOptions> = {
     const top = x.conn.options.wiqlTop;
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     const at = decodePageToken<PageAt>(x.conn, "issues", V, q.since, q.page);
-    // Every page asks the same window (up to the server's clock when the pass began), so the ids hold their places.
-    const found = await wiql(creds, assignedChanged(since, at?.asOf ?? null), top);
+    // The window is up to the server's clock when the pass began. It is asked again on every page, and an item
+    // read earlier that changes meanwhile (or is reassigned) leaves it: offsets would shift, one item would be
+    // skipped for good. So each page asks from the last change read (inclusive: the items at that instant come
+    // back first, and are skipped), always from the window's first rows.
+    const page = at?.page ?? 1;
+    const from = at?.after !== undefined ? Date.parse(at.after) : since;
+    const found = await wiql(creds, assignedChanged(from, at?.asOf ?? null), top);
     const asOf = at?.asOf ?? found.asOf ?? Date.now();
-    const offset = at?.offset ?? 0;
-    const items = await itemsByIds(creds, found.ids.slice(offset, offset + PER_PAGE));
-    const issues = await issuesOf(x, creds, items);
-    if (offset + PER_PAGE < found.ids.length) {
-      return { last: false, items: issues, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { asOf, offset: offset + PER_PAGE } satisfies PageAt) };
+    const skipped = (page - 1) * PER_PAGE;
+    const items = await itemsByIds(creds, found.ids.slice(skipped, skipped + PER_PAGE));
+    const issues = await issuesOf(x, creds, unseenRows(at ?? { page }, items, stampOf));
+    if (skipped + PER_PAGE < found.ids.length) {
+      const k = nextKeyset(at ?? { page }, items, stampOf);
+      return { last: false, items: issues, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { asOf, ...k } satisfies PageAt) };
     }
     // An answer as long as the ceiling was cut: the pass reached only as far as its last change, the next one goes on from there.
     const lastChange = Math.max(0, ...items.map((w) => Date.parse(w.fields["System.ChangedDate"] ?? "") || 0));
