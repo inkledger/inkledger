@@ -54,11 +54,14 @@ export type IssueSnapshotRow = {
 
 export type IssueSnapshot = Map<string, IssueSnapshotRow>;
 
-/** Current state of one connection's catalog, by issue key. */
-export async function snapshotIssues(userId: number, connectionId: number): Promise<IssueSnapshot> {
-  const rows = await getDb()
+/** One connection's catalog as a pass is compared by: the snapshot's fields and the activity's (sync/observe.ts). */
+export const issueRows = (userId: number, connectionId: number) =>
+  getDb()
       .select({
+        id: issues.id,
         key: issues.key,
+        summary: issues.summary,
+        assigneeName: issues.assigneeName,
         status: issues.status,
         assigneeId: issues.assigneeId,
         priority: issues.priority,
@@ -70,8 +73,12 @@ export async function snapshotIssues(userId: number, connectionId: number): Prom
       })
       .from(issues)
       .where(and(eq(issues.userId, userId), eq(issues.connectionId, connectionId)));
-  return new Map(rows.map(({ key, ...row }) => [key, row]));
-}
+
+/** The rows by issue key. */
+export const snapshotOf = (rows: Awaited<ReturnType<typeof issueRows>>): IssueSnapshot => new Map(rows.map((r) => [r.key, r]));
+
+/** Current state of one connection's catalog, by issue key. */
+export const snapshotIssues = async (userId: number, connectionId: number): Promise<IssueSnapshot> => snapshotOf(await issueRows(userId, connectionId));
 
 type NewNotification = {
   connectionId: number;
