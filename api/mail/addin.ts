@@ -9,7 +9,7 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { getDb } from "../queries/connection";
 import { mailAddinKeys, mails, settings, users, type User } from "@db/schema";
 import { z } from "zod";
@@ -141,6 +141,9 @@ ${overrides("1.5", true)}
 `;
 }
 
+/** How stale a key's "last used" may get before a call notes it again. */
+const KEY_USE_NOTED_MS = 5 * 60_000;
+
 /** The key's owner, if the key is valid (its use noted). */
 async function keyUser(c: Context): Promise<User | null> {
   const key = c.req.header("authorization")?.match(/^Bearer (ikl_ol_[\w-]{20,})$/)?.[1];
@@ -152,7 +155,12 @@ async function keyUser(c: Context): Promise<User | null> {
     .innerJoin(users, eq(users.id, mailAddinKeys.userId))
     .where(and(eq(mailAddinKeys.keyHash, addinKeyHash(key)), isNull(users.disabledAt)));
   if (!row || row.user.mustChangePassword) return null;
-  await db.update(mailAddinKeys).set({ lastUsedAt: new Date() }).where(eq(mailAddinKeys.id, row.id));
+  // Noted to the minute or so: a pane calls several routes per mail, and each needn't write.
+  const now = Date.now();
+  await db
+    .update(mailAddinKeys)
+    .set({ lastUsedAt: new Date(now) })
+    .where(and(eq(mailAddinKeys.id, row.id), or(isNull(mailAddinKeys.lastUsedAt), lt(mailAddinKeys.lastUsedAt, new Date(now - KEY_USE_NOTED_MS)))));
   return row.user;
 }
 

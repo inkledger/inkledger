@@ -79,6 +79,18 @@ describe("the Outlook add-in's routes", () => {
     expect((await q<{ last_used_at: number | null }>("SELECT last_used_at FROM mail_addin_keys"))[0].last_used_at).not.toBeNull();
   });
 
+  it("notes a key's use at most every few minutes, not on every call", async () => {
+    const used = async () => (await q<{ last_used_at: number }>("SELECT last_used_at FROM mail_addin_keys"))[0].last_used_at;
+    const minuteAgo = Date.now() - 60_000;
+    await q("UPDATE mail_addin_keys SET last_used_at = ?", minuteAgo);
+    expect((await app.request("http://localhost/api/outlook/me", as(key))).status).toBe(200);
+    expect(await used()).toBe(minuteAgo);
+    const longAgo = Date.now() - 10 * 60_000;
+    await q("UPDATE mail_addin_keys SET last_used_at = ?", longAgo);
+    expect((await app.request("http://localhost/api/outlook/me", as(key))).status).toBe(200);
+    expect(await used()).toBeGreaterThan(longAgo);
+  });
+
   it("finds issues and pins the open mail to one, to a new TODO, to the board", async () => {
     const found = await app.request("http://localhost/api/outlook/issues?q=login", as(key));
     const issues = ((await found.json()) as { data: Array<{ key: string; connectionId: number }> }).data;
