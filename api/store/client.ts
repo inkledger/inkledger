@@ -81,6 +81,15 @@ const postJson = (path: string, data: unknown) =>
 /** A call to the store (activation, modules/activation.ts): POST with JSON, or GET without a body. */
 export const postStore = (path: string, data: unknown, method: "POST" | "GET" = "POST") => (method === "GET" ? call(path) : postJson(path, data));
 
+/** The store's JSON answer; anything else (a proxy or captive portal page) is the store not reached. */
+export async function storeJson<T>(res: Response): Promise<T> {
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new StoreError("unreachable", res.status, "answer");
+  }
+}
+
 type Cached = { at: number; raw: unknown; etag?: string };
 let cached: Cached | null = null;
 
@@ -104,7 +113,7 @@ export async function fetchCatalog(now = Date.now()): Promise<StoreItem[]> {
       await setServerSetting(CATALOG_KEY, cached);
       return known;
     }
-    const raw: unknown = await res.json();
+    const raw = await storeJson<unknown>(res);
     const items = itemsOf(raw);
     if (!items) throw new StoreError("unreachable", 0, "catalog");
     const tag = res.headers.get("etag");
@@ -125,7 +134,7 @@ export async function forgetCatalog() {
 }
 
 export async function requestLicense(r: { product: string; email: string; message: string; locale: string }) {
-  const { token } = (await (await postJson("/request", r)).json()) as { token: string };
+  const { token } = await storeJson<{ token: string }>(await postJson("/request", r));
   return token;
 }
 
@@ -133,7 +142,7 @@ export async function requestLicense(r: { product: string; email: string; messag
 const paymentPage = (u: URL) => u.protocol === "https:" || (u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname));
 
 export async function startCheckout(r: { product: string; method: PaymentMethod; email?: string }) {
-  const answer = (await (await postJson("/checkout", r)).json()) as { token: string; url: unknown };
+  const answer = await storeJson<{ token: string; url: unknown }>(await postJson("/checkout", r));
   // The page opens it as is (browser or OS opener): a payment page, never javascript: or file:.
   if (typeof answer.url !== "string" || !URL.canParse(answer.url) || !paymentPage(new URL(answer.url))) throw new StoreError("unreachable", 0, "checkout url");
   return { token: answer.token, url: answer.url };
@@ -144,7 +153,7 @@ export type TokenStatus = { status: "pending" | "approved" | "declined"; license
 /** A licence request's state. A checkout's token never reads a licence: its payer's code does (claimPaid). */
 export async function tokenStatus(token: string): Promise<TokenStatus | null> {
   try {
-    return (await (await call(`/request/${token}`)).json()) as TokenStatus;
+    return await storeJson<TokenStatus>(await call(`/request/${token}`));
   } catch (e) {
     // The Worker forgot it: nothing will ever come. Its own answer only, never a page in front of it.
     if (e instanceof StoreError && e.code === "rejected" && e.status === 404) return null;
@@ -154,7 +163,7 @@ export async function tokenStatus(token: string): Promise<TokenStatus | null> {
 
 /** The licence of a paid order, for the code its payer was shown after paying. */
 export async function claimPaid(code: string): Promise<{ license: string; product: string }> {
-  const answer = (await (await postJson("/claim-paid", { code })).json()) as { license?: unknown; product?: unknown };
+  const answer = await storeJson<{ license?: unknown; product?: unknown }>(await postJson("/claim-paid", { code }));
   if (typeof answer.license !== "string" || typeof answer.product !== "string") throw new StoreError("unreachable", 0, "claim");
   return { license: answer.license, product: answer.product };
 }

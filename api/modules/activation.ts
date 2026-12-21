@@ -15,7 +15,7 @@ import { verifyEnvelope } from "../vendor/seal/envelope";
 import { env } from "../lib/env";
 import { DAY_MS } from "@contracts/time";
 import { getServerSetting, updateServerSetting } from "../lib/serverSettings";
-import { StoreError, postStore } from "../store/client";
+import { StoreError, postStore, storeJson } from "../store/client";
 import { ACTIVATION_KEYS, asPem, extraKey } from "./keys";
 import { instance, proofMessage } from "./instance";
 import { licenceRenewals } from "../ops/alerts";
@@ -133,15 +133,6 @@ export async function activationStates(licenses: { id: string; product: string }
   return value;
 }
 
-/** The store's JSON answer; anything else (a proxy or captive portal page) is the store not reached. */
-async function storeJson<T>(res: Response): Promise<T> {
-  try {
-    return (await res.json()) as T;
-  } catch {
-    throw new StoreError("unreachable", res.status, "answer");
-  }
-}
-
 export type ActivateResult = { ok: true; exp: number; active: number; limit: number } | { ok: false; reason: "limit" | "revoked" | "license" | "unreachable" | "off" | "rate" | "invalid" };
 
 /** Asks the store to activate (or renew) a licence on this server; the token is kept. */
@@ -184,7 +175,7 @@ export async function activate(license: string, licenseId: string, now = Date.no
 /** Frees this server's slot for a licence (the store counts one less). */
 export async function deactivate(license: string, licenseId: string): Promise<void> {
   const me = instance();
-  const { nonce } = (await (await postStore("/nonce", undefined, "GET")).json()) as { nonce: string };
+  const { nonce } = await storeJson<{ nonce: string }>(await postStore("/nonce", undefined, "GET"));
   await postStore("/deactivate", { license, instanceId: me.id, pubkey: me.pubkey, nonce, sig: me.sign(proofMessage("deactivate", nonce, me.id, licenseId)) });
   await saveToken(licenseId, null);
   // Off means off: no grace left over, and no renewal pass taking the slot back.
@@ -201,7 +192,7 @@ export async function activateByHand(license: string, licenseId: string, now = D
 
 /** The servers a licence is active on (ids only), and how many it may be. */
 export async function activationsOf(license: string): Promise<{ limit: number; active: { instanceId: string; iat: number; exp: number }[]; here: string }> {
-  const r = (await (await postStore("/activations", { license })).json()) as { limit: number; active: { instanceId: string; iat: number; exp: number }[] };
+  const r = await storeJson<{ limit: number; active: { instanceId: string; iat: number; exp: number }[] }>(await postStore("/activations", { license }));
   return { ...r, here: instance().id };
 }
 
