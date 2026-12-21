@@ -24,6 +24,7 @@ import {
 import {
   MAX_WORKLOG_SECONDS,
   parseDurationToSeconds,
+  parseDayKey,
 } from "@contracts/time";
 import { assertWeekOpen } from "./weeks";
 import { claimTimerSeconds } from "./timers";
@@ -788,7 +789,8 @@ export const worklogsRouter = createRouter({
               throw new TRPCError({ code: "FORBIDDEN", message: t("server.worklogs.notYours") });
             }
             checked = true;
-            if (there.span.kind === "session") await assertWeekOpen(ctx.user.id, new Date(there.span.start));
+            const day = there.span.kind === "session" ? new Date(there.span.start) : parseDayKey(there.span.date);
+            if (day) await assertWeekOpen(ctx.user.id, day);
             await deleteThere(through.b, callMeta("time"), through.ref, input.remoteId);
           } catch (e) {
             // Gone there meanwhile (read, then deleted elsewhere): done, as for an entry read back.
