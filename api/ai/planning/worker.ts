@@ -9,7 +9,7 @@ import { aiAnalyses, aiProjectScopes, connections, type AiAnalysis } from "@db/s
 import { isLocale } from "@contracts/i18n";
 import { getDb } from "../../queries/connection";
 import { holds, userById, withAccess, type Account } from "../../queries/accounts";
-import { inMaintenance } from "../../lib/maintenance";
+import { inMaintenance, whenMaintenanceEnds } from "../../lib/maintenance";
 import { parseStringList } from "../../lib/json";
 import { agentCopy } from "../../issues/agentCopy";
 import { aiEnabled } from "../settings";
@@ -263,7 +263,7 @@ export async function requeueInterrupted(now = Date.now(), o: { held?: ReadonlyM
   return stuck.length;
 }
 
-type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock; held: Map<number, number> };
+type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock; held: Map<number, number>; unwatch: () => void };
 let worker: Worker | null = null;
 
 /**
@@ -295,15 +295,19 @@ async function wakeForRetries(w: Worker): Promise<void> {
 }
 
 async function loop(w: Worker): Promise<void> {
-  do {
-    w.again = false;
-    // Paused while the server is in maintenance or AI is switched off: the runs wait.
-    if (inMaintenance() || !(await aiEnabled())) return;
-    // Claims run out under a worker that died: waiting again before anything is claimed.
-    await requeueInterrupted(w.now());
-    await drainPlanning({ now: w.now, signal: w.stop.signal, held: w.held });
-  } while (w.again && !w.stop.signal.aborted);
-  await wakeForRetries(w);
+  // A kick while the retry timer is armed (again set after the drain) looks once more: never lost.
+  for (;;) {
+    do {
+      w.again = false;
+      // Paused while the server is in maintenance (its end kicks again) or AI is switched off: the runs wait.
+      if (inMaintenance() || !(await aiEnabled())) return;
+      // Claims run out under a worker that died: waiting again before anything is claimed.
+      await requeueInterrupted(w.now());
+      await drainPlanning({ now: w.now, signal: w.stop.signal, held: w.held });
+    } while (w.again && !w.stop.signal.aborted);
+    await wakeForRetries(w);
+    if (!w.again || w.stop.signal.aborted) return;
+  }
 }
 
 const KICK = "ikl_ai_kick";
@@ -336,7 +340,7 @@ function kickHere(): void {
 /** Starts the worker (the boot): runs left running are taken back, then whatever waits runs. */
 export async function startPlanningWorker(o: { now?: Clock } = {}): Promise<void> {
   if (worker) return;
-  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map() };
+  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map(), unwatch: whenMaintenanceEnds(kickHere) };
   setWorkerHere(true);
   // Alone (role "all"), every run left running was this process's before it restarted: all taken
   // back at once, as always. In a cluster only those whose claim ran out (another worker may hold the rest).
@@ -350,6 +354,7 @@ export async function stopPlanningWorker(waitMs = 5_000): Promise<void> {
   if (!w) return;
   worker = null;
   setWorkerHere(false);
+  w.unwatch();
   w.stop.abort();
   if (w.timer) clearTimeout(w.timer);
   if (w.busy) {

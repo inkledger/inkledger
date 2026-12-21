@@ -5,6 +5,14 @@
  * be brought back either: the server stays closed to writes until someone looks.
  */
 let on: string | null = null;
+/** What waits for maintenance to end (a worker paused by it): told once it does. */
+const onLeave = new Set<() => void>();
+
+/** `fn` runs each time maintenance ends; the returned function stops that. */
+export function whenMaintenanceEnds(fn: () => void): () => void {
+  onLeave.add(fn);
+  return () => onLeave.delete(fn);
+}
 
 export function enterMaintenance(reason: string): void {
   on = reason;
@@ -12,6 +20,7 @@ export function enterMaintenance(reason: string): void {
 
 export function leaveMaintenance(): void {
   on = null;
+  for (const fn of onLeave) fn();
 }
 
 export function inMaintenance(): boolean {

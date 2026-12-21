@@ -347,6 +347,31 @@ describe("runs asked by hand", () => {
     await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
   });
 
+  it("a run asked during maintenance runs once it ends, with no other kick", async () => {
+    const { startPlanningWorker, stopPlanningWorker } = await import("./worker");
+    const m = await import("../../lib/maintenance");
+    const { subscribe } = await import("../../lib/userEvents");
+    const u = await signedIn("restore@x.it");
+    await plans(u.id, "manual");
+    await issue(u.id, u.conn, "PRJ-66");
+    await startPlanningWorker();
+    let finished: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (finished = resolve));
+    const stop = subscribe(u.id, (s) => s.e.type === "analysis" && s.e.status === "done" && finished(), () => undefined);
+    try {
+      m.enterMaintenance("restore");
+      await u.c.aiPlanning.analyse({ issueKey: "PRJ-66" });
+      expect(await runs("PRJ-66")).toMatchObject([{ status: "queued" }]);
+      m.leaveMaintenance();
+      await done;
+      expect(await runs("PRJ-66")).toMatchObject([{ status: "done" }]);
+    } finally {
+      m.leaveMaintenance();
+      stop();
+      await stopPlanningWorker();
+    }
+  });
+
   it("a worker stopped with a run under way gives it back at once: the next worker runs it", async () => {
     const { drainPlanning, requeueInterrupted, startPlanningWorker, stopPlanningWorker } = await import("./worker");
     const { simulatorProvider } = await import("../providers/simulator");
