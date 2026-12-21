@@ -111,6 +111,9 @@ export function jiraSimulator(
   let seq = 100;
   let clock = Date.UTC(2026, 9, 1);
   const tick = () => (clock += 1000);
+  /** The site's own clock against this machine's, in ms (JQL's "-5m" and serverInfo go by it) */
+  const siteClock = { ahead: 0 };
+  const siteNow = () => Date.now() + siteClock.ahead;
 
   const add = (key: string, summary: string, status = STATUSES[0], assignee: string | null = me) => {
     const s = named(status);
@@ -221,6 +224,7 @@ export function jiraSimulator(
       const max = Number(url.searchParams.get("maxResults") ?? 50);
       return json({ startAt, maxResults: max, total: list.length, issues: list.slice(startAt, startAt + max).map(view) });
     };
+    if (path === "/serverInfo" && method === "GET") return json({ serverTime: new Date(siteNow()).toISOString() });
     if (path === "/user/search" && method === "GET") {
       // Cloud asks with `query`, Server/DC with `username` (required there); name or id, any part.
       const text = url.searchParams.get(server ? "username" : "query");
@@ -261,7 +265,7 @@ export function jiraSimulator(
       // A followed project: `project = "X"`, open ones or changed lately, oldest change first.
       const project = /^project = "([^"]+)"/.exec(jql)?.[1];
       if (project) {
-        const ago = (n: string, unit: string) => Date.now() - Number(n) * (unit === "m" ? 60_000 : 86_400_000);
+        const ago = (n: string, unit: string) => siteNow() - Number(n) * (unit === "m" ? 60_000 : 86_400_000);
         // "(statusCategory != Done OR updated >= -Nd)": open, or changed lately; every other "updated >= -N" is a bound.
         const group = /\(statusCategory != done OR updated >= -(\d+)([md])\)/i.exec(jql);
         const lately = group ? ago(group[1], group[2]) : null;
@@ -548,5 +552,5 @@ export function jiraSimulator(
 
   /** Whether the account may add and remove other people as watchers (Jira's Manage watcher list) */
   const permissions = { set manageWatchers(on: boolean) { manageWatchers = on; }, get manageWatchers() { return manageWatchers; } };
-  return { site, me, add, addUser, move, outside, relate, issues, worklogs, versions, addVersion, projectId, fetch: handle, byId, failNext, slow, permissions };
+  return { site, me, add, addUser, move, outside, relate, issues, worklogs, versions, addVersion, projectId, fetch: handle, byId, failNext, slow, permissions, siteClock };
 }

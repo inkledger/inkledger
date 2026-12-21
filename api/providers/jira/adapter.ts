@@ -37,6 +37,7 @@ import {
   fetchStatuses,
   fetchIssueHistory,
   fetchRecentlyAssignedIssues,
+  fetchServerTime,
   fetchTransitions,
   fetchUpdatedWorklogIds,
   fetchWorklog,
@@ -447,11 +448,13 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     const page = decodeFeedPageToken<FeedPage>(x.conn, container, V, q.since, q.page);
     const startedAt = page?.at ?? Date.now();
     // Minutes back from now, a minute of margin: Jira's "updated" has minute precision in JQL.
-    const back = (from: number) => `-${Math.ceil((Date.now() - from) / 60_000) + 1}m`;
+    const back = (from: number, now = Date.now()) => `-${Math.ceil((now - from) / 60_000) + 1}m`;
+    // The last change read is on Jira's clock, `since` on ours: each counted back from its own now.
+    const jiraNow = page ? ((await fetchServerTime(creds)) ?? Date.now()) : Date.now();
     const project = `project = "${container.key.replace(/["\\]/g, "")}"`;
     // First read: open ones and those closed lately (the exact cut on the status change, below); then what changed since.
     const pass = since === null ? `${project} AND (statusCategory != done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d)` : `${project} AND updated >= ${back(since)}`;
-    const jql = `${pass}${page ? ` AND updated >= ${back(page.after)}` : ""} ORDER BY updated ASC`;
+    const jql = `${pass}${page ? ` AND updated >= ${back(page.after, jiraNow)}` : ""} ORDER BY updated ASC`;
     const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
     // A stale hint (the project renamed its key) never brings another project's issues.
     const items = found.filter((i) => i.container.remoteId === container.remoteId && (since !== null || keptOnFirstRead(i, startedAt)));
