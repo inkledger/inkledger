@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -231,5 +231,26 @@ it("a team lead sees only its teams' people, read only; an IT admin none", async
     const ita = await callerOf(id.ita);
     await expect(ita.team.overview(week)).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(ita.team.day({ userId: id.cy, day: "2026-10-05" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("a comparison reads the schedules once and the hours added up by day, a day being the server's local one", async () => {
+    const { PGlite } = await import("@electric-sql/pglite");
+    const conn = await connection(id.dee, "gitea");
+    // The day the clocks go back: from its first half hour to its last.
+    for (const [day, hour, minute] of [[24, 23, 30], [25, 0, 30], [25, 9, 0], [25, 23, 30], [26, 0, 0]]) await worklog(id.dee, conn, new Date(2026, 9, day, hour, minute).getTime(), 600);
+    for (let i = 0; i < 30; i++) await worklog(id.dee, conn, at(20, 9) + i * 60_000, 60);
+    // Everyone's first schedule is written the first time it is asked for.
+    await ann.team.overview({ from: "2026-10-19", to: "2026-10-25" });
+    const sent = vi.spyOn(PGlite.prototype, "query");
+    try {
+      const r = await ann.team.overview({ from: "2026-10-19", to: "2026-10-25", compare: true });
+      expect(r.people.find((p) => p.userId === id.dee)?.days.map((d) => d.loggedSeconds)).toEqual([0, 1800, 0, 0, 0, 600, 1800]);
+      const reads = (table: string) => sent.mock.calls.flatMap(([text], i) => (text.includes(`from "${table}"`) ? [sent.mock.results[i].value as Promise<{ rows: unknown[] }>] : []));
+      expect([reads("work_schedules").length, reads("work_day_overrides").length]).toEqual([1, 1]);
+      const [now] = await Promise.all(reads("worklogs"));
+      expect(now.rows.length).toBeLessThan(10);
+    } finally {
+      sent.mockRestore();
+    }
   });
 });
