@@ -415,6 +415,15 @@ describe("redirects (SSRF)", () => {
     expect(mock).toHaveBeenCalledTimes(4);
   });
 
+  it("an attachment Jira refuses: its answer's body is let go, not left holding the connection", async () => {
+    const mock = fetch as ReturnType<typeof vi.fn>;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(new Uint8Array([60])), cancel: () => void (cancelled = true) });
+    mock.mockResolvedValueOnce(new Response(body, { status: 404 }));
+    await expect(fetchFromSite(creds, "https://example.atlassian.net/secure/attachment/1/a.png")).rejects.toMatchObject({ status: 404 });
+    expect(cancelled).toBe(true);
+  });
+
   it("attachments: Cloud may hop to its media CDN, without credentials; Server may not", async () => {
     const mock = fetch as ReturnType<typeof vi.fn>;
     mock.mockResolvedValueOnce(redirect("https://api.media.atlassian.com/file/x?token=t"));

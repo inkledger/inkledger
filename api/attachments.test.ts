@@ -132,6 +132,15 @@ describe("Jira comments and attachments", () => {
     expect(res.headers.get("content-type")).toBe("image/png");
   });
 
+  it("an avatar in a format not shown inline is refused, and Jira's answer let go", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(new Uint8Array([60])), cancel: () => void (cancelled = true) });
+    fetchMock.mockImplementationOnce(async () => new Response(body, { headers: { "content-type": "image/svg+xml" } }));
+    const res = await app.request("/api/me/avatar", { headers: { cookie } });
+    expect(res.status).toBe(415);
+    expect(cancelled).toBe(true);
+  });
+
   it("rejects attachment downloads without a session", async () => {
     const res = await app.request("/api/attachments/77/content");
     expect(res.status).toBe(401);

@@ -236,6 +236,7 @@ export function registerAttachmentRoutes(app: App) {
       const res = await fetchFromSite(contextFor(user, site).creds, user.avatarUrl);
       const type = res.headers.get("content-type") ?? "image/png";
       if (!INLINE_TYPES.has(type.split(";")[0].trim())) {
+        await discardBody(res);
         return c.json({ error: t("server.attachments.avatarFormat") }, 415);
       }
       return new Response(res.body, {

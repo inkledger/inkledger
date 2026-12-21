@@ -1366,7 +1366,10 @@ export async function fetchFromSite(creds: JiraCredentials, absoluteUrl: string)
       { headers: { Authorization: authHeader(creds) }, signal: ctrl.signal },
       { allowCrossOrigin: creds.deployment === "cloud" },
     );
-    if (!res.ok) throw new JiraApiError(res.status, res.statusText || `Jira answered ${res.status}`);
+    if (!res.ok) {
+      await discardBody(res);
+      throw new JiraApiError(res.status, res.statusText || `Jira answered ${res.status}`);
+    }
     return res;
   } finally {
     clearTimeout(timer);
