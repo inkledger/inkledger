@@ -97,10 +97,23 @@ export async function moveSeat(licenceId: string, to: number): Promise<"moved" |
   return "moved";
 }
 
-/** People holding the module now (granted, not owners: an owner runs every module without a seat). */
+/** The active accounts with the modules granted to them (not owners: an owner runs every module without a seat). */
+async function activeGrantees(): Promise<{ id: number; grants: string[] }[]> {
+  const rows = await getDb().select({ id: users.id, moduleGrants: users.moduleGrants }).from(users).where(and(sql`${users.role} <> 'admin'`, isNull(users.disabledAt)));
+  return rows.map((r) => ({ id: r.id, grants: grantsOf(r) }));
+}
+
+/** People holding the module now. */
 async function grantedCount(moduleId: string, except: number) {
-  const rows = await getDb().select({ id: users.id, grants: users.moduleGrants }).from(users).where(and(sql`${users.role} <> 'admin'`, isNull(users.disabledAt)));
-  return rows.filter((r) => r.id !== except && grantsOf({ moduleGrants: r.grants }).includes(moduleId)).length;
+  return (await activeGrantees()).filter((r) => r.id !== except && r.grants.includes(moduleId)).length;
+}
+
+/** A free licence goes to a person, with nobody named as its payer (one already recorded keeps its own). */
+async function takeSeat(licenceId: string, product: string, holderUserId: number) {
+  await getDb()
+    .insert(moduleLicences)
+    .values({ licenceId, product, holderUserId, payerKind: "user", payerId: null, boughtBy: null })
+    .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId } });
 }
 
 /**
@@ -125,10 +138,7 @@ export async function syncSeats(userId: number, before: readonly string[], after
     if (!product || (await holdsLicence(userId, product))) continue;
     const free = (await ledgerOf(product)).find((l) => l.holderUserId === null);
     if (!free) continue;
-    await getDb()
-      .insert(moduleLicences)
-      .values({ licenceId: free.id, product, holderUserId: userId, payerKind: "user", payerId: null, boughtBy: null })
-      .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId: userId } });
+    await takeSeat(free.id, product, userId);
   }
   for (const moduleId of before.filter((m) => !after.includes(m))) {
     const product = productOf(moduleId);
@@ -161,18 +171,15 @@ export async function backfillSeats() {
   const byProduct = new Map<string, string[]>();
   for (const l of await validLicenses()) byProduct.set(l.product, [...(byProduct.get(l.product) ?? []), l.id]);
   if (byProduct.size === 0) return;
-  const people = await getDb().select({ id: users.id, grants: users.moduleGrants }).from(users).where(and(sql`${users.role} <> 'admin'`, isNull(users.disabledAt)));
+  const people = await activeGrantees();
   for (const [product, ids] of byProduct) {
     const moduleId = moduleIdOf(product);
     const ledger = await ledgerOf(product);
     const holders = new Set(ledger.flatMap((l) => (l.holderUserId === null ? [] : [l.holderUserId])));
     const free = ledger.filter((l) => l.holderUserId === null).map((l) => l.id).filter((id) => ids.includes(id)).sort();
-    const waiting = people.filter((p) => !holders.has(p.id) && grantsOf({ moduleGrants: p.grants }).includes(moduleId)).map((p) => p.id).sort((a, b) => a - b);
+    const waiting = people.filter((p) => !holders.has(p.id) && p.grants.includes(moduleId)).map((p) => p.id).sort((a, b) => a - b);
     for (let i = 0; i < Math.min(free.length, waiting.length); i++) {
-      await getDb()
-        .insert(moduleLicences)
-        .values({ licenceId: free[i], product, holderUserId: waiting[i], payerKind: "user", payerId: null, boughtBy: null })
-        .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId: waiting[i] } });
+      await takeSeat(free[i], product, waiting[i]);
     }
   }
 }
