@@ -459,6 +459,42 @@ describe("writing on the tracker through the agent API", () => {
     expect((await statusOf(asked.requestId)).status).toBe("pending");
   });
 
+  it("the same write asked twice at the same moment is one request: the second gets the first's", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Asked twice at once" });
+    const d = await open(asked.requestId);
+    const conn = await import("../queries/connection");
+    const { openAgentWrite } = await import("./writeRequests");
+    const real = conn.getDb();
+    type Tx = Parameters<Parameters<typeof real.transaction>[0]>[0];
+    // The other call's row, not yet seen by this one's first read (both read before either wrote).
+    let unseen = true;
+    const inTx = (tx: Tx): Tx =>
+      new Proxy(tx, {
+        get(target, prop, recv) {
+          if (prop === "select" && unseen) {
+            unseen = false;
+            return () => ({ from: () => ({ where: async () => [] }) });
+          }
+          return Reflect.get(target, prop, recv) as unknown;
+        },
+      });
+    const spy = vi.spyOn(conn, "getDb").mockImplementation(
+      () =>
+        new Proxy(real, {
+          get(target, prop, recv) {
+            if (prop !== "transaction") return Reflect.get(target, prop, recv) as unknown;
+            return <T,>(fn: (tx: Tx) => Promise<T>) => target.transaction((tx) => fn(inTx(tx)));
+          },
+        }),
+    );
+    try {
+      const again = await openAgentWrite(fay.userId, Number(d.payload.agentKeyId), { write: "comment", issueKey: "TRK-1", text: "Asked twice at once" }, "On the tracker");
+      expect(again).toMatchObject({ fresh: false, d: { id: asked.requestId } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("approved once, it is written as the user: a second approval is refused, the audit names the key, never the text", async () => {
     const asked = await ask("/issue/comment", { key: "TRK-1", text: "Testo dell'agente" });
     const d = await open(asked.requestId);

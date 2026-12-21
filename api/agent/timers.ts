@@ -291,7 +291,12 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
   const stopAsked: string[] = [];
   for (const row of rows) {
     await adoptIfQuiet(userId, row.connectionId, row.issueKey, agentDevice(keyId, row.sessionId), labelOf(row.project), now);
-    if (await autoStop(userId, row.connectionId, row.issueKey)) stopAsked.push(row.issueKey);
+    // Checked as the sweep does: a failed check never fails the heartbeat.
+    const asked = await autoStop(userId, row.connectionId, row.issueKey).catch((e: unknown) => {
+      console.warn(`[agent-timers] auto-stop check of ${row.issueKey}: ${String(e)}`);
+      return false;
+    });
+    if (asked) stopAsked.push(row.issueKey);
   }
   const ts = await db.select().from(timers).where(eq(timers.userId, userId));
   const followed = new Set(rows.map((r) => `${r.connectionId}|${r.issueKey}`));

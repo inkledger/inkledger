@@ -227,13 +227,25 @@ export async function openAgentWrite(userId: number, agentKeyId: number, ask: Ag
   const dedupeKey = dedupeOf(agentKeyId, ask);
   const payload: AgentWritePayload = { ...ask, agentKeyId, agentLabel: key?.label ?? "", issueTitle };
   const made = await db.transaction(async (tx) => {
-    const [open] = await tx
-      .select()
-      .from(decisions)
-      .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])));
+    const openOne = async () =>
+      (
+        await tx
+          .select()
+          .from(decisions)
+          .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])))
+      )[0];
+    const open = await openOne();
     if (open) return { d: open, fresh: false };
-    const [d] = await tx.insert(decisions).values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel }).returning();
-    return { d, fresh: true };
+    const [d] = await tx
+      .insert(decisions)
+      .values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel })
+      .onConflictDoNothing()
+      .returning();
+    if (d) return { d, fresh: true };
+    // The same write asked at the same moment by another call (uq_decisions_open): that one's, read now.
+    const twin = await openOne();
+    if (!twin) throw new Error(`[agent-write] ${dedupeKey}: neither made nor found open`);
+    return { d: twin, fresh: false };
   });
   if (made.fresh) told(userId, made.d);
   return made;
