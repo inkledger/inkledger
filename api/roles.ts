@@ -127,7 +127,19 @@ export type BackgroundOptions = {
   now?: () => number;
   /** After each look at the lease, whether this process runs the jobs now (tests wait on it) */
   onLook?: (running: boolean) => void;
+  /** How the lease is taken or renewed (tests pass their own) */
+  take?: (name: string, holder: string) => Promise<boolean>;
 };
+
+/** A lease call that hasn't answered within a beat counts as failed: the jobs never outlive an unrenewed lease. */
+function withinBeat<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer within a beat")), BEAT_MS);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Starts the background jobs as the role says: "all" at once (no lease: alone by definition),
@@ -141,6 +153,7 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
   if (role === "all") return jobs();
   const holder = o.holder ?? HOLDER;
   const now = o.now ?? (() => performance.now());
+  const take = o.take ?? takeLease;
   let running: Stop | null = null;
   /** When this process last renewed its lease, on its own clock */
   let renewedAt = 0;
@@ -149,14 +162,16 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
   let waitingSaid = false;
   const look = async () => {
     let held: boolean;
+    // Taken before the call: the database counts the lease from its own statement time, never earlier.
+    const asked = now();
     try {
-      held = await takeLease(BACKGROUND_LEASE, holder);
+      held = await withinBeat(take(BACKGROUND_LEASE, holder));
     } catch (e) {
       // The database unreachable: what runs goes on (its own calls fail and retry); looked at again next beat.
       console.warn(`[background] lease: ${e instanceof Error ? e.message : String(e)}`);
       // Unrenewed for nearly a whole lease: another worker may take it soon, so the jobs stop here
       // first (one beat early), and never run on two workers at once.
-      if (running && !stopped && now() - renewedAt > LEASE_MS - BEAT_MS) {
+      if (running && !stopped && now() - renewedAt >= LEASE_MS - BEAT_MS) {
         console.warn("[background] lease not renewed in time: stopping the background jobs here");
         const stop = running;
         running = null;
@@ -165,7 +180,7 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
       o.onLook?.(running !== null);
       return;
     }
-    if (held) renewedAt = now();
+    if (held) renewedAt = asked;
     if (stopped) return;
     try {
       await settle(held);
