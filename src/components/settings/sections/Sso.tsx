@@ -397,11 +397,18 @@ export function SsoSection() {
                     </p>
                     <p className="truncate text-caption text-muted-foreground">{[p.issuer, t("settings.sso.linked", { count: p.linked })].filter(Boolean).join(" · ")}</p>
                   </div>
-                  <Button variant="outline" size="sm" asChild disabled={p.disabled}>
-                    <a href={`/api/sso/${p.id}/start?test=1`} title={t("settings.sso.testHint")}>
+                  {/* A link can't be disabled: a provider turned off gets a real disabled button. */}
+                  {p.disabled ? (
+                    <Button variant="outline" size="sm" disabled title={t("settings.sso.testHint")}>
                       {t("settings.sso.test")}
-                    </a>
-                  </Button>
+                    </Button>
+                  ) : (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={`/api/sso/${p.id}/start?test=1`} title={t("settings.sso.testHint")}>
+                        {t("settings.sso.test")}
+                      </a>
+                    </Button>
+                  )}
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" aria-label={p.name}>
