@@ -728,7 +728,7 @@ fn repo_state(label: &str, root: &Path) -> RepoState {
         remote: ask(&["remote", "get-url", "origin"]).and_then(|u| crate::agent::remote_without_credentials(&u)),
         branch: ask(&["rev-parse", "--abbrev-ref", "HEAD"]),
         head: ask(&["rev-parse", "HEAD"]),
-        dirty: code::git_output(root, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.trim().is_empty()),
+        dirty: code::dirty(root),
     }
 }
 

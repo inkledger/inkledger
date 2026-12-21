@@ -664,6 +664,22 @@ pub(crate) fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     run_git(root, &args).ok().filter(|(_, more)| !more).map(|(out, _)| out)
 }
 
+/// Whether tracked files changed since the last commit, or None when git can't tell. To compare
+/// a file git runs the filter its attributes name: with filters set by the repository itself
+/// nothing is compared (the user's own, git-lfs say, are fine), nor inside a submodule.
+pub(crate) fn dirty(root: &Path) -> Option<bool> {
+    let settings = git_output(root, &["config", "--list", "--show-scope", "--name-only"])?;
+    if settings.lines().any(own_filter) {
+        return None;
+    }
+    git_output(root, &["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"]).map(|s| !s.trim().is_empty())
+}
+
+/// A filter's setting that isn't the user's or the system's ("local\tfilter.x.clean").
+fn own_filter(setting: &str) -> bool {
+    setting.split_once('\t').is_none_or(|(scope, key)| key.starts_with("filter.") && !matches!(scope, "global" | "system"))
+}
+
 /// The first line of a git command's output, if it has one.
 pub(crate) fn git_line(root: &Path, args: &[&str]) -> Option<String> {
     git_output(root, args).and_then(|o| o.lines().next().map(|l| l.trim().to_string())).filter(|l| !l.is_empty())
@@ -1204,6 +1220,87 @@ mod tests {
         let log = git_log(&t.0, None, None, 5).unwrap();
         let _ = git_show(&t.0, &log.commits[0].hash[..10], None);
         assert!(!marker.exists(), "the repository's config ran a program");
+    }
+
+    /// A repository with one committed file, and a script of its own that leaves `ran` when it runs.
+    #[cfg(unix)]
+    fn repository_with_a_script(name: &str) -> (Temp, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Temp::new(name);
+        let (marker, script) = (t.0.join("ran"), t.0.join("own.sh"));
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\ncat\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = |args: &[&str]| assert!(git_command(Some(&t.0)).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        t.file("a.txt", b"a\n");
+        git(&["add", "a.txt"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        (t, marker, script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_of_a_repository_runs_none_of_its_programs() {
+        if !git_available() {
+            return;
+        }
+        for (key, file) in
+            [("filter.own.clean", ".gitattributes"), ("filter.own.process", ".gitattributes"), ("filter.o=n.clean", ".git/info/attributes")]
+        {
+            let (t, marker, script) = repository_with_a_script("git-state");
+            let name = key.trim_start_matches("filter.").rsplit_once('.').unwrap().0;
+            t.file(file, format!("* filter={name}\n").as_bytes());
+            assert!(git_command(Some(&t.0)).args(["config", key, script.to_str().unwrap()]).output().unwrap().status.success());
+            // The same size and another time: git has to compare the contents.
+            t.file("a.txt", b"b\n");
+            let state = dirty(&t.0);
+            assert!(!marker.exists(), "{key} ran a program of the repository");
+            assert_eq!(state, None, "{key}: unknown, never guessed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_of_a_repository_runs_no_program_of_one_inside_it() {
+        if !git_available() {
+            return;
+        }
+        let (inner, marker, script) = repository_with_a_script("git-inner");
+        let outer = Temp::new("git-outer");
+        let sub = outer.0.join("sub");
+        std::fs::rename(&inner.0, &sub).unwrap();
+        std::fs::create_dir_all(&inner.0).unwrap();
+        let script = sub.join(script.file_name().unwrap());
+        let git = |root: &Path, args: &[&str]| assert!(git_command(Some(root)).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&outer.0, &["init", "-q"]);
+        git(&outer.0, &["add", "sub"]);
+        git(&outer.0, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        git(&sub, &["config", "filter.own.clean", script.to_str().unwrap()]);
+        git(&sub, &["config", "core.fsmonitor", script.to_str().unwrap()]);
+        std::fs::write(sub.join(".gitattributes"), "* filter=own\n").unwrap();
+        std::fs::write(sub.join("a.txt"), "b\n").unwrap();
+        let state = dirty(&outer.0);
+        assert!(!marker.exists(), "a program of the inner repository ran");
+        assert_eq!(state, Some(false));
+    }
+
+    #[test]
+    fn the_state_of_a_repository_tells_a_change() {
+        if !git_available() {
+            return;
+        }
+        let t = Temp::new("git-dirty");
+        let git = |args: &[&str]| git_command(Some(&t.0)).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        t.file("a.txt", b"a\n");
+        git(&["add", "a.txt"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        assert_eq!(dirty(&t.0), Some(false));
+        // A file git doesn't follow is no change of the repository's.
+        t.file("new.txt", b"new\n");
+        assert_eq!(dirty(&t.0), Some(false));
+        t.file("a.txt", b"other words\n");
+        assert_eq!(dirty(&t.0), Some(true));
     }
 
     #[cfg(unix)]
