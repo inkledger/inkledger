@@ -2,7 +2,10 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 /** Just enough of a DOM node: what it holds, by reference. */
 class FakeNode {
-  constructor(private readonly children: FakeNode[] = []) {}
+  private readonly children: FakeNode[];
+  constructor(children: FakeNode[] = []) {
+    this.children = children;
+  }
   contains(other: FakeNode): boolean {
     return other === this || this.children.some(child => child.contains(other));
   }
