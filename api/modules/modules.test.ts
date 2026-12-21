@@ -409,6 +409,19 @@ describe("add-on modules", () => {
       expect(runTokenUser(fresh, "hello", hash, RUN_TOKEN_MS + 1000)).toBeNull();
     });
 
+    it("frames opened close together ask for the same code URL", async () => {
+      const { runToken, runTokenUser } = await import("./runToken");
+      const { RUN_TOKEN_MS } = await import("@contracts/modules");
+      const hash = "0".repeat(32);
+      const t0 = 3_000_000 * 600_000;
+      const first = runToken(userId, "hello", hash, t0);
+      expect(runToken(userId, "hello", hash, t0 + 599_000)).toBe(first);
+      expect(runToken(userId, "hello", hash, t0 + 600_000)).not.toBe(first);
+      // The last of them still has most of its hour, none has more.
+      expect(runTokenUser(first, "hello", hash, t0 + 599_000 + RUN_TOKEN_MS - 600_000)).toBe(userId);
+      expect(runTokenUser(first, "hello", hash, t0 + RUN_TOKEN_MS)).toBeNull();
+    });
+
     it("a token is bound to its module, package and signature", async () => {
       const { token, hash, url } = await framed();
       const [u, exp, sig] = token.split(".");
