@@ -428,7 +428,8 @@ export const todosRouter = createRouter({
       const w = whoOf(ctx, input.device);
       const issueKey = row.issueKey;
       if (issueKey !== null && row.connectionId !== null) {
-        const connectionId = row.connectionId;
+        // Its account may be disconnected since: no timer starts there.
+        const { id: connectionId } = await issueConnection(ctx.user.id, issueKey, row.connectionId);
         return act(ctx.user.id, input.opId, async (tx, decided) => {
           const r = await startTimerIn(tx, w, ctx.user.id, connectionId, issueKey, { force: input.force, from: null }, now, decided);
           await beginSession(tx, ctx.user.id, row, true, now);
