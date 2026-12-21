@@ -29,6 +29,7 @@ import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { freePort } from "./freePort.mjs";
+import { forgetShards, shardPassed } from "./lib/ci-shards.mjs";
 
 const REPO = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
 const args = process.argv.slice(2);
@@ -47,6 +48,8 @@ const LABEL = `ikl.ci-local=${short}`;
 /** The Rust build: in the copy (gone with it), or the repo's own (kept) with --cargo-cache. */
 const cargoTarget = () => (flag("--cargo-cache") ? join(REPO, "src-tauri/target") : join(work, "src-tauri/target"));
 mkdirSync(logs, { recursive: true });
+// A commit's runs share its logs folder: an earlier run's shard results never count for this one.
+forgetShards(logs);
 
 // cargo where rustup puts it, when the shell that started the run has no ~/.cargo/bin on its PATH.
 const cargoHome = join(homedir(), ".cargo/bin");
@@ -186,13 +189,7 @@ docker run --rm --label ${LABEL} --network ${net} --shm-size=1g -v ${work}:/src:
 ${down}`]);
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   for (let n = 1; n <= shards; n++) {
-    let code = "1";
-    try {
-      code = readFileSync(join(logs, `e2e-${n}.exit`), "utf8").trim();
-    } catch {
-      // the container never got there
-    }
-    const ok = code === "0";
+    const ok = shardPassed(logs, n);
     results.push({ name: `e2e-${n}`, ok, minutes });
     const retried = markRetried(n)?.retried;
     process.stdout.write(`${ok ? "✓" : "✗"} e2e-${n} (Linux, ${minutes} min${retried ? ", failed tests run once more" : ""})${ok ? "" : ` — ${join(logs, `e2e-${n}.log`)}`}\n`);
