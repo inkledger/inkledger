@@ -219,6 +219,16 @@ describe("a TODO on the pinboard", () => {
     expect(new Set(both.map((b) => b.id)).size).toBe(1);
   });
 
+  it("two TODOs pinned at once never pass the board's maximum", async () => {
+    const board = await me.pinboard.createBoard({ name: "Nearly full" });
+    for (let i = 0; i < MAX_NOTES - 1; i++) await me.pinboard.add({ boardId: board.id, note: `n${i}` });
+    const [one, two] = [await me.todos.add({ text: "one" }), await me.todos.add({ text: "two" })];
+    const done = await Promise.allSettled([one, two].map((todo) => me.pinboard.pinTodo({ todoId: todo.id, boardId: board.id })));
+    expect(done.filter((d) => d.status === "fulfilled")).toHaveLength(1);
+    expect(await me.pinboard.list({ boardId: board.id })).toHaveLength(MAX_NOTES);
+    await me.pinboard.deleteBoard({ id: board.id });
+  });
+
   it("two pins of one issue at once: one post-it", async () => {
     const both = await Promise.all([me.pinboard.add({ issueKey: "DEMO-2" }), me.pinboard.add({ issueKey: "DEMO-2" })]);
     expect(new Set(both.map((b) => b.id)).size).toBe(1);
