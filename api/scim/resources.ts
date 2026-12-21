@@ -175,11 +175,23 @@ async function assertFreeUserName(userName: string, exceptId?: number) {
   if (holder && holder.id !== exceptId) throw takenName();
 }
 
+/** The externalId is not yet the sign-in subject of any account of this provider (the link is unique per provider). */
+async function assertFreeExternalId(providerId: number, externalId: string | null | undefined) {
+  if (!externalId) return;
+  const [link] = await getDb()
+    .select({ id: userIdentities.id })
+    .from(userIdentities)
+    .where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.subject, externalId)))
+    .limit(1);
+  if (link) throw new ScimError(409, "externalId already linked", "uniqueness");
+}
+
 /** A new provisioned account (the provider's default access, never an owner), linked by its externalId when given. */
 export async function createUser(actor: ScimActor, body: Json): Promise<User> {
   const f = userFields(body);
   if (!f.userName) throw new ScimError(400, "userName is required", "invalidValue");
   await assertFreeUserName(f.userName);
+  await assertFreeExternalId(actor.provider.id, f.externalId);
   const access = await accessFor(actor.provider, []);
   const managed = managedTeams(groupMapOf(actor.provider), defaultAccessOf(actor.provider));
   const base = usernameFrom({ username: f.userName, email: f.email ?? "", subject: f.externalId ?? "" });
@@ -208,6 +220,8 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
       });
     } catch (e) {
       if (!uniqueViolation(e)) throw e;
+      // Linked meanwhile (a sign-in at the same moment): said at once. Only a taken username tries the next one.
+      await assertFreeExternalId(actor.provider.id, f.externalId);
       await assertFreeUserName(f.userName);
     }
   }

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 
@@ -71,6 +71,22 @@ describe("SCIM users", () => {
     const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('local1', 'Local', 1) RETURNING id");
     expect((await sim.send("GET", `/Users/${id}`)).status).toBe(404);
     expect((await sim.okta.deactivate(String(id))).status).toBe(404);
+  });
+
+  it("an externalId already linked to another account of this provider is refused at once, naming externalId", async () => {
+    const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, auth_source, created_at) VALUES ('pat', 'Pat', 'sso', 1) RETURNING id");
+    await q("INSERT INTO user_identities (user_id, provider_id, subject, created_at) VALUES (?, ?, 'ext-1', 1)", id, providerId);
+    const { getDb } = await import("../queries/connection");
+    const transactions = vi.spyOn(getDb(), "transaction");
+    try {
+      const out = await sim.okta.create({ userName: "p@corp.example", externalId: "ext-1" });
+      expect(out.status).toBe(409);
+      expect(out.body).toMatchObject({ scimType: "uniqueness", detail: "externalId already linked" });
+      expect(transactions.mock.calls.length).toBeLessThanOrEqual(2);
+    } finally {
+      transactions.mockRestore();
+    }
+    expect(await q("SELECT count(*)::int AS n FROM users WHERE scim_user_name = 'p@corp.example'")).toEqual([{ n: 0 }]);
   });
 
   it("filters other than attribute eq value are refused", async () => {
