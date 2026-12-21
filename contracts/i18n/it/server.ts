@@ -273,6 +273,7 @@ export const server: Shape<typeof en> = {
     jiraUnreachable: "Jira non raggiungibile",
     jiraContactFailed: "Errore nel contattare Jira",
     attachNotAllowed: "Jira non consente di allegare file a questa issue",
+    uploadUnknown: "Jira ha impiegato troppo a rispondere: i file potrebbero essere stati allegati comunque. Controlla la issue prima di inviarli di nuovo.",
     issueNotFound: "Issue non trovata",
     invalidId: "Id non valido",
     previewUnavailable: "Anteprima non disponibile",

@@ -273,6 +273,7 @@ export const server = {
     jiraUnreachable: "Jira is unreachable",
     jiraContactFailed: "Error contacting Jira",
     attachNotAllowed: "Jira doesn't allow attaching files to this issue",
+    uploadUnknown: "Jira took too long to answer: the files may have been attached all the same. Check the issue before sending them again.",
     issueNotFound: "Issue not found",
     invalidId: "Invalid id",
     previewUnavailable: "Preview not available",

@@ -232,6 +232,12 @@ describe("Jira comments and attachments", () => {
     expect(uploadErrorResponse(new JiraApiError(403, msg))).toEqual({ status: 403, message: msg });
   });
 
+  it("an upload cut off by its deadline says the files may be on the issue, not that Jira is unreachable", async () => {
+    const { uploadErrorResponse } = await import("./attachments");
+    const { t } = await import("@contracts/i18n");
+    expect(uploadErrorResponse(new DOMException("timed out", "TimeoutError"))).toEqual({ status: 504, message: t("server.attachments.uploadUnknown") });
+  });
+
   it("rejects uploads with an invalid issue key", async () => {
     const res = await app.request("/api/issues/bad key/attachments", { method: "POST", headers: { cookie } });
     expect(res.status).toBe(400);

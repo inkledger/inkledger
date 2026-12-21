@@ -1332,16 +1332,21 @@ export async function uploadAttachments(
 ): Promise<JiraAttachment[]> {
   const form = new FormData();
   for (const f of files) form.append("file", f, f.name);
+  const bytes = files.reduce((sum, f) => sum + f.size, 0);
   return jiraFetch<JiraAttachment[]>(creds, `${apiBase(creds)}/issue/${encodeURIComponent(issueKey)}/attachments`, {
     method: "POST",
     body: form,
     headers: { "X-Atlassian-Token": "no-check" },
-    signal: AbortSignal.timeout(JIRA_TRANSFER_TIMEOUT_MS),
+    // The whole transfer, body included: a minute plus the files' bytes at a slow uplink's pace.
+    signal: AbortSignal.timeout(JIRA_TRANSFER_TIMEOUT_MS + Math.ceil(bytes / UPLOAD_SLOWEST_BYTES_PER_MS)),
   });
 }
 
-/** Upper bound for attachment downloads/uploads. */
+/** Upper bound for attachment downloads (the wait for Jira's answer) and an upload's fixed part. */
 const JIRA_TRANSFER_TIMEOUT_MS = 60_000;
+
+/** The slowest uplink an upload allows for: about 256 kbit/s (20 MB in under 12 minutes). */
+const UPLOAD_SLOWEST_BYTES_PER_MS = 32;
 
 /**
  * Authenticated GET of an absolute Jira URL (attachment content/thumbnail).

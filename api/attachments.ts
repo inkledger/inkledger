@@ -134,6 +134,8 @@ export function uploadErrorResponse(e: unknown): { status: 401 | 403 | 404 | 502
   if (e instanceof JiraApiError && e.status === 404) {
     return { status: 404, message: t("server.attachments.issueNotFound") };
   }
+  // Cut off while sending or waiting for the answer: Jira may have kept the files all the same.
+  if (e instanceof Error && e.name === "TimeoutError") return { status: 504, message: t("server.attachments.uploadUnknown") };
   return jiraErrorResponse(e);
 }
 

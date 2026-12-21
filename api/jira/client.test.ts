@@ -11,6 +11,7 @@ import {
   fetchFromSite,
   isAuthor,
   isNetworkError,
+  uploadAttachments,
 } from "./client";
 import { normalizeError } from "../providers/core/errors";
 
@@ -283,6 +284,26 @@ describe("Jira Server / DC 8.x mode", () => {
       await vi.advanceTimersByTimeAsync(119_000);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(isNetworkError(await result)).toBe(true);
+    });
+
+    it("an attachment upload has time for its bytes on a slow line, then a deadline scaled to its size", async () => {
+      (fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        (_url: unknown, init: RequestInit) => new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason instanceof Error ? init.signal.reason : new Error("aborted")))),
+      );
+      let settled = false;
+      const big = new File([new Uint8Array(20 * 1024 * 1024)], "big.bin");
+      const result = uploadAttachments(serverCreds, "SRV-1", [big]).then(
+        () => null,
+        (e: unknown) => {
+          settled = true;
+          return e;
+        },
+      );
+      // 20 MB at about 2 Mbit/s: still going after 90 s.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(((await result) as Error).name).toBe("TimeoutError");
     });
 
     it("a write keeps its 15 s for the whole answer", async () => {
