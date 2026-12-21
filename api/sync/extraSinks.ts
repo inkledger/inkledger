@@ -21,8 +21,7 @@ import { goneIsDone, neverSent, ProviderError } from "../providers/core/errors";
 import { connectionOptions, connOf } from "../providers/connections";
 import { sinkAdapter, sinkStatus } from "../providers/registry";
 import type { ExternalRef, RemoteWorklog, SinkTarget, WorklogInput } from "../providers/types";
-import { withDeleteReason } from "../queries/trash";
-import { linkSink, roundingSlack, timeInput } from "./worklogs";
+import { landed as entryLanded, linkSink, roundingSlack, timeInput } from "./worklogs";
 import { COMPANIONS } from "./companions";
 import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
 import { backoffMs } from "./state";
@@ -219,16 +218,8 @@ const fail = async (worklogId: number, sinkId: number, why: string) =>
  */
 async function adoptTrackerId(w: Worklog, trackerId: string) {
   if (w.connectionId === null) return;
-  const connectionId = w.connectionId;
-  if (w.remoteId !== trackerId) {
-    await withDeleteReason("merged", async (tx) => {
-      await tx
-        .delete(worklogs)
-        .where(and(eq(worklogs.userId, w.userId), eq(worklogs.connectionId, connectionId), eq(worklogs.issueKey, w.issueKey), eq(worklogs.remoteId, trackerId), ne(worklogs.id, w.id)));
-      await tx.update(worklogs).set({ remoteId: trackerId }).where(eq(worklogs.id, w.id));
-    });
-  }
-  await linkSink(w.id, connectionId, trackerId, null);
+  if (w.remoteId === trackerId) await linkSink(w.id, w.connectionId, trackerId, null);
+  else await entryLanded(w, { id: w.connectionId }, { remoteId: trackerId });
 }
 
 /** How far off what was sent an entry read back may be: the service's rounding, and half a minute where it keeps minutes. */

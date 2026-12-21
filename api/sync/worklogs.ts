@@ -41,6 +41,12 @@ export function timeInput(shape: "session" | "date", w: Pick<Local, "started" | 
   return shape === "session" ? { kind: "session", start, seconds: w.timeSpentSeconds } : { kind: "date", date: localDateOf(start, zone), seconds: w.timeSpentSeconds };
 }
 
+/** The worklog as it is now. */
+export async function reread(id: number): Promise<Local> {
+  const [row] = await getDb().select().from(worklogs).where(eq(worklogs.id, id));
+  return row;
+}
+
 async function sinkOf(worklogId: number, connectionId: number): Promise<Sink | undefined> {
   const [row] = await getDb()
     .select()
@@ -51,7 +57,7 @@ async function sinkOf(worklogId: number, connectionId: number): Promise<Sink | u
 }
 
 /** The registry follows what the service now has: its id (the primary sink's id on the worklog too) and revision. */
-export async function landed(local: Local, conn: Pick<Connection, "id">, remote: RemoteWorklog) {
+export async function landed(local: Local, conn: Pick<Connection, "id">, remote: Pick<RemoteWorklog, "remoteId" | "version">) {
   if (local.connectionId === conn.id) {
     // A copy of it a sync read back meanwhile is the same worklog: it goes, without a trace.
     await withDeleteReason("merged", async (tx) => {
