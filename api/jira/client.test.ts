@@ -487,6 +487,15 @@ describe("server pagination and single issues", () => {
     expect(mock).toHaveBeenCalledTimes(2);
   });
 
+  it("Server: an answer without a total pages on until a page comes back empty", async () => {
+    const mock = fetch as ReturnType<typeof vi.fn>;
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [mkIssue(1), mkIssue(2)] }));
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [mkIssue(3)] }));
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [] }));
+    expect((await searchIssues(serverCreds, "x")).map((i) => i.key)).toEqual(["SRV-1", "SRV-2", "SRV-3"]);
+    expect(mock.mock.calls.map((c) => new URL(String(c[0])).searchParams.get("startAt"))).toEqual(["0", "2", "3"]);
+  });
+
   it("Cloud: a token Jira hands back again, or empty pages that never end, fail the search (never a silent partial list)", async () => {
     const mock = fetch as ReturnType<typeof vi.fn>;
     mock.mockImplementation(async () => jsonResponse({ issues: [], isLast: false, nextPageToken: "same" }));

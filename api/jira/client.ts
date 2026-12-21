@@ -340,10 +340,13 @@ export async function searchIssuesPage(
   jql: string,
   page: string | null,
   pageSize = 100,
+  fields: string = ISSUE_FIELDS,
+  expand?: string,
 ): Promise<{ issues: JiraSearchedIssue[]; next: string | null; total: number | null }> {
   if (creds.deployment === "server") {
     const startAt = page === null ? 0 : Number(page);
-    const params = new URLSearchParams({ jql, fields: ISSUE_FIELDS, maxResults: String(pageSize), startAt: String(startAt) });
+    const params = new URLSearchParams({ jql, fields, maxResults: String(pageSize), startAt: String(startAt) });
+    if (expand) params.set("expand", expand);
     const res = await jiraFetch<{ issues?: JiraSearchedIssue[]; total?: number }>(creds, `${apiBase(creds)}/search?${params.toString()}`);
     const issues = res.issues ?? [];
     // Jira may cap maxResults below pageSize: the next page starts after what came back.
@@ -351,8 +354,9 @@ export async function searchIssuesPage(
     const total = res.total ?? null;
     return { issues, next: issues.length > 0 && (total === null || after < total) ? String(after) : null, total };
   }
-  const params = new URLSearchParams({ jql, fields: ISSUE_FIELDS, maxResults: String(pageSize) });
+  const params = new URLSearchParams({ jql, fields, maxResults: String(pageSize) });
   if (page) params.set("nextPageToken", page);
+  if (expand) params.set("expand", expand);
   const res = await jiraFetch<{ issues?: JiraSearchedIssue[]; nextPageToken?: string; isLast?: boolean }>(creds, `${apiBase(creds)}/search/jql?${params.toString()}`);
   return { issues: res.issues ?? [], next: res.isLast === false && res.nextPageToken ? res.nextPageToken : null, total: null };
 }
@@ -372,7 +376,7 @@ export async function searchUsers(creds: JiraCredentials, text: string, limit: n
   return users.filter((u) => u.active !== false && (creds.deployment === "server" || u.accountType === undefined || u.accountType === "atlassian"));
 }
 
-/** Generic JQL search with automatic pagination. */
+/** Generic JQL search with automatic pagination (searchIssuesPage, page after page). */
 export async function searchIssues(
   creds: JiraCredentials,
   jql: string,
@@ -380,58 +384,20 @@ export async function searchIssues(
   fields: string = ISSUE_FIELDS,
   expand?: string,
 ): Promise<JiraSearchedIssue[]> {
-  if (creds.deployment === "server") {
-    const out: JiraSearchedIssue[] = [];
-    const pageSize = 100;
-    let startAt = 0;
-    let total = Infinity;
-    while (startAt < total && out.length < maxTotal) {
-      const params = new URLSearchParams({
-        jql,
-        fields,
-        maxResults: String(pageSize),
-        startAt: String(startAt),
-      });
-      if (expand) params.set("expand", expand);
-      const page = await jiraFetch<{
-        issues?: JiraSearchedIssue[];
-        total?: number;
-      }>(creds, `${apiBase(creds)}/search?${params.toString()}`);
-      out.push(...(page.issues ?? []));
-      total = page.total ?? out.length;
-      // Jira may cap maxResults below pageSize: advance by what was returned.
-      const got = (page.issues ?? []).length;
-      if (got === 0) break;
-      startAt += got;
-    }
-    return out.slice(0, maxTotal);
-  }
-
   const out: JiraSearchedIssue[] = [];
-  let nextPageToken: string | undefined;
+  let page: string | null = null;
   // A token handed back again, or empty pages that keep going, end the search (Jira misbehaving).
   const tokens = new Set<string>();
   let empty = 0;
   do {
-    const params = new URLSearchParams({
-      jql,
-      fields,
-      maxResults: "100",
-    });
-    if (nextPageToken) params.set("nextPageToken", nextPageToken);
-    if (expand) params.set("expand", expand);
-    const page = await jiraFetch<{
-      issues?: JiraSearchedIssue[];
-      nextPageToken?: string;
-      isLast?: boolean;
-    }>(creds, `${apiBase(creds)}/search/jql?${params.toString()}`);
-    out.push(...(page.issues ?? []));
-    empty = (page.issues ?? []).length === 0 ? empty + 1 : 0;
-    nextPageToken = page.isLast === false ? page.nextPageToken : undefined;
+    const res = await searchIssuesPage(creds, jql, page, 100, fields, expand);
+    out.push(...res.issues);
+    empty = res.issues.length === 0 ? empty + 1 : 0;
+    page = res.next;
     // Ended, not cut short in silence: a partial list would read as issues gone (worklogs dropped).
-    if (nextPageToken && (tokens.has(nextPageToken) || empty >= 5)) throw new JiraApiError(502, "Jira's search kept answering the same page: try again later");
-    if (nextPageToken) tokens.add(nextPageToken);
-  } while (nextPageToken && out.length < maxTotal);
+    if (page !== null && (tokens.has(page) || empty >= 5)) throw new JiraApiError(502, "Jira's search kept answering the same page: try again later");
+    if (page !== null) tokens.add(page);
+  } while (page !== null && out.length < maxTotal);
   return out.slice(0, maxTotal);
 }
 
@@ -958,23 +924,27 @@ type JiraProjectRow = { id: string; key: string; name: string; avatarUrls?: Reco
 const projectOf = (p: JiraProjectRow): JiraProject => ({ id: p.id, key: p.key, name: p.name, avatarUrl: p.avatarUrls?.["48x48"] ?? null, category: p.projectCategory?.name ?? null });
 export type JiraIssueType = { id: string; name: string; subtask: boolean };
 
+/** Every value of a Jira list paged by startAt and isLast, up to about `cap` of them. */
+async function pagedValues<T>(creds: JiraCredentials, path: string, cap: number, pageSize: number): Promise<T[]> {
+  const out: T[] = [];
+  const sep = path.includes("?") ? "&" : "?";
+  for (let startAt = 0; startAt < cap; ) {
+    const page = await jiraFetch<{ values?: T[]; isLast?: boolean }>(creds, `${path}${sep}startAt=${startAt}&maxResults=${pageSize}`);
+    const values = page.values ?? [];
+    out.push(...values);
+    if (page.isLast !== false || values.length === 0) break;
+    startAt += values.length;
+  }
+  return out;
+}
+
 /** Projects the user can see (Server: GET /project; Cloud: paginated search). */
 export async function fetchProjects(creds: JiraCredentials): Promise<JiraProject[]> {
   if (creds.deployment === "server") {
     const list = await jiraFetch<JiraProjectRow[]>(creds, `${apiBase(creds)}/project`);
     return list.map(projectOf);
   }
-  const out: JiraProject[] = [];
-  for (let startAt = 0; startAt < 2000; ) {
-    const page = await jiraFetch<{ values: JiraProjectRow[]; isLast?: boolean; total?: number }>(
-      creds,
-      `${apiBase(creds)}/project/search?startAt=${startAt}&maxResults=100`,
-    );
-    out.push(...page.values.map(projectOf));
-    if (page.isLast !== false || page.values.length === 0) break;
-    startAt += page.values.length;
-  }
-  return out;
+  return (await pagedValues<JiraProjectRow>(creds, `${apiBase(creds)}/project/search`, 2000, 100)).map(projectOf);
 }
 
 /** Issue types that can be created in a project (createmeta, Server 8.4+ / Cloud). */
@@ -982,21 +952,8 @@ export async function fetchCreateIssueTypes(
   creds: JiraCredentials,
   projectKey: string,
 ): Promise<JiraIssueType[]> {
-  const out: JiraIssueType[] = [];
-  for (let startAt = 0; startAt < 500; ) {
-    const page = await jiraFetch<{
-      values?: { id: string; name: string; subtask?: boolean }[];
-      isLast?: boolean;
-    }>(
-      creds,
-      `${apiBase(creds)}/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?startAt=${startAt}&maxResults=50`,
-    );
-    const values = page.values ?? [];
-    out.push(...values.map((t) => ({ id: t.id, name: t.name, subtask: t.subtask === true })));
-    if (page.isLast !== false || values.length === 0) break;
-    startAt += values.length;
-  }
-  return out;
+  const types = await pagedValues<{ id: string; name: string; subtask?: boolean }>(creds, `${apiBase(creds)}/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes`, 500, 50);
+  return types.map((t) => ({ id: t.id, name: t.name, subtask: t.subtask === true }));
 }
 
 /** Create an issue; the assignee is `me` (Server: username, Cloud: accountId) or nobody. */
@@ -1005,18 +962,8 @@ export type JiraCreateField = JiraTransitionField & { fieldId: string; hasDefaul
 
 /** The fields an issue of `typeId` has on its create screen in `projectKey` (Jira Server 8.4+ and Cloud). */
 export async function fetchCreateFields(creds: JiraCredentials, projectKey: string, typeId: string): Promise<JiraCreateField[]> {
-  const out: JiraCreateField[] = [];
-  for (let startAt = 0; startAt < 1000; ) {
-    const page = await jiraFetch<{ values?: JiraCreateField[]; isLast?: boolean }>(
-      creds,
-      `${apiBase(creds)}/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(typeId)}?startAt=${startAt}&maxResults=50`,
-    );
-    const values = page.values ?? [];
-    out.push(...values.filter((f) => typeof f.fieldId === "string"));
-    if (page.isLast !== false || values.length === 0) break;
-    startAt += values.length;
-  }
-  return out;
+  const fields = await pagedValues<JiraCreateField>(creds, `${apiBase(creds)}/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes/${encodeURIComponent(typeId)}`, 1000, 50);
+  return fields.filter((f) => typeof f.fieldId === "string");
 }
 
 export async function createIssue(
@@ -1257,17 +1204,7 @@ export async function fetchChangelog(
   );
   let histories = issue.changelog?.histories ?? [];
   if (creds.deployment !== "server") {
-    histories = [];
-    for (let startAt = 0; startAt < 2000; ) {
-      const page = await jiraFetch<{ values?: JiraHistory[]; isLast?: boolean }>(
-        creds,
-        `${apiBase(creds)}/issue/${key}/changelog?startAt=${startAt}&maxResults=100`,
-      );
-      const values = page.values ?? [];
-      histories.push(...values);
-      if (page.isLast !== false || values.length === 0) break;
-      startAt += values.length;
-    }
+    histories = await pagedValues<JiraHistory>(creds, `${apiBase(creds)}/issue/${key}/changelog`, 2000, 100);
   }
   return { created: issue.fields?.created ?? null, reporter: issue.fields?.reporter?.displayName ?? null, histories };
 }
