@@ -200,12 +200,15 @@ function LogTimeForm({
   );
   // The start typed or pinned by the user (not given): with a timer run beside others, it picks the interval logged.
   const [startChosen, setStartChosen] = useState(false);
+  // A duration or an end typed by the user (not set by switching between the two): with a timer
+  // run beside others, these and a start typed pick the interval logged; a switch alone does not.
+  const [userDuration, setUserDuration] = useState(false);
+  const [userEnd, setUserEnd] = useState(false);
   // The time as a typed duration, or as an end time after the start (src/lib/timeAs.ts).
   const timeAs = useTimeAs({
     pinStart: start => {
       setStarted(start);
       setStartedTouched(true);
-      setStartChosen(true);
     },
     toDuration: s => {
       setTimeSpent(durationInput(s));
@@ -264,8 +267,8 @@ function LogTimeForm({
   // Where the timer's time ends: its last run (the stop, else when the dialog opened, may be later).
   const lastRan = stretches ? Math.max(...[...stretches.alone, ...stretches.stretches].map(x => x.end)) : -Infinity;
   const until = Number.isFinite(lastRan) ? lastRan : splitRead.data ? new Date(splitRead.data.until).getTime() : null;
-  const picked = !!sharedTimer && (byEnd || durationEdited || startChosen);
-  const typedSeconds = durationEdited ? parseDurationToSeconds(timeSpent, { daySeconds }) : null;
+  const picked = !!sharedTimer && (userDuration || startChosen || (byEnd && userEnd));
+  const typedSeconds = userDuration ? parseDurationToSeconds(timeSpent, { daySeconds }) : null;
   const startMs = started ? new Date(started).getTime() : null;
   const window: SplitWindow | null = !picked || until === null
     ? null
@@ -273,9 +276,9 @@ function LogTimeForm({
       ? startMs !== null && endSeconds !== null && endSeconds > 0
         ? { from: startMs, to: startMs + endSeconds * 1000 }
         : null
-      : durationEdited
+      : userDuration
         ? typedSeconds && typedSeconds > 0
-          ? startChosen && startMs !== null
+          ? startedTouched && startMs !== null
             ? { from: startMs, to: startMs + typedSeconds * 1000 }
             : { from: until - typedSeconds * 1000, to: until }
           : null
@@ -288,17 +291,20 @@ function LogTimeForm({
   const sharing = windowSplit ?? sharedTimer;
   // An interval with none of the timer's time in it: nothing to log.
   const emptyWindow = !!windowSplit && windowSplit.toLogSeconds <= 0;
-  const timeShown = sharing && !durationEdited ? durationInput(sharing.toLogSeconds) : timeSpent;
+  // A duration typed by hand counts (beside others, only one the user typed: a switch's follows the split).
+  const durationTyped = sharedTimer ? userDuration : durationEdited;
+  const timeShown = sharing && !durationTyped ? durationInput(sharing.toLogSeconds) : timeSpent;
   // Picked, the time is the one given: start to end, or the duration typed (else its time from the start).
   const parsed = picked
     ? !windowSplit || emptyWindow
       ? null
       : byEnd
         ? endSeconds
-        : durationEdited
+        : userDuration
           ? typedSeconds
           : windowSplit.toLogSeconds
-    : byEnd
+    : // Beside others with nothing picked, End time shows the timer's span: what it logs is the split's.
+      byEnd && !sharedTimer
       ? endSeconds !== null && endSeconds > 0
         ? endSeconds
         : null
@@ -314,26 +320,29 @@ function LogTimeForm({
 
   const changeDuration = (value: string) => {
     setDurationEdited(true);
+    setUserDuration(true);
     setTimeSpent(value);
   };
   const seconds = parsed && parsed > 0 ? parsed : (endPending ?? prefillSeconds ?? 3600);
   // Shared out as it ran: placed where its part of the time together sits, tiled with the others' parts
   // (of the interval, when one ends at the stop by a duration typed).
-  const pieces = sharing?.pieces && (!durationEdited || windowSplit) ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
-  const auto: Placement | null = startedTouched
+  const pieces = sharing?.pieces && (!durationTyped || windowSplit) ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
+  // A start pinned by a switch alone, beside others with nothing picked, is not one placed by hand.
+  const placedByHand = startedTouched && (!sharedTimer || picked);
+  const auto: Placement | null = placedByHand
     ? null
     : pieces
       ? { ok: true, start: pieces[0].start, ...(pieces.length > 1 ? { parts: pieces } : {}) }
       : placement.ready
         ? placement.place(seconds, { now: openedAt, endAt, tracked: fromTimer ? prefillSeconds : undefined })
         : null;
-  const startedShown = startedTouched
+  const startedShown = placedByHand
     ? started
     : auto?.ok
       ? toLocalInputValue(auto.start)
       : "";
   // Placed around the day's break: one worklog per piece. A start chosen by hand is one piece.
-  const parts = !startedTouched && auto?.ok ? auto.parts : undefined;
+  const parts = !placedByHand && auto?.ok ? auto.parts : undefined;
   // A timer run beside others, by end: from its interval's start (else where it first ran) to
   // its end (else its stop), in whole minutes around it: switching alone trims nothing.
   const firstRan = stretches ? Math.min(...[...stretches.alone, ...stretches.stretches].map(x => x.start)) : Infinity;
@@ -510,6 +519,8 @@ function LogTimeForm({
               // A percentage typed shares the time out again: back to the timer untouched.
               if (picked) {
                 setDurationEdited(false);
+                setUserDuration(false);
+                setUserEnd(false);
                 setStartChosen(false);
                 setStartedEdited(false);
                 setStartedTouched(!!worklog || !!prefillStart);
@@ -624,7 +635,10 @@ function LogTimeForm({
                 id={`${id}-end`}
                 type="datetime-local"
                 value={endTyped}
-                onChange={e => setEndTyped(e.target.value)}
+                onChange={e => {
+                  setUserEnd(true);
+                  setEndTyped(e.target.value);
+                }}
                 aria-invalid={invalid}
                 aria-describedby={`${id}-time-hint`}
               />
@@ -648,13 +662,13 @@ function LogTimeForm({
                 ? placement.error
                   ? t("ui.logTime.placementFailed")
                   : t("ui.logTime.computing")
-                : pieces && !startedTouched
+                : pieces && !placedByHand
                   ? t("ui.logTime.split.placed", { parts: partsLabel(pieces) })
                   : parts
                   ? t("ui.logTime.splitAroundBreak", { parts: partsLabel(parts) })
-                  : !startedTouched && auto?.ok && auto.overBreak
+                  : !placedByHand && auto?.ok && auto.overBreak
                     ? t("ui.logTime.overBreak")
-                    : !startedTouched && startedShown
+                    : !placedByHand && startedShown
                       ? endAt
                         ? fromTimer
                           ? t("ui.logTime.endsAtStop")

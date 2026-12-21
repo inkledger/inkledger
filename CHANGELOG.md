@@ -9,8 +9,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   Log time dialog now has the Duration and End time choice and an editable start. The interval you set
   is logged exactly as given and is all that timer's: the other timers keep only their time outside it
   (or where that timer wasn't running).
-  The rest of the timer is dropped or kept to log later, as for a timer alone; changing a percentage
-  goes back to sharing the time out.
+  The rest of the timer is dropped or kept to log later, as for a timer alone. Switching between
+  Duration and End time alone keeps the time shared out; changing a percentage goes back to sharing it.
 
 ## 0.3.4 — 2026-12-21
 

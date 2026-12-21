@@ -201,7 +201,7 @@ test("a timer that ran beside another, logged 10:42-13:00 by its end: exactly th
   });
 });
 
-test("a share typed, then End time: the interval is all A's; a percentage typed again shares it out as before; back to Duration logs the length", () => {
+test("a share typed: End time alone keeps it shared; an end changed makes the interval all A's; a percentage typed shares it out again", () => {
   const { day, at, seed } = besideDay();
   return withApp({ viewport: { width: 1400, height: 900 }, seed }, async ({ page, base, db }) => {
     await page.clock.install({ time: at(13, 45) });
@@ -211,32 +211,40 @@ test("a share typed, then End time: the interval is all A's; a percentage typed 
     const share = a.getByLabel(/^Your share of the 55 min with acme\/web#2/);
     const time = a.getByLabel(/^Time spent/);
     const timeAs = a.getByRole("radiogroup", { name: "Time as" });
+    const picked = a.getByText(/^The interval you set is all this timer's/);
     await share.fill("60");
     // 1 h 33 alone and 60 % of the 55 min with B.
     await a.getByText("→ 33 min").waitFor();
     assert.equal(await time.inputValue(), "2h 6m");
-    // End time: the whole timer picked, at 100 %.
+    // End time alone: still shared out, at 60 %.
     await timeAs.getByRole("radio", { name: "End time" }).click();
-    assert.equal(await a.getByLabel("End", { exact: true }).inputValue(), localInput(at(13, 10)));
-    assert.equal(await share.inputValue(), "100");
-    await a.getByText("= 2h 28m").waitFor();
+    const end = a.getByLabel("End", { exact: true });
+    assert.equal(await end.inputValue(), localInput(at(13, 10)));
+    await a.getByText("= 2h 6m", { exact: true }).waitFor();
+    assert.equal(await share.inputValue(), "60");
+    assert.equal(await picked.count(), 0);
+    // The end changed: the interval is all A's.
+    await end.fill(localInput(at(13, 5)));
+    await a.getByText("= 2h 23m", { exact: true }).waitFor();
+    assert.equal(await a.getByLabel(/^Your share of the 50 min with acme\/web#2/).inputValue(), "100");
+    await picked.waitFor();
     // A percentage typed: shared out again, untouched.
-    await share.fill("60");
+    await a.getByLabel(/^Your share of the 50 min with acme\/web#2/).fill("60");
     await a.getByText("→ 33 min").waitFor();
     assert.equal(await timeAs.getByRole("radio", { name: "Duration" }).getAttribute("aria-checked"), "true");
     assert.equal(await time.inputValue(), "2h 6m");
-    // End time and back to Duration: the interval's length, logged as it is.
+    // End time and back to Duration, nothing changed: still shared, logged as shared out, where it ran.
     await timeAs.getByRole("radio", { name: "End time" }).click();
     await timeAs.getByRole("radio", { name: "Duration" }).click();
-    assert.equal(await time.inputValue(), "2h 28m");
-    await a.getByText("= 2h 28m", { exact: true }).waitFor();
+    assert.equal(await time.inputValue(), "2h 6m");
+    assert.equal(await share.inputValue(), "60");
     assert.equal(await a.getByRole("radiogroup", { name: "What to do with the rest" }).count(), 0);
     await a.getByRole("button", { name: "Log", exact: true }).click();
     await a.waitFor({ state: "detached" });
     const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
-    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 148 * 60]);
-    assert.deepEqual(await sharesOf(db, "acme/web#1"), [[at(12, 15), at(13, 10), 10000]]);
-    // B keeps its 30 min after A's stop.
-    assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 30 * 60 }]);
+    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 126 * 60]);
+    assert.deepEqual(await sharesOf(db, "acme/web#1"), [[at(12, 15), at(13, 10), 6000]]);
+    // Nothing ceded: B keeps all of its 85 min.
+    assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 85 * 60 }]);
   });
 });
