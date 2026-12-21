@@ -403,21 +403,20 @@ export const usersRouter = createRouter({
       const found = await userById(input.id);
       if (!found) throw new TRPCError({ code: "NOT_FOUND" });
       if ((found.username ?? "").toLowerCase() !== input.confirmUsername.toLowerCase()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.users.eraseConfirm") });
+      const enforced = await ssoEnforced();
       const erased = await getDb().transaction(async (tx) => {
         // The owners locked first (as writeAccount does): two erasures at once can't leave none.
-        const admins = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
-          .orderBy(asc(users.id))
-          .for("update");
+        const owners = await lockOwners(tx);
         const [me] = await tx.select().from(users).where(eq(users.id, ctx.user.id)).for("share");
         const actor = me ? await withAccess(me, tx) : undefined;
         if (!actor || actor.disabledAt || !actor.access.owner || !can(actor, "eraseUserData")) throw new TRPCError({ code: "FORBIDDEN", message: t("server.users.eraseOwnerOnly") });
         const [now] = await tx.select({ role: users.role, disabledAt: users.disabledAt }).from(users).where(eq(users.id, input.id));
         if (!now) throw new TRPCError({ code: "NOT_FOUND" });
-        if (now.role === "admin" && !now.disabledAt && !admins.some((a) => a.id !== input.id)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.auth.lastAdmin") });
+        // Never the last owner, nor the last break-glass owner while single sign-on is enforced.
+        await assertOwnerStays(tx, owners, input.id, true, enforced);
         return eraseUser(tx, input.id);
+      }).catch((e: unknown) => {
+        throw e instanceof OwnerLockError ? ownerLockRefusal(e) : e;
       });
       // Committed: the cancelled runs stop where they run (here, or on the worker) and spend no more.
       stopRunning(erased.stoppedRuns);

@@ -142,6 +142,12 @@ describe("enforced", () => {
     expect(await signedIn(spare.id, "tok-spare-0123456789abcdef0123456789")).toBe(spare.id);
   });
 
+  it("the last break-glass owner can't be erased while enforced", async () => {
+    const caller = appRouter.createCaller(as(owner));
+    expect(await code(caller.users.erase({ id: spare.id, confirmUsername: "owner2" }))).toBe("BAD_REQUEST");
+    expect(await q("SELECT count(*)::int AS n FROM users WHERE id = ?", spare.id)).toEqual([{ n: 1 }]);
+  });
+
   it("a provider turned off stops enforcing", async () => {
     const { ssoEnforced } = await import("./store");
     expect(await ssoEnforced()).toBe(true);
