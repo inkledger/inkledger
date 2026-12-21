@@ -349,8 +349,14 @@ function LogTimeForm({
   const span = window ?? (until !== null && Number.isFinite(firstRan) ? { from: firstRan, to: until } : null);
   const spanFrom = span && Math.floor(span.from / 60_000) * 60_000;
   // Back to a duration, a timer run beside others keeps its interval: the duration is its length (what it logs may be less).
-  const switchMode = (next: TimeAs) =>
+  const switchMode = (next: TimeAs) => {
     timeAs.switchTo(next, shown, sharedTimer && window ? Math.round((window.to - window.from) / 1000) : parsed);
+    // An interval picked stays picked across the switch: its length as the duration, its end as the end.
+    if (picked) {
+      setUserDuration(true);
+      setUserEnd(true);
+    }
+  };
   // What a stopped timer logged shorter leaves (whole minutes): dropped, or kept to log later.
   // Beside others, the time it ran outside the interval (a share below 100 % is no rest).
   const restSeconds =

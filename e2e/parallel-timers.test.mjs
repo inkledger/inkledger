@@ -248,3 +248,29 @@ test("a share typed: End time alone keeps it shared; an end changed makes the in
     assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 85 * 60 }]);
   });
 });
+
+test("an end typed, then Duration: the interval stays picked, its exact time logged", () => {
+  const { day, at, seed } = besideDay();
+  return withApp({ viewport: { width: 1400, height: 900 }, seed }, async ({ page, base, db }) => {
+    await page.clock.install({ time: at(13, 45) });
+    await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
+    await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
+    const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
+    const timeAs = a.getByRole("radiogroup", { name: "Time as" });
+    await timeAs.getByRole("radio", { name: "End time" }).click();
+    await a.getByLabel("End", { exact: true }).fill(localInput(at(13)));
+    await a.getByText("= 2h 18m", { exact: true }).waitFor();
+    await timeAs.getByRole("radio", { name: "Duration" }).click();
+    // Still the interval 10:42-13:00: its length, all of it A's, the 10 min after it left over.
+    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 18m");
+    await a.getByText(/^The interval you set is all this timer's/).waitFor();
+    await a.getByText("10 min left on the timer").waitFor();
+    await a.getByRole("button", { name: "Log", exact: true }).click();
+    await a.waitFor({ state: "detached" });
+    const logs = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
+    assert.deepEqual(logs.map(r => [Number(r.started), r.time_spent_seconds]), [[at(10, 42), 138 * 60]]);
+    assert.deepEqual(await sharesOf(db, "acme/web#1"), [[at(12, 15), at(13), 10000]]);
+    assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 40 * 60 }]);
+  });
+});
+
