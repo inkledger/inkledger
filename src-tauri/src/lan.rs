@@ -134,7 +134,7 @@ fn time_now() -> time::OffsetDateTime {
 /// SHA-256 of the CA certificate, "AB:CD:…", to compare on the phone.
 pub fn fingerprint(cert_pem: &str) -> String {
     let der = pem_der(cert_pem).unwrap_or_default();
-    let digest = ring::digest::digest(&ring::digest::SHA256, &der);
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &der);
     digest.as_ref().iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 

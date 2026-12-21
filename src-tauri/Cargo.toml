@@ -18,7 +18,9 @@ tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# TLS with aws-lc-rs, the only crypto library of the app; certificates checked by the system (so a LAN
+# server's CA counts once installed there), on a phone against Mozilla's roots (src/lib.rs).
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query"] }
 # The Desk chat's code tools (src/code.rs): grep patterns and globs.
 regex = "1"
 
@@ -36,23 +38,25 @@ windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System
 keyring = { version = "3", features = ["windows-native"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-# Agent keys to a LAN server (src/agent.rs): its certificate checked against the system's trusted roots too.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 # Signed updates of the app from the GitHub Release of the server's version (src/update.rs).
-tauri-plugin-updater = "2"
+# Without its rustls-tls feature: it would add a second crypto library (ring); reqwest above brings the TLS.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["system-proxy", "zip"] }
 user-idle = "0.6"
 # Local network sharing (src/lan.rs): own CA + TLS proxy to the server.
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs", "x509-parser"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio = { version = "1", features = ["net", "io-util", "rt", "macros", "time"] }
 local-ip-address = "0.6"
-ring = "0.17"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.23"
 time = "0.3"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+webpki-root-certs = "1"
 
 [dev-dependencies]
 # tests build the real app (its capabilities and permissions) on the mock runtime

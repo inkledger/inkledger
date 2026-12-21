@@ -133,7 +133,7 @@ async fn server_version(page: &Url) -> Result<String, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(lan)
+        .tls_danger_accept_invalid_certs(lan)
         .build()
         .map_err(fault)?;
     let res = client.get(url).send().await.map_err(|_| tr("update.unreachable").to_string())?;

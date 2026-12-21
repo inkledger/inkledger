@@ -108,7 +108,12 @@ pub(crate) async fn reachable(server: &Url) -> Result<(), String> {
     // The probe only reads /api/health; on the LAN the certificate is the
     // local CA's, which the webview (not this client) has been told to trust.
     let lan = on_lan(server.host_str().unwrap_or_default());
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).danger_accept_invalid_certs(lan).build().map_err(fault)?;
+    let builder = reqwest::Client::builder().timeout(Duration::from_secs(6)).tls_danger_accept_invalid_certs(lan);
+    // The system's own check needs a JVM set up for it on Android: Mozilla's roots instead.
+    #[cfg(mobile)]
+    let builder =
+        builder.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    let client = builder.build().map_err(fault)?;
     let health = server.join("api/health").map_err(fault)?;
     let res = client.get(health).send().await.map_err(|e| {
         if e.is_timeout() {
@@ -1187,6 +1192,19 @@ mod tests {
         assert!(parse_server("ftp://x").is_err());
         assert!(parse_server("https://u:p@x.ts.net").is_err());
         assert!(parse_server("").is_err());
+    }
+
+    /// One HTTP client and one crypto library (aws-lc-rs, with its post-quantum key exchange) in the binary.
+    #[test]
+    fn the_app_links_one_http_client_and_one_crypto_library() {
+        let lock = include_str!("../Cargo.lock");
+        let count = |name: &str| lock.lines().filter(|l| *l == format!("name = \"{name}\"")).count();
+        assert_eq!((count("reqwest"), count("aws-lc-rs")), (1, 1));
+        // Others list ring as an option nobody turns on: rustls lists it only when it is its crypto.
+        for name in ["inkledger", "rcgen", "rustls"] {
+            let package = lock.split("[[package]]").find(|p| p.starts_with(&format!("\nname = \"{name}\"\n"))).unwrap();
+            assert!(package.contains("\"aws-lc-rs\"") && !package.contains("\"ring\""), "{package}");
+        }
     }
 
     /// One-shot HTTP server answering `body` on 127.0.0.1.

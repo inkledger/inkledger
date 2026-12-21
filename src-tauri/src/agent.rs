@@ -204,7 +204,7 @@ fn client_with(origin: &str, timeout: Duration, roots: &[reqwest::Certificate]) 
         return Err(format!("{origin} can't be linked: only a server over HTTPS or on this computer can."));
     }
     let builder = reqwest::Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none());
-    roots.iter().fold(builder, |b, root| b.add_root_certificate(root.clone())).build().map_err(fault)
+    builder.tls_certs_merge(roots.iter().cloned()).build().map_err(fault)
 }
 
 /// What was wrong with the server's certificate, when that is why the connection failed.
@@ -216,12 +216,25 @@ enum BadCert {
     NotValid,
 }
 
+/// The system's check names a CA it doesn't trust only by its own code: errSecNotTrusted on macOS,
+/// CERT_E_CHAINING on Windows (a chain without its root).
+fn unknown_ca(why: &rustls::CertificateError) -> bool {
+    match why {
+        rustls::CertificateError::UnknownIssuer => true,
+        rustls::CertificateError::Other(e) => {
+            let said = e.to_string();
+            ["-67843", "-2146762486"].iter().any(|code| said.contains(code))
+        }
+        _ => false,
+    }
+}
+
 fn bad_cert(e: &reqwest::Error) -> Option<BadCert> {
     /// This error, what it wraps and what caused it. An io::Error's source() skips the error it
     /// wraps (hyper's connect error is io(Other, io(InvalidData, rustls))), so get_ref() too.
     fn find(err: &(dyn std::error::Error + 'static)) -> Option<BadCert> {
         if let Some(rustls::Error::InvalidCertificate(why)) = err.downcast_ref::<rustls::Error>() {
-            return Some(if matches!(why, rustls::CertificateError::UnknownIssuer) { BadCert::UnknownCa } else { BadCert::NotValid });
+            return Some(if unknown_ca(why) { BadCert::UnknownCa } else { BadCert::NotValid });
         }
         err.downcast_ref::<std::io::Error>()
             .and_then(|io| io.get_ref())
@@ -1741,9 +1754,8 @@ pub(crate) fn valid_session(s: &str) -> bool {
 
 /// Random bytes as lowercase hex (the system's random source; the clock and pid if it fails).
 fn random_hex(bytes: usize) -> String {
-    use ring::rand::{SecureRandom, SystemRandom};
     let mut buf = vec![0u8; bytes];
-    if SystemRandom::new().fill(&mut buf).is_err() {
+    if aws_lc_rs::rand::fill(&mut buf).is_err() {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
             ^ u128::from(std::process::id());
         for (i, b) in buf.iter_mut().enumerate() {
