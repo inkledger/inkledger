@@ -246,6 +246,8 @@ export async function claimTimerSeconds(
   const conn = await issueConnection(userId, issueKey, connectionId);
   let ended: Decision | null = null;
   const othersEnded: (Decision | null)[] = [];
+  // The others' timers changed too: what is published is the newest of them all.
+  let othersEpoch = 0;
   const claimed = await withTimerLock(userId, async (tx) => {
     const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
     if (!t) return null;
@@ -259,6 +261,8 @@ export async function claimTimerSeconds(
     // The shares come from the runs as the database has them, never from the page's seconds.
     let sharesTaken: { start: number; end: number; bp: number }[] = [];
     let windowSeconds = 0;
+    // An interval's stretches beside the others: where their time becomes this timer's.
+    let within: { start: number; end: number }[] = [];
     if (split) {
       const read = await splitInputs(tx, ref, until);
       const runs: SplitRun[] = read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) }));
@@ -267,6 +271,7 @@ export async function claimTimerSeconds(
       const all = stretchesOf(id, runs, read.shares);
       const mine = window ? clipStretches(all, { from: window.from.getTime(), to: window.to.getTime() }) : all;
       windowSeconds = Math.round(ownSeconds(mine));
+      if (window) within = mine.stretches.map((x) => ({ start: x.start, end: x.end }));
       // An interval picked is all this timer's: its share there is the whole time.
       sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: window ? FULL_BP : (given[groupKey(x.others)] ?? x.defaultBp) }));
     }
@@ -304,12 +309,13 @@ export async function claimTimerSeconds(
     // The others' time in the interval goes from their runs and their counts; one left with nothing to log goes.
     const othersBefore: Timer[] = [];
     if (window) {
-      const ceded = await cedeRuns(tx, ref, window.from, window.to, consumed);
+      const ceded = await cedeRuns(tx, ref, within, consumed);
       for (const [key, secs] of Object.entries(ceded)) {
         const cut = key.indexOf(":");
         const [o] = await tx.select().from(timers).where(timerOf(userId, Number(key.slice(0, cut)), key.slice(cut + 1))).limit(1);
         if (!o) continue;
         othersBefore.push(o);
+        othersEpoch = Math.max(othersEpoch, o.epoch + 1);
         const lose = Math.round(secs);
         if (o.state === "running") {
           // From what it counted before its current run first, then from that run's start.
@@ -328,7 +334,7 @@ export async function claimTimerSeconds(
   });
   if (!claimed) return null;
   const { t: was, taken, removed, consumed, othersBefore } = claimed;
-  publish(userId, { type: "timers", epoch: was.epoch + 1 });
+  publish(userId, { type: "timers", epoch: Math.max(was.epoch + 1, othersEpoch) });
   if (ended) told(userId, ended);
   for (const d of othersEnded) if (d) told(userId, d);
   return {
@@ -340,7 +346,7 @@ export async function claimTimerSeconds(
       // Back goes what the timer lost and wasn't logged: never more than it lost (a log
       // asking for more than the timer counted took only what it had).
       const putBack = Math.max(0, removed - logged);
-      await withTimerLock(userId, async (tx) => {
+      const epoch = await withTimerLock(userId, async (tx) => {
         const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
         if (!t) {
           await tx.insert(timers).values({
@@ -365,8 +371,9 @@ export async function claimTimerSeconds(
             else await tx.insert(timers).values({ ...o, id: undefined, epoch: o.epoch + 2, updatedAt: new Date() });
           }
         }
+        return Math.max(was.epoch + 2, othersBefore.length ? await epochOf(tx, userId) : 0);
       });
-      publish(userId, { type: "timers", epoch: was.epoch + 2 });
+      publish(userId, { type: "timers", epoch });
     },
   };
 }

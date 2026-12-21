@@ -100,15 +100,18 @@ export function clipStretches(s: Stretches, w: SplitWindow): Stretches {
 
 /**
  * An interval the user picked is the target's whole: the other timers' time
- * in it, not logged yet, is no longer theirs (they keep what they ran
- * outside it). Seconds each other timer gives up, by timer.
+ * beside it there (`within`: its stretches in the interval), not logged
+ * yet, is no longer theirs; they keep what they ran outside it, and where
+ * the target did not run. Seconds each other timer gives up, by timer.
  */
-export function cededOf(target: string, runs: SplitRun[], w: SplitWindow): Record<string, number> {
+export function cededOf(target: string, runs: SplitRun[], within: { start: number; end: number }[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of runs) {
     if (r.timer === target || r.logged) continue;
-    const inside = Math.min(r.end, w.to) - Math.max(r.start, w.from);
-    if (inside > 0) out[r.timer] = (out[r.timer] ?? 0) + sec(inside);
+    for (const w of within) {
+      const inside = Math.min(r.end, w.end) - Math.max(r.start, w.start);
+      if (inside > 0) out[r.timer] = (out[r.timer] ?? 0) + sec(inside);
+    }
   }
   return out;
 }

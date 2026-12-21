@@ -126,44 +126,52 @@ export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
 
 /**
  * An interval the user picked is its timer's whole: the other timers' runs
- * not logged yet are cut out of it (they keep what they ran outside it), noted
- * in `c` to be put back if the log fails.
+ * not logged yet are cut out of `within` (its stretches beside them in the
+ * interval; they keep the rest), noted in `c` to be put back if the log
+ * fails. Seconds each one gave up, by timer.
  */
-export async function cedeRuns(db: Db | Tx, t: TimerRef, from: Date, to: Date, c: Consumed): Promise<Record<string, number>> {
-  const runs = await db
-    .select()
-    .from(timerRuns)
-    .where(
-      and(
-        eq(timerRuns.userId, t.userId),
-        unlogged,
-        lt(timerRuns.startedAt, to),
-        or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)),
-        sql`NOT (${timerRuns.connectionId} = ${t.connectionId} AND ${timerRuns.issueKey} = ${t.issueKey})`,
-      ),
+export async function cedeRuns(db: Db | Tx, t: TimerRef, within: { start: number; end: number }[], c: Consumed): Promise<Record<string, number>> {
+  const others = sql`NOT (${timerRuns.connectionId} = ${t.connectionId} AND ${timerRuns.issueKey} = ${t.issueKey})`;
+  const overlapping = (from: Date, to: Date) =>
+    db.select().from(timerRuns).where(and(eq(timerRuns.userId, t.userId), unlogged, lt(timerRuns.startedAt, to), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)), others));
+  const given: Record<string, number> = {};
+  for (const w of within) {
+    const from = new Date(w.start);
+    const to = new Date(w.end);
+    const runs = await overlapping(from, to);
+    const part = cededOf(
+      timerId(t.connectionId, t.issueKey),
+      runs.map((r) => ({ timer: timerId(r.connectionId, r.issueKey), start: r.startedAt.getTime(), end: (r.endedAt ?? to).getTime(), logged: false })),
+      [w],
     );
-  const given = cededOf(
-    timerId(t.connectionId, t.issueKey),
-    runs.map((r) => ({ timer: timerId(r.connectionId, r.issueKey), start: r.startedAt.getTime(), end: (r.endedAt ?? to).getTime(), logged: false })),
-    { from: from.getTime(), to: to.getTime() },
-  );
-  for (const r of runs) {
-    const ref = { userId: r.userId, connectionId: r.connectionId, issueKey: r.issueKey };
-    const before = r.startedAt.getTime() < from.getTime();
-    const after = r.endedAt === null || r.endedAt.getTime() > to.getTime();
-    if (!before && !after) {
-      await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
-      c.dropped.push({ ...ref, startedAt: r.startedAt, endedAt: r.endedAt });
-      continue;
-    }
-    c.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
-    if (before) {
-      await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
-      if (after) {
-        const [rest] = await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt }).returning({ id: timerRuns.id });
-        c.added.push(rest.id);
+    for (const [k, s] of Object.entries(part)) given[k] = (given[k] ?? 0) + s;
+    for (const r of runs) {
+      const ref = { userId: r.userId, connectionId: r.connectionId, issueKey: r.issueKey };
+      // A piece this log cut off itself goes on undo anyway: only the first change of a run is noted.
+      const ours = c.added.includes(r.id);
+      const noted = ours || c.restore.some((x) => x.id === r.id);
+      const before = r.startedAt.getTime() < from.getTime();
+      const after = r.endedAt === null || r.endedAt.getTime() > to.getTime();
+      if (!before && !after) {
+        await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+        if (ours) c.added = c.added.filter((id) => id !== r.id);
+        else if (noted) {
+          // Changed earlier by this log: put back from its first state, then re-made.
+          const first = c.restore.find((x) => x.id === r.id)!;
+          c.restore = c.restore.filter((x) => x.id !== r.id);
+          c.dropped.push({ ...ref, startedAt: first.startedAt, endedAt: first.endedAt });
+        } else c.dropped.push({ ...ref, startedAt: r.startedAt, endedAt: r.endedAt });
+        continue;
       }
-    } else await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+      if (!noted) c.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
+      if (before) {
+        await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
+        if (after) {
+          const [rest] = await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt }).returning({ id: timerRuns.id });
+          c.added.push(rest.id);
+        }
+      } else await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+    }
   }
   return given;
 }

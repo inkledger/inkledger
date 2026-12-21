@@ -517,9 +517,11 @@ export const worklogsRouter = createRouter({
               shares: z.array(z.object({ with: z.array(z.string().min(1).max(120)).min(1).max(8), bp: z.number().int().min(0).max(10000) })).max(20),
               /**
                * The interval the user picked (a start, an end or a duration
-               * typed): the log takes only the time the timer ran in it, its
-               * shares on the stretches inside it; the rest is dropped or kept
-               * with `keepRest`. Without it, all of the time up to `until`.
+               * typed): the log takes only the time the timer ran in it, all of
+               * it (its share there is 100 %, whatever `shares` says; the other
+               * timers' time beside it there is no longer theirs); the rest is
+               * dropped or kept with `keepRest`. Without it, all of the time up
+               * to `until`.
                */
               window: z
                 .object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) })

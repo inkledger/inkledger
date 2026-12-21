@@ -110,10 +110,17 @@ describe("timer runs", () => {
     await openRun(db, c, at(11, 30));
     const before = await runs();
     const consumed = await consumeRuns(db, a, at(11), at(12), at(9, 30));
-    expect(await cedeRuns(db, a, at(9, 30), at(11), consumed)).toEqual({ [`${connectionId}:B-1`]: 90 * 60, [`${connectionId}:C-1`]: 30 * 60 });
+    // Two stretches of the interval: 9:30-10:15 and 10:20-11:00 (A paused between, say).
+    const within = [
+      { start: at(9, 30).getTime(), end: at(10, 15).getTime() },
+      { start: at(10, 20).getTime(), end: at(11).getTime() },
+    ];
+    expect(await cedeRuns(db, a, within, consumed)).toEqual({ [`${connectionId}:B-1`]: 85 * 60, [`${connectionId}:C-1`]: 25 * 60 });
     expect((await runs()).filter((r) => r.key !== "A-1")).toEqual([
       { key: "B-1", start: at(8).getTime(), end: at(9, 30).getTime(), logged: false },
+      { key: "B-1", start: at(10, 15).getTime(), end: at(10, 20).getTime(), logged: false },
       { key: "B-1", start: at(11).getTime(), end: at(13).getTime(), logged: false },
+      { key: "C-1", start: at(10, 15).getTime(), end: at(10, 20).getTime(), logged: false },
       { key: "C-1", start: at(11, 30).getTime(), end: null, logged: false },
     ]);
     await unconsumeRuns(db, consumed);

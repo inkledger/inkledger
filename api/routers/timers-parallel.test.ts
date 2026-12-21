@@ -13,6 +13,8 @@ vi.mock("node:dns/promises", () => ({
 const SITE = "https://acme.atlassian.net";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 let nextId = 1;
+/** The next worklog the tracker refuses (a log that then fails: its timer's time goes back). */
+let refuseWorklog = false;
 
 vi.stubGlobal(
   "fetch",
@@ -20,6 +22,10 @@ vi.stubGlobal(
     const url = String(input);
     const method = init?.method ?? "GET";
     if (url.endsWith("/myself")) return json({ accountId: "acc-1", displayName: "Mario", avatarUrls: {} });
+    if (url.endsWith("/worklog") && method === "POST" && refuseWorklog) {
+      refuseWorklog = false;
+      return json({ errorMessages: ["Worklog refused"] }, 400);
+    }
     if (url.endsWith("/worklog") && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { timeSpentSeconds: number; started: string };
       return json({ id: `wl-${nextId++}`, ...body, author: { accountId: "acc-1" } });
@@ -260,6 +266,32 @@ describe("timers side by side", () => {
     });
     expect(await q("SELECT issue_key FROM timers")).toEqual([]);
     expect(await runsOf("PAR-2")).toEqual([]);
+  });
+
+  it("a log of an interval that then fails puts every timer back: A, B cut short, C taken whole", async () => {
+    const { at } = await ranTogether();
+    // C ran 10:30-10:50, wholly inside the interval.
+    await caller.timers.start({ issueKey: "PAR-3", mode: "alongside" });
+    await caller.timers.stop({ issueKey: "PAR-3" });
+    await q("DELETE FROM timer_runs WHERE issue_key = 'PAR-3'");
+    await q("INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (?, ?, 'PAR-3', ?, ?)", userId, conn, at(10, 30), at(10, 50));
+    await q("UPDATE timers SET accumulated_seconds = 1200, paused_at = ? WHERE issue_key = 'PAR-3'", at(10, 50));
+    const timersBefore = await q("SELECT issue_key, state, accumulated_seconds FROM timers ORDER BY issue_key");
+    const runsBefore = await q("SELECT issue_key, started_at, ended_at, logged_at FROM timer_runs ORDER BY issue_key, started_at");
+    const a = await caller.timers.split({ issueKey: "PAR-1" });
+    refuseWorklog = true;
+    await expect(
+      caller.worklogs.create({
+        issueKey: "PAR-1",
+        seconds: 100 * 60,
+        started: new Date(at(9)).toISOString(),
+        fromTimer: true,
+        split: { until: a.until.toISOString(), shares: [], window: { from: new Date(at(9)).toISOString(), to: new Date(at(10, 40)).toISOString() } },
+      }),
+    ).rejects.toBeTruthy();
+    expect(await q("SELECT issue_key, state, accumulated_seconds FROM timers ORDER BY issue_key")).toEqual(timersBefore);
+    expect(await q("SELECT issue_key, started_at, ended_at, logged_at FROM timer_runs ORDER BY issue_key, started_at")).toEqual(runsBefore);
+    expect(await q("SELECT count(*)::int AS n FROM timer_shares")).toEqual([{ n: 0 }]);
   });
 
   it("an interval with none of the timer's time is refused, the timer left as it was", async () => {

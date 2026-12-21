@@ -182,9 +182,16 @@ describe("an interval picked is the target's whole", () => {
     expect(min(split.toLogSeconds)).toBe(138);
   });
 
-  it("the others give up their unlogged time inside it, and keep the rest", () => {
-    const runs = [run(A, at(10, 42), at(13, 10)), run(B, at(12, 15), at(13, 40)), run(C, at(9), at(10)), run(C, at(12), at(12, 30), true)];
-    expect(cededOf(A, runs, { from: at(10, 42), to: at(13) })).toEqual({ [B]: 45 * 60 });
-    expect(cededOf(A, runs, { from: at(9, 30), to: at(13) })).toEqual({ [B]: 45 * 60, [C]: 30 * 60 });
+  it("the others give up their unlogged time beside it in the interval, and keep the rest", () => {
+    const runs = [run(A, at(10, 42), at(13, 10)), run(B, at(12, 15), at(13, 40)), run(C, at(9), at(11)), run(C, at(12), at(12, 30), true)];
+    const within = (w: { from: number; to: number }) => clipStretches(stretchesOf(A, runs, []), w).stretches;
+    expect(cededOf(A, runs, within({ from: at(10, 42), to: at(13) }))).toEqual({ [B]: 45 * 60, [C]: 18 * 60 });
+  });
+
+  it("where the target did not run (a pause, before its start), the others keep their time", () => {
+    // A 9-10 and 11-12, B 9:30-11; the interval 8:30-12 takes B's 9:30-10 only.
+    const runs = [run(A, at(9), at(10)), run(A, at(11), at(12)), run(B, at(9, 30), at(11))];
+    const within = clipStretches(stretchesOf(A, runs, []), { from: at(8, 30), to: at(12) }).stretches;
+    expect(cededOf(A, runs, within)).toEqual({ [B]: 30 * 60 });
   });
 });
