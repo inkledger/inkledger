@@ -5,7 +5,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "@db/schema";
-import { closeRun, consumeRuns, discardRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns } from "./timerRuns";
+import { closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns } from "./timerRuns";
 
 const at = (h: number, m = 0) => new Date(Date.UTC(2026, 10, 3, h, m));
 
@@ -68,6 +68,28 @@ describe("timer runs", () => {
       { key: "A-1", start: at(9).getTime(), end: at(10).getTime(), logged: true },
       { key: "A-1", start: at(10).getTime(), end: null, logged: false },
     ]);
+    await unconsumeRuns(db, consumed);
+    expect(await runs()).toEqual(before);
+    await close();
+  });
+
+  it("a log of an interval consumes only it, cutting the runs crossing its ends; the rest dropped; undo puts it all back", async () => {
+    const { db, connectionId, runs, close } = await database();
+    const a = { userId: 1, connectionId, issueKey: "A-1" };
+    await openRun(db, a, at(8));
+    await closeRun(db, a, at(8, 30));
+    await openRun(db, a, at(9));
+    await closeRun(db, a, at(11));
+    const before = await runs();
+    const consumed = await consumeRuns(db, a, at(10), at(11), at(9, 30));
+    expect(await runs()).toEqual([
+      { key: "A-1", start: at(8).getTime(), end: at(8, 30).getTime(), logged: false },
+      { key: "A-1", start: at(9).getTime(), end: at(9, 30).getTime(), logged: false },
+      { key: "A-1", start: at(9, 30).getTime(), end: at(10).getTime(), logged: true },
+      { key: "A-1", start: at(10).getTime(), end: at(11).getTime(), logged: false },
+    ]);
+    await dropRuns(db, a, consumed);
+    expect(await runs()).toEqual([{ key: "A-1", start: at(9, 30).getTime(), end: at(10).getTime(), logged: true }]);
     await unconsumeRuns(db, consumed);
     expect(await runs()).toEqual(before);
     await close();

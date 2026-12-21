@@ -68,18 +68,35 @@ export async function discardRuns(db: Db | Tx, t: TimerRef) {
 }
 
 /** What a log consumed, to put back when its worklog then fails. */
-export type Consumed = { restore: { id: number; endedAt: Date | null; loggedAt: Date | null }[]; added: number[]; shares: number[] };
+export type Consumed = {
+  restore: { id: number; startedAt: Date; endedAt: Date | null; loggedAt: Date | null }[];
+  added: number[];
+  shares: number[];
+  /** Runs left out of a log and dropped with its timer (`dropRuns`): put back as they were. */
+  dropped: (TimerRef & { startedAt: Date; endedAt: Date | null })[];
+};
 
 /**
  * A log takes the timer's runs up to `until` (the stop, or when the dialog of
  * a running timer opened): marked logged, a run crossing `until` cut there,
- * its rest still to be logged.
+ * its rest still to be logged. With `from` (a log of an interval the user
+ * picked), only from there: a run crossing it is cut there too, its part
+ * before still to be logged.
  */
-export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Date): Promise<Consumed> {
-  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, until)));
-  const consumed: Consumed = { restore: [], added: [], shares: [] };
+export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Date, from?: Date): Promise<Consumed> {
+  const after = from ? or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)) : undefined;
+  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, until), after));
+  const consumed: Consumed = { restore: [], added: [], shares: [], dropped: [] };
   for (const r of runs) {
-    consumed.restore.push({ id: r.id, endedAt: r.endedAt, loggedAt: r.loggedAt });
+    consumed.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
+    if (from && r.startedAt.getTime() < from.getTime()) {
+      await db.update(timerRuns).set({ startedAt: from }).where(eq(timerRuns.id, r.id));
+      const [before] = await db
+        .insert(timerRuns)
+        .values({ ...t, startedAt: r.startedAt, endedAt: from })
+        .returning({ id: timerRuns.id });
+      consumed.added.push(before.id);
+    }
     if (r.endedAt && r.endedAt.getTime() <= until.getTime()) {
       await db.update(timerRuns).set({ loggedAt: now }).where(eq(timerRuns.id, r.id));
       continue;
@@ -94,11 +111,25 @@ export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Da
   return consumed;
 }
 
-/** Puts back what `consumeRuns` (and the shares written with it) changed. */
+/**
+ * A timer logged for part of its time and gone (its rest dropped): the runs
+ * left out go, as a discarded timer's do (the time beside them is then the
+ * others' own), noted in `c` to be put back if the log fails.
+ */
+export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
+  const left = await db.select().from(timerRuns).where(and(runsOf(t), unlogged));
+  for (const r of left) if (!c.added.includes(r.id)) c.dropped.push({ ...t, startedAt: r.startedAt, endedAt: r.endedAt });
+  // Pieces the log itself cut off are already undone by deleting them.
+  await discardRuns(db, t);
+  c.added = c.added.filter((id) => !left.some((r) => r.id === id));
+}
+
+/** Puts back what `consumeRuns` (and the shares written with it, the runs dropped with it) changed. */
 export async function unconsumeRuns(db: Db | Tx, c: Consumed) {
   if (c.added.length) await db.delete(timerRuns).where(inArray(timerRuns.id, c.added));
   if (c.shares.length) await db.delete(timerShares).where(inArray(timerShares.id, c.shares));
-  for (const r of c.restore) await db.update(timerRuns).set({ endedAt: r.endedAt, loggedAt: r.loggedAt }).where(eq(timerRuns.id, r.id));
+  for (const r of c.restore) await db.update(timerRuns).set({ startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt }).where(eq(timerRuns.id, r.id));
+  if (c.dropped.length) await db.insert(timerRuns).values(c.dropped);
 }
 
 /** The shares a log took, one per stretch (bp: basis points). */

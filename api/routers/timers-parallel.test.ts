@@ -1,6 +1,6 @@
 import { jiraSignIn } from "../testing/signIn";
 import { describe, it, expect, beforeAll, vi } from "vitest";
-import { groupKey, splitOf, stretchesOf, timerId } from "@contracts/timerSplit";
+import { clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, timerId } from "@contracts/timerSplit";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -165,6 +165,105 @@ describe("timers side by side", () => {
     expect(theirs.groups[0].bp).toBe(10000);
     expect([theirs.toLogSeconds, theirs.pieces]).toEqual([70 * 60, [{ start: at(10, 20), seconds: 70 * 60 }]]);
     expect((await caller.timers.list())[0].defaultSeconds).toBe(70 * 60);
+  });
+
+  /** A 9:00–11:00 and B 10:20–11:30, both stopped (a day of last month). */
+  const ranTogether = async () => {
+    await reset();
+    await caller.timers.start({ issueKey: "PAR-1" });
+    await caller.timers.start({ issueKey: "PAR-2", mode: "alongside" });
+    await caller.timers.stop({ issueKey: "PAR-1" });
+    await caller.timers.stop({ issueKey: "PAR-2" });
+    const d = new Date();
+    d.setDate(d.getDate() - 20);
+    const at = (h: number, m = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).getTime();
+    await q("DELETE FROM timer_runs");
+    await q("INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (?, ?, 'PAR-1', ?, ?), (?, ?, 'PAR-2', ?, ?)", userId, conn, at(9), at(11), userId, conn, at(10, 20), at(11, 30));
+    await q("UPDATE timers SET accumulated_seconds = 7200, paused_at = ? WHERE issue_key = 'PAR-1'", at(11));
+    await q("UPDATE timers SET accumulated_seconds = 4200, paused_at = ? WHERE issue_key = 'PAR-2'", at(11, 30));
+    return { at, A: timerId(conn, "PAR-1"), B: timerId(conn, "PAR-2") };
+  };
+  const runsOf = async (key: string) =>
+    (await q("SELECT started_at, ended_at, logged_at FROM timer_runs WHERE issue_key = ? ORDER BY started_at", key)).map((r) => [
+      Number(r.started_at),
+      Number(r.ended_at),
+      r.logged_at !== null,
+    ]);
+
+  it("A logs 9:00–10:40 at 60 % of its time with B there, the rest kept: only that interval taken and shared", async () => {
+    const { at, A, B } = await ranTogether();
+    const a = await caller.timers.split({ issueKey: "PAR-1" });
+    const s = clipStretches(stretchesOf(A, a.runs, a.shares), { from: at(9), to: at(10, 40) });
+    const mine = splitOf(A, s, { [groupKey([B])]: 6000 }, ownSeconds(s));
+    expect(mine.toLogSeconds).toBe(92 * 60);
+    await caller.worklogs.create({
+      issueKey: "PAR-1",
+      seconds: mine.toLogSeconds,
+      started: new Date(at(9)).toISOString(),
+      fromTimer: true,
+      keepRest: true,
+      split: { until: a.until.toISOString(), shares: [{ with: [B], bp: 6000 }], window: { from: new Date(at(9)).toISOString(), to: new Date(at(10, 40)).toISOString() } },
+    });
+    // The 20 min after the interval stay on A, paused, still to log beside B.
+    expect(await q("SELECT issue_key, state, accumulated_seconds FROM timers ORDER BY issue_key")).toEqual([
+      { issue_key: "PAR-1", state: "paused", accumulated_seconds: 1200 },
+      { issue_key: "PAR-2", state: "paused", accumulated_seconds: 4200 },
+    ]);
+    expect(await q("SELECT issue_key, started_at, ended_at, share_bp FROM timer_shares")).toEqual([
+      { issue_key: "PAR-1", started_at: at(10, 20), ended_at: at(10, 40), share_bp: 6000 },
+    ]);
+    expect(await runsOf("PAR-1")).toEqual([
+      [at(9), at(10, 40), true],
+      [at(10, 40), at(11), false],
+    ]);
+    const [log] = await q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'PAR-1' ORDER BY id DESC LIMIT 1");
+    expect([Number(log.started), log.time_spent_seconds]).toEqual([at(9), 92 * 60]);
+
+    // A's rest: its 20 min with B, all of it by default.
+    const rest = await caller.timers.split({ issueKey: "PAR-1" });
+    expect(rest.trackedSeconds).toBe(1200);
+    const left = splitOf(A, stretchesOf(A, rest.runs, rest.shares), {}, rest.trackedSeconds);
+    expect([left.aloneSeconds, left.groups.map((g) => g.seconds), left.toLogSeconds]).toEqual([0, [1200], 1200]);
+    // B: the 20 min A shared out noted, the next 20 min with A still to log, its own half hour alone.
+    const b = await caller.timers.split({ issueKey: "PAR-2" });
+    const theirs = stretchesOf(B, b.runs, b.shares);
+    expect(theirs.stretches.map((x) => [x.start, x.end, x.recorded])).toEqual([
+      [at(10, 20), at(10, 40), { [A]: 6000 }],
+      [at(10, 40), at(11), {}],
+    ]);
+    expect(theirs.alone).toEqual([{ start: at(11), end: at(11, 30) }]);
+  });
+
+  it("A logs 9:30–10:40, the rest dropped: the timer goes, its time outside the interval with it", async () => {
+    const { at, A, B } = await ranTogether();
+    const a = await caller.timers.split({ issueKey: "PAR-1" });
+    const s = clipStretches(stretchesOf(A, a.runs, a.shares), { from: at(9, 30), to: at(10, 40) });
+    const mine = splitOf(A, s, {}, ownSeconds(s));
+    expect(mine.toLogSeconds).toBe(70 * 60);
+    await caller.worklogs.create({
+      issueKey: "PAR-1",
+      seconds: mine.toLogSeconds,
+      started: new Date(at(9, 30)).toISOString(),
+      fromTimer: true,
+      split: { until: a.until.toISOString(), shares: [{ with: [B], bp: 10000 }], window: { from: new Date(at(9, 30)).toISOString(), to: new Date(at(10, 40)).toISOString() } },
+    });
+    expect((await caller.timers.list()).map((t) => t.issueKey)).toEqual(["PAR-2"]);
+    expect(await runsOf("PAR-1")).toEqual([[at(9, 30), at(10, 40), true]]);
+    expect(await q("SELECT issue_key, started_at, ended_at, share_bp FROM timer_shares")).toEqual([
+      { issue_key: "PAR-1", started_at: at(10, 20), ended_at: at(10, 40), share_bp: 10000 },
+    ]);
+    // B: with A only where A logged; A's dropped 20 min never happened beside it.
+    const b = await caller.timers.split({ issueKey: "PAR-2" });
+    const theirs = stretchesOf(B, b.runs, b.shares);
+    expect(theirs.stretches.map((x) => [x.start, x.end])).toEqual([[at(10, 20), at(10, 40)]]);
+    expect(theirs.alone).toEqual([{ start: at(10, 40), end: at(11, 30) }]);
+  });
+
+  it("an interval goes with a start before its end", async () => {
+    const now = new Date().toISOString();
+    await expect(
+      caller.worklogs.create({ issueKey: "PAR-1", seconds: 600, started: now, fromTimer: true, split: { until: now, shares: [], window: { from: now, to: now } } }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("a split only goes with a timer's log", async () => {

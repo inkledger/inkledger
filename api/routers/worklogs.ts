@@ -515,6 +515,16 @@ export const worklogsRouter = createRouter({
             .object({
               until: z.iso.datetime({ offset: true }),
               shares: z.array(z.object({ with: z.array(z.string().min(1).max(120)).min(1).max(8), bp: z.number().int().min(0).max(10000) })).max(20),
+              /**
+               * The interval the user picked (a start, an end or a duration
+               * typed): the log takes only the time the timer ran in it, its
+               * shares on the stretches inside it; the rest is dropped or kept
+               * with `keepRest`. Without it, all of the time up to `until`.
+               */
+              window: z
+                .object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) })
+                .refine((w) => new Date(w.from).getTime() < new Date(w.to).getTime(), "from before to")
+                .optional(),
             })
             .optional(),
         })
@@ -542,7 +552,13 @@ export const worklogsRouter = createRouter({
         // timer is cleared; one restarted meanwhile keeps running minus this
         // time. A shorter log drops the rest of a stopped one unless asked to
         // keep it. If the worklog then fails, the time goes back to the timer.
-        const split = input.split ? { until: new Date(input.split.until), shares: input.split.shares } : undefined;
+        const split = input.split
+          ? {
+              until: new Date(input.split.until),
+              shares: input.split.shares,
+              ...(input.split.window ? { window: { from: new Date(input.split.window.from), to: new Date(input.split.window.to) } } : {}),
+            }
+          : undefined;
         const claim = input.fromTimer
           ? await claimTimerSeconds(ctx.user.id, input.issueKey, seconds, input.connectionId, new Date(), { split, keepRest: input.keepRest, epoch: input.timerEpoch })
           : null;

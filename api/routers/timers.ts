@@ -19,8 +19,8 @@ import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } fro
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
 import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
-import { closeRun, consumeRuns, discardRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
-import { groupKey, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
+import { closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
+import { clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
 import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
 import { t as tr } from "@contracts/i18n";
@@ -205,8 +205,12 @@ export async function dropStaleTracking(db: Db | Tx, userId?: number) {
 /** Less than this left on a stopped timer once logged is rounding (whole minutes), never kept. */
 const MIN_LEFT_SECONDS = 60;
 
-/** A log's shares of the time its timer ran with others: by the others it ran with, in basis points. */
-export type ClaimSplit = { until: Date; shares: { with: string[]; bp: number }[] };
+/**
+ * A log's shares of the time its timer ran with others: by the others it ran
+ * with, in basis points. `window`: the interval the user picked, the log's
+ * part of the timer (else all of it up to `until`).
+ */
+export type ClaimSplit = { until: Date; shares: { with: string[]; bp: number }[]; window?: { from: Date; to: Date } };
 
 /** Seconds a timer counted up to `until` (a running one's run cut there). */
 const trackedThrough = (t: Timer, until: Date) =>
@@ -224,7 +228,9 @@ const trackedThrough = (t: Timer, until: Date) =>
  * With `split` (it ran beside other timers), the log takes all the time the
  * timer counted up to `until`, though it logs less: the rest of the time it
  * shared is the others' part. Its shares are recorded, so the others' logs
- * default to what is left.
+ * default to what is left. With the split's `window`, only the time the
+ * timer ran in it: the rest is dropped (its runs too, as a discarded
+ * timer's) or kept with `keepRest`, its runs still to be logged.
  */
 export async function claimTimerSeconds(
   userId: number,
@@ -246,7 +252,23 @@ export async function claimTimerSeconds(
     // What earlier logs left behind goes first (never what this one may have to put back).
     await pruneRuns(tx, userId, now);
     const until = split && split.until.getTime() < now.getTime() ? split.until : now;
-    const taken = split ? trackedThrough(t, until) : seconds;
+    const window = split?.window && { from: split.window.from, to: new Date(Math.min(split.window.to.getTime(), until.getTime())) };
+    // The shares come from the runs as the database has them, never from the page's seconds.
+    let sharesTaken: { start: number; end: number; bp: number }[] = [];
+    let windowSeconds = 0;
+    if (split) {
+      const read = await splitInputs(tx, ref, until);
+      const runs: SplitRun[] = read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) }));
+      const id = timerId(conn.id, issueKey);
+      const given = Object.fromEntries(split.shares.map((x) => [groupKey(x.with), x.bp]));
+      const all = stretchesOf(id, runs, read.shares);
+      const mine = window ? clipStretches(all, { from: window.from.getTime(), to: window.to.getTime() }) : all;
+      windowSeconds = Math.round(ownSeconds(mine));
+      sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: given[groupKey(x.others)] ?? x.defaultBp }));
+    }
+    // A log of an interval takes what the timer ran in it; any other split log all it counted.
+    const taken = window ? windowSeconds : split ? trackedThrough(t, until) : seconds;
+    let dropped = false;
     // What the timer really loses: a log may ask for more than it counted (never below zero).
     let removed: number;
     if (t.state !== "running") {
@@ -258,6 +280,7 @@ export async function claimTimerSeconds(
       } else {
         await clearPausedTimer(tx, userId, conn.id, issueKey);
         removed = t.accumulatedSeconds;
+        dropped = true;
       }
       // Logged another way (not by answering it): the open question to log it ends.
       ended = await endTimerLogIn(tx, userId, conn.id, issueKey, "logged", { label: "" });
@@ -267,17 +290,10 @@ export async function claimTimerSeconds(
       removed = before - after;
       await tx.update(timers).set({ accumulatedSeconds: after, startedAt: now, updatedAt: now, epoch: t.epoch + 1 }).where(eq(timers.id, t.id));
     }
-    // The shares come from the runs as the database has them, never from the page's seconds.
-    let sharesTaken: { start: number; end: number; bp: number }[] = [];
-    if (split) {
-      const read = await splitInputs(tx, ref, until);
-      const runs: SplitRun[] = read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) }));
-      const id = timerId(conn.id, issueKey);
-      const given = Object.fromEntries(split.shares.map((x) => [groupKey(x.with), x.bp]));
-      sharesTaken = stretchesOf(id, runs, read.shares).stretches.map((x) => ({ start: x.start, end: x.end, bp: given[groupKey(x.others)] ?? x.defaultBp }));
-    }
-    // A running timer's run is cut at `until`: what it ran since is still to log.
-    const consumed = await consumeRuns(tx, ref, until, now);
+    // A running timer's run is cut at `until`: what it ran since is still to log (and, of an interval, what it ran outside it).
+    const consumed = window ? await consumeRuns(tx, ref, window.to, now, window.from) : await consumeRuns(tx, ref, until, now);
+    // Gone with the rest of its time dropped: the runs outside the interval go, as a discarded timer's.
+    if (window && dropped) await dropRuns(tx, ref, consumed);
     consumed.shares = await recordShares(tx, ref, sharesTaken);
     return { t, taken, removed, consumed };
   });

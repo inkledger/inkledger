@@ -2,6 +2,14 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## Unreleased
+
+### Fixed
+- Timers: a stopped timer that ran beside another one can be logged for part of its time again. Its
+  Log time dialog now has the Duration and End time choice and an editable start: the shares apply only
+  to the time with other timers inside the interval you pick, and the rest of the timer is dropped or
+  kept to log later, as for a timer alone.
+
 ## 0.3.4 — 2026-12-21
 
 Fixes from the review's smaller findings, a page per feature and a keyboard shortcuts page on the site,

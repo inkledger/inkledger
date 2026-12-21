@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupKey, splitOf, stretchesOf, type SplitRun, type SplitShare } from "./timerSplit";
+import { clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, type SplitRun, type SplitShare } from "./timerSplit";
 
 const at = (h: number, m = 0) => Date.UTC(2026, 10, 3, h, m);
 const run = (timer: string, from: number, to: number, logged = false): SplitRun => ({ timer, start: from, end: to, logged });
@@ -112,5 +112,63 @@ describe("splitOf", () => {
   it("rounds what to log to the minute, as a stop does", () => {
     const split = splitOf(A, stretchesOf(A, [run(A, at(9), at(9, 10) + 20_000)], []), {}, 610);
     expect(split.toLogSeconds).toBe(600);
+  });
+});
+
+describe("clipStretches: a log of part of the timer (the interval the user picked)", () => {
+  const together = [run(A, at(9), at(11)), run(B, at(10, 20), at(11, 30))];
+
+  it("A logs 9:00-10:40: alone to 10:20, then 20 min with B; the rest of its time is not in it", () => {
+    const s = clipStretches(stretchesOf(A, together, []), { from: at(9), to: at(10, 40) });
+    expect(s.alone).toEqual([{ start: at(9), end: at(10, 20) }]);
+    expect(s.stretches).toEqual([{ start: at(10, 20), end: at(10, 40), others: [B], recorded: {}, defaultBp: FULL }]);
+    expect(s.order).toEqual([A, B]);
+    expect(min(ownSeconds(s))).toBe(100);
+  });
+
+  it("the share given applies to the time with B inside the interval only; alone time counts fully", () => {
+    const s = clipStretches(stretchesOf(A, together, []), { from: at(9), to: at(10, 40) });
+    const split = splitOf(A, s, { [groupKey([B])]: 6000 }, ownSeconds(s));
+    expect(min(split.aloneSeconds)).toBe(80);
+    expect(split.groups).toEqual([{ key: B, others: [B], seconds: 1200, defaultBp: FULL, bp: 6000, shareSeconds: 720 }]);
+    expect(min(split.toLogSeconds)).toBe(92);
+    expect(split.pieces).toEqual([{ start: at(9), seconds: 92 * 60 }]);
+  });
+
+  it("the user's case: a timer from 10:42 beside another, stopped 13:10, logged 10:42-13:00: 2 h 18 min, 10 min left", () => {
+    const runs = [run(A, at(10, 42), at(13, 10)), run(B, at(11, 30), at(12, 15))];
+    const s = stretchesOf(A, runs, []);
+    const clipped = clipStretches(s, { from: at(10, 42), to: at(13) });
+    const split = splitOf(A, clipped, {}, ownSeconds(clipped));
+    expect(min(split.toLogSeconds)).toBe(138);
+    expect(min(ownSeconds(s) - ownSeconds(clipped))).toBe(10);
+  });
+
+  it("an interval wholly alone: nothing to share in it", () => {
+    const s = clipStretches(stretchesOf(A, together, []), { from: at(9), to: at(10) });
+    expect(s.stretches).toEqual([]);
+    expect(min(splitOf(A, s, {}, ownSeconds(s)).toLogSeconds)).toBe(60);
+  });
+
+  it("an interval off the timer's time: nothing of it", () => {
+    const s = clipStretches(stretchesOf(A, together, []), { from: at(12), to: at(13) });
+    expect([s.alone, s.stretches, ownSeconds(s)]).toEqual([[], [], 0]);
+  });
+
+  it("the earlier timer keeps its slice first: the later one's part stays after it, inside the interval", () => {
+    // B 9:00-11:00 first; A 10:00-12:00 at half of its time with B, logged 10:00-11:30.
+    const runs = [run(B, at(9), at(11)), run(A, at(10), at(12))];
+    const s = clipStretches(stretchesOf(A, runs, []), { from: at(10), to: at(11, 30) });
+    expect(s.order).toEqual([B, A]);
+    const split = splitOf(A, s, { [groupKey([B])]: 5000 }, ownSeconds(s));
+    expect(min(split.toLogSeconds)).toBe(60);
+    expect(split.pieces).toEqual([{ start: at(10, 30), seconds: 60 * 60 }]);
+  });
+
+  it("the time a timer counted that no run shows stays outside any interval", () => {
+    const s = clipStretches(stretchesOf(A, [run(A, at(10), at(11))], []), { from: at(9), to: at(12) });
+    const split = splitOf(A, s, {}, ownSeconds(s));
+    expect(min(split.toLogSeconds)).toBe(60);
+    expect(split.pieces).toEqual([{ start: at(10), seconds: 3600 }]);
   });
 });

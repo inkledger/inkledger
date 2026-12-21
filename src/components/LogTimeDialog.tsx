@@ -36,7 +36,7 @@ import { issueId } from "@/lib/issues";
 import { useTimerActions } from "@/hooks/useTimerActions";
 import { DiscardTimerDialog } from "@/components/TimerControls";
 import { occupiedId, partsInput, partsLabel, type Placement } from "@contracts/placement";
-import { FULL_BP, splitOf, stretchesOf } from "@contracts/timerSplit";
+import { clipStretches, FULL_BP, ownSeconds, splitOf, stretchesOf, type SplitWindow } from "@contracts/timerSplit";
 import { durationInput, secondsToEnd, type TimeAs } from "@/lib/timeAs";
 import { useTimeAs } from "@/hooks/useTimeAs";
 
@@ -181,7 +181,8 @@ function LogTimeForm({
     if (typed.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= 100) given[key] = (n * FULL_BP) / 100;
   }
   const split = stretches && splitRead.data ? splitOf(splitRead.data.target, stretches, given, splitRead.data.trackedSeconds) : null;
-  const sharing = split && split.groups.length > 0 ? split : null;
+  // The whole timer's split: it ran beside others.
+  const sharedTimer = split && split.groups.length > 0 ? split : null;
   // The duration follows "To log" until typed by hand.
   const [durationEdited, setDurationEdited] = useState(false);
   // A stopped timer logged shorter: its rest is dropped unless kept to log later.
@@ -190,18 +191,21 @@ function LogTimeForm({
     day ?? endAt ?? prefillStart ?? (worklog ? new Date(worklog.started) : undefined);
   const placement = useBlockPlacement(placementDay, {
     excludeTimer: fromTimer ? issueId({ key: issueKey, connectionId }) : excludeTimer,
-    shared: sharing?.groups.flatMap(g => g.others),
+    shared: sharedTimer?.groups.flatMap(g => g.others),
   });
   /** Editing: the start field was changed by hand (else keep the original). */
   const [startedEdited, setStartedEdited] = useState(false);
   const [startedTouched, setStartedTouched] = useState(
     !!worklog || !!prefillStart
   );
+  // The start typed or pinned by the user (not given): with a timer run beside others, it picks the interval logged.
+  const [startChosen, setStartChosen] = useState(false);
   // The time as a typed duration, or as an end time after the start (src/lib/timeAs.ts).
   const timeAs = useTimeAs({
     pinStart: start => {
       setStarted(start);
       setStartedTouched(true);
+      setStartChosen(true);
     },
     toDuration: s => {
       setTimeSpent(durationInput(s));
@@ -248,33 +252,66 @@ function LogTimeForm({
   const { targetFor } = useWorkSchedule();
   // An untouched duration is the stored one: the field shows whole minutes,
   // and saving its rounding would change an edit of the comment alone.
-  const timeShown = sharing && !durationEdited ? durationInput(sharing.toLogSeconds) : timeSpent;
-  // Shared out by percentages, the time is theirs: no end to type.
-  const byEnd = mode === "end" && !sharing;
+  const byEnd = mode === "end";
   // By end, the start is the one in its field (fixed when the end was chosen).
   const endSeconds = byEnd ? secondsToEnd(started, endTyped) : null;
   const endBeforeStart = endSeconds !== null && endSeconds <= 0;
-  const parsed = byEnd
-    ? endSeconds !== null && endSeconds > 0
-      ? endSeconds
+  const daySeconds = targetFor(placementDay ?? (started ? new Date(started) : openedAt));
+  // A timer run beside others, logged for an interval the user picked (a start, an end or a
+  // duration typed): only its time in there, the percentages on the stretches in there with
+  // others, the rest dropped or kept as a single timer's. Untouched, all of it where it ran.
+  const until = splitRead.data ? new Date(splitRead.data.until).getTime() : null;
+  const picked = !!sharedTimer && (byEnd || durationEdited || startChosen);
+  const typedSeconds = durationEdited ? parseDurationToSeconds(timeSpent, { daySeconds }) : null;
+  const startMs = started ? new Date(started).getTime() : null;
+  const window: SplitWindow | null = !picked || until === null
+    ? null
+    : byEnd
+      ? startMs !== null && endSeconds !== null && endSeconds > 0
+        ? { from: startMs, to: startMs + endSeconds * 1000 }
+        : null
+      : durationEdited
+        ? typedSeconds && typedSeconds > 0
+          ? startChosen && startMs !== null
+            ? { from: startMs, to: startMs + typedSeconds * 1000 }
+            : { from: until - typedSeconds * 1000, to: until }
+          : null
+        : startMs !== null
+          ? { from: startMs, to: until }
+          : null;
+  const inWindow = window && stretches ? clipStretches(stretches, window) : null;
+  const windowSplit = inWindow && splitRead.data ? splitOf(splitRead.data.target, inWindow, given, ownSeconds(inWindow)) : null;
+  // What the dialog shows and logs of the shared time: the interval's, or all of it.
+  const sharing = windowSplit ?? sharedTimer;
+  // An interval with none of the timer's time in it: nothing to log.
+  const emptyWindow = !!windowSplit && windowSplit.toLogSeconds <= 0;
+  const timeShown = sharing && !durationEdited ? durationInput(sharing.toLogSeconds) : timeSpent;
+  const parsed = picked
+    ? windowSplit && windowSplit.toLogSeconds > 0
+      ? windowSplit.toLogSeconds
       : null
-    : worklog && timeShown === durationInput(worklog.timeSpentSeconds)
-      ? worklog.timeSpentSeconds
-      : parseDurationToSeconds(timeShown, {
-          daySeconds: targetFor(placementDay ?? (started ? new Date(started) : openedAt)),
-        });
+    : byEnd
+      ? endSeconds !== null && endSeconds > 0
+        ? endSeconds
+        : null
+      : worklog && timeShown === durationInput(worklog.timeSpentSeconds)
+        ? worklog.timeSpentSeconds
+        : parseDurationToSeconds(timeShown, { daySeconds });
   const tooLong = !!parsed && parsed > MAX_WORKLOG_SECONDS;
-  const invalid = byEnd
-    ? endTyped !== "" && !!started && (!parsed || tooLong)
-    : timeShown.trim().length > 0 && (!parsed || parsed <= 0 || tooLong);
+  const invalid =
+    emptyWindow ||
+    (byEnd
+      ? endTyped !== "" && !!started && (!parsed || tooLong)
+      : timeShown.trim().length > 0 && (!parsed || parsed <= 0 || tooLong));
 
   const changeDuration = (value: string) => {
     setDurationEdited(true);
     setTimeSpent(value);
   };
   const seconds = parsed && parsed > 0 ? parsed : (endPending ?? prefillSeconds ?? 3600);
-  // Shared out as it ran: placed where its part of the time together sits, tiled with the others' parts.
-  const pieces = sharing?.pieces && !durationEdited ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
+  // Shared out as it ran: placed where its part of the time together sits, tiled with the others' parts
+  // (of the interval, when one ends at the stop by a duration typed).
+  const pieces = sharing?.pieces && (!durationEdited || windowSplit) ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
   const auto: Placement | null = startedTouched
     ? null
     : pieces
@@ -289,12 +326,24 @@ function LogTimeForm({
       : "";
   // Placed around the day's break: one worklog per piece. A start chosen by hand is one piece.
   const parts = !startedTouched && auto?.ok ? auto.parts : undefined;
-  const switchMode = (next: TimeAs) => timeAs.switchTo(next, { start: startedShown, placed: !waiting, seconds }, parsed);
+  // A timer run beside others, by end: from its interval's start (else where it first ran) to
+  // its end (else its stop), in whole minutes around it: switching alone trims nothing.
+  const firstRan = stretches ? Math.min(...[...stretches.alone, ...stretches.stretches].map(x => x.start)) : Infinity;
+  const span = window ?? (until !== null && Number.isFinite(firstRan) ? { from: firstRan, to: until } : null);
+  const spanFrom = span && Math.floor(span.from / 60_000) * 60_000;
+  const switchMode = (next: TimeAs) => timeAs.switchTo(next, shown, parsed);
   // What a stopped timer logged shorter leaves (whole minutes): dropped, or kept to log later.
+  // Beside others, the time it ran outside the interval (a share below 100 % is no rest).
   const restSeconds =
-    fromTimer && !worklog && !sharing && prefillSeconds && parsed && parsed > 0
-      ? Math.round((prefillSeconds - parsed) / 60) * 60
-      : 0;
+    !fromTimer || worklog
+      ? 0
+      : sharedTimer
+        ? inWindow && windowSplit && splitRead.data && parsed
+          ? Math.round((splitRead.data.trackedSeconds - ownSeconds(inWindow)) / 60) * 60
+          : 0
+        : prefillSeconds && parsed && parsed > 0
+          ? Math.round((prefillSeconds - parsed) / 60) * 60
+          : 0;
   const hasRest = restSeconds >= 60;
   // Editing without touching time or duration: what Jira has stays as is.
   const unchangedEdit =
@@ -324,7 +373,11 @@ function LogTimeForm({
   const overlapWarning =
     overlap && !conflict ? t("ui.logTime.overlapWarning", { message: overlap }) : null;
   const waiting = !worklog && (!placement.ready || (fromTimer && splitRead.isPending));
-  timeAs.settle(byEnd, { start: startedShown, placed: !waiting, seconds });
+  const shown =
+    sharedTimer && span && spanFrom !== null
+      ? { start: toLocalInputValue(new Date(spanFrom)), placed: !waiting, seconds: Math.ceil((span.to - spanFrom) / 60_000) * 60 }
+      : { start: startedShown, placed: !waiting, seconds };
+  timeAs.settle(byEnd, shown);
 
   const onSuccess = () => {
     toast.success(
@@ -407,8 +460,14 @@ function LogTimeForm({
         ...(hasRest && keepRest ? { keepRest: true } : {}),
         ...(shared ? { decision: shared.decision } : {}),
         parts: parts && partsInput(parts, parsed),
-        ...(sharing && splitRead.data
-          ? { split: { until: new Date(splitRead.data.until).toISOString(), shares: sharing.groups.map(g => ({ with: g.others, bp: Math.round(g.bp) })) } }
+        ...(sharedTimer && splitRead.data
+          ? {
+              split: {
+                until: new Date(splitRead.data.until).toISOString(),
+                shares: sharedTimer.groups.map(g => ({ with: g.others, bp: Math.round(g.bp) })),
+                ...(window ? { window: { from: new Date(window.from).toISOString(), to: new Date(window.to).toISOString() } } : {}),
+              },
+            }
           : {}),
       });
     }
@@ -434,27 +493,22 @@ function LogTimeForm({
             split={sharing}
             keyOf={timer => timer.slice(timer.indexOf(":") + 1)}
             percents={percents}
-            onPercent={(key, value) => {
-              setDurationEdited(false);
-              setPercents(p => ({ ...p, [key]: value }));
-            }}
+            onPercent={(key, value) => setPercents(p => ({ ...p, [key]: value }))}
           />
         )}
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* By end time it is worked out (shown below), its field under the start's. */}
             <Label htmlFor={byEnd ? undefined : `${id}-time`}>{t("ui.logTime.timeSpent")}</Label>
-            {!sharing && (
-              <SegmentedControl
-                label={t("ui.logTime.mode")}
-                value={mode}
-                onChange={switchMode}
-                options={[
-                  { value: "duration", label: t("ui.logTime.byDuration") },
-                  { value: "end", label: t("ui.logTime.byEnd") },
-                ]}
-              />
-            )}
+            <SegmentedControl
+              label={t("ui.logTime.mode")}
+              value={mode}
+              onChange={switchMode}
+              options={[
+                { value: "duration", label: t("ui.logTime.byDuration") },
+                { value: "end", label: t("ui.logTime.byEnd") },
+              ]}
+            />
           </div>
           {!byEnd && (
             <>
@@ -494,7 +548,9 @@ function LogTimeForm({
           >
             {tooLong
               ? t("ui.logTime.tooLong")
-              : invalid
+              : emptyWindow
+                ? t("ui.logTime.split.outside")
+                : invalid
                 ? byEnd && endBeforeStart
                   ? t("ui.logTime.endBeforeStart")
                   : t("ui.logTime.badFormat")
@@ -532,6 +588,7 @@ function LogTimeForm({
             onChange={e => {
               setStartedTouched(true);
               setStartedEdited(true);
+              setStartChosen(true);
               setStarted(e.target.value);
             }}
           />

@@ -250,6 +250,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
       toLog: "Da registrare",
       over: "Con quanto già registrato, il {percent} % di quel tempo: conta più di una volta.",
       placed: "Dove è stato fatto, accanto alla parte degli altri: {parts}.",
+      outside: "Il timer non è andato in questo intervallo: scegli un inizio e una fine dentro il suo tempo.",
     },
   },
   quickStart: {

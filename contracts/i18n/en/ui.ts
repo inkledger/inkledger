@@ -249,6 +249,7 @@ export const ui = {
       toLog: "To log",
       over: "Together with what is already logged, {percent} % of that time: it counts more than once.",
       placed: "Where it ran, beside the others' part: {parts}.",
+      outside: "The timer didn't run in this interval: pick a start and an end within its time.",
     },
   },
   toast: {

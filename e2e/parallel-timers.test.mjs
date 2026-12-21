@@ -118,3 +118,92 @@ test("each stop offers all its time; A lowers its share of the 40 min with B to 
     },
   );
 });
+
+/** A from 10:42 to its stop at 13:10, B beside it 11:30-12:15, both stopped on the last working day (GitHub: time kept here). */
+const besideDay = () => {
+  const day = lastWorkday();
+  const at = (h, m = 0) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, m).getTime();
+  const seed = async db => {
+    await quiet(db);
+    const now = Date.now();
+    const [{ id: github }] = await db.q(
+      "INSERT INTO connections (user_id, type, label, base_url, remote_account_id, display_name, options, encrypted_secret, created_at) VALUES (1, 'github', 'Side projects', 'https://api.github.com', '4242', 'Mario Rossi', '{}', 'x', ?) RETURNING id",
+      now,
+    );
+    for (const [n, title] of [[1, "Login fails on Safari"], [2, "Billing export is slow"]])
+      await db.q(
+        `INSERT INTO issues (user_id, connection_id, jira_id, key, summary, status, status_category, category, project_key, project_name, issue_type, priority, labels, assignee_id, url, synced_at)
+         VALUES (1, ?, ?, ?, ?, 'Open', 'To Do', 'todo', 'acme/web', 'acme/web', 'Issue', '', '[]', '4242', ?, ?)`,
+        github, `I_${n}`, `acme/web#${n}`, title, `https://github.com/acme/web/issues/${n}`, now,
+      );
+    const timer = (key, seconds, startedAt, pausedAt) =>
+      db.q(
+        "INSERT INTO timers (user_id, connection_id, issue_key, state, started_at, accumulated_seconds, paused_at, note, created_at, updated_at) VALUES (1, ?, ?, 'paused', ?, ?, ?, '', ?, ?)",
+        github, key, startedAt, seconds, pausedAt, pausedAt, pausedAt,
+      );
+    await timer("acme/web#1", 148 * 60, at(10, 42), at(13, 10));
+    await timer("acme/web#2", 45 * 60, at(11, 30), at(12, 15));
+    await db.q(
+      "INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (1, ?, 'acme/web#1', ?, ?), (1, ?, 'acme/web#2', ?, ?)",
+      github, at(10, 42), at(13, 10), github, at(11, 30), at(12, 15),
+    );
+  };
+  return { day, at, seed };
+};
+const pad = n => String(n).padStart(2, "0");
+const localInput = ms => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+test("a timer that ran beside another is logged for the interval picked by its end: 10:42-13:00, the rest dropped", () => {
+  const { day, at, seed } = besideDay();
+  return withApp(
+    {
+      viewport: { width: 1400, height: 900 },
+      seed,
+    },
+    async ({ page, base, db }) => {
+      // The page's day is the one the timers ran on, a few minutes after the stop.
+      await page.clock.install({ time: at(13, 15) });
+      await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
+      await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
+      const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
+      await a.getByLabel(/^Your share of the 45 min with acme\/web#2/).waitFor();
+      assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 28m");
+      // Duration or end time, as for a timer alone: by end, from where it started to its stop.
+      await a.getByRole("radiogroup", { name: "Time as" }).getByRole("radio", { name: "End time" }).click();
+      assert.equal(await a.getByLabel("Start", { exact: true }).inputValue(), localInput(at(10, 42)));
+      const end = a.getByLabel("End", { exact: true });
+      assert.equal(await end.inputValue(), localInput(at(13, 10)));
+      await end.fill(localInput(at(13)));
+      await a.getByText("= 2h 18m").waitFor();
+      await a.getByText("10 min left on the timer").waitFor();
+      const rest = a.getByRole("radiogroup", { name: "What to do with the rest" });
+      assert.equal(await rest.getByRole("radio", { name: "Discard" }).getAttribute("aria-checked"), "true", "dropped unless asked");
+      await a.getByRole("button", { name: "Log", exact: true }).click();
+      await a.waitFor({ state: "detached" });
+      const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
+      assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 138 * 60]);
+      assert.deepEqual(
+        (await db.q("SELECT issue_key FROM timers ORDER BY issue_key")).map(r => r.issue_key),
+        ["acme/web#2"],
+        "A goes with the 10 min after 13:00",
+      );
+      assert.deepEqual(
+        (await db.q("SELECT started_at, ended_at, share_bp FROM timer_shares WHERE issue_key = 'acme/web#1'")).map(r => [Number(r.started_at), Number(r.ended_at), r.share_bp]),
+        [[at(11, 30), at(12, 15), 10000]],
+      );
+
+      // B, untouched: all of its time, where it ran.
+      await page.getByRole("button", { name: /^acme\/web#2, .* tracked and not logged yet: log it$/ }).first().click();
+      const b = page.getByRole("dialog", { name: "Log time on acme/web#2" });
+      await b.getByLabel(/^Your share of the 45 min with acme\/web#1/).waitFor();
+      assert.equal(await b.getByLabel(/^Time spent/).inputValue(), "45m");
+      await b.getByRole("button", { name: "Log", exact: true }).click();
+      await b.waitFor({ state: "detached" });
+      const [logB] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#2'");
+      assert.deepEqual([Number(logB.started), logB.time_spent_seconds], [at(11, 30), 45 * 60]);
+    },
+  );
+});

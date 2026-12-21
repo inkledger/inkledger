@@ -34,6 +34,8 @@ export type Stretches = {
 
 export const FULL_BP = 10000;
 
+const sec = (ms: number) => ms / 1000;
+
 /** A timer's id in a split: its issue on its connection. */
 export const timerId = (connectionId: number, issueKey: string) => `${connectionId}:${issueKey}`;
 
@@ -79,6 +81,26 @@ export function stretchesOf(target: string, runs: SplitRun[], shares: SplitShare
   return { alone, stretches, order };
 }
 
+/** An interval the user picked for a log of the timer (ms): the rest of its time is not in that log. */
+export type SplitWindow = { from: number; to: number };
+
+/**
+ * The target's time inside `w` only: its alone time and its stretches cut
+ * to the window, the order of the timers and the shares the others' logs
+ * took as they were (cutting the runs instead would move where a timer
+ * first ran, and so whose slice of a stretch comes first). Shared out by
+ * `splitOf` with `ownSeconds` of the result as its tracked seconds: what
+ * no run shows is outside any window.
+ */
+export function clipStretches(s: Stretches, w: SplitWindow): Stretches {
+  const cut = <T extends { start: number; end: number }>(xs: T[]) =>
+    xs.map((x) => ({ ...x, start: Math.max(x.start, w.from), end: Math.min(x.end, w.to) })).filter((x) => x.end > x.start);
+  return { alone: cut(s.alone), stretches: cut(s.stretches), order: s.order };
+}
+
+/** Seconds the target ran in its alone time and stretches (all of each, before any share). */
+export const ownSeconds = (s: Stretches) => [...s.alone, ...s.stretches].reduce((a, x) => a + sec(x.end - x.start), 0);
+
 export type SplitGroup = { key: string; others: string[]; seconds: number; defaultBp: number; bp: number; shareSeconds: number };
 export type Split = {
   aloneSeconds: number;
@@ -92,7 +114,6 @@ export type Split = {
 };
 
 const MAX_PIECES = 5;
-const sec = (ms: number) => ms / 1000;
 
 /**
  * The target's log with the shares `bpByGroup` gives (a group not given: its
