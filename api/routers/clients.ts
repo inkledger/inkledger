@@ -13,7 +13,7 @@ import { getDb } from "../queries/connection";
 import { xactLockIn } from "../queries/locks";
 import { liveConnections, ofLiveConnection } from "../queries/liveConnections";
 import { parseStringList } from "../lib/json";
-import { ensureContainer } from "../queries/containers";
+import { ensureContainers } from "../queries/containers";
 import { boundTracker } from "../sync/engine";
 import { providerCall } from "../providers/trpc";
 
@@ -61,7 +61,7 @@ export const clientsRouter = createRouter({
         if (!b?.containers) return;
         try {
           const list = await providerCall(() => b.containers!({ signal: AbortSignal.timeout(30_000), correlationId: `clients-${conn.id}` }));
-          for (const c of list) await ensureContainer(conn.id, c);
+          await ensureContainers(conn.id, list);
         } catch (e) {
           console.warn(`[clients] ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
         }

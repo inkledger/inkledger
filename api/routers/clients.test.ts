@@ -50,6 +50,22 @@ describe("clients: who the work is for, across trackers", () => {
     expect(await found("-client:acme")).toEqual(["bigco/app#1"]);
   });
 
+  it("many projects cost no more statements than a few, and one left as it was is not written again", async () => {
+    const { countQueries } = await import("../testing/countQueries");
+    for (let i = 0; i < 40; i++) sim.repo(`many/repo-${i}`);
+    const counter = countQueries();
+    try {
+      expect((await caller.clients.suggestions()).find((s) => s.name === "many")?.containerIds).toHaveLength(40);
+      expect(counter.n).toBeLessThan(15);
+    } finally {
+      counter.stop();
+    }
+    const written = () => q<{ id: number; xmin: string }>("SELECT id, xmin::text FROM containers ORDER BY id");
+    const before = await written();
+    await caller.clients.suggestions();
+    expect(await written()).toEqual(before);
+  });
+
   it("a project is one client's: given to another, it moves; hours are reported by client", async () => {
     const { clients, containers } = await caller.clients.list();
     const web = containers.find((c) => c.key === "acme/web")!;
