@@ -52,6 +52,26 @@ describe("globMatch", () => {
     expect(globMatch("a+b.(x)", "a+b.(x)")).toBe(true);
     expect(globMatch("a+b.(x)", "aab.(x)")).toBe(false);
   });
+
+  it("answers at once however many alternatives match the same name", () => {
+    const start = performance.now();
+    expect(globMatch("{*,*}".repeat(15) + "#", "aaaa")).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(globMatch("{*,*}".repeat(39) + "#", "a".repeat(400))).toBe(false);
+  });
+
+  it("reads case, empty alternatives and odd braces as before", () => {
+    expect(globMatch("*.TS", "src/a.ts")).toBe(true);
+    expect(globMatch("a{,.b}", "a")).toBe(true);
+    expect(globMatch("a{,.b}", "a.b")).toBe(true);
+    expect(globMatch("{*a,b}c", "xbc")).toBe(false);
+    expect(globMatch("a},b", "a},b")).toBe(true);
+    expect(globMatch("{a,b", "a")).toBe(false);
+    expect(globMatch("**", "a.ts")).toBe(true);
+    expect(globMatch("a/**", "a/b/c")).toBe(true);
+    expect(globMatch("**/b", "ab")).toBe(false);
+    expect(globMatch("", "a")).toBe(false);
+  });
 });
 
 describe("parseToolArgs", () => {
