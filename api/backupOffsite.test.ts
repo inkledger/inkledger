@@ -234,6 +234,21 @@ describe("off-site copies to S3", () => {
     expect((await getServerSetting<{ firing: Record<string, unknown> }>("alerts.state", { firing: {} })).firing.offsite).toBeUndefined();
   });
 
+  it("a refused upload or removal names S3's own reason", async () => {
+    const { s3Client } = await import("./backupS3");
+    const refuse = async (_url: string, init: RequestInit): Promise<Response> => {
+      if (init.body instanceof ReadableStream) await init.body.cancel();
+      return new Response("<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>", { status: 403 });
+    };
+    const client = s3Client({ endpoint: "https://s3.example.test", bucket: "ikl-bucket", region: "eu-central-1", accessKeyId: "AKIDTEST", secretAccessKey: "x" }, refuse);
+    const file = path.join(DIR, "refused.bin");
+    fs.writeFileSync(file, "x");
+    const digest = { size: 1, sha256Hex: createHash("sha256").update("x").digest("hex"), sha256Base64: "", md5Base64: "" };
+    await expect(client.putFile("k", file, digest)).rejects.toThrow(/403 AccessDenied \(Access Denied\)/);
+    await expect(client.remove("k")).rejects.toThrow(/403 AccessDenied/);
+    fs.rmSync(file);
+  });
+
   it("keeps the newest of each day, week and month", async () => {
     const { toKeep } = await import("./backupOffsite");
     const names = ["20261001", "20261015", "20261101", "20261108", "20261109", "20261110"].flatMap((d) => [`inkledger-${d}-010000.dump`, `inkledger-${d}-020000.dump`]);

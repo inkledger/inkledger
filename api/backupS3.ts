@@ -132,8 +132,9 @@ export function s3Client(cfg: S3Config, transport: S3Transport = guardedTranspor
       }
       const body = Readable.toWeb(fs.createReadStream(file)) as ReadableStream<Uint8Array>;
       const res = await send("PUT", objectUrl(key), { headers, body, payloadHash: digest.sha256Hex });
-      await res.body?.cancel().catch(() => undefined);
+      // A refusal's body says why (read by failure()); only an answer that went well is dropped unread.
       if (!res.ok) throw await failure(res, `PUT ${key}`);
+      await res.body?.cancel().catch(() => undefined);
     },
     /** The object's bytes, as they come. */
     async get(key: string): Promise<Readable> {
@@ -167,8 +168,8 @@ export function s3Client(cfg: S3Config, transport: S3Transport = guardedTranspor
     },
     async remove(key: string): Promise<void> {
       const res = await send("DELETE", objectUrl(key));
-      await res.body?.cancel().catch(() => undefined);
       if (!res.ok && res.status !== 404) throw await failure(res, `DELETE ${key}`);
+      await res.body?.cancel().catch(() => undefined);
     },
   };
 }
