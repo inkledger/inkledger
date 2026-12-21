@@ -6,6 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
 import { useWorkspace } from "@/lib/workspace/context";
+import { afterAdding } from "@/lib/workspace/draft";
 import { failureText } from "@/lib/errorText";
 import type { Ranking } from "@contracts/workspace/planner";
 import type { Draft, ResolvedWorkspace, SuggestionPatch } from "@contracts/workspace/model";
@@ -217,7 +218,7 @@ export default function PlannerPanel({ part, draft, onPatch, onRestore }: {
           <div><dt className="text-muted-foreground">{t(key("instability"))}</dt><dd className="tabular-nums">{score(candidate.ranking.instability)}</dd></div>
         </dl>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy || (selected[candidate.patch.patchId] ?? []).length === 0} onClick={() => void run(async () => { await accept(candidate); })}>{t(key("addDraft"))}</Button>
+          <Button size="sm" variant="outline" disabled={busy || (selected[candidate.patch.patchId] ?? []).length === 0} onClick={() => void run(async () => { const added = await accept(candidate); setSuggestions(current => afterAdding(current, candidate, added)); })}>{t(key("addDraft"))}</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setSuggestions(current => current.filter(item => item.patch.patchId !== candidate.patch.patchId))}>{t(key("notNow"))}</Button>
           <Button size="sm" variant="ghost" disabled={busy || !candidate.patch.suggestionSignature} onClick={() => void run(async () => {
             if (!candidate.patch.suggestionSignature) return;

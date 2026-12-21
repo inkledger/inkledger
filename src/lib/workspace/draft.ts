@@ -92,3 +92,11 @@ export function variantPatch(workspace: ResolvedWorkspace, anchorId: string, var
     proposedConstraints: [],
   };
 }
+
+/**
+ * The suggestions left after "Add to draft": one added leaves the list (pressed again, it would add the
+ * same change twice); one the draft refused stays, to add again.
+ */
+export function afterAdding<T extends { patch: { patchId: string } }>(suggestions: readonly T[], candidate: T, added: boolean): T[] {
+  return added ? suggestions.filter(item => item.patch.patchId !== candidate.patch.patchId) : [...suggestions];
+}
