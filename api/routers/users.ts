@@ -127,7 +127,7 @@ function assertWithin(me: Account, granted: Granted) {
  * permission sets), and, unless `me` is an owner, not one holding a power only an owner
  * hands out (a peer account manager could otherwise take it over first).
  */
-function assertAbove(me: Account, user: Account) {
+export function assertAbove(me: Account, user: Account) {
   assertWithin(me, grantedOf(user));
 }
 

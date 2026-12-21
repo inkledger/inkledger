@@ -4,13 +4,14 @@
 // role that holds manageUsers or manageAuth (before or after the edit).
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { eq } from "drizzle-orm";
-import { roles } from "@db/schema";
+import { eq, inArray, or } from "drizzle-orm";
+import { roleAssignments, roles, users } from "@db/schema";
 import { OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission } from "@contracts/accounts";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb, uniqueViolation } from "../queries/connection";
-import { listRoles, roleById, storedPermissions, within, type Account, type RoleAccess } from "../queries/accounts";
+import { listRoles, roleById, storedPermissions, withAccess, within, type Account, type RoleAccess } from "../queries/accounts";
+import { assertAbove } from "./users";
 
 const manage = permProcedure("manageUsers");
 
@@ -29,7 +30,20 @@ async function editable(id: number, me: Account): Promise<RoleAccess> {
   if (!role) throw new TRPCError({ code: "NOT_FOUND", message: t("server.roles.notFound") });
   if (role.system) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.roles.system") });
   assertMayHold(me, role.permissions);
+  await assertAboveHolders(id, me);
   return role;
+}
+
+/** A change to a role is one to everyone holding it: unless an owner, `me` must be above each (as users.setAccess). */
+async function assertAboveHolders(roleId: number, me: Account) {
+  if (me.access.owner) return;
+  const db = getDb();
+  const held = db.select({ id: roleAssignments.userId }).from(roleAssignments).where(eq(roleAssignments.roleId, roleId));
+  const holders = await db
+    .select()
+    .from(users)
+    .where(or(eq(users.roleId, roleId), inArray(users.id, held)));
+  for (const holder of holders) assertAbove(me, await withAccess(holder));
 }
 
 const view = (r: RoleAccess) => ({ id: r.id, key: r.key, name: r.name, scope: r.scope, system: r.system, permissions: r.permissions });
