@@ -203,9 +203,16 @@ export async function saveWebhook(input: { url: string; format: WebhookFormat } 
   return { url: input.url, secret, format: input.format };
 }
 
+/** A name as each chat service shows it literally: its own markup characters escaped (json: as it is). */
+const literalName: Record<WebhookFormat, (name: string) => string> = {
+  slack: (name) => name.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+  teams: (name) => name.replace(/[\\*_[\]]/g, "\\$&"),
+  json: (name) => name,
+};
+
 /** The body each chat service takes: Slack (and Mattermost, Rocket.Chat) a `text`, Teams workflows an Adaptive Card. */
 export function webhookBody(alert: Alert, format: WebhookFormat, at: number): string {
-  const text = alert.key === "test" ? t("server.alerts.test") : alertText(alert);
+  const text = alert.key === "test" ? t("server.alerts.test") : alertText({ ...alert, name: literalName[format](alert.name) });
   const where = env.publicUrl ? `${env.publicUrl}/settings/network` : null;
   if (format === "slack") return JSON.stringify({ text: `inkledger: ${text}${where ? ` <${where}|${t("server.alerts.open")}>` : ""}` });
   if (format === "teams") {
