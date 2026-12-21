@@ -259,6 +259,22 @@ describe("timers side by side", () => {
     expect(theirs.alone).toEqual([{ start: at(10, 40), end: at(11, 30) }]);
   });
 
+  it("an interval with none of the timer's time is refused, the timer left as it was", async () => {
+    const { at, B } = await ranTogether();
+    const a = await caller.timers.split({ issueKey: "PAR-1" });
+    await expect(
+      caller.worklogs.create({
+        issueKey: "PAR-1",
+        seconds: 600,
+        started: new Date(at(12)).toISOString(),
+        fromTimer: true,
+        split: { until: a.until.toISOString(), shares: [{ with: [B], bp: 10000 }], window: { from: new Date(at(12)).toISOString(), to: new Date(at(13)).toISOString() } },
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(await q("SELECT accumulated_seconds FROM timers WHERE issue_key = 'PAR-1'")).toEqual([{ accumulated_seconds: 7200 }]);
+    expect(await runsOf("PAR-1")).toEqual([[at(9), at(11), false]]);
+  });
+
   it("an interval goes with a start before its end", async () => {
     const now = new Date().toISOString();
     await expect(

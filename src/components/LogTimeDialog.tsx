@@ -260,7 +260,9 @@ function LogTimeForm({
   // A timer run beside others, logged for an interval the user picked (a start, an end or a
   // duration typed): only its time in there, the percentages on the stretches in there with
   // others, the rest dropped or kept as a single timer's. Untouched, all of it where it ran.
-  const until = splitRead.data ? new Date(splitRead.data.until).getTime() : null;
+  // Where the timer's time ends: its last run (the stop, else when the dialog opened, may be later).
+  const lastRan = stretches ? Math.max(...[...stretches.alone, ...stretches.stretches].map(x => x.end)) : -Infinity;
+  const until = Number.isFinite(lastRan) ? lastRan : splitRead.data ? new Date(splitRead.data.until).getTime() : null;
   const picked = !!sharedTimer && (byEnd || durationEdited || startChosen);
   const typedSeconds = durationEdited ? parseDurationToSeconds(timeSpent, { daySeconds }) : null;
   const startMs = started ? new Date(started).getTime() : null;
@@ -331,7 +333,9 @@ function LogTimeForm({
   const firstRan = stretches ? Math.min(...[...stretches.alone, ...stretches.stretches].map(x => x.start)) : Infinity;
   const span = window ?? (until !== null && Number.isFinite(firstRan) ? { from: firstRan, to: until } : null);
   const spanFrom = span && Math.floor(span.from / 60_000) * 60_000;
-  const switchMode = (next: TimeAs) => timeAs.switchTo(next, shown, parsed);
+  // Back to a duration, a timer run beside others keeps its interval: the duration is its length (what it logs may be less).
+  const switchMode = (next: TimeAs) =>
+    timeAs.switchTo(next, shown, sharedTimer && window ? Math.round((window.to - window.from) / 1000) : parsed);
   // What a stopped timer logged shorter leaves (whole minutes): dropped, or kept to log later.
   // Beside others, the time it ran outside the interval (a share below 100 % is no rest).
   const restSeconds =

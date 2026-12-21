@@ -619,6 +619,7 @@ export const server: Shape<typeof en> = {
     invalidStart: "Data di inizio non valida",
     timerLogged: "Il tempo del timer di {key} è già stato registrato.",
     splitNotTimer: "Le quote di tempo condiviso valgono solo per la registrazione di un timer.",
+    emptyWindow: "Il timer non è andato in questo intervallo: scegli un inizio e una fine dentro il suo tempo.",
     overlapHint: "{message}: sposta o accorcia una delle due registrazioni.",
   },
   placement: {

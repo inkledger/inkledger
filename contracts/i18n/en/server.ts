@@ -591,6 +591,7 @@ export const server = {
     invalidStart: "Invalid start date",
     timerLogged: "The timer time of {key} has already been logged.",
     splitNotTimer: "Shares of time together only apply to a timer's log.",
+    emptyWindow: "The timer didn't run in this interval: pick a start and an end within its time.",
     overlapHint: "{message}: move or shorten one of the two worklogs.",
   },
   placement,

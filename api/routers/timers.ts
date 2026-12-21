@@ -266,6 +266,8 @@ export async function claimTimerSeconds(
       windowSeconds = Math.round(ownSeconds(mine));
       sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: given[groupKey(x.others)] ?? x.defaultBp }));
     }
+    // An interval with none of the timer's time: nothing of it to log (the page refuses it too).
+    if (window && windowSeconds <= 0) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.worklogs.emptyWindow") });
     // A log of an interval takes what the timer ran in it; any other split log all it counted.
     const taken = window ? windowSeconds : split ? trackedThrough(t, until) : seconds;
     let dropped = false;

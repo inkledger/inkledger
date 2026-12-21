@@ -207,3 +207,33 @@ test("a timer that ran beside another is logged for the interval picked by its e
     },
   );
 });
+
+test("beside another at 60 %, End time and back to Duration trims nothing: all of its time taken, its share as given", () => {
+  const { day, at, seed } = besideDay();
+  return withApp({ viewport: { width: 1400, height: 900 }, seed }, async ({ page, base, db }) => {
+    await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
+    await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
+    const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
+    await a.getByLabel(/^Your share of the 45 min with acme\/web#2/).fill("60");
+    // 1 h 43 alone and 60 % of the 45 min with B.
+    await a.getByText("→ 27 min").waitFor();
+    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 10m");
+    const timeAs = a.getByRole("radiogroup", { name: "Time as" });
+    await timeAs.getByRole("radio", { name: "End time" }).click();
+    assert.equal(await a.getByLabel("End", { exact: true }).inputValue(), localInput(at(13, 10)));
+    await timeAs.getByRole("radio", { name: "Duration" }).click();
+    // The interval kept: its length typed, what it logs said below it, nothing left over.
+    assert.equal(await a.getByLabel(/^Time spent/).inputValue(), "2h 28m");
+    await a.getByText("= 2h 10m", { exact: true }).waitFor();
+    assert.equal(await a.getByRole("radiogroup", { name: "What to do with the rest" }).count(), 0);
+    await a.getByRole("button", { name: "Log", exact: true }).click();
+    await a.waitFor({ state: "detached" });
+    const [logA] = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1'");
+    assert.deepEqual([Number(logA.started), logA.time_spent_seconds], [at(10, 42), 130 * 60]);
+    assert.deepEqual(
+      (await db.q("SELECT started_at, ended_at, share_bp FROM timer_shares WHERE issue_key = 'acme/web#1'")).map(r => [Number(r.started_at), Number(r.ended_at), r.share_bp]),
+      [[at(11, 30), at(12, 15), 6000]],
+    );
+    assert.deepEqual((await db.q("SELECT issue_key FROM timers")).map(r => r.issue_key), ["acme/web#2"]);
+  });
+});
