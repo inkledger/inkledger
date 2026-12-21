@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { SURFACES } from "@/components/app/surface";
 import { z } from "zod";
@@ -725,6 +726,95 @@ describe("the frame's host API (bootstrap)", () => {
     bootFrame({ capabilities: [], mod, methods, slot: "dashboard-overlay" });
     await settle();
     expect(got).toEqual([rect(3)]);
+  });
+});
+
+describe("a module's worker", () => {
+  const OLD = "http://app.test/modules/run/old/m/h/index.js";
+  /** The code a frame's worker runs, its imports answered by `load`; `over` once its module got a message or it failed. */
+  const workers = (load: (url: string) => Promise<void>) => {
+    let code = "";
+    const delivered: unknown[] = [];
+    const failed: unknown[] = [];
+    let end = () => {};
+    const over = new Promise<void>(r => (end = r));
+    class Native extends EventTarget {
+      hear: ((e: { data: unknown; ports: unknown[] }) => void) | null = null;
+      constructor() {
+        super();
+        vm.runInNewContext(code.replaceAll("import(", "load("), {
+          load,
+          TypeError,
+          MessageEvent,
+          addEventListener: (_t: string, fn: Native["hear"]) => (this.hear = fn),
+          removeEventListener: () => (this.hear = null),
+          dispatchEvent: (e: MessageEvent) => (delivered.push(e.data), end()),
+          postMessage: (data: unknown) => queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data }))),
+          setTimeout(fn: () => void) {
+            try {
+              fn();
+            } catch (e) {
+              failed.push(e);
+              end();
+            }
+          },
+        });
+      }
+      postMessage(data: unknown) {
+        queueMicrotask(() => this.hear?.({ data, ports: [] }));
+      }
+    }
+    const window = { Worker: Native as unknown as typeof Worker };
+    const globals = {
+      window,
+      URL: class extends URL {
+        static override createObjectURL = () => "blob:worker";
+      },
+      Blob: class {
+        constructor(parts: string[]) {
+          code = parts[0] ?? "";
+        }
+      },
+    };
+    return { window, globals, delivered, failed, over };
+  };
+  const start = async (load: (url: string) => Promise<void>, token: string | null) => {
+    const w = workers(load);
+    const heard: unknown[] = [];
+    let asked = 0;
+    const { methods } = frameMethods({} as HostApiV1, {} as Cas, null, undefined, null, undefined, async () => (asked++, token));
+    const mount = () => {
+      const made = new w.window.Worker(OLD, { type: "module" });
+      made.addEventListener("message", e => heard.push(e.data));
+      made.postMessage("job");
+      return () => {};
+    };
+    bootFrame({ capabilities: [], mod: { id: "m", hostApi: 2, mount: { "dashboard-widget": mount } }, methods, globals: w.globals });
+    await w.over;
+    return { ...w, heard, asked };
+  };
+
+  it("made long after its frame, its code's address lapsed: it starts from a fresh one, what was posted meanwhile kept", async () => {
+    const tried: string[] = [];
+    const w = await start(async url => {
+      tried.push(url);
+      if (url === OLD) throw new TypeError("Failed to fetch dynamically imported module");
+    }, "fresh");
+    expect(tried).toEqual([OLD, "http://app.test/modules/run/fresh/m/h/index.js"]);
+    expect(w.failed).toEqual([]);
+    expect(w.delivered).toEqual(["job"]);
+    // The module hears nothing of it.
+    expect(w.heard).toEqual([]);
+  });
+
+  it("with no fresh address, or on an error of its own code, it fails with that error", async () => {
+    const lost = new TypeError("Failed to fetch dynamically imported module");
+    const none = await start(() => Promise.reject(lost), null);
+    expect(none.failed).toEqual([lost]);
+    const own = new Error("the module's own");
+    const broken = await start(() => Promise.reject(own), "fresh");
+    expect(broken.failed).toEqual([own]);
+    expect(broken.asked).toBe(0);
   });
 });
 

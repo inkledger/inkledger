@@ -112,6 +112,8 @@ export function frameMethods(
   session: { moduleId: string; store: SessionStore } | null = null,
   /** Whether the person's latest gesture was in this frame's own view (never, for a runtime). */
   gesture: () => boolean = () => false,
+  /** A token made now for the frame's own code (the one it came with lapses); null when there is none. */
+  codeToken: () => Promise<string | null> = async () => null,
 ): { methods: Record<string, Method>; dispose(): void } {
   const subs = new Map<number, () => void>();
   const subscribe = (id: number, ctx: MethodContext, off: () => void) => {
@@ -148,6 +150,8 @@ export function frameMethods(
         subs.delete(id);
       },
     }),
+    // A worker the frame makes long after it opened.
+    "code.token": method({ args: z.tuple([]), rate: [1, 3], run: () => codeToken() }),
     totals: method({ args: z.tuple([]), rate: [2, 5], shared: true, run: () => api.totals() }),
     "history.daily": method({
       args: z.union([z.tuple([]), z.tuple([num])]),

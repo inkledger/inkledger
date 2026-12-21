@@ -60,16 +60,36 @@ for (const [k, value] of [["open", () => null], ["print", quiet]]) {
   try { Object.defineProperty(window, k, { value, writable: false, configurable: false }); } catch { /* kept */ }
 }
 // A module worker fails in an opaque frame: a classic blob worker imports the
-// code instead, holding what was posted to it until the code is there.
+// code instead, holding what was posted to it until the code is there. The code's address lapses while
+// the frame lives on: a worker made later that can't fetch it asks here (CODE) for one made now, once.
 const NativeWorker = window.Worker;
-const stub = (u) => "const q=[];const h=e=>q.push(e);addEventListener('message',h);import(" + JSON.stringify(u) +
-  ").then(()=>{removeEventListener('message',h);for(const e of q)dispatchEvent(new MessageEvent('message',{data:e.data,ports:[...e.ports]}))},err=>setTimeout(()=>{throw err}));";
+const CODE = "ikl:code";
+const stub = (u) => "const K=" + JSON.stringify(CODE) + ",q=[];let lost=null;const fail=err=>setTimeout(()=>{throw err});" +
+  "const h=e=>{const u=lost&&e.data?e.data[K]:undefined;if(u===undefined)return void q.push(e);const err=lost;lost=null;if(u)go(u,fail);else fail(err)};addEventListener('message',h);" +
+  "const go=(u,no)=>import(u).then(()=>{removeEventListener('message',h);for(const e of q)dispatchEvent(new MessageEvent('message',{data:e.data,ports:[...e.ports]}))},no);" +
+  "go(" + JSON.stringify(u) + ",err=>{if(!(err instanceof TypeError))return fail(err);lost=err;postMessage({[K]:true})});";
+// The same file of this module's code under a token made now; null when there is none.
+const RUN = "${MODULES_RUN_PATH}/";
+const renewed = (href) => {
+  const at = href.indexOf(RUN);
+  if (at < 0) return Promise.resolve(null);
+  const from = at + RUN.length;
+  return call("code.token").then((t) => (t ? href.slice(0, from) + t + href.slice(href.indexOf("/", from)) : null), () => null);
+};
 if (NativeWorker) {
   window.Worker = class Worker extends NativeWorker {
     constructor(url, options) {
       const href = abs(String(url));
-      if (!/^https?:/.test(href)) super(url, options);
-      else super(URL.createObjectURL(new Blob([stub(href)], { type: "text/javascript" })), options && options.name ? { name: options.name } : undefined);
+      if (!/^https?:/.test(href)) return void super(url, options);
+      super(URL.createObjectURL(new Blob([stub(href)], { type: "text/javascript" })), options && options.name ? { name: options.name } : undefined);
+      // Before any listener of the module's: it never hears the question.
+      const asked = (e) => {
+        if (!e.data || e.data[CODE] !== true) return;
+        e.stopImmediatePropagation();
+        this.removeEventListener("message", asked);
+        void renewed(href).then((u) => super.postMessage({ [CODE]: u }));
+      };
+      this.addEventListener("message", asked);
     }
   };
 }
