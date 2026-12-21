@@ -150,26 +150,10 @@ jobs:
           cache-to: type=gha,mode=max
       # The image as it runs: on Postgres, migrated at boot, healthy, serving the page, backups working.
       - name: Run the container
-        run: |
-          docker network create ikl
-          docker run -d --name db --network ikl -e POSTGRES_USER=inkledger -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=inkledger postgres:17-alpine
-          for _ in {1..30}; do docker exec db pg_isready -U inkledger && break; sleep 1; done
-          docker run -d --name app --network ikl -p 47823:47823 \
-            -e DATABASE_URL=postgres://inkledger:ci@db:5432/inkledger \
-            -e SESSION_SECRET="$(openssl rand -hex 32)" \
-            -e INKLEDGER_ADMIN_PASSWORD="$(openssl rand -hex 16)" \
-            -e PROVIDERS_READ_ONLY=1 -e STORE_URL=off -e WEATHER=off -e SYNC_INTERVAL_MIN=0 \
-            inkledger:ci
-          for _ in {1..60}; do curl -fs http://127.0.0.1:47823/api/health && break; sleep 1; done
-          curl -fs http://127.0.0.1:47823/api/health | grep -q '"ok"'
-          curl -fs -H 'accept: text/html' http://127.0.0.1:47823/timesheet | grep -q 'id="root"'
-          curl -fs -H 'accept: text/html' http://127.0.0.1:47823/login | grep -q 'id="inkledger-ssr-state"'
-          curl -fs http://127.0.0.1:47823/offline.html | grep -q '<div id="root"></div>'
-          docker exec db psql -U inkledger -d inkledger -Atc "select count(*) from drizzle.__drizzle_migrations" | grep -qv '^0$'
-          docker exec app sh -c 'PGPASSWORD=ci pg_dump -h db -U inkledger -Fc inkledger > /tmp/ci.dump && test -s /tmp/ci.dump'
+        run: bash scripts/docker-smoke.sh app inkledger:ci 47823 ci
       - name: Logs
         if: failure()
-        run: docker logs app
+        run: docker logs ci-app
       # The AI runner's image (target runner): its tools, its token, a git host over ssh, Claude Code
       # started and refused by a stand-in for Anthropic; and none of it in the server's image.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -202,16 +186,10 @@ jobs:
           tags: inkledger-forecast:ci
           cache-from: type=gha,scope=forecast
       - name: Run the forecast sidecar
-        run: |
-          docker run -d --name forecast -p 8601:8601 -e FORECAST_FAKE=1 inkledger-forecast:ci
-          for _ in {1..60}; do curl -fs http://127.0.0.1:8601/health && break; sleep 1; done
-          curl -fs http://127.0.0.1:8601/health | grep -q '"up":true'
-          for _ in {1..30}; do curl -fs http://127.0.0.1:8601/ready && break; sleep 1; done
-          curl -fs -X POST http://127.0.0.1:8601/forecast -H 'content-type: application/json' \
-            -d '{"series":[1,2,3,4,5,6,7],"freq":"D","horizon":3,"quantiles":[0.1,0.5,0.9]}' | grep -q '"0.5"'
+        run: bash scripts/docker-smoke.sh forecast inkledger-forecast:ci 8601 ci
       - name: Sidecar logs
         if: failure()
-        run: docker logs forecast
+        run: docker logs ci-forecast
 
   image:
     if: startsWith(github.ref, 'refs/tags/v')

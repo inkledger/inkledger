@@ -11,18 +11,18 @@ const ciLocal = readFileSync(path.join(root, "scripts/ci-local.mjs"), "utf8");
 const jobs = new Map(
   ci
     .slice(ci.indexOf("\njobs:\n"))
-    .split(/\n(?=  [a-z][\w-]*:\n)/)
+    .split(/\n(?= {2}[a-z][\w-]*:\n)/)
     .slice(1)
     .map((block) => [block.slice(2, block.indexOf(":")), block] as const),
 );
 /** The build steps of a job (each docker/build-push-action step's lines). */
-const builds = (job: string) => (jobs.get(job) ?? "").split(/\n(?=      - )/).filter((s) => s.includes("docker/build-push-action"));
+const builds = (job: string) => (jobs.get(job) ?? "").split(/\n(?= {6}- )/).filter((s) => s.includes("docker/build-push-action"));
 
 describe("the CI workflow", () => {
   it("the weekly schedule runs the advisory check alone, apart from the pushes' runs", () => {
     expect(ci).toMatch(/schedule:/);
-    for (const job of ["check", "native"]) expect(jobs.get(job), job).toMatch(/\n    if: github\.event_name != 'schedule'\n/);
-    expect(jobs.get("audit")).not.toMatch(/\n    if:/);
+    for (const job of ["check", "native"]) expect(jobs.get(job), job).toMatch(/\n {4}if: github\.event_name != 'schedule'\n/);
+    expect(jobs.get("audit")).not.toMatch(/\n {4}if:/);
     expect(ci).not.toMatch(/group: ci-\$\{\{ github\.ref \}\}\n/);
   });
 
@@ -33,5 +33,14 @@ describe("the CI workflow", () => {
       expect(step).toMatch(/cache-to: type=gha,scope=runner,mode=max/);
       expect(step).toMatch(/type=gha,scope=runner\n/);
     }
+  });
+
+  it("CI's container checks and ci:local's are one script", () => {
+    expect(jobs.get("docker")).toMatch(/scripts\/docker-smoke\.sh app /);
+    expect(jobs.get("docker")).toMatch(/scripts\/docker-smoke\.sh forecast /);
+    expect(ciLocal).toMatch(/scripts\/docker-smoke\.sh app /);
+    expect(ciLocal).toMatch(/scripts\/docker-smoke\.sh forecast /);
+    expect(jobs.get("docker")).not.toMatch(/pg_isready/);
+    expect(ciLocal).not.toMatch(/drizzle\.__drizzle_migrations/);
   });
 });

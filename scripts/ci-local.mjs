@@ -307,36 +307,21 @@ async function main() {
     const forecastPort = await freePort();
     const tag = `inkledger:ci-local-${short}`;
     const runnerTag = `inkledger-ai-runner:ci-local-${short}`;
-    const names = { net: `ikl-ci-${short}`, db: `ikl-ci-db-${short}`, app: `ikl-ci-app-${short}`, forecast: `ikl-ci-forecast-${short}` };
+    // The containers scripts/docker-smoke.sh makes, after this prefix (as CI's docker job: one script).
+    const prefix = `ikl-ci-${short}`;
+    const names = { net: prefix, db: `${prefix}-db`, app: `${prefix}-app`, forecast: `${prefix}-forecast` };
     const cleanup = `docker rm -f ${names.app} ${names.db} ${names.forecast} >/dev/null 2>&1 || true; docker network rm ${names.net} >/dev/null 2>&1 || true`;
     await Promise.all([
       job("native", [["cargo", ["fmt", "--check"], { cwd: join(work, "src-tauri") }], ["cargo", ["clippy", "--locked", "--all-targets", "--", "-D", "warnings"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: cargoTarget() } }], ["cargo", ["test", "--locked"], { cwd: join(work, "src-tauri"), env: { CARGO_TARGET_DIR: cargoTarget() } }]]),
       job("docker", [
         sh("docker", `${cleanup}
 docker build --label ${LABEL} -t ${tag} .
-docker network create --label ${LABEL} ${names.net}
-docker run -d --label ${LABEL} --name ${names.db} --network ${names.net} -e POSTGRES_USER=inkledger -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=inkledger postgres:17-alpine
-for _ in {1..30}; do docker exec ${names.db} pg_isready -U inkledger && break; sleep 1; done
-docker run -d --label ${LABEL} --name ${names.app} --network ${names.net} -p 127.0.0.1:${appPort}:47823 \\
-  -e DATABASE_URL=postgres://inkledger:ci@${names.db}:5432/inkledger -e SESSION_SECRET="$(openssl rand -hex 32)" \\
-  -e INKLEDGER_ADMIN_PASSWORD="$(openssl rand -hex 16)" -e PROVIDERS_READ_ONLY=1 -e STORE_URL=off -e WEATHER=off -e SYNC_INTERVAL_MIN=0 ${tag}
-for _ in {1..60}; do curl -fs http://127.0.0.1:${appPort}/api/health && break; sleep 1; done
-curl -fs http://127.0.0.1:${appPort}/api/health | grep -q '"ok"'
-curl -fs -H 'accept: text/html' http://127.0.0.1:${appPort}/timesheet | grep -q 'id="root"'
-curl -fs -H 'accept: text/html' http://127.0.0.1:${appPort}/login | grep -q 'id="inkledger-ssr-state"'
-curl -fs http://127.0.0.1:${appPort}/offline.html | grep -q '<div id="root"></div>'
-docker exec ${names.db} psql -U inkledger -d inkledger -Atc "select count(*) from drizzle.__drizzle_migrations" | grep -qv '^0$'
-docker exec ${names.app} sh -c 'PGPASSWORD=ci pg_dump -h ${names.db} -U inkledger -Fc inkledger > /tmp/ci.dump && test -s /tmp/ci.dump'
+SMOKE_LABEL=${LABEL} bash scripts/docker-smoke.sh app ${tag} ${appPort} ${prefix}
 docker build --label ${LABEL} --target runner -t ${runnerTag} .
 node scripts/runner-image-check.mjs ${runnerTag} ${tag}
 docker build --label ${LABEL} --target test ml/forecast
 docker build --label ${LABEL} -t inkledger-forecast:ci-local ml/forecast
-docker run -d --label ${LABEL} --name ${names.forecast} -p 127.0.0.1:${forecastPort}:8601 -e FORECAST_FAKE=1 inkledger-forecast:ci-local
-for _ in {1..60}; do curl -fs http://127.0.0.1:${forecastPort}/health && break; sleep 1; done
-curl -fs http://127.0.0.1:${forecastPort}/health | grep -q '"up":true'
-for _ in {1..30}; do curl -fs http://127.0.0.1:${forecastPort}/ready && break; sleep 1; done
-curl -fs -X POST http://127.0.0.1:${forecastPort}/forecast -H 'content-type: application/json' \\
-  -d '{"series":[1,2,3,4,5,6,7],"freq":"D","horizon":3,"quantiles":[0.1,0.5,0.9]}' | grep -q '"0.5"'`),
+SMOKE_LABEL=${LABEL} bash scripts/docker-smoke.sh forecast inkledger-forecast:ci-local ${forecastPort} ${prefix}`),
       ]).finally(() => run("docker", "bash", ["-c", `docker logs ${names.app} > ${join(logs, "docker-app.log")} 2>&1 || true; ${cleanup}; docker rmi ${tag} ${runnerTag} >/dev/null 2>&1 || true`])),
     ]);
     return results.every(r => r.ok);
