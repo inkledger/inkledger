@@ -23,7 +23,9 @@ export async function planOnAssigned(userId: number, stored: readonly InsertedNo
   const [{ policy }, [prefs]] = await Promise.all([policyOf(user), getDb().select().from(aiUserSettings).where(eq(aiUserSettings.userId, userId)).limit(1)]);
   if (!policy || policy.planningTrigger !== "auto" || prefs?.autoPlanOptOut) return 0;
   let queued = 0;
-  for (const n of assigned.slice(0, QUEUE_CAP)) {
+  // The cap bounds the runs queued, not the notifications read: a closed or hidden issue first never hides an open one after it.
+  for (const n of assigned) {
+    if (queued >= QUEUE_CAP) break;
     const [conn] = await getDb()
       .select()
       .from(connections)

@@ -174,6 +174,19 @@ describe("planning on assignment", () => {
     expect((await u.c.aiPlanning.get({ issueKey: "PRJ-2" })).changedSince).toBe(true);
   });
 
+  it("closed issues first among the assigned never keep an open one after them from being queued", async () => {
+    const { planOnAssigned } = await import("./trigger");
+    const { QUEUE_CAP } = await import("./store");
+    const u = await signedIn("first-closed@x.it");
+    await plans(u.id, "auto");
+    const closed = Array.from({ length: QUEUE_CAP }, (_, i) => `PRJ-7${i}`);
+    for (const key of closed) await issue(u.id, u.conn, key, { category: "done" });
+    await issue(u.id, u.conn, "PRJ-79");
+    expect(await planOnAssigned(u.id, [...closed.flatMap((k) => assigned(u.conn, k)), ...assigned(u.conn, "PRJ-79")])).toBe(1);
+    expect(await runs("PRJ-79")).toMatchObject([{ status: "queued", trigger: "assigned" }]);
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE issue_key = 'PRJ-79'");
+  });
+
   it("nothing queued: planning by hand, declined, no scope, an issue hidden or closed, no permission", async () => {
     const { planOnAssigned } = await import("./trigger");
     const u = await signedIn("quiet@x.it");
