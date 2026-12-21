@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, State, Webview};
+use tauri::{AppHandle, Emitter, Manager, State, Url, Webview};
 use tauri_plugin_store::StoreExt;
 
 use crate::code;
@@ -839,6 +839,18 @@ struct Progress {
     last: Option<Observed>,
 }
 
+/// The page is that server's: a run's events are its own server's only.
+fn page_of(page: &Url, origin: &str) -> bool {
+    page.origin().ascii_serialization() == origin
+}
+
+/// Tells the main window, while it shows the run's server (its page takes the outcome when it is back).
+fn tell(app: &AppHandle, event: &str, progress: Progress) {
+    if app.get_webview_window("main").and_then(|w| w.url().ok()).is_some_and(|page| page_of(&page, &progress.origin)) {
+        let _ = app.emit_to("main", event, progress);
+    }
+}
+
 /// Starts a run (returns at once); `ai-local-progress` tells each new tool call, `ai-local-done` the end.
 #[tauri::command]
 pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiLocalState>, job: Job) -> Result<i64, String> {
@@ -909,7 +921,7 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
     std::thread::spawn(move || {
         let labels: Vec<(String, PathBuf)> = roots.iter().map(|(r, p)| (r.label.clone(), p.clone())).collect();
         let progress = |calls, last: Option<&Observed>| {
-            let _ = handle.emit_to("main", "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
+            tell(&handle, "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
         };
         let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx, &held), RUN_LIMIT, progress);
         drop(run_dir);
@@ -935,7 +947,7 @@ fn finish(app: &AppHandle, state: &AiLocalState, origin: &str, outcome: Outcome)
         done.remove(0);
     }
     drop(done);
-    let _ = app.emit_to("main", "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0, last: None });
+    tell(app, "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0, last: None });
     Ok(id)
 }
 
@@ -961,6 +973,21 @@ pub fn ai_local_take(app: AppHandle, webview: Webview, state: State<'_, AiLocalS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_told_to_its_own_server_s_page_only() {
+        let page = |u: &str| page_of(&Url::parse(u).unwrap(), "https://mac.tail1.ts.net");
+        assert!(page("https://mac.tail1.ts.net/issues/APP-1?x=1"));
+        for other in [
+            "https://other.tail1.ts.net/",
+            "https://mac.tail1.ts.net:8443/",
+            "http://localhost:3000/",
+            "tauri://localhost/index.html",
+            "about:blank",
+        ] {
+            assert!(!page(other), "{other}");
+        }
+    }
 
     fn job() -> Job {
         Job {
