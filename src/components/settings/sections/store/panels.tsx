@@ -1,4 +1,4 @@
-import { toastError } from "@/lib/errorText";
+import { toastError, failureText } from "@/lib/errorText";
 import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ArrowLeft, Bitcoin, Check, KeyRound, ShoppingBag } from "lucide-react";
@@ -247,7 +247,7 @@ export function PayPanel({ entry, locale, onBack }: { entry: StoreEntry; locale:
             </p>
             {claim.isError && (
               <p id={`${codeId}-error`} role="alert" className="text-caption text-danger">
-                {claim.error.message}
+                {failureText(claim.error)}
               </p>
             )}
           </form>
