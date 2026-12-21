@@ -7,6 +7,9 @@ import { forgetDataColours } from "@/lib/dataColors";
 /** Where a timer's note waits on this device after a failed save: `<prefix><connection>:<issue key>`. */
 export const TIMER_NOTE_DRAFT_PREFIX = "ikl.timerNote.";
 
+/** Where a chat message being written waits on this device: `<prefix><user>:<thread>`. */
+export const CHAT_DRAFT_PREFIX = "ikl-chat-draft-";
+
 /** The first-tracker banner's "not now": the next account on this device is asked again. */
 export const FIRST_TRACKER_SKIPPED = "ikl-first-tracker-skipped";
 
@@ -29,7 +32,7 @@ export function forgetSessionState(): void {
 
 /**
  * Signing out: also what this device keeps of the account: the folders connected for the Desk,
- * timer notes waiting to be saved, the board the pinboard panel shows, the charts' series colours
+ * timer notes waiting to be saved, chat messages not sent, the board the pinboard panel shows, the charts' series colours
  * (they name its issue types, projects and clients). (Note drafts are kept per
  * user and only shown to their author.)
  */
@@ -37,6 +40,7 @@ export function forgetAccountData(): void {
   forgetSessionState();
   forgetAllFolders();
   removeStoredPrefix(TIMER_NOTE_DRAFT_PREFIX);
+  removeStoredPrefix(CHAT_DRAFT_PREFIX);
   writeStored(FIRST_TRACKER_SKIPPED, null);
   pinboardBoard.forget();
   forgetDataColours();

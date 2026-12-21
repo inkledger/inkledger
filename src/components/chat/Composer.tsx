@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { trpc } from "@/lib/trpc";
 import { toastError } from "@/lib/errorText";
+import { CHAT_DRAFT_PREFIX } from "@/lib/accountData";
 import { readStored, writeStored } from "@/lib/storage";
 import { clientId } from "@/lib/device";
 import { formatBytes } from "@/lib/initials";
@@ -17,7 +18,16 @@ import { dateFormat, t } from "@/i18n";
 import { chatFileUrl, nameIn } from "./chatText";
 
 const HINT_ID = "chat-composer-hint";
-const draftKey = (threadId: number) => `ikl-chat-draft-${threadId}`;
+/** A draft is its writer's: kept under their account, dropped when they sign out (none before the account is known). */
+const draftKey = (self: number | null, threadId: number) => (self === null ? null : `${CHAT_DRAFT_PREFIX}${self}:${threadId}`);
+const readDraft = (self: number | null, threadId: number): string => {
+  const key = draftKey(self, threadId);
+  return (key && readStored(key)) || "";
+};
+const writeDraft = (self: number | null, threadId: number, text: string | null) => {
+  const key = draftKey(self, threadId);
+  if (key) writeStored(key, text);
+};
 
 type Upload = { key: string; name: string; progress: number; file?: ChatFileView; error?: string };
 
@@ -51,7 +61,7 @@ function uploadFile(threadId: number, file: File, onProgress: (p: number) => voi
  * Where a member writes: Markdown text (Enter sends, Shift+Enter a new line, ↑ on an empty box
  * edits their last message), files dropped, pasted or picked (uploaded at once, with progress),
  * an issue or one of their worklogs as a card, the message it answers. What is typed is kept on
- * this device per thread until sent; the others see "is typing".
+ * this device per account and thread until sent; the others see "is typing".
  */
 export function Composer({
   thread,
@@ -78,7 +88,7 @@ export function Composer({
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState(() => readStored(draftKey(thread.id)) ?? "");
+  const [text, setText] = useState(() => readDraft(self, thread.id));
   const [refs, setRefs] = useState<ChatRef[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -98,7 +108,7 @@ export function Composer({
   const [seenEditing, setSeenEditing] = useState(editing);
   if (editing !== seenEditing) {
     setSeenEditing(editing);
-    setText(editing ? editing.body : (readStored(draftKey(thread.id)) ?? ""));
+    setText(editing ? editing.body : readDraft(self, thread.id));
   }
   // Editing: the box focused, the caret at the end.
   useEffect(() => {
@@ -116,9 +126,9 @@ export function Composer({
   // The draft kept on this device (not while editing: that is the message's own text).
   useEffect(() => {
     if (editing) return;
-    const timer = setTimeout(() => writeStored(draftKey(thread.id), text.trim() ? text : null), 300);
+    const timer = setTimeout(() => writeDraft(self, thread.id, text.trim() ? text : null), 300);
     return () => clearTimeout(timer);
-  }, [text, thread.id, editing]);
+  }, [text, self, thread.id, editing]);
 
   const busy = uploads.some((u) => !u.file && !u.error);
   const files = uploads.flatMap((u) => (u.file ? [u.file] : []));
@@ -166,7 +176,7 @@ export function Composer({
     setText("");
     setRefs([]);
     setUploads([]);
-    writeStored(draftKey(thread.id), null);
+    writeDraft(self, thread.id, null);
     onCancelReply();
   };
 
