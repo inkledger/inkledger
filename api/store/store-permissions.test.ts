@@ -334,4 +334,19 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect([a.installed, b.installed, others.installed]).toEqual([["inkledger.hello"], ["inkledger.hello"], []]);
     expect((await ledger("inkledger.hello")).filter((x) => x.holder_user_id === eve)).toHaveLength(1);
   });
+
+  it("the last free licence given to two people at once goes to one, the other's access stays as it was", async () => {
+    const { addLicense } = await import("../modules/registry");
+    await addLicense(license("inkledger.hello", "L-last"));
+    const [owner] = await q<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('boss2', 'Boss', 'admin', '[]', 1) RETURNING id");
+    const pair = [await member(["useModules"]), await member(["useModules"])];
+    const callers = [await as(owner.id), await as(owner.id)];
+    const done = await Promise.allSettled(pair.map((id, i) => callers[i].users.setAccess({ id, permissions: ["useModules"], modules: ["hello"] })));
+    expect(done.map((d) => d.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(done.find((d) => d.status === "rejected")).toMatchObject({ reason: { code: "PRECONDITION_FAILED" } });
+    const granted = await Promise.all(pair.map(grantsOf));
+    expect(granted.flat()).toEqual(["hello"]);
+    const seated = (await ledger("inkledger.hello")).map((x) => x.holder_user_id);
+    expect(pair.map((id) => seated.includes(id))).toEqual(granted.map((g) => g.length === 1));
+  });
 });

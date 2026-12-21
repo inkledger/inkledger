@@ -8,7 +8,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { connections, roleAssignments, settings, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
-import { seatsFor, syncSeats } from "../store/seats";
+import { NoFreeSeat, seatChanges, seatsFor, syncSeats } from "../store/seats";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
@@ -268,7 +268,19 @@ const inviteLink = (token: string) => `/invite/${token}`;
 /** Each module given needs a free licence of it: one licence is one person's (api/store/seats.ts). */
 async function assertSeats(userId: number, before: readonly string[], after: readonly string[]) {
   const r = await seatsFor(userId, before, after);
-  if (!r.ok) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.store.noFreeSeat", { module: r.moduleId }) });
+  if (!r.ok) throw noFreeSeat(r.moduleId);
+}
+
+const noFreeSeat = (module: string) => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.store.noFreeSeat", { module }) });
+
+/** A write that takes seats with it: the last one gone meanwhile is said as assertSeats says it (nothing was written). */
+async function withSeats<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (e) {
+    if (e instanceof NoFreeSeat) throw noFreeSeat(e.moduleId);
+    throw e;
+  }
 }
 
 export const usersRouter = createRouter({
@@ -302,18 +314,19 @@ export const usersRouter = createRouter({
       const username = input.username.trim().toLowerCase();
       await assertFreeUsername(username);
       // Taken meanwhile (two invites of one name at once): refused as taken.
-      const [made] = await renameWrite(() =>
+      const seats = await seatChanges([], want.owner ? [] : input.modules);
+      const [made] = await withSeats(() => renameWrite(() =>
         getDb().transaction(async (tx) => {
           const out = await tx
             .insert(users)
             .values({ username, displayName: input.displayName, role: want.owner ? "admin" : "member", roleId: want.roleId, permissions: storedPermissions(input.permissions), moduleGrants: storedGrants(input.modules) })
             .returning();
           if (want.teams) await writeTeams(tx, out[0].id, want.teams);
+          await syncSeats(tx, out[0].id, seats);
           return out;
         }),
-      );
+      ));
       const user = await withAccess(made);
-      if (!want.owner) await syncSeats(user.id, [], grantsOf(user));
       const places = await placesOf(user.id);
       const { token, expiresAt } = await createInvite(user.id, me.id);
       ctx.audit.set({ target: userTarget(user), after: accessOf(user, places) });
@@ -342,7 +355,9 @@ export const usersRouter = createRouter({
     const before = await placesOf(user.id);
     const joining = (want.teams ?? []).filter((p) => !before.some((b) => b.teamId === p.teamId)).map((p) => p.teamId);
     if (!(await mayJoin(ctx.user, joining, user.id))) throw notAllowed();
-    const [updated] = await writeAccount(ctx.user, user, !want.owner, async (db, me) => {
+    // Each module given takes a free licence of it, each one taken frees it (one licence, one person).
+    const seats = await seatChanges(grantsOf(user), want.owner ? [] : input.modules);
+    const [updated] = await withSeats(() => writeAccount(ctx.user, user, !want.owner, async (db, me) => {
       assertWithin(me, want.granted);
       const out = await db
         .update(users)
@@ -350,12 +365,11 @@ export const usersRouter = createRouter({
         .where(asChecked(user, me))
         .returning();
       if (out[0] && want.teams) await writeTeams(db, user.id, want.teams);
+      if (out[0]) await syncSeats(db, user.id, seats);
       return out;
-    });
+    }));
     if (!updated) throw notAllowed();
     const now = await withAccess(updated);
-    // Each module given takes a free licence of it, each one taken frees it (one licence, one person).
-    await syncSeats(now.id, grantsOf(user), now.access.owner ? [] : grantsOf(now));
     const places = await placesOf(now.id);
     ctx.audit.set({ target: userTarget(now), before: accessOf(user, before), after: accessOf(now, places) });
     return row(now, places);

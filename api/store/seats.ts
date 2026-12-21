@@ -4,7 +4,7 @@
 import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { moduleLicences, moduleOffers, teamMembers, users } from "@db/schema";
 import { getDb } from "../queries/connection";
-import { can, grantsOf, storedGrants, type Account } from "../queries/accounts";
+import { can, grantsOf, storedGrants, type Account, type Tx } from "../queries/accounts";
 import { installedIds, validLicenses } from "../modules/registry";
 
 export type Payer = { kind: "user" | "team"; id: number | null };
@@ -108,12 +108,17 @@ async function grantedCount(moduleId: string, except: number) {
   return (await activeGrantees()).filter((r) => r.id !== except && r.grants.includes(moduleId)).length;
 }
 
-/** A free licence goes to a person, with nobody named as its payer (one already recorded keeps its own). */
-async function takeSeat(licenceId: string, product: string, holderUserId: number) {
-  await getDb()
+/**
+ * A free licence goes to a person, with nobody named as its payer (one already recorded keeps its
+ * own). False when somebody holds it by now: theirs, never moved.
+ */
+async function takeSeat(db: Pick<Tx, "insert">, licenceId: string, product: string, holderUserId: number): Promise<boolean> {
+  const taken = await db
     .insert(moduleLicences)
     .values({ licenceId, product, holderUserId, payerKind: "user", payerId: null, boughtBy: null })
-    .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId } });
+    .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId }, setWhere: isNull(moduleLicences.holderUserId) })
+    .returning({ id: moduleLicences.licenceId });
+  return taken.length > 0;
 }
 
 /**
@@ -131,19 +136,47 @@ export async function seatsFor(userId: number, before: readonly string[], after:
   return { ok: true };
 }
 
-/** After Settings › Users wrote the grants: the seats follow (taken for what was given, freed for what was taken). */
-export async function syncSeats(userId: number, before: readonly string[], after: readonly string[]) {
-  for (const moduleId of after.filter((m) => !before.includes(m))) {
-    const product = productOf(moduleId);
-    if (!product || (await holdsLicence(userId, product))) continue;
-    const free = (await ledgerOf(product)).find((l) => l.holderUserId === null);
-    if (!free) continue;
-    await takeSeat(free.id, product, userId);
+/** The module's last free licence went to someone else meanwhile: whoever gave it takes the change back. */
+export class NoFreeSeat extends Error {
+  readonly moduleId: string;
+  constructor(moduleId: string) {
+    super(`no free seat for ${moduleId}`);
+    this.moduleId = moduleId;
   }
-  for (const moduleId of before.filter((m) => !after.includes(m))) {
-    const product = productOf(moduleId);
-    if (!product) continue;
-    await getDb().update(moduleLicences).set({ holderUserId: null }).where(and(eq(moduleLicences.product, product), eq(moduleLicences.holderUserId, userId), isNotNull(moduleLicences.holderUserId)));
+}
+
+export type SeatChanges = { given: { moduleId: string; product: string; licences: string[] }[]; taken: string[] };
+
+/** What grants going from `before` to `after` ask of the seats: read before the transaction that writes them (syncSeats). */
+export async function seatChanges(before: readonly string[], after: readonly string[]): Promise<SeatChanges> {
+  const valid = await validLicenses();
+  return {
+    given: after.filter((m) => !before.includes(m)).flatMap((moduleId) => {
+      const product = productOf(moduleId);
+      return product ? [{ moduleId, product, licences: valid.filter((l) => l.product === product).map((l) => l.id) }] : [];
+    }),
+    taken: before.filter((m) => !after.includes(m)).flatMap((moduleId) => productOf(moduleId) ?? []),
+  };
+}
+
+/**
+ * With the grants Settings › Users writes, in their transaction: the seats follow (taken for what
+ * was given, freed for what was taken). NoFreeSeat when a module given has none left, so neither
+ * the grant nor anything else written with it stays.
+ */
+export async function syncSeats(tx: Tx, userId: number, changes: SeatChanges) {
+  for (const { moduleId, product, licences } of changes.given) {
+    const rows = await tx.select({ id: moduleLicences.licenceId, holder: moduleLicences.holderUserId }).from(moduleLicences).where(eq(moduleLicences.product, product));
+    if (rows.some((r) => r.holder === userId)) continue;
+    let seated = false;
+    for (const id of licences.filter((l) => !rows.some((r) => r.id === l && r.holder !== null))) {
+      seated = await takeSeat(tx, id, product, userId);
+      if (seated) break;
+    }
+    if (!seated) throw new NoFreeSeat(moduleId);
+  }
+  for (const product of changes.taken) {
+    await tx.update(moduleLicences).set({ holderUserId: null }).where(and(eq(moduleLicences.product, product), eq(moduleLicences.holderUserId, userId), isNotNull(moduleLicences.holderUserId)));
   }
 }
 
@@ -179,7 +212,7 @@ export async function backfillSeats() {
     const free = ledger.filter((l) => l.holderUserId === null).map((l) => l.id).filter((id) => ids.includes(id)).sort();
     const waiting = people.filter((p) => !holders.has(p.id) && p.grants.includes(moduleId)).map((p) => p.id).sort((a, b) => a - b);
     for (let i = 0; i < Math.min(free.length, waiting.length); i++) {
-      await takeSeat(free[i], product, waiting[i]);
+      await takeSeat(getDb(), free[i], product, waiting[i]);
     }
   }
 }
