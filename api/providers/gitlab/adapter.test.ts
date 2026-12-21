@@ -80,6 +80,25 @@ describe("gitlab: following a project", () => {
   });
 });
 
+describe("gitlab: paging while the list moves", () => {
+  it("delivers every open issue of a followed project when one is closed meanwhile", async () => {
+    const { b, sim } = simulated();
+    const added = Array.from({ length: 120 }, (_, n) => sim.add("acme/web", `Open ${n}`, { assignee: 78 }));
+    const [web] = await b.containers!(meta());
+    const inner = sim.fetch;
+    let requests = 0;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      // Between page 1 and page 2: the first issue is closed, it leaves state=opened and the rows behind shift.
+      if (/\/projects\/[^/]+\/issues$/.test(url.pathname) && ++requests === 2) sim.outside.close(added[0]);
+      return inner(input, init);
+    });
+    const got = new Set((await readPass((q) => b.containerFeed!(meta(), web, q), null)).items.map((i) => i.key));
+    expect(requests).toBeGreaterThan(1);
+    for (const i of added.slice(1)) expect(got.has(sim.keyOf(i))).toBe(true);
+  });
+});
+
 trackerConformance("gitlab (simulated, scoped label workflow)", async () => {
   const { conn, sim } = simulated({ options: WORKFLOW });
   sim.outside.label(sim.issues[0], "workflow::todo");

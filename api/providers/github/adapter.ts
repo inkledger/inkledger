@@ -405,17 +405,19 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
     const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
     const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
     const p = new URLSearchParams({ state: at.phase === "open" ? "open" : at.phase === "closed" ? "closed" : "all", sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(at.page) });
-    if (at.phase === "closed") p.set("since", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
-    if (at.phase === "changed" && since !== null) p.set("since", new Date(since).toISOString());
+    // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase.
+    if (at.after !== undefined) p.set("since", at.after);
+    else if (at.phase === "closed") p.set("since", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
+    else if (at.phase === "changed" && since !== null) p.set("since", new Date(since).toISOString());
     const { owner, repo } = parts(`${container.key}#1`);
     const r = await gh<GitHubIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${p.toString()}`);
     // Pull requests come in the same list; `since` is the last change, the exact cut the closing.
-    const items = (r?.data ?? [])
+    const items = unseenRows(at, r?.data ?? [], stampOf)
       .filter((i) => !i.pull_request)
       .map(toRemoteIssue)
       .filter((i) => i.container.remoteId === container.remoteId && (at.phase !== "closed" || keptOnFirstRead(i, at.at)));
     const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
-    if (r?.next) return next({ ...at, page: at.page + 1 });
+    if (r?.next) return next({ ...at, ...nextKeyset(at, r.data, stampOf) });
     if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
     return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
   },

@@ -638,4 +638,21 @@ describe("github: paging while the list moves", () => {
     expect(requests).toBeGreaterThan(1);
     for (const i of added) expect(got.has(`acme/web#${i.number}`)).toBe(true);
   });
+
+  it("delivers every open issue of a followed repository when one is closed meanwhile", async () => {
+    const { sim, conn } = simulated();
+    const added = Array.from({ length: 120 }, (_, n) => sim.add("acme/web", `Open ${n}`, { assignee: null }));
+    const inner = sim.fetch;
+    let requests = 0;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      // Between page 1 and page 2: the first issue is closed, it leaves state=open and the rows behind shift.
+      if (url.pathname === "/repos/acme/web/issues" && ++requests === 2) Object.assign(added[0], { state: "closed", updated_at: "2030-01-01T00:00:00Z" });
+      return inner(input, init);
+    });
+    const b = bindTracker(githubProvider, conn);
+    const got = new Set((await readPass((q) => b.containerFeed!(meta(), { remoteId: "acme/web", key: "acme/web" }, q), null)).items.map((i) => i.key));
+    expect(requests).toBeGreaterThan(1);
+    for (const i of added.slice(1)) expect(got.has(`acme/web#${i.number}`)).toBe(true);
+  });
 });

@@ -19,6 +19,7 @@ import { utcDayOf } from "../core/time";
 import { pathUnderSite, FAN_OUT } from "../core/http";
 import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
+import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
 import { assigneePage, assigneeToken } from "../core/people";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
@@ -160,7 +161,9 @@ type IssuePage = { page: number; at: number; after?: string; seen?: string[]; pe
 type TimelogPageAt = { after: string | null; from: string; to: string; username: string; at: number };
 
 /** Where a followed project's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
-type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
+type FeedAt = { phase: "open" | "closed" | "changed"; at: number } & Keyset;
+/** An issue's place in the list sorted by change (core/keyset.ts). */
+const stampOf = (i: GitLabIssue) => ({ id: String(i.id), stamp: i.updated_at });
 /** Where a person's walk is: the page of the user's projects, the project in it, the page of its issues. */
 type PeopleAt = { rp: number; ri: number; ip: number };
 /** Projects asked for at a time, and the most calls one page of someone's issues makes while looking for one that has some. */
@@ -618,13 +621,15 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
     const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
     const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
     const p = new URLSearchParams({ state: at.phase === "open" ? "opened" : at.phase === "closed" ? "closed" : "all", order_by: "updated_at", sort: "asc", per_page: "100", page: String(at.page) });
-    if (at.phase === "closed") p.set("updated_after", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
-    if (at.phase === "changed" && since !== null) p.set("updated_after", new Date(since).toISOString());
+    // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase (inclusive: its rows come back, skipped).
+    if (at.after !== undefined) p.set("updated_after", at.after);
+    else if (at.phase === "closed") p.set("updated_after", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
+    else if (at.phase === "changed" && since !== null) p.set("updated_after", new Date(since).toISOString());
     // The project by its id: the hint's path may be stale, the id never.
     const r = await gl<GitLabIssue[]>(c, `/projects/${encodeURIComponent(container.remoteId)}/issues?${p.toString()}`);
-    const items = (r?.data ?? []).map((i) => toRemoteIssue(shape, i)).filter((i) => at.phase !== "closed" || keptOnFirstRead(i, at.at));
+    const items = unseenRows(at, r?.data ?? [], stampOf).map((i) => toRemoteIssue(shape, i)).filter((i) => at.phase !== "closed" || keptOnFirstRead(i, at.at));
     const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
-    if (r?.next) return next({ ...at, page: at.page + 1 });
+    if (r?.next) return next({ ...at, ...nextKeyset(at, r.data, stampOf) });
     if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
     return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
   },
