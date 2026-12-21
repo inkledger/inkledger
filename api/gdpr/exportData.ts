@@ -43,18 +43,24 @@ function toCsv(rows: Record<string, unknown>[]): string {
 
 const json = (v: unknown) => JSON.stringify(v, null, 2) + "\n";
 
-/** The person's rows of one table (theirs by user_id, or by a parent row of theirs). */
+/**
+ * The person's rows of one table (theirs by user_id, or by a parent row of theirs), only the
+ * columns an export carries: an omitted one (file bytes) is never read.
+ */
 export async function rowsOf(name: string, userId: number): Promise<Record<string, unknown>[]> {
   const policy = USER_DATA[name];
   const table = tableOf(name);
   const db = getDb();
+  const exported = policy?.kind === "user" || policy?.kind === "child" ? policy.export : undefined;
+  const omit: readonly string[] = exported && !isSkipped(exported) ? (exported.omit ?? []) : [];
+  const fields = Object.fromEntries(Object.entries(getTableColumns(table)).filter(([, c]) => !omit.includes(c.name)));
   if (policy?.kind === "user") {
-    return db.select().from(table).where(eq(columnOf(table, "user_id").column, userId));
+    return db.select(fields).from(table).where(eq(columnOf(table, "user_id").column, userId));
   }
   if (policy?.kind === "child") {
     const parent = tableOf(policy.parent);
     const owned = db.select({ id: columnOf(parent, "id").column }).from(parent).where(eq(columnOf(parent, "user_id").column, userId));
-    return db.select().from(table).where(inArray(columnOf(table, policy.via).column, owned));
+    return db.select(fields).from(table).where(inArray(columnOf(table, policy.via).column, owned));
   }
   throw new Error(`gdpr: ${name} is not a person's table`);
 }
