@@ -98,7 +98,9 @@ export function WorkScheduleEditor() {
   const monday = startOfWeek(today);
 
   const [draft, setDraft] = useState<WorkSchedule | null>(null);
-  const [validFrom, setValidFrom] = useState(() => dayKey(today));
+  // Today until a date is picked: "today" moves on at midnight with the page left open.
+  const [pickedFrom, setValidFrom] = useState<string | null>(null);
+  const validFrom = pickedFrom ?? dayKey(today);
   // A past (or future) version opened from the history: read-only.
   const [viewing, setViewing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
