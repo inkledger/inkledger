@@ -52,8 +52,9 @@ describe("an SSH host", () => {
     expect(await assertSafeSshHost("github.com", { databaseUrl: db, resolve: dns })).toEqual(["140.82.121.4"]);
   });
 
-  it("refused: loopback, metadata, the server's neighbours, its database (by name or address), unresolved", async () => {
-    for (const h of ["127.0.0.1", "::1", "localhost", "db", "inkledger", "169.254.169.254", "meta.example.it", "db-host.internal", "sneaky.example.it", "nowhere.example.it", "0.0.0.0", "224.0.0.1"])
+  it("refused: loopback, metadata, the server's neighbours, its database (by name or address); a name that doesn't resolve said apart", async () => {
+    for (const h of ["127.0.0.1", "::1", "localhost", "db", "inkledger", "169.254.169.254", "meta.example.it", "db-host.internal", "sneaky.example.it", "0.0.0.0", "224.0.0.1"])
       expect(await problem(() => assertSafeSshHost(h, { databaseUrl: db, resolve: dns })), h).toBe("host");
+    expect(await problem(() => assertSafeSshHost("nowhere.example.it", { databaseUrl: db, resolve: dns }))).toBe("unresolved");
   });
 });

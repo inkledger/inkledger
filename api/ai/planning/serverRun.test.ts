@@ -255,6 +255,18 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
     }
   });
 
+  it("the git host's name not resolving for a moment: the run waits to be tried again", async () => {
+    const { drainPlanning } = await import("./worker");
+    const dns = await import("node:dns/promises");
+    vi.mocked(dns.lookup).mockImplementationOnce(() => Promise.reject(Object.assign(new Error("getaddrinfo EAI_AGAIN git.example.it"), { code: "EAI_AGAIN" })));
+    const { id } = await asked();
+    await drainPlanning({ now: () => Date.now() });
+    const run = await runRow(id);
+    expect(run).toMatchObject({ status: "queued", error_code: "unreachable" });
+    expect(run.next_attempt_at).not.toBeNull();
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+
   it("cancelled while the runner works: the runner is told to stop, the run counted as all it held", async () => {
     const { drainPlanning } = await import("./worker");
     let started: () => void = () => undefined;

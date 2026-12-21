@@ -155,7 +155,8 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     try {
       [ip] = await assertSafeSshHost(r.host, { databaseUrl: env.databaseUrl });
     } catch (e) {
-      if (e instanceof SshAddressError) return end("repoNotReady");
+      // A name that didn't resolve now may resolve on the next try; a refused host never will.
+      if (e instanceof SshAddressError && e.problem !== "unresolved") return end("repoNotReady");
       return c.retryOrFail(run, "unreachable", now());
     }
     const privateKey = await repoPrivateKey(r.id);

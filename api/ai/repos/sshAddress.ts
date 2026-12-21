@@ -8,7 +8,8 @@ import { isForbiddenAddress, isReservedHost } from "../../lib/security";
 
 export type SshAddress = { user: string; host: string; port: number; path: string; /** As stored and given to git */ url: string };
 
-export type SshAddressProblem = "format" | "host";
+/** format: not an ssh address; host: a host never reached; unresolved: its name didn't resolve now (may pass). */
+export type SshAddressProblem = "format" | "host" | "unresolved";
 
 export class SshAddressError extends Error {
   readonly problem: SshAddressProblem;
@@ -85,7 +86,7 @@ export async function assertSafeSshHost(
   try {
     addresses = isIP(h) ? [h] : await resolve(h);
   } catch {
-    throw new SshAddressError("host");
+    throw new SshAddressError("unresolved");
   }
   if (addresses.length === 0 || addresses.some((a) => isForbiddenAddress(a, "private"))) throw new SshAddressError("host");
   if (dbHost) {
