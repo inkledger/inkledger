@@ -10,8 +10,10 @@ on:
     # The dependency audit, weekly: advisories land without a code change.
     - cron: "17 5 * * 1"
 
+# The weekly schedule runs the advisory check alone (each other job starts with check or native, which
+# skip it), in a group of its own: it never cancels a push's run on main, nor a push it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 # Read-only by default; no job writes to the repository.
@@ -20,6 +22,7 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -115,6 +118,7 @@ jobs:
 
   native:
     # The desktop shell: format, lints and tests (macOS: no system WebKit packages to install).
+    if: github.event_name != 'schedule'
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:
