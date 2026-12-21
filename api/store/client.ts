@@ -98,17 +98,34 @@ const itemsOf = (raw: unknown): StoreItem[] | null => {
   return parsed.success ? parsed.data.items : null;
 };
 
+/** The store out of reach while a copy is held: that copy answers this long before the store is asked again. */
+const CATALOG_RETRY_MS = 60_000;
+let failedAt: number | null = null;
+/** The refresh under way: whoever asks meanwhile waits for it, never for one of their own. */
+let refreshing: Promise<StoreItem[]> | null = null;
+
 /** The catalog: fresh copy within the TTL, else the Worker; the last copy if it is unreachable. */
 export async function fetchCatalog(now = Date.now()): Promise<StoreItem[]> {
   cached ??= await getServerSetting<Cached | null>(CATALOG_KEY, null);
-  const fresh = cached && now - cached.at < CATALOG_TTL_MS ? itemsOf(cached.raw) : null;
-  if (fresh) return fresh;
+  const usable = cached !== null && (now - cached.at < CATALOG_TTL_MS || (failedAt !== null && now - failedAt < CATALOG_RETRY_MS));
+  const held = cached && usable ? itemsOf(cached.raw) : null;
+  if (held) return held;
+  if (refreshing) return refreshing;
+  const mine = refreshCatalog(now).finally(() => {
+    if (refreshing === mine) refreshing = null;
+  });
+  refreshing = mine;
+  return mine;
+}
+
+async function refreshCatalog(now: number): Promise<StoreItem[]> {
   try {
     // Expired but held: ask if it changed (If-None-Match), a 304 renews the copy without a body.
     const known = cached ? itemsOf(cached.raw) : null;
     const etag = known ? cached?.etag : undefined;
     const res = await call("/catalog", etag ? { headers: { "if-none-match": etag } } : undefined);
     if (res.status === 304 && known && cached) {
+      failedAt = null;
       cached = { ...cached, at: now };
       await setServerSetting(CATALOG_KEY, cached);
       return known;
@@ -116,20 +133,24 @@ export async function fetchCatalog(now = Date.now()): Promise<StoreItem[]> {
     const raw = await storeJson<unknown>(res);
     const items = itemsOf(raw);
     if (!items) throw new StoreError("unreachable", 0, "catalog");
+    failedAt = null;
     const tag = res.headers.get("etag");
     cached = { at: now, raw, ...(tag ? { etag: tag } : {}) };
     await setServerSetting(CATALOG_KEY, cached);
     return items;
   } catch (e) {
     const stale = cached && e instanceof StoreError && e.code !== "off" ? itemsOf(cached.raw) : null;
-    if (stale) return stale;
-    throw e;
+    if (!stale) throw e;
+    failedAt = now;
+    return stale;
   }
 }
 
 /** After the catalog may have changed (a checkout refused by mode), and for tests. */
 export async function forgetCatalog() {
   cached = null;
+  failedAt = null;
+  refreshing = null;
   await setServerSetting(CATALOG_KEY, null);
 }
 

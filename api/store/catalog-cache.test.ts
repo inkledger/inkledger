@@ -61,4 +61,36 @@ describe("the catalog copy kept between restarts", () => {
     expect(await fetchCatalog(5_000_100 + 13 * 3_600_000)).toHaveLength(1);
     expect(seen[1]).toEqual({ inm: null });
   });
+
+  it("the store out of reach: one attempt shared by every caller, then the copy at once for a while", async () => {
+    const { forgetCatalog, fetchCatalog, CATALOG_TTL_MS } = await import("./client");
+    const { setServerSetting } = await import("../lib/serverSettings");
+    await forgetCatalog();
+    await setServerSetting("store.catalog", { at: 0, raw: catalog });
+    let calls = 0;
+    let fail = () => {};
+    let asked = () => {};
+    const first = new Promise<void>((r) => (asked = r));
+    const gone = new Promise<never>((_, no) => (fail = () => no(new TypeError("timed out"))));
+    vi.stubGlobal("fetch", () => {
+      calls++;
+      asked();
+      return gone;
+    });
+    const t0 = CATALOG_TTL_MS + 1;
+    const waiting = Promise.all(Array.from({ length: 10 }, () => fetchCatalog(t0)));
+    await first;
+    fail();
+    expect((await waiting).map((items) => items.length)).toEqual(Array.from({ length: 10 }, () => 1));
+    expect(calls).toBe(1);
+    // A picture asked a moment later: no wait of its own.
+    expect(await fetchCatalog(t0 + 5000)).toHaveLength(1);
+    expect(calls).toBe(1);
+    // Later it asks again.
+    stub();
+    mode = "plain";
+    seen.length = 0;
+    expect(await fetchCatalog(t0 + 60_000)).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+  });
 });
