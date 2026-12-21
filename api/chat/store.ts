@@ -854,7 +854,10 @@ export async function unreadCount(userId: number): Promise<{ threads: number; me
 /** Messages with this text in the user's threads, newest first. */
 export async function search(userId: number, text: string): Promise<{ threadId: number; issueKey: string; message: ChatMessageView }[]> {
   const like = `%${escapeLike(text.trim())}%`;
-  const found = await getDb()
+  // The AI's words are found only by those who read them: left out before the limit for the others, so they never
+  // crowd out the rest (asked again without them only when some were found and the reader doesn't read them).
+  const find = (withAi: boolean) =>
+    getDb()
     .select({ message: chatMessages, issueKey: chatThreads.issueKey })
     .from(chatMessages)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMessages.threadId))
@@ -865,13 +868,13 @@ export async function search(userId: number, text: string): Promise<{ threadId: 
         isNull(chatMessages.deletedAt),
         sql`${chatMessages.body} ILIKE ${like} ESCAPE '\\'`,
         ne(chatMessages.body, ""),
+        ...(withAi ? [] : [ne(chatMessages.authorKind, "ai")]),
       ),
     )
     .orderBy(desc(chatMessages.id))
     .limit(CHAT_SEARCH_MAX);
-  // The AI's words are found only by those who read them (asked only when some were found).
-  const reader = found.some((r) => r.message.authorKind === "ai") ? await readsAi(userId) : false;
-  const rows = reader ? found : found.filter((r) => r.message.authorKind !== "ai");
+  const found = await find(true);
+  const rows = found.some((r) => r.message.authorKind === "ai") && !(await readsAi(userId)) ? await find(false) : found;
   const vs = await views(userId, rows.map((r) => r.message));
   return rows.map((r, i) => ({ threadId: r.message.threadId, issueKey: r.issueKey, message: vs[i] }));
 }

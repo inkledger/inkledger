@@ -411,6 +411,16 @@ describe("messages", () => {
     expect((await (await as(bob)).chat.threads({ filter: "all", q: "APP-4" })).threads.map((t) => t.id)).toEqual([thread]);
   });
 
+  it("words a member can't read (the AI's) never crowd out the ones they can", async () => {
+    const { CHAT_SEARCH_MAX } = await import("@contracts/chat");
+    await q("UPDATE users SET permissions = '[]' WHERE id = ?", bob);
+    await (await as(ann)).chat.send({ threadId: thread, body: "the ledger migration, by hand", clientNonce: nonce() });
+    for (let i = 0; i < CHAT_SEARCH_MAX; i++) {
+      await q("INSERT INTO chat_messages (thread_id, author_id, kind, body, author_kind, created_at) VALUES (?, NULL, 'text', ?, 'ai', ?)", thread, "ledger migration step " + i, Date.now());
+    }
+    expect((await (await as(bob)).chat.search({ q: "ledger migration" })).map((r) => r.message.body)).toEqual(["the ledger migration, by hand"]);
+  });
+
   it("refuses a flood", async () => {
     const c = await as(ann);
     const { SEND_PER_MINUTE } = await import("./limits");
