@@ -16,6 +16,16 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { surface } from "@/components/app/surface";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 type Source = { connectionId: number; containerId: number | null };
 type BoardMode = "lanes" | "category" | "custom";
@@ -129,6 +139,8 @@ export function BucketsSection() {
   const utils = trpc.useUtils();
   const { buckets, active } = useBuckets();
   const [editing, setEditing] = useState<Draft | null>(null);
+  // Its sources, query and board columns go with it, for good: asked first.
+  const [deleting, setDeleting] = useState<{ id: number; name: string } | null>(null);
   const remove = trpc.buckets.delete.useMutation({ onSuccess: () => void utils.invalidate(), onError: e => toastError(e) });
   const order = trpc.buckets.reorder.useMutation({ onSuccess: () => void utils.buckets.list.invalidate() });
   const reorder = (i: number, d: -1 | 1) => {
@@ -178,7 +190,7 @@ export function BucketsSection() {
                   <DropdownMenuItem disabled={i === buckets.length - 1} onSelect={() => reorder(i, 1)}>
                     {t("settings.buckets.moveDown")}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => remove.mutate({ id: b.id })}>{t("settings.buckets.delete")}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setDeleting({ id: b.id, name: b.name })}>{t("settings.buckets.delete")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </li>
@@ -194,6 +206,20 @@ export function BucketsSection() {
           {editing && <BucketForm draft={editing} onDone={() => setEditing(null)} />}
         </DialogContent>
       </Dialog>
+      <AlertDialog open={deleting !== null} onOpenChange={o => !o && setDeleting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.buckets.deleteTitle", { name: deleting?.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.buckets.deleteHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive disabled={remove.isPending} onClick={() => deleting && remove.mutate({ id: deleting.id })}>
+              {t("settings.buckets.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsGroup>
   );
 }

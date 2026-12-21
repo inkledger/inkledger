@@ -10,6 +10,16 @@ import { toastError } from "@/lib/errorText";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
 import { useSettingsSave } from "@/hooks/useSettingsForm";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 /**
  * Where the pinboard lives: the Board's panel, its page in the menu, the
@@ -42,7 +52,20 @@ function FollowedBoards() {
   const utils = trpc.useUtils();
   const boards = trpc.pinboard.boards.useQuery();
   const [picking, setPicking] = useState(false);
+  // A board goes with its notes, for good: asked first, and sent once however often it is pressed.
+  const [removing, setRemoving] = useState<{ id: number; name: string } | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
   const followed = (boards.data ?? []).filter(b => b.follow);
+  const deleteBoard = (board: { id: number; name: string }) => {
+    setDeletingId(board.id);
+    void utils.client.pinboard.deleteBoard
+      .mutate({ id: board.id })
+      .then(() => {
+        toast.success(t("views.board.pinboard.deleted", { name: board.name }));
+        return refresh();
+      }, toastError)
+      .finally(() => setDeletingId(null));
+  };
   const refresh = () => utils.pinboard.invalidate();
   return (
     <SettingsGroup
@@ -71,18 +94,28 @@ function FollowedBoards() {
               size="icon-sm"
               aria-label={t("settings.pinboard.followRemove", { name: b.name })}
               title={t("settings.pinboard.followRemove", { name: b.name })}
-              onClick={() =>
-                void utils.client.pinboard.deleteBoard.mutate({ id: b.id }).then(() => {
-                  toast.success(t("views.board.pinboard.deleted", { name: b.name }));
-                  return refresh();
-                }, toastError)
-              }
+              disabled={deletingId === b.id}
+              onClick={() => setRemoving({ id: b.id, name: b.name })}
             >
               <Trash2 className="h-4 w-4" />
             </Button>
           </SettingsRow>
         ))
       )}
+      <AlertDialog open={removing !== null} onOpenChange={o => !o && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("views.board.pinboard.deleteTitle", { name: removing?.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.pinboard.followRemoveHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("views.board.pinboard.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => removing && deleteBoard(removing)}>
+              {t("views.board.pinboard.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <FollowTagDialog
         open={picking}
         onClose={() => setPicking(false)}
