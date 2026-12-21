@@ -462,6 +462,19 @@ describe("members", () => {
     expect(pair.reused).toBe(false);
   });
 
+  it("leaving takes the thread's own lock, so two last members leaving together never leave it behind", async () => {
+    remote.set("APP-9", { remoteId: "10009", key: "APP-9", title: "Both leave", status: "Da fare", category: "todo" });
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-9", userIds: [bob] })).threadId;
+    const locks = await import("../queries/locks");
+    const spy = vi.spyOn(locks, "xactLock");
+    try {
+      await (await as(bob)).chat.leave({ threadId: thread });
+      expect(spy.mock.calls.map((c) => c[1])).toContain(`chat-leave:${thread}`);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("whoever leaves no longer reaches it; the last one out takes it away", async () => {
     remote.set("APP-6", { remoteId: "10006", key: "APP-6", title: "Leave", status: "Da fare", category: "todo" });
     const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-6", userIds: [bob] })).threadId;

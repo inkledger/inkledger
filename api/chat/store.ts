@@ -260,22 +260,24 @@ export async function addMembers(userId: number, threadId: number, userIds: numb
 export async function leave(userId: number, threadId: number, origin?: string): Promise<void> {
   const { thread } = await memberOf(userId, threadId);
   const before = await activeMemberIds(threadId);
-  // The last one out: the AI's turns for the thread end with it.
-  if (thread.aiSince && before.length <= 1) await (await import("./ai")).endTurns(threadId);
   const gone = await getDb().transaction(async (tx) => {
+    // One leave at a time per thread: two last members leaving together see each other go, and the last one takes it away.
+    await xactLock(tx, `chat-leave:${threadId}`);
     const now = new Date();
     await tx.update(chatMembers).set({ leftAt: now }).where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId)));
     const [left] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(chatMembers)
       .where(and(eq(chatMembers.threadId, threadId), isNull(chatMembers.leftAt)));
-    if (Number(left.n) === 0) {
-      await tx.delete(chatThreads).where(eq(chatThreads.id, threadId));
-      return true;
-    }
+    if (Number(left.n) === 0) return true;
     await systemLine(tx, threadId, userId, { kind: "left" }, now);
     return false;
   });
+  if (gone) {
+    // The last one out (decided under the lock): the AI's turns for the thread end, then the thread (and its files) goes.
+    if (thread.aiSince) await (await import("./ai")).endTurns(threadId);
+    await getDb().delete(chatThreads).where(eq(chatThreads.id, threadId));
+  }
   // The one who left is told too (their other tabs drop it); the rest see the line.
   await tell(threadId, gone ? "gone" : "members", userId, { origin, to: before });
   // The AI's code host left: the AI leaves with them (it works with their code and settings only).
