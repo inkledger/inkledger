@@ -361,6 +361,13 @@ describe("a stored or sent desk", () => {
     expect(desk.maximized).toBeNull();
   });
 
+  it("keeps a pane whose key is as long as the API accepts (owner/repo#n, up to 211 characters)", () => {
+    const long = `${"o".repeat(100)}/${"r".repeat(100)}#123456789`;
+    expect(long).toHaveLength(211);
+    const desk = normalizeDesk({ ...emptyDesk(), preset: "single", panes: [pane(long)] });
+    expect(keys(desk)).toEqual([long]);
+  });
+
   it("falls back to an empty desk when it can't be read, and fixes an arrangement that doesn't match", () => {
     expect(normalizeDesk("nope")).toEqual(emptyDesk());
     expect(normalizeDesk({ ...emptyDesk(), preset: "quad", panes: [pane("A"), pane("B")] }).preset).toBe("cols-2");

@@ -88,9 +88,12 @@ export type Tracks = { cols: number[]; rows: number[] };
 const even = (count: number) => Array.from({ length: count }, () => 1 / count);
 export const defaultTracks = (id: PresetId): Tracks => ({ cols: even(PRESETS[id].areas[0].length), rows: even(PRESETS[id].areas.length) });
 
+/** The longest issue key the API accepts: owner/repo#12 is at most 211 characters (100 + 100 + number), with headroom. */
+export const DESK_KEY_MAX = 220;
+
 export const deskPaneSchema = z.object({
   connectionId: z.number().int().positive(),
-  key: z.string().min(1).max(100),
+  key: z.string().min(1).max(DESK_KEY_MAX),
   remoteId: z.string().max(200).nullable(),
 });
 export type DeskPane = z.infer<typeof deskPaneSchema>;
