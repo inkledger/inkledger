@@ -65,9 +65,15 @@ pnpm dist --mac       # macOS only
 pnpm dist --android   # Android only (runs pnpm native:publish)
 ```
 
-A version tag matching `package.json` (`v1.2.3` for version `1.2.3`) also builds a macOS
-`.dmg` and a Windows NSIS `.exe` on their native GitHub runners. Once all checks and builds
-pass, CI attaches both installers and their SHA-256 checksums to the GitHub Release.
+A version tag matching `package.json` (`v1.2.3` for version `1.2.3`) also builds two macOS
+`.dmg`, one for Apple silicon and one for Intel, and a Windows NSIS `.exe` on their native GitHub
+runners. Once all checks and builds pass, CI attaches the installers and their SHA-256 checksums to
+the GitHub Release.
+
+**Which macOS download:** `inkledger_<version>_apple-silicon.dmg` for Macs with Apple silicon (M1
+and later), `inkledger_<version>_intel.dmg` for Intel Macs. Not sure? Apple menu › About This Mac:
+a Chip named Apple M… is Apple silicon, a Processor named Intel is Intel. The app then updates itself
+with the build for its Mac.
 
 - **Unsigned:** macOS asks to confirm the first launch (right click → Open), Windows may show
   SmartScreen, and the APK is signed with the debug key. Desktop signing/notarization is not
@@ -373,8 +379,16 @@ How the update is done:
   the run once the update is downloaded and verified, then installs and restarts. When the app can't
   read `/api/version` itself (a sign-in proxy in front of the server answers the app, which has no
   cookies, not the page), the gate offers the installer's link instead.
+- **Each Mac its own build** (after 0.3.4, which shipped one universal app): `latest.json` names
+  `darwin-aarch64` (`inkledger_<version>_apple-silicon.app.tar.gz`) and `darwin-x86_64`
+  (`inkledger_<version>_intel.app.tar.gz`). The updater asks for the architecture the running app was
+  built for, so an installed universal app moves to the build of the Mac it runs on (one forced
+  under Rosetta gets the Intel build). `native_info` says the app's `arch`: the gate's installer
+  links name that Mac's build; an app that doesn't say (up to 0.3.4) gets both, labelled Apple
+  silicon and Intel, with how to tell which Mac it is.
 - **Desktop 0.3.0** (no updater): the gate links the installer of the release
-  (`inkledger_<version>_universal.dmg`, `inkledger_<version>_x64-setup.exe`).
+  (`inkledger_<version>_apple-silicon.dmg` and `inkledger_<version>_intel.dmg`,
+  `inkledger_<version>_x64-setup.exe`).
 - **Android**: the gate links the release's APK (`inkledger_<version>_arm64.apk`). It is signed with
   the release key, which differs from the debug key the earlier APKs had: Android refuses it over
   them, so the gate says to uninstall the app, install the new one, and add the server again. On the
@@ -410,19 +424,25 @@ How the update is done:
   the APK against it. In CI (`CI` set) Gradle refuses to build without the keystore; a local build
   without `ANDROID_KEYSTORE_PATH` signs with the debug key.
 
-A tag's CI builds the universal macOS app and DMG, the Windows installer and the Android APK, and the
-release job (`scripts/updater-manifest.mjs`) renames them, writes `latest.json` from the `.sig`
-files (a missing one fails the release) and `SHA256SUMS`. The server's image, which says it is
+A tag's CI builds the macOS app and DMG twice, for Apple silicon on `macos-latest` and for Intel on
+`macos-15-intel` (each with `--target` and only its own architecture, which the job checks with
+`lipo`), the Windows installer and the Android APK. The release waits for all of them; its job
+(`scripts/updater-manifest.mjs`) tells the Mac builds apart by their artifact (`app-macos-arm`,
+`app-macos-intel`), renames everything, writes `latest.json` from the `.sig` files (a missing one
+fails the release) and `SHA256SUMS`. `scripts/check-release.mjs` checks that the desktop job still
+builds both Macs. The server's image, which says it is
 released, is published only after that release (`scripts/check-release.mjs` checks the jobs' order).
 
 **Testing the updater** without a tag (a local release simulator, debug builds only):
 
 1. `pnpm tauri signer generate -w /tmp/ikl-test.key` (a test key, never the real one).
-2. Build an older debug app with that public key and plain http allowed:
-   `pnpm tauri build --debug --config '{"plugins":{"updater":{"pubkey":"<test public key>","dangerousInsecureTransportProtocol":true}}}'`.
+2. Build an older debug app with that public key and plain http allowed, for this Mac's target
+   (`aarch64-apple-darwin`, or `x86_64-apple-darwin` on an Intel Mac):
+   `pnpm tauri build --debug --target aarch64-apple-darwin --config '{"plugins":{"updater":{"pubkey":"<test public key>","dangerousInsecureTransportProtocol":true}}}'`.
 3. Bump the version, build again with the same `--config` plus `"bundle":{"createUpdaterArtifacts":true}`
    and `TAURI_SIGNING_PRIVATE_KEY=/tmp/ikl-test.key`.
-4. `node scripts/updater-manifest.mjs src-tauri/target/debug/bundle /tmp/ikl-release/v<new> --version <new> --base-url http://127.0.0.1:8765/v<new>/ --partial`,
+4. `node scripts/updater-manifest.mjs src-tauri/target/aarch64-apple-darwin/debug/bundle /tmp/ikl-release/v<new> --version <new> --base-url http://127.0.0.1:8765/v<new>/ --partial`
+   (the target directory says which Mac the build is for: a plain `target/debug/bundle` is refused),
    then serve `/tmp/ikl-release` (`python3 -m http.server 8765 -d /tmp/ikl-release`).
 5. Start the older app with `INKLEDGER_UPDATER_BASE=http://127.0.0.1:8765` (read by debug builds
    only) against a dev server whose `package.json` says `<new>` and `INKLEDGER_RELEASED=1`

@@ -310,6 +310,9 @@ export const ui = {
     changeServer: "Change server",
     checkAgain: "Check again",
     downloadInstaller: "Download the installer",
+    downloadAppleSilicon: "Download for Apple silicon",
+    downloadIntel: "Download for Intel",
+    whichMac: "Not sure which Mac this is? Apple menu › About This Mac: a Chip named Apple M… is Apple silicon, a Processor named Intel is Intel.",
   },
   reconnect: {
     refused: "{provider} ({host}) no longer accepts the saved credentials: syncing and logging time wait for you to reconnect it.",

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareVersions, parseVersion } from "../contracts/version.ts";
+import { MAC_BUILDS } from "./updater-manifest.mjs";
 
 /** The placeholder tauri.conf.json carries until the updater key is made (docs/native.md "Release keys"). */
 export const PUBKEY_PLACEHOLDER = "REPLACE_BEFORE_TAG_WITH_THE_UPDATER_PUBLIC_KEY";
@@ -54,6 +55,29 @@ export function jobNeeds(workflow) {
   return needs;
 }
 
+/** One job's lines in a workflow file (from "  <job>:" to the next job), read without a YAML parser. */
+function jobText(workflow, job) {
+  const lines = workflow.split("\n");
+  const start = lines.findIndex(l => l === `  ${job}:` || l.startsWith(`  ${job}: `));
+  if (start === -1) return "";
+  const end = lines.findIndex((l, i) => i > start && /^ {2}\S/.test(l));
+  return lines.slice(start, end === -1 ? undefined : end).join("\n");
+}
+
+/**
+ * The desktop job builds each Mac apart (no universal app): a matrix entry per architecture, named
+ * as the artifact the release reads (scripts/updater-manifest.mjs MAC_BUILDS) and built for its target.
+ */
+export function desktopProblems(workflow) {
+  const desktop = jobText(workflow, "desktop");
+  // Each list item (a matrix entry, on one line or several, or a step) up to the next one.
+  const items = desktop.split(/\n\s*-\s/);
+  return Object.values(MAC_BUILDS)
+    .map(b => ({ name: b.artifact.replace(/^app-/, ""), target: b.target }))
+    .filter(({ name, target }) => !items.some(e => new RegExp(`^\\s*\\{?\\s*name:\\s*${name}\\s*(,|\\}|$)`, "m").test(e) && e.includes(`--target ${target}`)))
+    .map(({ name, target }) => `desktop must build ${name} (--target ${target})`);
+}
+
 /** What is wrong for releasing `tag` from the files under `root`; empty when nothing. */
 export function releaseProblems(root, tag) {
   const read = p => readFileSync(join(root, p), "utf8");
@@ -78,7 +102,8 @@ export function releaseProblems(root, tag) {
   const updater = JSON.parse(read("src-tauri/tauri.conf.json")).plugins?.updater;
   if (!updater?.pubkey || updater.pubkey === PUBKEY_PLACEHOLDER) problems.push("src-tauri/tauri.conf.json plugins.updater.pubkey is still the placeholder");
   else if (!isMinisignPubkey(updater.pubkey)) problems.push("src-tauri/tauri.conf.json plugins.updater.pubkey is not a minisign public key (pnpm tauri signer generate)");
-  problems.push(...orderProblems(jobNeeds(read(".github/workflows/ci.yml"))).map(p => `ci.yml: ${p}`));
+  const workflow = read(".github/workflows/ci.yml");
+  problems.push(...[...orderProblems(jobNeeds(workflow)), ...desktopProblems(workflow)].map(p => `ci.yml: ${p}`));
   if (updater?.requireSignedVersion !== true) problems.push("src-tauri/tauri.conf.json plugins.updater.requireSignedVersion must be true");
   return problems;
 }

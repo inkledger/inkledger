@@ -581,6 +581,9 @@ export const ui: Shape<(typeof en)["ui"]> = {
     changeServer: "Cambia server",
     checkAgain: "Controlla di nuovo",
     downloadInstaller: "Scarica l'installer",
+    downloadAppleSilicon: "Scarica per Apple silicon",
+    downloadIntel: "Scarica per Intel",
+    whichMac: "Non sai che Mac è? Menu Apple › Informazioni su questo Mac: un Chip Apple M… è Apple silicon, un Processore Intel è Intel.",
   },
   widget: {
     docTitle: "Timer e avvisi",

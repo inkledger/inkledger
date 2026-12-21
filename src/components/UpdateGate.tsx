@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { manageProfiles, openExternal } from "@/lib/native";
 import { useRecheckWhileBlocked, useUpdateGate, useUpdateRun, type UpdateGate as Gate, type UpdateWay } from "@/lib/updateGate";
-import type { VersionInfo } from "@contracts/version";
+import type { Download as Installer, VersionInfo } from "@contracts/version";
 import { t } from "@/i18n";
 
 type ShellGate = Extract<Gate, { kind: "blocked" | "behind" }>;
@@ -23,12 +23,36 @@ async function reloadPage(): Promise<void> {
   location.reload();
 }
 
+/** Installers for two Macs (an app that doesn't say which it runs on): the person picks theirs. */
+const forEachMac = (installers: Installer[]): boolean => installers.length > 1;
+
 /** How this shell gets the version: the sentence said beside the button. */
 function wayText(gate: ShellGate): string | null {
   const server = gate.info.version;
-  if (gate.way.kind === "link") return gate.way.android ? t("ui.update.android", { server }) : t("ui.update.bootstrap", { server });
+  if (gate.way.kind === "link") {
+    if (gate.way.android) return t("ui.update.android", { server });
+    return [t("ui.update.bootstrap", { server }), forEachMac(gate.way.downloads) ? t("ui.update.whichMac") : null].filter(Boolean).join(" ");
+  }
   if (gate.way.kind === "none") return gate.info.released ? t("ui.update.noWay", { server }) : null;
   return null;
+}
+
+/** One button per installer, named for its Mac when there are two; `plain` names a lone one. */
+function InstallerButtons({ installers, plain, hint, size, variant }: { installers: Installer[]; plain: string; hint?: boolean; size: "sm" | "default"; variant?: "outline" }) {
+  const several = forEachMac(installers);
+  return (
+    <>
+      <div className="flex flex-wrap justify-center gap-2">
+        {installers.map(d => (
+          <Button key={d.url} variant={variant} size={size} onClick={() => openExternal(d.url)}>
+            <Download aria-hidden />
+            {!several || d.mac === null ? plain : d.mac === "aarch64" ? t("ui.update.downloadAppleSilicon") : t("ui.update.downloadIntel")}
+          </Button>
+        ))}
+      </div>
+      {hint && several && <p className="text-body-sm text-muted-foreground">{t("ui.update.whichMac")}</p>}
+    </>
+  );
 }
 
 /** The update itself: the updater with its progress, or the installer's link; failures say why and retry. */
@@ -98,15 +122,12 @@ function UpdateAction({ way, info, compact }: { way: UpdateWay; info: VersionInf
         <div className="flex flex-col items-center gap-2">
           <ErrorState className="py-2" title={t("ui.update.failed", { error: run.message })} onRetry={start} />
           {/* The app couldn't check (a sign-in proxy answers it, not the page): the installer by hand. */}
-          {way.kind === "updater" && way.fallback && (
-            <Button variant="outline" size={size} onClick={() => openExternal(way.fallback ?? "")}>
-              <Download aria-hidden />
-              {t("ui.update.downloadInstaller")}
-            </Button>
-          )}
+          {way.kind === "updater" && way.fallback.length > 0 && <InstallerButtons installers={way.fallback} plain={t("ui.update.downloadInstaller")} hint size={size} variant="outline" />}
         </div>
       );
     default:
+      // A Mac that doesn't say which it is: a button per Mac build (the sentence beside says how to tell).
+      if (way.kind === "link" && forEachMac(way.downloads)) return <InstallerButtons installers={way.downloads} plain={t("ui.update.download")} size={size} />;
       return (
         <Button size={size} onClick={start}>
           {way.kind === "link" ? <Download aria-hidden /> : <RefreshCw aria-hidden />}

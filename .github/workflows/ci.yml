@@ -276,20 +276,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One universal app for Apple silicon and Intel (the updater serves it to both). Built on the
-          # Intel runner: hosted arm64 runners went unassigned for capacity on the v0.3.4 tag, and the
-          # universal build cross-compiles the other half either way.
+          # One app per Mac, each built on a runner of its own architecture: the release waits for both,
+          # and latest.json serves each Mac its own (darwin-aarch64, darwin-x86_64). The names are the
+          # artifacts scripts/updater-manifest.mjs reads (MAC_BUILDS; scripts/check-release.mjs checks them).
           - {
-              name: macos,
+              name: macos-arm,
+              os: macos-latest,
+              target: aarch64-apple-darwin,
+              args: "--target aarch64-apple-darwin --bundles app,dmg",
+              artifacts: "src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
+            }
+          - {
+              name: macos-intel,
               os: macos-15-intel,
-              targets: "aarch64-apple-darwin,x86_64-apple-darwin",
-              args: "--target universal-apple-darwin --bundles app,dmg",
-              artifacts: "src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
+              target: x86_64-apple-darwin,
+              args: "--target x86_64-apple-darwin --bundles app,dmg",
+              artifacts: "src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
             }
           - {
               name: windows,
               os: windows-latest,
-              targets: "",
+              target: "",
               args: "--bundles nsis",
               artifacts: "src-tauri/target/release/bundle/nsis/*-setup.exe\nsrc-tauri/target/release/bundle/nsis/*-setup.exe.sig",
             }
@@ -302,7 +309,7 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          targets: ${{ matrix.targets }}
+          targets: ${{ matrix.target }}
       - run: pnpm install --frozen-lockfile
       - name: Build desktop installer and its signed update
         env:
@@ -353,15 +360,22 @@ jobs:
           fi
           # Updater artifacts only here: a local build has no signing key (tauri.conf.json leaves them off).
           pnpm tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
-      - name: Check the macOS app's signature
+      - name: Check the macOS app's signature and architecture
         # As pnpm dist --mac: the release identity, never ad-hoc, the app's identifier, a strict verify.
         # The identity's name is a secret (masked in the log): its SHA-1 is printed to compare with the Mac's.
-        if: matrix.name == 'macos'
+        # The binary holds only its Mac's architecture: the updater serves it to that Mac alone.
+        if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          TARGET: ${{ matrix.target }}
         run: |
-          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/inkledger.app
-          dmg=$(ls src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          app="$bundle/macos/inkledger.app"
+          dmg=$(ls "$bundle"/dmg/*.dmg)
+          want_arch=${TARGET%%-*}
+          test "$want_arch" != aarch64 || want_arch=arm64
+          archs=$(lipo -archs "$app/Contents/MacOS/inkledger")
+          test "$archs" = "$want_arch" || { echo "The app's binary is for $archs, expected only $want_arch"; exit 1; }
           want_id=$(node -p 'require("./src-tauri/tauri.conf.json").identifier')
           info=$(codesign -dv --verbose=2 "$app" 2>&1)
           echo "$info"

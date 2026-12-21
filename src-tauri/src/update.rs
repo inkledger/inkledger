@@ -239,7 +239,7 @@ mod tests {
     use std::sync::Mutex;
 
     const BASE: &str = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/";
-    const MAC: &str = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_universal.app.tar.gz";
+    const MAC: &str = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_apple-silicon.app.tar.gz";
 
     #[test]
     fn only_plain_versions_are_read() {
@@ -301,12 +301,12 @@ mod tests {
     #[test]
     fn files_outside_the_release_are_refused() {
         for url in [
-            "https://github.com/inkledger/inkledger/releases/download/v0.3.0/inkledger_0.3.0_universal.app.tar.gz",
+            "https://github.com/inkledger/inkledger/releases/download/v0.3.0/inkledger_0.3.0_apple-silicon.app.tar.gz",
             "https://github.com/inkledger/inkledger/releases/download/v0.3.2/../v0.3.0/x.tar.gz",
             "https://github.com/inkledger/inkledger/releases/download/v0.3.2/%2E%2E/v0.3.0/x.tar.gz",
             "https://github.com/inkledger/inkledger/releases/download/v0.3.2/sub/x.tar.gz",
             "https://github.com/inkledger/inkledger/releases/download/v0.3.2/",
-            "https://github.com/someone/else/releases/download/v0.3.2/inkledger_0.3.2_universal.app.tar.gz",
+            "https://github.com/someone/else/releases/download/v0.3.2/inkledger_0.3.2_apple-silicon.app.tar.gz",
             "https://evil.example/inkledger/inkledger/releases/download/v0.3.2/x.tar.gz",
             "http://github.com/inkledger/inkledger/releases/download/v0.3.2/x.tar.gz",
         ] {

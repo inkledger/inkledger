@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { APP_BUILD_META } from "@contracts/appBuild";
-import { bootstrapUrl, clientVerdict, isVersionInfo, type ClientShell, type VersionInfo } from "@contracts/version";
+import { bootstrapDownloads, clientVerdict, isVersionInfo, type ClientShell, type Download, type VersionInfo } from "@contracts/version";
 import { createStore } from "@/lib/store";
 import { deviceSetting } from "@/lib/storage";
 import { errorText } from "@/lib/errorText";
@@ -40,12 +40,15 @@ export const serverHello = createStore<{ version: string | null; build: string |
 /** How a shell gets the server's version. */
 export type UpdateWay =
   /**
-   * The app updates itself (UPDATE_SINCE and later, desktop). `fallback`: the installer's link, offered
+   * The app updates itself (UPDATE_SINCE and later, desktop). `fallback`: the installer's links, offered
    * when the app can't check (a sign-in proxy in front of the server answers the app, not the page).
    */
-  | { kind: "updater"; fallback: string | null }
-  /** The installer of the release, downloaded by hand: an app too old for the updater, Android. */
-  | { kind: "link"; url: string; android: boolean }
+  | { kind: "updater"; fallback: Download[] }
+  /**
+   * The installer of the release, downloaded by hand: an app too old for the updater, Android. A Mac
+   * that doesn't say its architecture gets one link per Mac build (contracts/version.ts bootstrapDownloads).
+   */
+  | { kind: "link"; downloads: Download[]; android: boolean }
   /** No way from here (Linux, iOS, a server without a release). */
   | { kind: "none" };
 
@@ -62,18 +65,18 @@ export function shellOf(native: Pick<NativeInfo, "platform" | "version"> | null 
   return native.platform === "ios" ? null : { platform: "desktop", version: native.version };
 }
 
-export function wayOf(native: Pick<NativeInfo, "platform" | "version">, info: VersionInfo): UpdateWay {
+export function wayOf(native: Pick<NativeInfo, "platform" | "version" | "arch">, info: VersionInfo): UpdateWay {
   if (!info.released) return { kind: "none" };
-  const url = bootstrapUrl(native.platform, info.version);
-  if ((native.platform === "macos" || native.platform === "windows") && versionAtLeast(native.version, UPDATE_SINCE)) return { kind: "updater", fallback: url };
-  return url ? { kind: "link", url, android: native.platform === "android" } : { kind: "none" };
+  const downloads = bootstrapDownloads(native.platform, info.version, native.arch);
+  if ((native.platform === "macos" || native.platform === "windows") && versionAtLeast(native.version, UPDATE_SINCE)) return { kind: "updater", fallback: downloads };
+  return downloads.length > 0 ? { kind: "link", downloads, android: native.platform === "android" } : { kind: "none" };
 }
 
 /**
  * Every bar or block that applies, the one that matters most first: a block alone (nothing else is
  * drawn), else the update offered, then a page build to reload, then a server behind its app.
  */
-export function gatesOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version"> | null | undefined, build: string | null): UpdateGate[] {
+export function gatesOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version" | "arch"> | null | undefined, build: string | null): UpdateGate[] {
   if (!info) return [];
   const shell = shellOf(native);
   const verdict = shell ? clientVerdict(shell, info) : "ok";
@@ -90,7 +93,7 @@ export function gatesOf(info: VersionInfo | null, native: Pick<NativeInfo, "plat
   return gates;
 }
 
-export function gateOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version"> | null | undefined, build: string | null): UpdateGate {
+export function gateOf(info: VersionInfo | null, native: Pick<NativeInfo, "platform" | "version" | "arch"> | null | undefined, build: string | null): UpdateGate {
   return gatesOf(info, native, build)[0] ?? { kind: "none" };
 }
 
@@ -215,7 +218,8 @@ export function useUpdateRun(way: UpdateWay): { run: UpdateRun; start: () => voi
   }, []);
   const start = useCallback(() => {
     if (way.kind === "link") {
-      openExternal(way.url);
+      // Several installers (a Mac that doesn't say which it is): each has its own button instead.
+      if (way.downloads.length === 1) openExternal(way.downloads[0].url);
       return;
     }
     if (way.kind !== "updater") return;

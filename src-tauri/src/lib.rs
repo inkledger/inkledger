@@ -702,6 +702,9 @@ struct NativeInfo {
     version: String,
     /// "macos", "windows", "linux", "ios", "android".
     platform: &'static str,
+    /// The architecture this binary runs as ("aarch64", "x86_64"): which Mac build a download link
+    /// names (contracts/version.ts bootstrapDownloads), as the updater picks darwin-<arch>.
+    arch: &'static str,
     desktop: bool,
     autostart: Option<bool>,
     shortcuts: Vec<ShortcutInfo>,
@@ -718,6 +721,7 @@ fn native_info(app: AppHandle) -> NativeInfo {
         NativeInfo {
             version: app.package_info().version.to_string(),
             platform: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
             desktop: true,
             autostart: app.autolaunch().is_enabled().ok(),
             shortcuts: shortcuts::ALL
@@ -730,6 +734,7 @@ fn native_info(app: AppHandle) -> NativeInfo {
     NativeInfo {
         version: app.package_info().version.to_string(),
         platform: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
         desktop: false,
         autostart: None,
         shortcuts: vec![],

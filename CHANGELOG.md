@@ -4,6 +4,11 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+### Changed
+- macOS: the app now comes as two downloads, one for Apple silicon Macs and one for Intel Macs, instead of
+  one app for both. Each Mac updates itself to its own build; where the app offers the installer and can't
+  tell which Mac it runs on, it shows both, with how to check yours.
+
 ### Fixed
 - Timers: a stopped timer that ran beside another one can be logged for part of its time again. Its
   Log time dialog now has the Duration and End time choice and an editable start. The interval you set

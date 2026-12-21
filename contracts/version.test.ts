@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bootstrapUrl, clientVerdict, compareVersions, isVersionInfo, parseVersion, releaseAssets, releaseDownloadBase, type VersionInfo } from "./version";
+import { bootstrapDownloads, clientVerdict, compareVersions, isVersionInfo, parseVersion, releaseAssets, releaseDownloadBase, type VersionInfo } from "./version";
 
 const info = (o: Partial<VersionInfo> = {}): VersionInfo => ({
   version: "0.3.1",
@@ -50,11 +50,29 @@ describe("clientVerdict", () => {
 describe("release files", () => {
   it("bootstrap links point at the release's own files", () => {
     const a = releaseAssets("0.3.1");
-    expect(bootstrapUrl("macos", "0.3.1")).toBe(releaseDownloadBase("0.3.1") + a.macDmg);
-    expect(bootstrapUrl("windows", "0.3.1")).toBe(releaseDownloadBase("0.3.1") + a.windowsSetup);
-    expect(bootstrapUrl("android", "0.3.1")).toBe(releaseDownloadBase("0.3.1") + a.android);
-    expect(bootstrapUrl("linux", "0.3.1")).toBeNull();
+    const base = releaseDownloadBase("0.3.1");
+    expect(bootstrapDownloads("windows", "0.3.1")).toEqual([{ url: base + a.windowsSetup, mac: null }]);
+    expect(bootstrapDownloads("android", "0.3.1")).toEqual([{ url: base + a.android, mac: null }]);
+    expect(bootstrapDownloads("linux", "0.3.1")).toEqual([]);
     expect(releaseDownloadBase("0.3.1")).toBe("https://github.com/inkledger/inkledger/releases/download/v0.3.1/");
+  });
+
+  it("a Mac gets the build of its own architecture, both when it doesn't say", () => {
+    const a = releaseAssets("0.3.5");
+    const base = releaseDownloadBase("0.3.5");
+    // The names say which Mac they are for on the release page too.
+    expect([a.macArmDmg, a.macIntelDmg, a.macArmUpdate, a.macIntelUpdate]).toEqual([
+      "inkledger_0.3.5_apple-silicon.dmg",
+      "inkledger_0.3.5_intel.dmg",
+      "inkledger_0.3.5_apple-silicon.app.tar.gz",
+      "inkledger_0.3.5_intel.app.tar.gz",
+    ]);
+    const arm = { url: base + a.macArmDmg, mac: "aarch64" };
+    const intel = { url: base + a.macIntelDmg, mac: "x86_64" };
+    expect(bootstrapDownloads("macos", "0.3.5", "aarch64")).toEqual([arm]);
+    expect(bootstrapDownloads("macos", "0.3.5", "x86_64")).toEqual([intel]);
+    // An app from before it said its architecture (or one this page can't read): both, Apple silicon first.
+    for (const unknown of [undefined, null, "", "arm", "powerpc"]) expect(bootstrapDownloads("macos", "0.3.5", unknown), String(unknown)).toEqual([arm, intel]);
   });
 
   it("only a well-formed answer is trusted", () => {

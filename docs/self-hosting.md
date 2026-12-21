@@ -22,7 +22,7 @@ Releases and deployment run **only on version tags**, never on a push or merge t
 A successful tag run publishes:
 
 - `ghcr.io/inkledger/inkledger:vX.Y.Z` and `latest`, for both `linux/amd64` and `linux/arm64`;
-- a GitHub Release containing the macOS `.dmg`, Windows NSIS `.exe` and SHA-256 checksums;
+- a GitHub Release containing the macOS `.dmg` for Apple silicon and for Intel, the Windows NSIS `.exe` and SHA-256 checksums;
 - the local production update, using the published image digest after every check and artifact build passes.
 
 No Docker Hub account is needed. After the first publication, make the GHCR package public in its GitHub package settings for anonymous downloads. While it is private, add a GitHub PAT with only `read:packages` as the `GHCR_READ_TOKEN` Actions secret so the deployment runner can pull it.

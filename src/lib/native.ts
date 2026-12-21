@@ -173,6 +173,8 @@ export async function showNativeWindow(path?: string): Promise<void> {
 export type NativeInfo = {
   version: string;
   platform: "macos" | "windows" | "linux" | "ios" | "android";
+  /** The architecture the app runs as ("aarch64", "x86_64"); missing from apps up to 0.3.4. */
+  arch?: string;
   desktop: boolean;
   autostart: boolean | null;
   shortcuts: { keys: string; label: string; ok: boolean }[];
