@@ -127,6 +127,16 @@ describe("azure: reading the user's items", () => {
     expect(rest.pages).toBe(2);
   });
 
+  it("a page of a long pass asks for the ids it reads, not for the whole window again", async () => {
+    const { b, sim } = simulated();
+    for (let n = 0; n < 350; n++) sim.add("Web", `Bulk ${n}`);
+    const all = await readPass((q) => b.listChanged(meta(), q), null);
+    expect(new Set(all.items.map((i) => i.remoteId)).size).toBe(353);
+    const tops = sim.calls.filter((c) => c.includes("/wiql")).map((c) => Number(/[?&](?:\$|%24)top=(\d+)/.exec(c)?.[1]));
+    expect(tops).toHaveLength(all.pages);
+    expect(Math.max(...tops)).toBeLessThanOrEqual(201);
+  });
+
   it("continues a long pass without a gap when an item already read changes meanwhile", async () => {
     const { b, sim } = simulated();
     for (let n = 0; n < 150; n++) sim.add("Web", `Bulk ${n}`);
