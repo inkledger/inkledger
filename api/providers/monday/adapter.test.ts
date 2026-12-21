@@ -186,6 +186,22 @@ describe("monday, items", () => {
     expect(sim.calls.filter((c) => c.operationName === "Boards")).toHaveLength(1);
   });
 
+  it("a deletion behind thousands of later log rows is still reported, the log read on over several pages", async () => {
+    const { b, sim, ops, csv } = simulated();
+    const gone = sim.add(ops.id, "To delete");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    sim.advance(10 * 60_000);
+    vi.setSystemTime(sim.now() + 1000);
+    const first = await pass(b);
+    sim.advance(10 * 60_000);
+    const away = sim.item(csv.id);
+    sim.outside.moveToBoard(away.id, ops.id);
+    sim.outside.delete(gone.id);
+    for (let n = 0; n < 2100; n++) sim.outside.rename(away.id, `Name ${n}`);
+    vi.setSystemTime(sim.now() + 1000);
+    expect((await pass(b, first.checkpoint)).gone).toEqual([{ remoteId: gone.id, reason: "deleted" }]);
+  });
+
   it("reports deleted and archived items as deleted when they left a board; a first read says nothing; by id a deleted one is none and an archived one is readable", async () => {
     const { b, sim, ops } = simulated();
     const gone = sim.add(ops.id, "To delete");
