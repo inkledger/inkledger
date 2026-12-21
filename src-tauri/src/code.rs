@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -554,37 +555,107 @@ fn git_show_args(commit: &str, path: Option<&str>) -> Result<Vec<String>, String
     Ok(args)
 }
 
+/// What a command printed, and how it ended (None: stopped, at the time or the size allowed).
+pub(crate) struct Ran {
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    pub status: Option<std::process::ExitStatus>,
+}
+
+/// A pipe read on a thread of its own: what came so far, and a channel that closes at its end.
+struct Reading {
+    got: Arc<Mutex<Vec<u8>>>,
+    end: Receiver<()>,
+}
+
+impl Reading {
+    /// Keeps `max` bytes and one more (the sign that there was more); then it stops reading, or goes on
+    /// without keeping (`drain`: the program must never wait on a full pipe).
+    fn of(mut pipe: impl Read + Send + 'static, max: usize, drain: bool) -> Reading {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let (tx, end) = channel();
+        let kept = got.clone();
+        std::thread::spawn(move || {
+            let _open = tx;
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match pipe.read(&mut chunk) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                let Ok(mut kept) = kept.lock() else { return };
+                let room = (max + 1).saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+                if !drain && kept.len() > max {
+                    return;
+                }
+            }
+        });
+        Reading { got, end }
+    }
+
+    /// Whether it ended within `limit`.
+    fn ended(&self, limit: Duration) -> bool {
+        self.end.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+    }
+
+    fn take(self) -> Vec<u8> {
+        self.got.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
+    }
+}
+
+/// Runs a command to its end, at most for `limit` and until it printed more than `max` bytes (then
+/// it is stopped, and what it said so far is kept). Its errors are read beside its output.
+pub(crate) fn bounded_output(mut cmd: Command, limit: Duration, max: usize) -> std::io::Result<Ran> {
+    let until = Instant::now() + limit;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let out = child.stdout.take().map(|p| Reading::of(p, max, false));
+    let err = child.stderr.take().map(|p| Reading::of(p, max, true));
+    let mut status = None;
+    if out.as_ref().is_some_and(|o| o.ended(limit) && o.got.lock().is_ok_and(|g| g.len() <= max)) {
+        // Its output closed: it is about to end.
+        loop {
+            status = child.try_wait().ok().flatten();
+            if status.is_some() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // Not waited for long: a program it left behind may hold the pipes open.
+    let rest = |r: Option<Reading>| {
+        r.map_or_else(Vec::new, |r| {
+            r.ended(Duration::from_secs(1));
+            r.take()
+        })
+    };
+    Ok(Ran { out: rest(out), err: rest(err), status })
+}
+
 /// Runs git in `root`; its output up to GIT_OUTPUT_BYTES (and whether there was more),
 /// stopped after GIT_TIMEOUT.
 fn run_git(root: &Path, args: &[String]) -> Result<(String, bool), String> {
     if !git_available() {
         return Err(tr("code.no_git").into());
     }
-    let mut child = git_command(Some(root)).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(fault)?;
-    let mut stdout = child.stdout.take().ok_or_else(|| fault("no output"))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let read = (&mut stdout).take(GIT_OUTPUT_BYTES as u64 + 1).read_to_end(&mut buf);
-        let _ = tx.send(read.map(|_| buf));
-    });
-    let out = rx.recv_timeout(GIT_TIMEOUT);
-    let _ = child.kill();
-    let status = child.wait().map_err(fault)?;
-    let mut buf = match out {
-        Ok(Ok(buf)) => buf,
-        _ => return Err(tr("code.git_slow").into()),
-    };
-    let more = buf.len() > GIT_OUTPUT_BYTES;
-    if !more && !status.success() {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
+    let mut cmd = git_command(Some(root));
+    cmd.args(args);
+    let mut ran = bounded_output(cmd, GIT_TIMEOUT, GIT_OUTPUT_BYTES).map_err(fault)?;
+    let more = ran.out.len() > GIT_OUTPUT_BYTES;
+    if !more {
+        let status = ran.status.ok_or_else(|| tr("code.git_slow").to_string())?;
+        if !status.success() {
+            let err = String::from_utf8_lossy(&ran.err);
+            return Err(trf("code.git_failed", &[("err", err.lines().next().unwrap_or("").trim())]));
         }
-        return Err(trf("code.git_failed", &[("err", err.lines().next().unwrap_or("").trim())]));
     }
-    buf.truncate(GIT_OUTPUT_BYTES);
-    Ok((String::from_utf8_lossy(&buf).into_owned(), more))
+    ran.out.truncate(GIT_OUTPUT_BYTES);
+    Ok((String::from_utf8_lossy(&ran.out).into_owned(), more))
 }
 
 /// A git command's whole output in this repository, or None (no git, not a repository, an error).
@@ -1201,6 +1272,28 @@ mod tests {
         let log = git_log(&t.0, None, None, 5).unwrap();
         let _ = git_show(&t.0, &log.commits[0].hash[..10], None);
         assert!(!marker.exists(), "a lazy fetch ran the remote's program");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_read_whole_and_never_waited_for_past_its_limits() {
+        let sh = |script: &str, limit: Duration, max: usize| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]).stdin(Stdio::null());
+            bounded_output(cmd, limit, max).unwrap()
+        };
+        let long = Duration::from_secs(20);
+        // More errors than a pipe holds don't block what it prints.
+        let ran = sh("head -c 300000 /dev/zero >&2; printf ok; exit 3", long, 1000);
+        assert_eq!((ran.out.as_slice(), ran.status.and_then(|s| s.code())), (&b"ok"[..], Some(3)));
+        assert_eq!(ran.err.len(), 1001, "the start of the errors, with the sign of more");
+        // Stopped at the time allowed: what it said until then stays.
+        let ran = sh("echo on its way >&2; echo first; exec tail -f /dev/null", Duration::from_secs(1), 1000);
+        assert!(ran.status.is_none());
+        assert_eq!((ran.out.as_slice(), ran.err.as_slice()), (&b"first\n"[..], &b"on its way\n"[..]));
+        // Stopped at the size allowed.
+        let ran = sh("exec cat /dev/zero", long, 1000);
+        assert!(ran.status.is_none() && ran.out.len() == 1001);
     }
 
     #[test]

@@ -135,31 +135,18 @@ fn missing_flags(help: &str) -> Vec<String> {
 fn probe(path: &Path) -> Program {
     let ask = |arg: &str| -> String {
         let mut cmd = Command::new(path);
-        cmd.arg(arg).stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.arg(arg).stdin(Stdio::null());
         clean_env(&mut cmd, path);
         no_window(&mut cmd);
-        run_bounded(cmd, Duration::from_secs(20)).unwrap_or_default()
+        code::bounded_output(cmd, Duration::from_secs(20), 1024 * 1024)
+            .ok()
+            .filter(|ran| ran.status.is_some_and(|s| s.success()))
+            .map(|ran| String::from_utf8_lossy(&ran.out).into_owned())
+            .unwrap_or_default()
     };
     let version = parse_version(&ask("--version"));
     let missing = if version.is_some() { missing_flags(&ask("--help")) } else { vec!["--version".into()] };
     Program { path: path.to_string_lossy().into_owned(), version, missing }
-}
-
-/// A short command's output, or None if it fails or takes longer than `limit`.
-fn run_bounded(mut cmd: Command, limit: Duration) -> Option<String> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut out).take(1024 * 1024).read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    let got = rx.recv_timeout(limit).ok();
-    let _ = child.kill();
-    let status = child.wait().ok()?;
-    status.success().then_some(())?;
-    got.map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 #[cfg(windows)]
