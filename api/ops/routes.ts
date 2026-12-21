@@ -17,7 +17,9 @@ import { appRouter } from "../router";
 import { observeHttp, renderMetrics, setGauges } from "./metrics";
 import { readiness } from "./ready";
 import { opsConfig } from "./config";
-import { addressOf, bearerKey, limiters, limitRoute } from "./rateLimits";
+import { agentKeyUser } from "../agent/keys";
+import { tokenProvider } from "../scim/routes";
+import { addressOf, limiters, limitRoute, openBearerKey } from "./rateLimits";
 import { startTracing, traceRequest } from "./otel";
 import { certificateCheck } from "./alerts";
 
@@ -89,8 +91,8 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
 
   // Single sign-on and SCIM: limited before they exist, so they never come unlimited.
   app.use("/api/sso/*", limitRoute(() => limiters().sso, addressOf));
-  app.use("/scim/*", limitRoute(() => limiters().scim, (c) => bearerKey(c) ?? addressOf(c)));
-  app.use("/api/agent/*", limitRoute(() => limiters().agent, (c) => bearerKey(c) ?? addressOf(c)));
+  app.use("/scim/*", limitRoute(() => limiters().scim, openBearerKey(tokenProvider)));
+  app.use("/api/agent/*", limitRoute(() => limiters().agent, openBearerKey(agentKeyUser)));
 
   setGauges({
     pool: poolStats,

@@ -130,6 +130,30 @@ describe("routes", { timeout: 60_000 }, () => {
     expect(text).not.toContain("secret-token-123");
   });
 
+  it("SCIM and the agent API count a request by its token only when the token opens, by its address otherwise", async () => {
+    const { makeLimiters } = await import("./rateLimits");
+    const { q } = await import("../queries/connection");
+    const { newAgentKey, agentKeyHash } = await import("../agent/keys");
+    const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
+    const kept = g.__iklLimiters;
+    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentWrite: 100, export: 100 });
+    const ask = async (path: string, token: string, remoteAddress: string) => (await app.request(path, { headers: { authorization: `Bearer ${token}` } }, { incoming: { socket: { remoteAddress } } })).status;
+    try {
+      for (const [path, address] of [["/api/agent/v1/none", "198.51.100.21"], ["/scim/v2/none", "198.51.100.22"]]) {
+        const asked = [];
+        for (const token of ["unknown-token-number-1", "unknown-token-number-2", "unknown-token-number-3"]) asked.push(await ask(path, token, address));
+        expect(asked, path).toEqual([404, 404, 429]);
+      }
+      // A key that opens has its own count, whatever its address already used.
+      const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('limits', 'L', 1) RETURNING id");
+      const key = newAgentKey();
+      await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'l', 1)", id, agentKeyHash(key));
+      expect([await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.23")]).toEqual([404, 404, 429]);
+    } finally {
+      g.__iklLimiters = kept;
+    }
+  });
+
   it("tRPC calls are labelled by procedure only when the server has it", async () => {
     const { routeLabel } = await import("./routes");
     const known = new Set(["timers.list"]);
