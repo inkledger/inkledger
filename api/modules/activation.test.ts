@@ -287,6 +287,24 @@ describe("module licences active per server (WP-19)", () => {
     expect((await a.activationStates(one)).get("E-1")?.state).toBe("active");
   });
 
+  it("a licence activated while its state was being read is active at the next look", async () => {
+    const L8 = { id: "L-8", product: "inkledger.hello", text: "L-8:inkledger.hello" };
+    const settings = await import("../lib/serverSettings");
+    const read = settings.getServerSetting;
+    a.forgetActivations();
+    const spy = vi.spyOn(settings, "getServerSetting").mockImplementationOnce(async (key, fallback) => {
+      const before = await read(key, fallback);
+      expect((await a.activate(L8.text, L8.id)).ok).toBe(true);
+      return before;
+    });
+    try {
+      expect((await a.activationStates([L8])).get("L-8")).toEqual({ state: "missing" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await a.activationStates([L8])).get("L-8")).toMatchObject({ state: "active" });
+  });
+
   it("two licences activated at once both keep their token", async () => {
     const two = [
       { id: "T-1", product: "inkledger.one", text: "T-1:inkledger.one" },

@@ -111,14 +111,18 @@ export type ActivationState =
 let memo: { at: number; value: Map<string, ActivationState> } | null = null;
 /** Checks are cached a minute (every module file asks). */
 const MEMO_MS = 60_000;
+/** Counts the changes: a read begun before one is not kept after it. */
+let changes = 0;
 export const forgetActivations = () => {
   memo = null;
+  changes++;
 };
 
 /** Each stored licence's activation here, by licence id. */
 export async function activationStates(licenses: { id: string; product: string }[], now = Date.now()): Promise<Map<string, ActivationState>> {
   if (!activationRequired()) return new Map(licenses.map((l) => [l.id, { state: "not-required" }]));
   if (memo && now - memo.at < MEMO_MS && licenses.every((l) => memo!.value.has(l.id))) return memo.value;
+  const from = changes;
   const mine = (await tokens())[instance().id] ?? {};
   const grace = await graces();
   const value = new Map<string, ActivationState>();
@@ -129,7 +133,7 @@ export async function activationStates(licenses: { id: string; product: string }
     else if ((grace[l.id] ?? 0) > now) value.set(l.id, { state: "grace", until: grace[l.id] });
     else value.set(l.id, { state: "missing" });
   }
-  memo = { at: now, value };
+  if (from === changes) memo = { at: now, value };
   return value;
 }
 
