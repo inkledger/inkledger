@@ -809,6 +809,32 @@ describe("add-on modules", () => {
     expect(after.revision).toBeGreaterThan(2);
   });
 
+  it("storage revisions: a key deleted and written again never comes back to a revision already read, an import included", async () => {
+    await activate();
+    const ref = { moduleId: "hello", key: "state" };
+    await caller.modules.storageSet({ ...ref, value: "v1" });
+    const read = await caller.modules.storageGet(ref);
+    expect(read.revision).toBe(1);
+    const empty = await caller.modules.exportProgress({ id: "hello" });
+    // Another tab resets it and writes anew.
+    await caller.modules.storageDelete(ref);
+    const none = await caller.modules.storageGet(ref);
+    expect(none.value).toBeNull();
+    await caller.modules.storageSet({ ...ref, value: "v2" });
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v3", ifRevision: read.revision })).toMatchObject({ conflict: true, value: "v2" });
+    // Over what it read with no value there: refused too, it was written since.
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v3", ifRevision: none.revision })).toMatchObject({ conflict: true, value: "v2" });
+    // Deleted, then brought back by an import: past what was read before the delete.
+    const held = await caller.modules.storageGet(ref);
+    await caller.modules.storageDelete(ref);
+    // A key with no value is written over what was read of it.
+    const again = await caller.modules.storageGet(ref);
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v4", ifRevision: again.revision })).toEqual({ revision: again.revision + 1 });
+    await caller.modules.storageDelete(ref);
+    await caller.modules.importProgress({ text: JSON.stringify(empty) });
+    expect((await caller.modules.storageGet(ref)).revision).toBeGreaterThan(held.revision + 1);
+  });
+
   it("host keys are reserved and don't count toward the limit", async () => {
     await activate();
     await expect(caller.modules.storageSet({ moduleId: "hello", key: "__since", value: 0 })).rejects.toThrow();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, count, eq, gte, not, like } from "drizzle-orm";
+import { and, count, eq, gte, not, like, sql } from "drizzle-orm";
 import { createHmac } from "node:crypto";
 import { sameSecret } from "../lib/secrets";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
@@ -57,6 +57,8 @@ const use = permProcedure("useModules");
 // Keys starting with "__" belong to the host (e.g. "__since").
 const storageKey = z.string().regex(/^(?!__)[\w.-]{1,64}$/);
 const SINCE = "__since";
+// Its revision is the highest one a deleted key reached: where a key with no value stands (see restingRevision).
+const GONE = "__gone";
 // Present (any value) when this user turned the module off.
 const OFF = "__off";
 const moduleKeys = like(moduleStorage.key, "\\_\\_%");
@@ -89,6 +91,26 @@ type Db = ReturnType<typeof getDb>;
 /** One writer at a time per user and module (caps and revisions hold under parallel writes). */
 const lockStorage = (tx: Tx, userId: number, moduleId: string) => xactLockIn(tx, `module-storage:${moduleId}`, userId);
 
+const storageRow = (userId: number, moduleId: string, key: string) => and(eq(moduleStorage.userId, userId), eq(moduleStorage.moduleId, moduleId), eq(moduleStorage.key, key));
+
+/**
+ * The revision of a key with no value: never below one a deleted key had, so a key deleted and
+ * written again never comes back to a revision an open tab still holds. 0 when nothing was deleted.
+ */
+async function restingRevision(db: Pick<Db, "select">, userId: number, moduleId: string): Promise<number> {
+  const [row] = await db.select({ revision: moduleStorage.revision }).from(moduleStorage).where(storageRow(userId, moduleId, GONE)).limit(1);
+  return row?.revision ?? 0;
+}
+
+/** Keeps the resting revision at `revision` or above (under the storage lock). */
+async function rememberGone(tx: Tx, userId: number, moduleId: string, revision: number) {
+  const updatedAt = new Date();
+  await tx
+    .insert(moduleStorage)
+    .values({ userId, moduleId, key: GONE, value: "null", revision, updatedAt })
+    .onConflictDoUpdate({ target: [moduleStorage.userId, moduleStorage.moduleId, moduleStorage.key], set: { revision: sql`greatest(${moduleStorage.revision}, excluded.revision)`, updatedAt } });
+}
+
 /**
  * One write of a module's key: under the user+module lock, within the key cap; with `ifRevision`
  * only over that revision (else the latest comes back). Every write moves the revision on.
@@ -107,7 +129,7 @@ async function writeStorage(userId: number, moduleId: string, key: string, value
       .from(moduleStorage)
       .where(and(mine, eq(moduleStorage.key, key)))
       .limit(1);
-    const current = exists?.revision ?? 0;
+    const current = exists?.revision ?? (await restingRevision(tx, userId, moduleId));
     if (ifRevision !== undefined && ifRevision !== current) {
       return { conflict: true as const, value: exists ? (JSON.parse(exists.value) as unknown) : null, revision: current };
     }
@@ -374,10 +396,12 @@ export const modulesRouter = createRouter({
       const before = new Map(
         (await tx.select({ key: moduleStorage.key, revision: moduleStorage.revision }).from(moduleStorage).where(mine)).map(r => [r.key, r.revision]),
       );
+      const reached = Math.max(0, ...before.values());
       // Everything but the on/off switch, which stays as the user set it.
       await tx.delete(moduleStorage).where(mine);
+      if (reached > 0) await rememberGone(tx, ctx.user.id, module, reached);
       await tx.insert(moduleStorage).values(
-        [[SINCE, String(since)] as const, ...entries].map(([key, value]) => ({ userId: ctx.user.id, moduleId: module, key, value, revision: (before.get(key) ?? 0) + 1, updatedAt: now })),
+        [[SINCE, String(since)] as const, ...entries].map(([key, value]) => ({ userId: ctx.user.id, moduleId: module, key, value, revision: (before.get(key) ?? reached) + 1, updatedAt: now })),
       );
     });
     return { module };
@@ -396,8 +420,8 @@ export const modulesRouter = createRouter({
         ),
       )
       .limit(1);
-    // revision 0: no value (storage.update writes over what it read, or is told what is there now).
-    return { value: row ? (JSON.parse(row.value) as unknown) : null, revision: row?.revision ?? 0 };
+    // No value: the resting revision (storage.update writes over what it read, or is told what is there now).
+    return { value: row ? (JSON.parse(row.value) as unknown) : null, revision: row?.revision ?? (await restingRevision(getDb(), ctx.user.id, input.moduleId)) };
   }),
 
   storageSet: use
@@ -420,15 +444,11 @@ export const modulesRouter = createRouter({
 
   storageDelete: use.input(storageRef).mutation(async ({ ctx, input }) => {
     await requireActive(ctx.user, input.moduleId);
-    await getDb()
-      .delete(moduleStorage)
-      .where(
-        and(
-          eq(moduleStorage.userId, ctx.user.id),
-          eq(moduleStorage.moduleId, input.moduleId),
-          eq(moduleStorage.key, input.key),
-        ),
-      );
+    await getDb().transaction(async (tx) => {
+      await lockStorage(tx, ctx.user.id, input.moduleId);
+      const [gone] = await tx.delete(moduleStorage).where(storageRow(ctx.user.id, input.moduleId, input.key)).returning({ revision: moduleStorage.revision });
+      if (gone) await rememberGone(tx, ctx.user.id, input.moduleId, gone.revision);
+    });
     await recordConfigure(ctx, input);
   }),
 
