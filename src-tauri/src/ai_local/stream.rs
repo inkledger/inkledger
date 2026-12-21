@@ -74,52 +74,11 @@ impl Root {
     }
 }
 
-/// A glob as contracts/codeTools.ts `globMatch` reads it (case-insensitive): `*` and `?`
-/// within a segment, `**` across segments (`**/` also matches no folder), `{a,b}`
-/// alternatives; without a slash it matches a file or folder name anywhere (every file inside
-/// a matching folder is denied too, as Claude Code's `**/<name>` rule and the folder's own rule do). Only the
-/// characters `deny_rules` can also give Claude Code are accepted.
-pub fn glob_regex(glob: &str) -> Option<Regex> {
-    if !safe_glob(glob) {
-        return None;
-    }
-    let chars: Vec<char> = glob.chars().collect();
-    let mut re = String::from("(?i)^");
-    let mut open = 0usize;
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if ch == '*' && chars.get(i + 1) == Some(&'*') {
-            if chars.get(i + 2) == Some(&'/') {
-                re.push_str("(?:.*/)?");
-                i += 3;
-            } else {
-                re.push_str(".*");
-                i += 2;
-            }
-            continue;
-        }
-        match ch {
-            '*' => re.push_str("[^/]*"),
-            '?' => re.push_str("[^/]"),
-            '{' => {
-                open += 1;
-                re.push_str("(?:");
-            }
-            '}' if open > 0 => {
-                open -= 1;
-                re.push(')');
-            }
-            ',' if open > 0 => re.push('|'),
-            c => re.push_str(&regex::escape(&c.to_string())),
-        }
-        i += 1;
-    }
-    if open > 0 {
-        return None;
-    }
-    re.push('$');
-    Regex::new(&re).ok()
+/// A deny glob, read as `code::glob_regex` does; without a slash it matches a file or folder name
+/// anywhere (every file inside a matching folder is denied too, as Claude Code's `**/<name>` rule
+/// and the folder's own rule do). Only the characters `deny_rules` can also give Claude Code are accepted.
+fn glob_regex(glob: &str) -> Option<Regex> {
+    safe_glob(glob).then(|| crate::code::glob_regex(glob)).flatten()
 }
 
 /// Letters, digits and `. _ - * ? / { } , @ + ~ # space`: nothing that could end a rule

@@ -191,7 +191,8 @@ fn rel_of(root: &Path, path: &Path) -> String {
 
 /// A glob as a regex: `*` and `?` within a segment, `**` across, `{a,b}`; without a
 /// slash it matches the file name anywhere (globMatch in contracts/codeTools.ts).
-fn glob_regex(glob: &str) -> Option<regex::Regex> {
+/// None when it can't be read as one (a brace left open).
+pub(crate) fn glob_regex(glob: &str) -> Option<regex::Regex> {
     let mut re = String::from("^");
     let chars: Vec<char> = glob.chars().collect();
     let mut depth = 0;
