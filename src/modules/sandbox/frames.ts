@@ -1,4 +1,4 @@
-import type { ModuleListEntry } from "@contracts/modules";
+import { FRAME_LIMITS, type ModuleListEntry } from "@contracts/modules";
 import { currentLocale } from "@/i18n";
 import { SURFACES } from "@/components/app/surface";
 import type { Hub } from "../host";
@@ -39,8 +39,8 @@ import { pageFocusBadge } from "./focusBadge";
  * again (it navigated) stops its whole module for the session.
  */
 
-/** How long a removed view's (or runtime's) cleanup may take before its frame goes anyway: the frame waits up to 1 s for a cleanup's promise. */
-const UNMOUNT_MS = 1300;
+/** How long a removed view's (or runtime's) cleanup may take before its frame goes anyway: a little past what the frame waits for a cleanup's promise. */
+const UNMOUNT_MS = FRAME_LIMITS.cleanupMs + 300;
 /** Slots with no height of their own: the view frame takes its content's, up to FIT_MAX_PX. */
 const FIT_SLOTS: readonly ViewSlot[] = ["settings", "sidebar-footer", "mobile-more"];
 const FIT_MAX_PX = 2000;

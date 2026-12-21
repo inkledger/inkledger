@@ -9,11 +9,13 @@ import { createModuleCache, type CacheBackend } from "./cache";
 import { sheetOpen } from "./sheet";
 import { ownReports } from "./gesture";
 import type { ImportancePage } from "./importance";
-import { frameMethods, type Cas, type ViewBox } from "./methods";
+import { frameMethods, MASK_MAX_SIDE, type Cas, type ViewBox } from "./methods";
+import { BEAT_MS } from "./watchdog";
+import { BOOTSTRAP } from "../../../api/modules/frame";
 import type { HostApiV1 } from "../types";
 import { bootFrame, settle } from "./bootFrame.testkit";
 import type { HostApiV2, LayoutState } from "../hostV2";
-import { PICTURE_MAX_BYTES, type ModuleCapability } from "@contracts/modules";
+import { FRAME_LIMITS, PICTURE_MAX_BYTES, type ModuleCapability } from "@contracts/modules";
 
 const lightDoc = () => {
   const props = new Map<string, string>();
@@ -70,6 +72,23 @@ function withModule(
   const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": (el: unknown, host: HostApiV2) => (mount(el, host), () => {}) } };
   return { ...bootFrame({ capabilities, mod, methods: caps.methods }), props, caps };
 }
+
+describe("the limits both sides hold", () => {
+  it("the frame paces itself to the very rates, sizes and times the host holds it to", () => {
+    const view = { el: { dataset: {} } as unknown as HTMLElement, slot: "dashboard-overlay", activate() {} };
+    const { methods } = frameMethods({} as HostApiV1, {} as Cas, view);
+    const { methods: caps } = withModule([], () => {}).caps;
+    const rate = (m: string) => (methods[m] ?? caps[m])?.rate;
+    for (const m of ["storage.get", "storage.read", "session.get"]) expect(rate(m), m).toEqual(FRAME_LIMITS.read);
+    for (const m of ["storage.set", "storage.delete", "storage.setIf", "session.set", "session.delete"]) expect(rate(m), m).toEqual(FRAME_LIMITS.write);
+    expect(rate("files.get")).toEqual(FRAME_LIMITS.files);
+    expect(rate("hit.set")).toEqual(FRAME_LIMITS.hit);
+    expect(rate("surfaces.light")).toEqual(FRAME_LIMITS.light);
+    expect(MASK_MAX_SIDE).toBe(FRAME_LIMITS.maskSide);
+    expect(BEAT_MS).toBe(FRAME_LIMITS.beatMs);
+    expect(BOOTSTRAP).toContain(`const LIMITS = ${JSON.stringify(FRAME_LIMITS)};`);
+  });
+});
 
 describe("the frame's host API (bootstrap)", () => {
   it("tells the host the person's real gestures in the frame, over a port the module never gets", async () => {

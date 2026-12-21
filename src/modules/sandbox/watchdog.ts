@@ -1,3 +1,4 @@
+import { FRAME_LIMITS } from "@contracts/modules";
 import type { BudgetLevel } from "../hostV2";
 
 /**
@@ -16,7 +17,7 @@ export const STEPS = ["normal", "warn", "reduce", "still", "paused", "killed"] a
 export type Step = (typeof STEPS)[number];
 
 /** How often a frame beats. */
-export const BEAT_MS = 500;
+export const BEAT_MS = FRAME_LIMITS.beatMs;
 /** How often the ladder is judged. */
 export const TICK_MS = 1000;
 /** A beat this overdue is late (an offscreen frame's timers fire about once a second). */

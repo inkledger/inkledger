@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DOWNLOAD_LARGE_MAX_BYTES, PICTURE_MAX_BYTES } from "@contracts/modules";
+import { DOWNLOAD_LARGE_MAX_BYTES, FRAME_LIMITS, PICTURE_MAX_BYTES } from "@contracts/modules";
 import { method, type Method, type MethodContext } from "./rpc";
 
 export { PICTURE_MAX_BYTES };
@@ -131,7 +131,7 @@ export function capabilityMethods(d: CapabilityDeps): { methods: Record<string, 
     "surfaces.light": method({
       args: z.union([z.tuple([lightVars]), z.tuple([lightVars, z.array(z.string().max(32)).max(LIGHT_OFF_MAX)])]),
       cap: "surfaces.light",
-      rate: [30, 30],
+      rate: FRAME_LIMITS.light,
       run([vars, kinds]) {
         if (vars === null) return void d.light.set(d.moduleId, token, null);
         const parsed = parseLight(vars);
