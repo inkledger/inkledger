@@ -294,7 +294,8 @@
         const v = raw.trim();
         if (v.includes("://")) return v;
         const host = v.split(/[/:]/)[0];
-        const local = host === "localhost" || /^[\d.]+$/.test(host) || host.endsWith(".local") || v.startsWith("[");
+        // Plain http only on this computer: another one on the network is served over HTTPS (parse_server, lib.rs).
+        const local = host === "localhost" || /^127(\.\d{1,3}){3}$/.test(host) || v.startsWith("[");
         return (local ? "http://" : "https://") + v;
       };
       /** Runs a command that opens a server; false if it failed. If the page stays, say so. */
