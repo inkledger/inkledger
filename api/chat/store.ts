@@ -923,7 +923,8 @@ export async function publish(user: User, messageId: number, origin?: string): P
 
 /**
  * A message's files attached to the issue on its tracker, by the caller (their account, their
- * connection). Jira only, as the issue page's own uploads; the thread says it was done.
+ * connection). Jira only, as the issue page's own uploads. Once per message: the thread's line that
+ * says it was done is written first, and taken back when the upload fails.
  */
 export async function publishFiles(user: User, messageId: number, origin?: string): Promise<{ issueKey: string; connectionId: number; count: number }> {
   const m = await messageIn(user.id, messageId);
@@ -938,15 +939,29 @@ export async function publishFiles(user: User, messageId: number, origin?: strin
   const row = await ownIssueRow(user.id, conn.id, th.issueRemoteId, th.issueKey);
   const key = row?.key ?? th.issueKey;
   const { creds } = contextFor(user, conn);
-  await uploadAttachments(
-    creds,
-    key,
-    files.map((f) => new File([new Uint8Array(openChatFile(f))], f.name, { type: f.contentType })),
-  );
-  await getDb().transaction(async (tx) => {
-    await systemLine(tx, th.id, user.id, { kind: "published", messageId });
-    await tx.update(chatThreads).set({ lastMessageAt: new Date() }).where(eq(chatThreads.id, th.id));
+  const event: ChatSystemEvent = { kind: "published", messageId, files: true };
+  const line = await getDb().transaction(async (tx) => {
+    // The message's row held: two asks at once take turns, the second finds the first's line.
+    await tx.select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.id, messageId)).for("update");
+    const [done] = await tx
+      .select({ id: chatMessages.id })
+      .from(chatMessages)
+      .where(and(eq(chatMessages.threadId, th.id), eq(chatMessages.kind, "system"), eq(chatMessages.system, JSON.stringify(event))))
+      .limit(1);
+    if (done) throw new TRPCError({ code: "CONFLICT", message: t("server.chat.published") });
+    return systemLine(tx, th.id, user.id, event);
   });
+  try {
+    await uploadAttachments(
+      creds,
+      key,
+      files.map((f) => new File([new Uint8Array(openChatFile(f))], f.name, { type: f.contentType })),
+    );
+  } catch (e) {
+    await getDb().delete(chatMessages).where(eq(chatMessages.id, line));
+    throw e;
+  }
+  await getDb().update(chatThreads).set({ lastMessageAt: new Date() }).where(eq(chatThreads.id, th.id));
   await tell(th.id, "members", user.id, { origin });
   return { issueKey: key, connectionId: conn.id, count: files.length };
 }
