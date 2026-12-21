@@ -26,6 +26,11 @@ export function dayMonth(at: Date | number): string {
   return dateFormat({ day: "numeric", month: "short" }).format(at);
 }
 
+/** A day, its month and the time: "22 Oct, 09:05" / "22 ott, 09:05". */
+export function dayMonthTime(at: Date | number): string {
+  return dateFormat({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(at);
+}
+
 /** The first letter in upper case: a date that starts a title ("giovedì 22 ottobre" → "Giovedì 22 ottobre"). */
 export function capitalize(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);

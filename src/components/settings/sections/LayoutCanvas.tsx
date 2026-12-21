@@ -23,6 +23,7 @@ import { t, type MessageKey } from "@/i18n";
 import { AreaBlocks, PageSketch } from "./PageSketch";
 import { HeatOverlay, UseBadge } from "./HeatOverlay";
 import { frictionText } from "@/lib/workspace/labels";
+import { isChanged } from "@/lib/workspace/draft";
 
 const key = (name: string) => `settings.categories.workspace.${name}` as MessageKey;
 
@@ -230,11 +231,6 @@ export function LayoutCanvas({ sketch, placements, applied, areas, anchors, rule
       <PageSketch sketch={sketch} renderArea={renderArea} />
     </div>
   );
-}
-
-function isChanged(placement: ResolvedPlacement, applied: readonly ResolvedPlacement[]): boolean {
-  const before = applied.find(item => item.anchorId === placement.anchorId);
-  return !before || before.areaId !== placement.areaId || before.order !== placement.order || before.visible !== placement.visible || before.variant !== placement.variant || before.pinned !== placement.pinned;
 }
 
 function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor, rules, changed, usage, edit, friction, isNew, selected, onSelect, busy, areas, actions, reorder, canReorderTo, dragging, onHandlePointerDown, onHandleKeyDown }: {

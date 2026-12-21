@@ -4,7 +4,8 @@ import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from 
 import type { AiDataSourceView } from "@contracts/aiData";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
-import { dateFormat, t } from "@/i18n";
+import { t } from "@/i18n";
+import { dayMonthTime } from "@/lib/dates";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { FormError } from "@/components/auth/AuthShell";
 import { ActionRow } from "@/components/app/ActionRow";
@@ -54,7 +55,6 @@ const projectLabel = (p: Project, candidates: readonly AiScopeCandidate[]) => {
   return name ? t("settings.ai.scopes.project", { key: p.projectKey, name }) : p.projectKey;
 };
 
-const when = (ms: number) => dateFormat({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms);
 
 /** Where issue planning runs (manageServer): one tracker project each, edited whole, removed with a question first. */
 export function PlanningScopes() {
@@ -460,7 +460,7 @@ function RunRow({ run, busy, onCancel, onRetry }: { run: AiRunView; busy: boolea
   const meta = [
     t("settings.ai.runs.paidWith", { mode: t(`pages.aiPlanning.payMode.${run.payMode}`) }),
     run.trigger === "chat" ? t("pages.aiPlanning.askedInChat", { name: run.askedBy ?? t("pages.aiPlanning.someoneGone"), host: run.requestedBy ?? t("pages.aiPlanning.someoneGone") }) : (run.requestedBy ?? t("pages.aiPlanning.someoneGone")),
-    when(run.createdAt),
+    dayMonthTime(run.createdAt),
     ended || (active && run.errorCode !== null) ? t(problemKey(run)) : null,
   ].filter(Boolean);
   return (

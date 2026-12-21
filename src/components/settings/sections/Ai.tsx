@@ -36,6 +36,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { personName } from "@/components/settings/personName";
 
 type Outputs = inferRouterOutputs<AppRouter>;
 type RoleView = Outputs["roles"]["list"][number];
@@ -378,7 +379,6 @@ function Policies() {
     onError: e => toastError(e),
   });
   const failed = list.error ?? roles.error ?? people.error;
-  const personName = (p: Person) => p.displayName || (p.username ?? "");
   const ownRows = (list.data ?? []).filter(p => p.userId !== null);
   const personOf = (row: AiPolicyRow) => (people.data ?? []).find(p => p.id === row.userId);
   const rowName = (row: AiPolicyRow) => {

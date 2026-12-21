@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { trpc } from "@/lib/trpc";
 import { useWorkspace } from "@/lib/workspace/context";
-import { afterAdding } from "@/lib/workspace/draft";
+import { afterAdding, isChanged } from "@/lib/workspace/draft";
 import { failureText } from "@/lib/errorText";
 import type { Ranking } from "@contracts/workspace/planner";
 import type { Draft, ResolvedWorkspace, SuggestionPatch } from "@contracts/workspace/model";
@@ -194,10 +194,7 @@ export default function PlannerPanel({ part, draft, onPatch, onRestore }: {
           <span>{operationText(operation)}</span>
         </label>)}</div>
         <p className="mt-3 text-caption text-muted-foreground">{t(key("resolvedChanges"))}</p>
-        <ul className="mt-1 grid gap-1 text-caption">{requestCandidate.preview.placements.filter(placement => {
-          const before = workspace.placements.find(item => item.anchorId === placement.anchorId);
-          return !before || before.areaId !== placement.areaId || before.order !== placement.order || before.variant !== placement.variant || before.visible !== placement.visible || before.pinned !== placement.pinned;
-        }).map(placement => <li key={placement.anchorId}>{t(key("changeText"), { anchor: anchorLabel(placement.anchorId), area: areaLabel(placement.areaId), variant: t(key(`variants.${placement.variant}`)), visibility: t(key(placement.visible ? "visible" : "hidden")) })}</li>)}</ul>
+        <ul className="mt-1 grid gap-1 text-caption">{requestCandidate.preview.placements.filter(placement => isChanged(placement, workspace.placements)).map(placement => <li key={placement.anchorId}>{t(key("changeText"), { anchor: anchorLabel(placement.anchorId), area: areaLabel(placement.areaId), variant: t(key(`variants.${placement.variant}`)), visibility: t(key(placement.visible ? "visible" : "hidden")) })}</li>)}</ul>
         {requestCandidate.patch.proposedConstraints.length > 0 && <p className="mt-2 text-caption text-muted-foreground">{t(key("constraintConfirmation"))}</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button size="sm" variant="outline" disabled={busy || (selected[requestCandidate.patch.patchId] ?? []).length === 0} onClick={() => void run(acceptRequest)}>{t(key("addDraft"))}</Button>

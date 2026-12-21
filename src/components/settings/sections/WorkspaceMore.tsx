@@ -13,12 +13,12 @@ import { useWorkspace } from "@/lib/workspace/context";
 import { downloadBlob } from "@/lib/download";
 import type { FlowMapDocument } from "@contracts/workspace/flowMap";
 import type { Draft, ResolvedWorkspace, SuggestionPatch } from "@contracts/workspace/model";
-import { dateFormat, t, type MessageKey } from "@/i18n";
+import { t, type MessageKey } from "@/i18n";
+import { dayMonthTime } from "@/lib/dates";
 
 const PlannerPanel = lazy(() => import("./PlannerPanel"));
 
 const key = (name: string) => `settings.categories.workspace.${name}` as MessageKey;
-const savedAt = () => dateFormat({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 /** The period the layers show, as far as files go: stored here, worked out on the fly, or imported. */
 export type ShownPeriod = { kind: "stored"; evidenceId: string } | { kind: "live" } | { kind: "imported"; importId: string; document: FlowMapDocument } | null;
@@ -144,7 +144,7 @@ export function WorkspaceMore({ busy, shown, collectionOpen, onCollectionOpen, d
                   const current = index === all.length - 1;
                   const name = revision.revisionId === "default"
                     ? t(key("historyDefault"))
-                    : t(key("historyEntry"), { when: savedAt().format(revision.committedAt), count: revision.changes });
+                    : t(key("historyEntry"), { when: dayMonthTime(revision.committedAt), count: revision.changes });
                   return (
                     <li key={revision.revisionId} className="border-b py-1.5 last:border-b-0">
                       <ActionRow

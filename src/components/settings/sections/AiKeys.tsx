@@ -38,6 +38,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { personName } from "@/components/settings/personName";
 
 type Outputs = inferRouterOutputs<AppRouter>;
 type AdminView = Outputs["ai"]["admin"]["get"];
@@ -48,7 +49,6 @@ type Person = Outputs["users"]["list"][number];
 /** Tokens, as the reader's language writes numbers. */
 const tokens = (n: number) => numberFormat({ maximumFractionDigits: 0 }).format(n);
 const problemText = (kind: AiKeyProblem) => t(`settings.ai.key.problem.${kind}`);
-const personName = (p: Person) => p.displayName || (p.username ?? "");
 
 /** Claude through the API: on or off for everyone, which model and how hard it thinks. */
 export function ClaudeForm({ view, onSaved }: { view: AdminView; onSaved: () => void }) {
