@@ -5,13 +5,11 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { firstLoad } from "./lib/first-load.mjs";
 
 const dir = path.resolve(import.meta.dirname, "../dist/public");
-const html = readFileSync(path.join(dir, "index.html"), "utf8");
-const entryFile = /<script[^>]*type="module"[^>]*src="\/assets\/([^"]+)"/.exec(html)?.[1];
-if (!entryFile) throw new Error("bundle-size: no entry script in dist/public/index.html (run `pnpm build` first)");
-const preloaded = [...html.matchAll(/<link[^>]*rel="modulepreload"[^>]*href="\/assets\/([^"]+)"/g)].map((m) => m[1]);
-const css = [...html.matchAll(/<link[^>]*rel="stylesheet"[^>]*href="\/assets\/([^"]+)"/g)].map((m) => m[1]);
+// The smoke test's budget counts the same files, without the CSS.
+const { entry: entryFile, files: first } = firstLoad(dir, { css: true });
 
 const stem = (f) => f.replace(/-[A-Za-z0-9_-]{8}(\.\w+)$/, "$1");
 const size = (f) => {
@@ -25,7 +23,6 @@ const chunks = files
   .map((f) => ({ name: stem(f), ...size(f) }))
   .sort((a, b) => b.raw - a.raw || (a.name < b.name ? -1 : 1));
 const sum = (list) => list.reduce((s, f) => ({ raw: s.raw + f.raw, gzip: s.gzip + f.gzip }), { raw: 0, gzip: 0 });
-const first = [entryFile, ...preloaded, ...css];
 const report = {
   entry: { name: stem(entryFile), ...size(entryFile) },
   firstLoad: { files: first.map(stem).sort(), ...sum(first.map(size)) },
