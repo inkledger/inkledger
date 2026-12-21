@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useProviderName } from "@/hooks/useConnections";
 import { t, dateFormat } from "@/i18n";
+import { useNow } from "@/hooks/useTimers";
 
 /**
  * The user's own notes on an issue: written here, kept in inkledger, never sent to
@@ -50,7 +51,8 @@ export function PrivateNotesSection({
   const [editing, setEditing] = useState<{ id: number; body: string } | null>(
     null
   );
-  const [now] = useState(() => Date.now());
+  // Times move on with the page left open (a new one never reads as in the future).
+  const now = useNow(true, 60_000);
   const modifier = PALETTE_SHORTCUT.startsWith("⌘") ? "⌘" : "Ctrl";
   const refresh = () =>
     Promise.all([

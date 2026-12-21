@@ -19,6 +19,7 @@ import { toast } from "sonner";
 import { RichText } from "@/components/app/RichText";
 import { useProviderName } from "@/hooks/useConnections";
 import { t, dateFormat } from "@/i18n";
+import { useNow } from "@/hooks/useTimers";
 
 /** Jira comments of an issue with a composer (posts to Jira). */
 /** Comments shown before "Show all": the latest ones, read first. */
@@ -54,7 +55,8 @@ export function CommentsSection({
   );
   const images = new Map((attachments.data ?? []).map(a => [a.filename, a.id]));
   const [text, setText] = useState("");
-  const [now] = useState(() => Date.now());
+  // Times move on with the page left open (a new one never reads as in the future).
+  const now = useNow(true, 60_000);
   const add = trpc.issues.addComment.useMutation({
     onSuccess: () => {
       setText("");
