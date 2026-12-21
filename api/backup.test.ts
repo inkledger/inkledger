@@ -7,9 +7,10 @@ const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-backups-"));
 // Fake pg_dump / pg_restore: write the --file / record the call (the real
 // ones run in the container, against Postgres).
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-bin-"));
+// FAKE_DUMP_GATE: waits until that file exists (a dump still running). Each call is logged in dumps.log.
 fs.writeFileSync(
   path.join(BIN, "pg_dump"),
-  `#!/bin/sh\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`,
+  `#!/bin/sh\necho call >> "${DIR}/dumps.log"\nif [ -n "$FAKE_DUMP_GATE" ]; then while [ ! -f "$FAKE_DUMP_GATE" ]; do sleep 0.02; done; fi\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`,
   { mode: 0o755 },
 );
 // Like the real one: a missing file fails. Also records the password env, and
@@ -52,6 +53,20 @@ vi.mock("./queries/connection", async (importOriginal) => {
       migrate.restored = null;
       await restored?.();
       return real.migrateDb();
+    },
+  };
+});
+
+/** How many times a restore finished waiting for the syncs under way (it takes its safety backup next). */
+const syncs = vi.hoisted(() => ({ settled: 0 }));
+vi.mock("./sync/orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./sync/orchestrator")>();
+  return {
+    ...real,
+    settleInFlightSyncs: async (...args: Parameters<typeof real.settleInFlightSyncs>) => {
+      const out = await real.settleInFlightSyncs(...args);
+      syncs.settled++;
+      return out;
     },
   };
 });
@@ -176,6 +191,37 @@ describe("backups on disk", () => {
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
+  });
+
+  it("a restore's safety backup is a dump taken once writes stopped, not one already running", async () => {
+    const b = await import("./backup");
+    const m = await import("./lib/maintenance");
+    fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
+    const gate = path.join(DIR, "dump.gate");
+    const log = path.join(DIR, "dumps.log");
+    fs.rmSync(gate, { force: true });
+    fs.rmSync(log, { force: true });
+    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").length : 0);
+    nextSecond();
+    process.env.FAKE_DUMP_GATE = gate;
+    try {
+      const scheduled = b.runBackup();
+      await expect.poll(calls).toBe(1);
+      const settled = syncs.settled;
+      const restoring = b.restoreBackup("inkledger-20200102-000000.dump");
+      await expect.poll(() => m.inMaintenance()).toBe(true);
+      // The restore is about to take its safety backup while the first dump still runs.
+      await expect.poll(() => syncs.settled).toBe(settled + 1);
+      nextSecond();
+      fs.writeFileSync(gate, "go");
+      const first = await scheduled;
+      const { safety } = await restoring;
+      expect(calls()).toBe(2);
+      expect(safety).not.toBe(first);
+    } finally {
+      delete process.env.FAKE_DUMP_GATE;
+      fs.rmSync(gate, { force: true });
+    }
   });
 
   it("while a restore runs the server is in maintenance: writes wait, syncs don't start", async () => {

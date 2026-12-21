@@ -328,6 +328,8 @@ export async function restoreBackup(
     try {
       const { settleInFlightSyncs } = await import("./sync/orchestrator");
       await settleInFlightSyncs(30_000);
+      // A backup already under way began before writes stopped: it ends first, then a fresh one is taken.
+      while (running) await running.catch(() => undefined);
       const safety = await runBackup();
       // The log as it stood: the file keeps it, whatever the backup's log says after.
       const preRestoreLastHash = await lastAuditHash();
