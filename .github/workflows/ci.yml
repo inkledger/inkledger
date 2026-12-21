@@ -276,10 +276,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One universal app for Apple silicon and Intel (the updater serves it to both).
+          # One universal app for Apple silicon and Intel (the updater serves it to both). Built on the
+          # Intel runner: hosted arm64 runners went unassigned for capacity on the v0.3.4 tag, and the
+          # universal build cross-compiles the other half either way.
           - {
               name: macos,
-              os: macos-latest,
+              os: macos-15-intel,
               targets: "aarch64-apple-darwin,x86_64-apple-darwin",
               args: "--target universal-apple-darwin --bundles app,dmg",
               artifacts: "src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
