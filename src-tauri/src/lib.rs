@@ -221,6 +221,12 @@ fn is_dev_page(dev_url: Option<&Url>, url: &Url) -> bool {
     dev_url.is_some_and(|d| d.origin() == url.origin())
 }
 
+/// One of the app's own pages, not a server's.
+#[cfg(desktop)]
+fn own_page(url: &Url, local: &Url, dev: Option<&Url>) -> bool {
+    is_dev_page(dev, url) || url.origin() == local.origin() || matches!(url.scheme(), "tauri" | "asset")
+}
+
 /// Where the floating widget belongs, from the main window's page: a saved server's origin,
 /// none (the app's own pages), or unchanged (a sign-in page or redirect on the way).
 #[cfg(desktop)]
@@ -233,7 +239,7 @@ pub(crate) fn widget_target(app: &AppHandle) -> widget::Target {
 #[cfg(desktop)]
 fn target_of(url: &Url, saved: &[String], local: &Url, dev: Option<&Url>) -> widget::Target {
     let origin = url.origin().ascii_serialization();
-    if is_dev_page(dev, url) || url.origin() == local.origin() || matches!(url.scheme(), "tauri" | "asset") {
+    if own_page(url, local, dev) {
         return widget::Target::NoServer;
     }
     if matches!(url.scheme(), "http" | "https") && saved.iter().any(|s| s == &origin) {
@@ -424,8 +430,29 @@ fn rename_profile(app: AppHandle, url: String, name: String) -> Result<(), Strin
     Ok(())
 }
 
+/// A page may remove this server's profile without a question: the app's own, or that server's.
+/// (Elsewhere than macOS and Windows no consent or link can be given, so there is none to lose.)
+#[cfg(any(target_os = "macos", windows))]
+fn removes_unasked(page: &Url, local: &Url, dev: Option<&Url>, server: &str) -> bool {
+    own_page(page, local, dev) || page.origin().ascii_serialization() == server
+}
+
+/// Removes a profile. Asked by another server's page, the user confirms it (kept if they don't).
 #[tauri::command]
-fn remove_profile(app: AppHandle, url: String) -> Result<(), String> {
+async fn remove_profile(app: AppHandle, webview: tauri::Webview, url: String) -> Result<(), String> {
+    ensure_trusted(&app, &webview)?;
+    #[cfg(any(target_os = "macos", windows))]
+    if let Ok(server) = parse_server(&url) {
+        let page = webview.url().map_err(fault)?;
+        let dev = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
+        let server = server.origin().ascii_serialization();
+        if !removes_unasked(&page, &local_page(&app, ""), dev.as_ref(), &server) {
+            let message = trf("profile.remove_body", &[("page", &page.origin().ascii_serialization()), ("server", &server)]);
+            if !code::confirm(&app, tr("profile.remove_title").to_string(), message).await? {
+                return Ok(());
+            }
+        }
+    }
     let mut p = profiles::load(&app);
     p.remove(&url);
     // Its consent to run Claude Code goes with it, and its agent link (the key revokes itself).
@@ -1050,6 +1077,28 @@ mod tests {
         let remote = capability(include_str!("../capabilities/remote.json"));
         let opener: Vec<String> = strings(&remote["permissions"]).into_iter().filter(|p| p.starts_with("opener:")).collect();
         assert_eq!(opener, ["opener:allow-open-url", "opener:allow-default-urls"]);
+    }
+
+    /// The app's own page and the server's own remove a profile at once; another server's page asks the user.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_server_s_page_removes_only_its_own_profile_unasked() {
+        let local = super::local_origin(None).join("index.html").unwrap();
+        let dev = Url::parse("http://127.0.0.1:1430/").unwrap();
+        let alone =
+            |page: &str, dev: Option<&Url>| super::removes_unasked(&Url::parse(page).unwrap(), &local, dev, "http://localhost:3000");
+        assert!(alone("http://localhost:3000/settings/servers", None));
+        assert!(alone(local.as_str(), None));
+        assert!(alone("http://127.0.0.1:1430/index.html", Some(&dev)));
+        for other in [
+            "https://my-mac.tail1.ts.net/settings/servers",
+            "http://localhost:47823/",
+            "https://localhost:3000/",
+            "http://127.0.0.1:1430/",
+            "about:blank",
+        ] {
+            assert!(!alone(other, None), "{other}");
+        }
     }
 
     /// The floating widget's window gets its own commands, on the same pages as the main window,
