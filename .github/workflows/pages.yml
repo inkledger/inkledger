@@ -1,8 +1,11 @@
 name: Pages
 
-# The public site and the static demo on GitHub Pages (docs/work/public-site.md). By hand only until
-# its first public deploy is approved; a failed run leaves the last deploy online.
+# The public site and the static demo on GitHub Pages (docs/work/public-site.md). The first public
+# deploy is done: every release tag (v*) republishes the site with its changelog, and the run can
+# still be started by hand. A failed run leaves the last deploy online.
 on:
+  push:
+    tags: ["v*"]
   workflow_dispatch:
 
 concurrency:
