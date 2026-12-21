@@ -665,6 +665,7 @@ export const settings: Shape<typeof en> = {
       secret: "Segreto (per le consegne firmate)",
       copy: "Copia",
       copied: "Copiato",
+      pollingOnly: "Non ancora disponibile per questo tracker: la sincronizzazione avviene con il polling.",
     },
     title: "I tuoi tracker",
     description: "I servizi con cui inkledger sincronizza issue e tempo. Aggiungine quanti ne usi.",

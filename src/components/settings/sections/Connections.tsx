@@ -500,7 +500,20 @@ function WebhookOption({ id }: { id: number }) {
     onSuccess: () => void utils.connections.webhook.invalidate({ id }),
     onError: e => toastError(e),
   });
-  if (!hook.data?.available) return null;
+  if (!hook.data) return null;
+  // Declared by the adapter but not wired yet: the option stays visible, disabled, with a note.
+  if (!hook.data.available) {
+    if (!hook.data.reason) return null;
+    return (
+      <div className="grid gap-2 border-t pt-3">
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor={`hook-${id}`}>{t("settings.connections.webhook.label")}</Label>
+          <Switch id={`hook-${id}`} checked={false} disabled aria-describedby={`hook-note-${id}`} />
+        </div>
+        <p id={`hook-note-${id}`} className="text-caption text-muted-foreground">{t("settings.connections.webhook.pollingOnly")}</p>
+      </div>
+    );
+  }
   const copy = (text: string) => void copyText(text).then(ok => ok && toast.success(t("settings.connections.webhook.copied")));
   const url = hook.data.on ? `${window.location.origin}${hook.data.path}` : "";
   return (

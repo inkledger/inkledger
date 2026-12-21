@@ -53,6 +53,21 @@ describe("webhooks", () => {
 
   const sign = (secret: string, body: string) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 
+  it("asana, clickup, monday and trello keep webhooks off: reported unavailable with a reason, and turning them on is refused (polling only)", async () => {
+    for (const type of ["asana", "clickup", "monday", "trello"]) {
+      const [{ id }] = await q<{ id: number }>(
+        "INSERT INTO connections (user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES ((SELECT id FROM users LIMIT 1), ?, 'https://example.test', '1', '{}', 'x', 1) RETURNING id",
+        type,
+      );
+      expect(await caller.connections.webhook({ id }), type).toEqual({ available: false, on: false, reason: "pollingOnly" });
+      await expect(caller.connections.setWebhook({ id, on: true }), type).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      const [row] = await q<{ webhook_secret: string | null }>("SELECT webhook_secret FROM connections WHERE id = ?", id);
+      expect(row.webhook_secret, type).toBeNull();
+      // Off stays allowed (clears anything left over).
+      await expect(caller.connections.setWebhook({ id, on: false }), type).resolves.toEqual({ ok: true });
+    }
+  });
+
   it("off by default; on, an address and a secret to register; a signed delivery makes the connection read again soon", async () => {
     vi.useFakeTimers();
     try {

@@ -536,6 +536,8 @@ function parseBody(raw: string): HookBody | null {
 
 export const clickupProvider: TrackerProvider<"clickup", ClickUpOptions> = {
   webhook: {
+    // Not wired yet (no handshake or service-side secret): polling only.
+    ready: false,
     verify: (req, secret) => clickupWebhook.verify(req.headers, req.body, secret),
     deliveryId: (req) => clickupWebhook.deliveryId(req.body),
     sentAt: (req) => clickupWebhook.sentAt(req.body),

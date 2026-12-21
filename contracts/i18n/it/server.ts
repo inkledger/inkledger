@@ -188,6 +188,7 @@ export const server: Shape<typeof en> = {
     selfHostedAdmin: "Qui solo un admin può collegare un tracker self-hosted, a meno che il suo host sia in REMOTE_ALLOWED_HOSTS.",
     standInBusy: "{provider} deve ancora inviare del tempo per questo tracker: invialo (o scartalo) dalla coda prima.",
     noWebhooks: "Questo tracker non manda webhook che inkledger sappia ricevere.",
+    webhooksNotReady: "I webhook non sono ancora disponibili per questo tracker: si sincronizza con il polling.",
     notExcludable: "{provider} non permette di escludere repository dal sync.",
     otherAccount: "Queste credenziali sono di un altro account: per collegarlo, aggiungi una nuova connessione.",
     notBuilt: "inkledger non sa ancora collegarsi a {provider}.",

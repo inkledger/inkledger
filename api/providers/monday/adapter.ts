@@ -481,6 +481,8 @@ const toRemoteComment = (u: MondayUpdate): RemoteComment => ({
 export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
   // Deliveries carry a JWT in Authorization, signed with the app's signing secret.
   webhook: {
+    // Not wired yet (no handshake or service-side secret): polling only.
+    ready: false,
     verify: (req, secret) => mondayWebhook.verify({ secret, headers: req.headers }),
     deliveryId: (req) => mondayWebhook.deliveryId(req.body),
     sentAt: (req) => mondayWebhook.sentAt(req.body),

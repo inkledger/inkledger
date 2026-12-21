@@ -298,6 +298,8 @@ const HISTORY_ACTIONS = "updateCard,addMemberToCard,removeMemberFromCard,addLabe
 export const trelloProvider: TrackerProvider<"trello", TrelloOptions> = {
   // Deliveries are signed by Trello with the app's secret (X-Trello-Webhook); see trelloWebhook for what the secret must hold.
   webhook: {
+    // Not wired yet (no handshake or service-side secret): polling only.
+    ready: false,
     verify: (req, secret) => {
       // The signature covers the callback URL too: the stored secret carries it after the key's secret, on a line of its own.
       const [apiSecret, callbackUrl] = secret.split("\n");

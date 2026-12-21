@@ -533,6 +533,8 @@ export const asanaWebhook = {
 export const asanaProvider: TrackerProvider<"asana", AsanaOptions> = {
   // Deliveries signed with the handshake secret; no id to refuse a replay by, a time (the latest event) to refuse a stale one by.
   webhook: {
+    // Not wired yet (no handshake or service-side secret): polling only.
+    ready: false,
     verify: (req, secret) => asanaWebhook.verify(req.headers, req.body, secret),
     deliveryId: () => null,
     sentAt: (req) => asanaWebhook.sentAt(req.body),

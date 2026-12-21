@@ -96,7 +96,7 @@ export async function takeDelivery(connectionId: number, token: string, req: Web
   }
   if (!sameSecret(token, webhookToken(secret, conn.id))) return { status: 404, reason: "off" };
   const check = trackerAdapter(conn.type as TrackerType)?.webhook;
-  if (!check) return { status: 404, reason: "off" };
+  if (!check || check.ready === false) return { status: 404, reason: "off" };
   if (!check.verify(req, secret)) return { status: 401, reason: "signature" };
   const sent = check.sentAt?.(req) ?? null;
   if (sent !== null && Math.abs(now - sent) > STALE_MS) return { status: 400, reason: "stale" };

@@ -665,6 +665,7 @@ export const settings = {
       secret: "Secret (for signed deliveries)",
       copy: "Copy",
       copied: "Copied",
+      pollingOnly: "Not available yet for this tracker: syncing is by polling.",
     },
     title: "Your trackers",
     description: "The services inkledger syncs your issues and time with. Add as many as you use.",

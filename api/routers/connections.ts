@@ -848,7 +848,11 @@ export const connectionsRouter = createRouter({
     .input(z.object({ id: z.number().int().positive() }))
     .query(async ({ ctx, input }) => {
       const conn = await ownConnection(ctx.user.id, input.id);
-      const available = !!trackerAdapter(conn.type as TrackerType)?.webhook;
+      const check = trackerAdapter(conn.type as TrackerType)?.webhook;
+      // Declared but not wired yet: shown disabled with a note, never on.
+      if (check?.ready === false)
+        return { available: false, on: false as const, reason: "pollingOnly" as const };
+      const available = !!check;
       if (!available || !conn.webhookSecret)
         return { available, on: false as const };
       const secret = openSecret(conn.webhookSecret, conn.id).plain;
@@ -865,10 +869,11 @@ export const connectionsRouter = createRouter({
     .input(z.object({ id: z.number().int().positive(), on: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
       const conn = await ownConnection(ctx.user.id, input.id);
-      if (input.on && !trackerAdapter(conn.type as TrackerType)?.webhook)
+      const check = trackerAdapter(conn.type as TrackerType)?.webhook;
+      if (input.on && (!check || check.ready === false))
         throw new TRPCError({
           code: "BAD_REQUEST",
-          message: t("server.connections.noWebhooks"),
+          message: t(check ? "server.connections.webhooksNotReady" : "server.connections.noWebhooks"),
         });
       await getDb()
         .update(connections)

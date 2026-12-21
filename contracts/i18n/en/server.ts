@@ -188,6 +188,7 @@ export const server = {
     selfHostedAdmin: "Only an admin can connect a self-hosted tracker here, unless its host is listed in REMOTE_ALLOWED_HOSTS.",
     standInBusy: "{provider} still has time to send for this tracker: send it (or discard it) from the queue first.",
     noWebhooks: "This tracker sends no webhooks inkledger can take.",
+    webhooksNotReady: "Webhooks are not available yet for this tracker: it syncs by polling.",
     notExcludable: "{provider} can't leave repositories out of the sync.",
     otherAccount: "These credentials are for another account: to connect it, add a new connection.",
     notBuilt: "inkledger can't connect to {provider} yet.",

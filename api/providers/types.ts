@@ -463,6 +463,12 @@ export type WebhookCheck = {
   deliveryId(req: WebhookRequest): string | null;
   /** When it was sent (epoch ms), when the service says: too old is refused */
   sentAt?(req: WebhookRequest): number | null;
+  /**
+   * false: the check is written but the service's side (secret, handshake) is
+   * not wired yet, so the app neither offers webhooks nor accepts deliveries
+   * for this tracker: it syncs by polling. Absent: ready.
+   */
+  ready?: false;
 };
 
 // ---------- Texts and history ----------
