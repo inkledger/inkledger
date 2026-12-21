@@ -1,6 +1,6 @@
 // /api/ready and /api/metrics: what they answer, to whom, in which format; and the
 // global rate limits (one account's flood refused and counted, nobody else's).
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 
@@ -220,6 +220,22 @@ describe("tracing (OTLP)", () => {
     expect(await startTracing("http://169.254.169.254:4318")).toBe(false);
     expect(await startTracing("http://localhost:4318")).toBe(false);
     expect(await startTracing("http://otel-collector.internal:4318", async () => ["10.0.0.9"])).toBe(true);
+  });
+
+  it("sends one batch at a time while the collector does not answer", async () => {
+    const http = await import("../providers/core/http");
+    const { startTracing, traceRequest } = await import("./otel");
+    let release: (r: Response) => void = () => undefined;
+    const spy = vi.spyOn(http, "safeFetch").mockImplementation(() => new Promise<Response>((resolve) => (release = resolve)));
+    try {
+      expect(await startTracing("http://otel-collector.internal:4318", async () => ["10.0.0.9"])).toBe(true);
+      for (let i = 0; i < 600; i++) traceRequest({ method: "GET", route: "/api/x", status: 200, startMs: i, endMs: i + 1 });
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      release(new Response(null, { status: 200 }));
+      spy.mockRestore();
+      (globalThis as { __iklOtel?: unknown }).__iklOtel = undefined;
+    }
   });
 
   it("spans carry the route template and status, and continue a caller's trace", async () => {

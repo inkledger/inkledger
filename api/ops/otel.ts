@@ -27,7 +27,7 @@ const BATCH = 256;
 /** Spans held at most while the collector is away: older ones go first. */
 const MAX_QUEUED = 4_096;
 
-type State = { target: string | null; queue: Span[]; timer: ReturnType<typeof setTimeout> | null; headers: Record<string, string> };
+type State = { target: string | null; queue: Span[]; timer: ReturnType<typeof setTimeout> | null; headers: Record<string, string>; sending: boolean };
 const g = globalThis as { __iklOtel?: State };
 
 /** "k=v,k2=v2" (OTEL_EXPORTER_OTLP_HEADERS) as headers. */
@@ -54,7 +54,7 @@ export async function startTracing(endpoint = opsConfig.otelEndpoint, resolve?: 
     console.warn(`[otel] OTEL_EXPORTER_OTLP_ENDPOINT refused, tracing stays off: ${e instanceof Error ? e.message : String(e)}`);
     return false;
   }
-  g.__iklOtel = { target: tracesUrl(endpoint), queue: [], timer: null, headers: parseOtlpHeaders(opsConfig.otelHeaders) };
+  g.__iklOtel = { target: tracesUrl(endpoint), queue: [], timer: null, headers: parseOtlpHeaders(opsConfig.otelHeaders), sending: false };
   console.log(`[otel] traces go to ${new URL(endpoint).host}`);
   return true;
 }
@@ -118,10 +118,14 @@ export function traceRequest(o: Parameters<typeof makeSpan>[0]): void {
 export async function flushTraces(): Promise<void> {
   const s = g.__iklOtel;
   if (!s?.target) return;
+  // One send at a time: a collector that hangs or refuses must not turn every request into its own POST.
+  // When it ends, the tail below schedules the next try.
+  if (s.sending) return;
   if (s.timer) clearTimeout(s.timer);
   s.timer = null;
   const spans = s.queue.splice(0, BATCH);
   if (spans.length === 0) return;
+  s.sending = true;
   try {
     // Sends nothing to a tracker: allowed on a read-only server too.
     const res = await safeFetch({
@@ -138,6 +142,8 @@ export async function flushTraces(): Promise<void> {
     s.queue.unshift(...spans);
     if (s.queue.length > MAX_QUEUED) s.queue.splice(0, s.queue.length - MAX_QUEUED);
     console.warn(`[otel] traces not sent: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    s.sending = false;
   }
   if (s.queue.length > 0 && !s.timer) {
     s.timer = setTimeout(() => void flushTraces(), FLUSH_MS);
