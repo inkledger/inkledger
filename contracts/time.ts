@@ -141,7 +141,8 @@ export function dayKey(date: Date): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
-const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+/** "YYYY-MM-DD": the shape of a day key (whether it names a real day is checked apart). */
+export const DAY_KEY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** Parse "YYYY-MM-DD" as local midnight; null when malformed. */
 export function parseDayKey(key: string): Date | null {

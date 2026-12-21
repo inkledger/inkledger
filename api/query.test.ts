@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { dateBounds, daySpan, formatQuery, onlyWords, parseQuery, priorityRankOfValue, queryFieldNames, queryText } from "@contracts/query";
+import { addDays, parseDayKey } from "@contracts/time";
 
 const p = (s: string) => parseQuery(s).expr;
 
 describe("query language", () => {
+  it("reads a YYYY-MM-DD day as parseDayKey does, rolled-over and 19xx-looking days included", () => {
+    const now = new Date(2026, 9, 20, 12);
+    for (const k of ["2026-03-29", "2026-10-25", "2024-02-29", "2026-02-29", "2026-13-01", "2026-02-30", "0026-01-01", "0999-12-31", "1000-01-01"]) {
+      const d = parseDayKey(k);
+      expect(daySpan(k, now)).toEqual(d ? { from: d, to: addDays(d, 1) } : null);
+    }
+  });
+
   it("keeps a phrase typed in quotes as text even when it starts like a field", () => {
     expect(p('"Type: crash on save"')).toEqual({ kind: "text", text: "Type: crash on save" });
     expect(p('"due: tomorrow"')).toEqual({ kind: "text", text: "due: tomorrow" });

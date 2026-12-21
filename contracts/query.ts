@@ -4,7 +4,7 @@
 // parentheses. Parsing never fails: what isn't an operator is text, and
 // what can't be read is said in `warnings`. Saved queries are kept in English
 // (`formatQuery(q, "en")`) and shown in the user's language.
-import { addDays, startOfDay, startOfWeek } from "./time";
+import { addDays, parseDayKey, startOfDay, startOfWeek } from "./time";
 
 export type QueryField =
   | "client"
@@ -163,14 +163,9 @@ export function daySpan(value: string, now: Date): { from: Date; to: Date } | nu
     const days = Number(rel[1]) * (rel[2] === "w" || rel[2] === "s" ? 7 : 1);
     return { from: addDays(today, 1 - days), to: addDays(today, 1) };
   }
-  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
-  if (iso) {
-    const [y, m, day] = [Number(iso[1]), Number(iso[2]), Number(iso[3])];
-    const d = new Date(y, m - 1, day);
-    // Rolled over (Feb 30, month 13), or a year Date reads as 19xx (0026): no such day.
-    return y < 1000 || Number.isNaN(d.getTime()) || d.getFullYear() !== y || d.getMonth() !== m - 1 || d.getDate() !== day ? null : { from: d, to: addDays(d, 1) };
-  }
-  return null;
+  // A calendar day; a rolled-over one (Feb 30, month 13) or a year Date reads as 19xx (0026) is none.
+  const d = parseDayKey(v);
+  return d ? { from: d, to: addDays(d, 1) } : null;
 }
 
 /** What a date operator keeps, as instants: `updated:7d` (in the span), `<` before it, `>` after it. */

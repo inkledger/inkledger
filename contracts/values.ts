@@ -3,14 +3,15 @@
 // key). Each is a schema first: the type derives from it, and the same
 // schema checks values coming from outside (a service, a request, JSON).
 import { z } from "zod";
+import { DAY_KEY_RE } from "./time";
 
 /** Epoch milliseconds, UTC (0 included). */
 export const instantSchema = z.number().int().nonnegative().brand<"Instant">();
 export type Instant = z.infer<typeof instantSchema>;
 
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+// In UTC, not the process zone: the same answer on every machine.
 const isCalendarDay = (text: string) => {
-  const m = DATE_RE.exec(text);
+  const m = DAY_KEY_RE.exec(text);
   if (!m) return false;
   const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
   return d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
