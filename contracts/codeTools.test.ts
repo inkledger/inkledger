@@ -72,6 +72,13 @@ describe("globMatch", () => {
     expect(globMatch("**/b", "ab")).toBe(false);
     expect(globMatch("", "a")).toBe(false);
   });
+
+  it("answers at once for a path that doesn't fit, however many wildcards follow each other", () => {
+    const start = performance.now();
+    expect(globMatch("**?".repeat(8) + "/#", "a".repeat(26))).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(globMatch("**?".repeat(40) + "/#", "a".repeat(400))).toBe(false);
+  });
 });
 
 describe("parseToolArgs", () => {
