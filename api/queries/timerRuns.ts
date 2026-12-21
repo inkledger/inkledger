@@ -3,7 +3,7 @@
 // splits (contracts/timerSplit.ts). Written inside the timer lock's
 // transaction by the timer actions; a run is kept while it shares time with a
 // run not logged yet, then pruned.
-import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { timerRuns, timerShares } from "@db/schema";
 import { cededOf, timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
 import type { getDb } from "./connection";
@@ -208,21 +208,7 @@ export async function recordShares(db: Db | Tx, t: TimerRef, shares: { start: nu
  * and share of the user over their span (runs still open end at `now`).
  */
 export async function splitInputs(db: Db | Tx, t: TimerRef, now: Date): Promise<{ runs: SplitRun[]; shares: SplitShare[] }> {
-  const own = await db.select().from(timerRuns).where(and(runsOf(t), unlogged)).orderBy(asc(timerRuns.startedAt));
-  if (own.length === 0) return { runs: [], shares: [] };
-  const from = Math.min(...own.map((r) => r.startedAt.getTime()));
-  const to = Math.max(...own.map((r) => (r.endedAt ?? now).getTime()));
-  const [runs, shares] = await Promise.all([
-    db
-      .select()
-      .from(timerRuns)
-      .where(and(eq(timerRuns.userId, t.userId), lt(timerRuns.startedAt, new Date(to)), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, new Date(from))))),
-    db
-      .select()
-      .from(timerShares)
-      .where(and(eq(timerShares.userId, t.userId), lt(timerShares.startedAt, new Date(to)), gt(timerShares.endedAt, new Date(from)))),
-  ]);
-  return splitRows(runs, shares, now);
+  return (await splitInputsOf(db, t.userId, [t], now)).get(timerId(t.connectionId, t.issueKey)) ?? { runs: [], shares: [] };
 }
 
 type RunRow = typeof timerRuns.$inferSelect;
