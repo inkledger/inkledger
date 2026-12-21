@@ -127,22 +127,29 @@ async function ancestors(
 
 type SubtreeNode = { id: string; depth: number };
 
+/** `subtree(id, depth, path)`: a live note and its live descendants (cycles and depth bounded), as a WITH clause. */
+const subtreeOf = (userId: number, rootId: string) => sql`
+  WITH RECURSIVE subtree(id, depth, path) AS (
+    SELECT n.id, 0, ARRAY[n.id]::uuid[]
+    FROM markdown_notes n
+    WHERE n.id = ${rootId} AND n.user_id = ${userId} AND n.deleted_at IS NULL
+    UNION ALL
+    SELECT n.id, s.depth + 1, s.path || n.id
+    FROM markdown_notes n
+    JOIN subtree s ON n.parent_id = s.id
+    WHERE n.user_id = ${userId} AND n.deleted_at IS NULL AND NOT n.id = ANY(s.path) AND s.depth < ${NOTE_MAX_DEPTH + 1}
+  )`;
+
+/** The notes directly under `parentId` (top level for null). */
+const atLevel = (parentId: string | null | undefined) => (parentId ? eq(markdownNotes.parentId, parentId) : isNull(markdownNotes.parentId));
+
 async function noteSubtree(
   tx: NoteTx,
   userId: number,
   rootId: string
 ): Promise<SubtreeNode[]> {
   const result = (await tx.execute(sql`
-    WITH RECURSIVE subtree(id, depth, path) AS (
-      SELECT n.id, 0, ARRAY[n.id]::uuid[]
-      FROM markdown_notes n
-      WHERE n.id = ${rootId} AND n.user_id = ${userId} AND n.deleted_at IS NULL
-      UNION ALL
-      SELECT n.id, s.depth + 1, s.path || n.id
-      FROM markdown_notes n
-      JOIN subtree s ON n.parent_id = s.id
-      WHERE n.user_id = ${userId} AND n.deleted_at IS NULL AND NOT n.id = ANY(s.path) AND s.depth < ${NOTE_MAX_DEPTH + 1}
-    )
+    ${subtreeOf(userId, rootId)}
     SELECT id, depth FROM subtree
   `)) as { rows: SubtreeNode[] };
   // Ids and depths only, never bound as parameters: a folder of any size can still be moved.
@@ -181,9 +188,7 @@ async function normalizeSiblings(
       and(
         eq(markdownNotes.userId, userId),
         isNull(markdownNotes.deletedAt),
-        parentId
-          ? eq(markdownNotes.parentId, parentId)
-          : isNull(markdownNotes.parentId)
+        atLevel(parentId)
       )
     )
     .orderBy(asc(markdownNotes.position), asc(markdownNotes.id));
@@ -302,9 +307,7 @@ export async function createNote(
         and(
           eq(markdownNotes.userId, userId),
           isNull(markdownNotes.deletedAt),
-          input.parentId
-            ? eq(markdownNotes.parentId, input.parentId)
-            : isNull(markdownNotes.parentId)
+          atLevel(input.parentId)
         )
       );
     const [row] = await tx
@@ -354,8 +357,6 @@ export async function moveNote(
     }
     await checkPlacement(tx, userId, parent, subtree);
     const oldParentId = row.parentId;
-    const level = (levelId: string | null) =>
-      levelId ? eq(markdownNotes.parentId, levelId) : isNull(markdownNotes.parentId);
     const siblingRows = await tx
       .select({ id: markdownNotes.id, parentId: markdownNotes.parentId })
       .from(markdownNotes)
@@ -363,7 +364,7 @@ export async function moveNote(
         and(
           eq(markdownNotes.userId, userId),
           isNull(markdownNotes.deletedAt),
-          or(level(oldParentId), level(parentId))
+          or(atLevel(oldParentId), atLevel(parentId))
         )
       )
       .orderBy(asc(markdownNotes.position), asc(markdownNotes.id));
@@ -481,16 +482,7 @@ export async function deleteNote(
     const batch = randomUUID();
     // The whole subtree in one statement, whatever its size: no id list is ever bound as parameters.
     const changed = (await tx.execute(sql`
-      WITH RECURSIVE subtree(id, depth, path) AS (
-        SELECT n.id, 0, ARRAY[n.id]::uuid[]
-        FROM markdown_notes n
-        WHERE n.id = ${id} AND n.user_id = ${userId} AND n.deleted_at IS NULL
-        UNION ALL
-        SELECT n.id, s.depth + 1, s.path || n.id
-        FROM markdown_notes n
-        JOIN subtree s ON n.parent_id = s.id
-        WHERE n.user_id = ${userId} AND n.deleted_at IS NULL AND NOT n.id = ANY(s.path) AND s.depth < ${NOTE_MAX_DEPTH + 1}
-      )
+      ${subtreeOf(userId, id)}
       UPDATE markdown_notes n
       SET deleted_at = ${now.getTime()}, delete_batch = ${batch}, delete_root_id = ${id}, updated_at = ${now.getTime()}
       FROM subtree
@@ -588,9 +580,7 @@ export async function restoreNoteBatch(
         and(
           eq(markdownNotes.userId, userId),
           isNull(markdownNotes.deletedAt),
-          parentId
-            ? eq(markdownNotes.parentId, parentId)
-            : isNull(markdownNotes.parentId)
+          atLevel(parentId)
         )
       )
       .orderBy(asc(markdownNotes.position), asc(markdownNotes.id));
