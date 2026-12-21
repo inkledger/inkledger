@@ -11,20 +11,17 @@
  * card (a whole-card link) do not.
  */
 
-import { yieldToPage } from "./info";
+import { alpha, CONTROL_H, CONTROL_ROLES, CONTROL_TAGS, CONTROL_W, MARK_MAX_H, MEDIA_TAGS, TYPING_TAGS, yieldToPage } from "./info";
 
 export type Importance = 0 | 0.8 | 1;
 export const IMPORTANCE_MAX_POINTS = 600;
 /** The page's thread a call may take before it yields (a quarter of a frame). */
 export const IMPORTANCE_SLICE_MS = 4;
 
-const TYPING = "input,select,textarea,[role=textbox],[contenteditable]:not([contenteditable=false])";
-const INTERACTIVE =
-  "a,button,label,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=switch],[role=slider],[role=progressbar],[role=meter]";
-const PICTURES = "svg,canvas,img,video,picture";
-// Up to a touch target's height and a wide button's width a control counts whole; past it, by its ink.
-const CONTROL_H = 48;
-const CONTROL_W = 480;
+// What page.info calls a field, a control, a picture, as selectors. A control up to CONTROL_H by CONTROL_W counts whole; past it, by its ink.
+const TYPING = [...TYPING_TAGS, "[role=textbox]", "[contenteditable]:not([contenteditable=false])"].join(",");
+const INTERACTIVE = [...CONTROL_TAGS, ...[...CONTROL_ROLES].map(r => `[role=${r}]`)].join(",");
+const PICTURES = [...MEDIA_TAGS].join(",");
 // A focus ring's reach past its control's box.
 const RING = 4;
 
@@ -68,9 +65,7 @@ export function importanceOf(page: ImportancePage) {
       if (s.cursor === "pointer" && small(e)) fixed = 1;
       else {
         // Small coloured shapes are data (bars, chips, dots); big ones are cards.
-        const bg = s.backgroundColor.match(/[\d.]+/g)?.map(Number) ?? [];
-        const alpha = bg.length === 4 ? (bg[3] ?? 0) : bg.length === 3 ? 1 : 0;
-        if (alpha > 0.15 && e.getBoundingClientRect().height <= 24) fixed = 0.8;
+        if (alpha(s.backgroundColor) > 0.15 && e.getBoundingClientRect().height <= MARK_MAX_H) fixed = 0.8;
       }
     }
     k = { fixed, text };

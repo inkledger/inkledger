@@ -157,6 +157,12 @@ describe("page.importance: the ink, not the boxes", () => {
     expect(importanceAround(p, whole, [[500, 330], [150, 330], [60, 330], [200, 414]])).toEqual([0, 0, 1, 1]);
   });
 
+  it("every control page.info knows counts here too (a radio, a menu's item, an option)", () => {
+    const at = (role: string, left: number): Node2 => ({ tag: `[role=${role}]`, box: { left, top: 0, right: left + 20, bottom: 20 } });
+    const { p } = laidOut([at("radio", 0), at("menuitem", 100), at("option", 200), at("combobox", 300)]);
+    expect(importanceAround(p, whole, [[10, 10], [110, 10], [210, 10], [310, 10]])).toEqual([1, 1, 1, 1]);
+  });
+
   it("a field where the person types stays whole and unread, even under a stretched link", () => {
     const field: Node2 = { tag: "input", box: { left: 0, top: 500, right: 900, bottom: 560 } };
     const cover: Node2 = { tag: "a", box: { left: 0, top: 600, right: 10, bottom: 610 }, paint: field.box };
