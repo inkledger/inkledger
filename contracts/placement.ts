@@ -1,4 +1,4 @@
-import { addDays, dayKey, hhmm, onMinute, startOfDay } from "./time";
+import { addDays, dayKey, freeIntervals, hhmm, onMinute, startOfDay } from "./time";
 import { breakSpans, workBounds, type WorkSchedule } from "./workSchedule";
 import { t } from "./i18n";
 
@@ -75,21 +75,8 @@ export function overlapping(block: Block, occupied: Occupied[], exceptId?: strin
 }
 
 /** Free stretches of [from, until] not covered by `occupied`, in order. */
-function freeIntervals(occupied: Occupied[], from: number, until: number): [number, number][] {
-  const sorted = [...occupied].sort((x, y) => x.start.getTime() - y.start.getTime());
-  const out: [number, number][] = [];
-  let cursor = from;
-  for (const o of sorted) {
-    const a = o.start.getTime();
-    const b = endMs(o);
-    if (b <= cursor) continue;
-    if (a >= until) break;
-    if (a > cursor) out.push([cursor, a]);
-    cursor = Math.max(cursor, b);
-  }
-  if (cursor < until) out.push([cursor, until]);
-  return out;
-}
+const freeOf = (occupied: Occupied[], from: number, until: number): [number, number][] =>
+  freeIntervals(occupied.map((o) => ({ start: o.start.getTime(), end: endMs(o) })), from, until);
 
 /** Latest minute-aligned start in [lo, hi] for `seconds`, or null. */
 function fitAtEnd(lo: number, hi: number, seconds: number): number | null {
@@ -280,7 +267,7 @@ export function placeBlock(opts: {
     // split around it below. A typed duration, one typed over a timer's, or a copied
     // day keeps out of the night (below).
     const tracked = !!opts.endAt && opts.tracked !== undefined && seconds <= opts.tracked + 60;
-    const [own] = tracked ? freeIntervals(occupied, dayStart, limit).slice(-1) : [];
+    const [own] = tracked ? freeOf(occupied, dayStart, limit).slice(-1) : [];
     if (own && own[1] === limit) {
       const start = fitAtEnd(own[0], own[1], seconds);
       if (start !== null && (opts.unbroken || !overBreak(start, start + seconds * 1000, breaks))) {
@@ -292,7 +279,7 @@ export function placeBlock(opts: {
     // fits (split across them), else in one piece over a break.
     const workStart = workBounds(day, schedule)?.start.getTime() ?? dayStart;
     const floor = limit > workStart ? workStart : dayStart;
-    const free = freeIntervals(occupied, floor, limit);
+    const free = freeOf(occupied, floor, limit);
     const around = fillBack(workPieces(free, breaks), seconds);
     if (around) return placed(around);
     for (let i = free.length - 1; i >= 0; i--) {

@@ -7,6 +7,7 @@ import {
   formatDate,
   idleGap,
   findGaps,
+  freeIntervals,
   formatHMS,
   toJiraStarted,
   dayKey,
@@ -146,6 +147,17 @@ describe("long and clock formats", () => {
     expect(idleGap(now - 9 * 60_000, now, 10)).toBe(0);
     expect(idleGap(now - 25 * 60_000, now, 10)).toBe(1500);
     expect(idleGap(now - 25 * 60_000, now, 0)).toBe(0);
+  });
+
+  it("freeIntervals: holes of a range, items overlapping, unordered or reaching outside", () => {
+    expect(freeIntervals([{ start: 50, end: 60 }, { start: 5, end: 20 }, { start: 15, end: 30 }, { start: -10, end: 2 }, { start: 120, end: 130 }], 0, 100)).toEqual([
+      [2, 5],
+      [30, 50],
+      [60, 100],
+    ]);
+    expect(freeIntervals([{ start: 0, end: 100 }], 10, 90)).toEqual([]);
+    expect(freeIntervals([], 10, 90)).toEqual([[10, 90]]);
+    expect(freeIntervals([{ start: 40, end: 40 }], 0, 50)).toEqual([[0, 40], [40, 50]]);
   });
 
   it("findGaps: free stretches between logged spans", () => {

@@ -204,6 +204,24 @@ export function idleGap(lastSeen: number, now: number, thresholdMinutes: number)
 export type TimeSpan = { start: Date; seconds: number };
 
 /**
+ * Free stretches of [from, until] (epoch ms) not covered by any item, in order
+ * (items may overlap, come in any order, or reach outside the range).
+ */
+export function freeIntervals(items: readonly { start: number; end: number }[], from: number, until: number): [number, number][] {
+  const sorted = [...items].sort((x, y) => x.start - y.start);
+  const out: [number, number][] = [];
+  let cursor = from;
+  for (const { start, end } of sorted) {
+    if (end <= cursor) continue;
+    if (start >= until) break;
+    if (start > cursor) out.push([cursor, start]);
+    cursor = Math.max(cursor, end);
+  }
+  if (cursor < until) out.push([cursor, until]);
+  return out;
+}
+
+/**
  * Free stretches of at least `minMinutes` inside [from, until], given the
  * logged spans of the day (overlaps allowed, any order).
  */
@@ -214,22 +232,10 @@ export function findGaps(
   minMinutes = 30,
 ): TimeSpan[] {
   const min = minMinutes * 60_000;
-  const gaps: TimeSpan[] = [];
-  let cursor = from.getTime();
-  const end = until.getTime();
-  const sorted = [...spans].sort((a, b) => a.start.getTime() - b.start.getTime());
-  const push = (a: number, b: number) => {
-    if (b - a >= min) gaps.push({ start: new Date(a), seconds: Math.round((b - a) / 1000) });
-  };
-  for (const s of sorted) {
-    const a = s.start.getTime();
-    const b = a + s.seconds * 1000;
-    if (a >= end) break;
-    if (a > cursor) push(cursor, Math.min(a, end));
-    cursor = Math.max(cursor, b);
-  }
-  if (cursor < end) push(cursor, end);
-  return gaps;
+  const items = spans.map((s) => ({ start: s.start.getTime(), end: s.start.getTime() + s.seconds * 1000 }));
+  return freeIntervals(items, from.getTime(), until.getTime())
+    .filter(([a, b]) => b - a >= min)
+    .map(([a, b]) => ({ start: new Date(a), seconds: Math.round((b - a) / 1000) }));
 }
 
 /**

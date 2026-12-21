@@ -1,4 +1,4 @@
-import { addDays, dayKey, findGaps, type TimeSpan } from "./time";
+import { addDays, dayKey, findGaps, freeIntervals, type TimeSpan } from "./time";
 import type { WorkDay } from "./workScheduleSchema";
 
 /**
@@ -184,16 +184,8 @@ export function effectiveWorkSpans(
         start: Math.max(workStart, v.startsAt.getTime()),
         end: Math.min(workEnd, v.endsAt.getTime()),
       }))
-      .filter((v) => v.end > v.start)
-      .sort((a, b) => a.start - b.start);
-    const out: TimeSpan[] = [];
-    let cursor = workStart;
-    for (const absence of covered) {
-      if (absence.start > cursor) out.push(span(new Date(cursor), new Date(absence.start)));
-      cursor = Math.max(cursor, absence.end);
-    }
-    if (cursor < workEnd) out.push(span(new Date(cursor), new Date(workEnd)));
-    return out;
+      .filter((v) => v.end > v.start);
+    return freeIntervals(covered, workStart, workEnd).map(([a, b]) => span(new Date(a), new Date(b)));
   });
 }
 
