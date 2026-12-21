@@ -77,8 +77,10 @@ async function finish(c: C, ctx: Ctx, p: IdentityProvider, out: { identity: Iden
 }
 
 /** A failed sign-in: logged with its detail, recorded, and said (to the admin testing, or on the login page). */
-async function failure(c: C, ctx: Ctx, p: IdentityProvider, e: unknown, testerId: number | null) {
+async function failure(c: C, ctx: Ctx, p: IdentityProvider, e: unknown, startedBy: number | null) {
   if (!(e instanceof SsoError)) throw e;
+  // The admin testing: known at the start, or named by the state the provider's answer came back with.
+  const testerId = startedBy ?? e.testerId;
   console.warn(`[sso] ${p.name}: ${e.message}`);
   await recordSignIn(ctx, { ok: false, method: "sso", username: "", reason: e.failure });
   if (testerId) {

@@ -12,14 +12,14 @@ import { SSO_STATE_MINUTES } from "@contracts/sso";
 import { claimMapOf, dropState, firstSighting, peekState, saveState, takeState, type SsoState, type StateInput } from "./store";
 import { spUrls, type SpUrls } from "./urls";
 import { sha256Hex } from "../lib/hash";
-import { SsoError } from "./oidc";
+import { forTester, SsoError, testerOf } from "./oidc";
 import type { Identity } from "./accounts";
 
 /** Clock difference with the provider tolerated on the assertion's times. */
 export const SAML_CLOCK_SKEW_MS = 2 * 60_000;
 
-/** Where a state row lands once taken (one per request). */
-type Taken = { row: SsoState | null };
+/** Where a state row lands once taken (one per request); `seen`: the one read before the checks. */
+type Taken = { row: SsoState | null; seen?: SsoState | null };
 
 /** The request ids of this provider, in sso_states: saved at the start, read, then taken once. */
 function cacheFor(providerId: number, start: StateInput | null, taken: Taken): CacheProvider {
@@ -31,6 +31,7 @@ function cacheFor(providerId: number, start: StateInput | null, taken: Taken): C
     },
     async getAsync(key) {
       const row = await peekState("saml", key, providerId);
+      if (row) taken.seen = row;
       return row ? row.createdAt.toISOString() : null;
     },
     async consumeAsync(key) {
@@ -141,18 +142,32 @@ export async function samlAcs(p: IdentityProvider, body: { SAMLResponse?: string
   const urls = needUrls(p);
   if (!body.SAMLResponse || body.SAMLResponse.length > 512 * 1024) throw new SsoError("invalid", "no SAMLResponse");
   const taken: Taken = { row: null };
+  try {
+    return await verifiedResponse(p, urls, body.SAMLResponse, binding, taken);
+  } catch (e) {
+    // A test's failure goes back to the admin who started it, when this is the browser that did.
+    const row = taken.row ?? taken.seen ?? null;
+    throw forTester(e, row && bound(row, binding) ? testerOf(row) : null);
+  }
+}
+
+/** The request's state was made for the browser holding `binding` (its cookie). */
+const bound = (row: SsoState, binding: string | undefined): boolean => Boolean(binding && row.nonce && sha256Hex(binding) === row.nonce);
+
+/** The response checked (signature, request answered, browser, addressees), for samlAcs. */
+async function verifiedResponse(p: IdentityProvider, urls: SpUrls, samlResponse: string, binding: string | undefined, taken: Taken): Promise<{ identity: Identity; state: SsoState; profile: Profile }> {
   const saml = samlFor(p, urls, cacheFor(p.id, null, taken));
   let profile: Profile | null;
   try {
-    profile = (await saml.validatePostResponseAsync({ SAMLResponse: body.SAMLResponse })).profile;
+    profile = (await saml.validatePostResponseAsync({ SAMLResponse: samlResponse })).profile;
   } catch (e) {
     const why = String(e);
     throw new SsoError(/InResponseTo|already been received/.test(why) ? "expired" : /Status|Responder|Requester|AuthnFailed/.test(why) ? "refused" : "invalid", why);
   }
   if (!profile || !taken.row) throw new SsoError("invalid", "no assertion answering a request");
-  if (!binding || !taken.row.nonce || sha256Hex(binding) !== taken.row.nonce) throw new SsoError("invalid", "not the browser that started the sign-in");
+  if (!bound(taken.row, binding)) throw new SsoError("invalid", "not the browser that started the sign-in");
   const assertionXml = profile.getAssertionXml?.() ?? "";
-  const { destination, recipients } = addressees(Buffer.from(body.SAMLResponse, "base64").toString("utf8"), assertionXml);
+  const { destination, recipients } = addressees(Buffer.from(samlResponse, "base64").toString("utf8"), assertionXml);
   if (destination !== urls.acs) throw new SsoError("invalid", `Destination ${destination ?? "missing"} is not ${urls.acs}`);
   if (!recipients.includes(urls.acs)) throw new SsoError("invalid", "no bearer confirmation for this server's ACS");
   const identity = identityFromProfile(p, profile);

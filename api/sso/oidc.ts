@@ -10,14 +10,27 @@ import { claimMapOf, clientSecretOf, saveState, takeState, type SsoState, type S
 import { spUrls } from "./urls";
 import type { Identity } from "./accounts";
 
-/** Why a sign-in failed, as the callback tells it (the login page words it). */
+/**
+ * Why a sign-in failed, as the callback tells it (the login page words it). `testerId`: the
+ * admin whose test sign-in this was (its state taken, in the browser that started it), told in Settings.
+ */
 export class SsoError extends Error {
   readonly failure: "unavailable" | "notConfigured" | "expired" | "refused" | "invalid";
-  constructor(failure: SsoError["failure"], detail: string) {
+  readonly testerId: number | null;
+  constructor(failure: SsoError["failure"], detail: string, testerId: number | null = null) {
     super(detail);
     this.failure = failure;
+    this.testerId = testerId;
     this.name = "SsoError";
   }
+}
+
+/** The admin a sign-in's state names when it is a test, else null. */
+export const testerOf = (state: Pick<SsoState, "mode" | "userId"> | null): number | null => (state?.mode === "test" ? state.userId : null);
+
+/** A failure of a test sign-in, said to the admin who ran it (any other error as it is). */
+export function forTester(e: unknown, testerId: number | null): unknown {
+  return e instanceof SsoError && testerId ? new SsoError(e.failure, e.message, testerId) : e;
 }
 
 const CACHE_MS = 60 * 60_000;
@@ -172,6 +185,16 @@ export async function oidcCallback(p: IdentityProvider, params: URLSearchParams,
   const state = await takeState("oidc", stateParam, p.id);
   if (!state) throw new SsoError("expired", "unknown, used or expired state");
   if (!browserState || browserState !== stateParam) throw new SsoError("invalid", "the state is not this browser's");
+  // From here the state is this browser's: a test's failure goes back to the admin who started it.
+  try {
+    return await verifiedAnswer(p, urls.redirectUri, params, stateParam, state);
+  } catch (e) {
+    throw forTester(e, testerOf(state));
+  }
+}
+
+/** The code exchanged and the ID token checked, for a state already taken and bound to this browser. */
+async function verifiedAnswer(p: IdentityProvider, redirectUri: string, params: URLSearchParams, stateParam: string, state: SsoState): Promise<{ identity: Identity; state: SsoState; claims: Record<string, unknown> }> {
   const as = await serverOf(p);
   const c = client(p);
   let callback: URLSearchParams;
@@ -183,7 +206,7 @@ export async function oidcCallback(p: IdentityProvider, params: URLSearchParams,
   let claims: Record<string, unknown>;
   let idToken: string;
   try {
-    const res = await oauth.authorizationCodeGrantRequest(as, c, clientAuth(p, as), callback, urls.redirectUri, state.pkceVerifier, fetchOptions(as.token_endpoint ?? ""));
+    const res = await oauth.authorizationCodeGrantRequest(as, c, clientAuth(p, as), callback, redirectUri, state.pkceVerifier, fetchOptions(as.token_endpoint ?? ""));
     const tokens = await oauth.processAuthorizationCodeResponse(as, c, res, { expectedNonce: state.nonce, requireIdToken: true });
     claims = { ...(oauth.getValidatedIdTokenClaims(tokens) ?? {}) };
     idToken = tokens.id_token ?? "";

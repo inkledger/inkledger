@@ -294,3 +294,108 @@ describe("SAML: SP-initiated, signed assertions only", () => {
     expect(out).not.toBe("root@example.com");
   });
 });
+
+describe("an admin's test sign-in that fails at the provider's answer is reported in Settings", () => {
+  type App = import("hono").Hono<{ Bindings: import("@hono/node-server").HttpBindings }>;
+  let app: App;
+  let sim: Sim;
+  let op: Provider;
+  let sp: Provider;
+  let saml: import("./simulators/saml").SamlSimulator;
+  const BASE = "http://localhost:3000";
+
+  const addUser = async (username: string) => {
+    const { q } = await import("../queries/connection");
+    const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES (?, ?, 1) RETURNING id", username, username);
+    return id;
+  };
+  const testOf = async (userId: number) => (await import("./routes")).ssoTestOf(userId);
+
+  beforeAll(async () => {
+    const { Hono } = await import("hono");
+    const { registerSsoRoutes } = await import("./routes");
+    app = new Hono();
+    registerSsoRoutes(app);
+    const { oidcSimulator } = await import("./simulators/oidc");
+    sim = await oidcSimulator({ issuer: "http://127.0.0.1:47996" });
+    vi.stubGlobal("fetch", sim.fetch);
+    const { sealClientSecret } = await import("./store");
+    const made = await insertProvider({ kind: "oidc", issuer: sim.issuer, clientId: sim.clientId, jitEnabled: 1 });
+    const { getDb } = await import("../queries/connection");
+    const { identityProviders } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    [op] = await getDb().update(identityProviders).set({ clientSecretSealed: sealClientSecret(made.id, sim.clientSecret ?? "") }).where(eq(identityProviders.id, made.id)).returning();
+    const { samlSimulator } = await import("./simulators/saml");
+    saml = samlSimulator();
+    sp = await insertProvider({ kind: "saml", issuer: saml.entityId, samlEntryPoint: saml.entryPoint, samlIdpCert: saml.certPem, jitEnabled: 1 });
+  });
+
+  beforeEach(() => {
+    sim.state.tamper = null;
+    sim.state.deny = false;
+  });
+
+  /** The provider's answer brought back to the callback, with this browser's state cookie when given. */
+  const callback = async (back: URLSearchParams, browserState?: string) => {
+    const url = `${BASE}/api/sso/${op.id}/callback?${back.toString()}`;
+    const { ssoCookie } = await import("../lib/session");
+    const cookie = browserState ? ssoCookie(new Request(url), browserState, 600).split(";")[0] : "";
+    return app.request(url, { headers: cookie ? { cookie } : {} });
+  };
+  /** The provider's POST to the ACS, with this browser's binding cookie when given. */
+  const acs = async (r: { SAMLResponse: string }, binding?: string) => {
+    const url = `${BASE}/api/sso/${sp.id}/acs`;
+    const { samlCookie } = await import("../lib/session");
+    const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded" };
+    if (binding) headers.cookie = samlCookie(new Request(url), binding, 600).split(";")[0];
+    return app.request(url, { method: "POST", headers, body: new URLSearchParams({ SAMLResponse: r.SAMLResponse }).toString() });
+  };
+
+  it("OIDC: a token for another audience sends the admin back to Settings with the failure saved", async () => {
+    const admin = await addUser("tester-oidc");
+    const { oidcStart } = await import("./oidc");
+    const { url, state } = await oidcStart(op, { relay: "/", mode: "test", userId: admin });
+    sim.state.tamper = "aud";
+    const res = await callback(await sim.signIn(url), state);
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(`/settings/sso?tested=${op.id}`);
+    expect(await testOf(admin)).toMatchObject({ providerId: op.id, ok: false, failure: "invalid" });
+  });
+
+  it("OIDC: a failed ordinary sign-in still goes to the login page", async () => {
+    const { oidcStart } = await import("./oidc");
+    const { url, state } = await oidcStart(op, { relay: "/", mode: "login" });
+    sim.state.tamper = "aud";
+    const res = await callback(await sim.signIn(url), state);
+    expect(res.headers.get("location")).toBe("/login?sso=invalid");
+  });
+
+  it("OIDC: a test answer brought back by another browser saves nothing for the admin", async () => {
+    const admin = await addUser("tester-oidc-away");
+    const { oidcStart } = await import("./oidc");
+    const { url } = await oidcStart(op, { relay: "/", mode: "test", userId: admin });
+    sim.state.tamper = "aud";
+    const res = await callback(await sim.signIn(url));
+    expect(res.headers.get("location")).toBe("/login?sso=invalid");
+    expect(await testOf(admin)).toBeNull();
+  });
+
+  it("SAML: an assertion for another audience sends the admin back to Settings with the failure saved", async () => {
+    const admin = await addUser("tester-saml");
+    const { samlStart } = await import("./saml");
+    const s = await samlStart(sp, { relay: "/", mode: "test", userId: admin });
+    const res = await acs(saml.respond(s.url, { audience: "https://someone-else.example/metadata" }), s.binding);
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe(`/settings/sso?tested=${sp.id}`);
+    expect(await testOf(admin)).toMatchObject({ providerId: sp.id, ok: false, failure: "invalid" });
+  });
+
+  it("SAML: a test answer posted without the browser's cookie saves nothing for the admin", async () => {
+    const admin = await addUser("tester-saml-away");
+    const { samlStart } = await import("./saml");
+    const s = await samlStart(sp, { relay: "/", mode: "test", userId: admin });
+    const res = await acs(saml.respond(s.url, { audience: "https://someone-else.example/metadata" }));
+    expect(res.headers.get("location")).toBe("/login?sso=invalid");
+    expect(await testOf(admin)).toBeNull();
+  });
+});
