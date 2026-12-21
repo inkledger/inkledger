@@ -186,7 +186,7 @@ export function dateBounds(op: QueryOp, value: string, now: Date): { from?: Date
 
 // ---------- Tokens ----------
 
-type Token = { t: "word"; v: string; quoted: boolean; neg: boolean } | { t: "("; neg: boolean } | { t: ")" } | { t: "or" };
+type Token = { t: "word"; v: string; quoted: boolean; startsQuoted: boolean; neg: boolean } | { t: "("; neg: boolean } | { t: ")" } | { t: "or" };
 
 function tokenize(input: string, warnings: QueryWarning[]): Token[] {
   const out: Token[] = [];
@@ -221,6 +221,7 @@ function tokenize(input: string, warnings: QueryWarning[]): Token[] {
     // A word: up to whitespace or a parenthesis, with "quoted parts" kept whole.
     let v = "";
     let quoted = false;
+    const startsQuoted = s[i] === '"';
     while (i < s.length && !/\s/.test(s[i]) && s[i] !== "(" && s[i] !== ")") {
       if (s[i] === '"') {
         quoted = true;
@@ -236,7 +237,7 @@ function tokenize(input: string, warnings: QueryWarning[]): Token[] {
       } else v += s[i++];
     }
     if (!quoted && !neg && v === "OR") out.push({ t: "or" });
-    else out.push({ t: "word", v, quoted, neg });
+    else out.push({ t: "word", v, quoted, startsQuoted, neg });
   }
   return out;
 }
@@ -246,8 +247,9 @@ function tokenize(input: string, warnings: QueryWarning[]): Token[] {
 /** `field:value`, `field:>=value`, `priority>=high`, `field.Story points:>3`. */
 const FIELD_RE = /^([\p{L}_][\p{L}\p{N}_]*)(?:\.([^:<>=]+))?(:(?:>=|<=|>|<|=)?|>=|<=|>|<)(.*)$/su;
 
-function termOf(word: string, quoted: boolean, warnings: QueryWarning[]): QueryTerm | null {
-  if (quoted && !FIELD_RE.test(word)) return word.trim() ? { kind: "text", text: word } : null;
+function termOf(word: string, quoted: boolean, startsQuoted: boolean, warnings: QueryWarning[]): QueryTerm | null {
+  // A word typed in quotes from its start is literal text; status:"In corso" quotes only the value.
+  if (startsQuoted || (quoted && !FIELD_RE.test(word))) return word.trim() ? { kind: "text", text: word } : null;
   const lower = word.toLowerCase();
   if (lower === "@me" || lower === "@io" || lower === "@mie" || lower === "@mine") return { kind: "me" };
   if (URL_RE.test(word) || KEY_RE.test(word)) return { kind: "ref", ref: word };
@@ -332,7 +334,7 @@ export function parseQuery(input: string): ParsedQuery {
         if (inner) current.push(tk.neg ? { kind: "not", item: inner } : inner);
         continue;
       }
-      const term = termOf(tk.v, tk.quoted, warnings);
+      const term = termOf(tk.v, tk.quoted, tk.startsQuoted, warnings);
       if (term) current.push(tk.neg ? { kind: "not", item: term } : term);
     }
     const a = and(current);

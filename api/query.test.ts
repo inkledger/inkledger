@@ -4,6 +4,12 @@ import { dateBounds, daySpan, formatQuery, onlyWords, parseQuery, priorityRankOf
 const p = (s: string) => parseQuery(s).expr;
 
 describe("query language", () => {
+  it("keeps a phrase typed in quotes as text even when it starts like a field", () => {
+    expect(p('"Type: crash on save"')).toEqual({ kind: "text", text: "Type: crash on save" });
+    expect(p('"due: tomorrow"')).toEqual({ kind: "text", text: "due: tomorrow" });
+    expect(p('status:"In corso"')).toMatchObject({ kind: "field", field: "status", value: "In corso" });
+  });
+
   it("writes searched words back so they read as words again (a saved search keeps its meaning)", () => {
     for (const text of ["-draft", "!urgent", "|x", "OR", "@me", "@io", "APP-12", "acme/web#3", "plain"]) {
       const written = formatQuery({ kind: "text", text });
