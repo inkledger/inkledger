@@ -459,17 +459,17 @@ describe("fromMarkdown", () => {
   // Timed against itself, never against a budget in ms (a loaded machine is slower, not quadratic): 16x the
   // input takes about 16x the time when linear, 256x when quadratic; the bar sits between the two (as
   // api/mail/textOfHtml.test.ts). Warmed up first, best of three for each size.
-  const grows = (unit: string, times: number, flavor: "commonmark" | "gfm" | "glfm") => {
+  const grows = (unit: string, times: number, read: (text: string) => unknown) => {
     const best = (text: string) =>
       Math.min(
         ...[0, 1, 2].map(() => {
           const t0 = performance.now();
-          fromMarkdown(text, flavor);
+          read(text);
           return performance.now() - t0;
         }),
       );
     const small = unit.repeat(Math.ceil(times / 16));
-    fromMarkdown(small, flavor);
+    read(small);
     const a = best(small);
     const b = best(unit.repeat(times));
     return { ratio: b / Math.max(a, 0.5), label: `${unit}: ${a.toFixed(1)} ms → ${b.toFixed(1)} ms` };
@@ -478,13 +478,18 @@ describe("fromMarkdown", () => {
   it("a marker with no partner never scans the rest of a long text again for each occurrence", () => {
     // About a megabyte each: seconds when every occurrence scanned (or lowercased) the rest of the text.
     for (const [unit, times, flavor] of [["[a](<", 200_000, "gfm"], ["<script></script>", 40_000, "gfm"], ["$a$ ", 150_000, "glfm"]] as const) {
-      const { ratio, label } = grows(unit, times, flavor);
+      const { ratio, label } = grows(unit, times, (text) => fromMarkdown(text, flavor));
       expect(ratio, label).toBeLessThan(100);
     }
   });
 
   it("a link title that never closes is not looked for in the rest of the text", () => {
-    const { ratio, label } = grows("[a](b (", 150_000, "gfm");
+    const { ratio, label } = grows("[a](b (", 150_000, (text) => fromMarkdown(text, "gfm"));
+    expect(ratio, label).toBeLessThan(100);
+  });
+
+  it.each(["[a ", "{{a ", "??a "])("a Jira wiki mark that never closes (%s) is not looked for in the rest of the text", (unit) => {
+    const { ratio, label } = grows(unit, 150_000, fromJiraWiki);
     expect(ratio, label).toBeLessThan(100);
   });
 

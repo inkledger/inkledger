@@ -41,6 +41,12 @@ function closer(s: string, from: number, ch: string): number {
   return -1;
 }
 
+/** `what` in the `reach` characters after `from`, or -1: a mark that never closes doesn't scan the rest of the text. */
+function within(s: string, what: string, from: number, reach: number): number {
+  const at = s.slice(from, from + reach).indexOf(what);
+  return at < 0 ? -1 : from + at;
+}
+
 const SPAN: Record<string, "strong" | "em" | "strike" | "plain"> = { "*": "strong", _: "em", "-": "strike", "+": "plain", "?": "em" };
 const ESCAPABLE = "*_-+{}[]!|^~?()\\#";
 
@@ -98,8 +104,8 @@ function parseInline(s: string): Seg[] {
     }
     if (c === "{") {
       if (s.startsWith("{{", i)) {
-        const e = s.indexOf("}}", i + 2);
-        if (e > i + 2 && e - i < REACH) {
+        const e = within(s, "}}", i + 2, REACH);
+        if (e > i + 2) {
           flush();
           out.push({ t: "code", v: s.slice(i + 2, e) });
           i = e + 2;
@@ -113,8 +119,8 @@ function parseInline(s: string): Seg[] {
       }
     }
     if (c === "[") {
-      const e = s.indexOf("]", i + 1);
-      if (e > i && e - i < 1000) {
+      const e = within(s, "]", i + 1, 1000);
+      if (e > i) {
         const inner = s.slice(i + 1, e);
         if (inner.startsWith("~") && inner.length > 1) {
           flush();
@@ -179,8 +185,8 @@ function parseInline(s: string): Seg[] {
       const double = c === "?" && s[i + 1] === "?";
       if (c !== "?" || double) {
         const from = i + (double ? 2 : 1);
-        const e = double ? s.indexOf("??", from) : closer(s, from, c);
-        if (e > from && e - from < REACH) {
+        const e = double ? within(s, "??", from, REACH) : closer(s, from, c);
+        if (e > from) {
           flush();
           const kids = segsToInlines(parseInline(s.slice(from, e)));
           if (kind === "plain") out.push(...kids);
