@@ -14,7 +14,7 @@ import { backdropRivals } from "@contracts/backdrop";
 import { deleteModuleFile, getModuleFile, putModuleFile, removeModuleFiles } from "../modules/files";
 import { env } from "../lib/env";
 import { startOfWeek } from "@contracts/time";
-import { realSecondsByDay, realSecondsTotal } from "@contracts/placement";
+import { realSecondsByDay } from "@contracts/placement";
 import { geocode, weatherAt } from "../weather/openMeteo";
 import { t } from "@contracts/i18n";
 import { extraKey } from "../modules/keys";
@@ -36,6 +36,7 @@ import {
   verifyLicense,
 } from "../modules/registry";
 import { xactLockIn } from "../queries/locks";
+import { workedSecondsSince } from "../queries/workedTime";
 import { recordOnceEvery, type AuditRequest } from "../lib/audit";
 import { dropSeat, offeredTo, ownLicences } from "../store/seats";
 
@@ -154,17 +155,16 @@ async function writeStorage(userId: number, moduleId: string, key: string, value
  * this existed got 0 (the whole history) in migration 0004.
  */
 async function sinceOf(db: Db, userId: number, moduleId: string): Promise<number> {
+  const read = async () => (await db.select({ value: moduleStorage.value }).from(moduleStorage).where(storageRow(userId, moduleId, SINCE)).limit(1))[0];
+  // Asked often, set once: written only the first time.
+  const known = await read();
+  if (known) return Number(known.value) || 0;
   const at = Date.now();
   await db
     .insert(moduleStorage)
     .values({ userId, moduleId, key: SINCE, value: String(at), updatedAt: new Date(at) })
     .onConflictDoNothing();
-  const [row] = await db
-    .select({ value: moduleStorage.value })
-    .from(moduleStorage)
-    .where(and(eq(moduleStorage.userId, userId), eq(moduleStorage.moduleId, moduleId), eq(moduleStorage.key, SINCE)))
-    .limit(1);
-  return Number(row?.value ?? at) || 0;
+  return Number((await read())?.value ?? at) || 0;
 }
 
 /** Signs a progress file so only this server's own exports come back in. */
@@ -498,15 +498,8 @@ export const modulesRouter = createRouter({
     const since = await sinceOf(db, ctx.user.id, input.moduleId);
     // This week, from Monday or from since if later (a module installed mid-week).
     const weekFrom = new Date(Math.max(startOfWeek(new Date()).getTime(), since));
-    const rows = await db
-      .select({ start: worklogs.started, seconds: worklogs.timeSpentSeconds })
-      .from(worklogs)
-      .where(and(eq(worklogs.userId, ctx.user.id), gte(worklogs.started, new Date(since))));
-    return {
-      lifetimeLoggedSeconds: realSecondsTotal(rows),
-      weekLoggedSeconds: realSecondsTotal(rows.filter((r) => r.start >= weekFrom)),
-      since,
-    };
+    const [lifetimeLoggedSeconds, weekLoggedSeconds] = await Promise.all([new Date(since), weekFrom].map((from) => workedSecondsSince(ctx.user.id, from)));
+    return { lifetimeLoggedSeconds, weekLoggedSeconds, since };
   }),
 
   /**

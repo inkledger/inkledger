@@ -760,6 +760,33 @@ describe("add-on modules", () => {
     expect(t.weekLoggedSeconds).toBeGreaterThanOrEqual(1800);
   });
 
+  it("totals add up in the database: no row per entry comes back, and a second look writes nothing", async () => {
+    await activate();
+    const { getDb } = await import("../queries/connection");
+    const { worklogs, moduleStorage } = await import("@db/schema");
+    const { realSecondsTotal } = await import("@contracts/placement");
+    const { startOfWeek } = await import("@contracts/time");
+    const { PGlite } = await import("@electric-sql/pglite");
+    await caller.modules.totals({ moduleId: "hello" });
+    await getDb().update(moduleStorage).set({ value: "0" }).where(eq(moduleStorage.key, "__since"));
+    // Parallel, touching, contained, across midnight and across the clock change: the same sum as everywhere else.
+    const at = (day: number, h: number, m: number, seconds: number, id: string) => ({ userId, issueKey: "OPS-4", remoteId: id, timeSpentSeconds: seconds, started: new Date(2025, 9, day, h, m) });
+    const spread = Array.from({ length: 60 }, (_, i) => at(1 + (i % 30), 8 + (i % 7), (i * 13) % 60, 600 + i * 311, `t-${i}`));
+    await getDb().insert(worklogs).values([...spread, at(26, 0, 30, 14400, "t-dst"), at(26, 2, 30, 3600, "t-in"), at(27, 23, 30, 7200, "t-late"), at(28, 0, 10, 3600, "t-early"), at(29, 9, 0, 3630, "t-a"), at(29, 10, 0, 1800, "t-b")]);
+    const rows = await getDb().select({ start: worklogs.started, seconds: worklogs.timeSpentSeconds }).from(worklogs).where(eq(worklogs.userId, userId));
+    const monday = startOfWeek(new Date());
+    const spy = vi.spyOn(PGlite.prototype, "query");
+    try {
+      const t = await caller.modules.totals({ moduleId: "hello" });
+      expect(t).toEqual({ lifetimeLoggedSeconds: realSecondsTotal(rows), weekLoggedSeconds: realSecondsTotal(rows.filter((r) => r.start >= monday)), since: 0 });
+      const read = await Promise.all(spy.mock.results.map((r) => r.value as Promise<{ rows: unknown[] }>));
+      expect(Math.max(...read.map((r) => r.rows.length))).toBeLessThan(20);
+      expect(spy.mock.calls.map(([sql]) => sql).filter((sql) => /^\s*(insert|update)/i.test(sql))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("history: hours per local day, from since, never before the module counts", async () => {
     await activate();
     const { getDb } = await import("../queries/connection");
