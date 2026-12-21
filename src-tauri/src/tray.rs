@@ -134,26 +134,35 @@ fn menu(app: &AppHandle, lines: &[TrayLine], gen: u64) -> tauri::Result<Menu<tau
 
 fn refresh(app: &AppHandle, rebuild_menu: bool) {
     let Some(tray) = app.tray_by_id("main") else { return };
-    let state = app.state::<TrayState>();
-    let (lines, since, gen) = match state.0.lock() {
-        Ok(mut g) => {
-            if rebuild_menu {
-                g.gen_seq += 1;
-            }
-            (g.lines.clone(), g.at.map(|a| a.elapsed()).unwrap_or_default(), g.gen_seq)
-        }
-        Err(_) => (Vec::new(), Duration::ZERO, 0),
+    let (lines, since) = match app.state::<TrayState>().0.lock() {
+        Ok(g) => (g.lines.clone(), g.at.map(|a| a.elapsed()).unwrap_or_default()),
+        Err(_) => (Vec::new(), Duration::ZERO),
     };
     let _ = tray.set_title(title(&lines, since));
     let _ = tray.set_tooltip(Some(tooltip(&lines, since, cfg!(not(target_os = "macos")))));
     if rebuild_menu {
-        if let Ok(m) = menu(app, &lines, gen) {
-            let _ = tray.set_menu(Some(m));
-            // Until both are stored, a click on the new menu finds an older generation and is ignored.
-            if let Ok(mut g) = state.0.lock() {
-                g.menu = lines;
-                g.menu_gen = gen;
-            }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || rebuild_menu_now(&handle));
+    }
+}
+
+/// On the main thread only, so one at a time: each reads the newest timers, and the last built is the one shown.
+fn rebuild_menu_now(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id("main") else { return };
+    let state = app.state::<TrayState>();
+    let (lines, gen) = match state.0.lock() {
+        Ok(mut g) => {
+            g.gen_seq += 1;
+            (g.lines.clone(), g.gen_seq)
+        }
+        Err(_) => (Vec::new(), 0),
+    };
+    if let Ok(m) = menu(app, &lines, gen) {
+        let _ = tray.set_menu(Some(m));
+        // Until both are stored, a click on the new menu finds an older generation and is ignored.
+        if let Ok(mut g) = state.0.lock() {
+            g.menu = lines;
+            g.menu_gen = gen;
         }
     }
 }
