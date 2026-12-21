@@ -39,6 +39,13 @@ describe("searches kept, and keys or links pasted", () => {
     other = await as(o.id);
   });
 
+  it("one name saved twice at once is one search", async () => {
+    const both = await Promise.all(["Twice", "twice"].map((name) => other.queries.save({ name, query: "is:open" })));
+    expect(both[0].id).toBe(both[1].id);
+    expect((await other.queries.list()).saved.map((s) => s.id)).toEqual([both[0].id]);
+    await other.queries.delete({ id: both[0].id });
+  });
+
   it("keeps the order searches were run in, even within one millisecond", async () => {
     // The clock stands still: every search runs in the same millisecond.
     vi.useFakeTimers({ toFake: ["Date"] });
