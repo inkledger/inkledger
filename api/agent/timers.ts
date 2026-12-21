@@ -301,10 +301,21 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
 
 /** A running agent timer whose session went quiet goes to an active session that follows it. */
 async function adoptIfQuiet(userId: number, connectionId: number, issueKey: string, device: string, label: string, now: Date) {
+  const adoptable = (t: Timer | undefined): t is Timer => {
+    const live = !!t?.leaseUntil && t.leaseUntil.getTime() > now.getTime();
+    return !!t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !live;
+  };
+  // Looked at first, outside the lock: nearly every heartbeat finds nothing to adopt, and act would tell
+  // every open page of the user about a timer that did not change.
+  const [seen] = await getDb()
+    .select()
+    .from(timers)
+    .where(and(eq(timers.userId, userId), eq(timers.connectionId, connectionId), eq(timers.issueKey, issueKey)))
+    .limit(1);
+  if (!adoptable(seen)) return;
   await act(userId, undefined, async (tx) => {
     const t = await rowOf(tx, userId, connectionId, issueKey);
-    const live = !!t?.leaseUntil && t.leaseUntil.getTime() > now.getTime();
-    if (t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !live) {
+    if (adoptable(t)) {
       await tx.update(timers).set({ ownerDevice: device, ownerLabel: label, leaseUntil: new Date(now.getTime() + TIMER_LEASE_MS), epoch: t.epoch + 1, updatedAt: now }).where(eq(timers.id, t.id));
       return { epoch: t.epoch + 1 };
     }

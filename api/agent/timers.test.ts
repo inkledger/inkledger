@@ -199,6 +199,20 @@ describe("a coding agent's timers", () => {
     expect((await timer("PRJ-6"))?.byAgent?.live).toBe(true);
   });
 
+  it("a heartbeat that adopts nothing tells no page about timers", async () => {
+    const { subscribe } = await import("../lib/userEvents");
+    const heard: string[] = [];
+    const off = subscribe(ann.userId, (s) => heard.push(s.e.type), () => undefined);
+    try {
+      // S2 owns PRJ-6's live timer: its heartbeats change nothing.
+      expect((await post("/timers/heartbeat", key, { sessions: [S2] })).status).toBe(200);
+      expect((await post("/timers/heartbeat", key, { sessions: [S2] })).status).toBe(200);
+    } finally {
+      off();
+    }
+    expect(heard.filter((type) => type === "timers")).toEqual([]);
+  });
+
   it("asks to stop once the work is done (resolution with commits, closed, no comment waiting), once", async () => {
     const { savePlan } = await import("../work/store");
     void savePlan;
