@@ -10,4 +10,6 @@ export function parseArgs(argv: string[]): { dry: boolean; noBackup: boolean; re
 export function clusterFlag(raw: string | undefined): boolean;
 export function parseDotEnv(text: string): Record<string, string>;
 export function setsHttpsPublicUrl(text: string): boolean;
+export type SingleUpdateStep = "keep-previous" | "build" | "stop-app" | "dump" | "swap";
+export function singleUpdateSteps(o: { backup: boolean }): SingleUpdateStep[];
 export function canarySwitchNote(stored: string | undefined): string | null;

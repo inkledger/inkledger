@@ -1,6 +1,6 @@
 # Runbook: upgrading the Docker stack
 
-`scripts/docker-update.mjs` (`pnpm docker:update`) updates a running Docker stack in place: it backs up the database, builds or pulls the new image, swaps the app container, waits for it to be healthy and rolls back on its own when it is not. This page describes what it does and how to run it safely.
+`scripts/docker-update.mjs` (`pnpm docker:update`) updates a running Docker stack in place: it builds or pulls the new image, stops the app and backs up the database, swaps the app container, waits for it to be healthy and rolls back on its own when it is not. This page describes what it does and how to run it safely.
 
 ## What the script assumes
 
@@ -23,7 +23,7 @@ It targets the stack in `deploy/staging.yml` (compose project `inkledger`, conta
 | Command | Effect |
 | --- | --- |
 | `pnpm docker:update --dry-run` | Prints every step and changes nothing |
-| `pnpm docker:update` | Backup, build (or pull), swap, health gate, rollback if needed, prune |
+| `pnpm docker:update` | Build (or pull), stop the app, backup, swap, health gate, rollback if needed, prune |
 | `pnpm docker:update --no-backup` | Skips the dump. A failed update that already migrated the database then cannot be rolled back automatically (see below) |
 | `pnpm docker:update --rehearse-rollback` | Runs the full update, then rolls back as if the health check had failed, even if it passed (with `--cluster` too) |
 | `pnpm docker:update --cluster` | The cluster's update: blue/green, or a full stop for breaking migrations |
@@ -42,10 +42,10 @@ An unknown argument stops the script before anything changes: a mistyped mode ne
 
 ## What happens, step by step
 
-1. **Backup.** `pg_dump -Fc` of the database into `INKLEDGER_BACKUP_DIR`. An empty or failed dump is deleted and the update stops with nothing changed.
-2. **Migration count.** The script reads how many migrations the database has applied. If it can't, it stops with nothing changed.
-3. **Keep the previous image.** The running image is tagged `:prev`.
-4. **New image.** `docker build` of the checkout, or `docker pull` of `INKLEDGER_RELEASE_IMAGE`. Either way it is tagged with the commit and `:latest`.
+1. **Migration count.** The script reads how many migrations the database has applied. If it can't, it stops with nothing changed.
+2. **Keep the previous image.** The running image is tagged `:prev`.
+3. **New image.** `docker build` of the checkout, or `docker pull` of `INKLEDGER_RELEASE_IMAGE`. Either way it is tagged with the commit and `:latest`. The app keeps serving meanwhile.
+4. **Stop and backup.** The app stops, then `pg_dump -Fc` of the database into `INKLEDGER_BACKUP_DIR`: nothing writes after the dump, so a rollback that restores it loses no write and sends no tracker change twice. An empty or failed dump is deleted, `:prev` is tagged `:latest` again and the stopped app starts again as it was. The app is down from here until the health gate passes. With `--no-backup` neither happens: the swap recreates the app directly.
 5. **Swap.** Only the app container is recreated; the database keeps running. The new version applies its migrations at start (additive only).
 6. **Health gate.** The script waits up to 120 seconds for `/api/health` to answer 200 (it answers when the server is up and its database answers).
 7. **Prune.** Keeps `:latest`, `:prev` and the three most recent builds; removes dangling images and trims the build cache to 4 GB.
@@ -55,7 +55,7 @@ An unknown argument stops the script before anything changes: a mistyped mode ne
 When the health gate fails (or with `--rehearse-rollback`), the script prints the last 40 log lines, then:
 
 - If the migration count did not change, it tags `:prev` as `:latest` and starts it again.
-- If the new version migrated the database (or the count can't be read), the previous image would refuse the newer schema. The script stops the app, drops and recreates the database, restores this run's dump, then starts `:prev`. Anything written by the new version after the dump is lost (it was unhealthy, so usually nothing).
+- If the new version migrated the database (or the count can't be read), the previous image would refuse the newer schema. The script stops the app, drops and recreates the database, restores this run's dump, then starts `:prev`. Anything written by the new version after the dump is lost (it was unhealthy, so usually nothing); the previous version was stopped before the dump, so nothing it wrote is lost.
 - It waits up to 120 seconds for the previous image to be healthy and says so. It always exits with status 1 after a rollback.
 
 Without a dump from this run (`--no-backup`) and with a migrated database, the script stops the app and prints the manual recovery commands instead of claiming a rollback:

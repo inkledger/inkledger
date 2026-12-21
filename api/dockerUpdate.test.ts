@@ -3,7 +3,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { canarySwitchNote, clusterFlag, colourOf, otherColour, parseArgs, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
+import type { SingleUpdateStep } from "../scripts/docker-cluster-plan.mjs";
+import { canarySwitchNote, clusterFlag, colourOf, otherColour, parseArgs, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, singleUpdateSteps, upstreamConf } from "../scripts/docker-cluster-plan.mjs";
 
 describe("docker-update --cluster", () => {
   it("the new image's own report decides: compatible only when every pending migration is, and nothing else would change", () => {
@@ -78,5 +79,21 @@ describe("docker-update --cluster", () => {
     expect(canarySwitchNote("true")).toBeNull();
     expect(canarySwitchNote("")).toBeNull();
     expect(canarySwitchNote(undefined)).toBeNull();
+  });
+});
+
+describe("docker-update (single stack)", () => {
+  it("builds first, then stops the app and dumps it right before the swap: no write after the dump is lost or sent twice by a rollback", () => {
+    const steps = singleUpdateSteps({ backup: true });
+    const at = (s: SingleUpdateStep) => steps.indexOf(s);
+    expect(at("dump")).toBeGreaterThan(at("build"));
+    expect(at("stop-app")).toBeGreaterThan(at("build"));
+    expect(at("dump")).toBeGreaterThan(at("stop-app"));
+    expect(at("swap")).toBe(at("dump") + 1);
+    expect(steps).toEqual(["keep-previous", "build", "stop-app", "dump", "swap"]);
+  });
+
+  it("--no-backup: no dump and no stop ahead of the swap", () => {
+    expect(singleUpdateSteps({ backup: false })).toEqual(["keep-previous", "build", "swap"]);
   });
 });

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Updates the inkledger Docker stack (deploy/staging.yml): backs up its database,
-// builds this checkout (or pulls INKLEDGER_RELEASE_IMAGE), swaps the app container
-// and waits for it to be healthy, rolling back to the previous image if it is not.
+// Updates the inkledger Docker stack (deploy/staging.yml): builds this checkout (or
+// pulls INKLEDGER_RELEASE_IMAGE) while the app still serves, then stops the app and
+// backs up its database, swaps the app container and waits for it to be healthy,
+// rolling back to the previous image if it is not.
 // With the AI runner set up (INKLEDGER_AI_RUNNER_ENV_FILE, default .env.ai-runner, exists), its
 // image is built (or INKLEDGER_RELEASE_RUNNER_IMAGE pulled) beside the app's and swapped after a
 // healthy app the same way; a runner that isn't healthy goes back to its previous image alone.
 //
-//   pnpm docker:update              backup + build + swap
+//   pnpm docker:update              build + stop + backup + swap
 //   pnpm docker:update --dry-run    print the steps, change nothing
 //   pnpm docker:update --no-backup  skip the pg_dump
 //   pnpm docker:update --rehearse-rollback  update, then roll back as after a failed health check
@@ -26,7 +27,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, openSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { clusterFlag, parseArgs } from "./docker-cluster-plan.mjs";
+import { clusterFlag, parseArgs, singleUpdateSteps } from "./docker-cluster-plan.mjs";
 import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -138,64 +139,104 @@ const previous = out("docker", ["image", "inspect", "-f", "{{.Id}}", `${IMAGE}:l
 const previousRunner = withRunner ? out("docker", ["image", "inspect", "-f", "{{.Id}}", `${RUNNER_IMAGE}:latest`]) : "";
 console.log(withRunner ? `AI runner: set up (${RUNNER_ENV_FILE}), updated after the app` : `AI runner: not set up (no ${RUNNER_ENV_FILE}), left alone`);
 
-// 1. Backup (the database the new image migrates at boot).
-if (!args.has("--no-backup")) {
-  const file = join(BACKUPS, `inkledger-${stamp()}.dump`);
-  console.log(`$ docker exec ${DB} pg_dump -U inkledger -Fc inkledger > ${file}`);
-  if (!dry) {
-    mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
-    // This user's only: a dump holds password hashes and sealed credentials.
-    const fd = openSync(file, "w", 0o600);
-    const r = spawnSync("docker", ["exec", DB, "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { stdio: ["ignore", fd, "inherit"] });
-    closeSync(fd);
-    if (r.status !== 0 || statSync(file).size === 0) {
-      // No empty or half dump left behind to be taken for a backup later.
-      unlinkSync(file);
-      throw new Error("docker-update: backup failed, nothing changed");
-    }
-    thisRunsDump = file;
-    console.log(`✓ Backup ${file} (${(statSync(file).size / 1024 / 1024).toFixed(1)} MB)`);
-  }
-}
-
 // The database must answer before anything changes (its migrations tell whether a rollback must restore it).
+// The running version applied its own at boot: they are the same once it is stopped for the dump.
 const migratedBefore = dry ? { rows: [], registry: [], dataSteps: "" } : migrations();
 if (migratedBefore === null) throw new Error("docker-update: can't read the database's migrations: nothing changed");
 
-// 2. Keep the running images for a rollback.
-if (previous) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
-if (previousRunner) run("docker", ["tag", `${RUNNER_IMAGE}:latest`, `${RUNNER_IMAGE}:prev`]);
-
-// 3. Build locally, or use the exact image published by a tagged release.
-const b0 = Date.now();
-if (RELEASE_IMAGE) {
-  run("docker", ["pull", RELEASE_IMAGE]);
-  run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:${sha}`]);
-  run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:latest`]);
-} else {
-  run("docker", ["build", "-t", `${IMAGE}:${sha}`, "-t", `${IMAGE}:latest`, "."]);
-}
-// The runner's image, built (or pulled) before anything is swapped: a build that fails changes nothing.
-if (withRunner) {
-  if (RELEASE_RUNNER_IMAGE) {
-    run("docker", ["pull", RELEASE_RUNNER_IMAGE]);
-    run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:${sha}`]);
-    run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:latest`]);
-  } else {
-    run("docker", ["build", "--target", "runner", "-t", `${RUNNER_IMAGE}:${sha}`, "-t", `${RUNNER_IMAGE}:latest`, "."]);
+/** The database this run dumps (the one the new image migrates at boot): its path, or throws with no file left. */
+function backup() {
+  const file = join(BACKUPS, `inkledger-${stamp()}.dump`);
+  console.log(`$ docker exec ${DB} pg_dump -U inkledger -Fc inkledger > ${file}`);
+  if (dry) return undefined;
+  mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
+  // This user's only: a dump holds password hashes and sealed credentials.
+  const fd = openSync(file, "w", 0o600);
+  const r = spawnSync("docker", ["exec", DB, "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { stdio: ["ignore", fd, "inherit"] });
+  closeSync(fd);
+  if (r.status !== 0 || statSync(file).size === 0) {
+    // No empty or half dump left behind to be taken for a backup later.
+    unlinkSync(file);
+    throw new Error("docker-update: backup failed");
   }
+  console.log(`✓ Backup ${file} (${(statSync(file).size / 1024 / 1024).toFixed(1)} MB)`);
+  return file;
 }
-const buildMs = Date.now() - b0;
 
-// 4. Swap the app container (the database keeps running).
-const u0 = Date.now();
+/** The stop or the dump failed: the database was not touched, the stopped app starts again on its own image. */
+async function previousAgain(why) {
+  console.error(`↩ ${why}: the database was not touched; the previous version starts again`);
+  if (previous) run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+  if (previousRunner) run("docker", ["tag", `${RUNNER_IMAGE}:prev`, `${RUNNER_IMAGE}:latest`]);
+  let back = null;
+  try {
+    // The container as it was (compose start, not up): the image it ran, whatever :latest says.
+    run("docker", compose("start", APP_SERVICE));
+    back = await waitHealthy(120_000);
+  } catch (e) {
+    console.error(`✗ ${e instanceof Error ? e.message : String(e)}`);
+  }
+  console.error(back === null ? `✗ Not updated, and the previous version is not healthy: see \`docker logs ${APP}\`.` : "✗ Not updated: the previous version runs as before.");
+  process.exit(1);
+}
+
+// The steps in their order (docker-cluster-plan.mjs, singleUpdateSteps): images first, while the app
+// still serves; then the app stops and the dump is made, right before the swap.
+let buildMs = 0;
+/** When the app stopped serving: at the stop for the dump, else at the swap. */
+let u0 = 0;
 // A container compose can't start is an unhealthy one: rolled back below, never left on the new :latest.
 let notStarted = false;
-try {
-  run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
-} catch (e) {
-  console.error(`✗ ${APP_SERVICE} did not start: ${e instanceof Error ? e.message : String(e)}`);
-  notStarted = true;
+for (const step of singleUpdateSteps({ backup: !args.has("--no-backup") })) {
+  if (step === "keep-previous") {
+    // The running images, kept for a rollback.
+    if (previous) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
+    if (previousRunner) run("docker", ["tag", `${RUNNER_IMAGE}:latest`, `${RUNNER_IMAGE}:prev`]);
+  } else if (step === "build") {
+    // Built locally, or the exact image published by a tagged release.
+    const b0 = Date.now();
+    if (RELEASE_IMAGE) {
+      run("docker", ["pull", RELEASE_IMAGE]);
+      run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:${sha}`]);
+      run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:latest`]);
+    } else {
+      run("docker", ["build", "-t", `${IMAGE}:${sha}`, "-t", `${IMAGE}:latest`, "."]);
+    }
+    // The runner's image, built (or pulled) before anything is swapped: a build that fails changes nothing.
+    if (withRunner) {
+      if (RELEASE_RUNNER_IMAGE) {
+        run("docker", ["pull", RELEASE_RUNNER_IMAGE]);
+        run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:${sha}`]);
+        run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:latest`]);
+      } else {
+        run("docker", ["build", "--target", "runner", "-t", `${RUNNER_IMAGE}:${sha}`, "-t", `${RUNNER_IMAGE}:latest`, "."]);
+      }
+    }
+    buildMs = Date.now() - b0;
+  } else if (step === "stop-app") {
+    // Nothing writes after the dump: a rollback that restores it loses no write and sends no outbox entry twice.
+    u0 = Date.now();
+    try {
+      run("docker", compose("stop", APP_SERVICE));
+    } catch (e) {
+      await previousAgain(e instanceof Error ? e.message : String(e));
+    }
+  } else if (step === "dump") {
+    try {
+      thisRunsDump = backup();
+    } catch (e) {
+      await previousAgain(e instanceof Error ? e.message : String(e));
+    }
+  } else {
+    // The swap: the app container only (the database keeps running).
+    u0 ||= Date.now();
+    try {
+      run("docker", compose("up", "-d", "--no-deps", "--no-build", APP_SERVICE));
+    } catch (e) {
+      console.error(`✗ ${APP_SERVICE} did not start: ${e instanceof Error ? e.message : String(e)}`);
+      notStarted = true;
+    }
+  }
 }
 if (dry) {
   if (withRunner) run("docker", compose("--profile", "ai", "up", "-d", "--no-deps", "--no-build", RUNNER_SERVICE));
@@ -234,7 +275,8 @@ if (healthyMs === null || rehearse) {
       );
       process.exit(1);
     }
-    // Anything the new version wrote after the dump goes with it (it was unhealthy: little or nothing).
+    // Anything the new version wrote after the dump goes with it (it was unhealthy: little or nothing);
+    // the previous one was stopped before the dump, so nothing it wrote is lost.
     console.error(`↩ The new image migrated the database: back to ${dump}`);
     run("docker", psql("DROP DATABASE IF EXISTS inkledger WITH (FORCE)"));
     run("docker", psql("CREATE DATABASE inkledger OWNER inkledger"));

@@ -1,6 +1,7 @@
 // The pure parts of scripts/docker-update.mjs's cluster modes (deploy/cluster.yml): arguments,
 // the colours and nginx's upstream, which migrations are pending and whether the running version
-// can live with them. No Docker here: api/dockerUpdate.test.ts checks them.
+// can live with them; and the single stack's step order. No Docker here: api/dockerUpdate.test.ts
+// checks them.
 
 export const COLOURS = /** @type {const} */ (["blue", "green"]);
 
@@ -75,6 +76,19 @@ export function migrationVerdict(report) {
   const breaking = pendingRows.filter((m) => m.compat !== "compatible").map((m) => m.tag);
   if (breaking.length) return { verdict: "breaking", pending, reason: `not compatible with the running version: ${breaking.join(", ")}` };
   return { verdict: "compatible", pending, reason: "every pending migration is compatible with the running version" };
+}
+
+/**
+ * The single stack's update (deploy/staging.yml), in the order docker-update.mjs runs it. The images
+ * are built (or pulled) while the app still serves; then the app stops and the database is dumped,
+ * right before the swap: a rollback that restores the dump loses no write made during the build,
+ * and sends no outbox entry twice (as the cluster's breaking path). Without a backup nothing needs
+ * the app stopped ahead of the swap.
+ * @param {{ backup: boolean }} o
+ * @returns {("keep-previous" | "build" | "stop-app" | "dump" | "swap")[]}
+ */
+export function singleUpdateSteps({ backup }) {
+  return ["keep-previous", "build", ...(backup ? /** @type {const} */ (["stop-app", "dump"]) : []), "swap"];
 }
 
 /** A short or full commit id. */
