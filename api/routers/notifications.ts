@@ -9,11 +9,11 @@ import { issueAt } from "../queries/issueAt";
 import { CLOSED } from "../queries/issueQuery";
 import { issues, notifications } from "@db/schema";
 import {
-  CRITICAL_PRIORITIES,
   NOTIFICATION_KINDS,
   isNotificationKind,
   type NotificationKind,
 } from "@contracts/notifications";
+import { priorityLevel } from "@contracts/query";
 import { addDays, dayKey } from "@contracts/time";
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
@@ -81,10 +81,8 @@ type NewNotification = {
   dedupe: string;
 };
 
-const CRITICAL = new Set(CRITICAL_PRIORITIES);
-
-/** The top priority: rank 0 when the tracker's order is known, else a critical name (Highest, Blocker…). */
-const critical = (r: Pick<IssueSnapshotRow, "priority" | "priorityRank">) => (r.priorityRank !== null ? r.priorityRank === 0 : CRITICAL.has(r.priority));
+/** The top priority: the level the Board's filter reads (the tracker's rank, else the name, any case or language). */
+const critical = (r: Pick<IssueSnapshotRow, "priority" | "priorityRank">) => priorityLevel(r.priorityRank, r.priority) === 0;
 
 /** Days ahead (today included) a due date raises a "due" notification. */
 const DUE_DAYS_AHEAD = 2;
@@ -390,7 +388,7 @@ export const notificationsRouter = createRouter({
       const now = Date.now();
       const detail =
         input.kind === "priority"
-          ? CRITICAL_PRIORITIES[0]
+          ? "Critica"
           : input.kind === "due"
             ? dayKey(new Date(now))
             : "";

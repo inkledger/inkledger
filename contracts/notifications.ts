@@ -24,12 +24,3 @@ export function isNotificationKind(value: string): value is NotificationKind {
   return (NOTIFICATION_KINDS as readonly string[]).includes(value);
 }
 
-/** Priorities (Italian and English names) that raise a "priority" notification. */
-export const CRITICAL_PRIORITIES: readonly string[] = [
-  "Critica",
-  "Urgente",
-  "Bloccante",
-  "Blocker",
-  "Critical",
-  "Highest",
-];

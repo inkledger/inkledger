@@ -586,3 +586,14 @@ it("the next incremental window starts where the last pass fetched, not where it
   });
 });
 
+
+describe("priority notification", () => {
+  const row = (priority: string, priorityRank: number | null) => ({ status: "To Do", assigneeId: "me", priority, priorityRank, statusCategory: "new", category: "todo", dueDate: null, watching: 0 });
+  it("reads a top priority by its name in any case and language when the tracker gives no rank", async () => {
+    const { detectNotifications } = await import("./notifications");
+    for (const name of ["urgent", "Massima", "critical", "HIGHEST"]) {
+      const found = detectNotifications(new Map([["AB-1", row("Low", null)]]), new Map([["AB-1", row(name, null)]]), "me", 1, Date.UTC(2026, 9, 1), { watch: false });
+      expect(found.map((n) => n.kind)).toEqual(["priority"]);
+    }
+  });
+});
