@@ -476,6 +476,38 @@ describe("github, pages", () => {
   });
 });
 
+describe("github, pages read before", () => {
+  /** A GitHub that gives every page an ETag; the If-None-Match of each request, by path and query. */
+  const asked = (body: string) => {
+    const seen: [string, string | null][] = [];
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const u = new URL(String(url));
+      seen.push([u.pathname + u.search, new Headers(init?.headers).get("If-None-Match")]);
+      return new Response(body, { headers: { "Content-Type": "application/json", etag: '"v1"' } });
+    });
+    return seen;
+  };
+
+  it("a feed's page is not kept (the next pass asks from another moment); a list and the inbox are", async () => {
+    const creds = { apiBase: "https://api.github.com", token: "gho_pages" };
+    const seen = asked("[]");
+    for (const path of ["/issues?since=2026-10-14T00:00:00Z&page=1", "/user/repos?per_page=100", "/notifications?all=false&since=2026-10-14T00:00:00Z"]) {
+      await gh(creds, path);
+      await gh(creds, path);
+    }
+    expect(seen.map(([, etag]) => etag)).toEqual([null, null, null, '"v1"', null, '"v1"']);
+  });
+
+  it("what is kept is bounded by its size: the pages asked longest ago go first", async () => {
+    const creds = { apiBase: "https://api.github.com", token: "gho_sizes" };
+    const seen = asked(JSON.stringify(["x".repeat(1_000_000)]));
+    for (let n = 0; n < 40; n++) await gh(creds, `/orgs/o${n}/repos`);
+    await gh(creds, "/orgs/o39/repos");
+    await gh(creds, "/orgs/o0/repos");
+    expect(seen.slice(-2).map(([, etag]) => etag)).toEqual(['"v1"', null]);
+  });
+});
+
 describe("github: people (oversight)", () => {
   const who = { kind: "person" as const, remoteId: String(ANNA.id) };
   const world = () => {
