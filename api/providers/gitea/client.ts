@@ -1,8 +1,8 @@
 // Gitea's (and Forgejo's) REST API, as the adapter needs it: every call
 // through the shared safe fetch (read-only servers, redirects re-checked),
 // errors in the layer's words, pages by the Link header.
-import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall, trimTrailingSlash } from "../core/http";
+import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
+import { GONE, jsonCall, networkFor, trimTrailingSlash } from "../core/http";
 import { collectPages, nextLink } from "../core/paging";
 
 export type GiteaCreds = {
@@ -65,15 +65,9 @@ export type GiteaTimelineEntry = {
 async function refused(res: Response): Promise<ProviderError> {
   // No JSON body is common (a refused permission is often an empty 403).
   const { message } = await readRefusal<{ message?: string }>(res, "Gitea", (body) => (body.message ? String(body.message) : undefined), { jsonOnly: true });
-  const remaining = res.headers.get("x-ratelimit-remaining");
-  const reset = Number(res.headers.get("x-ratelimit-reset"));
-  const retryAfter = Number(res.headers.get("retry-after"));
   // Gitea has no rate limit of its own: a reverse proxy in front of it may answer 429 (or a spent 403) with the usual headers.
-  const limited = res.status === 429 || (res.status === 403 && (remaining === "0" || (Number.isFinite(retryAfter) && retryAfter > 0)));
-  if (limited) {
-    const waitMs = retryAfterMs(res.headers, 60_000, { reset: "x-ratelimit-reset" });
-    return new ProviderError("rateLimit", message, { status: res.status, rateLimit: { retryAfterMs: waitMs, remaining: 0, resetAt: Number.isFinite(reset) && reset > 0 ? reset * 1000 : undefined } });
-  }
+  const limited = rateLimitedRefusal(res, message, { reset: "x-ratelimit-reset", spent403: true });
+  if (limited) return limited;
   // Time tracking switched off on a repository is a setting, answered 400 (a permission would be 403).
   if (res.status === 400 && /time tracking disabled/i.test(message)) return new ProviderError("forbidden", message, { status: res.status });
   return new ProviderError(kindOfStatus(res.status), message, { status: res.status });
@@ -98,11 +92,8 @@ function rebase(apiBase: string, link: string | null): string | null {
 
 type GiteaResult<T> = { data: T; next: string | null; total: number | null };
 
-/** gitea.com and Codeberg is on the internet and never reaches private addresses; a self-hosted server may be on the user's own network. */
-const networkOf = (base: string) => {
-  const h = new URL(base).hostname.toLowerCase();
-  return ["gitea.com", "codeberg.org"].includes(h) ? ("public" as const) : ("private" as const);
-};
+/** The public servers; any other is self-hosted. */
+const CLOUD = ["gitea.com", "codeberg.org"];
 
 /** One call; 404/410 as null when `missingIsNull`. */
 export async function gt<T>(c: GiteaCreds, path: string, init: RequestInit & { missingIsNull?: boolean } = {}): Promise<GiteaResult<T> | null> {
@@ -110,7 +101,7 @@ export async function gt<T>(c: GiteaCreds, path: string, init: RequestInit & { m
   const { missingIsNull, ...rest } = init;
   const res = await jsonCall({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url,
     init: rest,
     headers: { Authorization: `token ${c.token}` },

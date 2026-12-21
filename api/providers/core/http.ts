@@ -166,6 +166,17 @@ export async function safeFetch({ site, url, init, intent, allowCrossOrigin = fa
   }
 }
 
+/**
+ * The network a connection's calls may reach: "public" for the service's own cloud (it never answers from a private
+ * address), "private" for a self-hosted server (it may be on the user's own network). `cloud`: the service's hosts,
+ * "*.x" for those under x. An address that can't be read is public: the stricter one.
+ */
+export function networkFor(base: string, cloud: readonly string[]): Network {
+  if (!URL.canParse(base)) return "public";
+  const host = new URL(base).hostname.toLowerCase();
+  return cloud.some((c) => (c.startsWith("*.") ? host.endsWith(c.slice(1)) : host === c)) ? "public" : "private";
+}
+
 /** A site address without the slashes that end it. */
 export const trimTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 

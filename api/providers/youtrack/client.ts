@@ -7,7 +7,7 @@
 //   have no Link header or total: pages by `$skip`, ending on an empty page;
 // - timestamps are epoch milliseconds, users' avatars may be relative paths.
 import { ProviderError, kindOfStatus, readRefusal, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall } from "../core/http";
+import { GONE, jsonCall, networkFor } from "../core/http";
 
 export type YouTrackCreds = {
   /** The service root, with or without /api: https://x.youtrack.cloud, https://host/youtrack/api */
@@ -118,11 +118,8 @@ async function refused(res: Response): Promise<ProviderError> {
   return new ProviderError(kindOfStatus(res.status), message, { status: res.status });
 }
 
-/** YouTrack Cloud (*.youtrack.cloud, *.myjetbrains.com) is on the internet and never reaches private addresses; a self-hosted server may be on the user's own network. */
-const networkOf = (base: string) => {
-  const h = new URL(base).hostname.toLowerCase();
-  return /\.(youtrack\.cloud|myjetbrains\.com)$/.test(h) ? ("public" as const) : ("private" as const);
-};
+/** YouTrack Cloud; any other server is self-hosted. */
+const CLOUD = ["*.youtrack.cloud", "*.myjetbrains.com"];
 
 /** One call; 404/410 as null when `missingIsNull`. */
 export async function yt<T>(c: YouTrackCreds, path: string, init: RequestInit & { missingIsNull?: boolean } = {}): Promise<T | null> {
@@ -130,7 +127,7 @@ export async function yt<T>(c: YouTrackCreds, path: string, init: RequestInit & 
   const { missingIsNull, ...rest } = init;
   const res = await jsonCall({
     site: root,
-    network: networkOf(root),
+    network: networkFor(root, CLOUD),
     url: `${root}${path}`,
     init: rest,
     headers: { Authorization: `Bearer ${c.token}` },

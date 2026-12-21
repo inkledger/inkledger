@@ -2,8 +2,8 @@
 // adapter needs them: every call through the shared safe fetch (read-only
 // servers, redirects re-checked), the personal token in PRIVATE-TOKEN, errors
 // in the layer's words, pages by the Link header.
-import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { safeFetch, discardBody, onApiOrigin, trimTrailingSlash } from "../core/http";
+import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
+import { safeFetch, discardBody, networkFor, onApiOrigin, trimTrailingSlash } from "../core/http";
 import { collectPages, nextLink } from "../core/paging";
 
 export type GitLabCreds = {
@@ -69,12 +69,7 @@ async function refused(res: Response): Promise<ProviderError> {
     if (typeof body.error === "string") return `${body.error}${typeof body.error_description === "string" ? ` (${body.error_description})` : ""}`;
     return undefined;
   });
-  if (res.status === 429) {
-    const reset = Number(res.headers.get("ratelimit-reset"));
-    const waitMs = retryAfterMs(res.headers, 60_000, { reset: "ratelimit-reset" });
-    return new ProviderError("rateLimit", message, { status: 429, rateLimit: { retryAfterMs: waitMs, remaining: 0, resetAt: reset > 0 ? reset * 1000 : undefined } });
-  }
-  return new ProviderError(kindOfStatus(res.status), message, { status: res.status, ...(fields ? { fields } : {}) });
+  return rateLimitedRefusal(res, message, { reset: "ratelimit-reset" }) ?? new ProviderError(kindOfStatus(res.status), message, { status: res.status, ...(fields ? { fields } : {}) });
 }
 
 type Call = RequestInit & {
@@ -85,11 +80,8 @@ type Call = RequestInit & {
   intent?: "read" | "write";
 };
 
-/** GitLab.com is on the internet and never reaches private addresses; a self-hosted server may be on the user's own network. */
-const networkOf = (base: string) => {
-  const h = new URL(base).hostname.toLowerCase();
-  return ["gitlab.com"].includes(h) ? ("public" as const) : ("private" as const);
-};
+/** GitLab's own cloud; any other server is self-hosted. */
+const CLOUD = ["gitlab.com"];
 
 /** One call. */
 export async function gl<T>(c: GitLabCreds, path: string, init: Call = {}): Promise<{ data: T; next: string | null; headers: Headers } | null> {
@@ -99,7 +91,7 @@ export async function gl<T>(c: GitLabCreds, path: string, init: Call = {}): Prom
   if (!url) throw new ProviderError("incompatible", "GitLab: a next page on another server");
   const res = await safeFetch({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url,
     init: {
       ...rest,
@@ -145,7 +137,7 @@ export function glPages<T>(c: GitLabCreds, path: string, maxPages = 50, overflow
 export async function gql<T>(c: GitLabCreds, operationName: string, query: string, variables: Record<string, unknown>, intent: "read" | "write" = "read"): Promise<T> {
   const res = await safeFetch({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url: graphqlUrl(c.apiBase),
     init: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "PRIVATE-TOKEN": c.token }, body: JSON.stringify({ operationName, query, variables }) },
     intent,

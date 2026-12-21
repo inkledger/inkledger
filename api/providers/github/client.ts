@@ -3,7 +3,7 @@
 // layer's words, pages by the Link header.
 import { sha256Hex } from "../../lib/hash";
 import { LruCache } from "../../lib/lruCache";
-import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
+import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
 import { safeFetch, discardBody, onApiOrigin, trimTrailingSlash } from "../core/http";
 import { nextLink } from "../core/paging";
 
@@ -44,16 +44,8 @@ export type GitHubComment = { id: number; body?: string | null; user?: GitHubUse
 /** A GitHub answer refused, as a ProviderError (a rate limit with when to retry). */
 async function refused(res: Response): Promise<ProviderError> {
   const { message } = await readRefusal<{ message?: string }>(res, "GitHub", (body) => (body.message ? String(body.message) : undefined), { jsonOnly: true });
-  const remaining = res.headers.get("x-ratelimit-remaining");
-  const reset = Number(res.headers.get("x-ratelimit-reset"));
-  const retryAfter = Number(res.headers.get("retry-after"));
   // A spent quota answers 403 (primary) or 429 (secondary): both are waits, not refusals.
-  const limited = res.status === 429 || (res.status === 403 && (remaining === "0" || Number.isFinite(retryAfter) && retryAfter > 0));
-  if (limited) {
-    const waitMs = retryAfterMs(res.headers, 60_000, { reset: "x-ratelimit-reset" });
-    return new ProviderError("rateLimit", message, { status: res.status, rateLimit: { retryAfterMs: waitMs, remaining: 0, resetAt: Number.isFinite(reset) ? reset * 1000 : undefined } });
-  }
-  return new ProviderError(kindOfStatus(res.status), message, { status: res.status });
+  return rateLimitedRefusal(res, message, { reset: "x-ratelimit-reset", spent403: true }) ?? new ProviderError(kindOfStatus(res.status), message, { status: res.status });
 }
 
 /**

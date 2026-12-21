@@ -13,9 +13,8 @@
 // - errors are HAL `Error` objects; a validation failure (422) lists the
 //   attributes at fault in `_embedded.errors`.
 import { ProviderError, kindOfStatus, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall, withQuery } from "../core/http";
+import { GONE, jsonCall, networkFor, withQuery } from "../core/http";
 import { collectPages } from "../core/paging";
-import type { Network } from "../../lib/security";
 
 export type OpenProjectCreds = {
   /** The service root with or without /api/v3: https://op.example.com, https://host/openproject */
@@ -33,13 +32,7 @@ export const apiRootOf = (base: string) => {
 export const webBaseOf = (base: string) => apiRootOf(base).replace(/\/api\/v3$/, "");
 
 /** OpenProject's own cloud is on the internet; any other server is the user's, maybe on their network. */
-export function networkOf(base: string): Network {
-  try {
-    return /(^|\.)openproject\.com$/i.test(new URL(base).hostname) ? "public" : "private";
-  } catch {
-    return "public";
-  }
-}
+export const networkOf = (base: string) => networkFor(base, ["openproject.com", "*.openproject.com"]);
 
 export type Link = { href: string | null; title?: string; method?: string; templated?: boolean };
 export type Formatted = { format?: string; raw?: string | null; html?: string | null };

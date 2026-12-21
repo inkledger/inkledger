@@ -118,6 +118,20 @@ export function retryAfterMs(headers: Headers, fallbackMs: number, o: { httpDate
   return fallbackMs;
 }
 
+/**
+ * A rate-limited answer as its error, null when it is none: a 429 or, with `spent403`, a 403 that says the
+ * quota is spent (x-ratelimit-remaining 0) or when to come back. `reset`: the header with the window's end (epoch seconds).
+ */
+export function rateLimitedRefusal(res: Response, message: string, o: { reset: string; spent403?: boolean }): ProviderError | null {
+  const spent = () => res.headers.get("x-ratelimit-remaining") === "0" || Number(res.headers.get("retry-after")) > 0;
+  if (res.status !== 429 && !(o.spent403 && res.status === 403 && spent())) return null;
+  const reset = Number(res.headers.get(o.reset));
+  return new ProviderError("rateLimit", message, {
+    status: res.status,
+    rateLimit: { retryAfterMs: retryAfterMs(res.headers, 60_000, { reset: o.reset }), remaining: 0, resetAt: Number.isFinite(reset) && reset > 0 ? reset * 1000 : undefined },
+  });
+}
+
 /** A call's data, "notFound" when it answered null (for calls that always answer). */
 export async function mustAnswer<T>(answer: Promise<{ data: T } | null>, name: string, path: string): Promise<T> {
   const r = await answer;

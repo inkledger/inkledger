@@ -107,3 +107,14 @@ describe("a path with its query", () => {
     expect(withQuery("/x", { a: undefined, b: [] })).toBe("/x");
   });
 });
+
+describe("the network of a connection", () => {
+  it("is public for the service's own cloud, private for a server of the user's", async () => {
+    const { networkFor } = await import("./http");
+    const cloud = ["gitlab.com", "*.youtrack.cloud"];
+    expect(networkFor("https://GitLab.com/api/v4", cloud)).toBe("public");
+    expect(networkFor("https://acme.youtrack.cloud", cloud)).toBe("public");
+    for (const own of ["https://git.gitlab.com", "https://gitlab.com.corp.example", "https://youtrack.cloud", "https://xyoutrack.cloud", "http://10.0.0.5"]) expect(networkFor(own, cloud)).toBe("private");
+    expect(networkFor("not an address", cloud)).toBe("public");
+  });
+});

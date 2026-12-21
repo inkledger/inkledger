@@ -6,7 +6,7 @@ import { checkActiveSources, checkEntryPage, checkFind } from "./results";
 import { assertSeconds } from "./time";
 import { trackerProbeExceeds } from "./validate";
 import { readPass } from "../conformance/suite";
-import { normalizeError, ProviderError, readRefusal, retryAfterMs } from "./errors";
+import { normalizeError, ProviderError, rateLimitedRefusal, readRefusal, retryAfterMs } from "./errors";
 import { collectPages } from "./paging";
 import type { RemoteIssue, Transition, TrackerProbe, PageToken } from "../types";
 
@@ -114,6 +114,19 @@ describe("refusals and lists over HTTP", () => {
     expect(retryAfterMs(h({ "x-reset": String(Math.floor(Date.now() / 1000) + 30) }), 1000, { reset: "x-reset" })).toBeGreaterThan(25_000);
     expect(retryAfterMs(h({ "x-reset": "30" }), 1000, { reset: "x-reset" })).toBe(0);
     expect(retryAfterMs(h({ "x-reset": "30" }), 1000, { reset: "x-reset", resetMayBeDelta: true })).toBe(30_000);
+  });
+
+  it("a 429 is a rate limit, and a 403 whose quota is spent where the service answers so", () => {
+    const res = (status: number, headers: Record<string, string> = {}) => new Response(null, { status, headers });
+    const reset = Math.floor(Date.now() / 1000) + 30;
+    expect(rateLimitedRefusal(res(429), "T", { reset: "x-reset" })).toMatchObject({ kind: "rateLimit", status: 429, rateLimit: { retryAfterMs: 60_000, remaining: 0, resetAt: undefined } });
+    expect(rateLimitedRefusal(res(429, { "x-reset": String(reset) }), "T", { reset: "x-reset" })?.rateLimit?.resetAt).toBe(reset * 1000);
+    const spent = { reset: "x-reset", spent403: true };
+    expect(rateLimitedRefusal(res(403, { "x-ratelimit-remaining": "0" }), "T", spent)?.kind).toBe("rateLimit");
+    expect(rateLimitedRefusal(res(403, { "retry-after": "5" }), "T", spent)?.rateLimit?.retryAfterMs).toBe(5000);
+    expect(rateLimitedRefusal(res(403, { "x-ratelimit-remaining": "0" }), "T", { reset: "x-reset" })).toBeNull();
+    expect(rateLimitedRefusal(res(403), "T", spent)).toBeNull();
+    expect(rateLimitedRefusal(res(500, { "retry-after": "5" }), "T", spent)).toBeNull();
   });
 
   it("collects pages until one names no next, bounded", async () => {

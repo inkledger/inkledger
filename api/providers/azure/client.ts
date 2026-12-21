@@ -4,7 +4,7 @@
 // Paging has no single rule here: callers use what each endpoint documents
 // ($top/$skip, continuation tokens in a header or in the body).
 import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { safeFetch, type Intent, discardBody, trimTrailingSlash } from "../core/http";
+import { safeFetch, type Intent, discardBody, networkFor, trimTrailingSlash } from "../core/http";
 
 export type AzureCreds = {
   /** The collection's root: https://dev.azure.com/{organization}, or a Server's https://host/tfs/{collection} */
@@ -134,11 +134,8 @@ type AzCall = RequestInit & {
   intent?: Intent;
 };
 
-/** Azure DevOps Services (dev.azure.com, *.visualstudio.com) is on the internet and never reaches private addresses; a self-hosted server may be on the user's own network. */
-const networkOf = (base: string) => {
-  const h = new URL(base).hostname.toLowerCase();
-  return h === "dev.azure.com" || h.endsWith(".visualstudio.com") ? ("public" as const) : ("private" as const);
-};
+/** Azure DevOps Services; any other server is self-hosted. */
+const CLOUD = ["dev.azure.com", "*.visualstudio.com"];
 
 /** One call. */
 export async function az<T>(c: AzureCreds, path: string, init: AzCall = {}): Promise<{ data: T; headers: Headers } | null> {
@@ -148,7 +145,7 @@ export async function az<T>(c: AzureCreds, path: string, init: AzCall = {}): Pro
   url.searchParams.set("api-version", version ?? API_VERSION);
   const res = await safeFetch({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url: url.toString(),
     intent,
     init: {
