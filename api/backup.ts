@@ -278,7 +278,8 @@ export function runBackup(): Promise<string> {
     // The dump is in place: what follows is housekeeping, and its failing never makes this a failed backup.
     try {
       const { keep } = await getBackupSettings();
-      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) fs.rmSync(path.join(dir, old), { force: true });
+      // Never the dump just made: a name from before the UTC names may sort after it for a few hours.
+      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) if (old !== name) fs.rmSync(path.join(dir, old), { force: true });
     } catch (e) {
       console.warn(`[backup] old backups not pruned: ${String(e)}`);
     }

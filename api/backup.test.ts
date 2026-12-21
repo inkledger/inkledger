@@ -409,6 +409,22 @@ describe("backups on disk", () => {
     }
   });
 
+  it("the dump just made is never pruned, even when an older name sorts after it", async () => {
+    const b = await import("./backup");
+    await b.setBackupSettings({ keep: 1 });
+    // A name from before the names were in UTC, a few hours ahead of the new ones.
+    const ahead = path.join(DIR, "inkledger-29991231-230000.dump");
+    fs.writeFileSync(ahead, "dump");
+    try {
+      nextSecond();
+      const name = await b.runBackup();
+      expect(fs.existsSync(path.join(DIR, name))).toBe(true);
+    } finally {
+      fs.rmSync(ahead, { force: true });
+      await b.setBackupSettings({ keep: 2 });
+    }
+  });
+
   it("a folder that can't be written is an error, not a crash", async () => {
     const b = await import("./backup");
     process.env.BACKUP_DIR = path.join(DIR, "missing");
