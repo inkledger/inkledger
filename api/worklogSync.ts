@@ -1,5 +1,5 @@
-import { and, eq, inArray, isNotNull, like, lt, not } from "drizzle-orm";
-import { connections, connectionSync, issues, outbox, worklogs, worklogTrash, type Connection, type User } from "@db/schema";
+import { and, eq, inArray, isNotNull, like, not } from "drizzle-orm";
+import { connectionSync, issues, outbox, worklogs, worklogTrash, type Connection, type User } from "@db/schema";
 import { getDb } from "./queries/connection";
 import { issueAt } from "./queries/issueAt";
 import {
@@ -15,13 +15,12 @@ import {
   searchIssues,
   type JiraWorklog,
 } from "./jira/client";
-import { MAX_OUTBOX_ATTEMPTS, PENDING_PREFIX } from "@contracts/types";
+import { PENDING_PREFIX } from "@contracts/types";
 import { rowFromJira, upsertLocal } from "./routers/worklogs";
 import { refreshActivity, upsertIssue } from "./sync/jiraIssues";
 import { connOf, contextFor, jiraConnections, type JiraUser } from "./providers/connections";
 import { streamState } from "./sync/state";
-import { buriedBy, creationInFlight, tombsEnded } from "./sync/timeWrites";
-import { trackerOfSink } from "./sync/extraSinks";
+import { buriedBy, creationInFlight, liveTombs, tombsEnded } from "./sync/timeWrites";
 import { instant } from "@contracts/values";
 import { needsReconnect } from "@contracts/sync";
 import { recordSystem } from "./lib/audit";
@@ -67,15 +66,7 @@ export async function syncWorklogs(user: User, opts: { reimport?: boolean; backg
  * such an entry is never read back as new meanwhile.
  */
 export async function buriedOn(userId: number, conn: Connection): Promise<((issueKey: string, w: JiraWorklog) => boolean) & { ids: number[] }> {
-  // Through Jira, or the sink standing in for it (Tempo).
-  const tombs = (
-    await getDb()
-      .select({ t: outbox, via: connections })
-      .from(outbox)
-      .innerJoin(connections, eq(connections.id, outbox.connectionId))
-      // One discarded or out of attempts no longer: its entry is read back.
-      .where(and(eq(outbox.userId, userId), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS)))
-  ).filter((r) => r.via.id === conn.id || trackerOfSink(r.via) === conn.id);
+  const tombs = await liveTombs(userId, conn.id);
   // Their ids too: a pass that ran while one ended keeps its tracker's feed where it was.
   const ids = tombs.map((r) => r.t.id);
   if (tombs.length === 0) return Object.assign(() => false, { ids });

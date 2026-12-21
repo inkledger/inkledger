@@ -401,14 +401,14 @@ export async function unbury(tomb: typeof outbox.$inferSelect, db: Db | Tx = get
   if (s?.cp && Number(s.cp) > at) await db.update(connectionSync).set({ checkpoint: String(at) }).where(and(eq(connectionSync.connectionId, conn.id), eq(connectionSync.stream, "worklogs")));
 }
 
-/** The lost creates' deletes keeping entries out of a tracker's reads now (through it, or a sink standing in for it). */
-export async function liveTombs(userId: number, connId: number): Promise<number[]> {
-  const rows = await getDb()
-    .select({ id: outbox.id, via: connections })
-    .from(outbox)
-    .innerJoin(connections, eq(connections.id, outbox.connectionId))
-    .where(and(eq(outbox.userId, userId), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS)));
-  return rows.filter((r) => r.via.id === connId || trackerOfSink(r.via) === connId).map((r) => r.id);
+/** The user's lost creates' deletes still looking for their entry (isLostCreate; one discarded or out of attempts no longer: its entry is read back). */
+export const liveTomb = (userId: number): SQL =>
+  and(eq(outbox.userId, userId), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS)) as SQL;
+
+/** The lost creates' deletes keeping entries out of a tracker's reads now, with the connection each goes through (the tracker's, or a sink standing in for it). */
+export async function liveTombs(userId: number, connId: number): Promise<{ t: typeof outbox.$inferSelect; via: Connection }[]> {
+  const rows = await getDb().select({ t: outbox, via: connections }).from(outbox).innerJoin(connections, eq(connections.id, outbox.connectionId)).where(liveTomb(userId));
+  return rows.filter((r) => r.via.id === connId || trackerOfSink(r.via) === connId);
 }
 
 /**
