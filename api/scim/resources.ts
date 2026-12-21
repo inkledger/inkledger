@@ -65,6 +65,9 @@ const listOf = (resources: Json[], total: number, startIndex: number) => ({ sche
 
 const scimUser = eq(users.scimManaged, 1);
 
+/** An account this provider provisioned (its sign-in link is with it): another provider's token doesn't reach it. */
+const ofProvider = (providerId: number) => sql`EXISTS (SELECT 1 FROM ${userIdentities} i WHERE i.user_id = ${users.id} AND i.provider_id = ${providerId})`;
+
 async function teamsOfUser(id: number): Promise<{ value: string; display: string }[]> {
   const rows = await getDb()
     .select({ id: teams.id, name: teams.name })
@@ -90,18 +93,17 @@ export async function userResource(u: User): Promise<Json> {
   };
 }
 
-export async function scimUserById(rawId: string): Promise<User> {
+export async function scimUserById(actor: ScimActor, rawId: string): Promise<User> {
   const id = Number(rawId);
-  const [u] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(users).where(and(eq(users.id, id), scimUser)).limit(1) : [];
+  const [u] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(users).where(and(eq(users.id, id), scimUser, ofProvider(actor.provider.id))).limit(1) : [];
   if (!u) throw new ScimError(404, `User ${rawId} not found`);
   return u;
 }
 
-export async function listUsers(q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
+export async function listUsers(actor: ScimActor, q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
   const f = parseFilter(q.filter, ["userName", "externalId"]);
-  const where = f
-    ? and(scimUser, f.attr === "userName" ? sql`lower(${users.scimUserName}) = ${f.value.toLowerCase()}` : eq(users.externalId, f.value))
-    : scimUser;
+  const mine = and(scimUser, ofProvider(actor.provider.id));
+  const where = f ? and(mine, f.attr === "userName" ? sql`lower(${users.scimUserName}) = ${f.value.toLowerCase()}` : eq(users.externalId, f.value)) : mine;
   const { offset, limit, startIndex } = page(q);
   const [{ n }] = await getDb().select({ n: sql<number>`count(*)::int` }).from(users).where(where);
   const rows = limit ? await getDb().select().from(users).where(where).orderBy(asc(users.id)).offset(offset).limit(limit) : [];
