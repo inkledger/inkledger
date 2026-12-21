@@ -19,6 +19,7 @@ import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } 
 import { ProviderError } from "../core/errors";
 import { withQuery } from "../core/http";
 import { hmacHex, sameSecret } from "../core/webhooks";
+import { sha256Hex } from "../../lib/hash";
 import type {
   ActiveWorkflowSource,
   CallContext,
@@ -431,7 +432,8 @@ export const planeWebhook = {
     // A hook with no secret key is open to anyone: never accepted.
     return secret.length > 0 && !!sent && /^[0-9a-f]{64}$/i.test(sent) && sameSecret(sent.toLowerCase(), hmacHex(secret, body));
   },
-  deliveryId: (headers: Record<string, string>): string | null => headers["x-plane-delivery"] ?? null,
+  /** The delivery by its signed content, the same on a redelivery (the id in its headers isn't signed). */
+  deliveryId: (body: string): string => sha256Hex(body),
   /** Which of the declared events it is; null for the ones inkledger doesn't read (projects, cycles, modules). */
   event(headers: Record<string, string>, body: string): "issueChanged" | "issueRemoved" | "commentAdded" | null {
     let action: unknown;
@@ -452,7 +454,7 @@ export const planeWebhook = {
 export const planeProvider: TrackerProvider<"plane", PlaneOptions> = {
   webhook: {
     verify: (req, secret) => planeWebhook.verify(req.headers, req.body, secret),
-    deliveryId: (req) => planeWebhook.deliveryId(req.headers),
+    deliveryId: (req) => planeWebhook.deliveryId(req.body),
   },
   role: "tracker",
   type: "plane",

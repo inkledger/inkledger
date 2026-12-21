@@ -496,8 +496,10 @@ describe("plane, webhooks", () => {
   it("names the delivery and its event; no moment is documented, so none is claimed", () => {
     const { sim } = simulated();
     const d = sim.delivery(secret, "issue", "delete", "dlv-1");
-    expect(planeProvider.webhook!.deliveryId(d)).toBe("dlv-1");
-    expect(planeProvider.webhook!.deliveryId({ headers: {}, body: "{}" })).toBeNull();
+    // By its signed content, whatever the headers say.
+    expect(planeProvider.webhook!.deliveryId(d)).toMatch(/^[0-9a-f]{64}$/);
+    expect(planeProvider.webhook!.deliveryId({ headers: {}, body: d.body })).toBe(planeProvider.webhook!.deliveryId(d));
+    expect(planeProvider.webhook!.deliveryId({ ...d, body: `${d.body} ` })).not.toBe(planeProvider.webhook!.deliveryId(d));
     expect("sentAt" in planeProvider.webhook!).toBe(false);
     expect(planeWebhook.event(d.headers, d.body)).toBe("issueRemoved");
     expect(planeWebhook.event(sim.delivery(secret, "issue", "create").headers, sim.delivery(secret, "issue", "create").body)).toBe("issueChanged");

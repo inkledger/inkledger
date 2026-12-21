@@ -272,7 +272,7 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
   // Deliveries signed with the secret (X-Gitea-Signature / X-Forgejo-Signature): core/webhooks via gitea/webhook.ts.
   webhook: {
     verify: (req, secret) => giteaWebhook.verify(secret, req.body, new Headers(req.headers)),
-    deliveryId: (req) => giteaWebhook.deliveryId(new Headers(req.headers)),
+    deliveryId: (req) => giteaWebhook.deliveryId(req.body),
   },
   role: "tracker",
   type: "gitea",

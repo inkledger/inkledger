@@ -3,6 +3,7 @@
 // webhook operation yet (webhooks are the last provider work, D5): these are
 // the pieces the receiving route will bind to it. Payloads are signals only.
 import { headerOf, hmacHex, sameSecret, type DeliveryHeaders } from "../core/webhooks";
+import { sha256Hex } from "../../lib/hash";
 import type { Instant } from "@contracts/values";
 import { instantFrom } from "@contracts/values";
 
@@ -14,9 +15,6 @@ function verifyWebhook(secret: string, rawBody: string | Uint8Array, headers: De
   const given = signatureOf(headers)?.trim().toLowerCase();
   return !!given && !!secret && sameSecret(given, hmacHex(secret, rawBody));
 }
-
-/** The delivery's id (a UUID, the same on a redelivery): what makes handling it idempotent. */
-const webhookDeliveryId = (headers: DeliveryHeaders): string | null => headerOf(headers, "x-gitea-delivery") ?? headerOf(headers, "x-forgejo-delivery") ?? null;
 
 /** The event name ("issues", "issue_comment"…). */
 export const webhookEvent = (headers: DeliveryHeaders): string | null => headerOf(headers, "x-gitea-event") ?? headerOf(headers, "x-forgejo-event") ?? null;
@@ -41,7 +39,8 @@ function webhookSentAt(rawBody: string): Instant | null {
 /** The webhook operations of this provider, as one object for the receiving route. */
 export const giteaWebhook = {
   verify: verifyWebhook,
-  deliveryId: webhookDeliveryId,
+  /** The delivery by its signed content, the same on a redelivery (the id in its headers isn't signed). */
+  deliveryId: (rawBody: string): string => sha256Hex(rawBody),
   event: webhookEvent,
   canonicalEvent: canonicalWebhookEvent,
   sentAt: webhookSentAt,

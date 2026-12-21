@@ -152,6 +152,27 @@ describe("webhooks", () => {
     expect(reads).not.toContain(jira);
   });
 
+  it("gitea and plane: the same signed content counts once, whatever id its delivery carries", async () => {
+    const { takeDelivery } = await import("./hooks");
+    for (const [type, name] of [["gitea", "x-gitea"], ["plane", "x-plane"]]) {
+      const [{ id }] = await q<{ id: number }>(
+        "INSERT INTO connections (user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES ((SELECT id FROM users ORDER BY id LIMIT 1), ?, 'https://example.test', '1', '{}', 'x', 1) RETURNING id",
+        type,
+      );
+      await caller.connections.setWebhook({ id, on: true });
+      const hook = await caller.connections.webhook({ id });
+      if (!hook.on) throw new Error("not on");
+      const token = hook.path.split("/")[4];
+      const deliver = (delivery: string, body: string) =>
+        takeDelivery(id, token, { headers: { [`${name}-delivery`]: delivery, [`${name}-signature`]: createHmac("sha256", hook.secret).update(body).digest("hex") }, body });
+      const body = JSON.stringify({ action: "updated", issue: { id: 1, updated_at: "2026-10-20T10:00:00Z" } });
+      expect(await deliver("one", body), type).toMatchObject({ status: 202 });
+      expect(await deliver("two", body), type).toEqual({ status: 200, reason: "replay" });
+      expect(await deliver("three", body.replace("updated\"", "deleted\"")), type).toMatchObject({ status: 202 });
+    }
+    noPendingReads();
+  });
+
   it("no read starts during a restore or a shutdown, even for a delivery taken just before", async () => {
     noPendingReads();
     const hook = await caller.connections.webhook({ id: jira });
