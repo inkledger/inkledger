@@ -1,7 +1,7 @@
 /**
  * A stand-in for the tRPC React client in node tests that draw a component once (renderToString):
- * each query answers the state given for its path ("mails.addinKey"), or loading; mutations and
- * the utils do nothing. Only for tests: the app never imports it.
+ * each query answers the state given for its path ("mails.addinKey"), or loading; mutations do
+ * nothing (a path given in `mutations` reports that state, e.g. pending) and neither do the utils. Only for tests: the app never imports it.
  */
 export type FakeQuery = { data?: unknown; error?: unknown; /** The data is the previous key's, kept while this one loads. */ placeholder?: boolean };
 
@@ -23,6 +23,8 @@ function queryResult(state: FakeQuery | undefined) {
   };
 }
 
+export type FakeMutation = { isPending?: boolean; isError?: boolean; error?: unknown };
+
 const mutation = { mutate: noop, mutateAsync: () => Promise.resolve(), reset: noop, isPending: false, isError: false, isSuccess: false };
 
 /** Any call, any property: what useUtils() hands back. */
@@ -39,13 +41,13 @@ export function fakeWindow() {
   };
 }
 
-export function fakeTrpc(queries: Record<string, FakeQuery>): unknown {
+export function fakeTrpc(queries: Record<string, FakeQuery>, mutations: Record<string, FakeMutation> = {}): unknown {
   const at = (path: string[]): unknown =>
     new Proxy(noop, {
       get(_, prop) {
         if (typeof prop !== "string") return undefined;
         if (prop === "useQuery" || prop === "useSuspenseQuery") return () => queryResult(queries[path.join(".")]);
-        if (prop === "useMutation") return () => mutation;
+        if (prop === "useMutation") return () => ({ ...mutation, error: null, ...mutations[path.join(".")] });
         if (prop === "useUtils" || prop === "useContext") return () => inert;
         return at([...path, prop]);
       },

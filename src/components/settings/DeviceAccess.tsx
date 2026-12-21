@@ -38,6 +38,8 @@ export function DeviceAccess() {
 
   const tailnet = info.data?.tailnetHosts ?? [];
   const custom = info.data?.customHosts ?? [];
+  // Each change sends the whole list: none starts from a list still being saved (it would bring back a removed name).
+  const saving = setAccess.isPending;
   // Each server is published on its own port (https://<name>:<port>), so the
   // dev server and the container never take each other's address.
   const publicUrl = ts?.dnsName && port ? `https://${ts.dnsName}:${port}` : null;
@@ -131,7 +133,7 @@ export function DeviceAccess() {
           onSubmit={e => {
             e.preventDefault();
             const name = draft.trim().toLowerCase();
-            if (!name) return;
+            if (!name || saving) return;
             void setAccess.mutateAsync({ customHosts: [...custom, name] }).then(() => setDraft(""), () => undefined);
           }}
         >
@@ -142,8 +144,9 @@ export function DeviceAccess() {
             aria-label={t("settings.access.nameLabel")}
             spellCheck={false}
             autoComplete="off"
+            disabled={saving}
           />
-          <Button type="submit" variant="outline" disabled={!draft.trim()}>
+          <Button type="submit" variant="outline" disabled={!draft.trim() || saving}>
             <Plus />
             {t("common.add")}
           </Button>
@@ -158,6 +161,7 @@ export function DeviceAccess() {
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("settings.access.removeName", { name: h })}
+                  disabled={saving}
                   onClick={() => setAccess.mutate({ customHosts: custom.filter(x => x !== h) })}
                 >
                   <X />
