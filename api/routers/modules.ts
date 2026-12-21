@@ -180,7 +180,9 @@ export const modulesRouter = createRouter({
   }),
 
   /** The licence's proof as an .ots file, to check with any OpenTimestamps tool. */
-  licenceProofFile: protectedProcedure.input(z.object({ id: z.string().min(1).max(64) })).query(async ({ input }) => {
+  licenceProofFile: protectedProcedure.input(z.object({ id: z.string().min(1).max(64) })).query(async ({ input, ctx }) => {
+    const wait = await proofLimiter.hit(String(ctx.user.id));
+    if (wait > 0) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: t("server.workspace.tooMany", { count: wait }) });
     await heldLicence(input.id);
     const file = await proofFile(input.id);
     if (!file) throw new TRPCError({ code: "NOT_FOUND", message: t("server.modules.proof.none") });
