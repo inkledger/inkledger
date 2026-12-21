@@ -83,6 +83,7 @@ const ROW_CHANGED = sql`${issues.remoteUpdated} IS DISTINCT FROM excluded.jira_u
   OR ${issues.reporterName} IS NULL
   OR ${issues.category} IS DISTINCT FROM excluded.category
   OR ${issues.components} IS DISTINCT FROM excluded.components
+  OR ${issues.goneAt} IS NOT NULL
   OR (excluded.priority_rank IS NOT NULL AND ${issues.priorityRank} IS DISTINCT FROM excluded.priority_rank)`;
 
 const ACTIVITY_EXPR = `NULLIF(greatest(
@@ -144,6 +145,9 @@ export function toRow(userId: number, siteUrl: string, connectionId: number, i: 
       i.fields.project?.avatarUrls?.["32x32"] ??
       null,
     url: `${siteUrl}/browse/${i.key}`,
+    // Given by Jira: a mark of an earlier absence goes.
+    goneAt: null,
+    goneReason: null,
     syncedAt: new Date(),
   };
 }
@@ -247,8 +251,8 @@ async function fetchIssuesByKeys(
 
 /**
  * Local issues still marked as mine that the assigned search no longer
- * returns were reassigned or deleted: refresh them, and clear the assignee of
- * those Jira does not return at all. Best effort.
+ * returns were reassigned or deleted: refresh them; those Jira does not return
+ * at all are marked missing, with no assignee. Best effort.
  */
 async function refreshNoLongerAssigned(
   user: JiraUser,
@@ -280,7 +284,7 @@ async function refreshNoLongerAssigned(
       }
       if (gone.length > 0) {
         await tx.update(issues)
-          .set({ assigneeId: "" })
+          .set({ assigneeId: "", goneAt: new Date(now), goneReason: "missing" })
           .where(and(eq(issues.userId, user.id), eq(issues.connectionId, user.connectionId), inArray(issues.key, gone)));
       }
     });

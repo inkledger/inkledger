@@ -1515,7 +1515,7 @@ export const issuesRouter = createRouter({
         }
         const row = toRow(user.id, user.siteUrl, user.connectionId, remote);
         const containerId = await knownContainerId(user.connectionId, { remoteId: remote.fields.project?.id, key: row.projectKey });
-        return shownIssue({ ...GHOST, containerId, goneAt: null, goneReason: null, ...row }, true);
+        return shownIssue({ ...GHOST, containerId, ...row }, true);
       }
       // Rows synced before the people columns existed: fill them once (GET only).
       if (rows[0].reporterName === null) {

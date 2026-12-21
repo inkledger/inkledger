@@ -331,6 +331,29 @@ describe("issues: focused views, hidden, favorite order, activity", () => {
     }
   });
 
+  it("an issue Jira no longer gives is marked missing, one reassigned is not; given again, the mark goes", async () => {
+    await seed([]);
+    const [first, second, third] = ["GG-1", "GG-2", "GG-3"].map((key) => jiraIssue(key, "2026-10-01T10:00:00.000+0200"));
+    const marks = () => raw("SELECT key, gone_at IS NOT NULL AS gone, gone_reason FROM issues WHERE key LIKE 'GG-%' ORDER BY key");
+    const here = (key: string) => ({ key, gone: false, gone_reason: null });
+    try {
+      assigned = [first, second, third];
+      await caller.issues.sync();
+      assigned = [first];
+      elsewhere.set("GG-2", jiraIssue("GG-2", "2026-10-01T10:00:00.000+0200", { assignee: "someone" }));
+      await caller.issues.sync();
+      expect(await marks()).toEqual([here("GG-1"), here("GG-2"), { key: "GG-3", gone: true, gone_reason: "missing" }]);
+      // Back as it was; and one marked whose every other field is the same.
+      await q("UPDATE issues SET gone_at = 1, gone_reason = 'missing' WHERE key = 'GG-1'");
+      assigned = [first, third];
+      await caller.issues.sync();
+      expect(await marks()).toEqual([here("GG-1"), here("GG-2"), here("GG-3")]);
+    } finally {
+      assigned = DEFAULT_ASSIGNED();
+      elsewhere.clear();
+    }
+  });
+
   it("import of a key Jira does not know is NOT_FOUND; search for it is empty", async () => {
     await expect(caller.issues.import({ key: "nope-1" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     expect(await caller.issues.search({ query: "NOPE-1" })).toEqual({ results: [], failed: [], unsupported: [] });
