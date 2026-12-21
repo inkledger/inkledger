@@ -64,7 +64,7 @@
   .doc { @apply mt-6 [overflow-wrap:anywhere]; }
   .doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc .doc-table, .doc .doc-panel { @apply my-4; }
   /* No monospace (design system): code reads in the UI face, on a quiet fill. */
-  .doc code { @apply rounded-sm bg-muted px-1 font-sans text-body-sm; }
+  .doc code, .doc kbd { @apply rounded-sm bg-muted px-1 font-sans text-body-sm; }
   .doc pre { @apply overflow-x-auto rounded-lg border bg-muted p-4; }
   .doc pre code { @apply bg-transparent p-0; }
   .doc blockquote, .doc .doc-panel { @apply border-l-2 pl-4 text-muted-foreground; }

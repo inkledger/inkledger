@@ -9,6 +9,7 @@ import { plainText } from "@contracts/richtext";
 import { BASE, ORIGIN, REPO, Shell, to, type Page } from "./layout";
 import { RichDocView, type Links } from "./richdoc";
 import { blogIndex, claude, compare, docsIndex, features, home, shortcutsPage, type DocLink } from "./pages";
+import { featurePages } from "./features";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const GEN = path.join(ROOT, "site/.gen");
@@ -87,6 +88,8 @@ const docs: DocLink[] = PUBLISHED.filter((p) => !p.blog).map((p) => ({ path: p.p
 const posts: DocLink[] = PUBLISHED.filter((p) => p.blog).map((p) => ({ path: p.path, title: titled(fromMarkdown(readFileSync(path.join(ROOT, p.file), "utf8"), "gfm")).title, about: p.about }));
 
 const pages: Page[] = [home, features, claude, compare, docsIndex(docs), blogIndex(posts), shortcutsPage(), changelog(), ...PUBLISHED.map(markdownPage)];
+
+pages.push(...featurePages);
 
 rmSync(GEN, { recursive: true, force: true });
 for (const page of pages) {

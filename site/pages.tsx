@@ -3,14 +3,14 @@ import type { ReactNode } from "react";
 import { shortcutsByPlatform } from "@contracts/shortcutList";
 import { CODESPACES, DEMO, REPO, to, type Page } from "./layout";
 
-const Shot = ({ src, alt, caption }: { src: string; alt: string; caption: ReactNode }) => (
+export const Shot = ({ src, alt, caption }: { src: string; alt: string; caption: ReactNode }) => (
   <figure className="shot">
     <img src={"/media/" + src} alt={alt} loading="lazy" />
     <figcaption>{caption}</figcaption>
   </figure>
 );
 
-const Cta = () => (
+export const Cta = () => (
   <div className="cta">
     <a className="button primary" href={DEMO}>
       Explore the demo
@@ -80,22 +80,22 @@ export const home: Page = {
   ),
 };
 
-const FEATURES: { title: string; text: string }[] = [
-  { title: "Day timeline", text: "The working day with logged time, running timers and the gaps still to fill; cut a gap into pieces and assign each to an issue." },
-  { title: "Timers and quick log", text: "Live timers, familiar syntax (2h 30m, 1d), idle detection and an end-of-day review." },
-  { title: "Timesheet and reports", text: "Week and month views, close a week, any date range grouped by day, issue, project or client, CSV export." },
-  { title: "Board", text: "One per tracker with its own workflow, by category or with your own columns, plus a pinboard of post-its." },
-  { title: "Private notes", text: "Markdown notes in folders, on their own or linked to an issue, with a diary of each day; kept in inkledger and never sent to the tracker." },
-  { title: "Team time", text: "Everyone's logged hours against their own schedule, day by day, for a team lead or an admin; a cell opens that person's day." },
-  { title: "Issue chat", text: "Threads about an issue with the teammates who hold it: rich text, files, reactions, permalinks and live updates; a message can become a tracker comment." },
-  { title: "Notifications", text: "One triage page for assignments, mentions, status changes, chats, TODOs and the projects you follow, with a preview beside the list." },
-  { title: "Desk, TODO and ideas", text: "Issues side by side on a desk, a plan for today and someday, and raw ideas that grow until they become issues." },
-  { title: "Search", text: "One query language for every tracker, also sent to the trackers themselves." },
-  { title: "Trackers", text: "Jira, GitHub and GitLab verified on real accounts; eighteen more trackers and five time trackers built against simulators, read-only until you allow writes." },
-  { title: "Offline queue", text: "Worklogs wait while a tracker is unreachable and are replayed without duplicates." },
-  { title: "Backups, accounts, devices", text: "Scheduled Postgres backups with restore, local accounts with invitations, native apps for macOS, Windows and Android, an installable web app for iPhone." },
-  { title: "Teams and sign-on", text: "Roles and teams, single sign-on with OIDC or SAML, SCIM provisioning and an append-only audit log." },
-  { title: "Made to be used every day", text: "English and Italian, light and dark themes, a ⌘K command palette and keyboard alternatives to every drag and drop." },
+export const FEATURES: { slug: string; title: string; text: string }[] = [
+  { slug: "day-timeline", title: "Day timeline", text: "The working day with logged time, running timers and the gaps still to fill; cut a gap into pieces and assign each to an issue." },
+  { slug: "timers", title: "Timers and quick log", text: "Live timers, familiar syntax (2h 30m, 1d), idle detection and an end-of-day review." },
+  { slug: "timesheet-reports", title: "Timesheet and reports", text: "Week and month views, close a week, any date range grouped by day, issue, project or client, CSV export." },
+  { slug: "board", title: "Board", text: "One per tracker with its own workflow, by category or with your own columns, plus a pinboard of post-its." },
+  { slug: "notes", title: "Private notes", text: "Markdown notes in folders, on their own or linked to an issue, with a diary of each day; kept in inkledger and never sent to the tracker." },
+  { slug: "team-time", title: "Team time", text: "Everyone's logged hours against their own schedule, day by day, for a team lead or an admin; a cell opens that person's day." },
+  { slug: "issue-chat", title: "Issue chat", text: "Threads about an issue with the teammates who hold it: rich text, files, reactions, permalinks and live updates; a message can become a tracker comment." },
+  { slug: "notifications", title: "Notifications", text: "One triage page for assignments, mentions, status changes, chats, TODOs and the projects you follow, with a preview beside the list." },
+  { slug: "desk-todo-ideas", title: "Desk, TODO and ideas", text: "Issues side by side on a desk, a plan for today and someday, and raw ideas that grow until they become issues." },
+  { slug: "search", title: "Search", text: "One query language for every tracker, also sent to the trackers themselves." },
+  { slug: "trackers", title: "Trackers", text: "Jira, GitHub and GitLab verified on real accounts; eighteen more trackers and five time trackers built against simulators, read-only until you allow writes." },
+  { slug: "offline-queue", title: "Offline queue", text: "Worklogs wait while a tracker is unreachable and are replayed without duplicates." },
+  { slug: "backups-accounts-devices", title: "Backups, accounts, devices", text: "Scheduled Postgres backups with restore, local accounts with invitations, native apps for macOS, Windows and Android, an installable web app for iPhone." },
+  { slug: "teams-sso", title: "Teams and sign-on", text: "Roles and teams, single sign-on with OIDC or SAML, SCIM provisioning and an append-only audit log." },
+  { slug: "everyday", title: "Made to be used every day", text: "English and Italian, light and dark themes, a ⌘K command palette and keyboard alternatives to every drag and drop." },
 ];
 
 export const features: Page = {
@@ -109,7 +109,9 @@ export const features: Page = {
       <div className="cards">
         {FEATURES.map((f) => (
           <article key={f.title} className="card">
-            <h2>{f.title}</h2>
+            <h2>
+              <a href={to(`features/${f.slug}/`)}>{f.title}</a>
+            </h2>
             <p>{f.text}</p>
           </article>
         ))}
@@ -129,7 +131,7 @@ export const features: Page = {
         <Shot src="mobile-dashboard.webp" alt="The dashboard on a phone" caption="On a phone" />
       </div>
       <p className="more">
-        The tracker capabilities, one by one: <a href={to("docs/trackers/")}>the capability matrix</a>.
+        Each feature has its own page: what it is for, how to use it, its shortcuts and its limits. The tracker capabilities, one by one: <a href={to("docs/trackers/")}>the capability matrix</a>.
       </p>
       <Cta />
     </section>
