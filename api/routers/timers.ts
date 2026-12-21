@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, eq, gte, lt } from "drizzle-orm";
+import { and, eq, gte, lt, ne } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import superjson from "superjson";
 import { TRPCError } from "@trpc/server";
@@ -166,10 +166,32 @@ export async function epochOf(tx: Tx | Db, userId: number): Promise<number> {
   return r?.e ?? 0;
 }
 
+/** The row of timer_ops that keeps a user's epoch floor (shorter than any op id a client may send). */
+const EPOCH_FLOOR = "epoch";
+
+/** A timer row gone at `epoch`: a page may still hold it, so the timers made from now on start above. */
+async function keepEpochFloor(db: Db | Tx, userId: number, epoch: number) {
+  await db
+    .insert(timerOps)
+    .values({ userId, opId: EPOCH_FLOOR, result: String(epoch) })
+    .onConflictDoUpdate({ target: [timerOps.userId, timerOps.opId], set: { result: sql`greatest(${timerOps.result}::bigint, excluded.result::bigint)::text` } });
+}
+
+/** The epoch a new timer starts at: above every timer the user has or had. */
+async function nextEpoch(tx: Tx, userId: number): Promise<number> {
+  const [floor] = await tx
+    .select({ e: timerOps.result })
+    .from(timerOps)
+    .where(and(eq(timerOps.userId, userId), eq(timerOps.opId, EPOCH_FLOOR)));
+  return Math.max(await epochOf(tx, userId), Number(floor?.e ?? 0)) + 1;
+}
+
 /** Remove the (stopped) timer of an issue once its time has been logged. */
 async function clearPausedTimer(db: Db | Tx, userId: number, connectionId: number, issueKey: string) {
-  const gone = await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused"))).returning({ id: timers.id });
-  if (gone.length > 0) await forgetTracking(db, { userId, connectionId, issueKey });
+  const gone = await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused"))).returning({ epoch: timers.epoch });
+  if (gone.length === 0) return;
+  await keepEpochFloor(db, userId, gone[0].epoch + 1);
+  await forgetTracking(db, { userId, connectionId, issueKey });
 }
 
 /** The coding-agent sessions following a timer (agent_tracking, api/agent/timers.ts). */
@@ -425,11 +447,11 @@ export async function pauseTimer(db: Db | Tx, t: Timer, now: Date): Promise<numb
 }
 
 /**
- * Timer ops are answered again on a retry for a day, then forgotten; runs and shares a month after
+ * Timer ops are answered again on a retry for a day, then forgotten (not the epoch floor); runs and shares a month after
  * their log; agent tracking rows once no timer backs them.
  */
 export async function purgeTimerOps(now = Date.now()) {
-  await getDb().delete(timerOps).where(lt(timerOps.createdAt, new Date(now - 86_400_000)));
+  await getDb().delete(timerOps).where(and(lt(timerOps.createdAt, new Date(now - 86_400_000)), ne(timerOps.opId, EPOCH_FLOOR)));
   await pruneOldRuns(getDb(), new Date(now));
   await dropStaleTracking(getDb());
 }
@@ -520,6 +542,7 @@ export async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: D
   if (switched.seconds === 0) {
     await endLinkedSessionOf(tx, o.userId, now, o);
     await tx.delete(timers).where(eq(timers.id, o.id));
+    await keepEpochFloor(tx, o.userId, o.epoch + 1);
     await forgetTracking(tx, refOf(o));
     await discardRuns(tx, refOf(o));
     await pruneRuns(tx, o.userId, now);
@@ -645,7 +668,7 @@ export async function startTimerIn(
       state: "running",
       startedAt,
       accumulatedSeconds: 0,
-      epoch: Math.max(await epochOf(tx, userId), gone) + 1,
+      epoch: await nextEpoch(tx, userId),
       ...ownedBy(w, now),
     });
   }
@@ -905,7 +928,7 @@ export const timersRouter = createRouter({
         if (b) mayAct(b, w, now, { force: input.force });
         const seconds = elapsedSeconds(a, now);
         const running = a.state === "running" || b?.state === "running";
-        const epoch = Math.max(a.epoch, b?.epoch ?? 0, await epochOf(tx, ctx.user.id)) + 1;
+        const epoch = await nextEpoch(tx, ctx.user.id);
         // The new issue's row (set here: a key unchanged on another tracker fires no link trigger).
         const [item] = await tx
           .select({ id: issues.id })
@@ -1005,6 +1028,7 @@ export const timersRouter = createRouter({
       mayAct(t, w, now, input);
       if (t.state === "running") await endLinkedSessionOf(tx, ctx.user.id, now, t);
       await tx.delete(timers).where(eq(timers.id, t.id));
+      await keepEpochFloor(tx, ctx.user.id, t.epoch + 1);
       await forgetTracking(tx, refOf(t));
       // Nothing left to log: its question ends everywhere.
       decided(await endTimerLogIn(tx, ctx.user.id, t.connectionId, t.issueKey, "discarded", { client: w.client, label: w.label }));
