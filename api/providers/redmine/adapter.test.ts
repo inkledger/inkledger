@@ -527,6 +527,15 @@ describe("redmine, time", () => {
     for (const e of [noDay, noHours]) expect(await b.worklogs!.get!(meta(), ref(sim.issues[0]), String(e.id))).toBeNull();
   });
 
+  it("an entry made for the wrong person that can't be taken back is named, never said to be gone", async () => {
+    const { b, sim } = simulated();
+    vi.stubGlobal("fetch", async (u: string | URL | Request, init?: RequestInit) => (init?.method === "DELETE" ? new Response("", { status: 503 }) : sim.fetch(u, init)));
+    const err = await errorOf(b.worklogs!.create!(meta(), ref(sim.issues[0]), { ...input(3600), onBehalfOfRemoteId: "78" }, { idempotencyKey: "k" }));
+    expect(sim.entries).toHaveLength(1);
+    expect(err).toMatchObject({ kind: "forbidden", message: expect.stringContaining(`entry ${sim.entries[0].id}`) });
+    expect(err!.message).not.toContain("not kept");
+  });
+
   it("spent time is left out of the issue when the account may not see time entries", async () => {
     const { b, sim } = simulated();
     sim.entry(sim.issues[0], { hours: 2, spentOn: "2026-10-14" });

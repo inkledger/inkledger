@@ -636,8 +636,8 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       const made = (await rdOk<{ time_entry: RmTimeEntry }>(c, "/time_entries.json", { method: "POST", body: JSON.stringify(entryBody(w, { issueId: id })) })).time_entry;
       // A user_id the account may not log for is ignored without a word: the time is the caller's. Taken back, never left as a wrong entry.
       if (w.onBehalfOfRemoteId && String(made.user.id) !== w.onBehalfOfRemoteId) {
-        await rd(c, entryPath(String(made.id)), { method: "DELETE", missingIsNull: true }).catch(() => undefined);
-        throw new ProviderError("forbidden", "Redmine: not allowed to log time for other users (the entry was not kept)");
+        const left = await rd(c, entryPath(String(made.id)), { method: "DELETE", missingIsNull: true }).then(() => false, () => true);
+        throw new ProviderError("forbidden", `Redmine: not allowed to log time for other users (${left ? `time entry ${made.id} was made as yours and could not be taken back: delete it on Redmine` : "the entry was not kept"})`);
       }
       return written(made, x.conn.remoteAccountId);
     },
