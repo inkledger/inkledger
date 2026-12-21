@@ -128,6 +128,15 @@ describe("saving a plan", () => {
     expect(await row(mine.row.id)).toEqual(before);
   });
 
+  it("is one plan when the same text is saved twice at the same moment", async () => {
+    const me = await person("Twice");
+    const a = anchor("APP-7");
+    const saved = await Promise.all([savePlan(me.id, a, { text: "same plan" }, at(1)), savePlan(me.id, a, { text: "same plan" }, at(1))]);
+    expect(saved.map((s) => s.outcome).sort()).toEqual(["created", "unchanged"]);
+    expect(saved[0].row.id).toBe(saved[1].row.id);
+    expect(await q("SELECT number FROM issue_work WHERE author_id = ?", me.id)).toEqual([{ number: 1 }]);
+  });
+
   it("takes the next number when another save took the one it read (retried in a new transaction)", async () => {
     const me = await person("Race");
     const a = anchor("APP-5");

@@ -28,6 +28,7 @@ import {
   type WorkUpdate,
 } from "@contracts/work";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
+import { xactLock } from "../queries/locks";
 import { baseFolder, repoIdentity } from "@contracts/repo";
 import type { Anchor } from "./anchor";
 import { visibleTo } from "./access";
@@ -305,44 +306,39 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
   const text = normalize(input.text);
   const hash = hashOf(text);
   const session = sessionPatch(input);
-  const mine = await getDb()
-    .select()
-    .from(issueWork)
-    .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
-    .orderBy(desc(issueWork.number));
-
-  const same = mine.find((r) => r.hash === hash);
-  if (same) {
-    const approve = same.status === "pending" && !input.pending;
-    const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}) };
-    if (!differs(same, patch)) return { outcome: "unchanged", row: same };
-    const [row] = await getDb()
-      .update(issueWork)
-      .set({ ...patch, updatedAt: now })
-      .where(eq(issueWork.id, same.id))
-      .returning();
-    return { outcome: approve ? "updated" : "unchanged", row };
-  }
-
-  const latest = mine.at(0);
-  if (input.sourceId !== undefined && latest && latest.sourceId === input.sourceId) {
-    const [resolved] = await getDb()
-      .select({ id: issueWork.id })
+  return numbered(anchor, "plan", async (tx, number): Promise<Saved> => {
+    // One save at a time per author and issue: the same plan sent twice at once is found by the second.
+    await xactLock(tx, `work-plan:${JSON.stringify([anchor.trackerType, anchor.trackerBase, anchor.remoteId, userId])}`);
+    const mine = await tx
+      .select()
       .from(issueWork)
-      .where(and(eq(issueWork.kind, "resolution"), eq(issueWork.planId, latest.id)))
-      .limit(1);
-    if (!resolved) {
+      .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
+      .orderBy(desc(issueWork.number));
+
+    const same = mine.find((r) => r.hash === hash);
+    if (same) {
+      const approve = same.status === "pending" && !input.pending;
+      const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}) };
+      if (!differs(same, patch)) return { outcome: "unchanged", row: same };
+      const [row] = await tx
+        .update(issueWork)
+        .set({ ...patch, updatedAt: now })
+        .where(eq(issueWork.id, same.id))
+        .returning();
+      return { outcome: approve ? "updated" : "unchanged", row };
+    }
+
+    const latest = mine.at(0);
+    if (input.sourceId !== undefined && latest && latest.sourceId === input.sourceId && !(await resolutionOf(tx, latest.id))) {
       const approve = latest.status === "pending" && !input.pending;
-      const [row] = await getDb()
+      const [row] = await tx
         .update(issueWork)
         .set({ planText: text, hash, ...session, ...(approve ? { status: "approved" } : {}), updatedAt: now })
         .where(eq(issueWork.id, latest.id))
         .returning();
       return { outcome: "updated", row };
     }
-  }
 
-  const row = await numbered(anchor, "plan", async (tx, number) => {
     const [first] = await tx
       .select({ id: issueWork.id })
       .from(issueWork)
@@ -371,9 +367,8 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
         updatedAt: now,
       })
       .returning();
-    return inserted;
+    return { outcome: "created", row: inserted };
   });
-  return { outcome: "created", row };
 }
 
 export type ClassifyInput = { relation: "new" } | { revisionOf: string };
