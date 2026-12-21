@@ -14,6 +14,7 @@ import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePage
 import { keptOnFirstRead } from "../core/results";
 import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
 import { assigneePage, assigneeToken } from "../core/people";
+import { ownerRepoKey } from "../core/repoKey";
 import { randomUUID } from "node:crypto";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
@@ -122,13 +123,8 @@ const REASONS: Record<string, "mention" | "comment" | "review" | "change" | "ass
 };
 
 /** owner/repo#12, as GitHub writes it. */
-export const REPO_KEY = /^([A-Za-z0-9][\w.-]{0,99})\/([\w.-]{1,100})#(\d{1,9})$/;
-const normalizeKey = (raw: string) => (REPO_KEY.test(raw.trim()) ? raw.trim() : null);
-const parts = (key: string) => {
-  const m = REPO_KEY.exec(key);
-  if (!m) throw new ProviderError("invalid", `Not a GitHub issue key: ${key}`);
-  return { owner: m[1], repo: m[2], number: Number(m[3]) };
-};
+const { normalizeKey, parts, issuePath } = ownerRepoKey("GitHub");
+export { issuePath };
 
 /** The three statuses GitHub has, with their categories. */
 const STATUSES: RemoteStatus[] = [
@@ -174,11 +170,6 @@ const toRemoteComment = (c: GitHubComment): RemoteComment => ({
   createdAt: instantFrom(c.created_at),
   updatedAt: instantFrom(c.updated_at),
 });
-
-export const issuePath = (key: string) => {
-  const p = parts(key);
-  return `/repos/${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/issues/${p.number}`;
-};
 
 /** An issue by its key (GitHub answers 301 for one moved: followed, the new key comes back). */
 async function issueByKey(creds: GitHubCreds, key: string): Promise<GitHubIssue | null> {

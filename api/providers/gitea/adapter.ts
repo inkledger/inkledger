@@ -17,6 +17,7 @@ import { pathUnderSite } from "../core/http";
 import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
 import { assigneePage, assigneeToken } from "../core/people";
+import { ownerRepoKey } from "../core/repoKey";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import type { CallContext, ChangeValue, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, RemoteWorklog, TrackerProvider } from "../types";
@@ -141,13 +142,7 @@ async function credsOf(x: X): Promise<GiteaCreds> {
 }
 
 /** owner/repo#12, as the service writes it in references. */
-export const REPO_KEY = /^([A-Za-z0-9][\w.-]{0,99})\/([\w.-]{1,100})#(\d{1,9})$/;
-const normalizeKey = (raw: string) => (REPO_KEY.test(raw.trim()) ? raw.trim() : null);
-const parts = (key: string) => {
-  const m = REPO_KEY.exec(key);
-  if (!m) throw new ProviderError("invalid", `Not a Gitea issue key: ${key}`);
-  return { owner: m[1], repo: m[2], index: Number(m[3]) };
-};
+const { normalizeKey, issuePath } = ownerRepoKey("Gitea");
 
 /** open/closed with the categories Gitea's two states sit in. */
 const STATUSES: RemoteStatus[] = [
@@ -196,11 +191,6 @@ const toRemoteComment = (c: GiteaComment): RemoteComment => ({
   createdAt: instantFrom(c.created_at),
   updatedAt: instantFrom(c.updated_at),
 });
-
-const issuePath = (key: string) => {
-  const p = parts(key);
-  return `/repos/${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/issues/${p.index}`;
-};
 
 /** An issue by its key (a renamed repository answers with a redirect: followed, the new key comes back). Pull requests are not issues here. */
 async function issueByKey(creds: GiteaCreds, key: string): Promise<GiteaIssue | null> {
