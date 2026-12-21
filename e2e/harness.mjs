@@ -394,10 +394,15 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
  * Waits until React has taken over the page (see `start`, which does it after each goto and reload of
  * `page`): a page of another context or a new tab of the test's own is the test's to wait for.
  */
-export const untilLive = p =>
+export const untilLive = (p, { timeout = 60_000 } = {}) =>
   p
-    .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout: 15_000 })
-    .catch(() => {});
+    .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout })
+    // The wait is on the page's own event; the TTL only keeps a page that never gets there from hanging the
+    // run, and expiring it fails here, loudly, never lets the test go on acting on markup with no handlers.
+    .catch(e => {
+      if (e?.name !== "TimeoutError") throw e;
+      throw new Error(`untilLive: the page never went live within ${timeout} ms (${p.url()})`, { cause: e });
+    });
 
 /**
  * Reads `read()` until `ok(value)` holds or `timeout` ms pass, and resolves the last value read: the

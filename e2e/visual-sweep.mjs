@@ -225,12 +225,15 @@ export function scanLayout() {
 }
 
 /**
- * What the page shows is final: its reads answered (or, after apiIdle's 20 s, read as it is: the sweep says so
- * through what it finds), nothing busy, the fonts in, its animations over, drawn.
+ * What the page shows is final: its reads answered (apiIdle fails if they are not, after the TTL), nothing busy, the fonts in, its animations over, drawn.
  */
-export async function still(page) {
-  await apiIdle(page).catch(() => {});
-  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout: 8000 }).catch(() => {});
+export async function still(page, { timeout = 20_000 } = {}) {
+  await apiIdle(page, { timeout });
+  // A part still aria-busy when the TTL expires fails loudly: the scans must not measure a skeleton.
+  await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'), null, { timeout }).catch(e => {
+    if (e?.name !== "TimeoutError") throw e;
+    throw new Error(`still: a part is still aria-busy after ${timeout} ms (${page.url()})`, { cause: e });
+  });
   await page.evaluate(() => document.fonts.ready);
   await settled(page);
   await painted(page);
