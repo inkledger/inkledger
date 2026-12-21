@@ -282,6 +282,21 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect(await grantsOf(ugo)).toEqual(["hello"]);
   });
 
+  it("a module's product comes from its name: no package is checked for it", async () => {
+    const registry = await import("../modules/registry");
+    const { moduleIdOf, productOf, seatsFor } = await import("./seats");
+    const spy = vi.spyOn(registry, "listModules");
+    try {
+      await seatsFor(bob, [], ["hello"]);
+      expect(productOf("hello")).toBe("inkledger.hello");
+      expect(productOf("not-here")).toBeUndefined();
+      expect(moduleIdOf("inkledger.hello")).toBe("hello");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("grants from before the ledger take a licence each (backfill), so moving one never copies it", async () => {
     const { addLicense } = await import("../modules/registry");
     await addLicense(license("inkledger.hello", "L-legacy"));

@@ -5,19 +5,15 @@ import { and, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { moduleLicences, moduleOffers, teamMembers, users } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { can, grantsOf, storedGrants, type Account } from "../queries/accounts";
-import { listModules, validLicenses } from "../modules/registry";
+import { installedIds, validLicenses } from "../modules/registry";
 
 export type Payer = { kind: "user" | "team"; id: number | null };
 
-/** The module id of a Store product (its manifest's, once installed; else the product's own name). */
-export async function moduleIdOf(product: string): Promise<string> {
-  return (await listModules()).find((m) => m.product === product)?.id ?? product.replace(/^inkledger\./, "");
-}
+/** The module id of a Store product: a package's product is always "inkledger." and its id (registry.ts refuses any other). */
+export const moduleIdOf = (product: string): string => product.replace(/^inkledger\./, "");
 
 /** The product of a module id (installed). */
-export async function productOf(moduleId: string): Promise<string | undefined> {
-  return (await listModules()).find((m) => m.id === moduleId)?.product;
-}
+export const productOf = (moduleId: string): string | undefined => (installedIds().includes(moduleId) ? `inkledger.${moduleId}` : undefined);
 
 /** The products offered to the account: to it, or to a team it is in (as the team is now). */
 export async function offeredTo(userId: number): Promise<Set<string>> {
@@ -79,7 +75,7 @@ export async function assignSeat(o: { licenceId: string; product: string; holder
     .insert(moduleLicences)
     .values({ licenceId: o.licenceId, product: o.product, holderUserId: o.holder, payerKind: o.payer.kind, payerId: o.payer.id, boughtBy: o.boughtBy })
     .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId: o.holder } });
-  await setGrant(o.holder, await moduleIdOf(o.product), true);
+  await setGrant(o.holder, moduleIdOf(o.product), true);
 }
 
 /**
@@ -93,7 +89,7 @@ export async function moveSeat(licenceId: string, to: number): Promise<"moved" |
   const [row] = await getDb().select().from(moduleLicences).where(eq(moduleLicences.licenceId, licenceId)).limit(1);
   if (row && row.payerKind === "user" && row.payerId !== null && row.payerId === row.holderUserId) return "own";
   if (await holdsLicence(to, valid.product)) return "taken";
-  const moduleId = await moduleIdOf(valid.product);
+  const moduleId = moduleIdOf(valid.product);
   if (row?.holderUserId) await setGrant(row.holderUserId, moduleId, false);
   if (row) await getDb().update(moduleLicences).set({ holderUserId: to }).where(eq(moduleLicences.licenceId, licenceId));
   else await getDb().insert(moduleLicences).values({ licenceId, product: valid.product, holderUserId: to, payerKind: "user", payerId: null, boughtBy: null });
@@ -115,7 +111,7 @@ async function grantedCount(moduleId: string, except: number) {
 export async function seatsFor(userId: number, before: readonly string[], after: readonly string[]): Promise<{ ok: true } | { ok: false; moduleId: string }> {
   const added = after.filter((m) => !before.includes(m));
   for (const moduleId of added) {
-    const product = await productOf(moduleId);
+    const product = productOf(moduleId);
     if (!product) continue;
     if ((await ledgerOf(product)).length <= (await grantedCount(moduleId, userId))) return { ok: false, moduleId };
   }
@@ -125,7 +121,7 @@ export async function seatsFor(userId: number, before: readonly string[], after:
 /** After Settings › Users wrote the grants: the seats follow (taken for what was given, freed for what was taken). */
 export async function syncSeats(userId: number, before: readonly string[], after: readonly string[]) {
   for (const moduleId of after.filter((m) => !before.includes(m))) {
-    const product = await productOf(moduleId);
+    const product = productOf(moduleId);
     if (!product || (await holdsLicence(userId, product))) continue;
     const free = (await ledgerOf(product)).find((l) => l.holderUserId === null);
     if (!free) continue;
@@ -135,7 +131,7 @@ export async function syncSeats(userId: number, before: readonly string[], after
       .onConflictDoUpdate({ target: moduleLicences.licenceId, set: { holderUserId: userId } });
   }
   for (const moduleId of before.filter((m) => !after.includes(m))) {
-    const product = await productOf(moduleId);
+    const product = productOf(moduleId);
     if (!product) continue;
     await getDb().update(moduleLicences).set({ holderUserId: null }).where(and(eq(moduleLicences.product, product), eq(moduleLicences.holderUserId, userId), isNotNull(moduleLicences.holderUserId)));
   }
@@ -144,7 +140,7 @@ export async function syncSeats(userId: number, before: readonly string[], after
 /** A licence removed from the server: its seat goes, and its holder's module with it. */
 export async function dropSeat(licenceId: string) {
   const [row] = await getDb().delete(moduleLicences).where(eq(moduleLicences.licenceId, licenceId)).returning();
-  if (row?.holderUserId) await setGrant(row.holderUserId, await moduleIdOf(row.product), false);
+  if (row?.holderUserId) await setGrant(row.holderUserId, moduleIdOf(row.product), false);
 }
 
 /** The products whose licence the account holds and paid for itself. */
@@ -167,7 +163,7 @@ export async function backfillSeats() {
   if (byProduct.size === 0) return;
   const people = await getDb().select({ id: users.id, grants: users.moduleGrants }).from(users).where(and(sql`${users.role} <> 'admin'`, isNull(users.disabledAt)));
   for (const [product, ids] of byProduct) {
-    const moduleId = await moduleIdOf(product);
+    const moduleId = moduleIdOf(product);
     const ledger = await ledgerOf(product);
     const holders = new Set(ledger.flatMap((l) => (l.holderUserId === null ? [] : [l.holderUserId])));
     const free = ledger.filter((l) => l.holderUserId === null).map((l) => l.id).filter((id) => ids.includes(id)).sort();

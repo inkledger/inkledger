@@ -3,8 +3,8 @@ import type { HttpBindings } from "@hono/node-server";
 import { STORE_PATH, type StoreItem } from "@contracts/store";
 import { restUser } from "../context";
 import { mayRunModule, type Account } from "../queries/accounts";
-import { listModules } from "../modules/registry";
-import { mayAcquire } from "./seats";
+import { installedIds } from "../modules/registry";
+import { mayAcquire, moduleIdOf } from "./seats";
 import { fetchCatalog } from "./client";
 import { LruCache } from "../lib/lruCache";
 import { env } from "../lib/env";
@@ -67,8 +67,8 @@ function sourceOf(item: StoreItem, slot: string): string | undefined {
 /** Whether the account sees this catalogue item: the whole catalogue, an offer, or a module it holds. */
 async function seesItem(user: Account, product: string): Promise<boolean> {
   if (await mayAcquire(user, product)) return true;
-  const m = (await listModules()).find((x) => x.product === product);
-  return !!m && mayRunModule(user, m.id);
+  const id = moduleIdOf(product);
+  return installedIds().includes(id) && mayRunModule(user, id);
 }
 
 export function registerStoreRoutes(app: Hono<{ Bindings: HttpBindings }>) {
