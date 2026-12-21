@@ -111,33 +111,21 @@ export default function Reports() {
     rangeOrdered && addDays(fromDate, REPORT_MAX_DAYS) <= toDate;
   const rangeValid = rangeOrdered && !rangeTooLong;
   const enabled = { enabled: rangeValid, placeholderData: keepPreviousData };
-  // One query per grouping: the selected one feeds the table, "day" the
-  // chart, and the row counts of the others give issues / projects.
-  const byDay = trpc.reports.generate.useQuery(
-    { from, to, groupBy: "day", ...scope },
-    enabled
-  );
-  const byIssue = trpc.reports.generate.useQuery(
-    { from, to, groupBy: "issue", ...scope },
-    enabled
-  );
-  const byProject = trpc.reports.generate.useQuery(
-    { from, to, groupBy: "project", ...scope },
-    enabled
-  );
+  // One read for the page: the chosen grouping feeds the table, the days the chart (with the
+  // types), and the row counts of the others give issues / projects.
+  const period = trpc.reports.period.useQuery({ from, to, ...scope }, enabled);
   const byClient = trpc.reports.generate.useQuery(
     { from, to, groupBy: "client", ...scope },
     { ...enabled, enabled: enabled.enabled && groupBy === "client" }
   );
-  // The trend's bars by issue type.
-  const byType = trpc.reports.types.useQuery({ from, to, ...scope }, enabled);
   const daily = trpc.reports.daily.useQuery(
     { from, to, ...scope },
     { enabled: rangeValid && groupBy === "days" }
   );
   // The days view totals by issue, like the issue grouping.
-  const report =
-    groupBy === "day" ? byDay : groupBy === "project" ? byProject : groupBy === "client" ? byClient : byIssue;
+  const report = groupBy === "client" ? byClient : period;
+  const grouping = groupBy === "day" || groupBy === "project" ? groupBy : "issue";
+  const data = groupBy === "client" ? byClient.data : period.data && { ...period.data, rows: period.data[grouping] };
   const { targetFor } = useWorkSchedule();
 
   const applyPreset = (id: PresetId) => {
@@ -158,9 +146,9 @@ export default function Reports() {
 
   // High contrast draws fewer series (its band holds three tones at 3:1): the rest are Other there.
   const highContrast = useHighContrast();
-  const types = useMemo(() => typeSeries(byType.data?.types ?? [], seriesSlots(highContrast)), [byType.data, highContrast]);
+  const types = useMemo(() => typeSeries(period.data?.types ?? [], seriesSlots(highContrast)), [period.data, highContrast]);
   const stacks: DayStack[] = useMemo(() => {
-    const byKey = new Map((byType.data?.days ?? []).map(d => [d.day, d]));
+    const byKey = new Map((period.data?.days ?? []).map(d => [d.day, d]));
     return days.map(day => {
       const d = byKey.get(dayKey(day));
       const parts = new Map<string, number>();
@@ -168,10 +156,9 @@ export default function Reports() {
       // The bar is the hours worked (parallel work once); its types share it in proportion.
       return { day, parts: [...parts].map(([project, seconds]) => ({ project, seconds })), worked: d?.seconds ?? 0 };
     });
-  }, [days, byType.data, types]);
+  }, [days, period.data, types]);
 
-  const data = report.data;
-  const workedDays = (byDay.data?.rows ?? []).filter(r => r.seconds > 0).length;
+  const workedDays = (period.data?.day ?? []).filter(r => r.seconds > 0).length;
   // Same definition as the Timesheet: average over the days actually worked.
   const perWorkingDay =
     data && workedDays > 0 ? data.totalSeconds / workedDays : 0;
@@ -286,14 +273,14 @@ export default function Reports() {
         onAll={all => setShown({ all })}
         search={shown.search}
         onSearch={s => setShown({ search: s })}
-        unsupported={byDay.data?.query.unsupported}
+        unsupported={period.data?.query.unsupported}
       />
     </>
   );
 
-  const failed = report.error ?? byDay.error ?? byType.error ?? (groupBy === "days" ? daily.error : null);
+  const failed = report.error ?? period.error ?? (groupBy === "days" ? daily.error : null);
   const loading =
-    report.isPending || byDay.isPending || byType.isPending || (groupBy === "days" && daily.isPending);
+    report.isPending || period.isPending || (groupBy === "days" && daily.isPending);
 
   const empty = !loading && data?.rows.length === 0;
   const stats: StatItem[] = !data
@@ -304,8 +291,8 @@ export default function Reports() {
         // No day worked: no average (as Total says "—"), not "0 min".
         { label: t("pages.reports.avgPerDay"), value: workedDays > 0 ? formatDurationLong(perWorkingDay) : "—" },
         { label: t("pages.reports.daysWorked"), value: String(workedDays) },
-        countStat(t("pages.reports.issues"), byIssue),
-        countStat(t("pages.reports.projects"), byProject),
+        countStat(t("pages.reports.issues"), period.data?.issue, period),
+        countStat(t("pages.reports.projects"), period.data?.project, period),
       ];
   // Parallel work: the entries add up to more than the hours worked.
   const parallel = data && data.loggedSeconds > data.totalSeconds ? data.loggedSeconds - data.totalSeconds : 0;
@@ -343,8 +330,7 @@ export default function Reports() {
               message={errorText(failed)}
               onRetry={() => {
                 void report.refetch();
-                void byDay.refetch();
-                void byType.refetch();
+                if (report !== period) void period.refetch();
                 if (groupBy === "days") void daily.refetch();
               }}
             />
@@ -423,8 +409,8 @@ export default function Reports() {
 }
 
 /** A grouping's row count as a figure: loading "…", or failed (tap to retry). */
-function countStat(label: string, q: { data?: { rows: unknown[] }; error: unknown; refetch: () => unknown }): StatItem {
-  if (q.data) return { label, value: String(q.data.rows.length) };
+function countStat(label: string, rows: unknown[] | undefined, q: { error: unknown; refetch: () => unknown }): StatItem {
+  if (rows) return { label, value: String(rows.length) };
   if (q.error) return { label, value: t("pages.reports.error"), tone: "danger", onClick: () => void q.refetch(), hint: t("common.retry") };
   return { label, value: "…" };
 }

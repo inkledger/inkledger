@@ -72,7 +72,7 @@ test("Reports at 320 px in Italian: every grouping option stays on screen, reach
   try {
     const { page, base, context } = app;
     await context.addInitScript(() => localStorage.setItem("ikl-locale", "it"));
-    const answered = page.waitForResponse(r => r.url().includes("reports.generate"));
+    const answered = page.waitForResponse(r => r.url().includes("reports.period"));
     await page.goto(base + "/reports");
     await answered;
     const group = page.getByRole("radiogroup", { name: "Raggruppa per" });
