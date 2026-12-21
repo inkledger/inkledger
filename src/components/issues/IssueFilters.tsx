@@ -185,12 +185,13 @@ export function IssueFilters({
           </SelectContent>
         </Select>
       </div>
+      {/* Each press goes from what its chip shows (off while Hidden is on), and out of Hidden. */}
       <div role="group" aria-label={t("views.issues.filters.show")} className="flex flex-wrap items-center gap-1.5">
-        <Toggle pressed={filters.unreadOnly && !hv} onClick={() => onChange({ unreadOnly: !filters.unreadOnly, hiddenView: false })} icon={Sparkles} label={t("views.issues.filters.news")} count={unread} />
-        <Toggle pressed={filters.watchingOnly && !hv} onClick={() => onChange({ watchingOnly: !filters.watchingOnly, hiddenView: false })} icon={Eye} label={t("views.issues.filters.watching", { provider })} count={counts?.watching} />
-        <Toggle pressed={filters.favOnly && !hv} onClick={() => onChange({ favOnly: !filters.favOnly, hiddenView: false })} icon={Star} label={t("views.issues.filters.favourites")} />
-        <Toggle pressed={filters.includeDone && !hv} onClick={() => onChange({ includeDone: !filters.includeDone, hiddenView: false })} icon={CheckCheck} label={t("views.issues.filters.showDone")} count={counts?.done} />
-        <Toggle pressed={filters.includeUnassigned && !hv && !peopleOn} disabled={peopleOn} onClick={() => onChange({ includeUnassigned: !filters.includeUnassigned, hiddenView: false })} icon={UserX} label={t("views.issues.filters.showUnassigned")} count={counts?.unassigned} />
+        <Toggle pressed={filters.unreadOnly && !hv} onClick={() => onChange({ unreadOnly: !(filters.unreadOnly && !hv), hiddenView: false })} icon={Sparkles} label={t("views.issues.filters.news")} count={unread} />
+        <Toggle pressed={filters.watchingOnly && !hv} onClick={() => onChange({ watchingOnly: !(filters.watchingOnly && !hv), hiddenView: false })} icon={Eye} label={t("views.issues.filters.watching", { provider })} count={counts?.watching} />
+        <Toggle pressed={filters.favOnly && !hv} onClick={() => onChange({ favOnly: !(filters.favOnly && !hv), hiddenView: false })} icon={Star} label={t("views.issues.filters.favourites")} />
+        <Toggle pressed={filters.includeDone && !hv} onClick={() => onChange({ includeDone: !(filters.includeDone && !hv), hiddenView: false })} icon={CheckCheck} label={t("views.issues.filters.showDone")} count={counts?.done} />
+        <Toggle pressed={filters.includeUnassigned && !hv && !peopleOn} disabled={peopleOn} onClick={() => onChange({ includeUnassigned: !(filters.includeUnassigned && !hv), hiddenView: false })} icon={UserX} label={t("views.issues.filters.showUnassigned")} count={counts?.unassigned} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
         <Toggle pressed={hv} onClick={() => onChange({ hiddenView: !hv })} icon={EyeOff} label={t("views.issues.filters.hidden")} count={counts?.hidden} />
       </div>
