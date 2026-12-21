@@ -182,6 +182,22 @@ describe("following projects: the issues", () => {
     expect((await caller.follows.board({ followId: id })).issues).toHaveLength(1);
   });
 
+  it("a page of 1200 issues is stored in a few statements, at any size, and a second read updates them", async () => {
+    const id = await follow();
+    const { storeFeedIssues } = await import("../queries/follows");
+    const { countQueries } = await import("../testing/countQueries");
+    const page = Array.from({ length: 1200 }, (_, i) => remote(1000 + i, TODO));
+    const counter = countQueries();
+    try {
+      expect(await storeFeedIssues(id, page, { newSince: null })).toEqual({ added: 1200, fresh: 0 });
+      expect(counter.n).toBeLessThanOrEqual(4);
+    } finally {
+      counter.stop();
+    }
+    await storeFeedIssues(id, page.map((r) => ({ ...r, title: `${r.title}!` })), { newSince: 0 });
+    expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM project_issues WHERE follow_id = ? AND title LIKE '%!' AND noticed_at IS NULL", id)).toEqual([{ n: 1200 }]);
+  });
+
   it("completed issues closed past the keep window go; open ones stay", async () => {
     const id = await follow();
     const { storeFeedIssues, pruneProjectIssues } = await import("../queries/follows");
