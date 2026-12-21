@@ -4,7 +4,7 @@
 // list's own start and stop.
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { todoSessions, todos } from "@db/schema";
-import { startOfDay } from "@contracts/time";
+import { addDays, startOfDay } from "@contracts/time";
 import type { getDb } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
@@ -80,6 +80,6 @@ export async function closeStaleSession(db: Db | Tx, userId: number, now: Date) 
   if (!open || open.linked === 1) return;
   const today = startOfDay(now);
   if (open.startedAt.getTime() >= today.getTime()) return;
-  const dayEnd = new Date(startOfDay(open.startedAt).getTime() + 24 * 3600_000 - 1);
+  const dayEnd = new Date(addDays(startOfDay(open.startedAt), 1).getTime() - 1);
   await endSession(db, userId, dayEnd);
 }
