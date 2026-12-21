@@ -175,7 +175,7 @@ export type WorkIssueInfo = {
 /** An issue's work: what is known of it, its plans and resolutions (oldest first), where it stands. */
 export type WorkIssueView = { info: WorkIssueInfo; items: WorkItemView[]; state: IssueState };
 
-/** A page of plans and resolutions across issues, newest change first. */
+/** A page of plans and resolutions across issues, newest change first; the authors of them all come with the first page only. */
 export type WorkListPage = { items: WorkItemView[]; nextCursor: string | null; authors: { id: number; name: string }[] };
 
 /** What a save did. */

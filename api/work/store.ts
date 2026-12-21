@@ -176,7 +176,7 @@ function afterCursor(cursor: string): SQL | undefined {
   return or(lt(issueWork.updatedAt, at), and(eq(issueWork.updatedAt, at), lt(issueWork.id, m[2])));
 }
 
-/** A page of the plans and resolutions `userId` may see across issues, newest change first, and their authors. */
+/** A page of the plans and resolutions `userId` may see across issues, newest change first, and (first page only) their authors. */
 export async function listWork(userId: number, f: ListFilter): Promise<{ rows: IssueWork[]; nextCursor: string | null; authorIds: number[] }> {
   const visible = and(visibleTo(userId), inArray(issueWork.kind, [...(f.kinds ?? DEFAULT_WORK_KINDS)])) as SQL;
   const parts: SQL[] = [visible];
@@ -194,7 +194,7 @@ export async function listWork(userId: number, f: ListFilter): Promise<{ rows: I
       .where(and(...parts))
       .orderBy(desc(issueWork.updatedAt), desc(issueWork.id))
       .limit(WORK_PAGE_SIZE + 1),
-    getDb().selectDistinct({ id: issueWork.authorId }).from(issueWork).where(visible),
+    f.cursor ? [] : getDb().selectDistinct({ id: issueWork.authorId }).from(issueWork).where(visible),
   ]);
   const page = rows.slice(0, WORK_PAGE_SIZE);
   const last = page.at(-1);
