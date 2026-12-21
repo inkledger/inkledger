@@ -39,7 +39,7 @@ const control = {
   force: z.boolean().optional(),
 };
 
-/** Elapsed seconds for a timer at a given instant. */
+/** Elapsed seconds for a timer at a given instant (a running one's run cut there). */
 export function elapsedSeconds(t: Timer, now: Date = new Date()): number {
   const running =
     t.state === "running"
@@ -211,10 +211,6 @@ const MIN_LEFT_SECONDS = 60;
  */
 export type ClaimSplit = { until: Date; shares: { with: string[]; bp: number }[]; window?: { from: Date; to: Date } };
 
-/** Seconds a timer counted up to `until` (a running one's run cut there). */
-const trackedThrough = (t: Timer, until: Date) =>
-  t.state === "running" ? t.accumulatedSeconds + Math.max(0, Math.floor((until.getTime() - t.startedAt.getTime()) / 1000)) : t.accumulatedSeconds;
-
 /**
  * Takes `seconds` of a timer for a worklog, before the worklog is written,
  * under the lock: two devices logging the same timer at once can't both get
@@ -277,7 +273,7 @@ export async function claimTimerSeconds(
     // An interval with none of the timer's time: nothing of it to log (the page refuses it too).
     if (window && windowSeconds <= 0) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.worklogs.emptyWindow") });
     // A log of an interval takes what the timer ran in it; any other split log all it counted.
-    const taken = window ? windowSeconds : split ? trackedThrough(t, until) : seconds;
+    const taken = window ? windowSeconds : split ? elapsedSeconds(t, until) : seconds;
     let dropped = false;
     // What the timer really loses: a log may ask for more than it counted (never below zero).
     let removed: number;
@@ -996,7 +992,7 @@ export const timersRouter = createRouter({
       return {
         target,
         until,
-        trackedSeconds: trackedThrough(t, until),
+        trackedSeconds: elapsedSeconds(t, until),
         runs: read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) })),
         shares: read.shares,
       };
