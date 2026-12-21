@@ -41,6 +41,7 @@ import { TriageChip, TriageMenuItem } from "@/components/ideas/TriageButton";
 import { EditIssueButton } from "@/components/issue/ManageIssue";
 import { PinButton, PinMenuItems } from "@/components/issue/PinMenu";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
+import { invalidateAfterFollow } from "@/hooks/useInvalidateIssues";
 import { t } from "@/i18n";
 import { toast } from "sonner";
 import { toastError } from "@/lib/errorText";
@@ -354,7 +355,7 @@ function useLocalFollow(i: Issue) {
   const follow = trpc.issues.follow.useMutation({
     onSuccess: async r => {
       toast.success(t(r.followed ? "pages.issueDetail.followed" : "pages.issueDetail.unfollowed", { key: r.key }));
-      await Promise.all([utils.issues.get.invalidate({ key: i.key }), utils.issues.invalidate()]);
+      await invalidateAfterFollow(utils, i.key);
     },
     onError: e => toastError(e),
   });
