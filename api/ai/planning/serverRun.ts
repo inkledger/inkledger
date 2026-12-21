@@ -28,7 +28,7 @@ import { noteProgress } from "./progress";
 import { forbiddenRead } from "./local";
 import { planningMessages, type ChatTurnInput } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
-import { finish, tellViewers, type IssueRow } from "./store";
+import { finish, provenanceOf, tellViewers, type IssueRow } from "./store";
 
 /** Units held against the organisation's caps while one run is under way (settled to what it used). */
 export const RUN_UNITS_HELD = 600_000;
@@ -287,13 +287,8 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
       const repo = repoOf(r.label);
       if (repo) await noteRepo(repo, { commit: r.commit, now: now() });
     }
-    let provenance: Record<string, unknown> = {};
-    try {
-      const p: unknown = JSON.parse(run.provenance ?? "{}");
-      if (p && typeof p === "object") provenance = p as Record<string, unknown>;
-    } catch {
-      // A provenance that isn't JSON is replaced.
-    }
+    // A provenance that isn't a JSON object is replaced.
+    const provenance = provenanceOf(run);
     const [done] = await getDb()
       .update(aiAnalyses)
       .set({

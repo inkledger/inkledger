@@ -6,7 +6,6 @@
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { aiAnalyses, aiProjectScopes, connections, type AiAnalysis } from "@db/schema";
-import { isLocale } from "@contracts/i18n";
 import { getDb } from "../../queries/connection";
 import { holds, userById, withAccess, type Account } from "../../queries/accounts";
 import { inMaintenance, whenMaintenanceEnds } from "../../lib/maintenance";
@@ -20,7 +19,7 @@ import { planningMessages, type ChatTurnInput } from "./prompt";
 import { featureOf, resultSchemaFor } from "./schema";
 import { chatTurnInput } from "./chatTurn";
 import { releaseReservation, runOnRunner } from "./serverRun";
-import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { finish, issueRowOf, runLocaleOf, SERVER_PAY_MODES, tellViewers } from "./store";
 import { runningHere, setWorkerHere, stopRunning } from "./inflight";
 import { env } from "../../lib/env";
 import { listen, notify, onReconnect } from "../../lib/pgListen";
@@ -112,15 +111,6 @@ async function requesterOf(run: AiAnalysis): Promise<Account | null> {
   return found && !found.disabledAt ? withAccess(found) : null;
 }
 
-const localeOf = (run: AiAnalysis) => {
-  try {
-    const p: unknown = JSON.parse(run.provenance ?? "{}");
-    const locale = p && typeof p === "object" && "locale" in p ? p.locale : undefined;
-    return isLocale(locale) ? locale : "en";
-  } catch {
-    return "en";
-  }
-};
 
 /**
  * A claimed run, to its end: the requester still allowed and paying the same way, the issue
@@ -175,14 +165,14 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     if (!input) return void (await finish(run, "cancelled", "chatGone", { ...gen, now: o.now() }));
     chat = input;
   }
-  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: localeOf(run), chat, now: o.now, signal: o.signal, retryOrFail });
+  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: runLocaleOf(run), chat, now: o.now, signal: o.signal, retryOrFail });
   const messages = planningMessages({
     issue: copy.markdown,
     deny: parseStringList(run.denyGlobs),
     addendum: scope?.addendum ?? "",
     linkedProjects: scope ? parseStringList(scope.linkedProjects) : [],
     roots: [],
-    locale: localeOf(run),
+    locale: runLocaleOf(run),
     chat,
   });
   const timeout = AbortSignal.timeout(RUN_TIMEOUT_MS);

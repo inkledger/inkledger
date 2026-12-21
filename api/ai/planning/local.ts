@@ -21,7 +21,7 @@ import { recordUsage } from "../usage";
 import { planningMessages } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 import { askedByOf, chatTurnInput } from "./chatTurn";
-import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { finish, issueRowOf, provenanceOf, SERVER_PAY_MODES, tellViewers } from "./store";
 import { kickPlanning, MAX_ATTEMPTS } from "./worker";
 import { noteProgress } from "./progress";
 
@@ -34,14 +34,7 @@ const backoffMs = (attempts: number) => 60_000 * 2 ** Math.max(0, attempts - 1);
 /** What a run was given, kept in its provenance: the folders' labels are what its outcome may name. */
 type LocalProvenance = { locale?: unknown; local?: { roots?: string[] } & Record<string, unknown> } & Record<string, unknown>;
 
-function provenanceOf(run: Pick<AiAnalysis, "provenance">): LocalProvenance {
-  try {
-    const p: unknown = JSON.parse(run.provenance ?? "{}");
-    return p && typeof p === "object" && !Array.isArray(p) ? (p as LocalProvenance) : {};
-  } catch {
-    return {};
-  }
-}
+const localProvenanceOf = (run: Pick<AiAnalysis, "provenance">): LocalProvenance => provenanceOf(run);
 
 const localeOf = (p: LocalProvenance): Locale => (isLocale(p.locale) ? p.locale : "en");
 
@@ -171,7 +164,7 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
   const roots = await rootsFor(user.id, conn.id, row.projectKey, containerId, linked);
   if (roots.length === 0) return end("rootsUnavailable");
   const deny = parseStringList(run.denyGlobs);
-  const provenance = provenanceOf(run);
+  const provenance = localProvenanceOf(run);
   // A chat turn reads its thread now; gone, or the AI out of it, the turn has nothing to answer.
   const chat = run.trigger === "chat" ? await chatTurnInput(run) : undefined;
   if (chat === null) {
@@ -292,7 +285,7 @@ export async function completeLocal(user: Account, o: LocalOutcome, now = Date.n
   // Someone else's run, or none: nothing said about it.
   if (!run || run.requestedBy !== user.id) return null;
   if (run.payMode !== "localClaude" || run.status !== "running" || run.generation !== o.generation) return { accepted: false, status: run.status };
-  const provenance = provenanceOf(run);
+  const provenance = localProvenanceOf(run);
   const labels = provenance.local?.roots ?? [];
   const deny = parseStringList(run.denyGlobs);
   const local = {
