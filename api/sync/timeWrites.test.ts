@@ -1200,6 +1200,16 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
     expect(await sinkOf(made.id)).toMatchObject({ state: "synced" });
     await caller.worklogs.delete({ id: made.id });
   });
+
+  it("a queued worklog named by an issue it isn't on: not found, nothing answered as saved", async () => {
+    tracker.offline = true;
+    const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 600, started: "2026-08-05T09:00:00+02:00", comment: "queued" });
+    tracker.offline = false;
+    await expect(caller.worklogs.update({ issueKey: "FAKE-2", connectionId: connId, remoteId: made.remoteId, seconds: 900, started: "2026-08-05T09:00:00+02:00", comment: "other" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await q("SELECT time_spent_seconds AS s, comment FROM worklogs WHERE id = ?", made.id)).toEqual([{ s: 600, comment: "queued" }]);
+    await caller.worklogs.delete({ id: made.id });
+  });
+
 });
 
 describe("rounding services", () => {

@@ -639,8 +639,10 @@ export const worklogsRouter = createRouter({
             getDb().transaction(async (tx) => {
               const [taken] = await tx.select({ id: outbox.id }).from(outbox).where(stillQueued(ctx.user.id, oid)).for("update");
               if (!taken) throw new TRPCError({ code: "CONFLICT", message: t("server.worklogs.justSynced") });
-              const [saved] = await tx.update(worklogs).set(fields).where(worklogWhere(ctx.user.id, input.issueKey, input.remoteId, conn.id)).returning();
-              return saved;
+              const changed = await tx.update(worklogs).set(fields).where(worklogWhere(ctx.user.id, input.issueKey, input.remoteId, conn.id)).returning();
+              // Named by an issue it isn't on: nothing was changed.
+              if (changed.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: t("server.worklogs.notFound") });
+              return changed[0];
             }),
           );
         }
