@@ -71,7 +71,8 @@ export function PathsOverlay({ paths, destination, version }: {
     observer.observe(host);
     for (const element of host.querySelectorAll("[data-layout-canvas] [data-anchor]")) observer.observe(element);
     return () => observer.disconnect();
-  }, [version, paths]);
+    // Measured again only when the blocks move (`version`): a new list of arrows moves none of them.
+  }, [version]);
 
   const most = Math.max(1, ...paths.map(path => path.count));
   const width = (count: number) => Number((THIN + (THICK - THIN) * (count / most)).toFixed(2));
