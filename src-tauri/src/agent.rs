@@ -85,15 +85,34 @@ fn links_path() -> Option<PathBuf> {
 }
 
 pub fn load_links() -> Vec<Link> {
-    links_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Vec<Link>>(&b).ok()).unwrap_or_default()
+    links_path().map(|p| read_links(&p)).unwrap_or_default()
 }
 
-fn save_links(links: &[Link]) -> Result<(), String> {
-    let path = links_path().ok_or_else(|| tr("agent.no_home").to_string())?;
+fn read_links(path: &Path) -> Vec<Link> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Vec<Link>>(&b).ok()).unwrap_or_default()
+}
+
+fn save_links(path: &Path, links: &[Link]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(fault)?;
     }
-    std::fs::write(&path, serde_json::to_vec_pretty(links).map_err(fault)?).map_err(fault)
+    // Written beside it, then put in its place: the agent's process reads it at any time.
+    let part = path.with_extension(format!("{}.tmp", std::process::id()));
+    let saved = std::fs::write(&part, serde_json::to_vec_pretty(links).map_err(fault)?).and_then(|()| std::fs::rename(&part, path));
+    saved.map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        fault(e)
+    })
+}
+
+static LINKS_EDIT: Mutex<()> = Mutex::new(());
+
+/// Reads the links, changes them and saves them, one edit at a time (an edit that fails saves nothing).
+fn edit_links(path: &Path, edit: impl FnOnce(&mut Vec<Link>) -> Result<(), String>) -> Result<(), String> {
+    let _one = LINKS_EDIT.lock().map_err(fault)?;
+    let mut links = read_links(path);
+    edit(&mut links)?;
+    save_links(path, &links)
 }
 
 /// Where the agent keys live, one item per server origin under KEYCHAIN_SERVICE: the login Keychain
@@ -259,8 +278,12 @@ pub async fn unlink(origin: &str) {
         }
     }
     drop_key(origin);
-    let links: Vec<Link> = load_links().into_iter().filter(|l| l.origin != origin).collect();
-    let _ = save_links(&links);
+    if let Some(path) = links_path() {
+        let _ = edit_links(&path, |links| {
+            links.retain(|l| l.origin != origin);
+            Ok(())
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -379,9 +402,12 @@ fn link_store_for(app: &tauri::AppHandle, origin: String, key: &str) -> Result<(
     }
     keep_key(&origin, key)?;
     let name = crate::profiles::load(app).list.into_iter().find(|p| p.url == origin).map(|p| p.name).unwrap_or_else(|| origin.clone());
-    let mut links: Vec<Link> = load_links().into_iter().filter(|l| l.origin != origin).collect();
-    links.push(Link { origin, name, write, issues, timers });
-    save_links(&links)
+    let path = links_path().ok_or_else(|| tr("agent.no_home").to_string())?;
+    edit_links(&path, |links| {
+        links.retain(|l| l.origin != origin);
+        links.push(Link { origin, name, write, issues, timers });
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -3234,6 +3260,48 @@ mod tests {
         remember_key(origin, "ikl_ag_old");
         remember_key(origin, "ikl_ag_new");
         assert_eq!(heartbeat_key(origin).as_deref(), Some("ikl_ag_new"), "a link made again replaces the key");
+    }
+
+    #[test]
+    fn links_edited_at_once_are_all_kept_and_always_read_whole() {
+        let dir = temp_dir("links");
+        let path = dir.join(LINKS_FILE);
+        let link =
+            |n: usize| Link { origin: format!("https://s{n}.example"), name: "x".repeat(4000), write: false, issues: false, timers: false };
+        edit_links(&path, |l| {
+            l.push(link(0));
+            Ok(())
+        })
+        .unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let reader = s.spawn(|| {
+                let mut seen = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let n = read_links(&path).len();
+                    assert!(n >= 1 && n >= seen, "read {n} links after {seen}");
+                    seen = n;
+                }
+            });
+            let writers: Vec<_> = (1..=8)
+                .map(|n| {
+                    let path = &path;
+                    s.spawn(move || {
+                        edit_links(path, |l| {
+                            l.push(link(n));
+                            Ok(())
+                        })
+                        .unwrap()
+                    })
+                })
+                .collect();
+            let ended = writers.into_iter().all(|w| w.join().is_ok());
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(ended && reader.join().is_ok());
+        });
+        assert_eq!(read_links(&path).len(), 9);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside the file");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
