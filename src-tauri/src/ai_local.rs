@@ -532,9 +532,41 @@ struct Running {
 pub struct AiLocalState {
     running: Mutex<Option<Running>>,
     done: Mutex<Vec<(String, Outcome)>>,
+    probed: Mutex<HashMap<PathBuf, (FileSeen, Program)>>,
+}
+
+/// A program's file as it was when asked: the installer's link points to another one after an update.
+#[derive(PartialEq)]
+struct FileSeen {
+    real: PathBuf,
+    modified: SystemTime,
+    len: u64,
+}
+
+impl FileSeen {
+    fn of(path: &Path) -> Option<FileSeen> {
+        let real = std::fs::canonicalize(path).ok()?;
+        let meta = std::fs::metadata(&real).ok()?;
+        Some(FileSeen { real, modified: meta.modified().ok()?, len: meta.len() })
+    }
 }
 
 impl AiLocalState {
+    /// `probe`, asked again only when the program's file is another one (an update).
+    fn probe(&self, path: &Path) -> Program {
+        let seen = FileSeen::of(path);
+        if let (Some(seen), Ok(known)) = (&seen, self.probed.lock()) {
+            if let Some((_, program)) = known.get(path).filter(|(at, _)| at == seen) {
+                return program.clone();
+            }
+        }
+        let program = probe(path);
+        if let (Some(seen), true, Ok(mut known)) = (seen, program.version.is_some(), self.probed.lock()) {
+            known.insert(path.to_path_buf(), (seen, program.clone()));
+        }
+        program
+    }
+
     /// A run is under way (an update asks before restarting over it).
     pub fn is_running(&self) -> bool {
         self.running.lock().map(|r| r.is_some()).unwrap_or(false)
@@ -721,10 +753,12 @@ pub async fn ai_local_detect(app: AppHandle, webview: Webview, state: State<'_, 
     let origin = code::origin_of(&webview)?;
     let consent = consent_of(&app, &origin);
     let chosen = consent.as_ref().map(|c| PathBuf::from(&c.program));
-    let program =
-        tauri::async_runtime::spawn_blocking(move || chosen.or_else(|| find_program(code::home_dir().as_deref())).map(|p| probe(&p)))
-            .await
-            .map_err(fault)?;
+    let program = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || chosen.or_else(|| find_program(code::home_dir().as_deref())).map(|p| app.state::<AiLocalState>().probe(&p))
+    })
+    .await
+    .map_err(fault)?;
     let running = state.running.lock().map_err(fault)?.as_ref().map(|r| (r.origin == origin, r.run_id));
     Ok(LocalStatus {
         program,
@@ -845,8 +879,8 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
         return finish(&app, &state, &origin, failed(&job, "rootsUnavailable", skipped));
     }
     let probed = tauri::async_runtime::spawn_blocking({
-        let program = program.clone();
-        move || probe(&program)
+        let (app, program) = (app.clone(), program.clone());
+        move || app.state::<AiLocalState>().probe(&program)
     })
     .await
     .map_err(fault)?;
@@ -1246,6 +1280,32 @@ mod tests {
         let mut dropped = false;
         forget_in(&state, "https://a", || dropped = true);
         assert!(dropped && matches!(events.try_recv(), Ok(Msg::Cancel)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_asked_again_only_when_its_file_changes() {
+        let fake = Fake::new("probe");
+        let calls = fake.0.join("calls.txt");
+        let answer = |version: &str| {
+            fake.script(&format!(
+                "echo x >> '{}'\n[ \"$1\" = --version ] && echo '{version}' || echo '{}'",
+                calls.display(),
+                REQUIRED_FLAGS.join(" ")
+            ))
+        };
+        let asked = || std::fs::read_to_string(&calls).map_or(0, |s| s.lines().count());
+        let state = AiLocalState::default();
+        answer("2.1.336 (Claude Code)");
+        let first = state.probe(&fake.bin());
+        assert_eq!((first.version.as_deref(), first.missing.len()), (Some("2.1.336"), 0));
+        assert_eq!((state.probe(&fake.bin()) == first, asked()), (true, 2));
+        answer("2.10.0 (Claude Code)");
+        assert_eq!((state.probe(&fake.bin()).version.as_deref(), asked()), (Some("2.10.0"), 4));
+        // One that didn't answer is asked again: it may only have been slow.
+        answer("not now, sorry");
+        assert_eq!((state.probe(&fake.bin()).version, asked()), (None, 5));
+        assert_eq!((state.probe(&fake.bin()).version, asked()), (None, 6));
     }
 
     #[cfg(unix)]
