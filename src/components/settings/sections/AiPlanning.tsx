@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
+import { hostOf } from "@contracts/hostOf";
 import type { AiDataSourceView } from "@contracts/aiData";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
@@ -41,13 +42,7 @@ const projectId = (p: Project) => `${p.trackerType}\n${p.trackerBase}\n${p.proje
 const sameTracker = (a: Project, b: Project) => a.trackerType === b.trackerType && a.trackerBase === b.trackerBase;
 
 /** A tracker's address as people read it: its host. */
-const hostOf = (base: string) => {
-  try {
-    return new URL(base).host;
-  } catch {
-    return base;
-  }
-};
+const trackerHost = (base: string) => hostOf(base) ?? base;
 
 /** A project in words: its key and name, and the tracker's host. */
 const projectLabel = (p: Project, candidates: readonly AiScopeCandidate[]) => {
@@ -98,7 +93,7 @@ export function PlanningScopes() {
           {list.data.map(s => {
             const name = projectLabel(s, candidates.data);
             const meta = [
-              hostOf(s.trackerBase),
+              trackerHost(s.trackerBase),
               t("settings.ai.scopes.globs", { count: s.denyGlobs.length }),
               s.linkedProjects.length ? t("settings.ai.scopes.linkedList", { keys: s.linkedProjects.join(", ") }) : null,
               s.repositoryIds.length ? t("settings.ai.scopes.repoCount", { count: s.repositoryIds.length }) : null,
@@ -228,7 +223,7 @@ function ScopeEditor({
             {scope ? (
               <p className="text-body-sm [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">{t("settings.ai.scopes.projectLabel")}: </span>
-                {projectLabel(scope, allCandidates)} · {hostOf(scope.trackerBase)}
+                {projectLabel(scope, allCandidates)} · {trackerHost(scope.trackerBase)}
               </p>
             ) : (
               <div className="grid gap-1.5">
@@ -247,7 +242,7 @@ function ScopeEditor({
                   <SelectContent>
                     {candidates.map(c => (
                       <SelectItem key={projectId(c)} value={projectId(c)}>
-                        {t("settings.ai.scopes.candidate", { key: c.projectKey, name: c.projectName, host: hostOf(c.trackerBase) })}
+                        {t("settings.ai.scopes.candidate", { key: c.projectKey, name: c.projectName, host: trackerHost(c.trackerBase) })}
                       </SelectItem>
                     ))}
                   </SelectContent>

@@ -1,4 +1,4 @@
-import { hostOf } from "@/lib/hostOf";
+import { hostnameOf } from "@contracts/hostOf";
 import { toastError } from "@/lib/errorText";
 import { useState, type ReactNode } from "react";
 import { ExternalLink as ExternalIcon, Lock } from "lucide-react";
@@ -30,7 +30,7 @@ export function ExternalLink({
 }) {
   const { isAllowed, allow } = useAllowedLinks();
   const [open, setOpen] = useState(false);
-  const host = hostOf(url) ?? url;
+  const host = hostnameOf(url) ?? url;
   // Only a web address can be allowed by its domain (another scheme never opens by itself).
   const web = /^https?:\/\//i.test(url);
 
