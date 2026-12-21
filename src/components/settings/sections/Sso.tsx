@@ -34,9 +34,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { roleLabel } from "@/components/settings/roleLabel";
 
 type Provider = inferRouterOutputs<AppRouter>["sso"]["list"]["providers"][number];
-type Role = { id: number; name: string; scope: string };
+type Role = inferRouterOutputs<AppRouter>["roles"]["list"][number];
 
 /** The form's state: the provider as typed (the secret only when typed anew). */
 type Draft = {
@@ -135,7 +136,7 @@ function RoleSelect({ id, value, roles, onChange, label }: { id?: string; value:
         <SelectItem value="none">{t("settings.sso.noRole")}</SelectItem>
         {roles.map(r => (
           <SelectItem key={r.id} value={String(r.id)}>
-            {r.name}
+            {roleLabel(r)}
           </SelectItem>
         ))}
       </SelectContent>
@@ -287,8 +288,14 @@ function ProviderDialog({ provider, roles, onClose }: { provider: Provider | nul
   );
 }
 
+/** A role by its name (a system one in the user's language); one not in the list by its id. */
+const roleName = (id: number, roles: Role[]) => {
+  const role = roles.find(r => r.id === id);
+  return role ? roleLabel(role) : `#${id}`;
+};
+
 /** The admin's last test sign-in, after the provider sent the browser back here. */
-function TestResult({ providerId }: { providerId: number }) {
+function TestResult({ providerId, roles }: { providerId: number; roles: Role[] }) {
   const result = trpc.sso.testResult.useQuery();
   const r = result.data;
   if (!r || r.providerId !== providerId) return null;
@@ -299,7 +306,7 @@ function TestResult({ providerId }: { providerId: number }) {
       </p>
     );
   }
-  const access = r.access?.owner ? t("settings.sso.accessOwner") : r.access?.roleId != null || (r.access?.permissions.length ?? 0) > 0 ? [r.access?.roleId != null ? `#${r.access.roleId}` : null, ...(r.access?.permissions ?? [])].filter(Boolean).join(", ") : t("settings.sso.accessNone");
+  const access = r.access?.owner ? t("settings.sso.accessOwner") : r.access?.roleId != null || (r.access?.permissions.length ?? 0) > 0 ? [r.access?.roleId != null ? roleName(r.access.roleId, roles) : null, ...(r.access?.permissions ?? [])].filter(Boolean).join(", ") : t("settings.sso.accessNone");
   return (
     <div role="status" className="grid gap-1 text-body-sm">
       <p className="text-success">{t("settings.sso.testOk", { name: r.identity?.name || r.identity?.username || "", subject: r.identity?.subject ?? "" })}</p>
@@ -416,7 +423,7 @@ export function SsoSection() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
-                {tested === p.id && <TestResult providerId={p.id} />}
+                {tested === p.id && <TestResult providerId={p.id} roles={roleList} />}
                 {p.urls && (
                   <dl className="grid gap-1 text-caption">
                     {(p.kind === "oidc"
