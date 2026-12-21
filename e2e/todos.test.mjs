@@ -589,6 +589,38 @@ test("plan today: once a day on top of Today, late ones moved in one go, an assi
     },
   ));
 
+test("plan today: a long plan in a short window leaves every TODO reachable by scrolling", () =>
+  withApp(
+    {
+      seed: async db => {
+        const now = Date.now();
+        for (let i = 0; i < 14; i++)
+          await db.q("INSERT INTO todos (user_id, text, due_on, position, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)", `Late thing ${i}`, inDays(-2), i, now, now);
+        await db.q("INSERT INTO todos (user_id, text, due_on, position, created_at, updated_at) VALUES (1, 'Last of today', ?, 99, ?, ?)", inDays(0), now, now);
+        const me = (await db.q("SELECT remote_account_id FROM connections WHERE id = 1"))[0].remote_account_id;
+        const keys = ["DEMO-101", "DEMO-102", "DEMO-103", "DEMO-104", "DEMO-105", "DEMO-106"];
+        await db.q(`UPDATE issues SET assignee_id = ?, category = 'todo' WHERE key IN (${keys.map(() => "?").join(", ")})`, me, ...keys);
+        for (const key of keys)
+          await db.q("INSERT INTO notifications (user_id, connection_id, kind, issue_key, detail, dedupe, created_at) VALUES (1, 1, 'assigned', ?, '', ?, ?)", key, `assigned:${key}:e2e`, now - 60_000);
+      },
+    },
+    async ({ page, base }) => {
+      await page.setViewportSize({ width: 1280, height: 520 });
+      await page.goto(base + "/todos");
+      const plan = page.getByRole("region", { name: "Plan today" });
+      await plan.getByRole("list", { name: "Suggested from your trackers" }).getByRole("listitem", { name: /^DEMO-106/ }).waitFor();
+      const last = page.getByRole("listitem", { name: "Last of today" });
+      await last.scrollIntoViewIfNeeded();
+      // Really on screen: the point at its middle belongs to the row, not to what clips it.
+      const hit = await last.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        const at = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 8));
+        return { inside: !!at && el.contains(at), height: r.height, bottom: r.bottom, vh: innerHeight };
+      });
+      assert.ok(hit.height > 0 && hit.bottom <= hit.vh && hit.inside, JSON.stringify(hit));
+    },
+  ));
+
 test("a TODO on the pinboard: pinned from its row, ticked on the post-it, done in the list", () =>
   withApp(
     {

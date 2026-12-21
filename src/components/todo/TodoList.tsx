@@ -303,49 +303,54 @@ export function TodoList({
           )}
         </div>
       )}
-      {!scope && view === "today" && !planned && (
-        <PlanToday
-          today={today}
-          late={items.filter(x => x.dueOn !== null && x.dueOn < todayKey)}
-          onChanged={() => void refresh()}
-        />
-      )}
-      <ul
-        ref={list}
-        aria-label={
-          scope ? t("views.todos.issueList") : t(`views.todos.tabs.${view}`)
-        }
-        className="cast-room-x cast-room-y grid min-h-0 flex-1 content-start gap-0.5 overflow-y-auto [--room-b:0.125rem] [--room-t:0.125rem] [--room-x:0.25rem]"
-      >
-        {(
-          scope ? forIssue.isPending : listed.isPending
-        ) ? null : items.length === 0 ? (
-          <li className="px-2 py-6 text-center text-body-sm text-muted-foreground">
-            {empty}
-          </li>
-        ) : (
-          items.map((x, i) => {
-            const heading = dayOf(x, i);
-            return (
-              <TodoRow
-                key={x.id}
-                x={x}
-                heading={heading ? dayLabel(heading, today) : null}
-                today={today}
-                showIssue={!scope}
-                onTick={done => void tick(x, done).catch(() => undefined)}
-                onUpdate={patch => update(x.id, patch).catch(() => undefined)}
-                onRemove={() => remove(x)}
-                onKeyDown={e => rowKeys(e, x)}
-                working={working?.todoId === x.id}
-                onWork={() =>
-                  working?.todoId === x.id ? work.stop(working) : work.start(x)
-                }
-              />
-            );
-          })
+      {/* One scroll for the plan and the list: a long plan never squeezes the list out of reach. */}
+      <div className="cast-room-x cast-room-y grid min-h-0 flex-1 content-start gap-2 overflow-y-auto [--room-b:0.125rem] [--room-t:0.125rem] [--room-x:0.25rem]">
+        {!scope && view === "today" && !planned && (
+          <PlanToday
+            today={today}
+            late={items.filter(x => x.dueOn !== null && x.dueOn < todayKey)}
+            onChanged={() => void refresh()}
+          />
         )}
-      </ul>
+        <ul
+          ref={list}
+          aria-label={
+            scope ? t("views.todos.issueList") : t(`views.todos.tabs.${view}`)
+          }
+          className="grid content-start gap-0.5"
+        >
+          {(
+            scope ? forIssue.isPending : listed.isPending
+          ) ? null : items.length === 0 ? (
+            <li className="px-2 py-6 text-center text-body-sm text-muted-foreground">
+              {empty}
+            </li>
+          ) : (
+            items.map((x, i) => {
+              const heading = dayOf(x, i);
+              return (
+                <TodoRow
+                  key={x.id}
+                  x={x}
+                  heading={heading ? dayLabel(heading, today) : null}
+                  today={today}
+                  showIssue={!scope}
+                  onTick={done => void tick(x, done).catch(() => undefined)}
+                  onUpdate={patch => update(x.id, patch).catch(() => undefined)}
+                  onRemove={() => remove(x)}
+                  onKeyDown={e => rowKeys(e, x)}
+                  working={working?.todoId === x.id}
+                  onWork={() =>
+                    working?.todoId === x.id
+                      ? work.stop(working)
+                      : work.start(x)
+                  }
+                />
+              );
+            })
+          )}
+        </ul>
+      </div>
     </section>
   );
 }
@@ -555,7 +560,9 @@ function TodoRow({
   const steps = stepsDraft ?? parseSteps(x.steps);
   const changeSteps = (next: TodoStep[]) => {
     setStepsDraft(next);
-    const sent = stepsQueue.current.then(() => onUpdate({ steps: next })).catch(() => undefined);
+    const sent = stepsQueue.current
+      .then(() => onUpdate({ steps: next }))
+      .catch(() => undefined);
     stepsQueue.current = sent;
     // The last one read back (or refused): the server's steps again.
     void sent.then(() => stepsQueue.current === sent && setStepsDraft(null));
@@ -796,7 +803,12 @@ function TodoRow({
               }}
               onKeyDown={e => {
                 e.stopPropagation();
-                if (e.key === "Escape") return (e.preventDefault(), (left.current = true), back(true));
+                if (e.key === "Escape")
+                  return (
+                    e.preventDefault(),
+                    (left.current = true),
+                    back(true)
+                  );
                 if (e.key !== "Enter") return;
                 e.preventDefault();
                 left.current = true;
@@ -908,7 +920,13 @@ function TodoRow({
                 {x.spentSeconds >= 60 && <SpentChip seconds={x.spentSeconds} />}
                 {/* An open TODO of an issue: the issue's likely time, to take in one click. */}
                 {x.doneAt === null && x.issueKey && x.connectionId !== null && (
-                  <LikelyChip issueKey={x.issueKey} connectionId={x.connectionId} onPick={estimateSeconds => void onUpdate({ estimateSeconds })} />
+                  <LikelyChip
+                    issueKey={x.issueKey}
+                    connectionId={x.connectionId}
+                    onPick={estimateSeconds =>
+                      void onUpdate({ estimateSeconds })
+                    }
+                  />
                 )}
               </>
             )}
@@ -926,12 +944,7 @@ function TodoRow({
               />
             )}
           </div>
-          {stepsOpen && (
-            <StepsEditor
-              steps={steps}
-              onChange={changeSteps}
-            />
-          )}
+          {stepsOpen && <StepsEditor steps={steps} onChange={changeSteps} />}
         </ActionRow>
       </li>
       <PinMailDialog
