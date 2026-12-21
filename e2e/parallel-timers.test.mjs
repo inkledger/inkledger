@@ -274,3 +274,39 @@ test("an end typed, then Duration: the interval stays picked, its exact time log
   });
 });
 
+test("a duration typed with no start: one entry of exactly that time, ending at the stop, over a pause of the timer", () => {
+  const { day, at, seed } = besideDay();
+  return withApp(
+    {
+      viewport: { width: 1400, height: 900 },
+      seed: async db => {
+        await seed(db);
+        // A paused 12:00-12:30: it ran 10:42-12:00 and 12:30-13:10 (1 h 58 min).
+        await db.q("DELETE FROM timer_runs WHERE issue_key = 'acme/web#1'");
+        const [{ id }] = await db.q("SELECT connection_id AS id FROM timers WHERE issue_key = 'acme/web#1'");
+        await db.q(
+          "INSERT INTO timer_runs (user_id, connection_id, issue_key, started_at, ended_at) VALUES (1, ?, 'acme/web#1', ?, ?), (1, ?, 'acme/web#1', ?, ?)",
+          id, at(10, 42), at(12), id, at(12, 30), at(13, 10),
+        );
+        await db.q("UPDATE timers SET accumulated_seconds = ? WHERE issue_key = 'acme/web#1'", 118 * 60);
+      },
+    },
+    async ({ page, base, db }) => {
+      await page.clock.install({ time: at(13, 45) });
+      await page.goto(`${base}/?period=day&from=${dayKey(day)}`);
+      await page.getByRole("button", { name: /^acme\/web#1, .* tracked and not logged yet: log it$/ }).first().click();
+      const a = page.getByRole("dialog", { name: "Log time on acme/web#1" });
+      await a.getByLabel(/^Your share of the 40 min with acme\/web#2/).waitFor();
+      await a.getByLabel(/^Time spent/).fill("1h");
+      await a.getByText(/^The interval you set is all this timer's/).waitFor();
+      // 12:10-13:10, one block, as the start field says.
+      assert.equal(await a.getByLabel("Start", { exact: true }).inputValue(), localInput(at(12, 10)));
+      await a.getByRole("button", { name: "Log", exact: true }).click();
+      await a.waitFor({ state: "detached" });
+      const logs = await db.q("SELECT started, time_spent_seconds FROM worklogs WHERE issue_key = 'acme/web#1' ORDER BY started");
+      assert.deepEqual(logs.map(r => [Number(r.started), r.time_spent_seconds]), [[at(12, 10), 60 * 60]]);
+      // B gave up only its 40 min beside A in there (12:30-13:10), not the pause.
+      assert.deepEqual(await db.q("SELECT issue_key, accumulated_seconds FROM timers"), [{ issue_key: "acme/web#2", accumulated_seconds: 45 * 60 }]);
+    },
+  );
+});

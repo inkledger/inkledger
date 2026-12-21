@@ -326,12 +326,15 @@ function LogTimeForm({
   const seconds = parsed && parsed > 0 ? parsed : (endPending ?? prefillSeconds ?? 3600);
   // Shared out as it ran: placed where its part of the time together sits, tiled with the others' parts
   // (of the interval, when one ends at the stop by a duration typed).
-  const pieces = sharing?.pieces && (!durationTyped || windowSplit) ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
+  // Untouched only: time set by the user is one block, exactly the interval (as the server takes it).
+  const pieces = !picked && sharing?.pieces && !durationTyped ? sharing.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds })) : null;
   // A start pinned by a switch alone, beside others with nothing picked, is not one placed by hand.
   const placedByHand = startedTouched && (!sharedTimer || picked);
   const auto: Placement | null = placedByHand
     ? null
-    : pieces
+    : picked && window
+      ? { ok: true, start: new Date(window.from) }
+      : pieces
       ? { ok: true, start: pieces[0].start, ...(pieces.length > 1 ? { parts: pieces } : {}) }
       : placement.ready
         ? placement.place(seconds, { now: openedAt, endAt, tracked: fromTimer ? prefillSeconds : undefined })
@@ -459,7 +462,10 @@ function LogTimeForm({
       seconds: parsed,
       started: keepStart
         ? new Date(worklog.started).toISOString()
-        : new Date(startedShown).toISOString(),
+        : // An interval picked and placed for the user: its exact start (the field shows whole minutes).
+          picked && window && !placedByHand
+          ? new Date(window.from).toISOString()
+          : new Date(startedShown).toISOString(),
       comment,
     };
     if (worklog)
