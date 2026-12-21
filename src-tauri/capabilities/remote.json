@@ -15,7 +15,8 @@
   },
   "permissions": [
     "core:event:default",
-    "opener:default",
+    "opener:allow-open-url",
+    "opener:allow-default-urls",
     "allow-list-profiles",
     "allow-get-locale",
     "allow-set-locale",

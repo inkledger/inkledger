@@ -1044,6 +1044,14 @@ mod tests {
         assert_eq!(strings(&remote["windows"]), ["main"]);
     }
 
+    /// Of the opener, the server's page gets the opening of a web or mail address alone.
+    #[test]
+    fn the_remote_capability_opens_addresses_and_nothing_else() {
+        let remote = capability(include_str!("../capabilities/remote.json"));
+        let opener: Vec<String> = strings(&remote["permissions"]).into_iter().filter(|p| p.starts_with("opener:")).collect();
+        assert_eq!(opener, ["opener:allow-open-url", "opener:allow-default-urls"]);
+    }
+
     /// The floating widget's window gets its own commands, on the same pages as the main window,
     /// and nothing else of the app: no file, code, agent, profile or notification command.
     #[test]
