@@ -1,5 +1,6 @@
 // The site's own pages (the docs, the blog post and the changelog come from the repository's Markdown).
 import type { ReactNode } from "react";
+import { shortcutsByPlatform } from "@contracts/shortcutList";
 import { CODESPACES, DEMO, REPO, to, type Page } from "./layout";
 
 const Shot = ({ src, alt, caption }: { src: string; alt: string; caption: ReactNode }) => (
@@ -203,9 +204,72 @@ export const docsIndex = (docs: DocLink[]): Page => ({
         ))}
       </ul>
       <p className="more">
-        Everything else is in the <a href={REPO}>repository</a>.
+        Every <a href={to("shortcuts/")}>keyboard shortcut</a> on one page. Everything else is in the <a href={REPO}>repository</a>.
       </p>
     </section>
+  ),
+});
+
+const Keys = ({ keys }: { keys: string[] }) => (
+  <>
+    {keys.map((k, i) => (
+      <kbd key={i}>{k}</kbd>
+    ))}
+  </>
+);
+
+/** Every keyboard shortcut, from the same list as the app's "?" dialog (contracts/shortcutList.ts). */
+export const shortcutsPage = (): Page => ({
+  path: "shortcuts/",
+  title: "Keyboard shortcuts",
+  description: "Every keyboard shortcut of inkledger, on macOS and on Windows and Linux.",
+  body: (
+    <article className="site-row narrow">
+      <h1>Keyboard shortcuts</h1>
+      <p>
+        Press <kbd>?</kbd> in the app to see this list. Letter keys work while no text field has the focus; two keys in a row, like <kbd>g</kbd> <kbd>d</kbd>, are pressed one after the other, not together. Where the
+        keys differ, macOS is on the left and Windows and Linux on the right.
+      </p>
+      {shortcutsByPlatform().map((g) => (
+        <section key={g.group}>
+          <h2>{g.group}</h2>
+          <table className="keys">
+            <thead>
+              <tr>
+                <th scope="col">Action</th>
+                <th scope="col">macOS</th>
+                <th scope="col">Windows and Linux</th>
+              </tr>
+            </thead>
+            <tbody>
+              {g.items.map((i, n) => (
+                <tr key={n}>
+                  <td>{i.label}</td>
+                  {i.mac.join("\u0000") === i.other.join("\u0000") ? (
+                    <td colSpan={2}>
+                      <Keys keys={i.mac} />
+                    </td>
+                  ) : (
+                    <>
+                      <td>
+                        <Keys keys={i.mac} />
+                      </td>
+                      <td>
+                        <Keys keys={i.other} />
+                      </td>
+                    </>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ))}
+      <p>
+        Some shortcuts only appear in the app while the feature is on (the pinboard, the TODO list, the Desk's chat). Each installed module can add commands of its own: they are listed in the app's "?" dialog under the
+        module's name.
+      </p>
+    </article>
   ),
 });
 

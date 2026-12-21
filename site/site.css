@@ -56,6 +56,11 @@
   .site main ol { @apply list-decimal pl-6 space-y-1; }
   .site main ul.list, .site main ul.checks { @apply list-none pl-0; }
 
+  .keys { @apply mt-3 w-full border-collapse text-body-sm; }
+  .keys th { @apply border-b py-2 pr-4 text-left font-medium text-muted-foreground; }
+  .keys td { @apply border-b py-2 pr-4 align-top; }
+  kbd { @apply mr-1 inline-block rounded-md border bg-muted px-1.5 py-0.5 font-sans text-caption; }
+
   .doc { @apply mt-6 [overflow-wrap:anywhere]; }
   .doc p, .doc ul, .doc ol, .doc pre, .doc blockquote, .doc .doc-table, .doc .doc-panel { @apply my-4; }
   /* No monospace (design system): code reads in the UI face, on a quiet fill. */

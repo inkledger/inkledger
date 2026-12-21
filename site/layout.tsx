@@ -80,7 +80,7 @@ export function Shell({ page, css, current }: { page: Page; css: string; current
               Atlassian, Claude of Anthropic.
             </p>
             <p>
-              <a href={to("compare/")}>Compared</a> · <a href={REPO}>Source</a> · <a href={REPO + "/discussions"}>Discussions</a> · <a href={REPO + "/blob/main/SECURITY.md"}>Security</a>
+              <a href={to("compare/")}>Compared</a> · <a href={to("shortcuts/")}>Shortcuts</a> · <a href={REPO}>Source</a> · <a href={REPO + "/discussions"}>Discussions</a> · <a href={REPO + "/blob/main/SECURITY.md"}>Security</a>
             </p>
           </div>
         </footer>
