@@ -101,3 +101,50 @@ test("an older database moves in whole: rows, time to the second, Jira logins as
     await admin.end();
   }
 });
+
+test("a database of this version moves in whole: the roles it seeded come from it, and its admin over the new server's", async () => {
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  const tag = `${process.pid}_${randomBytes(3).toString("hex")}`;
+  const names = [`ikl_e2e_src_${tag}`, `ikl_e2e_dst_${tag}`];
+  try {
+    const [srcUrl, dstUrl] = [await database(admin, names[0]), await database(admin, names[1])];
+    const now = Date.UTC(2026, 11, 1, 8);
+    // Both on this version's schema (its migrations seed the system roles), each with its own "admin" and
+    // the migrations registry a start writes.
+    for (const [url, hash] of [[srcUrl, "source-hash"], [dstUrl, "target-hash"]]) {
+      const c = new pg.Client({ connectionString: url });
+      await c.connect();
+      await migrate(drizzle(c), { migrationsFolder: join(APP, "drizzle") });
+      await c.query(
+        `INSERT INTO users (username, password_hash, role, role_id, display_name, created_at) SELECT 'admin', $1, 'admin', id, 'Admin', $2 FROM roles WHERE key = 'owner'`,
+        [hash, now],
+      );
+      await c.query(`INSERT INTO migration_compat (tag, hash, created_at, compatible) VALUES ('0000_baseline', $1, 1, true)`, [hash]);
+      await c.end();
+    }
+    const src = new pg.Client({ connectionString: srcUrl });
+    await src.connect();
+    await src.query(`INSERT INTO users (username, display_name, created_at) VALUES ('anna', 'Anna', $1)`, [now]);
+    await src.query(`INSERT INTO roles (key, name, permissions, scope, system, created_at) VALUES ('reviewer', 'Reviewer', '[]', 'server', 0, $1)`, [now]);
+    const srcRoles = (await src.query("SELECT id, key FROM roles ORDER BY id")).rows;
+    await src.end();
+
+    const lines = [];
+    const done = await importDatabase(srcUrl, dstUrl, { log: l => lines.push(l) });
+    assert.equal(done.kept, true, lines.join("\n"));
+
+    const check = new pg.Client({ connectionString: dstUrl });
+    await check.connect();
+    const one = async sql => (await check.query(sql)).rows;
+    assert.deepEqual(await one("SELECT id, key FROM roles ORDER BY id"), srcRoles);
+    assert.deepEqual(await one("SELECT u.username, u.password_hash, r.key AS role FROM users u LEFT JOIN roles r ON r.id = u.role_id ORDER BY u.id"), [
+      { username: "admin", password_hash: "source-hash", role: "owner" },
+      { username: "anna", password_hash: null, role: null },
+    ]);
+    await check.end();
+  } finally {
+    for (const n of names) await admin.query(`DROP DATABASE IF EXISTS "${n}" WITH (FORCE)`).catch(() => undefined);
+    await admin.end();
+  }
+});
