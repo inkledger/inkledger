@@ -59,7 +59,7 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
  * with another one and resurrect or lose time. The lock is the database's,
  * so it holds across processes too.
  */
-function withTimerLock<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
+export function withTimerLock<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
   return getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${userId})`);
     return fn(tx);
@@ -82,7 +82,7 @@ export function whoOf(ctx: { user: { id: number }; deviceId?: string; clientId?:
 }
 
 /** A running timer whose owner still renews its lease. */
-const leaseLive = (t: Timer, now: Date) => t.state === "running" && !!t.ownerDevice && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
+export const leaseLive = (t: Timer, now: Date) => t.state === "running" && !!t.ownerDevice && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
 
 /**
  * Another device controls this running timer right now. A coding agent's timer
@@ -174,7 +174,7 @@ async function clearPausedTimer(db: Db | Tx, userId: number, connectionId: numbe
 }
 
 /** The coding-agent sessions following a timer (agent_tracking, api/agent/timers.ts). */
-const trackingOf = (ref: TimerRef) =>
+export const trackingOf = (ref: TimerRef) =>
   and(eq(agentTracking.userId, ref.userId), eq(agentTracking.connectionId, ref.connectionId), eq(agentTracking.issueKey, ref.issueKey));
 
 /** A timer gone (logged, discarded, dropped by a switch): the sessions that followed it stop following it. */

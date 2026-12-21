@@ -6,7 +6,6 @@
 // the user approves (api/agent/writeRequests.ts); a stop is asked once the issue is resolved (a
 // resolution with commits saved since the tracking began), closed on its tracker and no comment of the
 // agent waits for approval, also on the user's own timer a session follows.
-import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
@@ -20,7 +19,7 @@ import { getDb } from "../queries/connection";
 import { issueConnection } from "../providers/connections";
 import { issueKeyInput } from "../lib/inputs";
 import { record, recordSystem, type AuditRequest } from "../lib/audit";
-import { act, dropStaleTracking, elapsedSeconds, epochOf, rowOf, startChecked, startTimerIn, stopIn, renewLease, type Who } from "../routers/timers";
+import { act, dropStaleTracking, elapsedSeconds, epochOf, leaseLive, rowOf, startChecked, startTimerIn, stopIn, renewLease, trackingOf, type Who } from "../routers/timers";
 import { getSettings } from "../routers/settings";
 import { workAnchorOf } from "../routers/work";
 import { issueWorkOf } from "../work/store";
@@ -28,17 +27,16 @@ import { commitsOf } from "../work/view";
 import { told } from "../decisions/store";
 import { AGENT_WRITE, askAgentWrite, openAgentWrite, type AgentTimerStartAsk, type AgentTimerStopAsk, type TimerStartEdit } from "./writeRequests";
 import { instantOf } from "./worklogs";
-import { activityInput, appsInput, recordActivity, type ActivityInput, type AppsInput } from "./activity";
+import { activityInput, appsInput, recordActivity, sessionHash, sessionInput, type ActivityInput, type AppsInput } from "./activity";
 import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf } from "./http";
 
 type Db = ReturnType<typeof getDb>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-/** A session id as the hooks and the MCP server give it. */
-export const sessionInput = z.string().regex(/^[\w-]{8,64}$/);
+export { sessionInput };
 
-/** The device a session's timers are owned by: the key and a hash of the session (never the id itself). */
-export const agentDevice = (keyId: number, session: string) => `${AGENT_DEVICE_PREFIX}${keyId}-${createHash("sha256").update(session).digest("hex").slice(0, 12)}`;
+/** The device a session's timers are owned by: the key and a hash of the session (never the id itself), as its activity rows keep it. */
+export const agentDevice = (keyId: number, session: string) => `${AGENT_DEVICE_PREFIX}${keyId}-${sessionHash(session)}`;
 export const labelOf = (project: string) => `Claude Code${project ? ` · ${project}` : ""}`.slice(0, 60);
 const whoAgent = (userId: number, device: string, label: string): Who => ({ userId, device, label });
 
@@ -50,7 +48,7 @@ const timerView = (t: Timer, now: Date) => ({
   elapsedSeconds: elapsedSeconds(t, now),
   owner: isAgentDevice(t.ownerDevice) ? "agent" : t.ownerDevice ? "user" : "none",
   ownerLabel: t.ownerLabel,
-  live: t.state === "running" && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime(),
+  live: leaseLive(t, now),
 });
 
 export const trackInput = z.object({
@@ -126,7 +124,7 @@ export async function track(who: AuditRequest & { user: User }, keyId: number, i
     const existing = await rowOf(tx, userId, conn.id, input.issueKey);
     if (existing?.state === "paused") return { status: "paused" as const, epoch, timer: timerView(existing, now) };
     if (existing?.state !== "running") return { status: "ask" as const, epoch };
-    const live = !!existing.leaseUntil && existing.leaseUntil.getTime() > now.getTime();
+    const live = leaseLive(existing, now);
     const agentOwned = isAgentDevice(existing.ownerDevice);
     // The user's own timer (any device, or none), or another session's while it is active:
     // followed, never taken (a quiet session's goes to this one at its heartbeat).
@@ -206,7 +204,7 @@ export async function startApproved(userId: number, p: AgentTimerStartAsk & { ag
  */
 export async function stopApproved(userId: number, p: AgentTimerStopAsk & { agentKeyId: number }, end: Date, now = new Date()) {
   return act(userId, undefined, async (tx, decided) => {
-    const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, p.connectionId), eq(agentTracking.issueKey, p.issueKey));
+    const onIssue = trackingOf({ userId, connectionId: p.connectionId, issueKey: p.issueKey });
     const t = await rowOf(tx, userId, p.connectionId, p.issueKey);
     await tx.delete(agentTracking).where(p.auto ? onIssue : and(onIssue, eq(agentTracking.sessionId, p.session)));
     if (!t || t.state !== "running") return { status: "notRunning" as const, epoch: await epochOf(tx, userId) };
@@ -238,7 +236,7 @@ export async function letGo(userId: number, p: AgentTimerStopAsk) {
   const db = getDb();
   const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey))).limit(1);
   if (t && t.state === "running" && isAgentDevice(t.ownerDevice)) return;
-  const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, p.connectionId), eq(agentTracking.issueKey, p.issueKey));
+  const onIssue = trackingOf({ userId, connectionId: p.connectionId, issueKey: p.issueKey });
   await db.delete(agentTracking).where(p.auto ? onIssue : and(onIssue, eq(agentTracking.sessionId, p.session)));
 }
 
@@ -307,8 +305,7 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
 /** A running agent timer whose session went quiet goes to an active session that follows it. */
 async function adoptIfQuiet(userId: number, connectionId: number, issueKey: string, device: string, label: string, now: Date) {
   const adoptable = (t: Timer | undefined): t is Timer => {
-    const live = !!t?.leaseUntil && t.leaseUntil.getTime() > now.getTime();
-    return !!t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !live;
+    return !!t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !leaseLive(t, now);
   };
   // Looked at first, outside the lock: nearly every heartbeat finds nothing to adopt, and act would tell
   // every open page of the user about a timer that did not change.
@@ -412,7 +409,7 @@ export async function status(userId: number, keyId: number, q: z.output<typeof s
   const ts = await db.select().from(timers).where(eq(timers.userId, userId));
   const followed = new Set(rows.map((r) => `${r.connectionId}|${r.issueKey}`));
   const label = q.project !== undefined ? labelOf(q.project) : null;
-  const orphaned = ts.filter((t) => t.state === "running" && isAgentDevice(t.ownerDevice) && !followed.has(`${t.connectionId}|${t.issueKey}`) && !(t.leaseUntil && t.leaseUntil.getTime() > now.getTime()) && (label === null || t.ownerLabel === label));
+  const orphaned = ts.filter((t) => t.state === "running" && isAgentDevice(t.ownerDevice) && !followed.has(`${t.connectionId}|${t.issueKey}`) && !leaseLive(t, now) && (label === null || t.ownerLabel === label));
   return {
     tracking: ts.filter((t) => followed.has(`${t.connectionId}|${t.issueKey}`)).map((t) => timerView(t, now)),
     orphaned: orphaned.map((t) => timerView(t, now)),
@@ -460,11 +457,11 @@ export const AUTO_STOP_LATER_MS = 4 * 3_600_000;
  */
 export async function autoStop(userId: number, connectionId: number, issueKey: string): Promise<boolean> {
   const db = getDb();
-  const rows = await db.select().from(agentTracking).where(and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey)));
+  const onIssue = trackingOf({ userId, connectionId, issueKey });
+  const rows = await db.select().from(agentTracking).where(onIssue);
   if (rows.length === 0) return false;
   const since = new Date(Math.min(...rows.map((r) => r.startedAt.getTime())));
   if (!(await workDone(userId, connectionId, issueKey, since))) return false;
-  const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey));
   const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, connectionId), eq(timers.issueKey, issueKey))).limit(1);
   if (!t || t.state !== "running") {
     // Nothing runs on it: the sessions stop following it.

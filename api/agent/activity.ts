@@ -12,6 +12,7 @@ import { ACTIVITY_LIMITS, AGENT_BUCKETS, clipTo, uncovered, unionSeconds, type A
 import { getDb } from "../queries/connection";
 import { publish } from "../lib/userEvents";
 import { getSettings } from "../routers/settings";
+import { withTimerLock } from "../routers/timers";
 
 type Db = ReturnType<typeof getDb>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -19,7 +20,8 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 /** A session as its rows keep it: hashed as its timer's device is (api/agent/timers.ts agentDevice). */
 export const sessionHash = (session: string) => createHash("sha256").update(session).digest("hex").slice(0, 12);
 
-const sessionId = z.string().regex(/^[\w-]{8,64}$/);
+/** A session id as the hooks and the MCP server give it. */
+export const sessionInput = z.string().regex(/^[\w-]{8,64}$/);
 
 export const activitySegment = z
   .object({
@@ -32,7 +34,7 @@ export const activitySegment = z
 
 /** What a heartbeat may carry about the sessions' activity (additive: an older app sends none). */
 export const activityInput = z
-  .array(z.object({ session: sessionId, instance: z.string().regex(/^[0-9a-f]{8,32}$/), segments: z.array(activitySegment).max(ACTIVITY_LIMITS.segments) }))
+  .array(z.object({ session: sessionInput, instance: z.string().regex(/^[0-9a-f]{8,32}$/), segments: z.array(activitySegment).max(ACTIVITY_LIMITS.segments) }))
   .max(ACTIVITY_LIMITS.sessions)
   .refine((a) => a.reduce((n, s) => n + s.segments.length, 0) <= ACTIVITY_LIMITS.segments, "at most 500 segments per heartbeat");
 export type ActivityInput = z.output<typeof activityInput>;
@@ -45,12 +47,7 @@ export type AppsInput = z.output<typeof appsInput>;
 export type ActivityAnswer = { activityOn: boolean; testingApps: string[]; acked: { session: string; instance: string; upTo: number }[] };
 
 /** One at a time per user, under the timer lock: runs (trim, move, a log) don't change while stretches are cut to them. */
-function locked<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${userId})`);
-    return fn(tx);
-  });
-}
+const locked = withTimerLock;
 
 /** Whether the user measures their split, and the apps they count as testing. */
 export async function activitySettingsOf(userId: number): Promise<{ on: boolean; testingApps: string[] }> {

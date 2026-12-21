@@ -759,3 +759,19 @@ describe("a session following the user's own timer: its stop is asked too, never
     expect((await track({ issueKey: "PRJ-66", session: B })).noteSaved).toBeUndefined();
   });
 });
+
+describe("one session hash, one lease rule, one timer lock", () => {
+  it("an agent's device and its activity rows hash the session the same way; the lease and lock are the timer router's", async () => {
+    const { agentDevice } = await import("./timers");
+    const { sessionHash } = await import("./activity");
+    const { leaseLive, withTimerLock, trackingOf } = await import("../routers/timers");
+    expect(agentDevice(3, "session-0001")).toMatch(new RegExp(`3-${sessionHash("session-0001")}$`));
+    const now = new Date(10_000);
+    const t = { state: "running", ownerDevice: agentDevice(3, "session-0001"), leaseUntil: new Date(20_000) } as Parameters<typeof leaseLive>[0];
+    expect(leaseLive(t, now)).toBe(true);
+    expect(leaseLive({ ...t, leaseUntil: new Date(5_000) }, now)).toBe(false);
+    expect(leaseLive({ ...t, state: "paused" }, now)).toBe(false);
+    expect(typeof withTimerLock).toBe("function");
+    expect(trackingOf({ userId: 1, connectionId: 2, issueKey: "PRJ-1" })).toBeDefined();
+  });
+});
