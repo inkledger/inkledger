@@ -79,4 +79,15 @@ describe("status policies", () => {
     await as.max.statusPolicies.removeMine({ id: again!.id });
     expect((await as.max.statusPolicies.list({ connectionId: conn.max })).mine).toEqual([]);
   });
+
+  it("reads the caller's rules and their teams', no one else's rows", async () => {
+    await as.ned.statusPolicies.setMine({ connectionId: conn.ned, situation: "verified", targetStatusId: "3" });
+    const { PGlite } = await import("@electric-sql/pglite");
+    const sent = vi.spyOn(PGlite.prototype, "query");
+    await as.max.statusPolicies.list({ connectionId: conn.max });
+    const asked = sent.mock.calls.map((c) => c[0]).filter((s) => s.includes('from "status_policies"'));
+    sent.mockRestore();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/"user_id" = .* or .*"team_id" (in|=)/);
+  });
 });

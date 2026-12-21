@@ -4,7 +4,7 @@
 // the caller's own connections to it.
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 import { statusPolicies, teams } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { SITUATIONS, type StatusRule } from "@contracts/statusPolicies";
@@ -49,7 +49,13 @@ export const statusPoliciesRouter = createRouter({
     const rows = await getDb()
       .select()
       .from(statusPolicies)
-      .where(and(eq(statusPolicies.trackerType, trackerType), eq(statusPolicies.trackerBase, trackerBase)));
+      .where(
+        and(
+          eq(statusPolicies.trackerType, trackerType),
+          eq(statusPolicies.trackerBase, trackerBase),
+          or(eq(statusPolicies.userId, ctx.user.id), inArray(statusPolicies.teamId, shown.map((s) => s.id))),
+        ),
+      );
     const rulesOf = (pick: (r: (typeof rows)[number]) => boolean) => rows.filter(pick).map((r) => ruleOf(r)).filter((r): r is StatusRule => r !== null);
     return {
       mine: rulesOf((r) => r.userId === ctx.user.id),
