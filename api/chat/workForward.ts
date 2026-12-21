@@ -10,7 +10,7 @@
 // keeps it, as the reply message carrying a work card with `answerTo` (chatAnswerLinks reads it back).
 import { TRPCError } from "@trpc/server";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { chatMessages, issueWork, type IssueWork } from "@db/schema";
+import { chatMessages, chatThreads, issueWork, type IssueWork } from "@db/schema";
 import type { ChatMessageView, ChatRef, ChatWorkCardView } from "@contracts/chat";
 import { questionState, type QuestionState } from "@contracts/work";
 import { t } from "@contracts/i18n";
@@ -150,15 +150,20 @@ export type ChatAnswerLink = { threadId: number; messageId: number; authorId: nu
  * that answered it. Whether a question's current answer is that one: the same answerer, given at
  * (about) the same moment (answeredViaChat). For the answer lists (work.answers' `via`).
  */
-export async function chatAnswerLinks(planIds: readonly string[]): Promise<Map<string, Map<string, ChatAnswerLink>>> {
+export async function chatAnswerLinks(planIds: readonly string[], anchor: { trackerType: string; trackerBase: string; remoteId: string }): Promise<Map<string, Map<string, ChatAnswerLink>>> {
   const out = new Map<string, Map<string, ChatAnswerLink>>();
   const wanted = [...new Set(planIds)];
   if (wanted.length === 0) return out;
+  // Only the chats about the plans' issue: a forwarded card lives in one of them.
+  const threads = getDb()
+    .select({ id: chatThreads.id })
+    .from(chatThreads)
+    .where(and(eq(chatThreads.trackerType, anchor.trackerType), eq(chatThreads.trackerBase, anchor.trackerBase), eq(chatThreads.issueRemoteId, anchor.remoteId)));
   const holds = wanted.map((id) => sql`${chatMessages.refs}::jsonb @> ${JSON.stringify([{ kind: "work", id }])}::jsonb`);
   const rows = await getDb()
     .select({ id: chatMessages.id, threadId: chatMessages.threadId, authorId: chatMessages.authorId, refs: chatMessages.refs, createdAt: chatMessages.createdAt })
     .from(chatMessages)
-    .where(and(isNull(chatMessages.deletedAt), sql`${chatMessages.refs} LIKE '%"answerTo"%'`, or(...holds)))
+    .where(and(inArray(chatMessages.threadId, threads), isNull(chatMessages.deletedAt), sql`${chatMessages.refs} LIKE '%"answerTo"%'`, or(...holds)))
     .orderBy(chatMessages.id);
   for (const r of rows) {
     let refs: unknown;

@@ -74,6 +74,14 @@ describe("forwarding a plan's open questions to a chat", () => {
     expect((await eventsOf("work.question.answer")).map((e): unknown[] => [e.actor_user_id, JSON.parse(e.after ?? "{}")])).toContainEqual([carl.id, expect.objectContaining({ via: "chat", questionId: plan.q[0], messageId: reply.id })]);
   });
 
+  it("an answer given in the chat is listed as given there", async () => {
+    const plan = await planWith("Which day?");
+    const card = await ann.c.chat.forwardWork({ threadId: thread, planId: plan.id, questionIds: [plan.q[0]], note: "", clientNonce: nonce() });
+    await carl.c.chat.answerWork({ messageId: card.id, planId: plan.id, questionId: plan.q[0], answer: "Monday", clientNonce: nonce() });
+    const listed = await ann.c.work.answers({ planId: plan.id });
+    expect(listed.plans[0].questions.map((q) => [q.answer, q.via])).toEqual([["Monday", "chat"]]);
+  });
+
   it("only open questions go, only from someone in the chat", async () => {
     const plan = await planWith("Open one?");
     // Bob sees the plan but isn't in the chat.
