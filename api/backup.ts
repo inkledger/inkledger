@@ -35,7 +35,9 @@ export type BackupState = { lastOkAt: number | null; lastError: string | null; l
 const SETTINGS_KEY = "backup";
 const STATE_KEY = "backup.state";
 
-export const BACKUP_FILE = /^inkledger-\d{8}-\d{6}\.dump$/;
+/** A backup's name without its extension, "inkledger-20261016-000000", its date captured (year, month, day). */
+export const BACKUP_STEM = String.raw`inkledger-(\d{4})(\d{2})(\d{2})-\d{6}`;
+export const BACKUP_FILE = new RegExp(`^${BACKUP_STEM}\\.dump$`);
 
 export function backupDir(): string {
   return process.env.BACKUP_DIR ?? (env.isProduction ? "/backups" : path.join(process.cwd(), "data/backups"));

@@ -466,3 +466,12 @@ describe("who may do what", () => {
     expect(view).toHaveProperty("drill");
   });
 });
+
+describe("backup names", () => {
+  it("one stem names a backup everywhere, its date readable from it", async () => {
+    const { BACKUP_STEM, BACKUP_FILE } = await import("./backup");
+    expect(new RegExp(`^${BACKUP_STEM}$`).exec("inkledger-20261124-020000")?.slice(1)).toEqual(["2026", "11", "24"]);
+    expect(BACKUP_FILE.test("inkledger-20261124-020000.dump")).toBe(true);
+    expect(BACKUP_FILE.test("inkledger-20261124-020000.dump.enc")).toBe(false);
+  });
+});

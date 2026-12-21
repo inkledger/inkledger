@@ -10,7 +10,7 @@ import { env } from "./lib/env";
 import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { openFor, sealFor } from "./lib/crypto";
 import { assertSafeUrl } from "./lib/security";
-import { backupDir, isRestoring, BACKUP_FILE } from "./backup";
+import { backupDir, isRestoring, BACKUP_FILE, BACKUP_STEM } from "./backup";
 import { currentBackupKey, backupKeySet, decryptToFile, encryptFile, BackupKeyError } from "./backupCrypto";
 import { s3Client, type S3Client, type S3Transport } from "./backupS3";
 import { raiseAlert, resolveAlert } from "./ops/alerts";
@@ -129,7 +129,10 @@ export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: st
 
 // ── Names and retention ────────────────────────────────────────────────────
 
-const STEM = /^inkledger-(\d{4})(\d{2})(\d{2})-\d{6}$/;
+const STEM = new RegExp(`^${BACKUP_STEM}$`);
+/** An off-site dump's object name, and either object of a backup (dump or data archive) with its stem. */
+const DUMP_OBJECT = new RegExp(`^${BACKUP_STEM}\\.dump\\.enc$`);
+const BACKUP_OBJECT = new RegExp(`^(${BACKUP_STEM})\\.(?:dump|data\\.tar\\.gz)\\.enc$`);
 const stemOf = (name: string) => name.replace(/\.dump$/, "");
 const dumpObject = (prefix: string, name: string) => `${prefix}${name}.enc`;
 const dataObject = (prefix: string, name: string) => `${prefix}${stemOf(name)}.data.tar.gz.enc`;
@@ -229,11 +232,11 @@ async function uploadS3(s: Stored, name: string, dump: string, archive: () => Pr
   // Thinned after the new copy is in: a failed upload never costs an old one.
   const objects = await client.list(s.prefix);
   const rel = (k: string) => k.slice(s.prefix.length);
-  const dumps = objects.map((o) => rel(o.key)).filter((k) => /^inkledger-\d{8}-\d{6}\.dump\.enc$/.test(k)).map((k) => k.replace(/\.enc$/, ""));
+  const dumps = objects.map((o) => rel(o.key)).filter((k) => DUMP_OBJECT.test(k)).map((k) => k.replace(/\.enc$/, ""));
   const kept = toKeep(dumps, s);
   for (const o of objects) {
     const k = rel(o.key);
-    const m = /^(inkledger-\d{8}-\d{6})\.(dump|data\.tar\.gz)\.enc$/.exec(k);
+    const m = BACKUP_OBJECT.exec(k);
     if (!m || kept.has(`${m[1]}.dump`)) continue;
     // Under Object Lock a delete only hides the copy until its retention ends: never an error.
     await client.remove(o.key).catch((e: unknown) => console.warn(`[backup] off-site ${k} not removed: ${String(e)}`));
@@ -358,7 +361,7 @@ export async function listOffsite(): Promise<OffsiteCopy[]> {
     const objects = await clientOf(s).list(s.prefix);
     return objects
       .map((o) => ({ o, k: o.key.slice(s.prefix.length) }))
-      .filter(({ k }) => /^inkledger-\d{8}-\d{6}\.dump\.enc$/.test(k))
+      .filter(({ k }) => DUMP_OBJECT.test(k))
       .map(({ o, k }) => ({ name: k.replace(/\.enc$/, ""), at: o.lastModified, size: o.size }))
       .sort((a, b) => b.name.localeCompare(a.name));
   }
