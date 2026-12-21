@@ -20,12 +20,15 @@ export function registerBackupRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     // Only a backup the folder lists, by its exact name: never a path.
     const found = listBackups().find((b) => b.name === name);
     if (!found) return c.json({ error: "Not found" }, 404);
-    await record({ req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress, user: who.user }, "backup.download", { target: { type: "backup", id: found.name }, after: { name: found.name, size: found.size } });
-    return fileResponse(c.req.method, path.join(backupDir(), found.name), {
+    const headers = {
       "content-type": "application/octet-stream",
       "content-length": String(found.size),
       "content-disposition": `attachment; filename="${found.name}"`,
       "cache-control": "no-store",
-    });
+    };
+    // A HEAD (answered by this route) takes nothing away: no download recorded, and no file opened for a body dropped unread.
+    if (c.req.method === "HEAD") return new Response(null, { headers });
+    await record({ req: c.req.raw, remoteAddress: c.env?.incoming?.socket?.remoteAddress, user: who.user }, "backup.download", { target: { type: "backup", id: found.name }, after: { name: found.name, size: found.size } });
+    return fileResponse(c.req.method, path.join(backupDir(), found.name), headers);
   });
 }

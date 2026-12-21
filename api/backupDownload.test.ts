@@ -60,6 +60,25 @@ describe("downloading a backup", () => {
     expect(await q("SELECT action, outcome, target_id FROM audit_events WHERE action = 'backup.download'")).toEqual([{ action: "backup.download", outcome: "ok", target_id: NAME }]);
   });
 
+  it("a HEAD says how big it is: no dump leaves, so none is recorded", async () => {
+    const count = async () => {
+      const { flushAudit } = await import("./lib/audit");
+      await flushAudit();
+      return (await q<{ n: number }>("SELECT count(*)::int AS n FROM audit_events WHERE action = 'backup.download'"))[0].n;
+    };
+    const before = await count();
+    const opened = vi.spyOn(fs, "createReadStream");
+    try {
+      const res = await app.request(`http://localhost/api/backups/${NAME}`, { method: "HEAD", headers: { cookie: await signedIn({ owner: true }) } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-length")).toBe(String("PGDMP-everyone".length));
+      expect(opened).not.toHaveBeenCalled();
+    } finally {
+      opened.mockRestore();
+    }
+    expect(await count()).toBe(before);
+  });
+
   it("is refused to an IT admin, and to whoever only runs backups", async () => {
     expect((await get(await signedIn({ role: "it-admin" }))).status).toBe(403);
     expect((await get(await signedIn({ permissions: ["runBackups"] }))).status).toBe(403);
