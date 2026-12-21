@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { REPORT_MAX_DAYS } from "@contracts/types";
 import { TRPCError } from "@trpc/server";
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, lt, sql, type SQL } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { clientContainers, clients, connections, containers, issues, worklogs } from "@db/schema";
@@ -28,7 +28,25 @@ export { issueOfWorklog };
 export const issueIdentity = sql<string>`coalesce(${issues.id}::text, 'k:' || ${worklogs.connectionId} || ':' || ${worklogs.issueKey})`;
 
 /** A worklog's project: its issue's container, else the issue-key prefix. */
-export const projectGroup = sql<string>`coalesce(${containers.id}::text, 'k:' || ${keyProject})`;
+const projectGroup = sql<string>`coalesce(${containers.id}::text, 'k:' || ${keyProject})`;
+
+/** Hours per project of the worklogs `where` picks, the most first (`limit`: only the top ones). */
+export function projectHours(where: SQL | undefined, limit?: number) {
+  const rows = getDb()
+    .select({
+      key: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
+      name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
+      seconds: sql<number>`sum(${worklogs.timeSpentSeconds})`,
+      entries: sql<number>`count(*)`,
+    })
+    .from(worklogs)
+    .leftJoin(issues, issueOfWorklog)
+    .leftJoin(containers, eq(containers.id, issues.containerId))
+    .where(where)
+    .groupBy(projectGroup)
+    .orderBy(sql`3 desc`);
+  return limit === undefined ? rows : rows.limit(limit);
+}
 
 /** Longest report span: a leap year. */
 export { REPORT_MAX_DAYS };
@@ -208,25 +226,13 @@ export const reportsRouter = createRouter({
       }
 
       // groupBy project
-      const rows = await db
-        .select({
-          group: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
-          name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
-          seconds: sql<number>`sum(${worklogs.timeSpentSeconds})`,
-          entries: sql<number>`count(*)`,
-        })
-        .from(worklogs)
-        .leftJoin(issues, issueOfWorklog)
-        .leftJoin(containers, eq(containers.id, issues.containerId))
-        .where(and(...baseConds))
-        .groupBy(projectGroup)
-        .orderBy(sql`3 desc`);
+      const rows = await projectHours(and(...baseConds));
       return {
         groupBy: input.groupBy,
         query,
         rows: rows.map((r) => ({
-          key: r.group,
-          label: r.name ? `${r.group} — ${r.name}` : r.group,
+          key: r.key,
+          label: r.name ? `${r.key} — ${r.name}` : r.key,
           seconds: r.seconds,
           entries: r.entries,
         })),

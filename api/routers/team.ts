@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { containers, issues, users, worklogs } from "@db/schema";
+import { issues, users, worklogs } from "@db/schema";
 import { addDays, dayKey, parseDayKey } from "@contracts/time";
 import { effectiveTargetSeconds, expectedSeconds, scheduleFor } from "@contracts/workSchedule";
 import { t } from "@contracts/i18n";
@@ -16,7 +16,7 @@ import { membersOf, scopeOf, type Account } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { issueOfWorklog } from "../queries/worklogScope";
 import { dayOverridesOf, scheduleVersionsOf, timeFreshness, vacationsOf as vacations } from "../queries/teamTime";
-import { issueIdentity, projectGroup, rangeOf, worklogProjectKey } from "./reports";
+import { issueIdentity, projectHours, rangeOf } from "./reports";
 
 const view = permProcedure("viewTeamTime");
 
@@ -165,23 +165,10 @@ export const teamRouter = createRouter({
       const { from, to } = rangeOf(input);
       const person = await activePerson(input.userId, ctx.user);
       await recordRead(ctx, "team.person", { target: { type: "user", id: person.id, ownerUserId: person.id }, after: { userId: person.id, from: input.from, to: input.to } });
-      const db = getDb();
       const where = and(eq(worklogs.userId, person.id), gte(worklogs.started, from), lt(worklogs.started, to));
       const [projects, topIssues] = await Promise.all([
-        db
-          .select({
-            key: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
-            name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
-            seconds: sql<number>`sum(${worklogs.timeSpentSeconds})::int`,
-          })
-          .from(worklogs)
-          .leftJoin(issues, issueOfWorklog)
-          .leftJoin(containers, eq(containers.id, issues.containerId))
-          .where(where)
-          .groupBy(projectGroup)
-          .orderBy(sql`3 desc`)
-          .limit(TOP),
-        db
+        projectHours(where, TOP),
+        getDb()
           .select({
             key: sql<string>`coalesce(max(${issues.key}), max(${worklogs.issueKey}))`,
             summary: sql<string>`coalesce(max(${issues.summary}), '')`,
@@ -194,7 +181,7 @@ export const teamRouter = createRouter({
           .orderBy(sql`3 desc`)
           .limit(TOP),
       ]);
-      return { projects, issues: topIssues };
+      return { projects: projects.map(({ key, name, seconds }) => ({ key, name, seconds })), issues: topIssues };
     }),
 
   /**

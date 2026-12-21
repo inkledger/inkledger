@@ -2,9 +2,9 @@ import { isClosed } from "@contracts/categories";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
-import { containers, issues, worklogs } from "@db/schema";
+import { issues, worklogs } from "@db/schema";
 import { addDays, dayKey, startOfDay, startOfWeek } from "@contracts/time";
-import { issueOfWorklog, projectGroup, worklogProjectKey } from "./reports";
+import { projectHours } from "./reports";
 import { onLiveConnection } from "../queries/liveConnections";
 import { realSecondsByDay, realSecondsTotal } from "@contracts/placement";
 
@@ -36,25 +36,7 @@ export const statsRouter = createRouter({
       entriesInSpan,
       // Hours per project (this month); worklogs on issues not synced locally
       // count under their issue-key prefix, as in reports.
-      db
-        .select({
-          projectKey: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
-          projectName: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
-          total: sql<number>`sum(${worklogs.timeSpentSeconds})`,
-        })
-        .from(worklogs)
-        .leftJoin(issues, issueOfWorklog)
-        .leftJoin(containers, eq(containers.id, issues.containerId))
-        .where(
-          and(
-            eq(worklogs.userId, ctx.user.id),
-            gte(worklogs.started, monthStart),
-            lt(worklogs.started, monthEnd),
-          ),
-        )
-        .groupBy(projectGroup)
-        .orderBy(sql`sum(${worklogs.timeSpentSeconds}) desc`)
-        .limit(8),
+      projectHours(and(eq(worklogs.userId, ctx.user.id), gte(worklogs.started, monthStart), lt(worklogs.started, monthEnd)), 8),
       // Issue counts by status category
       db
         .select({
@@ -85,9 +67,9 @@ export const statsRouter = createRouter({
       monthSeconds: monthSec,
       perDay,
       perProject: perProject.map((p) => ({
-        projectKey: p.projectKey,
-        projectName: p.projectName,
-        seconds: p.total,
+        projectKey: p.key,
+        projectName: p.name,
+        seconds: p.seconds,
       })),
       issueCount: totalIssues,
       openIssueCount: byCategory
