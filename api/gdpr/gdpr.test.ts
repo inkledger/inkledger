@@ -569,3 +569,15 @@ describe("what an export reads", () => {
   });
 });
 
+describe("erasing a renamed person", () => {
+  it("leaves none of their former names in the audit log", async () => {
+    const cid = await account("cidold", "Cid Old Name", "member");
+    await (await callerOf(cid)).auth.rename({ username: "cidnew", displayName: "Cid New" });
+    const { flushAudit } = await import("../lib/audit");
+    await flushAudit();
+    expect(JSON.stringify(await q("SELECT before, after FROM audit_events"))).toContain("cidold");
+    await (await callerOf(rootId)).users.erase({ id: cid, confirmUsername: "cidnew" });
+    await flushAudit();
+    expect(JSON.stringify(await q("SELECT actor_label, before, after FROM audit_events"))).not.toMatch(/cidold|Cid Old Name/i);
+  });
+});

@@ -437,6 +437,46 @@ export function auditAbout(userId: number, handles: readonly string[]): SQL {
 type AuditTx = Tx;
 
 /**
+ * The names an account went by before, read from the rows about it (renames, SCIM updates):
+ * usernames and SCIM userNames as handles, display names and addresses as names. An erasure
+ * replaces them too, not only the names it has now.
+ */
+export async function formerNamesOf(tx: AuditTx, userId: number): Promise<{ handles: string[]; names: string[] }> {
+  const handles = new Set<string>();
+  const names = new Set<string>();
+  const collect = (json: string | null) => {
+    if (!json) return;
+    let v: unknown;
+    try {
+      v = JSON.parse(json);
+    } catch {
+      return;
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) return;
+    for (const [k, x] of Object.entries(v)) {
+      if (typeof x !== "string" || !x.trim()) continue;
+      if (isHandleKey(k)) handles.add(x);
+      else if (k === "displayName" || k === "email") names.add(x);
+    }
+  };
+  let after = 0;
+  for (;;) {
+    const rows = await tx
+      .select({ id: auditEvents.id, before: auditEvents.before, after: auditEvents.after })
+      .from(auditEvents)
+      .where(and(gt(auditEvents.id, after), eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))))
+      .orderBy(asc(auditEvents.id))
+      .limit(500);
+    for (const r of rows) {
+      after = r.id;
+      collect(r.before);
+      collect(r.after);
+    }
+    if (rows.length < 500) return { handles: [...handles], names: [...names] };
+  }
+}
+
+/**
  * An erased account's rows in the log pseudonymised, inside the erasure's transaction: the
  * ones it acted in lose its label (erased-user-<id>), client address and device hash; the
  * ones by or about it by id have its names (`handles` and `names`) in before/after replaced,
