@@ -371,15 +371,17 @@ async function search(x: X, text: string, limit: number): Promise<Limited<Remote
   // The search finds everything of the account, other people's to-dos too, and gives a bare record: each one is read, and kept when it is the user's.
   for (let page = 0; at && !cut && page < 10; page++) {
     const r: Answer<Hit[]> | null = await bc<Hit[]>(c, at);
-    for (const hit of r?.data ?? []) {
-      if (!isIssueType(hit.type)) continue;
+    const hits = (r?.data ?? []).filter((hit) => isIssueType(hit.type));
+    // A few at a time: enough of them found, the others are not read.
+    for (let i = 0; i < hits.length; i += FAN_OUT) {
       if (looked >= SEARCH_LOOKED_AT || items.length > limit) {
         cut = true;
         break;
       }
-      looked++;
-      const rec = await locate(c, { bucket: String(hit.bucket.id), id: String(hit.id) }, hit.type);
-      if (rec && mine(s, rec)) items.push(toRemoteIssue(s, rec));
+      const some = hits.slice(i, i + FAN_OUT);
+      looked += some.length;
+      const recs = await mapInPool(some, FAN_OUT, (hit) => locate(c, { bucket: String(hit.bucket.id), id: String(hit.id) }, hit.type));
+      for (const rec of recs) if (rec && mine(s, rec)) items.push(toRemoteIssue(s, rec));
     }
     at = r?.next ?? null;
   }
