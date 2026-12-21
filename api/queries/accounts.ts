@@ -58,10 +58,16 @@ async function rolesById(ids: number[], db: Reader = getDb()): Promise<Map<numbe
   return new Map(rows.map((r) => [r.id, roleAccess(r)]));
 }
 
+type Assigned = { roleId: number; teamId: number | null };
+const roleIdsOf = (user: User, assigned: readonly Assigned[]) => [...(user.roleId === null ? [] : [user.roleId]), ...assigned.map((a) => a.roleId)];
+
 /** The account's access, read now: its role, and the roles assigned to it (server-wide or per team). */
 export async function withAccess(user: User, db: Reader = getDb()): Promise<Account> {
   const assigned = await db.select({ roleId: roleAssignments.roleId, teamId: roleAssignments.teamId }).from(roleAssignments).where(eq(roleAssignments.userId, user.id));
-  const byId = await rolesById([...new Set([...(user.roleId === null ? [] : [user.roleId]), ...assigned.map((a) => a.roleId)])], db);
+  return accountOf(user, assigned, await rolesById([...new Set(roleIdsOf(user, assigned))], db));
+}
+
+function accountOf(user: User, assigned: readonly Assigned[], byId: Map<number, RoleAccess>): Account {
   const role = user.roleId === null ? null : (byId.get(user.roleId) ?? null);
   const extra: RoleAccess[] = [];
   const teams: Access["teams"] = [];
@@ -76,8 +82,18 @@ export async function withAccess(user: User, db: Reader = getDb()): Promise<Acco
   return { ...user, access: { owner, role, extra, teams } };
 }
 
-/** Accounts with their access, for several at once. */
-export const withAccessAll = (list: User[]): Promise<Account[]> => Promise.all(list.map((u) => withAccess(u)));
+/** Accounts with their access, for several at once: one read of the assignments and one of the roles, whatever the count. */
+export async function withAccessAll(list: User[], db: Reader = getDb()): Promise<Account[]> {
+  if (list.length === 0) return [];
+  const rows = await db
+    .select({ userId: roleAssignments.userId, roleId: roleAssignments.roleId, teamId: roleAssignments.teamId })
+    .from(roleAssignments)
+    .where(inArray(roleAssignments.userId, list.map((u) => u.id)));
+  const byUser = new Map<number, Assigned[]>();
+  for (const r of rows) byUser.set(r.userId, [...(byUser.get(r.userId) ?? []), r]);
+  const byId = await rolesById([...new Set(list.flatMap((u) => roleIdsOf(u, byUser.get(u.id) ?? [])))], db);
+  return list.map((u) => accountOf(u, byUser.get(u.id) ?? [], byId));
+}
 
 /**
  * The single resolver: what the account may do on the whole server. An owner, all of it;
