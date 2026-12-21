@@ -1243,6 +1243,14 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
     expect((await boundTracker(conn)!.worklogs!.list(meta, ref)).some((w) => w.remoteId === there.remoteId)).toBe(true);
   });
 
+  it("a queued worklog discarded is in the trash as deleted by its user, not as gone from the tracker", async () => {
+    tracker.offline = true;
+    const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 600, started: "2026-08-06T09:00:00+02:00", comment: "given up" });
+    tracker.offline = false;
+    const [queued] = await q<{ id: number }>("SELECT id FROM outbox WHERE worklog_id = ?", made.id);
+    await caller.outbox.discard({ id: queued.id });
+    expect((await caller.worklogs.trash()).filter((w) => w.comment === "given up").map((w) => w.reason)).toEqual(["user"]);
+  });
 });
 
 describe("rounding services", () => {

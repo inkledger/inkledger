@@ -9,6 +9,7 @@ import { TIME_SINK_TYPES } from "@contracts/providers";
 import { createRouter, protectedProcedure } from "../middleware";
 import { LIST_MAX_ROWS } from "../lib/inputs";
 import { getDb } from "../queries/connection";
+import { withDeleteReason } from "../queries/trash";
 import { issueAt } from "../queries/issueAt";
 import { connections, issues, outbox, worklogs } from "@db/schema";
 import { PENDING_PREFIX } from "@contracts/types";
@@ -99,7 +100,7 @@ export const outboxRouter = createRouter({
         const discarded: { worklog: { issueKey: string; connectionId: number; seconds: number } | null } = { worklog: null };
         // Only while no replay (another process on this database included) is sending it.
         try {
-          const done = await getDb().transaction(async (db) => {
+          const done = await withDeleteReason("user", async (db) => {
           const [entry] = await db
             .delete(outbox)
             .where(and(eq(outbox.id, input.id), eq(outbox.userId, ctx.user.id), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, Date.now() - CLAIM_TTL_MS))))
