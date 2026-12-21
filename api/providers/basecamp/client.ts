@@ -142,12 +142,6 @@ export async function bc<T>(c: BcCreds, path: string, init: Call = {}): Promise<
 /** A call that always answers. */
 export const bcOk = <T>(c: BcCreds, path: string, init: Call = {}): Promise<T> => mustAnswer(bc<T>(c, path, init), "Basecamp", path);
 
-export const joined = (path: string, params: Record<string, string | number | undefined>) => {
-  const q = new URLSearchParams(Object.entries(params).flatMap(([k, v]): [string, string][] => (v === undefined ? [] : [[k, String(v)]])));
-  const text = q.toString();
-  return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
-};
-
 /** Every page of a list (bounded: 100 pages). */
 export function bcPages<T>(c: BcCreds, path: string, maxPages = 100, overflow?: () => Error): Promise<T[]> {
   return collectPages<T, string>(

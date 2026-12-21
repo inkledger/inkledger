@@ -149,15 +149,3 @@ export async function clickup<T>(c: ClickUpCreds, path: string, init: Call = {})
 
 /** A call that always answers. */
 export const clickupOk = <T>(c: ClickUpCreds, path: string, init: Call = {}): Promise<T> => mustAnswer(clickup<T>(c, path, init), "ClickUp", path);
-
-/** A path with its query: an array parameter is written name[]=a&name[]=b, as ClickUp reads it. */
-export function withQuery(path: string, params: Record<string, string | number | boolean | string[] | undefined>): string {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v === undefined) continue;
-    if (Array.isArray(v)) for (const item of v) q.append(`${k}[]`, item);
-    else q.append(k, String(v));
-  }
-  const text = q.toString();
-  return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
-}

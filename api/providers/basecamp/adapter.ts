@@ -22,7 +22,7 @@ import { STATUS_CATEGORIES, type StatusCategory, type TrackerCapabilities, type 
 import { instant, instantFrom, localDate, localDateOf, type TimeZone } from "@contracts/values";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
-import { trimTrailingSlash, FAN_OUT } from "../core/http";
+import { trimTrailingSlash, FAN_OUT, withQuery } from "../core/http";
 import {
   type ActiveWorkflowSource,
   type CallContext,
@@ -46,7 +46,6 @@ import {
   bcOk,
   bcPages,
   type Answer,
-  joined,
   LAUNCHPAD,
   webHostOf,
   type BcAccount,
@@ -360,7 +359,7 @@ async function search(x: X, text: string, limit: number): Promise<Limited<Remote
   const c = await credsOf(x);
   const s = shapeOf(x);
   const items: RemoteIssue[] = [];
-  let at: string | null = joined("/search.json", { q: text });
+  let at: string | null = withQuery("/search.json", { q: text });
   let looked = 0;
   let cut = false;
   // The search finds everything of the account, other people's to-dos too, and gives a bare record: each one is read, and kept when it is the user's.
@@ -625,7 +624,7 @@ export const basecampProvider: TrackerProvider<"basecamp", BasecampOptions> = {
 
     // A later read: recordings changed since the checkpoint, newest first, until one older than it.
     const feed = FEEDS[pass.i];
-    const r = await bc<BcRecording[]>(c, pass.next ?? joined("/projects/recordings.json", { type: feed.type, status: feed.status, sort: "updated_at", direction: "desc" }));
+    const r = await bc<BcRecording[]>(c, pass.next ?? withQuery("/projects/recordings.json", { type: feed.type, status: feed.status, sort: "updated_at", direction: "desc" }));
     const rows = r?.data ?? [];
     const cut = since ?? 0;
     const fresh = rows.filter((row) => (instantFrom(row.updated_at) ?? 0) >= cut);
@@ -731,7 +730,7 @@ export const basecampProvider: TrackerProvider<"basecamp", BasecampOptions> = {
       const at =
         decodePageToken<EntriesAt>(x.conn, "worklogs", V, q.since, q.page) ??
         ({ next: null, from: addLocalDays(today, -WINDOW_DAYS), to: addLocalDays(today, 1), at: now } satisfies EntriesAt);
-      const r = await bc<BcEntry[]>(c, at.next ?? joined("/reports/timesheet.json", { from: at.from, to: at.to, person_id: x.conn.remoteAccountId }));
+      const r = await bc<BcEntry[]>(c, at.next ?? withQuery("/reports/timesheet.json", { from: at.from, to: at.to, person_id: x.conn.remoteAccountId }));
       // Time logged on a project itself (no to-do or card) has nowhere to go here.
       const items = (r?.data ?? []).map((e) => toRemoteWorklog(e, x.conn.remoteAccountId)).filter((w) => w.issue !== null);
       if (!r?.next) return { last: true, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "worklogs", V, { at: at.at } satisfies Since) };

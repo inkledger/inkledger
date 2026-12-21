@@ -169,6 +169,18 @@ export async function safeFetch({ site, url, init, intent, allowCrossOrigin = fa
 /** A site address without the slashes that end it. */
 export const trimTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 
+/** A path with its query, added to the one it already has: undefined and null left out, a list written `name[]=a&name[]=b`. */
+export function withQuery(path: string, params: Record<string, string | number | boolean | readonly string[] | null | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "object") for (const item of v) q.append(`${k}[]`, item);
+    else q.append(k, String(v));
+  }
+  const text = q.toString();
+  return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
+}
+
 /** The path of a link on a site, after the site's own sub-path ("/…"): null when the text is no link, or one elsewhere. */
 export function pathUnderSite(text: string, webBase: string): string | null {
   try {

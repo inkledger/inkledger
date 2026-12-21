@@ -13,7 +13,7 @@
 // - errors are HAL `Error` objects; a validation failure (422) lists the
 //   attributes at fault in `_embedded.errors`.
 import { ProviderError, kindOfStatus, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall } from "../core/http";
+import { GONE, jsonCall, withQuery } from "../core/http";
 import { collectPages } from "../core/paging";
 import type { Network } from "../../lib/security";
 
@@ -171,11 +171,9 @@ export async function opOk<T>(c: OpenProjectCreds, path: string, init: Call = {}
 export type Collection<T> = { total: number; count: number; pageSize: number; offset: number; elements: T[] };
 type RawCollection<T> = { total?: number; count?: number; pageSize?: number; offset?: number; _embedded?: { elements?: T[] } };
 
-const withQuery = (path: string, query: string) => `${path}${path.includes("?") ? "&" : "?"}${query}`;
-
 /** One page of a collection; `page` counts from 1. */
 export async function pageOf<T>(c: OpenProjectCreds, path: string, page: number, pageSize: number, opts: { missingIsNull?: boolean } = {}): Promise<Collection<T> | null> {
-  const raw = await op<RawCollection<T>>(c, withQuery(path, `pageSize=${pageSize}&offset=${page}`), opts);
+  const raw = await op<RawCollection<T>>(c, withQuery(path, { pageSize, offset: page }), opts);
   if (raw === null) return null;
   const elements = raw._embedded?.elements ?? [];
   // The size the server used (it may cap what was asked) is what the next offset is counted in.

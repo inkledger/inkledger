@@ -132,14 +132,6 @@ export async function tp<T>(c: TempoCreds, path: string, init: Call = {}): Promi
 /** A call that always answers. */
 export const tpOk = <T>(c: TempoCreds, path: string, init: Call = {}): Promise<T> => mustAnswer(tp<T>(c, path, init), "Tempo", path);
 
-/** `path` with a query: URLSearchParams from the given pairs (undefined left out). */
-export function withQuery(path: string, q: Record<string, string | number | undefined>): string {
-  const params = new URLSearchParams();
-  for (const [k, v] of Object.entries(q)) if (v !== undefined) params.set(k, String(v));
-  const text = params.toString();
-  return text ? `${path}?${text}` : path;
-}
-
 /** Every page of a list, following `next` (bounded). */
 export async function tpPages<T>(c: TempoCreds, path: string, opts: { maxPages?: number; absentIsNull?: boolean } = {}): Promise<T[] | null> {
   const out: T[] = [];

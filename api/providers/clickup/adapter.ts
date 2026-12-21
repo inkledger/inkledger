@@ -13,6 +13,7 @@ import { tokenCreds } from "../core/context";
 import { optionsParser } from "../core/options";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { withQuery } from "../core/http";
 import { hmacHex, sameSecret } from "../core/webhooks";
 import type {
   ActiveWorkflowSource,
@@ -34,7 +35,6 @@ import {
   clickup,
   clickupOk,
   webBaseOf,
-  withQuery,
   type ClickUpBlock,
   type ClickUpComment,
   type ClickUpCreds,

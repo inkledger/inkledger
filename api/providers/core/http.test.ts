@@ -98,3 +98,12 @@ describe("read-only trackers (PROVIDERS_READ_ONLY)", () => {
     }
   });
 });
+
+describe("a path with its query", () => {
+  it("leaves out what has no value, repeats a list, and adds to the query already there", async () => {
+    const { withQuery } = await import("./http");
+    expect(withQuery("/x", { a: 1, b: undefined, c: null, d: false, e: "", f: "é &" })).toBe("/x?a=1&d=false&e=&f=%C3%A9+%26");
+    expect(withQuery("/x?y=1", { a: ["1", "2"] })).toBe("/x?y=1&a%5B%5D=1&a%5B%5D=2");
+    expect(withQuery("/x", { a: undefined, b: [] })).toBe("/x");
+  });
+});

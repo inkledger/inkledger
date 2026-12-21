@@ -17,6 +17,7 @@ import { DAY_MS } from "@contracts/time";
 import { instant, instantFrom, localDate, localDateOf, type LocalDate, type TimeZone } from "@contracts/values";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { withQuery } from "../core/http";
 import { hmacHex, sameSecret } from "../core/webhooks";
 import type {
   ActiveWorkflowSource,
@@ -41,7 +42,6 @@ import {
   planeOk,
   planePage,
   webBaseOf,
-  withQuery,
   type PlaneActivity,
   type PlaneComment,
   type PlaneCreds,
