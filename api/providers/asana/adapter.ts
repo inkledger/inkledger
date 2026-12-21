@@ -13,6 +13,7 @@ import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
+import { COMPLETED, completedAfter, OPEN } from "../core/statusSteps";
 import { wholeMinutes } from "../core/time";
 import { z } from "zod";
 import { STATUS_CATEGORIES, type StatusCategory, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
@@ -177,9 +178,6 @@ const gidOfHandle = (h: { remoteId?: string; key?: string }) => h.remoteId ?? (h
 
 // ---------- Statuses ----------
 
-const OPEN: RemoteStatus = { id: "open", name: "Open", category: "todo", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-const COMPLETED: RemoteStatus = { id: "completed", name: "Completed", category: "done", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-
 function columnStatus(s: Shape, project: string, section: AsanaRef, category: StatusCategory): RemoteStatus {
   return { id: section.gid, name: section.name ?? "", category, categoryOrigin: connectionMapping(s.connId), source: { kind: "column", boardRemoteId: project } };
 }
@@ -217,9 +215,7 @@ export function replayStatus(s: Shape, task: Pick<AsanaTask, "memberships">, sto
   relevant.forEach((st, n) => {
     const at = instantFrom(st.created_at) ?? instant(0);
     if (st.resource_subtype === "marked_complete" || st.resource_subtype === "marked_incomplete") {
-      const on = st.resource_subtype === "marked_complete";
-      if (completed === on) throw new ProviderError("incompatible", `Asana: ${st.resource_subtype} on a task already so`);
-      completed = on;
+      completed = completedAfter(completed, st.resource_subtype === "marked_complete", `Asana: ${st.resource_subtype} on a task`);
     } else {
       if ((st.old_section?.gid ?? null) !== (section?.gid ?? null)) throw new ProviderError("incompatible", "Asana: a move from a section the task wasn't in");
       section = st.new_section ?? null;

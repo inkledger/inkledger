@@ -13,6 +13,7 @@ import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, type HtmlList } from "../core/richtext/toHtml";
+import { COMPLETED, completedAfter, OPEN } from "../core/statusSteps";
 import { addLocalDays, localDateOrNull, wholeMinutes } from "../core/time";
 import { sha256Hex } from "../../lib/hash";
 import { z } from "zod";
@@ -227,9 +228,6 @@ function placeOf(h: { remoteId?: string; key?: string; container?: { remoteId: s
 
 // ---------- Statuses ----------
 
-const OPEN: RemoteStatus = { id: "open", name: "Open", category: "todo", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-const COMPLETED: RemoteStatus = { id: "completed", name: "Completed", category: "done", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-
 /** The three columns every card table has, with a meaning of their own. */
 const NATIVE_COLUMNS: Record<string, StatusCategory> = { "Kanban::Triage": "triage", "Kanban::NotNowColumn": "backlog", "Kanban::DoneColumn": "done" };
 
@@ -275,8 +273,7 @@ export function replayStatus(r: Pick<BcRecording, "type">, events: readonly BcEv
   const steps: RemoteStatusStep[] = [];
   for (const e of [...events].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     if (e.action !== "completed" && e.action !== "uncompleted") continue;
-    const on = e.action === "completed";
-    if (completed === on) throw new ProviderError("incompatible", `Basecamp: ${e.action} on a to-do already so`);
+    const on = completedAfter(completed, e.action === "completed", `Basecamp: ${e.action} on a to-do`);
     steps.push({ at: instantFrom(e.created_at) ?? instant(0), from: brief(completed), to: brief(on) });
     completed = on;
   }

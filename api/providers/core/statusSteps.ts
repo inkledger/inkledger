@@ -1,7 +1,17 @@
 // Status steps from a history where the status is one field: the adapter says
 // which changes are of it and how a value names its status.
 import { ProviderError } from "./errors";
-import type { ChangeValue, RemoteChange, RemoteStatusStep } from "../types";
+import type { ChangeValue, RemoteChange, RemoteStatus, RemoteStatusStep } from "../types";
+
+/** The two statuses of a service whose tasks are only done or not. */
+export const OPEN: RemoteStatus = { id: "open", name: "Open", category: "todo", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
+export const COMPLETED: RemoteStatus = { id: "completed", name: "Completed", category: "done", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
+
+/** Whether a task is completed after an event that says so (`on`); one that changes nothing doesn't fit the replay: the history can't be read. */
+export function completedAfter(was: boolean, on: boolean, event: string): boolean {
+  if (was === on) throw new ProviderError("incompatible", `${event} already so`);
+  return on;
+}
 
 const step = (v: ChangeValue, idOf: (v: ChangeValue) => string | undefined) => {
   const id = idOf(v);
