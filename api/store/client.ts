@@ -146,8 +146,8 @@ export async function tokenStatus(token: string): Promise<TokenStatus | null> {
   try {
     return (await (await call(`/request/${token}`)).json()) as TokenStatus;
   } catch (e) {
-    // The Worker forgot it: nothing will ever come.
-    if (e instanceof StoreError && e.status === 404) return null;
+    // The Worker forgot it: nothing will ever come. Its own answer only, never a page in front of it.
+    if (e instanceof StoreError && e.code === "rejected" && e.status === 404) return null;
     throw e;
   }
 }

@@ -25,4 +25,13 @@ describe("the store Worker's answers, bounded", () => {
     expect(seen[0]?.redirect).toBe("error");
     vi.unstubAllGlobals();
   });
+
+  it("only the store's own 404 says a request is forgotten; another page's is no answer", async () => {
+    const { tokenStatus } = await import("./client");
+    vi.stubGlobal("fetch", async () => new Response("<html>404</html>", { status: 404, headers: { "content-type": "text/html" } }));
+    await expect(tokenStatus("t")).rejects.toMatchObject({ code: "unreachable", status: 404 });
+    vi.stubGlobal("fetch", async () => Response.json({ error: "unknown" }, { status: 404 }));
+    expect(await tokenStatus("t")).toBeNull();
+    vi.unstubAllGlobals();
+  });
 });
