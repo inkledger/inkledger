@@ -10,6 +10,13 @@ vi.mock("node:dns/promises", () => ({
   lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]),
 }));
 
+/** Every sink push asked, by user (still run). */
+const pushed = vi.hoisted(() => [] as number[]);
+vi.mock("./sync/extraSinks", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./sync/extraSinks")>();
+  return { ...real, pushSinks: (...a: Parameters<typeof real.pushSinks>) => (pushed.push(a[0]), real.pushSinks(...a)) };
+});
+
 const SITE = "https://acme.atlassian.net";
 let jiraDown = false;
 let tokenRevoked = false;
@@ -151,7 +158,11 @@ describe("background Jira sync", () => {
 
   it("records failures without throwing", async () => {
     jiraDown = true;
+    const [user] = await mod.activeUsers();
+    pushed.length = 0;
     expect(await mod.syncActiveUsers()).toEqual({ ok: 0, failed: 1 });
+    // The time sinks have nothing to do with the tracker that failed: their work goes all the same.
+    expect(pushed).toEqual([user.id]);
     expect((await caller.issues.syncStatus()).lastError).toBeTruthy();
     jiraDown = false;
     await mod.syncActiveUsers();
