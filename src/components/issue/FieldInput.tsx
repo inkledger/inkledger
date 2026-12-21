@@ -54,7 +54,14 @@ export function FieldInput({ field, value, error, onChange, provider }: { field:
           <legend className="mb-1 text-body-sm font-medium">{field.name}</legend>
           {field.options.map(o => (
             <label key={o.id} className="flex items-center gap-2 text-body-sm">
-              <Checkbox checked={picked.includes(o.id)} onCheckedChange={on => onChange(on === true ? [...picked, o.id] : picked.filter(x => x !== o.id))} />
+              <Checkbox
+                checked={picked.includes(o.id)}
+                onCheckedChange={on => {
+                  const next = on === true ? [...picked, o.id] : picked.filter(x => x !== o.id);
+                  // None ticked is no value (a required field is missing again), not an empty list.
+                  onChange(next.length > 0 ? next : undefined);
+                }}
+              />
               {o.name}
             </label>
           ))}
