@@ -1705,6 +1705,10 @@ const TIMER_HEARTBEAT: Duration = Duration::from_secs(25);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(20);
 /// The server takes at most this many sessions per heartbeat.
 const HEARTBEAT_MAX: usize = 20;
+/// The server takes at most this many stretches per heartbeat, over all its sessions (contracts/agentActivity.ts
+/// ACTIVITY_LIMITS), so that a session long without an answer leaves some for the others.
+const SEGMENTS_MAX: usize = 500;
+const SESSION_SEGMENTS_MAX: usize = 400;
 /// Activity files older than this are removed when the heartbeat starts.
 const ACTIVITY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// The server's limit on a project's name (UTF-16 units, as JavaScript counts).
@@ -2162,20 +2166,29 @@ fn sample_tick() {
 /// What to send a server: its sessions' segments, and the apps seen when that list changed.
 fn measured_for(origin: &str, tracked: &std::collections::BTreeMap<String, Tracked>) -> (Value, Option<Value>) {
     let Ok(mut m) = MEASURING.lock() else { return (json!([]), None) };
-    let at = now_ms();
+    measured_in(&mut m, origin, tracked, now_ms())
+}
+
+fn measured_in(m: &mut Measuring, origin: &str, tracked: &std::collections::BTreeMap<String, Tracked>, at: u64) -> (Value, Option<Value>) {
     let mut activity = Vec::new();
+    let mut room = SEGMENTS_MAX;
     for (id, t) in tracked {
         if t.origin != origin {
             continue;
+        }
+        // What doesn't fit stays for the next heartbeat.
+        if room == 0 || activity.len() == HEARTBEAT_MAX {
+            break;
         }
         let Some(s) = m.sessions.get_mut(id) else { continue };
         let segs: Vec<Value> = s
             .take_to_send(at)
             .iter()
-            .take(400)
+            .take(room.min(SESSION_SEGMENTS_MAX))
             .map(|x| json!({ "seq": x.seq, "from": x.from, "to": x.to, "bucket": x.bucket.as_str() }))
             .collect();
         if !segs.is_empty() {
+            room -= segs.len();
             activity.push(json!({ "session": id, "instance": instance(), "segments": segs }));
         }
     }
@@ -3383,6 +3396,30 @@ mod tests {
         let (origin, _req) = serve_seq(vec![("500 Internal Server Error", "{}")]);
         remember_key(&origin, "ikl_ag_old");
         assert!(block(send_heartbeat(&link(origin), &json!({ "sessions": [] }), |_| panic!("store read"))).is_err());
+    }
+
+    #[test]
+    fn a_heartbeat_carries_at_most_what_the_server_takes() {
+        let mut m = Measuring::default();
+        let mut tracked = std::collections::BTreeMap::new();
+        for n in 0..25 {
+            let id = format!("session-{n:02}");
+            tracked.insert(id.clone(), Tracked { origin: "https://a".into(), last_call: Instant::now() });
+            let s = m.sessions.entry(id).or_default();
+            // The first two were long without an answer.
+            for i in 0..(if n < 2 { 450u64 } else { 4 }) {
+                s.tick(1_000 + i * 1_000, Some(if i % 2 == 0 { presence::Bucket::You } else { presence::Bucket::Idle }));
+            }
+        }
+        let (activity, _) = measured_in(&mut m, "https://a", &tracked, 500_000);
+        let sizes: Vec<usize> = activity.as_array().unwrap().iter().map(|a| a["segments"].as_array().unwrap().len()).collect();
+        assert_eq!(sizes, [400, 100], "500 stretches in all");
+        // The first ones taken, the others follow.
+        for id in ["session-00", "session-01"] {
+            m.sessions.get_mut(id).unwrap().acked(1_000);
+        }
+        let (activity, _) = measured_in(&mut m, "https://a", &tracked, 500_000);
+        assert_eq!(activity.as_array().unwrap().len(), 20, "20 sessions at most");
     }
 
     #[test]
