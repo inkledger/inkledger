@@ -633,6 +633,8 @@ export const issues = pgTable(
     index("idx_issues_user_status").on(t.userId, t.status),
     index("idx_issues_user_project").on(t.userId, t.projectKey),
     index("idx_issues_connection_container").on(t.connectionId, t.containerId),
+    // Who holds an issue by its tracker id (viewersOf, holdsAnchor, chat access): seeks without a user.
+    index("idx_issues_connection_remote").on(t.connectionId, t.remoteId),
     index("idx_issues_user_connection_category").on(t.userId, t.connectionId, t.category),
     // Search: substring matches (ILIKE) on title and key, any language (pg_trgm).
     index("idx_issues_summary_trgm").using("gin", t.summary.op("gin_trgm_ops")),

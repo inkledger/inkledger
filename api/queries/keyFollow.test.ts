@@ -28,6 +28,11 @@ describe("an issue's new key", () => {
     expect(await keys("agent_tracking")).toEqual(["NEW-1"]);
   });
 
+  it("an issue is found by its tracker id through an index that needs no user (viewersOf, chat access)", async () => {
+    const found = await q<{ def: string }>(`SELECT pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indrelid = 'issues'::regclass AND i.indkey[0] = (SELECT attnum FROM pg_attribute WHERE attrelid = 'issues'::regclass AND attname = 'connection_id') AND i.indkey[1] = (SELECT attnum FROM pg_attribute WHERE attrelid = 'issues'::regclass AND attname = 'jira_id')`);
+    expect(found).toHaveLength(1);
+  });
+
   it("every column pointing at an issue leads an index (a cleanup or a rename never scans a whole table)", async () => {
     const bare = await q<{ col: string }>(`
       SELECT c.conrelid::regclass::text || '.' || a.attname AS col

@@ -4,6 +4,10 @@
     "0085_item_indexes_key_follow": {
       "allow": "index-on-existing-table",
       "reason": "Eleven partial indexes on item_id: the issue cleanup cascade and key renames scan whole tables without them; small tables, a short write lock."
+    },
+    "0086_issues_connection_remote_index": {
+      "allow": "index-on-existing-table",
+      "reason": "One index on issues (connection_id, jira_id): viewersOf, holdsAnchor and chat access look an issue up by tracker id on every progress tick and thread list; a short write lock."
     }
   }
 }

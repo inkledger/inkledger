@@ -1,0 +1,1 @@
+CREATE INDEX "idx_issues_connection_remote" ON "issues" USING btree ("connection_id","jira_id");
