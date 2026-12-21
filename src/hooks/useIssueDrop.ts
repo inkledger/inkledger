@@ -1,5 +1,6 @@
 import { useState, type DragEvent } from "react";
 import { ISSUE_DRAG_TYPE, readIssueDragData, type DraggedIssue } from "@/lib/issues";
+import { leftElement } from "@/lib/dom";
 
 /**
  * A place to drop an issue dragged from a list or the board: `over` while one is above it, `drop`
@@ -15,7 +16,7 @@ export function useIssueDrop(onIssue: (issue: DraggedIssue) => void) {
       setOver(true);
     },
     onDragLeave: (e: DragEvent<HTMLElement>) => {
-      if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setOver(false);
+      if (leftElement(e)) setOver(false);
     },
     onDrop: (e: DragEvent<HTMLElement>) => {
       setOver(false);

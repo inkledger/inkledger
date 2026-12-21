@@ -25,6 +25,14 @@ export function inFloat(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-pinboard-float], [data-todo-float]") !== null;
 }
 
+/**
+ * A drag (or the pointer) has left an element, not just moved onto one of its children: dragleave
+ * fires on a drop zone at each child crossed, and the zone's highlight would blink.
+ */
+export function leftElement(e: { currentTarget: Element; relatedTarget: EventTarget | null }): boolean {
+  return !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget));
+}
+
 /** The user asks for less motion: no smooth scrolls, no counting numbers. */
 export const prefersReducedMotion = (): boolean =>
   typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
