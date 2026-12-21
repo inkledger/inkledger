@@ -192,6 +192,21 @@ describe("bringing the AI in", () => {
     expect((await cleo.c.chat.thread({ threadId: t })).ai?.hostId).toBe(ann.id);
     expect(aiLines(await lines(cleo, t)).map((m) => m.ai)).toContainEqual({ kind: "host", host: ann.id });
   });
+
+  it("the server's AI settings are read once for the whole list, and no local model is looked up", async () => {
+    const settings = await import("../ai/settings");
+    const { lookup } = await import("node:dns/promises");
+    const t = await thread(ann, bob, cleo);
+    const stored = vi.spyOn(settings, "storedProviders");
+    vi.mocked(lookup).mockClear();
+    try {
+      expect(await ann.c.chat.aiHosts({ threadId: t })).toHaveLength(3);
+      expect(stored).toHaveBeenCalledTimes(1);
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      stored.mockRestore();
+    }
+  });
 });
 
 describe("asking it", () => {
