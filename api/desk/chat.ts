@@ -10,7 +10,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { containers, issues, type User } from "@db/schema";
-import { DESK_MAX_PANES, deskIssues, deskPaneSchema, emptySlotSchema, type DeskPane, type DeskSlot } from "@contracts/desk";
+import { DESK_MAX_PANES, deskIssues, deskPaneSchema, emptySlotSchema, type DeskPane, type ReadableSlot } from "@contracts/desk";
 import { DESK_CHAT_KEPT_TURNS, DESK_CHAT_PATH, DESK_CHAT_REACH_PATH, DESK_CHAT_TURN_CHARS, type DeskChatIssue, type DeskChatReach, type DeskChatToolCall, type DeskChatWire } from "@contracts/deskChat";
 import { CODE_TOOLS, EXTRACTS_CHARS, MAX_TOOL_ROUNDS, TOOL_RESULT_CHARS, type CodeToolName } from "@contracts/codeTools";
 import { issueMarkdown } from "@contracts/issueCopy";
@@ -88,7 +88,7 @@ function takeRound(userId: number): boolean {
  */
 export async function deskChatContext(
   user: User,
-  desk: { panes: readonly DeskSlot[]; parked?: readonly DeskPane[] },
+  desk: { panes: readonly ReadableSlot[]; parked?: readonly DeskPane[] },
   o: { origin: string },
 ): Promise<{ issues: DeskChatIssue[]; markdown: string }> {
   const seen = new Set<string>();
@@ -274,7 +274,7 @@ const failure = (e: unknown) => (e instanceof AiError ? aiErrorText(e).message :
 
 /** The context a question read, kept a short while for its tool rounds (the trackers asked once). */
 const contexts = new Map<string, { value: Awaited<ReturnType<typeof deskChatContext>>; until: number }>();
-async function roundContext(user: User, desk: { panes: readonly DeskSlot[] }, origin: string, fresh: boolean) {
+async function roundContext(user: User, desk: { panes: readonly ReadableSlot[] }, origin: string, fresh: boolean) {
   const key = `${user.id}:${JSON.stringify(deskIssues(desk).map(p => [p.connectionId, p.key]))}`;
   const now = Date.now();
   const cached = contexts.get(key);
@@ -286,7 +286,7 @@ async function roundContext(user: User, desk: { panes: readonly DeskSlot[] }, or
 }
 
 /** What the chat can reach for the issues shown: their projects' repository paths, and the model. */
-async function deskChatReach(user: User, ai: AiChoice, panes: readonly DeskSlot[]): Promise<DeskChatReach> {
+async function deskChatReach(user: User, ai: AiChoice, panes: readonly ReadableSlot[]): Promise<DeskChatReach> {
   const shown = deskIssues({ panes }).slice(0, DESK_MAX_PANES);
   const model = { on: ai.ok, tools: ai.ok && (await ai.provider.tools()) };
   if (!shown.length) return { model, projects: [], issues: [] };

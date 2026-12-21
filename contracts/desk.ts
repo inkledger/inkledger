@@ -101,11 +101,41 @@ export type DeskPane = z.infer<typeof deskPaneSchema>;
 /** A slot kept free: "Open an issue here". Its id tells it apart from the desk's other empty slots. */
 export const emptySlotSchema = z.object({ empty: z.literal(true), id: z.string().regex(/^\d{1,2}$/) }).strict();
 export type EmptySlot = z.infer<typeof emptySlotSchema>;
+/**
+ * A stored pane this version can't read as an issue or an empty slot: kept as it was (`raw`, written
+ * back unchanged, so nothing is lost) and shown marked as not valid, with the `reason`, until the user
+ * removes it. Never used as an issue.
+ */
+export const invalidSlotSchema = z.object({ invalid: z.literal(true), id: z.string().regex(/^\d{1,2}$/), reason: z.string().max(40), raw: z.unknown() }).strict();
+export type InvalidSlot = z.infer<typeof invalidSlotSchema>;
+/** What a slot of the arrangement holds, besides a pane stored in a form this version can't read. */
+export type ReadableSlot = DeskPane | EmptySlot;
 /** What a slot of the arrangement holds. */
-export type DeskSlot = DeskPane | EmptySlot;
+export type DeskSlot = ReadableSlot | InvalidSlot;
 
 export const isEmptySlot = (slot: DeskSlot): slot is EmptySlot => "empty" in slot;
-export const isIssue = (slot: DeskSlot): slot is DeskPane => !isEmptySlot(slot);
+export const isInvalidSlot = (slot: DeskSlot): slot is InvalidSlot => "invalid" in slot;
+export const isIssue = (slot: DeskSlot): slot is DeskPane => !isEmptySlot(slot) && !isInvalidSlot(slot);
+/** The slots a person put there: an issue or a pane kept as not valid (an empty slot never stands alone). */
+const isOccupied = (slot: DeskSlot) => !isEmptySlot(slot);
+
+/** Why a stored pane isn't valid, as a code (the page words it). */
+export type InvalidReason = "shape" | "connection" | "key" | "keyTooLong";
+export const INVALID_REASONS: readonly InvalidReason[] = ["shape", "connection", "key", "keyTooLong"];
+
+/** What is wrong with a stored pane (checked in the order a person would look: the connection, the key, its length). */
+export function invalidReason(raw: unknown): InvalidReason {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "shape";
+  const { connectionId, key } = raw as Record<string, unknown>;
+  // Neither an issue's fields: some other shape altogether.
+  if (connectionId === undefined && key === undefined) return "shape";
+  if (!Number.isInteger(connectionId) || (connectionId as number) <= 0) return "connection";
+  if (typeof key !== "string" || key.length === 0) return "key";
+  if (key.length > DESK_KEY_MAX) return "keyTooLong";
+  return "shape";
+}
+/** The reason of an invalid slot; one a later version wrote that this one doesn't know reads as "shape". */
+export const reasonOf = (slot: InvalidSlot): InvalidReason => INVALID_REASONS.find(code => code === slot.reason) ?? "shape";
 /** The issues on the desk, in slot order (empty slots left out). */
 export const deskIssues = (desk: { panes: readonly DeskSlot[] }): DeskPane[] => desk.panes.filter(isIssue);
 
@@ -117,6 +147,31 @@ export function emptySlot(slots: readonly DeskSlot[]): EmptySlot {
   return { empty: true, id: String(n) };
 }
 
+const readableSlotSchema = z.union([deskPaneSchema, emptySlotSchema]);
+
+/** The stored desk with each pane that isn't readable wrapped as an invalid slot (one that reads now again is unwrapped). */
+function markInvalid(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || !("panes" in raw) || !Array.isArray(raw.panes)) return raw;
+  const used = new Set<string>();
+  for (const pane of raw.panes) {
+    const kept = invalidSlotSchema.safeParse(pane);
+    if (kept.success) used.add(kept.data.id);
+  }
+  const fresh = () => {
+    let n = 1;
+    while (used.has(String(n))) n++;
+    used.add(String(n));
+    return String(n);
+  };
+  const panes = (raw.panes as unknown[]).map(pane => {
+    if (readableSlotSchema.safeParse(pane).success) return pane;
+    const kept = invalidSlotSchema.safeParse(pane);
+    if (kept.success) return readableSlotSchema.safeParse(kept.data.raw).success ? kept.data.raw : pane;
+    return { invalid: true, id: fresh(), reason: invalidReason(pane), raw: pane };
+  });
+  return { ...raw, panes };
+}
+
 const tracksSchema = z.object({ cols: z.array(z.number()).max(6), rows: z.array(z.number()).max(6) });
 
 export const deskLayoutSchema = z.object({
@@ -124,7 +179,7 @@ export const deskLayoutSchema = z.object({
   // Any name: one this version doesn't know (a later one's) is read as the default for the count.
   preset: z.string().max(40),
   tracks: z.record(z.string(), tracksSchema),
-  panes: z.array(z.union([deskPaneSchema, emptySlotSchema])).max(20),
+  panes: z.array(z.union([deskPaneSchema, emptySlotSchema, invalidSlotSchema])).max(20),
   parked: z.array(deskPaneSchema).max(40),
   maximized: z.string().nullable(),
   compare: z.boolean(),
@@ -133,8 +188,9 @@ export const deskLayoutSchema = z.object({
 });
 export type DeskLayout = Omit<z.infer<typeof deskLayoutSchema>, "preset" | "tracks"> & { preset: PresetId; tracks: Partial<Record<PresetId, Tracks>> };
 
-/** A slot's id on the desk: the issue's connection and key, or "empty-N". */
-export const paneId = (slot: Pick<DeskPane, "connectionId" | "key"> | EmptySlot) => ("empty" in slot ? `empty-${slot.id}` : `${slot.connectionId}:${slot.key}`);
+/** A slot's id on the desk: the issue's connection and key, "empty-N" or "invalid-N". */
+export const paneId = (slot: Pick<DeskPane, "connectionId" | "key"> | EmptySlot | InvalidSlot) =>
+  "empty" in slot ? `empty-${slot.id}` : "invalid" in slot ? `invalid-${slot.id}` : `${slot.connectionId}:${slot.key}`;
 
 export const emptyDesk = (): DeskLayout => ({ v: 1, preset: "single", tracks: {}, panes: [], parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
 
@@ -175,16 +231,18 @@ function cleanTracks(values: readonly number[], count: number, min: number): num
  * Any stored or sent desk made safe to draw: unknown fields and arrangements dropped, the same issue
  * (or empty slot) never twice, at most six slots (the issues beyond parked) and eight parked, an
  * arrangement known to this version that has as many slots as panes, sizes that add up and none too
- * thin. Empty slots stay only beside an issue: a desk of empty slots alone is an empty desk.
+ * thin. Empty slots stay only beside an issue: a desk of empty slots alone is an empty desk. A pane
+ * that can't be read is kept as it was, marked not valid (see InvalidSlot), not dropped and not
+ * the reason to reset the desk.
  */
 export function normalizeDesk(raw: unknown): DeskLayout {
-  const parsed = deskLayoutSchema.safeParse(raw);
+  const parsed = deskLayoutSchema.safeParse(markInvalid(raw));
   if (!parsed.success) return emptyDesk();
   const value = parsed.data;
   const seen = new Set<string>();
   const unique = <T extends DeskSlot>(panes: readonly T[]) => panes.filter(pane => !seen.has(paneId(pane)) && seen.add(paneId(pane)));
   const shown = unique(value.panes);
-  const panes = shown.slice(0, DESK_MAX_PANES).some(isIssue) ? shown.slice(0, DESK_MAX_PANES) : [];
+  const panes = shown.slice(0, DESK_MAX_PANES).some(isOccupied) ? shown.slice(0, DESK_MAX_PANES) : [];
   const parked = [...shown.slice(DESK_MAX_PANES).filter(isIssue), ...unique(value.parked)].slice(0, DESK_MAX_PARKED);
   const preset = isPresetId(value.preset) && PRESETS[value.preset].slots === Math.max(panes.length, 1) ? value.preset : defaultPreset(panes.length);
   const tracks: Partial<Record<PresetId, Tracks>> = {};
@@ -267,7 +325,7 @@ export function resizeDivider(desk: DeskLayout, axis: Divider["axis"], index: nu
  */
 export function setPreset(desk: DeskLayout, id: PresetId): DeskLayout {
   const slots = PRESETS[id].slots;
-  if (slots < Math.max(deskIssues(desk).length, 1)) return desk;
+  if (slots < Math.max(desk.panes.filter(isOccupied).length, 1)) return desk;
   if (!desk.panes.length) return slots === 1 ? { ...desk, preset: id } : desk;
   // The empty slots past what fits go, the last ones first.
   let extra = desk.panes.length - slots;
@@ -281,7 +339,7 @@ const presetAfter = (desk: DeskLayout, n: number): PresetId => (PRESETS[desk.pre
 
 /** The desk with these slots: none when no issue is left among them (empty slots never stand alone). */
 const withSlots = (desk: DeskLayout, slots: DeskSlot[]): DeskLayout => {
-  const panes = slots.some(isIssue) ? slots : [];
+  const panes = slots.some(isOccupied) ? slots : [];
   return { ...desk, panes, preset: presetAfter(desk, panes.length) };
 };
 
@@ -299,7 +357,9 @@ export function addPane(desk: DeskLayout, pane: DeskPane): DeskLayout {
     const panes = [...desk.panes, pane];
     return { ...desk, panes, parked, preset: presetAfter(desk, panes.length) };
   }
-  const out = desk.panes[desk.panes.length - 1];
+  // The last issue goes to the tray (a pane kept as not valid has no place there).
+  const last = desk.panes.map(isIssue).lastIndexOf(true);
+  const out = desk.panes[last >= 0 ? last : desk.panes.length - 1];
   return park({ ...desk, parked }, paneId(out), pane);
 }
 
@@ -317,6 +377,8 @@ export function park(desk: DeskLayout, id: string, replacement?: DeskPane): Desk
   const at = desk.panes.findIndex(pane => paneId(pane) === id);
   if (at < 0) return desk;
   const out = desk.panes[at];
+  // A pane kept as not valid is only removed, by the user (removePane): the tray can't hold it.
+  if (isInvalidSlot(out)) return desk;
   const slots = replacement ? desk.panes.map((pane, i) => (i === at ? replacement : pane)) : desk.panes.filter((_, i) => i !== at);
   const kept = desk.parked.filter(pane => paneId(pane) !== id && (!replacement || paneId(pane) !== paneId(replacement)));
   const parked = (isIssue(out) ? [out, ...kept] : kept).slice(0, DESK_MAX_PARKED);
@@ -355,7 +417,7 @@ function arrange(desk: DeskLayout, slots: DeskSlot[], preset: PresetId): DeskLay
 export function placeIssue(desk: DeskLayout, pane: DeskPane, preset: PresetId, slot: number): DeskLayout {
   const count = PRESETS[preset].slots;
   if (slot < 0 || slot >= count) return desk;
-  const others: DeskSlot[] = deskIssues(desk).filter(item => paneId(item) !== paneId(pane)).slice(0, count - 1);
+  const others: DeskSlot[] = desk.panes.filter(isOccupied).filter(item => paneId(item) !== paneId(pane)).slice(0, count - 1);
   while (others.length < count - 1) others.push(emptySlot(others));
   return arrange(desk, [...others.slice(0, slot), pane, ...others.slice(slot)], preset);
 }

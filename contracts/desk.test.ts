@@ -14,7 +14,10 @@ import {
   edgeTarget,
   emptyDesk,
   fitPreset,
+  invalidReason,
   isEmptySlot,
+  isInvalidSlot,
+  isIssue,
   maximize,
   minTrackOf,
   moveTargets,
@@ -38,11 +41,12 @@ import {
   zoneAt,
   type DeskLayout,
   type DeskPane,
+  type InvalidSlot,
 } from "./desk";
 
 const pane = (key: string, connectionId = 1): DeskPane => ({ connectionId, key, remoteId: null });
 /** The desk's slots in order: each issue's key, "_" for an empty slot. */
-const shape = (desk: DeskLayout) => desk.panes.map(item => (isEmptySlot(item) ? "_" : item.key));
+const shape = (desk: DeskLayout) => desk.panes.map(item => (isEmptySlot(item) ? "_" : isInvalidSlot(item) ? "!" : item.key));
 const keys = shape;
 const deskWith = (...names: string[]) => names.reduce((desk, name) => addPane(desk, pane(name)), emptyDesk());
 
@@ -463,8 +467,11 @@ describe("empty slots", () => {
     expect(shape(fixed)).toEqual(["A", "_", "_", "B", "C", "D"]);
     expect(fixed.parked.map(item => item.key)).toEqual(["E"]);
     expect(normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [{ empty: true, id: "1" }, { empty: true, id: "2" }] }).panes).toEqual([]);
-    // An empty slot is a strict shape: anything else makes the desk unreadable.
-    expect(normalizeDesk({ ...desk, panes: [pane("A"), { empty: true }] })).toEqual(emptyDesk());
+    // An empty slot is a strict shape: anything else is kept, marked not valid (the desk stays readable).
+    const kept = normalizeDesk({ ...desk, panes: [pane("A"), { empty: true }] });
+    expect(kept.panes).toEqual([pane("A"), { invalid: true, id: "1", reason: "shape", raw: { empty: true } }]);
+    // The desk as a whole unreadable is still an empty desk.
+    expect(normalizeDesk({ ...desk, panes: "nope" })).toEqual(emptyDesk());
   });
 
   it("stay where they are when a pane is snapped", () => {
@@ -538,5 +545,77 @@ describe("sending an issue to the desk", () => {
     const two = deskWith("A", "B");
     expect(dropIssue(two, pane("A"), { kind: "slot", preset: "main-left", slot: 0 })).toBe(two);
     expect(dropIssue(two, pane("C"), { kind: "slot", preset: "cols-2", slot: 0 })).toBe(two);
+  });
+});
+
+describe("a stored pane that is not valid", () => {
+  const bad = { connectionId: 1, key: "K".repeat(300), remoteId: null };
+  const marked = (id: string, raw: unknown, reason: string): InvalidSlot => ({ invalid: true, id, reason, raw });
+
+  it("is kept, marked, beside the valid panes (the desk is not reset)", () => {
+    const desk = normalizeDesk({ ...emptyDesk(), preset: "cols-3", panes: [pane("A"), bad, pane("B")] });
+    expect(desk.panes).toEqual([pane("A"), marked("1", bad, "keyTooLong"), pane("B")]);
+    expect(desk.preset).toBe("cols-3");
+    expect(desk.panes.filter(isInvalidSlot)).toHaveLength(1);
+  });
+
+  it("is kept even when it is the only pane", () => {
+    const desk = normalizeDesk({ ...emptyDesk(), panes: [{ nope: 1 }] });
+    expect(desk.panes).toEqual([marked("1", { nope: 1 }, "shape")]);
+  });
+
+  it("survives a save round-trip unchanged", () => {
+    const once = normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), bad] });
+    const again = normalizeDesk(JSON.parse(JSON.stringify(once)));
+    expect(again).toEqual(once);
+    expect((again.panes[1] as InvalidSlot).raw).toEqual(bad);
+  });
+
+  it("is never an issue, never maximized, never parked", () => {
+    const desk = normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), bad] });
+    const id = paneId(desk.panes[1]);
+    expect(isIssue(desk.panes[1])).toBe(false);
+    expect(maximize(desk, id).maximized).toBeNull();
+    expect(park(desk, id)).toBe(desk);
+    expect(normalizeDesk({ ...desk, maximized: id }).maximized).toBeNull();
+  });
+
+  it("goes only when the user removes it", () => {
+    const desk = normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), bad] });
+    const after = removePane(desk, paneId(desk.panes[1]));
+    expect(keys(after)).toEqual(["A"]);
+    expect(after.preset).toBe("single");
+  });
+
+  it("stays when an issue is added to a full desk or sent to a place", () => {
+    const six = normalizeDesk({ ...emptyDesk(), preset: "grid-3x2", panes: [pane("A"), pane("B"), pane("C"), pane("D"), pane("E"), bad] });
+    const added = addPane(six, pane("Z"));
+    expect(added.panes.some(isInvalidSlot)).toBe(true);
+    expect(added.parked.map(item => item.key)).toEqual(["E"]);
+    const placed = placeIssue(normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), bad] }), pane("Z"), "cols-3", 0);
+    expect(placed.panes.filter(isInvalidSlot)).toHaveLength(1);
+  });
+
+  it("gets a free id, whatever the ones already used", () => {
+    const first = normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), bad] });
+    const second = normalizeDesk({ ...first, preset: "cols-3", panes: [{ x: 1 }, ...first.panes] });
+    expect(second.panes.filter(isInvalidSlot).map(item => item.id)).toEqual(["2", "1"]);
+  });
+
+  it("reads as a pane again once it is valid", () => {
+    const fixed = { connectionId: 1, key: "K".repeat(150), remoteId: null };
+    const desk = normalizeDesk({ ...emptyDesk(), preset: "cols-2", panes: [pane("A"), marked("1", fixed, "keyTooLong")] });
+    expect(desk.panes).toEqual([pane("A"), fixed]);
+  });
+
+  it("says why, in a code", () => {
+    expect(invalidReason(bad)).toBe("keyTooLong");
+    expect(invalidReason({ connectionId: 0, key: "A-1" })).toBe("connection");
+    expect(invalidReason({ connectionId: 1.5, key: "A-1" })).toBe("connection");
+    expect(invalidReason({ connectionId: 1, key: "" })).toBe("key");
+    expect(invalidReason({ connectionId: 1 })).toBe("key");
+    expect(invalidReason({ connectionId: 1, key: "A-1", remoteId: 7 })).toBe("shape");
+    expect(invalidReason(null)).toBe("shape");
+    expect(invalidReason("A-1")).toBe("shape");
   });
 });

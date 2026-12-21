@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, type CSSProperties, type DragEvent } from "react";
-import { DESK_MAX_PANES, dividersOf, isEmptySlot, minTrackOf, paneId, PRESETS, removePane, sameTarget, slotRects, tracksOf, type DeskLayout, type DeskPane as Pane, type PresetId, type SnapTarget, type Tracks } from "@contracts/desk";
+import { DESK_MAX_PANES, dividersOf, isEmptySlot, isInvalidSlot, minTrackOf, paneId, PRESETS, removePane, sameTarget, slotRects, tracksOf, type DeskLayout, type DeskPane as Pane, type PresetId, type SnapTarget, type Tracks } from "@contracts/desk";
 import { DeskDivider } from "@/components/desk/DeskDivider";
 import { lineVars, template } from "@/lib/desk/grid";
 import { DeskPane } from "@/components/desk/DeskPane";
 import { EmptySlot } from "@/components/desk/EmptySlot";
+import { InvalidPane } from "@/components/desk/InvalidPane";
 import type { PaneControls } from "@/components/desk/PaneHeader";
 import { SnapOverlay } from "@/components/desk/SnapOverlay";
 import { snapTargetAt, type SnapStore } from "@/lib/desk/useSnapDrag";
@@ -132,6 +133,18 @@ export function Desk({
               style={{ gridArea: `p${index}` }}
               onFill={issue => onFill(index, issue)}
               onClose={() => change(d => removePane(d, id), { saveNow: true })}
+              onFocusPane={onFocusPane}
+            />
+          );
+        if (isInvalidSlot(pane))
+          return (
+            <InvalidPane
+              key={id}
+              id={id}
+              slot={pane}
+              hidden={hidden}
+              style={{ gridArea: `p${index}` }}
+              onRemove={() => change(d => removePane(d, id), { saveNow: true })}
               onFocusPane={onFocusPane}
             />
           );

@@ -1,5 +1,5 @@
 import type { DeskChatEvent, DeskChatIssue, DeskChatRequest, DeskChatToolCall, DeskChatWire } from "@contracts/deskChat";
-import type { DeskSlot } from "@contracts/desk";
+import type { ReadableSlot } from "@contracts/desk";
 import type { RichDoc } from "@contracts/richtext";
 import { EXTRACTS_CHARS, MAX_TOOL_ROUNDS, TOOL_RESULT_CHARS, capText, type CodeToolName } from "@contracts/codeTools";
 import { randomUUID } from "@/lib/randomId";
@@ -55,7 +55,7 @@ export type AgentInput = {
   /** The earlier questions and answers (no tool rounds). */
   history: DeskChatWire[];
   question: string;
-  panes: readonly DeskSlot[];
+  panes: readonly ReadableSlot[];
   /** The tools the page can run now. */
   tools: CodeToolName[];
   /** The repositories in reach, by label. */

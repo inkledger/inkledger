@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode 
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { ChevronRight, CircleStop, FileText, FolderOpen, FolderPlus, FolderSearch, GitCommitHorizontal, History, MessageSquarePlus, NotebookPen, Search, SendHorizontal, ShieldCheck, Sparkles, X } from "lucide-react";
-import { deskIssues, paneId, type DeskSlot } from "@contracts/desk";
+import { deskIssues, paneId, type ReadableSlot } from "@contracts/desk";
 import { NOTE_BODY_MAX, NOTE_TITLE_MAX } from "@contracts/notes";
 import { trpc } from "@/lib/trpc";
 import { ask, chatMarkdown, clearChat, stop, useDeskChat, type ChatMessage } from "@/lib/desk/chat";
@@ -27,7 +27,7 @@ const HINT_ID = "desk-chat-hint";
 
 type Props = {
   /** The desk's slots: the issues among them are the model's context (the parked ones never are). */
-  panes: readonly DeskSlot[];
+  panes: readonly ReadableSlot[];
   /** The focused pane's issue: the one a saved note is linked to. */
   focused: { connectionId: number; key: string } | null;
   /** Beside the desk (wide screens), or a sheet over it (phones). */

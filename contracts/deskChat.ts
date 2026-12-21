@@ -1,5 +1,5 @@
 import type { CodeToolName } from "./codeTools";
-import type { DeskSlot } from "./desk";
+import type { ReadableSlot } from "./desk";
 import type { RichDoc } from "./richtext";
 
 /**
@@ -23,7 +23,7 @@ export type DeskChatWire =
   | { role: "tool"; name: CodeToolName; content: string };
 
 export type DeskChatRequest = {
-  panes: readonly DeskSlot[];
+  panes: readonly ReadableSlot[];
   messages: DeskChatWire[];
   /** The tools the page can run now (none: the model answers from the issues alone). */
   tools?: CodeToolName[];

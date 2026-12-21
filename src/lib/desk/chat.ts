@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { DESK_CHAT_KEPT_TURNS, DESK_CHAT_PATH, DESK_CHAT_TURN_CHARS, type DeskChatEvent, type DeskChatIssue, type DeskChatRequest, type DeskChatWire } from "@contracts/deskChat";
-import type { DeskSlot } from "@contracts/desk";
+import type { ReadableSlot } from "@contracts/desk";
 import type { RichDoc } from "@contracts/richtext";
 import type { CodeToolName } from "@contracts/codeTools";
 import { currentLocale, t } from "@/i18n";
@@ -121,7 +121,7 @@ async function* post(body: DeskChatRequest, signal?: AbortSignal): AsyncGenerato
 }
 
 /** Asks the conversation's next question about the issues in `panes` (the desk's shown slots), with the code in reach. */
-export async function ask(question: string, panes: readonly DeskSlot[], code: ChatCode = { mode: "none", tools: [], repos: [], issues: [] }): Promise<void> {
+export async function ask(question: string, panes: readonly ReadableSlot[], code: ChatCode = { mode: "none", tools: [], repos: [], issues: [] }): Promise<void> {
   const text = question.trim();
   if (!text || running) return;
   const history = turns(state.messages);

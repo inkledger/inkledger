@@ -1,4 +1,4 @@
-import { isEmptySlot, slotRects, type DeskSlot, type PresetId, type SnapTarget } from "@contracts/desk";
+import { isEmptySlot, isInvalidSlot, slotRects, type DeskSlot, type PresetId, type SnapTarget } from "@contracts/desk";
 import { t } from "@/i18n";
 
 type Side = "left" | "right" | "top" | "bottom";
@@ -100,4 +100,4 @@ export function targetName(target: SnapTarget, keys: readonly string[]): string 
 }
 
 /** The desk's slots as the snap names say them: each issue's key, "empty slot" for one kept free. */
-export const slotNames = (panes: readonly DeskSlot[]): string[] => panes.map(pane => (isEmptySlot(pane) ? t("pages.desk.slot.name") : pane.key));
+export const slotNames = (panes: readonly DeskSlot[]): string[] => panes.map(pane => (isEmptySlot(pane) ? t("pages.desk.slot.name") : isInvalidSlot(pane) ? t("pages.desk.invalid.name") : pane.key));

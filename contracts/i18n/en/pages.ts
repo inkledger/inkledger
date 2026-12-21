@@ -460,6 +460,18 @@ export const pages = {
       open: "Open {key} here: {summary}",
       close: "Close this empty slot",
     },
+    invalid: {
+      name: "pane not valid",
+      title: "This pane is not valid",
+      hint: "It is kept as it was, so nothing is lost, but it is not used. Remove it to free the place.",
+      remove: "Remove this pane",
+      reason: {
+        shape: "It is stored in a form this version can't read (it may come from a newer version).",
+        connection: "It names no valid tracker connection.",
+        key: "It has no issue key.",
+        keyTooLong: "Its issue key is longer than a key can be.",
+      },
+    },
     send: {
       label: "Layout: open {key} on the desk",
       title: "Open on the desk: choose a place. Or drag the grip by the title to an edge of the screen, or press {keys} and an arrow.",

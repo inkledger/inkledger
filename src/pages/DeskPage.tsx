@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 import { ChevronLeft, ChevronRight, Sparkles } from "lucide-react";
-import { addPane, applySnap, deskIssues, dropIssue, edgeTarget, isIssue, maximize, park, paneId, removePane, sameTarget, setPreset, snapTargets, unpark, type DeskLayout, type DeskPane as Pane, type Edge, type SnapTarget } from "@contracts/desk";
+import { addPane, applySnap, deskIssues, dropIssue, edgeTarget, isEmptySlot, isInvalidSlot, isIssue, maximize, park, paneId, removePane, sameTarget, setPreset, snapTargets, unpark, type DeskLayout, type DeskPane as Pane, type ReadableSlot, type Edge, type SnapTarget } from "@contracts/desk";
 import { trpc } from "@/lib/trpc";
 import { useDesk } from "@/lib/desk/useDesk";
 import { useSnapDrag } from "@/lib/desk/useSnapDrag";
@@ -19,6 +19,7 @@ import { ErrorState, PageSpinner } from "@/components/app/States";
 import { Desk } from "@/components/desk/Desk";
 import { useFittedPreset } from "@/lib/desk/useFittedPreset";
 import { DeskPane } from "@/components/desk/DeskPane";
+import { InvalidPane } from "@/components/desk/InvalidPane";
 import { DeskEmpty } from "@/components/desk/DeskEmpty";
 import { AddToDesk } from "@/components/desk/AddToDesk";
 import { LayoutPicker } from "@/components/desk/LayoutPicker";
@@ -203,7 +204,11 @@ export default function DeskPage() {
       </>
     );
 
-  const phoneFocused = focused && issues.some(p => paneId(p) === focused) ? focused : (issues[0] ? paneId(issues[0]) : null);
+  // A phone's tabs: the issues, and any pane kept as not valid (so it can be seen and removed).
+  const tabs = panes.filter(p => !isEmptySlot(p));
+  const phoneFocused = focused && tabs.some(p => paneId(p) === focused) ? focused : (tabs[0] ? paneId(tabs[0]) : null);
+  // What the chat is told about: never a pane kept as not valid.
+  const chatPanes = panes.filter((p): p is ReadableSlot => !isInvalidSlot(p));
   // A phone shows one at a time: no pane to tell apart, nothing to maximize.
   const several = wide && panes.length > 1;
   // Panes move on a grid of several, none maximized; the menu offers every slot but the pane's own.
@@ -282,17 +287,21 @@ export default function DeskPage() {
               }}
             />
           </div>
-          {chatOpen && chatAllowed && <DeskChat docked panes={panes} focused={chatFocus} onClose={closeChat} />}
+          {chatOpen && chatAllowed && <DeskChat docked panes={chatPanes} focused={chatFocus} onClose={closeChat} />}
         </div>
       ) : (
         // A phone shows the issues alone: an empty slot is a place on a wide desk.
-        <PhoneDesk ids={issues.map(paneId)} keys={issues.map(p => p.key)} focused={phoneFocused} onSelect={focusPane} add={<AddToDesk desk={desk} change={change} onAdded={setFocusedId} variant="ghost" icon />}>
+        <PhoneDesk ids={tabs.map(paneId)} keys={slotNames(tabs)} focused={phoneFocused} onSelect={focusPane} add={<AddToDesk desk={desk} change={change} onAdded={setFocusedId} variant="ghost" icon />}>
           {panes.map((pane, index) =>
-            isIssue(pane) ? <DeskPane key={ids[index]} id={ids[index]} controls={controlsFor(index, pane)} hidden={ids[index] !== phoneFocused} onFocusPane={setFocusedId} /> : null
+            isIssue(pane) ? (
+              <DeskPane key={ids[index]} id={ids[index]} controls={controlsFor(index, pane)} hidden={ids[index] !== phoneFocused} onFocusPane={setFocusedId} />
+            ) : isInvalidSlot(pane) ? (
+              <InvalidPane key={ids[index]} id={ids[index]} slot={pane} hidden={ids[index] !== phoneFocused} onRemove={() => leave(ids[index], d => removePane(d, ids[index]))} onFocusPane={setFocusedId} />
+            ) : null
           )}
         </PhoneDesk>
       )}
-      {chatOpen && chatAllowed && !showGrid && panes.length > 0 && <DeskChat docked={false} panes={panes} focused={chatFocus} onClose={closeChat} />}
+      {chatOpen && chatAllowed && !showGrid && panes.length > 0 && <DeskChat docked={false} panes={chatPanes} focused={chatFocus} onClose={closeChat} />}
       <ParkedTray
         parked={desk.parked}
         onUnpark={id => {

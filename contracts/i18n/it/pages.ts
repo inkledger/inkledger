@@ -997,6 +997,18 @@ export const pages: Shape<(typeof en)["pages"]> = {
       open: "Apri qui {key}: {summary}",
       close: "Chiudi questo posto libero",
     },
+    invalid: {
+      name: "riquadro non valido",
+      title: "Questo riquadro non è valido",
+      hint: "È conservato com'era, quindi non si perde nulla, ma non viene usato. Rimuovilo per liberare il posto.",
+      remove: "Rimuovi questo riquadro",
+      reason: {
+        shape: "È salvato in una forma che questa versione non sa leggere (potrebbe venire da una versione più recente).",
+        connection: "Non indica una connessione al tracker valida.",
+        key: "Non ha la chiave di una issue.",
+        keyTooLong: "La chiave della issue è più lunga di quanto una chiave possa essere.",
+      },
+    },
     send: {
       label: "Disposizione: apri {key} sulla scrivania",
       title: "Apri sulla scrivania: scegli un posto. Oppure trascina la maniglia accanto al titolo verso un bordo dello schermo, o premi {keys} e una freccia.",

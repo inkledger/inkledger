@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { DESK_CHAT_REACH_PATH, type DeskChatReach, type DeskChatToolCall } from "@contracts/deskChat";
-import { deskIssues, paneId, type DeskSlot } from "@contracts/desk";
+import { deskIssues, paneId, type ReadableSlot } from "@contracts/desk";
 import { CODE_TOOLS, FILE_TOOLS, formatToolResult, parseToolArgs, type CodeToolName, type ToolResults } from "@contracts/codeTools";
 import { currentLocale, t } from "@/i18n";
 import { codeAllowRoot, codeFind, codeGitLog, codeGitShow, codeGrep, codeLs, codeRead, codeRoots, isNative, nativeInfo } from "@/lib/native";
@@ -61,7 +61,7 @@ export function uniqueLabels(items: readonly { label: string; projectKey: string
   return out;
 }
 
-async function fetchReach(panes: readonly DeskSlot[]): Promise<DeskChatReach> {
+async function fetchReach(panes: readonly ReadableSlot[]): Promise<DeskChatReach> {
   const res = await fetch(DESK_CHAT_REACH_PATH, {
     method: "POST",
     credentials: "include",
@@ -74,7 +74,7 @@ async function fetchReach(panes: readonly DeskSlot[]): Promise<DeskChatReach> {
 }
 
 /** What the chat can reach for the issues on the desk, and the actions that bring more in. */
-export function useCodeReach(panes: readonly DeskSlot[]): CodeReach {
+export function useCodeReach(panes: readonly ReadableSlot[]): CodeReach {
   const shown = deskIssues({ panes }).map(paneId);
   const shownKey = shown.join(",");
   const reach = useQuery({ queryKey: ["desk-chat-reach", shown], queryFn: () => fetchReach(panes), staleTime: 60_000, enabled: shown.length > 0 });

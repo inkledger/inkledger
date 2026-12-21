@@ -34,7 +34,7 @@ vi.mock("../queries/connection", async (importOriginal) => {
 vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ errorMessages: ["unexpected call"] }), { status: 500 }));
 
 /** A slot as its issue key, "_" when empty. */
-const slotKey = (slot: { key: string } | { empty: true }) => ("empty" in slot ? "_" : slot.key);
+const slotKey = (slot: { key: string } | { empty: true } | { invalid: true }) => ("empty" in slot ? "_" : "invalid" in slot ? "!" : slot.key);
 
 describe("the current desk", () => {
   type Caller = ReturnType<typeof import("../router").appRouter.createCaller>;
