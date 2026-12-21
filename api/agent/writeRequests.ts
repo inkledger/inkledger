@@ -632,7 +632,7 @@ export async function approveAgentWrite(
         const r: Record<string, unknown> = { ...(await run.transition({ ...p, ...(comment !== undefined ? { comment } : {}) })) };
         return r;
       } catch (e) {
-        const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT"].includes(e.code);
+        const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT", "TOO_MANY_REQUESTS"].includes(e.code);
         const r: Record<string, unknown> = { failed: refused ? "failed" : "unknown", error: e instanceof Error ? e.message : String(e) };
         return r;
       }

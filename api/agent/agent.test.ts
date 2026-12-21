@@ -18,6 +18,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   // The tracker writes (issueWrite.ts), on TRK-* issues only.
   if (url.includes("/issue/NOPE-")) return new Response(JSON.stringify({ errorMessages: ["Issue does not exist"] }), { status: 404 });
   if (url.includes("/issue/TRK-500/comment") && (init?.method ?? "GET").toUpperCase() === "POST") return new Response("upstream down", { status: 502 });
+  if (url.includes("/issue/TRK-429/comment") && (init?.method ?? "GET").toUpperCase() === "POST") return new Response(JSON.stringify({ errorMessages: ["Rate limit exceeded"] }), { status: 429 });
   if (url.includes("/issue/TRK-")) {
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.includes("/transitions") && method === "GET")
@@ -544,6 +545,13 @@ describe("writing on the tracker through the agent API", () => {
     expect(now?.state ?? "gone").not.toBe("open");
     await expect(fay.caller.decisions.approveAgentWrite({ id: d.id, revision: now?.revision ?? d.revision })).rejects.toMatchObject({ code: "CONFLICT" });
     expect(tries()).toBe(after);
+  });
+
+  it("a write the tracker refused for too many requests ends as failed, not unknown", async () => {
+    await issue(fay.userId, fay.conn, "TRK-429", { summary: "Busy tracker" });
+    const asked = await ask("/issue/comment", { key: "TRK-429", text: "Too many at once" });
+    const d = await open(asked.requestId);
+    expect(await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "failed" });
   });
 
   it("advance: no rule says why; a rule picks the transition, asked once with its comment, done as move then comment", async () => {
