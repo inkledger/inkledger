@@ -146,6 +146,18 @@ describe("clickup, tasks", () => {
     expect(((await bodyOf(await raw(exact.sim, `/team/${exact.sim.main.id}/task?assignees[]=${exact.sim.me.id}&page=1`))) as { tasks: unknown[] }).tasks).toEqual([]);
   });
 
+  it("a task closed between two pages of the open ones skips none of the others, and none comes twice", async () => {
+    const { b, sim, backlog } = simulated();
+    const bulk = Array.from({ length: 150 }, (_, n) => sim.add(`Bulk ${n}`, { list: backlog }));
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected another page");
+    sim.outside.status(bulk[0], "complete");
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    const read = [...first.items, ...second.items].map((i) => i.remoteId);
+    expect(bulk.filter((t) => !read.includes(t.id)).map((t) => t.name)).toEqual([]);
+    expect(new Set(read).size).toBe(read.length);
+  });
+
   it("reads only what changed since its checkpoint; date_updated_gt is exclusive, so the pass overlaps", async () => {
     const { b, sim } = simulated();
     const all = await pass(b);

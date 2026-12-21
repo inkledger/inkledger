@@ -141,7 +141,7 @@ describe("openproject: sync of assigned work packages", () => {
     expect(got.items.map((i) => i.key)).toEqual(expected);
     expect(got.pages).toBe(Math.ceil(expected.length / 7));
     // Asked for pages of 100, answered 7 at a time: the answer's own size is what counts.
-    const offsets = sim.state.calls.filter((c) => c.startsWith("GET /api/v3/work_packages?")).map((c) => /offset=(\d+)/.exec(c)![1]);
+    const offsets = sim.state.calls.filter((c) => c.startsWith("GET /api/v3/work_packages?") && c.includes("pageSize=100")).map((c) => /offset=(\d+)/.exec(c)![1]);
     expect(offsets).toEqual(["1", "2", "3", "4"]);
   });
 
@@ -675,5 +675,18 @@ describe("openproject, paging", () => {
     const second = await b.listChanged(meta(), { since: null, page: first.next });
     const read = new Set([...first.items, ...second.items].map((i) => i.remoteId));
     expect(bulk.slice(1).every((w) => read.has(String(w.id)))).toBe(true);
+  });
+
+  it("none is skipped when others were added meanwhile, the total the same", async () => {
+    const { sim, bound: b } = simulated();
+    const bulk = Array.from({ length: 150 }, (_, n) => sim.add("web", `Bulk ${n}`));
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected two pages");
+    sim.outside.remove(bulk[0].id);
+    sim.add("web", "Come meanwhile");
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    const read = [...first.items, ...second.items].map((i) => i.remoteId);
+    expect(bulk.slice(1).filter((w) => !read.includes(String(w.id))).map((w) => w.id)).toEqual([]);
+    expect(new Set(read).size).toBe(read.length);
   });
 });

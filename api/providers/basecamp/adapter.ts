@@ -152,8 +152,8 @@ type X = CallContext<"basecamp", BasecampOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-/** The first read goes through the user's assignments; the later ones through the account's recordings, newest change first. */
-type IssuePage = { phase: "assigned"; at: number; offset: number } | { phase: "feed"; at: number; i: number; next: string | null };
+/** The first read goes through the user's assignments, by id (one completed meanwhile shifts none of the others); the later ones through the account's recordings, newest change first. */
+type IssuePage = { phase: "assigned"; at: number; after: number } | { phase: "feed"; at: number; i: number; next: string | null };
 type EntriesAt = { next: string | null; from: string; to: string; at: number };
 
 /** Overlap read again at each pass: a change may land after the clock that stamps it. */
@@ -612,18 +612,18 @@ export const basecampProvider: TrackerProvider<"basecamp", BasecampOptions> = {
     const s = shapeOf(x);
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     // The pass starts now: its checkpoint (on the last page) is this moment, less the overlap.
-    const pass = decodePageToken<IssuePage>(x.conn, "issues", V, q.since, q.page) ?? (since === null ? { phase: "assigned" as const, at: Date.now(), offset: 0 } : { phase: "feed" as const, at: Date.now(), i: 0, next: null });
+    const pass = decodePageToken<IssuePage>(x.conn, "issues", V, q.since, q.page) ?? (since === null ? { phase: "assigned" as const, at: Date.now(), after: 0 } : { phase: "feed" as const, at: Date.now(), i: 0, next: null });
     const done = (items: RemoteIssue[], gone: { remoteId: string; reason: "deleted" }[]) => ({ last: true as const, items, gone, checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: pass.at - OVERLAP_MS } satisfies Since) });
 
     if (pass.phase === "assigned") {
       // A first read: what is assigned to the user and open (the assignments list has no change time, no completed ones), each read in full.
       const a = await bcOk<BcAssignments>(c, "/my/assignments.json");
       const all = [...new Map([...(a.priorities ?? []), ...(a.non_priorities ?? [])].filter((x2) => isIssueType(x2.type)).map((x2) => [x2.id, x2])).values()].sort((p, r) => p.id - r.id);
-      const slice = all.slice(pass.offset, pass.offset + PER_PAGE);
+      const left = all.filter((as) => as.id > (pass.after ?? 0));
+      const slice = left.slice(0, PER_PAGE);
       const found = await mapInPool(slice, FAN_OUT, (as) => locate(c, { bucket: String(as.bucket.id), id: String(as.id) }, as.type));
       const items = found.flatMap((r) => (r && mine(s, r) ? [toRemoteIssue(s, r)] : []));
-      const offset = pass.offset + PER_PAGE;
-      return offset < all.length ? { last: false, items, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { ...pass, offset } satisfies IssuePage) } : done(items, []);
+      return left.length > slice.length ? { last: false, items, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { ...pass, after: slice[slice.length - 1].id } satisfies IssuePage) } : done(items, []);
     }
 
     // A later read: recordings changed since the checkpoint, newest first, until one older than it.

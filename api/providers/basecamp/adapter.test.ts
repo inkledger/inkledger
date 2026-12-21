@@ -104,6 +104,17 @@ describe("basecamp, to-dos and cards", () => {
     expect(most).toBeLessThanOrEqual(4);
   });
 
+  it("a to-do completed between two pages of the first read skips none of the others", async () => {
+    const { b, sim, web } = simulated();
+    for (let n = 0; n < 20; n++) sim.add(`Bulk ${n}`, { project: web });
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected another page");
+    sim.outside.complete(sim.recs[0]);
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    const read = new Set([...first.items, ...second.items].map((i) => i.title));
+    expect(Array.from({ length: 20 }, (_, n) => `Bulk ${n}`).filter((t) => !read.has(t))).toEqual([]);
+  });
+
   it("the assignments list has no completed to-do and no one else's: a completed one comes with the next pass", async () => {
     const { b, sim } = simulated();
     const done = sim.add("Already done", { project: sim.projects.values().next().value! });

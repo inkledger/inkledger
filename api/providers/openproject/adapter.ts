@@ -138,7 +138,7 @@ type X = CallContext<"openproject", OpenProjectOptions>;
 const V = 1;
 type Since = { at: number };
 /** Where a pass is: the page (counted from 1) of the next read, and when the pass began. */
-type PassAt = { page: number; at: number; total?: number; last?: number };
+type PassAt = { page: number; at: number; last?: number };
 
 /** Overlap read again at each pass: the server's clock is not ours, and `updatedAt` may land late. */
 const OVERLAP_MS = 5 * 60_000;
@@ -341,14 +341,25 @@ function entryBody(w: WorklogInput, extra: { workPackage?: string; lockVersion?:
 
 /**
  * A page of a pass in id order, past the last id read. Rows that left the
- * list since the last page shift the later ones back: when the total went
- * down, the previous page is read again so the row at its edge isn't skipped.
+ * list since the last page shift the later ones back (the total says nothing:
+ * others may have come). The row now before this page tells: past the last id
+ * read, the pages before are read again, back to it.
  */
 async function pageAfter<T extends { id: number }>(creds: OpenProjectCreds, path: string, here: PassAt) {
   const p = (await pageOf<T>(creds, path, here.page, PER_PAGE))!;
-  const before = here.total !== undefined && p.total < here.total && here.page > 1 ? ((await pageOf<T>(creds, path, here.page - 1, PER_PAGE))?.elements ?? []) : [];
-  const elements = [...before, ...p.elements].filter((e) => here.last === undefined || e.id > here.last);
-  const next: PassAt = { page: here.page + 1, at: here.at, total: p.total, last: Math.max(here.last ?? 0, ...p.elements.map((e) => e.id)) };
+  const last = here.last;
+  const before: T[] = [];
+  if (last !== undefined && here.page > 1) {
+    const edge = (await pageOf<T>(creds, path, (here.page - 1) * p.pageSize, 1))?.elements[0];
+    // No row there: the list ends before this page.
+    for (let page = here.page - 1, first = edge ? edge.id : Infinity; page > 0 && first > last; page--) {
+      const rows = (await pageOf<T>(creds, path, page, PER_PAGE))?.elements ?? [];
+      before.unshift(...rows);
+      first = rows[0]?.id ?? Infinity;
+    }
+  }
+  const elements = [...before, ...p.elements].filter((e) => last === undefined || e.id > last);
+  const next: PassAt = { page: here.page + 1, at: here.at, last: Math.max(here.last ?? 0, ...p.elements.map((e) => e.id)) };
   return { p, elements, next };
 }
 
