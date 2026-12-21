@@ -3,7 +3,6 @@
 // with its questions' state, answer, who gave it and when, optionally only the answers given after a
 // moment (or after the caller's own latest plan on the issue). Visibility is the plans' own
 // (api/work/access.ts): someone who can't see a plan gets nothing of it. Read only.
-import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { issueWork, type IssueWork } from "@db/schema";
@@ -11,9 +10,9 @@ import { t } from "@contracts/i18n";
 import { questionState, type WorkAnswerPlan, type WorkAnswersView, type WorkStatus } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
-import type { Anchor } from "./anchor";
+import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
-import { visibleRow } from "./store";
+import { notFound, visibleRow } from "./store";
 import { hasResolution, questionsOf, viewContext } from "./view";
 import { answeredViaChat, chatAnswerLinks } from "../chat/workForward";
 
@@ -33,10 +32,6 @@ export const answersInput = z
   })
   .refine((i) => i.issueKey !== undefined || i.planId !== undefined, { error: () => t("server.work.answersTarget") });
 export type AnswersInput = z.infer<typeof answersInput>;
-
-const anchorIs = (a: Anchor) => and(eq(issueWork.trackerType, a.trackerType), eq(issueWork.trackerBase, a.trackerBase), eq(issueWork.remoteId, a.remoteId));
-const sameAnchor = (r: Pick<IssueWork, "trackerType" | "trackerBase" | "remoteId">, a: Anchor) => r.trackerType === a.trackerType && r.trackerBase === a.trackerBase && r.remoteId === a.remoteId;
-const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
 
 /** When the caller's latest plan on the issue was created (null: they have none there). */
 async function myLastPlanAt(userId: number, anchor: Anchor): Promise<number | null> {

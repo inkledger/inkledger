@@ -7,7 +7,7 @@ import { TRPCError } from "@trpc/server";
 import { t } from "@contracts/i18n";
 import { isUnanswered, WORK_QUESTIONS_MAX, type WorkQuestion } from "@contracts/work";
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const idOrNull = (v: unknown): v is number | null => v === null || (typeof v === "number" && Number.isInteger(v));
 const msOrNull = (v: unknown): v is number | null => v === null || typeof v === "number";
 

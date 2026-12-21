@@ -30,7 +30,7 @@ import {
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { xactLock } from "../queries/locks";
 import { baseFolder, repoIdentity } from "@contracts/repo";
-import type { Anchor } from "./anchor";
+import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./view";
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
@@ -105,7 +105,7 @@ const restoredStatus = (row: Pick<IssueWork, "implemented">): WorkStatus => (row
 // ---------------------------------------------------------------------------
 // Reads.
 
-const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
+export const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
 const notAuthor = () => new TRPCError({ code: "FORBIDDEN", message: t("server.work.notAuthor") });
 const badRevision = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badRevision") });
 const questionGone = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.questionNotFound") });
@@ -137,8 +137,6 @@ async function assertNoResolution(tx: Tx, row: IssueWork): Promise<void> {
   if (row.kind === "plan" && (await resolutionOf(tx, row.id))) throw hasResolutionError();
 }
 
-const anchorIs = (a: Anchor): SQL => and(eq(issueWork.trackerType, a.trackerType), eq(issueWork.trackerBase, a.trackerBase), eq(issueWork.remoteId, a.remoteId)) as SQL;
-const sameAnchor = (r: Pick<IssueWork, "trackerType" | "trackerBase" | "remoteId">, a: Anchor) => r.trackerType === a.trackerType && r.trackerBase === a.trackerBase && r.remoteId === a.remoteId;
 const anchorOfRow = (r: IssueWork): WorkAnchor => ({ trackerType: r.trackerType, trackerBase: r.trackerBase, remoteId: r.remoteId, issueKey: r.issueKey });
 
 /** A row `userId` may see, else NOT_FOUND. */
