@@ -6,7 +6,7 @@ Moving a running inkledger server to a new Linux machine on the company network,
 
 1. Move the running version (0.3.0) as it is, a single process (`INKLEDGER_ROLE=all`, `deploy/staging.yml`), to the new machine.
 2. Tag 0.3.1: it deploys from the new machine's runner, still single.
-3. Switch to the cluster: remove the single stack's app (`docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner`: the database and volumes stay), start `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, run `node scripts/docker-update.mjs --cluster` from the deploy runner's checkout (nginx reads its configuration from the checkout compose ran from: keep to that one), then set `vars.INKLEDGER_CLUSTER` = `1` ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)).
+3. Switch to the cluster: remove the single stack's app (`docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner`: the database and volumes stay), start `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, run `node scripts/docker-update.mjs --cluster` from the deploy runner's checkout (nginx reads its configuration from the checkout compose ran from: keep to that one), then add `INKLEDGER_CLUSTER=1` to the runner's `.env` and restart the runner ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)).
 4. Turn the canary on only with prod on 0.3.1 or later ([upgrade: the canary](runbook-upgrade.md#the-canary)).
 
 ## 1. The new machine
@@ -14,7 +14,7 @@ Moving a running inkledger server to a new Linux machine on the company network,
 1. Docker with the compose plugin; a clone of the repository.
 2. The env files, copied by hand over a secure channel (never through the repository): `.env.inkledger` and, if the AI runner is used, `.env.ai-runner`. The same `SESSION_SECRET` and `CREDENTIALS_KEY`: with others, every sealed secret (tracker credentials, mailbox sign-ins, webhook secrets) stops opening.
 3. Update in `.env.inkledger`: `PUBLIC_URL=https://<new name>`, and `ALLOWED_HOSTS` with the new name, `localhost,127.0.0.1` and `inkledger-worker`. Drop `TLS_DIR` once nginx serves HTTPS.
-4. The repository variables `vars.INKLEDGER_SERVER_NAME=<company name>` (nginx answers that name only) and `vars.INKLEDGER_BIND_IP=<the address it resolves to on this host>` (`getent hosts <company name>`), so 80, 443 and 8443 are open there only; if 80, 443 or 8443 are taken on the host, or the certificate is not in `/etc/inkledger/tls`, also `vars.INKLEDGER_HTTP_PORT`, `vars.INKLEDGER_HTTPS_PORT`, `vars.INKLEDGER_CANARY_PORT` and `vars.INKLEDGER_CERT_DIR`; for runs by hand, the same in `deploy/.env` (ignored by git) ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)).
+4. In the runner's `.env` (`actions-runner/.env` on the deploy host, read when the runner starts: restart it after a change): `INKLEDGER_SERVER_NAME=<company name>` (nginx answers that name only) and `INKLEDGER_BIND_IP=<the address it resolves to on this host>` (`getent hosts <company name>`), so 80, 443 and 8443 are open there only; if 80, 443 or 8443 are taken on the host, or the certificate is not in `/etc/inkledger/tls`, also `INKLEDGER_HTTP_PORT`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_PORT` and `INKLEDGER_CERT_DIR` (not repository variables: the repository is public and a job's env is printed in its log); for runs by hand, the same in `deploy/.env` (ignored by git) ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)).
 5. The company's certificate in `/etc/inkledger/tls`: `server.crt` (with its intermediates, readable by everyone: the worker watches its end) and `server.key` (readable by root only).
 6. Tailscale is optional.
 
@@ -57,7 +57,7 @@ Browsers on company machines usually trust the company's CA already. Where it is
 ## 6. CI
 
 1. A self-hosted runner on the new machine, registered for the repository with the label `inkledger` (`[self-hosted, inkledger]`); the old one removed.
-2. `vars.INKLEDGER_ENV_FILE`: the absolute path of `.env.inkledger` on the new machine. `vars.INKLEDGER_CLUSTER`: unset while single, `1` from step 3 of the go-live.
+2. In the runner's `.env`: `INKLEDGER_ENV_FILE`, the absolute path of `.env.inkledger` on the new machine; `INKLEDGER_CLUSTER` unset while single, `1` from step 3 of the go-live. Restart the runner after each change.
 
 ## 7. Check and retire
 

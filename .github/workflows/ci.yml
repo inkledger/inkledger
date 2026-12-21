@@ -491,33 +491,23 @@ jobs:
       group: inkledger-production
       cancel-in-progress: false
     timeout-minutes: 20
+    # This host's settings live in the runner's own .env (actions-runner/.env, read at the runner's
+    # start), not in repository variables: the repository is public and a job's env is printed in its
+    # log. There: INKLEDGER_ENV_FILE; for the cluster INKLEDGER_CLUSTER=1, INKLEDGER_SERVER_NAME,
+    # INKLEDGER_BIND_IP and, where the defaults don't fit, the ports, INKLEDGER_CERT_DIR, WEB_REPLICAS.
+    # A key set here would override the runner's value, even when empty: keep them out of this block.
     env:
-      INKLEDGER_ENV_FILE: ${{ vars.INKLEDGER_ENV_FILE }}
       INKLEDGER_RELEASE_IMAGE: ghcr.io/${{ github.repository }}@${{ needs.image.outputs.digest }}
       # Used only where the AI runner is set up (its env file exists on the host).
       INKLEDGER_RELEASE_RUNNER_IMAGE: ghcr.io/${{ github.repository }}-ai-runner@${{ needs.image.outputs.runner-digest }}
       GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
-      # The cluster behind nginx (deploy/cluster.yml, blue/green) when the variable is 1; else the single stack.
-      INKLEDGER_CLUSTER: ${{ vars.INKLEDGER_CLUSTER }}
-      INKLEDGER_COMPOSE_FILE: ${{ vars.INKLEDGER_CLUSTER == '1' && 'deploy/cluster.yml' || '' }}
-      # The company name nginx answers to and the address it listens on: repository variables, never
-      # in the code (actions/checkout cleans untracked files, so not deploy/.env here).
-      INKLEDGER_SERVER_NAME: ${{ vars.INKLEDGER_SERVER_NAME }}
-      INKLEDGER_BIND_IP: ${{ vars.INKLEDGER_BIND_IP }}
-      # The cluster's ports, certificate folder and replicas where the host differs from the defaults
-      # (80/443/8443 taken by another server, say). Unset or empty: compose's defaults.
-      INKLEDGER_HTTP_PORT: ${{ vars.INKLEDGER_HTTP_PORT }}
-      INKLEDGER_HTTPS_PORT: ${{ vars.INKLEDGER_HTTPS_PORT }}
-      INKLEDGER_CANARY_PORT: ${{ vars.INKLEDGER_CANARY_PORT }}
-      INKLEDGER_CERT_DIR: ${{ vars.INKLEDGER_CERT_DIR }}
-      WEB_REPLICAS: ${{ vars.WEB_REPLICAS }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Check deployment configuration
         # An empty digest would still leave "ghcr.io/…@": the image must be named by its digest.
-        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_RELEASE_RUNNER_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_CLUSTER" in ""|0|1) true ;; *) false ;; esac && { [ "$INKLEDGER_CLUSTER" != 1 ] || { test -f "$INKLEDGER_COMPOSE_FILE" && test -n "$INKLEDGER_SERVER_NAME"; }; }
+        run: test -n "$INKLEDGER_ENV_FILE" && test -f "$INKLEDGER_ENV_FILE" && case "$INKLEDGER_RELEASE_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_RELEASE_RUNNER_IMAGE" in *@sha256:?*) true ;; *) false ;; esac && case "$INKLEDGER_CLUSTER" in ""|0|1) true ;; *) false ;; esac && { [ "$INKLEDGER_CLUSTER" != 1 ] || { test -f "${INKLEDGER_COMPOSE_FILE:-deploy/cluster.yml}" && test -n "$INKLEDGER_SERVER_NAME"; }; }
       - name: Log in to GHCR while the package is private
         id: ghcr
         if: ${{ env.GHCR_READ_TOKEN != '' }}
@@ -533,7 +523,7 @@ jobs:
         # The cluster's containers have no fixed names (replicas): its logs by compose service.
         run: |
           if [ "$INKLEDGER_CLUSTER" = 1 ]; then
-            docker compose -p inkledger -f "$INKLEDGER_COMPOSE_FILE" --profile blue --profile green --profile canary --profile ai logs --tail 100 inkledger-worker inkledger-web-blue inkledger-web-green nginx ai-runner || true
+            docker compose -p inkledger -f "${INKLEDGER_COMPOSE_FILE:-deploy/cluster.yml}" --profile blue --profile green --profile canary --profile ai logs --tail 100 inkledger-worker inkledger-web-blue inkledger-web-green nginx ai-runner || true
           else
             docker logs --tail 100 inkledger; docker logs --tail 100 inkledger-ai-runner 2>/dev/null || true
           fi

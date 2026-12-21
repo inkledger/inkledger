@@ -11,7 +11,7 @@ It targets the stack in `deploy/staging.yml` (compose project `inkledger`, conta
 | `INKLEDGER_ENV_FILE` | `.env.inkledger` in the checkout | The stack's environment file; the script refuses to run without it |
 | `INKLEDGER_BACKUP_DIR` | `~/Backups/inkledger` | Where the pre-update dump is written (folder mode 0700, file mode 0600) |
 | `INKLEDGER_RELEASE_IMAGE` | unset | A published image to pull and run instead of building the current checkout |
-| `INKLEDGER_CLUSTER` | unset | `1`: the cluster modes, as `--cluster` (the CI deploy job sets it from `vars.INKLEDGER_CLUSTER`); unset, empty or `0`: the single stack; any other value stops the script |
+| `INKLEDGER_CLUSTER` | unset | `1`: the cluster modes, as `--cluster` (the CI deploy job reads it from the runner's `.env`); unset, empty or `0`: the single stack; any other value stops the script |
 | `INKLEDGER_COMPOSE_FILE` | `deploy/staging.yml` (cluster: `deploy/cluster.yml`) | The compose file, relative to the checkout or absolute |
 | `INKLEDGER_PROJECT` | `inkledger` | The compose project (a cluster restore wants it set, or `--yes`) |
 | `WEB_REPLICAS`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_ENV_FILE` | `2`, `443`, `../.env.canary` | The cluster's, read like compose reads them: the shell's, else `deploy/.env` beside the compose file |
