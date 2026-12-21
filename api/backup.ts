@@ -40,10 +40,14 @@ export function backupDir(): string {
   return process.env.BACKUP_DIR ?? (env.isProduction ? "/backups" : path.join(process.cwd(), "data/backups"));
 }
 
-/** "inkledger-20261016-020000.dump" (local time: matches what the user sees). */
+/**
+ * "inkledger-20261016-000000.dump", in UTC: names sort in time order (pruning, the newest
+ * for drills, off-site thinning), which local time breaks in the hour the clocks go back.
+ * Settings shows each backup's time in the user's own zone.
+ */
 export function backupName(at: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `inkledger-${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}.dump`;
+  return `inkledger-${at.getUTCFullYear()}${p(at.getUTCMonth() + 1)}${p(at.getUTCDate())}-${p(at.getUTCHours())}${p(at.getUTCMinutes())}${p(at.getUTCSeconds())}.dump`;
 }
 
 /** Next scheduled run strictly after `now`, or null when off. */

@@ -91,13 +91,21 @@ describe("backup schedule", () => {
     expect(nextRun({ ...base, schedule: "weekly", time: "09:00", weekday: 7 }, now)).toEqual(at(2026, 10, 18, 9));
   });
 
-  it("names files by local time and keeps the newest N", async () => {
+  it("names files by UTC time and keeps the newest N", async () => {
     const { backupName, toPrune } = await import("./backup");
-    expect(backupName(at(2026, 1, 2, 3, 4))).toBe("inkledger-20260102-030400.dump");
+    expect(backupName(new Date(Date.UTC(2026, 0, 2, 3, 4)))).toBe("inkledger-20260102-030400.dump");
     const files = ["inkledger-20260101-020000.dump", "inkledger-20260103-020000.dump", "inkledger-20260102-020000.dump", "notes.txt"];
     expect(toPrune(files, 2)).toEqual(["inkledger-20260101-020000.dump"]);
     expect(toPrune(files, 5)).toEqual([]);
     expect(toPrune(files, 2, "inkledger-20260101-020000.dump")).toEqual([]);
+  });
+
+  it("a backup taken in the hour the clocks go back sorts after the one before it", async () => {
+    const { backupName } = await import("./backup");
+    // Europe/Rome, 25 Oct 2026: 02:50 summer time, then 02:10 winter time twenty minutes later.
+    const earlier = backupName(new Date("2026-10-25T00:50:00Z"));
+    const later = backupName(new Date("2026-10-25T01:10:00Z"));
+    expect([later, earlier].sort()).toEqual([earlier, later]);
   });
 });
 
