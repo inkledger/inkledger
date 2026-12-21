@@ -12,6 +12,7 @@ import fs from "node:fs";
 import { Transform, type TransformCallback, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { t } from "@contracts/i18n";
+import { privateFile } from "./lib/runTool";
 
 const MAGIC = Buffer.from("IKLB", "ascii");
 const VERSION = 1;
@@ -186,7 +187,7 @@ function digestTap(): { tap: Transform; digest: () => Digest } {
 export async function encryptFile(src: string, dst: string, master: Buffer | undefined = currentBackupKey()): Promise<Digest> {
   const cipher = encryptStream(master);
   const { tap, digest } = digestTap();
-  fs.closeSync(fs.openSync(dst, "w", 0o600));
+  privateFile(dst);
   await pipeline(fs.createReadStream(src), cipher, tap, fs.createWriteStream(dst, { mode: 0o600 }));
   return digest();
 }
@@ -198,7 +199,7 @@ export async function encryptFile(src: string, dst: string, master: Buffer | und
 export async function decryptToFile(src: Readable, dst: string, keys: Buffer[] = backupKeys()): Promise<void> {
   const tmp = `${dst}.partial`;
   try {
-    fs.closeSync(fs.openSync(tmp, "w", 0o600));
+    privateFile(tmp);
     await pipeline(src, decryptStream(keys), fs.createWriteStream(tmp, { mode: 0o600 }));
     fs.renameSync(tmp, dst);
   } catch (e) {

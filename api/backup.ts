@@ -13,6 +13,7 @@ import { enterMaintenance, leaveMaintenance } from "./lib/maintenance";
 import { lastAuditHash, recordRestoreFile, recordSystem } from "./lib/audit";
 import { t } from "@contracts/i18n";
 import { backupFailed, backupSucceeded } from "./ops/alerts";
+import { privateFile, runTool } from "./lib/runTool";
 
 /**
  * Database backups (pg_dump, custom format) into a folder outside the
@@ -149,16 +150,6 @@ export function pgTarget(): { url: string; env: NodeJS.ProcessEnv } {
   }
 }
 
-function run(bin: string, args: string[], childEnv: NodeJS.ProcessEnv = process.env): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env: childEnv });
-    let err = "";
-    p.stderr.on("data", (d) => (err += String(d)));
-    p.on("error", reject);
-    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || t("server.backup.exitedWith", { bin, code: code ?? "?" })))));
-  });
-}
-
 /**
  * The database emptied, then the dump, in one transaction: the database is the backup's.
  * (pg_restore --clean drops only what the backup holds: a table added since, with a key
@@ -264,9 +255,8 @@ export function runBackup(): Promise<string> {
       const target = pgTarget();
       // Readable by this server's user only, from the first byte: a dump holds password hashes
       // and sealed credentials (pg_dump writes into the file made here, keeping its mode).
-      fs.closeSync(fs.openSync(tmp, "w", 0o600));
-      fs.chmodSync(tmp, 0o600);
-      await run(process.env.PG_DUMP_BIN ?? "pg_dump", ["--format=custom", `--file=${tmp}`, target.url], target.env);
+      privateFile(tmp);
+      await runTool(process.env.PG_DUMP_BIN ?? "pg_dump", ["--format=custom", `--file=${tmp}`, target.url], { env: target.env });
       fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, path.join(dir, name));
     } catch (e) {

@@ -3,7 +3,6 @@
 // S3-compatible bucket, encrypted here with BACKUP_KEY first, or to a restic
 // repository (restic encrypts with RESTIC_PASSWORD). Opt-in: nothing leaves the
 // server until an admin picks a kind. Old copies are thinned daily/weekly/monthly.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -16,6 +15,7 @@ import { currentBackupKey, backupKeySet, decryptToFile, encryptFile, BackupKeyEr
 import { s3Client, type S3Client, type S3Transport } from "./backupS3";
 import { raiseAlert, resolveAlert } from "./ops/alerts";
 import { t } from "@contracts/i18n";
+import { privateFile, runTool } from "./lib/runTool";
 
 export const OFFSITE_KINDS = ["none", "s3", "restic"] as const;
 export const LOCK_MODES = ["GOVERNANCE", "COMPLIANCE"] as const;
@@ -178,26 +178,6 @@ export function dataRoot(): string {
   return process.env.DATA_DIR || path.dirname(env.instanceKeyPath);
 }
 
-function run(bin: string, args: string[], opts: { cwd?: string; stdout?: string; okCodes?: number[] } = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const out = opts.stdout ? fs.openSync(opts.stdout, "w", 0o600) : null;
-    const p = spawn(bin, args, { stdio: ["ignore", out ?? "pipe", "pipe"], env: process.env, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
-    let text = "";
-    let err = "";
-    p.stdout?.on("data", (d) => (text += String(d)));
-    p.stderr?.on("data", (d) => (err += String(d)));
-    p.on("error", (e) => {
-      if (out !== null) fs.closeSync(out);
-      reject(e);
-    });
-    p.on("close", (code) => {
-      if (out !== null) fs.closeSync(out);
-      if (code !== null && (opts.okCodes ?? [0]).includes(code)) resolve(text);
-      else reject(new Error((err.trim() || `${path.basename(bin)} exited with ${code ?? "?"}`).slice(0, 500)));
-    });
-  });
-}
-
 /** The data folder as a .tar.gz at `file` (the backups folder left out when it lies inside); null when there is none. */
 export async function archiveData(file: string): Promise<string | null> {
   const root = dataRoot();
@@ -205,10 +185,10 @@ export async function archiveData(file: string): Promise<string | null> {
   const args = ["-czf", file, "-C", root];
   const rel = path.relative(root, backupDir());
   if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) args.push(`--exclude=./${rel}`, `--exclude=${rel}`);
-  fs.closeSync(fs.openSync(file, "w", 0o600));
+  privateFile(file);
   // GNU tar exits 1 when a file changed while it was read (the audit file copy is appended to
   // as the server runs): the archive is whole all the same, only that file is as it was then.
-  await run(process.env.TAR_BIN ?? "tar", [...args, "."], { okCodes: [0, 1] });
+  await runTool(process.env.TAR_BIN ?? "tar", [...args, "."], { okCodes: [0, 1] });
   fs.chmodSync(file, 0o600);
   return file;
 }
@@ -286,9 +266,9 @@ async function uploadRestic(s: Stored, name: string, dump: string, archive: () =
     };
     put(dump, name);
     if (data) put(data, dataArchiveName(name));
-    await run(resticBin(), ["backup", "--host", RESTIC_HOST, "--tag", "inkledger", "--tag", stemOf(name), stage]);
+    await runTool(resticBin(), ["backup", "--host", RESTIC_HOST, "--tag", "inkledger", "--tag", stemOf(name), stage]);
     const bytes = fs.statSync(dump).size + (data ? fs.statSync(data).size : 0);
-    await run(resticBin(), [
+    await runTool(resticBin(), [
       "forget",
       "--host",
       RESTIC_HOST,
@@ -315,7 +295,7 @@ async function uploadRestic(s: Stored, name: string, dump: string, archive: () =
 type Snapshot = { id: string; time: string; tags?: string[]; paths?: string[] };
 
 async function resticSnapshots(): Promise<Snapshot[]> {
-  const out = await run(resticBin(), ["snapshots", "--json", "--host", RESTIC_HOST, "--tag", "inkledger"]);
+  const out = await runTool(resticBin(), ["snapshots", "--json", "--host", RESTIC_HOST, "--tag", "inkledger"]);
   const parsed: unknown = JSON.parse(out || "[]");
   return Array.isArray(parsed) ? (parsed as Snapshot[]).filter((s) => typeof s?.id === "string") : [];
 }
@@ -425,7 +405,7 @@ export async function fetchOffsite(name: string): Promise<{ name: string; data: 
     const pull = async (file: string, to: string) => {
       const tmp = `${to}.partial`;
       try {
-        await run(resticBin(), ["dump", snap.id, `${from}/${file}`], { stdout: tmp });
+        await runTool(resticBin(), ["dump", snap.id, `${from}/${file}`], { stdout: tmp });
         fs.renameSync(tmp, to);
       } finally {
         fs.rmSync(tmp, { force: true });
