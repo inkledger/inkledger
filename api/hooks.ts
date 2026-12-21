@@ -43,16 +43,17 @@ export const pendingHookReads = (): Promise<void>[] => [...running];
 /** One read of the connection as it is now; Jira through its own pass (the generic one would blank Jira's fields). */
 async function readNow(connectionId: number): Promise<void> {
   const db = getDb();
-  const [conn] = await db
-    .select()
+  const [row] = await db
+    .select({ conn: connections, user: users })
     .from(connections)
-    .where(and(eq(connections.id, connectionId), isNull(connections.archivedAt)))
+    .innerJoin(users, eq(users.id, connections.userId))
+    .where(and(eq(connections.id, connectionId), isNull(connections.archivedAt), isNull(users.disabledAt)))
     .limit(1);
-  if (!conn) return;
+  if (!row) return;
+  const { conn, user } = row;
   const opts = { full: false, background: true };
   if (conn.type === "jira") {
-    const [user] = await db.select().from(users).where(eq(users.id, conn.userId)).limit(1);
-    if (user) await withStream(conn, "issues", opts, (cp) => runSync(user, conn, false, cp));
+    await withStream(conn, "issues", opts, (cp) => runSync(user, conn, false, cp));
     return;
   }
   await syncConnectionIssues(conn, opts);
@@ -80,11 +81,14 @@ export type HookOutcome = { status: 202 | 200 | 400 | 401 | 404; reason: string 
 /** Checks one delivery and, when it is good, asks the connection to read again. */
 export async function takeDelivery(connectionId: number, token: string, req: WebhookRequest, now = Date.now()): Promise<HookOutcome> {
   const db = getDb();
+  // An account turned off reads nothing (as the scheduler): its connections are off too.
   const [conn] = await db
-    .select()
+    .select({ connection: connections })
     .from(connections)
-    .where(and(eq(connections.id, connectionId), isNull(connections.archivedAt)))
-    .limit(1);
+    .innerJoin(users, eq(users.id, connections.userId))
+    .where(and(eq(connections.id, connectionId), isNull(connections.archivedAt), isNull(users.disabledAt)))
+    .limit(1)
+    .then((rows) => rows.map((r) => r.connection));
   // Unknown, archived or off: the same answer, nothing told.
   if (!conn?.webhookSecret) return { status: 404, reason: "off" };
   // Sealed under a key this server no longer has: off too (never a server error to the sender).

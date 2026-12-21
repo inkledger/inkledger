@@ -239,4 +239,23 @@ describe("webhooks", () => {
     const { purgeWebhookDeliveries } = await import("./hooks");
     expect(await purgeWebhookDeliveries(Date.now() + 3 * 86_400_000)).toBeGreaterThan(0);
   });
+
+  it("an account turned off takes no deliveries: its connections are not read", async () => {
+    const [u2] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('h-off', 'Off', 1) RETURNING id");
+    const [{ id: conn }] = await q<{ id: number }>("INSERT INTO connections (user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES (?, 'github', 'https://api.github.com', '2', '{}', 'x', 1) RETURNING id", u2.id);
+    const { appRouter } = await import("./router");
+    const { getDb } = await import("./queries/connection");
+    const { users } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [user] = await getDb().select().from(users).where(eq(users.id, u2.id));
+    const own = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+    await own.connections.setWebhook({ id: conn, on: true });
+    const hook = await own.connections.webhook({ id: conn });
+    if (!hook.on) throw new Error("not on");
+    const token = hook.path.split("/")[4];
+    await q("UPDATE users SET disabled_at = 1 WHERE id = ?", u2.id);
+    const { takeDelivery } = await import("./hooks");
+    const body = JSON.stringify({ action: "edited" });
+    expect(await takeDelivery(conn, token, { headers: { "x-github-delivery": "off-1", "x-hub-signature-256": sign(hook.secret, body) }, body })).toEqual({ status: 404, reason: "off" });
+  });
 });
