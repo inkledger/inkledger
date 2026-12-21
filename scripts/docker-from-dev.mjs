@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pgRestoreArgs, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const COMPOSE = ["compose", "-p", "inkledger", "-f", join(ROOT, "deploy/staging.yml")];
@@ -46,11 +47,6 @@ function run(cmd, argv, opts = {}) {
   if (r.status !== 0) throw new Error(`docker-from-dev: ${cmd} ${argv.slice(0, 2).join(" ")} failed (${r.status ?? r.signal})`);
   if (opts.out && statSync(opts.out).size === 0) throw new Error(`docker-from-dev: ${opts.out} is empty`);
 }
-const stamp = () => {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-};
 const psql = (sql) => ["exec", DB, "psql", "-v", "ON_ERROR_STOP=1", "-U", "inkledger", "-d", "postgres", "-c", sql];
 
 const t = stamp();
@@ -59,19 +55,12 @@ const before = join(BACKUPS, `inkledger-${t}.dump`);
 const fromDev = join(BACKUPS, `dev-${devDb}-${t}.dump`);
 
 function replaceDatabase(dump) {
-  run("docker", psql("DROP DATABASE IF EXISTS inkledger WITH (FORCE)"));
-  run("docker", psql("CREATE DATABASE inkledger OWNER inkledger"));
-  run("docker", ["exec", "-i", DB, "pg_restore", "-U", "inkledger", "-d", "inkledger", "--no-owner", "--no-acl", "--exit-on-error"], { in: dump });
+  recreateDatabase(run, psql);
+  console.log(`$ docker ${pgRestoreArgs(DB, { noAcl: true }).join(" ")} < ${dump}`);
+  if (!dry) restoreDump(dump, DB, { noAcl: true, tag: "docker-from-dev" });
 }
 
-async function waitHealthy() {
-  const t0 = Date.now();
-  while (Date.now() - t0 < 120_000) {
-    if (await fetch(HEALTH).then((r) => r.ok, () => false)) return true;
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  return false;
-}
+const waitHealthy = async () => (await waitHttpHealthy(HEALTH, 120_000)) !== null;
 
 // 1. Both dumps first: nothing changes until each exists.
 run("docker", ["exec", DB, "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { out: before });

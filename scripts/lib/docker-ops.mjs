@@ -1,0 +1,103 @@
+// The Docker steps the deploy scripts share (docker-update.mjs's single stack, docker-cluster.mjs,
+// docker-from-dev.mjs): the backups' timestamp, a dump into a private file, a restore, building or
+// pulling the images, pruning old ones, waiting on a health URL. Each caller keeps its own flags; what
+// prints a step and honours --dry-run is the caller's run(). api/dockerOps.test.ts locks the arguments.
+import { spawnSync } from "node:child_process";
+import { closeSync, mkdirSync, openSync, statSync, unlinkSync } from "node:fs";
+import { dirname } from "node:path";
+
+/** Local time, as the backups already there are named (20261221-093504). */
+export function stamp(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/**
+ * pg_dump of the inkledger database in a container into file: true, or false with no file left (an
+ * empty or half dump is never taken for a backup later).
+ */
+export function dumpTo(file, container, { spawn = spawnSync } = {}) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  // This user's only: a dump holds password hashes and sealed credentials.
+  const fd = openSync(file, "w", 0o600);
+  const r = spawn("docker", ["exec", container, "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { stdio: ["ignore", fd, "inherit"] });
+  closeSync(fd);
+  if (r.status !== 0 || statSync(file).size === 0) {
+    unlinkSync(file);
+    return false;
+  }
+  console.log(`✓ Backup ${file} (${(statSync(file).size / 1024 / 1024).toFixed(1)} MB)`);
+  return true;
+}
+
+/** The inkledger database dropped and created empty, through the caller's run and psql (its container). */
+export function recreateDatabase(run, psql) {
+  run("docker", psql("DROP DATABASE IF EXISTS inkledger WITH (FORCE)"));
+  run("docker", psql("CREATE DATABASE inkledger OWNER inkledger"));
+}
+
+/** docker's arguments for a pg_restore into the inkledger database (--no-acl: a dump of another server's). */
+export const pgRestoreArgs = (container, { noAcl = false } = {}) => ["exec", "-i", container, "pg_restore", "-U", "inkledger", "-d", "inkledger", "--no-owner", ...(noAcl ? ["--no-acl"] : []), "--exit-on-error"];
+
+/** A dump restored into the (empty) inkledger database; throws when pg_restore fails. */
+export function restoreDump(file, container, { noAcl = false, tag = "docker-update", spawn = spawnSync } = {}) {
+  const fd = openSync(file, "r");
+  try {
+    const r = spawn("docker", pgRestoreArgs(container, { noAcl }), { stdio: [fd, "inherit", "inherit"] });
+    if (r.status !== 0) throw new Error(`${tag}: pg_restore failed (${r.status ?? r.signal})`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The new images through the caller's run: this checkout built (with the caller's build args), or a
+ * release pulled and tagged; then the AI runner's the same way when it is set up.
+ */
+export function newImages(run, { image, sha, release, buildArgs = [], runnerImage = null, runnerRelease }) {
+  const one = (repo, from, args) => {
+    if (from) {
+      run("docker", ["pull", from]);
+      run("docker", ["tag", from, `${repo}:${sha}`]);
+      run("docker", ["tag", from, `${repo}:latest`]);
+    } else run("docker", ["build", ...args, "-t", `${repo}:${sha}`, "-t", `${repo}:latest`, "."]);
+  };
+  one(image, release, buildArgs);
+  if (runnerImage) one(runnerImage, runnerRelease, ["--target", "runner"]);
+}
+
+/**
+ * Space: every update tags a new image and grows the build cache. The kept tags and the newest 3
+ * builds of each repository stay; older ones, dangling images and the cache over 4 GB go.
+ */
+export function pruneImages({ repos, keep, cwd, spawn = spawnSync }) {
+  const kept = new Set(keep);
+  for (const repo of repos) {
+    const listed = spawn("docker", ["images", repo, "--format", "{{.CreatedAt}}\t{{.Tag}}"], { cwd, encoding: "utf8" }).stdout?.trim() ?? "";
+    const tags = listed
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => l.split("\t"))
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([, tag]) => tag)
+      .filter((tag) => tag && tag !== "<none>" && !kept.has(tag));
+    const old = tags.slice(3).map((tag) => `${repo}:${tag}`);
+    if (old.length) spawn("docker", ["rmi", ...old], { cwd, stdio: "ignore" });
+  }
+  spawn("docker", ["image", "prune", "-f"], { cwd, stdio: "ignore" });
+  spawn("docker", ["builder", "prune", "-f", "--keep-storage", "4gb"], { cwd, stdio: "ignore" });
+}
+
+/** A URL answering OK within the time: the ms it took, or null. Polled every 250 ms; errors count as not yet. */
+export async function waitHttpHealthy(url, timeoutMs, { fetch: get = fetch, pause = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now } = {}) {
+  const t0 = now();
+  while (now() - t0 < timeoutMs) {
+    try {
+      if ((await get(url)).ok) return now() - t0;
+    } catch {
+      // not answering yet
+    }
+    await pause(250);
+  }
+  return null;
+}

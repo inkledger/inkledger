@@ -24,10 +24,11 @@
 // (it refuses a newer schema): the database goes back to this run's dump first. Without a
 // dump the script stops there and says how to recover, never claiming a rollback.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, openSync, closeSync, statSync, unlinkSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { clusterFlag, parseArgs, singleUpdateSteps } from "./docker-cluster-plan.mjs";
+import { dumpTo, newImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump, stamp, waitHttpHealthy } from "./lib/docker-ops.mjs";
 import { readApplied, rollbackNeedsRestore } from "./lib/migration-compat.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
@@ -89,26 +90,9 @@ function run(cmd, argv, opts = {}) {
 const compose = (...argv) => ["compose", "-p", PROJECT, "-f", COMPOSE, ...argv];
 // The runner's service is behind the "ai" profile; its env file is the one checked above.
 const composeEnv = { env: { ...process.env, INKLEDGER_AI_RUNNER_ENV_FILE: RUNNER_ENV_FILE } };
-// Local time, as the backups already there are named.
-const stamp = () => {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-};
 const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
-async function waitHealthy(timeoutMs) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      if ((await fetch(HEALTH)).ok) return Date.now() - t0;
-    } catch {
-      // not answering yet
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  return null;
-}
+const waitHealthy = (timeoutMs) => waitHttpHealthy(HEALTH, timeoutMs);
 
 /** The runner's own health check (Docker's, with the token it holds), healthy within the time, or null. */
 async function runnerHealthy(timeoutMs) {
@@ -149,17 +133,7 @@ function backup() {
   const file = join(BACKUPS, `inkledger-${stamp()}.dump`);
   console.log(`$ docker exec ${DB} pg_dump -U inkledger -Fc inkledger > ${file}`);
   if (dry) return undefined;
-  mkdirSync(BACKUPS, { recursive: true, mode: 0o700 });
-  // This user's only: a dump holds password hashes and sealed credentials.
-  const fd = openSync(file, "w", 0o600);
-  const r = spawnSync("docker", ["exec", DB, "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { stdio: ["ignore", fd, "inherit"] });
-  closeSync(fd);
-  if (r.status !== 0 || statSync(file).size === 0) {
-    // No empty or half dump left behind to be taken for a backup later.
-    unlinkSync(file);
-    throw new Error("docker-update: backup failed");
-  }
-  console.log(`✓ Backup ${file} (${(statSync(file).size / 1024 / 1024).toFixed(1)} MB)`);
+  if (!dumpTo(file, DB)) throw new Error("docker-update: backup failed");
   return file;
 }
 
@@ -195,23 +169,8 @@ for (const step of singleUpdateSteps({ backup: !args.has("--no-backup") })) {
   } else if (step === "build") {
     // Built locally, or the exact image published by a tagged release.
     const b0 = Date.now();
-    if (RELEASE_IMAGE) {
-      run("docker", ["pull", RELEASE_IMAGE]);
-      run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:${sha}`]);
-      run("docker", ["tag", RELEASE_IMAGE, `${IMAGE}:latest`]);
-    } else {
-      run("docker", ["build", "-t", `${IMAGE}:${sha}`, "-t", `${IMAGE}:latest`, "."]);
-    }
-    // The runner's image, built (or pulled) before anything is swapped: a build that fails changes nothing.
-    if (withRunner) {
-      if (RELEASE_RUNNER_IMAGE) {
-        run("docker", ["pull", RELEASE_RUNNER_IMAGE]);
-        run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:${sha}`]);
-        run("docker", ["tag", RELEASE_RUNNER_IMAGE, `${RUNNER_IMAGE}:latest`]);
-      } else {
-        run("docker", ["build", "--target", "runner", "-t", `${RUNNER_IMAGE}:${sha}`, "-t", `${RUNNER_IMAGE}:latest`, "."]);
-      }
-    }
+    // The runner's image too, built (or pulled) before anything is swapped: a build that fails changes nothing.
+    newImages(run, { image: IMAGE, sha, release: RELEASE_IMAGE, runnerImage: withRunner ? RUNNER_IMAGE : null, runnerRelease: RELEASE_RUNNER_IMAGE });
     buildMs = Date.now() - b0;
   } else if (step === "stop-app") {
     // Nothing writes after the dump: a rollback that restores it loses no write and sends no outbox entry twice.
@@ -278,14 +237,9 @@ if (healthyMs === null || rehearse) {
     // Anything the new version wrote after the dump goes with it (it was unhealthy: little or nothing);
     // the previous one was stopped before the dump, so nothing it wrote is lost.
     console.error(`↩ The new image migrated the database: back to ${dump}`);
-    run("docker", psql("DROP DATABASE IF EXISTS inkledger WITH (FORCE)"));
-    run("docker", psql("CREATE DATABASE inkledger OWNER inkledger"));
-    const fd = openSync(dump, "r");
-    try {
-      run("docker", ["exec", "-i", DB, "pg_restore", "-U", "inkledger", "-d", "inkledger", "--no-owner", "--exit-on-error"], { stdio: [fd, "inherit", "inherit"] });
-    } finally {
-      closeSync(fd);
-    }
+    recreateDatabase(run, psql);
+    console.log(`$ docker ${pgRestoreArgs(DB).join(" ")}`);
+    restoreDump(dump, DB);
   }
   console.error(`↩ Back to ${IMAGE}:prev`);
   run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
@@ -323,22 +277,7 @@ if (withRunner) {
 }
 
 // 6. Space: every update tags a new image and grows the build cache; keep latest, prev and the last 3 builds.
-if (!dry) {
-  const keep = new Set(["latest", "prev"]);
-  for (const repo of withRunner ? [IMAGE, RUNNER_IMAGE] : [IMAGE]) {
-    const tags = out("docker", ["images", repo, "--format", "{{.CreatedAt}}\t{{.Tag}}"])
-      .split("\n")
-      .filter(Boolean)
-      .map(l => l.split("\t"))
-      .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([, tag]) => tag)
-      .filter(tag => tag && tag !== "<none>" && !keep.has(tag));
-    const old = tags.slice(3).map(tag => `${repo}:${tag}`);
-    if (old.length) spawnSync("docker", ["rmi", ...old], { cwd: ROOT, stdio: "ignore" });
-  }
-  spawnSync("docker", ["image", "prune", "-f"], { cwd: ROOT, stdio: "ignore" });
-  spawnSync("docker", ["builder", "prune", "-f", "--keep-storage", "4gb"], { cwd: ROOT, stdio: "ignore" });
-}
+if (!dry) pruneImages({ repos: withRunner ? [IMAGE, RUNNER_IMAGE] : [IMAGE], keep: ["latest", "prev"], cwd: ROOT });
 
 const size = Number(out("docker", ["image", "inspect", "-f", "{{.Size}}", `${IMAGE}:latest`]));
 console.log(`✓ ${IMAGE}:${sha} up on ${HEALTH.replace("/api/health", "")}`);

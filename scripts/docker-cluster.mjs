@@ -13,9 +13,10 @@
 // after a breaking migration restores this run's dump, with every app process stopped.
 // One run at a time: a lock file in the backups folder (a deploy and a manual --canary or --restore).
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
+import { dumpTo, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
 
 const WORKER = "inkledger-worker";
 const CANARY = "inkledger-canary";
@@ -184,44 +185,22 @@ export async function main(cfg) {
     fail(`✗ ${ref} has no roles (no io.inkledger.roles label): the cluster needs inkledger 0.3.1 or later. Nothing changed.`);
   }
 
-  const stamp = () => {
-    const d = new Date();
-    const p = (n) => String(n).padStart(2, "0");
-    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
-  };
-
   /** A dump of the database into the backups folder (as the single mode), or undefined with --no-backup. */
   function dump() {
     if (opts.noBackup) return undefined;
     const file = join(cfg.backups, `inkledger-${stamp()}.dump`);
     console.log(`$ docker exec <db> pg_dump -U inkledger -Fc inkledger > ${file}`);
     if (dry) return file;
-    mkdirSync(cfg.backups, { recursive: true, mode: 0o700 });
-    // This user's only: a dump holds password hashes and sealed credentials.
-    const fd = openSync(file, "w", 0o600);
-    const r = spawnSync("docker", ["exec", dbContainer(), "pg_dump", "-U", "inkledger", "-Fc", "inkledger"], { stdio: ["ignore", fd, "inherit"] });
-    closeSync(fd);
-    if (r.status !== 0 || statSync(file).size === 0) {
-      unlinkSync(file);
-      throw new Error("docker-update: backup failed");
-    }
-    console.log(`✓ Backup ${file} (${(statSync(file).size / 1024 / 1024).toFixed(1)} MB)`);
+    if (!dumpTo(file, dbContainer())) throw new Error("docker-update: backup failed");
     return file;
   }
 
   /** The database replaced by a dump. Every app process must be stopped. */
   function restoreDump(file) {
-    run("docker", psql("DROP DATABASE IF EXISTS inkledger WITH (FORCE)"));
-    run("docker", psql("CREATE DATABASE inkledger OWNER inkledger"));
-    console.log(`$ docker exec -i <db> pg_restore -U inkledger -d inkledger --no-owner --exit-on-error < ${file}`);
+    recreateDatabase(run, psql);
+    console.log(`$ docker ${pgRestoreArgs("<db>").join(" ")} < ${file}`);
     if (dry) return;
-    const fd = openSync(file, "r");
-    try {
-      const r = spawnSync("docker", ["exec", "-i", dbContainer(), "pg_restore", "-U", "inkledger", "-d", "inkledger", "--no-owner", "--exit-on-error"], { stdio: [fd, "inherit", "inherit"] });
-      if (r.status !== 0) throw new Error(`docker-update: pg_restore failed (${r.status ?? r.signal})`);
-    } finally {
-      closeSync(fd);
-    }
+    restoreDumpInto(file, dbContainer());
   }
 
   // ── nginx ────────────────────────────────────────────────────────────────
@@ -281,38 +260,21 @@ export async function main(cfg) {
     const previousRunner = cfg.withRunner ? imageId(`${cfg.runnerImage}:latest`) : "";
     if (previous) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
     if (previousRunner) run("docker", ["tag", `${cfg.runnerImage}:latest`, `${cfg.runnerImage}:prev`]);
-    if (cfg.releaseImage) {
-      run("docker", ["pull", cfg.releaseImage]);
-      run("docker", ["tag", cfg.releaseImage, `${IMAGE}:${sha}`]);
-      run("docker", ["tag", cfg.releaseImage, `${IMAGE}:latest`]);
-    } else run("docker", ["build", "--build-arg", `INKLEDGER_COMMIT=${full}`, "-t", `${IMAGE}:${sha}`, "-t", `${IMAGE}:latest`, "."]);
-    if (cfg.withRunner) {
-      if (cfg.releaseRunnerImage) {
-        run("docker", ["pull", cfg.releaseRunnerImage]);
-        run("docker", ["tag", cfg.releaseRunnerImage, `${cfg.runnerImage}:${sha}`]);
-        run("docker", ["tag", cfg.releaseRunnerImage, `${cfg.runnerImage}:latest`]);
-      } else run("docker", ["build", "--target", "runner", "-t", `${cfg.runnerImage}:${sha}`, "-t", `${cfg.runnerImage}:latest`, "."]);
-    }
+    buildImages(run, {
+      image: IMAGE,
+      sha,
+      release: cfg.releaseImage,
+      buildArgs: ["--build-arg", `INKLEDGER_COMMIT=${full}`],
+      runnerImage: cfg.withRunner ? cfg.runnerImage : null,
+      runnerRelease: cfg.releaseRunnerImage,
+    });
     return { sha, previous, previousRunner };
   }
 
   /** Space, as the single mode: latest, prev, the canary's two and the last 3 builds of each image stay. */
   function prune() {
     if (dry) return;
-    const keep = new Set(["latest", "prev", "canary", "canary-prev"]);
-    for (const repo of cfg.withRunner ? [IMAGE, cfg.runnerImage] : [IMAGE]) {
-      const tags = out("docker", ["images", repo, "--format", "{{.CreatedAt}}\t{{.Tag}}"])
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => l.split("\t"))
-        .sort((a, b) => b[0].localeCompare(a[0]))
-        .map(([, tag]) => tag)
-        .filter((tag) => tag && tag !== "<none>" && !keep.has(tag));
-      const old = tags.slice(3).map((tag) => `${repo}:${tag}`);
-      if (old.length) spawnSync("docker", ["rmi", ...old], { cwd: root, stdio: "ignore" });
-    }
-    spawnSync("docker", ["image", "prune", "-f"], { cwd: root, stdio: "ignore" });
-    spawnSync("docker", ["builder", "prune", "-f", "--keep-storage", "4gb"], { cwd: root, stdio: "ignore" });
+    pruneImages({ repos: cfg.withRunner ? [IMAGE, cfg.runnerImage] : [IMAGE], keep: ["latest", "prev", "canary", "canary-prev"], cwd: root });
   }
 
   // ── --restore <dump> ─────────────────────────────────────────────────────
