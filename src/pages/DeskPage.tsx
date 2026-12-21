@@ -373,8 +373,10 @@ function PhoneDesk({ ids, keys, focused, onSelect, add, children }: { ids: strin
               aria-controls={`desk-pane-${id}`}
               tabIndex={id === focused ? 0 : -1}
               onClick={() => onSelect(id)}
+              // A key of any length: the tab stops at a bounded width (the full key in its title and name), never wider than the row.
+              title={keys[i]}
               className={cn(
-                "min-h-touch shrink-0 border-b-2 px-3 text-body-sm font-medium outline-clear focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "min-h-touch max-w-[min(14rem,80vw)] shrink-0 truncate border-b-2 px-3 text-body-sm font-medium outline-clear focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 id === focused ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
               )}
             >

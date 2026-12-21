@@ -160,8 +160,10 @@ export function PaneHeader({ issue: i, data, act, connectionId, onLogTime, contr
         <ProjectAvatar project={i?.projectKey || key} connectionId={i?.connectionId ?? c.connectionId} size="xs" />
         <Link
           to={href}
+          // A key of any length: truncated to half the row (the full key in its title), so the actions stay in the pane.
+          title={key}
           className={cn(
-            "shrink-0 rounded-sm text-body-sm font-semibold outline-clear hover:underline focus-visible:ring-2 focus-visible:ring-ring",
+            "max-w-1/2 shrink-0 truncate rounded-sm text-body-sm font-semibold outline-clear hover:underline focus-visible:ring-2 focus-visible:ring-ring",
             c.active && c.several && "text-primary-strong"
           )}
         >
