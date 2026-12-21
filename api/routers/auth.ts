@@ -14,7 +14,7 @@ import { clearedSessionCookies, clientIp, readRememberCookie, rememberCookie, se
 import { normalizeSiteUrl } from "../lib/siteUrl";
 import { decoyHash, hashPassword, verifyPassword } from "../lib/password";
 import { confirmJiraLogin, jiraLoginInput } from "../lib/jiraLogin";
-import { consumeInvite, forgetInitialAdminPassword, inviteUser, permissionsOf, roleOf, scopedPermissionsOf, signOutEverywhere, userByUsername, withAccess } from "../queries/accounts";
+import { breakGlassOwner, consumeInvite, forgetInitialAdminPassword, inviteUser, permissionsOf, roleOf, scopedPermissionsOf, signOutEverywhere, userByUsername, withAccess } from "../queries/accounts";
 import { DEFAULT_ADMIN, PASSWORD_MIN_LENGTH, USERNAME_RE } from "@contracts/accounts";
 import { t } from "@contracts/i18n";
 import { record, recordSignIn } from "../lib/audit";
@@ -147,7 +147,7 @@ async function rememberedUser(req: Request): Promise<{ id: string; user: User } 
  * Whether the account may come back without its identity provider (a remembered device):
  * always, unless single sign-on is enforced; then only a break-glass account.
  */
-const mayResume = (user: User, enforced: boolean) => !enforced || (user.authSource === "local" && user.breakGlass === 1);
+const mayResume = (user: User, enforced: boolean) => !enforced || breakGlassOwner(user);
 
 /** Signed in on this device: a session, and the device remembered for next time (and the sign-in recorded). Single sign-on comes here too. */
 export async function signIn(ctx: Ctx, user: User, method: "password" | "invite" | "activation" | "sso") {
@@ -178,8 +178,8 @@ export const authRouter = createRouter({
         throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.disabled") });
       }
       // An account of the identity provider signs in there; while single sign-on is enforced,
-      // everyone does but the break-glass accounts.
-      if (user.authSource !== "local" || (user.breakGlass !== 1 && (await ssoEnforced()))) {
+      // everyone does but the break-glass owners.
+      if (user.authSource !== "local" || (!breakGlassOwner(user) && (await ssoEnforced()))) {
         await recordSignIn(ctx, { ok: false, method: "password", username: key, reason: user.authSource !== "local" ? "ssoAccount" : "ssoEnforced", userId: user.id });
         throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.useProvider") });
       }
@@ -260,7 +260,7 @@ export const authRouter = createRouter({
       const invited = await inviteUser(input.token);
       if (!invited) throw new TRPCError({ code: "NOT_FOUND", message: t("server.auth.inviteInvalid") });
       // A password while single sign-on is enforced: only for a break-glass account.
-      if (invited.user.breakGlass !== 1 && (await ssoEnforced())) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.useProvider") });
+      if (!breakGlassOwner(invited.user) && (await ssoEnforced())) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.useProvider") });
       const passwordHash = await hashPassword(input.password);
       const found = await inviteUser(input.token);
       if (!found || !(await consumeInvite(found.inviteId))) {

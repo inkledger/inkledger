@@ -4,7 +4,7 @@
 // the team report's, routers/team.ts, behind viewTeamTime).
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { connections, roleAssignments, settings, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
@@ -21,6 +21,7 @@ import {
   lockOwners,
   mayJoin,
   assertOwnerStays,
+  breakGlassOwner,
   breakGlassOwners,
   OwnerLockError,
   type Tx,
@@ -235,7 +236,10 @@ async function writeAccount<T>(me: User, target: Account, takesAway: boolean, wr
       assertActing(actor);
       assertAbove(actor, target);
       await assertOwnerStays(tx, owners, target.id, takesAway, enforced);
-      return write(tx, actor);
+      const out = await write(tx, actor);
+      // Break-glass is an owner's: an account no longer one loses the mark.
+      await tx.update(users).set({ breakGlass: 0 }).where(and(eq(users.id, target.id), eq(users.breakGlass, 1), ne(users.role, "admin")));
+      return out;
     });
   } catch (e) {
     if (e instanceof OwnerLockError) throw ownerLockRefusal(e);
@@ -255,7 +259,7 @@ export const ownerLockRefusal = (e: OwnerLockError) =>
 function assertPasswordAllowed(user: User, enforced: boolean) {
   if (user.authSource !== "local") throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
   // While single sign-on is enforced only a break-glass account signs in with a password: one for anyone else could never be used.
-  if (enforced && user.breakGlass !== 1) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
+  if (enforced && !breakGlassOwner(user)) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
 }
 
 const inviteLink = (token: string) => `/invite/${token}`;

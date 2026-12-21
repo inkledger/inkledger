@@ -123,6 +123,11 @@ describe("enforced", () => {
     expect(await code(caller.users.setBreakGlass({ id: owner.id, breakGlass: false }))).toBe("ok");
   });
 
+  it("a break-glass mark on an account that is no longer an owner gives no password sign-in", async () => {
+    await account("demoted1", { breakGlass: 1, role: "member" });
+    expect(await code(appRouter.createCaller(anon()).auth.login({ username: "demoted1", password: PASSWORD }))).toBe("FORBIDDEN");
+  });
+
   it("a provider turned off stops enforcing", async () => {
     const { ssoEnforced } = await import("./store");
     expect(await ssoEnforced()).toBe(true);
