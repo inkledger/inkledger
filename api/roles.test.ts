@@ -123,3 +123,21 @@ describe("background jobs by role", () => {
     }
   });
 });
+
+describe("the licence renewal at start", () => {
+  it("a failed read of when it last ran is said, never left unhandled", async () => {
+    const settings = await import("./lib/serverSettings");
+    const { renewWhenDue } = await import("./roles");
+    const read = vi.spyOn(settings, "getServerSetting").mockRejectedValueOnce(new Error("connection reset"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const renew = vi.fn();
+    try {
+      await expect(renewWhenDue(renew)).resolves.toBeUndefined();
+      expect(renew).not.toHaveBeenCalled();
+      expect(warn.mock.calls.flat().join(" ")).toContain("connection reset");
+    } finally {
+      read.mockRestore();
+      warn.mockRestore();
+    }
+  });
+});

@@ -68,6 +68,20 @@ export function startJobs(): Stop {
   };
 }
 
+const RENEWED_KEY = "store.renewedAt";
+
+/**
+ * At start, the licence renewal when its cadence is due: a restart inside the cadence doesn't ask the
+ * store again (the interval keeps its own beat). A failed read is said, never left unhandled.
+ */
+export function renewWhenDue(renew: () => void): Promise<void> {
+  return getServerSetting<number>(RENEWED_KEY, 0)
+    .then((at) => {
+      if (Date.now() - at >= ACTIVATION_DEFAULTS.renewEveryMs) renew();
+    })
+    .catch((e: unknown) => console.warn(`[modules] renewal check: ${String(e)}`));
+}
+
 /** Production only: the purges, licence renewals, backups and drills. */
 function startHousekeeping(): Stop {
   const purge = () =>
@@ -79,7 +93,6 @@ function startHousekeeping(): Stop {
   // The shared rate limits keep a row per key and window: emptied often, so the table stays small.
   const limitsPurge = setInterval(() => void purgeRateLimits().catch((e: unknown) => console.warn(`[purge] rate limits: ${String(e)}`)), 5 * 60_000);
   limitsPurge.unref();
-  const RENEWED_KEY = "store.renewedAt";
   const renew = () =>
     void validLicenses()
       .then((l) => renewActivations(l))
@@ -93,10 +106,7 @@ function startHousekeeping(): Stop {
   purge();
   // Module licences active on this server: renewed before they end (WP-19).
   if (ACTIVATION_KEYS.length === 0) console.warn("[modules] no activation key in this build: licences are not tied to a server");
-  // A restart inside the cadence doesn't ask the store again (the interval keeps its own beat).
-  void getServerSetting<number>(RENEWED_KEY, 0).then((at) => {
-    if (Date.now() - at >= ACTIVATION_DEFAULTS.renewEveryMs) renew();
-  });
+  void renewWhenDue(renew);
   return () => {
     // Nor a purge, a licence renewal or a scheduled backup against a database about to close.
     clearInterval(purging);
