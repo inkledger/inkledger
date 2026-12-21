@@ -4,7 +4,7 @@
 import { sha256Hex } from "../../lib/hash";
 import { LruCache } from "../../lib/lruCache";
 import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
-import { safeFetch, discardBody, onApiOrigin, trimTrailingSlash } from "../core/http";
+import { GONE, jsonCall, onApiOrigin, trimTrailingSlash } from "../core/http";
 import { nextLink } from "../core/paging";
 
 export type GitHubCreds = {
@@ -65,33 +65,29 @@ const askedAgain = (url: string) => {
 /** One call; 404/410 as null when `missingIsNull`. */
 export async function gh<T>(c: GitHubCreds, path: string, init: RequestInit & { missingIsNull?: boolean } = {}): Promise<{ data: T; next: string | null } | null> {
   // A full address is a next page from a Link header (data from the network): followed with the token only on the API's own origin.
+  const { missingIsNull, ...rest } = init;
   const url = path.startsWith("http") ? onApiOrigin(path, c.apiBase, "/api/v3") : `${trimTrailingSlash(c.apiBase)}${path}`;
   if (!url) throw new ProviderError("incompatible", "GitHub: a next page on another server");
-  const reads = (init.method ?? "GET").toUpperCase() === "GET";
+  const reads = (rest.method ?? "GET").toUpperCase() === "GET";
   const keeps = reads && askedAgain(url);
   const key = keeps ? `${sha256Hex(c.token).slice(0, 16)} ${url}` : "";
   const known = keeps ? READ.get(key) : undefined;
-  const res = await safeFetch({
+  const res = await jsonCall({
     site: c.apiBase,
     url,
-    init: {
-      ...init,
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        Authorization: `Bearer ${c.token}`,
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...(known ? { "If-None-Match": known.etag } : {}),
-        ...(init.headers as Record<string, string> | undefined),
-      },
+    init: rest,
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      Authorization: `Bearer ${c.token}`,
+      ...(known ? { "If-None-Match": known.etag } : {}),
     },
+    missing: missingIsNull ? GONE : [],
+    passed: known ? [304] : [],
+    refused,
   });
+  if (!res) return null;
   if (res.status === 304 && known) return { data: known.data as T, next: known.next };
-  if ((res.status === 404 || res.status === 410) && init.missingIsNull) {
-    await discardBody(res);
-    return null;
-  }
-  if (!res.ok) throw await refused(res);
   // 204 No Content, 205 Reset Content (a thread marked read): nothing to read.
   const text = res.status === 204 || res.status === 205 ? null : await res.text();
   const data = (text === null ? undefined : JSON.parse(text)) as T;

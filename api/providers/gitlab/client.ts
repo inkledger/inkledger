@@ -3,7 +3,7 @@
 // servers, redirects re-checked), the personal token in PRIVATE-TOKEN, errors
 // in the layer's words, pages by the Link header.
 import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
-import { safeFetch, discardBody, networkFor, onApiOrigin, trimTrailingSlash } from "../core/http";
+import { discardBody, GONE, jsonCall, networkFor, onApiOrigin, safeFetch, trimTrailingSlash } from "../core/http";
 import { collectPages, nextLink } from "../core/paging";
 
 export type GitLabCreds = {
@@ -89,30 +89,22 @@ export async function gl<T>(c: GitLabCreds, path: string, init: Call = {}): Prom
   // A full address is a next page from a Link header (data from the network): followed with the token only on the API's own origin.
   const url = path.startsWith("http") ? onApiOrigin(path, c.apiBase, "/api/v4") : `${trimTrailingSlash(c.apiBase)}${path}`;
   if (!url) throw new ProviderError("incompatible", "GitLab: a next page on another server");
-  const res = await safeFetch({
+  const res = await jsonCall({
     site: c.apiBase,
     network: networkFor(c.apiBase, CLOUD),
     url,
-    init: {
-      ...rest,
-      headers: {
-        Accept: "application/json",
-        "PRIVATE-TOKEN": c.token,
-        ...(rest.body ? { "Content-Type": "application/json" } : {}),
-        ...(rest.headers as Record<string, string> | undefined),
-      },
-    },
-    ...(intent ? { intent } : {}),
+    init: rest,
+    headers: { "PRIVATE-TOKEN": c.token },
+    intent,
+    missing: missingIsNull ? GONE : [],
+    passed: accept,
+    refused,
   });
-  if ((res.status === 404 || res.status === 410) && missingIsNull) {
-    await discardBody(res);
-    return null;
-  }
+  if (!res) return null;
   if (accept?.includes(res.status)) {
     await discardBody(res);
     return { data: undefined as T, next: null, headers: res.headers };
   }
-  if (!res.ok) throw await refused(res);
   const data = (res.status === 204 ? undefined : await res.json()) as T;
   return { data, next: nextLink(res.headers.get("link")), headers: res.headers };
 }

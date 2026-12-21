@@ -118,3 +118,16 @@ describe("the network of a connection", () => {
     expect(networkFor("not an address", cloud)).toBe("public");
   });
 });
+
+describe("a call to a JSON API", () => {
+  it("answers a passed status as it is, null for a missing one, and refuses the rest", async () => {
+    const { jsonCall } = await import("./http");
+    const call = (status: number) => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status })));
+      return jsonCall({ site: "https://t.example", url: "https://t.example/api/x", headers: {}, missing: [404], passed: [304], refused: async (res) => new Error(`refused ${res.status}`) });
+    };
+    expect((await call(304))?.status).toBe(304);
+    expect(await call(404)).toBeNull();
+    await expect(call(409)).rejects.toThrow("refused 409");
+  });
+});

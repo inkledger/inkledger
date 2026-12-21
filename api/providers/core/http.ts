@@ -219,12 +219,14 @@ type JsonCall = {
   network?: Network;
   /** Statuses that mean "not there": answered null, the body released. */
   missing?: readonly number[];
+  /** Statuses answered as they are though not ok (a 304 for what is known, for what is so already). */
+  passed?: readonly number[];
   /** The provider's error for an answer that is not ok. */
   refused: (res: Response) => Promise<Error>;
 };
 
-/** One call to a JSON API: the answer when ok, null for a `missing` status, the refusal thrown otherwise. */
-export async function jsonCall({ site, url, init = {}, headers, intent, network, missing, refused }: JsonCall): Promise<Response | null> {
+/** One call to a JSON API: the answer when ok or `passed`, null for a `missing` status, the refusal thrown otherwise. */
+export async function jsonCall({ site, url, init = {}, headers, intent, network, missing, passed, refused }: JsonCall): Promise<Response | null> {
   const res = await safeFetch({
     site,
     url,
@@ -244,6 +246,6 @@ export async function jsonCall({ site, url, init = {}, headers, intent, network,
     await discardBody(res);
     return null;
   }
-  if (!res.ok) throw await refused(res);
+  if (!res.ok && !passed?.includes(res.status)) throw await refused(res);
   return res;
 }
