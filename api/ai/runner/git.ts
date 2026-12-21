@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { expandBraces, globMatch, isPrivateName } from "@contracts/codeTools";
+import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
 import type { RepoTestAnswer, RunnerRepo } from "./protocol";
 
@@ -74,8 +75,6 @@ export type GitOptions = {
 /** A host that takes the blob filter but won't hand out the blobs later (the old protocol without allowAnySHA1InWant). */
 const NO_LAZY_FETCH = /unadvertised object|could not fetch [0-9a-f]+ from promisor remote/i;
 
-const quote = (s: string) => "'" + s.replace(/'/g, "'\\''") + "'";
-
 export function createGit(o: GitOptions) {
   const protocol = o.protocol ?? "ssh";
   const timeoutMs = o.timeoutMs ?? 5 * 60_000;
@@ -89,13 +88,13 @@ export function createGit(o: GitOptions) {
     [
       "ssh",
       "-F /dev/null",
-      `-i ${quote(k.key)}`,
+      `-i ${shellWord(k.key)}`,
       "-o IdentitiesOnly=yes",
       "-o IdentityAgent=none",
       "-o BatchMode=yes",
       "-o StrictHostKeyChecking=yes",
       "-o UpdateHostKeys=no",
-      `-o UserKnownHostsFile=${quote(k.knownHosts)}`,
+      `-o UserKnownHostsFile=${shellWord(k.knownHosts)}`,
       "-o GlobalKnownHostsFile=/dev/null",
       `-o HostKeyAlias=${repo.host}`,
       `-o HostName=${repo.ip}`,
