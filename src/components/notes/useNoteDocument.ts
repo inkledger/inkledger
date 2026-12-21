@@ -477,7 +477,8 @@ export function useNoteDocument(options: Options) {
     setRecovery(null);
   }, [recovery]);
 
-  const useServer = useCallback(() => {
+  /** The server's copy in place of what is typed here, and no draft of it left behind. */
+  const takeServer = useCallback(() => {
     const note = conflictRef.current;
     if (!note) return;
     const local = findDraft(
@@ -495,6 +496,7 @@ export function useNoteDocument(options: Options) {
     setConflict(null);
     setStatus("saved");
   }, [setConfirmedNote, userId]);
+  const useServer = takeServer;
 
   const saveCopy = useCallback(async () => {
     const note = await utils.client.notes.create.mutate({
@@ -503,9 +505,11 @@ export function useNoteDocument(options: Options) {
       issue: optionsRef.current.issue,
       notedOn: optionsRef.current.notedOn ?? dayKey(new Date()),
     });
+    // What was typed lives on in the copy: this note is the server's again, with nothing to save or recover.
+    takeServer();
     await utils.notes.tree.invalidate();
     return note;
-  }, [utils]);
+  }, [takeServer, utils]);
 
   const overwrite = useCallback(async () => {
     const current = conflictRef.current;

@@ -235,6 +235,37 @@ test("two tabs preserve conflicting versions and save the local one as a copy", 
     await other.close();
   }));
 
+
+// After "Save mine as a copy" the original kept a draft of the text now in the copy: opening it again
+// raised the conflict again, or offered to recover that text over the server's.
+test("a conflict saved as a copy leaves no draft of the original behind", () =>
+  withApp({}, async ({ page, base, db, context }) => {
+    await page.route("**/api/events", route => route.abort());
+    const created = await createNote(page, base, db, "Shared note", "Initial");
+    const other = await context.newPage();
+    await other.route("**/api/events", route => route.abort());
+    await other.goto(`${base}/notes/${created.id}`);
+    await other.getByRole("article", { name: "Preview" }).getByText("Initial", { exact: true }).waitFor();
+    await other.getByRole("button", { name: "Edit" }).click();
+    await other.getByLabel("Markdown source").fill("Server version");
+    await waitFor(async () => (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0]?.body === "Server version", "second tab save");
+    await other.close();
+
+    await page.getByLabel("Markdown source").fill("My local version");
+    await page.getByText("This note changed elsewhere").waitFor();
+    await page.getByRole("button", { name: "Save mine as a copy" }).click();
+    await page.waitForURL(url => /\/notes\/[0-9a-f-]{36}$/.test(url.pathname) && !url.pathname.includes(created.id));
+    await page.getByLabel("Markdown source").or(page.getByRole("article", { name: "Preview" })).first().waitFor();
+    const drafts = () => page.evaluate(id => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:") && key.includes(`:${id}:`)), created.id);
+    assert.deepEqual(await drafts(), [], "no draft of the original");
+
+    // The original opens as the server keeps it, with nothing to recover.
+    await page.goto(`${base}/notes/${created.id}`);
+    await page.getByRole("article", { name: "Preview" }).getByText("Server version", { exact: true }).waitFor();
+    assert.equal(await page.getByText("This note changed elsewhere").count(), 0);
+    assert.deepEqual(await drafts(), []);
+  }));
+
 test("hierarchy, issue links, history, move and trash restore stay consistent", () =>
   withApp({}, async ({ page, base, db }) => {
     const parent = await createNote(
