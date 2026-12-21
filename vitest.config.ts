@@ -17,7 +17,7 @@ export default defineConfig({
     // Same zone as the Docker image: day/week boundaries and DST are tested in it.
     env: { TZ: "Europe/Rome" },
     // Shared code's own tests too (contracts/ runs on both sides), so none is skipped unseen.
-    include: ["api/**/*.test.ts", "api/**/*.spec.ts", "src/**/*.test.ts", "contracts/**/*.test.ts"],
+    include: ["api/**/*.test.ts", "api/**/*.spec.ts", "src/**/*.test.ts", "contracts/**/*.test.ts", "site/**/*.test.ts"],
     setupFiles: ["api/test-setup.ts"],
     // CI runners are slower: booting the app and applying the migrations can
     // take several seconds there.

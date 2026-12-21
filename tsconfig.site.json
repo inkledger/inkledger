@@ -20,5 +20,5 @@
     "noUncheckedSideEffectImports": true,
     "paths": { "@contracts/*": ["./contracts/*"] }
   },
-  "include": ["site/**/*.tsx", "vite.site.config.ts"]
+  "include": ["site/**/*.tsx", "site/**/*.test.ts", "vite.site.config.ts"]
 }
