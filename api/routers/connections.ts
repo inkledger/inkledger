@@ -132,6 +132,16 @@ function withExcluded(c: Connection, repos: string[]): unknown {
 }
 const excludableOf = (c: Connection) => withExcluded(c, []) !== null;
 
+/** A connection's options changed from what they are now, its row locked: two changes at once keep each other's. */
+async function changeOptions(id: number, change: (now: Connection) => unknown): Promise<Connection> {
+  return getDb().transaction(async (tx) => {
+    const [now] = await tx.select().from(connections).where(eq(connections.id, id)).for("update");
+    if (!now) throw new TRPCError({ code: "NOT_FOUND" });
+    const [saved] = await tx.update(connections).set({ options: JSON.stringify(change(now)) }).where(eq(connections.id, id)).returning();
+    return saved;
+  });
+}
+
 /** The issue streams' last outcomes of these connections, by connection. */
 async function issueSyncs(ids: number[]) {
   const rows = ids.length
@@ -672,19 +682,16 @@ export const connectionsRouter = createRouter({
             }),
           });
       }
-      const rest = Object.fromEntries(
-        Object.entries(options).filter(
-          ([key]) => key !== k.option && key !== "accountId"
-        )
-      );
-      const next =
-        input.trackerId === null
+      await changeOptions(conn.id, (now) => {
+        const rest = Object.fromEntries(
+          Object.entries(connectionOptions(now)).filter(
+            ([key]) => key !== k.option && key !== "accountId"
+          )
+        );
+        return input.trackerId === null
           ? rest
           : { ...rest, [k.option]: input.trackerId, accountId: account };
-      await getDb()
-        .update(connections)
-        .set({ options: JSON.stringify(next) })
-        .where(eq(connections.id, conn.id));
+      });
       await forgetProbes(conn.id);
       await auditConnection(ctx, "connections.standIn", conn, { trackerId: input.trackerId }, { trackerId: current });
       return { ok: true };
@@ -796,8 +803,7 @@ export const connectionsRouter = createRouter({
     )
     .mutation(async ({ input, ctx }) => {
       const conn = await ownConnection(ctx.user.id, input.id);
-      const options = withExcluded(conn, input.keys);
-      if (options === null)
+      if (!excludableOf(conn))
         throw new TRPCError({
           code: "BAD_REQUEST",
           message: t("server.connections.notExcludable", {
@@ -805,10 +811,7 @@ export const connectionsRouter = createRouter({
           }),
         });
       const db = getDb();
-      await db
-        .update(connections)
-        .set({ options: JSON.stringify(options) })
-        .where(eq(connections.id, conn.id));
+      await changeOptions(conn.id, (now) => withExcluded(now, input.keys) ?? connectionOptions(now));
       const lower = input.keys.map(k => k.toLowerCase());
       if (lower.length) {
         await db
@@ -905,14 +908,12 @@ export const connectionsRouter = createRouter({
           code: "BAD_REQUEST",
           message: t("server.input.invalid"),
         });
-      const next = { ...connectionOptions(conn), [input.key]: input.value };
-      adapter.parseOptions(next);
       const db = getDb();
-      const [saved] = await db
-        .update(connections)
-        .set({ options: JSON.stringify(next) })
-        .where(eq(connections.id, conn.id))
-        .returning();
+      const saved = await changeOptions(conn.id, (now) => {
+        const next = { ...connectionOptions(now), [input.key]: input.value };
+        adapter.parseOptions(next);
+        return next;
+      });
       await db
         .update(connectionSync)
         .set({ checkpoint: null })
