@@ -30,9 +30,13 @@ const coversNotification = (bucketId: number): SQL =>
 /** The device's bucket as a condition on issues, or none. */
 export async function issuesInBucket(userId: number, deviceId: string | undefined): Promise<SQL | undefined> {
   const id = await activeBucket(userId, deviceId);
-  if (id === null) return undefined;
-  const narrowed = await bucketQuery(userId, id);
-  return narrowed ? and(coversIssue(id), narrowed) : coversIssue(id);
+  return id === null ? undefined : (await bucketCondition(userId, id)).where;
+}
+
+/** A bucket as a condition on issues: its sources, and its own search when it has one (searched). */
+export async function bucketCondition(userId: number, bucketId: number): Promise<{ where: SQL; searched: boolean }> {
+  const narrowed = await bucketQuery(userId, bucketId);
+  return narrowed ? { where: and(coversIssue(bucketId), narrowed) ?? coversIssue(bucketId), searched: true } : { where: coversIssue(bucketId), searched: false };
 }
 
 /** A bucket's own search, as a condition on issues (none when it has none). */

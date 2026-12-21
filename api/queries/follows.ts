@@ -6,8 +6,8 @@ import { connections, followedProjects, projectIssues } from "@db/schema";
 import { FOLLOW_COMPLETED_KEEP_DAYS, FOLLOW_HANDLE_AFTER_DAYS, FOLLOW_LIMITS } from "@contracts/follow";
 import type { RemoteIssue } from "../providers/types";
 import { getDb } from "./connection";
+import { CLOSED } from "./issueQuery";
 
-const CLOSED = ["done", "cancelled"];
 
 /** Feed rows per statement: far under Postgres' parameter cap (19 columns a row). */
 const FEED_CHUNK = 500;

@@ -5,6 +5,7 @@
 // sent back. Columns of a table not shown or masked come back empty, by origin and by name (a
 // second layer: the role's grants are the first). Errors keep only their SQLSTATE and position.
 import { columnMasked, tableShown } from "@contracts/aiData";
+import { escapeLike } from "../../queries/issueQuery";
 import { cell, type DataDb, type DataField } from "./db";
 import { inReadOnly, USER_NS, type ShownLists } from "./roleCheck";
 
@@ -82,7 +83,7 @@ function parseTable(name: string): { schema: string | null; table: string } | nu
 
 /** The tables a run is shown, one line each; `filter` keeps those whose name holds it. */
 async function listTables(db: DataDb, lists: ShownLists, filter: string | null): Promise<string> {
-  const like = filter ? `%${filter.replace(/[\\%_]/g, (c) => `\\${c}`)}%` : "%";
+  const like = filter ? `%${escapeLike(filter)}%` : "%";
   const r = await db.query(
     `SELECT n.nspname, c.relname, c.relkind, GREATEST(c.reltuples, 0)::bigint,
        (SELECT count(*) FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
