@@ -648,27 +648,10 @@ fn repo_state(label: &str, root: &Path) -> RepoState {
     let ask = |args: &[&str]| code::git_line(root, args);
     RepoState {
         label: label.to_string(),
-        remote: ask(&["remote", "get-url", "origin"]).map(|u| without_credentials(&u)),
+        remote: ask(&["remote", "get-url", "origin"]).and_then(|u| crate::agent::remote_without_credentials(&u)),
         branch: ask(&["rev-parse", "--abbrev-ref", "HEAD"]),
         head: ask(&["rev-parse", "HEAD"]),
         dirty: code::git_output(root, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.trim().is_empty()),
-    }
-}
-
-/// A remote URL without a user or a token in it (https://user:token@host/x → https://host/x).
-fn without_credentials(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (auth, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-            let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
-            if path.is_empty() {
-                format!("{scheme}://{host}")
-            } else {
-                format!("{scheme}://{host}/{path}")
-            }
-        }
-        // scp-like git@host:path: the user is not a secret.
-        None => url.to_string(),
     }
 }
 
@@ -1050,16 +1033,28 @@ mod tests {
     }
 
     #[test]
-    fn versions_flags_and_remotes() {
+    fn versions_flags_and_braces() {
         assert_eq!(parse_version("2.1.336 (Claude Code)\n").as_deref(), Some("2.1.336"));
         assert_eq!(parse_version("claude: command not found"), None);
         assert_eq!(parse_version(""), None);
         assert!(missing_flags(&REQUIRED_FLAGS.join(" ")).is_empty());
         assert_eq!(missing_flags("--print --output-format"), REQUIRED_FLAGS[2..].iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(without_credentials("https://bob:ghp_secret@github.com/org/repo.git"), "https://github.com/org/repo.git");
-        assert_eq!(without_credentials("https://github.com/org/repo"), "https://github.com/org/repo");
-        assert_eq!(without_credentials("git@github.com:org/repo.git"), "git@github.com:org/repo.git");
         assert_eq!(expand_braces("a/{b,c}/{d,e}"), vec!["a/b/d", "a/b/e", "a/c/d", "a/c/e"]);
+    }
+
+    #[test]
+    fn a_repository_names_its_remote_as_a_plan_does() {
+        let dir = std::env::temp_dir().join(format!("ikl-ai-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| Command::new("git").arg("-C").arg(&dir).args(args).output().is_ok_and(|o| o.status.success());
+        if git(&["init", "-q"]) {
+            assert!(git(&["remote", "add", "origin", "git@github.com:org/repo.git"]));
+            assert_eq!(repo_state("app", &dir).remote.as_deref(), Some("github.com:org/repo.git"));
+            assert!(git(&["remote", "set-url", "origin", "https://bob@github.com/org/repo.git"]));
+            assert_eq!(repo_state("app", &dir).remote.as_deref(), Some("https://github.com/org/repo.git"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stand-in for Claude Code: a shell script (the run itself never uses a shell), with files beside it.
