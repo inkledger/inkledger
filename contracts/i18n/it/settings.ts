@@ -1409,6 +1409,7 @@ export const settings: Shape<typeof en> = {
       saved: "Impostazioni fuori sede salvate",
       encrypted: "Cifrata su questo server con BACKUP_KEY prima di uscire. Conserva quella chiave altrove: senza, le copie non si aprono.",
       noKey: "BACKUP_KEY non è impostata sul server: non viene caricato nulla finché non lo è.",
+      notYours: "Solo un account che gestisce il server può cambiare dove vanno le copie.",
       resticEnv: "restic cifra con RESTIC_PASSWORD e scrive in RESTIC_REPOSITORY, entrambe dall'ambiente del server.",
       resticMissing: "RESTIC_REPOSITORY e RESTIC_PASSWORD non sono impostate sul server: non viene copiato nulla finché non lo sono.",
       last: "Ultima copia fuori sede",

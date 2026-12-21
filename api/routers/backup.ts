@@ -89,6 +89,8 @@ export const backupRouter = createRouter({
       /** Off-site copies: where (never the secret), how the last one went, what the server's environment allows */
       offsite: await getOffsite(),
       offsiteState: await getOffsiteState(),
+      /** Whether this account may change where they go (manageServer) */
+      canSetOffsite: can(ctx.user, "manageServer"),
       backupKeySet: backupKeySet(),
       resticConfigured: resticConfigured(),
       /** A read-only server (PROVIDERS_READ_ONLY / JIRA_READ_ONLY) skips every off-site copy (backupOffsite.ts) */
@@ -98,8 +100,8 @@ export const backupRouter = createRouter({
     };
   }),
 
-  /** Where off-site copies go. The secret is sealed and never comes back; the audit says only whether one is set. */
-  offsiteUpdate: backups.input(offsiteSettingsSchema.partial().extend({ secret: z.string().max(500).optional() })).mutation(async ({ input, ctx }) => {
+  /** Where off-site copies go: everyone's data, so the server manager's to choose, not whoever runs backups. The secret is sealed and never comes back; the audit says only whether one is set. */
+  offsiteUpdate: permProcedure("manageServer").input(offsiteSettingsSchema.partial().extend({ secret: z.string().max(500).optional() })).mutation(async ({ input, ctx }) => {
     const before = await getOffsite();
     try {
       const after = await setOffsite(input);

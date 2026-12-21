@@ -1409,6 +1409,7 @@ export const settings = {
       saved: "Off-site settings saved",
       encrypted: "Encrypted on this server with BACKUP_KEY before it leaves. Keep that key somewhere else: without it the copies don't open.",
       noKey: "BACKUP_KEY is not set on the server: nothing is uploaded until it is.",
+      notYours: "Only an account that manages the server can change where the copies go.",
       resticEnv: "restic encrypts with RESTIC_PASSWORD and writes to RESTIC_REPOSITORY, both from the server's environment.",
       resticMissing: "RESTIC_REPOSITORY and RESTIC_PASSWORD are not set on the server: nothing is copied until they are.",
       last: "Last off-site copy",

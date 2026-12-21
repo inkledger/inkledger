@@ -168,7 +168,7 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `PORT` | `3000` | Production port (Docker: `47823`) |
 | `INKLEDGER_ADMIN_PASSWORD` | prod: random, in `INITIAL_ADMIN_PASSWORD_PATH` (`data/initial-admin-password`, mode 0600); dev: `admin` | The first admin's password on a new server (it must be changed at the first sign-in) |
 | `SESSION_DAYS` | `30` | Lifetime of an unused session (sessions in use are renewed) |
-| `REMOTE_ALLOWED_HOSTS` (or `JIRA_ALLOWED_HOSTS`) | any | Comma-separated self-hosted tracker hosts accepted; services on the internet are never limited by it |
+| `REMOTE_ALLOWED_HOSTS` (or `JIRA_ALLOWED_HOSTS`) | any | Comma-separated self-hosted tracker hosts accepted, and the private hosts off-site copies may go to; services on the internet are never limited by it |
 | `GITHUB_CLIENT_ID` | the inkledger app | Your own GitHub OAuth App (device flow) for connecting GitHub, instead of inkledger's |
 | `PROVIDERS_READ_ONLY` (or `JIRA_READ_ONLY`) | off | Refuse every write to a tracker |
 | `SYNC_INTERVAL_MIN` | `5` | Minutes between background syncs (`0` disables) |

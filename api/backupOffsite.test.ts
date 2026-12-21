@@ -161,6 +161,20 @@ describe("off-site copies to S3", () => {
     await expect(o.setOffsite(s3Settings)).rejects.toThrow();
     o.offsiteDeps.resolve = was;
     await expect(o.setOffsite({ ...s3Settings, secret: "" })).rejects.toMatchObject({ kind: "invalid" });
+    // A private address only when its host is listed (REMOTE_ALLOWED_HOSTS).
+    const { env } = await import("./lib/env");
+    o.offsiteDeps.resolve = async () => ["10.0.0.5"];
+    await expect(o.setOffsite(s3Settings)).rejects.toMatchObject({ kind: "invalid", message: expect.stringContaining("REMOTE_ALLOWED_HOSTS") });
+    env.remoteAllowedHosts.push("s3.example.test");
+    try {
+      expect(await o.setOffsite(s3Settings)).toMatchObject({ kind: "s3" });
+    } finally {
+      env.remoteAllowedHosts.pop();
+    }
+    // One already in use goes on: only a new destination is asked about.
+    expect(await o.setOffsite({ keepDaily: 8 })).toMatchObject({ keepDaily: 8 });
+    await o.setOffsite({ kind: "none", keepDaily: 7 });
+    o.offsiteDeps.resolve = was;
     const view = await o.setOffsite(s3Settings);
     expect(view).toMatchObject({ kind: "s3", hasSecret: true });
     expect(JSON.stringify(view)).not.toContain("SECRET");
@@ -497,6 +511,12 @@ describe("who may do what", () => {
     expect(view.canRestore).toBe(false);
     expect(JSON.stringify(view.offsite)).not.toContain("SECRET");
     expect(view).toHaveProperty("drill");
+    // Where the copies go is the server manager's to choose.
+    expect(view.canSetOffsite).toBe(false);
+    await expect(restorer.backup.offsiteUpdate({ kind: "none" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const manager = await caller("member", ["manageServer", "runBackups"]);
+    expect((await manager.backup.get()).canSetOffsite).toBe(true);
+    expect(await manager.backup.offsiteUpdate({ kind: "none" })).toMatchObject({ kind: "none" });
   });
 });
 

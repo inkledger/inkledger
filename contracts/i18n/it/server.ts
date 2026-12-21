@@ -298,6 +298,7 @@ export const server: Shape<typeof en> = {
     invalid: "Backup non valido",
     notFound: "Backup non trovato",
     busy: "Un ripristino è già in corso: aspetta che finisca.",
+    offsitePrivate: "{host} è su una rete privata: elencalo in REMOTE_ALLOWED_HOSTS per mandarvi le copie.",
     offsiteIncomplete: "Una copia S3 richiede endpoint, bucket, access key id e la sua chiave segreta.",
     offsiteSecretUnreadable: "La chiave segreta S3 salvata non si apre con le chiavi del server: reinseriscila in Impostazioni → Backup.",
     noBackupKey: "BACKUP_KEY non è impostata sul server: le copie fuori sede sono cifrate con essa, non è stato caricato nulla.",

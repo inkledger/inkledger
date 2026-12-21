@@ -120,7 +120,8 @@ async function recordOffsite(patch: Partial<OffsiteState>): Promise<OffsiteState
 /**
  * Saves the off-site settings. The secret is sealed for "backup:offsite"; left out, the
  * saved one stays (an empty string removes it). An S3 endpoint is checked like every
- * outbound address: http(s), no credentials in it, never loopback or link-local.
+ * outbound address: http(s), no credentials in it, never loopback or link-local; a new one
+ * on a private network only when REMOTE_ALLOWED_HOSTS lists its host.
  */
 export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: string }): Promise<OffsiteView> {
   const { secret, ...rest } = patch;
@@ -128,7 +129,15 @@ export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: st
   const next: Stored = { ...current, ...offsiteSettingsSchema.partial().parse(rest), secret: secret === undefined ? current.secret : secret ? sealFor(secret, OFFSITE_SCOPE) : "" };
   if (next.kind === "s3") {
     if (!next.endpoint || !next.bucket || !next.accessKeyId || !next.secret) throw new OffsiteError("invalid", t("server.backup.offsiteIncomplete"));
-    await assertSafeUrl(next.endpoint, { network: "private", ...(offsiteDeps.resolve ? { resolve: offsiteDeps.resolve } : {}) });
+    const resolve = offsiteDeps.resolve ? { resolve: offsiteDeps.resolve } : {};
+    await assertSafeUrl(next.endpoint, { network: "private", ...resolve });
+    const { hostname } = new URL(next.endpoint);
+    const listed = env.remoteAllowedHosts.includes(hostname.replace(/^\[|\]$/g, "").toLowerCase());
+    if (!listed && (current.kind !== "s3" || current.endpoint !== next.endpoint)) {
+      await assertSafeUrl(next.endpoint, { network: "public", ...resolve }).catch(() => {
+        throw new OffsiteError("invalid", t("server.backup.offsitePrivate", { host: hostname }));
+      });
+    }
   }
   await updateServerSetting<unknown>(SETTINGS_KEY, {}, () => next);
   return view(next);

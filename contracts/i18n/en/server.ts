@@ -298,6 +298,7 @@ export const server = {
     invalid: "Invalid backup",
     notFound: "Backup not found",
     busy: "A restore is already under way: wait for it to finish.",
+    offsitePrivate: "{host} is on a private network: list it in REMOTE_ALLOWED_HOSTS to send the copies there.",
     offsiteIncomplete: "An S3 copy needs the endpoint, the bucket, the access key id and its secret.",
     offsiteSecretUnreadable: "The saved S3 secret doesn't open with the server's keys: enter it again in Settings → Backup.",
     noBackupKey: "BACKUP_KEY is not set on the server: off-site copies are encrypted with it, nothing was uploaded.",

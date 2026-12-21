@@ -145,6 +145,8 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
         description={t("settings.backup.offsite.description")}
         keywords={t("settings.backup.offsite.keywords")}
       >
+        {/* Where everyone's data goes is the server manager's to choose: to others, how it is set. */}
+        <fieldset disabled={!info.canSetOffsite} className="contents">
         <SettingsRow label={t("settings.backup.offsite.kind")}>
           <SegmentedControl label={t("settings.backup.offsite.kind")} value={draft.kind} onChange={v => set("kind", v)} options={kinds()} />
         </SettingsRow>
@@ -207,12 +209,17 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
             ))}
           </SettingsRow>
         )}
+        </fieldset>
         {environment && <p className="mt-3 text-caption text-muted-foreground [overflow-wrap:anywhere]">{environment}</p>}
-        <div className="mt-3 flex flex-wrap justify-end gap-2">
-          <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate({ ...current, ...(secret ? { secret } : {}) })}>
-            {t("settings.backup.offsite.save")}
-          </Button>
-        </div>
+        {info.canSetOffsite ? (
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate({ ...current, ...(secret ? { secret } : {}) })}>
+              {t("settings.backup.offsite.save")}
+            </Button>
+          </div>
+        ) : (
+          <p className="mt-3 text-caption text-muted-foreground">{t("settings.backup.offsite.notYours")}</p>
+        )}
       </SettingsGroup>
 
       {saved.kind !== "none" && (
