@@ -636,6 +636,8 @@ export const issues = pgTable(
     // Who holds an issue by its tracker id (viewersOf, holdsAnchor, chat access): seeks without a user.
     index("idx_issues_connection_remote").on(t.connectionId, t.remoteId),
     index("idx_issues_user_connection_category").on(t.userId, t.connectionId, t.category),
+    // An issue by its key on a connection: every linked write's trigger, issueAt, a worklog's issue.
+    index("idx_issues_user_connection_key").on(t.userId, t.connectionId, t.key),
     // Search: substring matches (ILIKE) on title and key, any language (pg_trgm).
     index("idx_issues_summary_trgm").using("gin", t.summary.op("gin_trgm_ops")),
     index("idx_issues_key_trgm").using("gin", t.key.op("gin_trgm_ops")),
