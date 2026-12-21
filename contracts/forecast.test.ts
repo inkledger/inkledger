@@ -1,7 +1,7 @@
 // The forecast's pure parts (docs/work/ideas/estimates.md R-3.17–R-3.20).
 import { describe, expect, it } from "vitest";
 import { addDays, dayKey, parseDayKey } from "./time";
-import { capacityInput, cleanQuantiles, direction, finishDate, ForecastShapeError, weeklySeries, type ForecastDay } from "./forecast";
+import { capacityInput, cleanQuantiles, direction, finishDate, ForecastShapeError, median, weeklySeries, type ForecastDay } from "./forecast";
 
 const days = (from: string, n: number) => Array.from({ length: n }, (_, i) => dayKey(addDays(parseDayKey(from)!, i)));
 const flat = (from: string, n: number, p10: number, p50: number, p90: number): ForecastDay[] => days(from, n).map(day => ({ day, p10, p50, p90, off: false }));
@@ -101,5 +101,15 @@ describe("forecast", () => {
     // Days that don't follow each other, or a future that doesn't start the day after.
     expect(() => capacityInput({ ...history, days: [...past.slice(0, 10), ...past.slice(11), "2026-10-31"] }, future)).toThrow(ForecastShapeError);
     expect(() => capacityInput(history, { ...future, days: days("2026-11-01", 7) })).toThrow(ForecastShapeError);
+  });
+});
+
+describe("median", () => {
+  it("is the middle value, or the mean of the two middle ones, and leaves its input as it was", () => {
+    const xs = [9, 1, 5, 3];
+    expect(median(xs)).toBe(4);
+    expect(xs).toEqual([9, 1, 5, 3]);
+    expect(median([7, 2, 4])).toBe(4);
+    expect(median([3])).toBe(3);
   });
 });

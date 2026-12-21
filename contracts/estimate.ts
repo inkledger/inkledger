@@ -4,6 +4,7 @@
 // weighted by how recent they are. Pure: the server reads, this decides.
 
 import { DAY_MS } from "./time";
+import { median } from "./forecast";
 
 const HOUR = 3600;
 
@@ -192,10 +193,7 @@ export function backtest<C extends Sample & { target: Target }>(cases: readonly 
     pool.push(...group);
   }
   if (errors.length === 0) return { n: 0, skipped, mdape: null, coverage: null };
-  const sorted = [...errors].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  const mdape = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-  return { n: errors.length, skipped, mdape, coverage: (covered / errors.length) * 100 };
+  return { n: errors.length, skipped, mdape: median(errors), coverage: (covered / errors.length) * 100 };
 }
 
 /** A status change, by remote status ids, in the tracker's order (`ordinal`) (R-3.11). */
