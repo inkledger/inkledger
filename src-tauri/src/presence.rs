@@ -149,6 +149,11 @@ pub struct Session {
 impl Session {
     /// New events from the session's file (read from where it stopped; a shorter file starts over).
     pub fn read_events(&mut self, path: &Path) {
+        self.read_events_then(path, || {});
+    }
+
+    /// read_events, calling `read` once the file is read (tests: a hook writing at that moment).
+    fn read_events_then(&mut self, path: &Path, read: impl FnOnce()) {
         use std::io::{Read, Seek, SeekFrom};
         let Ok(mut f) = std::fs::OpenOptions::new().read(true).write(true).open(path) else { return };
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -162,13 +167,16 @@ impl Session {
         if f.read_to_string(&mut text).is_err() {
             return;
         }
+        read();
         // Only whole lines: a line being written is read next time.
         let whole = text.rfind('\n').map_or(0, |i| i + 1);
         for e in parse_events(&text[..whole]) {
             self.last_event = latest(self.last_event, e);
         }
         self.offset += whole as u64;
-        if self.offset > EV_MAX_BYTES && whole == text.len() && f.set_len(0).is_ok() {
+        // Emptied only if nothing was written since: the hooks append at any time.
+        let all_read = f.metadata().is_ok_and(|m| m.len() == self.offset);
+        if self.offset > EV_MAX_BYTES && all_read && f.set_len(0).is_ok() {
             self.offset = 0;
         }
     }
@@ -561,6 +569,23 @@ mod tests {
         assert_eq!(s.offset, 0);
         assert_eq!(s.phase(8_200_000), Phase::Claude);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_event_written_while_a_big_file_is_read_is_kept() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("ikl-presence-late-{}.ev", std::process::id()));
+        let big: String = (0..8000).map(|i| format!("{} pre\n", 200 + i)).collect();
+        std::fs::write(&path, big).unwrap();
+        let mut s = Session::default();
+        s.read_events_then(&path, || {
+            let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"8300 stop\n").unwrap();
+        });
+        s.read_events(&path);
+        assert_eq!(s.phase(8_301_000), Phase::You);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "emptied once all is read");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
