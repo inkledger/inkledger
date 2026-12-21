@@ -110,6 +110,17 @@ describe("background Jira sync", () => {
     expect(searches - before).toBe(2 + 3);
   });
 
+  it("a manual sync asked during a full background one runs after it, as the user's own", async () => {
+    const { syncUser } = await import("./sync/orchestrator");
+    const [user] = await mod.activeUsers();
+    const before = searches;
+    // Asked in the same tick: the background one is surely still under way.
+    const background = syncUser(user, { full: true, background: true });
+    const own = syncUser(user, { full: true });
+    await Promise.all([background, own]);
+    expect(searches - before).toBe(3 + 3);
+  });
+
   it("the scheduler runs a full sync when the last full one is over an hour old", async () => {
     const users = await mod.activeUsers();
     expect(await mod.needsFullSync(users[0].id)).toBe(false);

@@ -17,7 +17,7 @@ import { syncWorklogs } from "../worklogSync";
 import { runSync, type SyncResult } from "./jiraIssues";
 import { pendingHookReads } from "../hooks";
 
-type InFlightSync = { run: Promise<SyncResult>; full: boolean };
+type InFlightSync = { run: Promise<SyncResult>; full: boolean; background: boolean };
 
 /** Shared with the dev server's re-evaluated modules: one run per user per process. */
 const g = globalThis as { __iklSyncRuns?: Map<number, InFlightSync> };
@@ -105,7 +105,8 @@ async function syncConnections(user: User, full: boolean, background: boolean): 
  * Pull the user's issues and flush the offline outbox. Shared by the manual
  * "Sync" (full) and the background scheduler (incremental, full every
  * hour); the first sync is always full. Concurrent calls for the same user
- * share one run; a full one asked during an incremental runs right after it.
+ * share one run; a full one asked during an incremental runs right after it, and so does the
+ * user's own during a background one (which leaves out what waits, and says no error).
  */
 export function syncUser(user: User, opts: { full?: boolean; background?: boolean } = {}): Promise<SyncResult> {
   if (isShuttingDown()) {
@@ -117,15 +118,16 @@ export function syncUser(user: User, opts: { full?: boolean; background?: boolea
     return Promise.reject(new TRPCError({ code: "SERVICE_UNAVAILABLE", message: t("server.maintenance") }));
   }
   const full = opts.full ?? true;
+  const background = opts.background ?? false;
   const running = syncInFlight.get(user.id);
-  if (running && (running.full || !full)) return running.run;
+  if (running && (running.full || !full) && (background || !running.background)) return running.run;
   const run: Promise<SyncResult> = (async () => {
     if (running) await running.run.catch(() => undefined);
-    const result = await syncConnections(user, full, opts.background ?? false);
+    const result = await syncConnections(user, full, background);
     // Then the user's worklogs (time logged in Jira itself too). A failure
     // here doesn't undo the issues: the next pass picks up from the same point.
     try {
-      await syncWorklogs(user, { background: opts.background ?? false });
+      await syncWorklogs(user, { background });
     } catch (e) {
       console.warn(`[sync] worklogs of user ${user.id} not synced: ${String(e)}`);
     }
@@ -133,6 +135,6 @@ export function syncUser(user: User, opts: { full?: boolean; background?: boolea
   })().finally(() => {
     if (syncInFlight.get(user.id)?.run === run) syncInFlight.delete(user.id);
   });
-  syncInFlight.set(user.id, { run, full });
+  syncInFlight.set(user.id, { run, full, background });
   return run;
 }
