@@ -22,19 +22,22 @@ export type TransitionTarget = { transitionId: string } | { toStatus: string };
 export function TransitionDialog({
   issueKey,
   connectionId,
+  remoteId,
   target,
   onClose,
   onMoved,
 }: {
   issueKey: string;
   connectionId?: number | null;
+  /** The issue's id on its tracker, for a card the catalogue doesn't hold (someone else's, on the Board). */
+  remoteId?: string;
   target: TransitionTarget | null;
   onClose: () => void;
   onMoved: (r: { moved: string; to: string }) => void;
 }) {
   const provider = useProviderName(connectionId);
   // On its own tracker: the same key may be on another one.
-  const where = { key: issueKey, connectionId: connectionId ?? undefined };
+  const where = { key: issueKey, connectionId: connectionId ?? undefined, ...(remoteId ? { remoteId } : {}) };
   const list = trpc.issues.transitions.useQuery(where, { enabled: target !== null, retry: false, staleTime: 0 });
   const [values, setValues] = useState<Record<string, Value>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
