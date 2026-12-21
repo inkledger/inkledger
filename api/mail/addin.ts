@@ -13,7 +13,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../queries/connection";
 import { mailAddinKeys, mails, settings, users, type User } from "@db/schema";
 import { z } from "zod";
-import { CopyError, copyMode, keepCopy } from "./copies";
+import { CopyError, copyMode, copyUploadMaxBytes, keepCopy } from "./copies";
 import { appRouter } from "../router";
 import { addinKeyHash } from "../routers/mails";
 import { withLocale } from "../lib/i18n";
@@ -176,8 +176,8 @@ async function asKeyOwner(
   }
 }
 
-/** What the pane sends with a copy: the mail's headers (as for a pin) and the whole message, base64. */
-const copyInput = z.object({ mail: z.record(z.string(), z.unknown()), eml: z.string().min(1).max(Math.ceil(64 * 1024 * 1024 * 1.37)) });
+/** What the pane sends with a copy: the mail's headers (as for a pin) and the whole message, base64 (within the server's limit as set now). */
+const copyInput = () => z.object({ mail: z.record(z.string(), z.unknown()), eml: z.string().min(1).max(copyUploadMaxBytes()) });
 
 export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.get(`${BASE}/manifest.xml`, c =>
@@ -234,7 +234,7 @@ export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     // The key first: the body is a whole mail, parsed and decoded only for its owner.
     const owner = await keyUser(c);
     if (!owner) return c.json({ error: t("server.mails.badKey") }, 401);
-    const body = copyInput.safeParse(await c.req.json().catch(() => null));
+    const body = copyInput().safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: t("server.mails.copy.badEml") }, 400);
     const raw = Buffer.from(body.data.eml, "base64");
     return asKeyOwner(c, async (caller, user) => {
