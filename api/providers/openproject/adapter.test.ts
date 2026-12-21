@@ -509,6 +509,18 @@ describe("openproject: time entries", () => {
     expect(await errorOf(b.worklogs!.list(meta(), ref))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
   });
 
+  it("a timer still running, or an entry whose day can't be read, is not an entry yet: left out", async () => {
+    const { sim, bound: b } = simulated();
+    const ref = refOf(await first(b, "#1"));
+    const done = sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 600 });
+    const running = sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 0 });
+    running.ongoing = true;
+    sim.outside.timeEntry(1, { date: "x", seconds: 600 });
+    expect((await b.worklogs!.list(meta(), ref)).map((w) => w.remoteId)).toEqual([String(done.id)]);
+    expect((await readPass((q) => b.worklogs!.changed!(meta(), q), null)).items.map((w) => w.remoteId)).toEqual([String(done.id)]);
+    expect(await b.worklogs!.get!(meta(), ref, String(running.id))).toBeNull();
+  });
+
   it("the feed pages like the work packages, in a stable order", async () => {
     const { sim, bound: b } = simulated();
     sim.state.maxPageSize = 4;

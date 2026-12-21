@@ -18,6 +18,7 @@ import { isoDuration } from "../core/time";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
 import { listTooLong } from "../core/paging";
+import { IncompatibleResultError } from "../core/results";
 import type {
   CallContext,
   CatalogItem,
@@ -293,14 +294,18 @@ async function workPackage(creds: OpenProjectCreds, ref: { remoteId: string; key
 
 const versionOf = (e: OpTimeEntry): string | null => (e.lockVersion !== undefined ? String(e.lockVersion) : (e.updatedAt ?? null));
 
-export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key: string }): RemoteWorklog {
+/** An entry as the layer has it; null for a timer still running, or when its day or hours can't be read (never a made-up day or zero time). */
+export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key: string }): RemoteWorklog | null {
+  const date = dayOf(e.spentOn);
+  const seconds = secondsOf(e.hours);
+  if (e.ongoing || date === null || seconds === null) return null;
   const l = e._links;
   const wp = idOfHref(l.workPackage?.href);
   const activity = idOfHref(l.activity?.href);
   return {
     remoteId: String(e.id),
     issue: wp ? { remoteId: wp, key: keyOf(wp) } : issue ? { remoteId: issue.remoteId, key: issue.key } : null,
-    span: { kind: "date", date: dayOf(e.spentOn) ?? localDate("1970-01-01"), seconds: secondsOf(e.hours) ?? 0 },
+    span: { kind: "date", date, seconds },
     comment: e.comment?.raw ?? "",
     authorRemoteId: idOfHref(l.user?.href) ?? "",
     createdAt: at(e.createdAt),
@@ -310,6 +315,13 @@ export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key:
     // The links are what the server lets this user do to this entry now (their own, or anyone's with the right).
     editable: { update: !!(l.update?.href || l.updateImmediately?.href), delete: !!l.delete?.href },
   };
+}
+
+/** The entry a write answered with. */
+function written(e: OpTimeEntry, issue: { remoteId: string; key: string }): RemoteWorklog {
+  const w = toRemoteWorklog(e, issue);
+  if (!w) throw new IncompatibleResultError(`OpenProject: time entry ${e.id} has no readable day or hours`);
+  return w;
 }
 
 function entryBody(w: WorklogInput, extra: { workPackage?: string; lockVersion?: number } = {}) {
@@ -349,7 +361,7 @@ async function entriesPass(x: X, q: PageQuery) {
   if (since !== null) filters.push({ updatedAt: { operator: "<>d", values: [new Date(since).toISOString(), ""] } });
   const { p, elements, next } = await pageAfter<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`, here);
   // Entries on no work package are project time: not about an issue.
-  const items = elements.filter((e) => e._links.workPackage?.href).map((e) => toRemoteWorklog(e));
+  const items = elements.filter((e) => e._links.workPackage?.href).flatMap((e) => toRemoteWorklog(e) ?? []);
   return lastPage(p, here.page)
     ? { last: true as const, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "worklogs", V, { at: here.at - OVERLAP_MS } satisfies Since) }
     : { last: false as const, items, gone: [], next: encodePageToken(x.conn, "worklogs", V, q.since, next satisfies PassAt) };
@@ -525,7 +537,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
       const creds = await tokenCreds(x);
       const filters: Filter[] = [{ workPackage: { operator: "=", values: [wpId(ref)] } }];
       const list = (await allPages<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`, { overflow: listTooLong("OpenProject: time entries") })) ?? [];
-      return list.map((e) => toRemoteWorklog(e, ref));
+      return list.flatMap((e) => toRemoteWorklog(e, ref) ?? []);
     },
     async get(x, ref, id) {
       const e = await op<OpTimeEntry>(await tokenCreds(x), `/time_entries/${enc(id)}`, { missingIsNull: true });
@@ -534,7 +546,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
     changed: (x, q) => entriesPass(x, q),
     async create(x, ref, w) {
       const made = await opOk<OpTimeEntry>(await tokenCreds(x), "/time_entries", { method: "POST", body: JSON.stringify(entryBody(w, { workPackage: wpId(ref) })) });
-      return toRemoteWorklog(made, ref);
+      return written(made, ref);
     },
     async update(x, ref, id, w, m) {
       const creds = await tokenCreds(x);
@@ -546,7 +558,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
         method: "PATCH",
         body: JSON.stringify(entryBody({ ...w, onBehalfOfRemoteId: undefined }, entry.lockVersion !== undefined ? { lockVersion: entry.lockVersion } : {})),
       });
-      return toRemoteWorklog(made, ref);
+      return written(made, ref);
     },
     async delete(x, _ref, id, m) {
       const creds = await tokenCreds(x);

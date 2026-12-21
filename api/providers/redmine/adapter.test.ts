@@ -517,6 +517,16 @@ describe("redmine, time", () => {
     expect(await errorOf(b.worklogs!.list(meta(), ref(sim.issues[0])))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
   });
 
+  it("an entry whose day or hours can't be read is left out, never dated 1970", async () => {
+    const { b, sim } = simulated();
+    const good = sim.entry(sim.issues[0], { hours: 1, spentOn: "2026-10-14" });
+    const noDay = sim.entry(sim.issues[0], { hours: 1, spentOn: "x" });
+    const noHours = sim.entry(sim.issues[0], { hours: null as unknown as number, spentOn: "2026-10-15" });
+    expect((await b.worklogs!.list(meta(), ref(sim.issues[0]))).map((w) => w.remoteId)).toEqual([String(good.id)]);
+    expect((await feed(b)).items.map((w) => w.remoteId)).toEqual([String(good.id)]);
+    for (const e of [noDay, noHours]) expect(await b.worklogs!.get!(meta(), ref(sim.issues[0]), String(e.id))).toBeNull();
+  });
+
   it("spent time is left out of the issue when the account may not see time entries", async () => {
     const { b, sim } = simulated();
     sim.entry(sim.issues[0], { hours: 2, spentOn: "2026-10-14" });
