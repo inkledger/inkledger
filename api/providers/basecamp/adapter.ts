@@ -13,12 +13,12 @@ import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, type HtmlList } from "../core/richtext/toHtml";
-import { addLocalDays, wholeMinutes } from "../core/time";
+import { addLocalDays, localDateOrNull, wholeMinutes } from "../core/time";
 import { sha256Hex } from "../../lib/hash";
 import { z } from "zod";
 import { LruCache } from "../../lib/lruCache";
 import { STATUS_CATEGORIES, type StatusCategory, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, localDateOf, type LocalDate, type TimeZone } from "@contracts/values";
+import { instant, instantFrom, localDate, localDateOf, type TimeZone } from "@contracts/values";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
 import { trimTrailingSlash, FAN_OUT } from "../core/http";
@@ -289,8 +289,6 @@ function person(p: BcPerson): RemotePerson {
   return { remoteId: String(p.id), name: p.name || p.email_address || String(p.id), avatarUrl: p.avatar_url ?? null };
 }
 
-const day = (v: string | null | undefined): LocalDate | null => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? localDate(v) : null);
-
 export function toRemoteIssue(s: Shape, r: BcRecording): RemoteIssue {
   const card = r.type === CARD;
   const name = r.bucket.name ?? String(r.bucket.id);
@@ -307,7 +305,7 @@ export function toRemoteIssue(s: Shape, r: BcRecording): RemoteIssue {
     labels: [],
     assignees: (r.assignees ?? []).map(person),
     reporter: r.creator ? person(r.creator) : null,
-    due: day(r.due_on),
+    due: localDateOrNull(r.due_on),
     createdAt: instantFrom(r.created_at),
     updatedAt: instantFrom(r.updated_at),
     statusChangedAt: instantFrom(r.completion?.created_at ?? null),

@@ -10,11 +10,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { headerOf, type DeliveryHeaders } from "../core/webhooks";
 import { z } from "zod";
 import { STATUS_CATEGORIES, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, localDateOf, type Instant, type JsonValue, type LocalDate, type TimeZone } from "@contracts/values";
+import { instant, instantFrom, localDateOf, type Instant, type JsonValue, type LocalDate, type TimeZone } from "@contracts/values";
 import { secretOf } from "../core/context";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { utcDayOf } from "../core/time";
+import { localDateOrNull, utcDayOf } from "../core/time";
 import { approximations, escapeHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
@@ -229,26 +229,11 @@ function personIds(item: MondayItem): string[] {
 
 /** A date column's cell: a day, and a time of day that, when set, is UTC (never the user's zone). */
 function dayOf(zone: TimeZone, v: Record<string, unknown>): LocalDate | null {
-  const date = str(v.date);
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  try {
-    const time = str(v.time);
-    if (!time) return localDate(date);
-    const ms = Date.parse(`${date}T${time}Z`);
-    return Number.isFinite(ms) ? localDateOf(instant(ms), zone) : localDate(date);
-  } catch {
-    return null;
-  }
+  const date = localDateOrNull(v.date);
+  const time = str(v.time);
+  const ms = date && time ? Date.parse(`${date}T${time}Z`) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? localDateOf(instant(ms), zone) : date;
 }
-const plainDay = (v: unknown): LocalDate | null => {
-  const s = str(v);
-  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-  try {
-    return localDate(s);
-  } catch {
-    return null;
-  }
-};
 
 /** The time tracking column's total, seconds. A running timer counts up to now; `running` comes as a string. */
 export function trackedSeconds(value: string | null | undefined, now: number): number | null {
@@ -283,8 +268,8 @@ export function toRemoteIssue(sh: Shape, item: MondayItem): RemoteIssue {
   const timeline = board.columns.find((c) => c.type === "timeline");
   const dateCell = dateCol ? rec(parseJson(cell(dateCol.id)?.value)) : {};
   const line = timeline ? rec(parseJson(cell(timeline.id)?.value)) : {};
-  const due = dayOf(sh.zone, dateCell) ?? plainDay(line.to);
-  const start = plainDay(line.from);
+  const due = dayOf(sh.zone, dateCell) ?? localDateOrNull(line.to);
+  const start = localDateOrNull(line.from);
 
   const tags = board.columns.filter((c) => c.type === "tags").flatMap((c) => (cell(c.id)?.text ?? "").split(",").map((t) => t.trim()).filter((t) => t !== ""));
   const track = board.columns.find(isTracking);

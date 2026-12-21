@@ -9,12 +9,12 @@
 // SPIKES.md, section OpenProject.
 import { z } from "zod";
 import type { StatusCategory, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, type Instant, type LocalDate } from "@contracts/values";
+import { instant, instantFrom, type Instant } from "@contracts/values";
 import { tokenCreds } from "../core/context";
 import { categoryByName } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { pathUnderSite } from "../core/http";
-import { isoDuration } from "../core/time";
+import { isoDuration, localDateOrNull } from "../core/time";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
 import { listTooLong } from "../core/paging";
@@ -166,16 +166,6 @@ function wpId(ref: { remoteId: string; key: string }): string {
 
 const at = (text: unknown): Instant | null => (typeof text === "string" ? instantFrom(text) : null);
 
-/** A plain date (no time, no zone): the day it says, in any user's zone. */
-const dayOf = (text: unknown): LocalDate | null => {
-  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-  try {
-    return localDate(text);
-  } catch {
-    return null;
-  }
-};
-
 const DURATION = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/;
 /** ISO 8601 duration ("PT1H30M") in whole seconds, null when it isn't one. A day is 24 hours. */
 export function secondsOf(iso: unknown): number | null {
@@ -258,7 +248,7 @@ export function toRemoteIssue(web: string, wp: OpWorkPackage): RemoteIssue {
     labels: [],
     assignees: assignee ? [assignee] : [],
     reporter: personOf(web, l.author, e.author),
-    due: dayOf(wp.dueDate),
+    due: localDateOrNull(wp.dueDate),
     estimateSeconds: estimate,
     spentSeconds: spent,
     createdAt: at(wp.createdAt),
@@ -296,7 +286,7 @@ const versionOf = (e: OpTimeEntry): string | null => (e.lockVersion !== undefine
 
 /** An entry as the layer has it; null for a timer still running, or when its day or hours can't be read (never a made-up day or zero time). */
 export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key: string }): RemoteWorklog | null {
-  const date = dayOf(e.spentOn);
+  const date = localDateOrNull(e.spentOn);
   const seconds = secondsOf(e.hours);
   if (e.ongoing || date === null || seconds === null) return null;
   const l = e._links;

@@ -8,11 +8,11 @@
 import { z } from "zod";
 import type { StatusCategory, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { DAY_MS } from "@contracts/time";
-import { instant, instantFrom, localDate, type LocalDate } from "@contracts/values";
+import { instant, instantFrom } from "@contracts/values";
 import { tokenCreds } from "../core/context";
 import { categoryByName } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { utcDayOf } from "../core/time";
+import { localDateOrNull, utcDayOf } from "../core/time";
 import { markdownWarnings } from "../core/richtext/toHtml";
 import { pathUnderSite } from "../core/http";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
@@ -166,14 +166,8 @@ function idOf(ref: { remoteId?: string; key?: string }): number | null {
 
 // ---------- Values ----------
 
-const day = (text: string | null | undefined): LocalDate | null => {
-  if (!text || !/^\d{4}-\d{2}-\d{2}/.test(text)) return null;
-  try {
-    return localDate(text.slice(0, 10));
-  } catch {
-    return null;
-  }
-};
+/** The day of a plain date or of a date-time as Redmine writes it. */
+const day = (text: string | null | undefined) => localDateOrNull(text?.slice(0, 10));
 
 const secondsOf = (hours: number | null | undefined) => (typeof hours === "number" && Number.isFinite(hours) ? Math.round(hours * 3600) : null);
 
