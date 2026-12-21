@@ -156,6 +156,29 @@ describe("saving a plan", () => {
 describe("saving a resolution", () => {
   const c = (hash: string) => ({ hash, repo: "app", date: "2026-11-02", subject: "fix " + hash });
 
+  it("keeps the commits of two saves made at the same time (no lost update)", async () => {
+    const me = await person("Twice");
+    const a = anchor("APP-111");
+    await savePlan(me.id, a, { text: "plan" }, at(1));
+    await saveResolution(me.id, a, { commits: [c("aaa1")] }, at(2));
+    await Promise.all([saveResolution(me.id, a, { commits: [c("aaa1"), c("bbb2")] }, at(3)), saveResolution(me.id, a, { commits: [c("aaa1"), c("ccc3")] }, at(4))]);
+    const r = await one<{ commits: string; updates: string }>("SELECT commits, updates FROM issue_work WHERE issue_key = 'APP-111' AND kind = 'resolution'");
+    expect((JSON.parse(r.commits) as { hash: string }[]).map((x) => x.hash).sort()).toEqual(["aaa1", "bbb2", "ccc3"]);
+    const added = (JSON.parse(r.updates) as { commits: { hash: string }[] }[]).flatMap((u) => u.commits.map((x) => x.hash)).sort();
+    expect(added).toEqual(["bbb2", "ccc3"]);
+  });
+
+  it("makes one resolution of two first saves at the same time", async () => {
+    const me = await person("First");
+    const a = anchor("APP-112");
+    await savePlan(me.id, a, { text: "plan" }, at(1));
+    const outs = await Promise.all([saveResolution(me.id, a, { commits: [c("bbb2")] }, at(2)), saveResolution(me.id, a, { commits: [c("ccc3")] }, at(3))]);
+    expect(await q("SELECT number FROM issue_work WHERE issue_key = 'APP-112' AND kind = 'resolution'")).toHaveLength(1);
+    expect(outs.map((o) => o.outcome).sort()).toEqual(["created", "updated"]);
+    const r = await one<{ commits: string }>("SELECT commits FROM issue_work WHERE issue_key = 'APP-112' AND kind = 'resolution'");
+    expect((JSON.parse(r.commits) as { hash: string }[]).map((x) => x.hash).sort()).toEqual(["bbb2", "ccc3"]);
+  });
+
   it("is created for the latest plan, which becomes done; the same commits are unchanged; new ones an update", async () => {
     const me = await person("Resolver");
     const a = anchor("APP-10");
@@ -188,7 +211,7 @@ describe("saving a resolution", () => {
 
   it("refuses a plan of another issue", async () => {
     const me = await person("Elsewhere");
-    const p = await savePlan(me.id, anchor("APP-12"), { text: "there" }, at(1));
+    const p = await savePlan(me.id, anchor("APP-112"), { text: "there" }, at(1));
     await expect(saveResolution(me.id, anchor("APP-13"), { planId: p.row.id, commits: [] }, at(2))).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 });

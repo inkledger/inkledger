@@ -527,18 +527,22 @@ export async function saveResolution(userId: number, anchor: WorkAnchor, input: 
     if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenNoPlan") });
     if (plan.authorId !== userId) throw new TRPCError({ code: "FORBIDDEN", message: t("server.work.keepOpenNotAuthor") });
   }
-  const [existing] = await getDb()
-    .select()
-    .from(issueWork)
-    .where(and(anchorIs(anchor), eq(issueWork.kind, "resolution"), eq(issueWork.authorId, userId), plan ? eq(issueWork.planId, plan.id) : isNull(issueWork.planId)))
-    .orderBy(desc(issueWork.number))
-    .limit(1);
-
-  if (existing) {
-    const { merged, added } = mergeCommits(commitsOf(existing), input.commits);
-    const sections = input.sections !== undefined ? JSON.stringify({ ...sectionsOf(existing), ...input.sections }) : existing.sections;
-    const changed = added.length > 0 || sections !== existing.sections;
-    return getDb().transaction(async (tx) => {
+  // Everything below runs in one transaction under a lock on (issue, author): two saves of the same
+  // person's resolution (two sessions, a retried request) take turns, so the second one reads what the
+  // first wrote (no lost commits) and finds its resolution instead of creating a twin.
+  return numbered(anchor, "resolution", async (tx, number) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${["work-resolution", anchor.trackerType, anchor.trackerBase, anchor.remoteId, anchor.issueKey, userId].join("|")}))`);
+    const [existing] = await tx
+      .select()
+      .from(issueWork)
+      .where(and(anchorIs(anchor), eq(issueWork.kind, "resolution"), eq(issueWork.authorId, userId), plan ? eq(issueWork.planId, plan.id) : isNull(issueWork.planId)))
+      .orderBy(desc(issueWork.number))
+      .limit(1)
+      .for("update");
+    if (existing) {
+      const { merged, added } = mergeCommits(commitsOf(existing), input.commits);
+      const sections = input.sections !== undefined ? JSON.stringify({ ...sectionsOf(existing), ...input.sections }) : existing.sections;
+      const changed = added.length > 0 || sections !== existing.sections;
       const kept = plan ? await keepOpenOnPlan(tx, plan.id, input.keepOpen, now) : false;
       const effect = plan ? await markImplemented(tx, plan, now) : null;
       if (!changed) return { outcome: kept ? ("updated" as const) : ("unchanged" as const), row: existing, plan, effects: effect ? [effect] : [] };
@@ -549,10 +553,7 @@ export async function saveResolution(userId: number, anchor: WorkAnchor, input: 
         .where(eq(issueWork.id, existing.id))
         .returning();
       return { outcome: "updated" as const, row, plan, effects: effect ? [effect] : [] };
-    });
-  }
-
-  return numbered(anchor, "resolution", async (tx, number) => {
+    }
     const [row] = await tx
       .insert(issueWork)
       .values({
