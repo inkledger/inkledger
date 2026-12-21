@@ -12,6 +12,7 @@ import type { TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { instant, instantFrom } from "@contracts/values";
 import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken, encodePageToken } from "../core/checkpoint";
 import { keptOnFirstRead } from "../core/results";
+import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
 import { assigneePage, assigneeToken } from "../core/people";
 import { randomUUID } from "node:crypto";
 import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
@@ -90,16 +91,18 @@ type Since = { at: number };
  * collaborates on or belongs to through an org ("feed"), then each watched
  * repository outside it, one by one ("watched", `repos` fixed at the pass's start).
  */
-type PageAt = { phase: "feed"; page: number; at: number } | { phase: "watched"; repos: string[]; repo: number; page: number; at: number };
+type PageAt = ({ phase: "feed"; at: number } & Keyset) | ({ phase: "watched"; repos: string[]; repo: number; at: number } & Keyset);
 
 /**
  * Where a followed repository's pass is: a first read takes its open issues, then those closed lately
  * ("open", "closed"); later passes everything changed since ("changed"). `at`: when the pass began.
  */
-type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
+type FeedAt = { phase: "open" | "closed" | "changed"; at: number } & Keyset;
 
 /** Overlap read again at each pass: GitHub's `since` is to the second, updates may land late. */
 const OVERLAP_MS = 60_000;
+/** An issue's place in the list sorted by change (core/keyset.ts). */
+const stampOf = (i: GitHubIssue) => ({ id: String(i.id), stamp: i.updated_at });
 const PER_PAGE = 50;
 
 /** A notification thread, as /notifications lists it. */
@@ -321,22 +324,24 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     // The pass starts now: its checkpoint (on the last page) is this moment, less the overlap.
     const at: PageAt = decodePageToken<PageAt>(x.conn, "issues", V, q.since, q.page) ?? { phase: "feed", page: 1, at: Date.now() };
-    const params = (page: number) => {
-      const p = new URLSearchParams({ state: "all", sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(page) });
-      if (since !== null) p.set("since", new Date(since).toISOString());
+    // Paged by keyset (core/keyset.ts): an issue edited while the pass runs moves in the order, page numbers would skip one.
+    const params = (k: Keyset) => {
+      const p = new URLSearchParams({ state: "all", sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(k.page) });
+      if (k.after !== undefined) p.set("since", k.after);
+      else if (since !== null) p.set("since", new Date(since).toISOString());
       return p;
     };
-    const keep = (list: GitHubIssue[] | undefined) =>
-      (list ?? []).filter((i) => !i.pull_request && !excluded.has(repoOf(i).full.toLowerCase())).map(toRemoteIssue);
+    const keep = (k: Keyset, list: GitHubIssue[] | undefined) =>
+      unseenRows(k, list ?? [], stampOf).filter((i) => !i.pull_request && !excluded.has(repoOf(i).full.toLowerCase())).map(toRemoteIssue);
     const next = (p: PageAt) => ({ last: false as const, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, p) });
     const done = { last: true as const, gone: [], checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: at.at - OVERLAP_MS } satisfies Since) };
 
     if (at.phase === "feed") {
-      const p = params(at.page);
+      const p = params(at);
       p.set("filter", x.conn.options.mine === "assigned" ? "assigned" : "all");
       const r = await gh<GitHubIssue[]>(creds, `/issues?${p.toString()}`);
-      const items = keep(r?.data);
-      if (r?.next) return { ...next({ ...at, page: at.page + 1 }), items };
+      const items = keep(at, r?.data);
+      if (r?.next) return { ...next({ ...at, ...nextKeyset(at, r.data, stampOf) }), items };
       // Only mine: the watched repositories bring nobody else's issues.
       if (x.conn.options.mine === "assigned") return { ...done, items };
       // Then the watched repositories the feed doesn't cover.
@@ -344,10 +349,10 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
       return repos.length ? { ...next({ phase: "watched", repos, repo: 0, page: 1, at: at.at }), items } : { ...done, items };
     }
     const full = at.repos[at.repo];
-    const r = await gh<GitHubIssue[]>(creds, `/repos/${full}/issues?${params(at.page).toString()}`, { missingIsNull: true });
-    const items = keep(r?.data);
-    if (r?.next) return { ...next({ ...at, page: at.page + 1 }), items };
-    if (at.repo + 1 < at.repos.length) return { ...next({ ...at, repo: at.repo + 1, page: 1 }), items };
+    const r = await gh<GitHubIssue[]>(creds, `/repos/${full}/issues?${params(at).toString()}`, { missingIsNull: true });
+    const items = keep(at, r?.data);
+    if (r?.next) return { ...next({ ...at, ...nextKeyset(at, r.data, stampOf) }), items };
+    if (at.repo + 1 < at.repos.length) return { ...next({ phase: "watched", repos: at.repos, repo: at.repo + 1, page: 1, at: at.at }), items };
     return { ...done, items };
   },
 

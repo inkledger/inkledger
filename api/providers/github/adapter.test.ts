@@ -619,3 +619,23 @@ describe("github: an issue's parent (sub-issues)", () => {
     expect(b.watchers, "GitHub can't list or subscribe someone else").toBeUndefined();
   });
 });
+
+describe("github: paging while the list moves", () => {
+  it("delivers every issue of a pass when one read earlier is edited meanwhile", async () => {
+    const { sim, conn } = simulated();
+    const added = Array.from({ length: 120 }, (_, n) => sim.add("acme/web", `Bulk ${n}`, { assignee: null }));
+    const inner = sim.fetch;
+    let requests = 0;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      // Between page 1 and page 2: someone comments on the first issue, which moves it to the end.
+      if (url.pathname === "/issues" && ++requests === 2) added[0].updated_at = "2030-01-01T00:00:00Z";
+      return inner(input, init);
+    });
+    const b = bindTracker(githubProvider, conn);
+    const all = await readPass((q) => b.listChanged(meta(), q), null);
+    const got = new Set(all.items.map((i) => i.key));
+    expect(requests).toBeGreaterThan(1);
+    for (const i of added) expect(got.has(`acme/web#${i.number}`)).toBe(true);
+  });
+});
