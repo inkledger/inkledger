@@ -205,7 +205,8 @@ test("service worker caches only the anonymous shell, never private SSR HTML", a
     // Playwright's WebKit fails every navigation offline, the service worker's too: not measurable there.
     if (ENGINE === "webkit") return;
     await app.context.setOffline(true);
-    await app.page.reload({ waitUntil: "domcontentloaded" });
+    // Offline the service worker serves the offline shell, which never goes live.
+    await app.page.reload({ waitUntil: "domcontentloaded", live: false });
     assert.equal(await app.page.locator("#inkledger-ssr-state").count(), 0);
     await app.context.setOffline(false);
   } finally {

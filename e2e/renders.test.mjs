@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { chromium } from "playwright-core";
 import { chromiumPath } from "../scripts/chromium.mjs";
-import { start, until } from "./harness.mjs";
+import { start, until, untilLive } from "./harness.mjs";
 import { clockStepper, renderHook, rendersOver, streamProbe } from "./renders.mjs";
 
 test("the counter: a 1 s ticker commits once a second, its plain child too, its memo child and a static sibling never", async () => {
@@ -116,8 +116,10 @@ test("React work per five minutes, page by page", async () => {
     await page.clock.pauseAt(Date.now() + 1000);
     const clock = clockStepper(page);
     const open = async path => {
-      await page.goto(base + path);
+      // The clock is paused: React goes live only as the stepper runs it.
+      await page.goto(base + path, { live: false });
       await clock.run(5000, 100);
+      await untilLive(page);
     };
     // What the page asked for during a window, by procedure, and whether its event stream held.
     // The counts are defined with the stream up: a window in which it dropped or reconnected (the

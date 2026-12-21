@@ -309,15 +309,7 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
     // clicks on markup with no handlers yet, which a slower machine (CI) shows at random. A page that is not
     // the app (no #root, or a page of its own such as outlook.html) is live as it loads; one whose app never
     // starts is the test's to find out.
-    const live = () => untilLive(page);
-    for (const name of ["goto", "reload"]) {
-      const original = page[name].bind(page);
-      page[name] = async (...args) => {
-        const response = await original(...args);
-        await live();
-        return response;
-      };
-    }
+    gateNavigation(page);
     const errors = [];
     // The browser's own account of the test, for the artifacts of a failure (capped: a chatty page can't fill the memory).
     const consoleLines = [];
@@ -394,6 +386,24 @@ export async function start({ seed, viewport, env: extraEnv, userAgent, bare = f
  * Waits until React has taken over the page (see `start`, which does it after each goto and reload of
  * `page`): a page of another context or a new tab of the test's own is the test's to wait for.
  */
+/**
+ * Makes page.goto and page.reload wait until the page is live (untilLive) once they resolve. A call that
+ * means to resolve earlier says so, per call: `page.goto(url, { live: false })` (a page whose clock is
+ * paused, an offline reload served the offline shell); the key is ours and never reaches Playwright.
+ */
+export function gateNavigation(page) {
+  for (const name of ["goto", "reload"]) {
+    const original = page[name].bind(page);
+    page[name] = async (...args) => {
+      const options = args[name === "goto" ? 1 : 0];
+      const { live = true, ...rest } = options ?? {};
+      const response = await original(...(name === "goto" ? [args[0], rest] : [rest]));
+      if (live) await untilLive(page);
+      return response;
+    };
+  }
+}
+
 export const untilLive = (p, { timeout = 60_000 } = {}) =>
   p
     .waitForFunction(() => !document.getElementById("inkledger-ssr-state") && (document.documentElement.hasAttribute("data-live") || !document.getElementById("root") || location.pathname.endsWith(".html")), null, { timeout })
