@@ -200,6 +200,22 @@ describe("issues: focused views, hidden, favorite order, activity", () => {
     expect(await keys({ excludeFavorites: true })).toEqual([]);
   });
 
+  it("a new order of many favorites is written at once, not one by one; what is no favorite keeps no rank", async () => {
+    const { countQueries } = await import("../testing/countQueries");
+    const many = Array.from({ length: 30 }, (_, i) => `P-${i + 1}`);
+    await seed([...many.map((key) => ({ key, favorite: 1 })), { key: "P-99" }]);
+    const order = [...many].reverse();
+    const counter = countQueries();
+    try {
+      await caller.issues.reorderFavorites({ keys: ["P-99", ...order] });
+      expect(counter.n).toBeLessThan(10);
+    } finally {
+      counter.stop();
+    }
+    expect((await caller.issues.all()).filter((i) => i.favorite === 1).map((i) => i.key)).toEqual(order);
+    expect(await raw("SELECT favorite_rank FROM issues WHERE key = 'P-99'")).toEqual([{ favorite_rank: 0 }]);
+  });
+
   it("orders by the latest comment by others, else status change or creation; sync keeps local flags", async () => {
     await seed([]);
     await caller.issues.sync();

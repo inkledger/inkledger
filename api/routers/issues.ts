@@ -15,6 +15,8 @@ import { parseQuery, queryText } from "@contracts/query";
 import { providerName } from "@contracts/providerNames";
 import { liveConnections, onLiveConnection } from "../queries/liveConnections";
 import { issuesInBucket } from "../queries/buckets";
+import { setPositions } from "../queries/positions";
+import { addTo } from "@contracts/groups";
 import { isClosed } from "@contracts/categories";
 
 import { providerCall } from "../providers/trpc";
@@ -603,20 +605,16 @@ export const issuesRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const order = input.items ?? input.keys.map((key) => ({ key, connectionId: undefined }));
+      if (order.length === 0) return { ok: true };
+      const favorites = and(eq(issues.userId, ctx.user.id), eq(issues.favorite, 1));
       await getDb().transaction(async (tx) => {
-        for (const [i, { key, connectionId }] of order.entries()) {
-          await tx
-            .update(issues)
-            .set({ favoriteRank: i + 1 })
-            .where(
-              and(
-                eq(issues.userId, ctx.user.id),
-                eq(issues.key, key),
-                eq(issues.favorite, 1),
-                ...(connectionId !== undefined ? [eq(issues.connectionId, connectionId)] : []),
-              ),
-            );
-        }
+        const rows = await tx.select({ id: issues.id, key: issues.key, connectionId: issues.connectionId }).from(issues).where(and(favorites, inArray(issues.key, order.map((o) => o.key))));
+        const byKey = new Map<string, typeof rows>();
+        for (const r of rows) addTo(byKey, r.key, r);
+        const ranked = order.flatMap(({ key, connectionId }, i) =>
+          (byKey.get(key) ?? []).filter((r) => connectionId === undefined || r.connectionId === connectionId).map((r) => [r.id, i + 1] as const),
+        );
+        await setPositions(tx, issues, { id: issues.id, position: issues.favoriteRank }, ranked, favorites);
       });
       return { ok: true };
     }),
