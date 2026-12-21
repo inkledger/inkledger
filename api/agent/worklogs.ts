@@ -18,14 +18,14 @@ import { getDb } from "../queries/connection";
 import { dayOverridesOf, scheduleVersionsOf, vacationsOf } from "../queries/teamTime";
 import { assertNoOverlap } from "../queries/overlap";
 import { assertWeekOpen } from "../routers/weeks";
-import { issueKeyInput } from "../lib/inputs";
+import { dayKeyInput, issueKeyInput } from "../lib/inputs";
 import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type WorklogEdit } from "./writeRequests";
 import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 /** The longest range one call reads. */
 export const WORKLOG_DAYS_MAX = 31;
 
-const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a day as YYYY-MM-DD");
+const dayInput = dayKeyInput(() => "a day as YYYY-MM-DD");
 export const worklogsQuery = z.object({
   from: dayInput.optional(),
   to: dayInput.optional(),

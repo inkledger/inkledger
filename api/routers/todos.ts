@@ -8,7 +8,7 @@ import { ownIssueNote, ownMail, ownTodo } from "../queries/owned";
 import { issueNotes, issues, mails, notifications, timers, todoSessions, todos, type Todo } from "@db/schema";
 import { myRemoteIds } from "../providers/connections";
 import { isClosed } from "@contracts/categories";
-import { issueKeyInput } from "../lib/inputs";
+import { dayKeyInput, issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { act, epochOf, heldElsewhere, refuse, startTimerIn, switchAway, whoOf, type SwitchedFrom } from "./timers";
 import { beginSession, closeStaleSession, endSession, openSession } from "../queries/todoSessions";
@@ -24,13 +24,7 @@ import { setPositions } from "../queries/positions";
  * (a "YYYY-MM-DD" sent with each read), so a TODO planned for a day is due on
  * that day wherever the server runs.
  */
-const day = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .refine((v) => {
-    const d = parseDayKey(v);
-    return d !== null && dayKey(d) === v;
-  }, { error: () => t("server.todos.badDay") });
+const day = dayKeyInput();
 const text = z.string().trim().min(1, { error: () => t("server.todos.empty") }).max(500);
 const idInput = z.number().int().positive();
 const connectionInput = z.number().int().positive().optional();
