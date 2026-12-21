@@ -15,6 +15,7 @@ import { beginSession, closeStaleSession, endSession, openSession } from "../que
 import { addDays, dayKey, parseDayKey } from "@contracts/time";
 import { MAX_STEP_TEXT, MAX_TODO_STEPS, TODO_REPEATS, nextOccurrence, parseSteps } from "@contracts/todo";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { mailCopyColumns } from "../mail/copies";
 import { setPositions } from "../queries/positions";
 
@@ -509,11 +510,11 @@ export const todosRouter = createRouter({
         .limit(100),
     ]);
     const taken = new Set(takenRows.map((r) => r.source));
-    const busy = new Set(busyRows.map((r) => `${r.c}:${r.k}`));
+    const busy = new Set(busyRows.map((r) => issueIdentity(r.c, r.k ?? "")));
     type Suggestion = { source: string; kind: SuggestionKind; issueKey: string; connectionId: number; summary: string; status: string; at: Date };
     const out = new Map<string, Suggestion>();
     const offer = (s: Suggestion) => {
-      const issue = `${s.connectionId}:${s.issueKey}`;
+      const issue = issueIdentity(s.connectionId, s.issueKey);
       if (taken.has(s.source) || busy.has(issue)) return;
       // One per issue: the newest reason.
       const known = out.get(issue);

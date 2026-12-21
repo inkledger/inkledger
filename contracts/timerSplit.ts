@@ -1,3 +1,4 @@
+import { issueIdentity } from "./links";
 import { roundToMinute } from "./time";
 
 /**
@@ -37,7 +38,7 @@ export const FULL_BP = 10000;
 const sec = (ms: number) => ms / 1000;
 
 /** A timer's id in a split: its issue on its connection. */
-export const timerId = (connectionId: number, issueKey: string) => `${connectionId}:${issueKey}`;
+export const timerId = (connectionId: number, issueKey: string) => issueIdentity(connectionId, issueKey);
 
 /** The row a stretch's others make in the dialog ("With VEND-2352"). */
 export const groupKey = (others: string[]) => [...others].sort().join("|");

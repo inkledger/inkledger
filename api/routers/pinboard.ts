@@ -23,6 +23,7 @@ import {
   NOTE_COLORS,
 } from "@contracts/pinboard";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { mailCopyColumns } from "../mail/copies";
 import { xactLockIn } from "../queries/locks";
 
@@ -205,13 +206,13 @@ async function followedNotes(userId: number, deviceId: string | undefined, board
     .select()
     .from(pinboardNotes)
     .where(and(eq(pinboardNotes.userId, userId), eq(pinboardNotes.boardId, board.id), isNull(pinboardNotes.issueNoteId), isNull(pinboardNotes.todoId), isNull(pinboardNotes.mailId)));
-  const placedBy = new Map(stored.map((s) => [`${s.connectionId}:${s.issueKey}`, s]));
+  const placedBy = new Map(stored.map((s) => [issueIdentity(s.connectionId, s.issueKey ?? ""), s]));
   const placed: { x: number; y: number }[] = rows.flatMap((r) => {
-    const s = placedBy.get(`${r.connectionId}:${r.key}`);
+    const s = placedBy.get(issueIdentity(r.connectionId, r.key));
     return s ? [{ x: s.x, y: s.y }] : [];
   });
   return rows.map((r, i) => {
-    const s = placedBy.get(`${r.connectionId}:${r.key}`);
+    const s = placedBy.get(issueIdentity(r.connectionId, r.key));
     const at = s ? { x: s.x, y: s.y } : firstFreeSlot(placed);
     if (!s) placed.push(at);
     const when = new Date(r.updatedAt ?? r.syncedAt);

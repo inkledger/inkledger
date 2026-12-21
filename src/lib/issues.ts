@@ -1,7 +1,7 @@
 import { DAY_MS, startOfDay } from "@contracts/time";
 import { relativeFormat, t } from "@contracts/i18n";
 import { withoutControls } from "@contracts/analyze";
-import { issueAppPath } from "@contracts/links";
+import { issueAppPath, issueIdentity } from "@contracts/links";
 import { relativeTime } from "./initials";
 
 /** The view-transition name of an issue's picture: one per document, so with its connection (two trackers can share a key). */
@@ -140,7 +140,7 @@ export async function copyLater(text: Promise<string>): Promise<boolean> {
  * per connection (two trackers can both have APP-1).
  */
 export function issueId(i: { key?: string; issueKey?: string; connectionId?: number | null }): string {
-  return `${i.connectionId ?? 0}:${i.key ?? i.issueKey ?? ""}`;
+  return issueIdentity(i.connectionId, i.key ?? i.issueKey ?? "");
 }
 
 /**

@@ -36,6 +36,7 @@ import {
   fetchRemoteLinks,
 } from "../jira/client";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { contextFor, issueConnection, ownConnection, jiraContextFor, myRemoteIds } from "../providers/connections";
 import { FOLLOW_LIMITS } from "@contracts/follow";
 import { runSync, toRow, upsertIssue } from "../sync/jiraIssues";
@@ -663,12 +664,12 @@ export const issuesRouter = createRouter({
         .where(eq(issues.userId, ctx.user.id)),
       myRemoteIds(ctx.user.id),
     ]);
-    const keep = new Set([...tracked, ...timed].map((t) => `${t.connectionId}:${t.issueKey}`));
+    const keep = new Set([...tracked, ...timed].map((t) => issueIdentity(t.connectionId, t.issueKey)));
     const myIds = new Set(myRemote);
     const toDelete = local
       .filter(
         (l) =>
-          !keep.has(`${l.connectionId}:${l.key}`) &&
+          !keep.has(issueIdentity(l.connectionId, l.key)) &&
           l.favorite !== 1 &&
           l.hidden !== 1 &&
           l.watching !== 1 &&

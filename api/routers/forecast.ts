@@ -5,6 +5,7 @@ import { TRPCError } from "@trpc/server";
 import { and, eq, gte, inArray, isNull, lt, notInArray, sql, type SQL } from "drizzle-orm";
 import { buckets, issues, plannedEntries, worklogs } from "@db/schema";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { addDays, dayKey, parseDayKey, startOfDay, weekStartKey } from "@contracts/time";
 import { scheduleFor, workBounds } from "@contracts/workSchedule";
 import {
@@ -201,8 +202,8 @@ export const forecastRouter = createRouter({
             .groupBy(worklogs.issueKey, worklogs.connectionId)
         : [];
       const spentBy = new Map<string, number>();
-      for (const s of spent) if (!spentBy.has(`${s.connectionId}:${s.key}`)) spentBy.set(`${s.connectionId}:${s.key}`, s.seconds);
-      const spentOn = (k: { issueKey: string; connectionId: number }) => spentBy.get(`${k.connectionId}:${k.issueKey}`) ?? 0;
+      for (const s of spent) if (!spentBy.has(issueIdentity(s.connectionId, s.key))) spentBy.set(issueIdentity(s.connectionId, s.key), s.seconds);
+      const spentOn = (k: { issueKey: string; connectionId: number }) => spentBy.get(issueIdentity(k.connectionId, k.issueKey)) ?? 0;
       let workP50 = 0;
       let workP80 = 0;
       const unknownKeys: string[] = [];

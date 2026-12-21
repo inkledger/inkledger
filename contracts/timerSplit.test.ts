@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { cededOf, clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, type SplitRun, type SplitShare } from "./timerSplit";
+import { cededOf, clipStretches, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun, type SplitShare } from "./timerSplit";
+import { issueIdentity } from "./links";
+import { groupKey as inboxGroupKey } from "./notificationGroups";
 
 const at = (h: number, m = 0) => Date.UTC(2026, 10, 3, h, m);
 const run = (timer: string, from: number, to: number, logged = false): SplitRun => ({ timer, start: from, end: to, logged });
@@ -193,5 +195,15 @@ describe("an interval picked is the target's whole", () => {
     const runs = [run(A, at(9), at(10)), run(A, at(11), at(12)), run(B, at(9, 30), at(11))];
     const within = clipStretches(stretchesOf(A, runs, []), { from: at(8, 30), to: at(12) }).stretches;
     expect(cededOf(A, runs, within)).toEqual({ [B]: 30 * 60 });
+  });
+});
+
+describe("an issue's identity", () => {
+  it("is one text for timers, inbox groups and lookups, no connection written as 0", () => {
+    expect(issueIdentity(3, "APP-1")).toBe("3:APP-1");
+    expect(issueIdentity(null, "APP-1")).toBe("0:APP-1");
+    expect(issueIdentity(undefined, "APP-1")).toBe("0:APP-1");
+    expect(timerId(3, "APP-1")).toBe(issueIdentity(3, "APP-1"));
+    expect(inboxGroupKey({ connectionId: 3, issueKey: "APP-1" })).toBe(issueIdentity(3, "APP-1"));
   });
 });
