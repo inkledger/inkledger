@@ -21,6 +21,7 @@ import {
 } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { DEFAULT_ADMIN } from "@contracts/accounts";
+import { addDays } from "@contracts/time";
 import { roleByKey } from "../queries/accounts";
 import { hashPassword } from "../lib/password";
 import { sealSecret } from "../lib/crypto";
@@ -191,7 +192,7 @@ export async function seedDemo(o: { now?: number; password?: string } = {}): Pro
         favoriteRank: Math.max(fav, 0),
         timeEstimateSeconds: est * 3600,
         timeSpentSeconds: Math.round(est * 3600 * (cat === "Done" ? 1 : rnd() * 0.8)),
-        dueDate: due === null ? null : localKey(today + due * DAY),
+        dueDate: due === null ? null : localKey(addDays(new Date(today), due).getTime()),
         remoteUpdatedAt: activity,
         activityAt: activity,
         remoteCreatedAt: now - Math.floor((3 + rnd() * 40) * DAY),
@@ -218,7 +219,7 @@ export async function seedDemo(o: { now?: number; password?: string } = {}): Pro
         reporterName: pickOne(["Priya Shah", "Lena Fischer"]),
         url: `${GITHUB_WEB}/${repo}/issues/${key.split("#")[1]}`,
         syncedAt: T,
-        dueDate: due === null ? null : localKey(today + due * DAY),
+        dueDate: due === null ? null : localKey(addDays(new Date(today), due).getTime()),
         remoteUpdatedAt: activity,
         activityAt: activity,
         remoteCreatedAt: now - Math.floor((5 + rnd() * 30) * DAY),

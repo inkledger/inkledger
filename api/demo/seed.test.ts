@@ -115,4 +115,9 @@ describe("demo seed", () => {
     failSealing.on = false;
     expect(await demoSeedRefusal()).toBeNull();
   });
+
+  it("sets due dates by calendar days, also across the autumn clock change", async () => {
+    await seedDemo({ now: new Date(2026, 9, 20, 10).getTime() });
+    expect(await q("SELECT DISTINCT due_date FROM issues WHERE key = 'WEB-531'")).toEqual([{ due_date: "2026-11-01" }]);
+  });
 });
