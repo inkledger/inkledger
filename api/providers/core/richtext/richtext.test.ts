@@ -309,6 +309,16 @@ describe("fromMarkdown", () => {
     expect(md("#nospace")).toEqual([p(t("#nospace"))]);
   });
 
+  it("ends a fence only on a run as long as its opener, for link definitions too", () => {
+    const text = ["````md", "```js", "x()", "```", "[docs]: https://example.com", "````", "", "see [real] and [docs]", "", "[real]: https://r.example"].join("\n");
+    const blocks = md(text);
+    expect(blocks[0]).toEqual({ t: "code", lang: "md", v: "```js\nx()\n```\n[docs]: https://example.com" });
+    const json = JSON.stringify(blocks.slice(1));
+    expect(json).toContain("https://r.example");
+    expect(json).not.toContain("https://example.com");
+    expect(blocks).toHaveLength(2);
+  });
+
   it("joins soft breaks by flavor", () => {
     expect(md("a\nb")).toEqual([p(t("a b"))]);
     expect(md("a\nb", "gfm")).toEqual([p(t("a"), { t: "br" }, t("b"))]);
