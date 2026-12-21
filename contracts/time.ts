@@ -177,6 +177,11 @@ export function isoWeek(date: Date): number {
   return Math.floor(Math.round((startOfDay(thursday).getTime() - jan1.getTime()) / 86_400_000) / 7) + 1;
 }
 
+/** The ISO 8601 week-numbering year of `date`: the year its week's Thursday falls in (isoWeek's year). */
+export function isoWeekYear(date: Date): number {
+  return addDays(startOfWeek(date), 3).getFullYear();
+}
+
 /** Monday (local time) of the week containing `date`, as "YYYY-MM-DD". */
 export function weekStartKey(date: Date): string {
   return dayKey(startOfWeek(date));

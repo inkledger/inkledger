@@ -15,6 +15,7 @@ import { currentBackupKey, backupKeySet, decryptToFile, encryptFile, BackupKeyEr
 import { s3Client, type S3Client, type S3Transport } from "./backupS3";
 import { raiseAlert, resolveAlert } from "./ops/alerts";
 import { t } from "@contracts/i18n";
+import { isoWeek, isoWeekYear } from "@contracts/time";
 import { privateFile, runTool } from "./lib/runTool";
 
 export const OFFSITE_KINDS = ["none", "s3", "restic"] as const;
@@ -145,14 +146,10 @@ const dataObject = (prefix: string, name: string) => `${prefix}${stemOf(name)}.d
 /** The data archive's name beside a dump ("inkledger-20261124-020000.data.tar.gz"). */
 export const dataArchiveName = (name: string) => `${stemOf(name)}.data.tar.gz`;
 
-/** ISO week of a local date, as "YYYY-Www". */
-function isoWeek(y: number, m: number, d: number): string {
-  const date = new Date(Date.UTC(y, m - 1, d));
-  const day = date.getUTCDay() || 7;
-  date.setUTCDate(date.getUTCDate() + 4 - day);
-  const start = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((date.getTime() - start.getTime()) / 86_400_000 + 1) / 7);
-  return `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+/** ISO week of a backup's date, as "YYYY-Www". */
+function isoWeekOf(y: number, m: number, d: number): string {
+  const date = new Date(y, m - 1, d);
+  return `${isoWeekYear(date)}-W${String(isoWeek(date)).padStart(2, "0")}`;
 }
 
 /**
@@ -175,7 +172,7 @@ export function toKeep(names: string[], keep: Pick<OffsiteSettings, "keepDaily" 
     }
   };
   pick((y, m, d) => `${y}-${m}-${d}`, keep.keepDaily);
-  pick(isoWeek, keep.keepWeekly);
+  pick(isoWeekOf, keep.keepWeekly);
   pick((y, m) => `${y}-${m}`, keep.keepMonthly);
   return kept;
 }

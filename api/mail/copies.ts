@@ -20,6 +20,7 @@ import { env } from "../lib/env";
 import { sealBytesFor } from "../lib/crypto";
 import { findByMessageId, mailAccount, messageContent } from "./microsoft";
 import { LruCache } from "../lib/lruCache";
+import { escapeHtml } from "../providers/core/richtext/toHtml";
 
 type App = Hono<{ Bindings: HttpBindings }>;
 type Ctx = Context<{ Bindings: HttpBindings }>;
@@ -101,6 +102,15 @@ function withoutTags(html: string): string {
 const addressOf = (a: { name?: string; address?: string } | undefined): string =>
   a?.address ? (a.name ? `${a.name} <${a.address}>` : a.address) : (a?.name ?? "");
 
+/** Who and when of a parsed mail, as a copy keeps them and its view shows them. */
+const headersOf = (parsed: Awaited<ReturnType<typeof PostalMime.parse>>): MailCopyBody["headers"] => ({
+  from: addressOf(parsed.from),
+  to: (parsed.to ?? []).map(addressOf),
+  cc: (parsed.cc ?? []).map(addressOf),
+  date: parsed.date ?? null,
+  subject: parsed.subject ?? "",
+});
+
 /** What a mail row says of its copy, for the cards (never its content): mode, error, gone from the mailbox. */
 export const mailCopyColumns = {
   copyMode: sql<"body" | "full" | null>`(SELECT ${mailCopies.mode} FROM ${mailCopies} WHERE ${mailCopies.mailId} = ${mails.id})`,
@@ -147,13 +157,7 @@ export async function keepCopy(userId: number, mailId: number, raw: Buffer, sour
   else {
     const body: MailCopyBody = {
       v: 1,
-      headers: {
-        from: addressOf(parsed.from),
-        to: (parsed.to ?? []).map(addressOf),
-        cc: (parsed.cc ?? []).map(addressOf),
-        date: parsed.date ?? null,
-        subject: parsed.subject ?? "",
-      },
+      headers: headersOf(parsed),
       text: parsed.text ?? (parsed.html ? textOfHtml(parsed.html) : ""),
       html: parsed.html ?? null,
       attachments,
@@ -301,24 +305,15 @@ const shownDate = (raw: string | null): string => {
   return Number.isNaN(at) ? raw : dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(at);
 };
 
-const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-
-type ViewHeaders = MailCopyBody["headers"];
 
 /** What the frame shows: who and when, then the mail's HTML (its cid: images as data: in full mode), else its text. */
-async function viewOf(o: Opened): Promise<{ headers: ViewHeaders } & ({ html: string } | { text: string })> {
+async function viewOf(o: Opened): Promise<{ headers: MailCopyBody["headers"] } & ({ html: string } | { text: string })> {
   if (o.mode === "body") {
     const body = mailCopyBodySchema.parse(JSON.parse(o.plain.toString("utf8")));
     return body.html ? { headers: body.headers, html: body.html } : { headers: body.headers, text: body.text };
   }
   const parsed = await parsedOf(o);
-  const headers: ViewHeaders = {
-    from: addressOf(parsed.from),
-    to: (parsed.to ?? []).map(addressOf),
-    cc: (parsed.cc ?? []).map(addressOf),
-    date: parsed.date ?? null,
-    subject: parsed.subject ?? "",
-  };
+  const headers = headersOf(parsed);
   if (!parsed.html) return { headers, text: parsed.text ?? "" };
   const byCid = new Map(
     (parsed.attachments ?? [])
