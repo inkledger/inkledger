@@ -4,9 +4,9 @@
 // back as it checks a model's answer, plus what the app saw the run read: a successful read of a
 // path the run's deny globs or the private names forbid fails the run, whatever the app says.
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import { z } from "zod";
-import { aiAnalyses, aiProjectScopes, connections, containerPaths, containers, issues, type AiAnalysis } from "@db/schema";
+import { aiAnalyses, aiProjectScopes, containerPaths, containers, issues, type AiAnalysis } from "@db/schema";
 import { LOCAL_ERRORS, LOCAL_LEASE_MS, LOCAL_MAX_TURNS, type LocalJob, type LocalOutcome } from "@contracts/aiLocal";
 import type { ProgressVia } from "@contracts/aiPlanning";
 import { globMatch, isPrivateName } from "@contracts/codeTools";
@@ -21,15 +21,15 @@ import { recordUsage } from "../usage";
 import { planningMessages } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 import { askedByOf, chatTurnInput } from "./chatTurn";
-import { finish, issueRowOf, provenanceOf, SERVER_PAY_MODES, tellViewers } from "./store";
-import { kickPlanning, MAX_ATTEMPTS } from "./worker";
+import { finish, provenanceOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { kickPlanning } from "./worker";
+import { claimSet, droppedUnchanged, filesReadOf, heldClaim, ownedIssue, requeuePaidAs, waitAgainOrFail } from "./lifecycle";
 import { noteProgress } from "./progress";
 
 /** Runs a claim may look through before it gives up (each dropped or failed on the way). */
 const CLAIM_TRIES = 5;
 /** Folders a run may read (the app takes at most ten). */
 const ROOTS_MAX = 10;
-const backoffMs = (attempts: number) => 60_000 * 2 ** Math.max(0, attempts - 1);
 
 /** What a run was given, kept in its provenance: the folders' labels are what its outcome may name. */
 type LocalProvenance = { locale?: unknown; local?: { roots?: string[] } & Record<string, unknown> } & Record<string, unknown>;
@@ -62,35 +62,18 @@ async function claimOne(userId: number, now: number): Promise<AiAnalysis | null>
     if (!pick) return null;
     const [run] = await tx
       .update(aiAnalyses)
-      .set({
-        status: "running",
-        attempts: sql`${aiAnalyses.attempts} + 1`,
-        generation: sql`${aiAnalyses.generation} + 1`,
-        startedAt: new Date(now),
-        leaseUntil: new Date(now + LOCAL_LEASE_MS),
-        nextAttemptAt: null,
-        // A new claim starts from nothing: an earlier claim's steps are not this one's.
-        progress: null,
-        progressAt: null,
-      })
+      .set(claimSet(now, LOCAL_LEASE_MS))
       .where(and(eq(aiAnalyses.id, pick.id), claimable(userId, now)))
       .returning();
     return run ?? null;
   });
 }
 
-const held = (run: AiAnalysis) => and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running"));
+const held = heldClaim;
 
 /** The tracker couldn't be read: the run waits again (no live event: the page would claim it at once), or fails out of tries. */
 async function later(run: AiAnalysis, now: number): Promise<void> {
-  if (run.attempts >= MAX_ATTEMPTS) {
-    await finish(run, "failed", "unreachable", { generation: run.generation, now });
-    return;
-  }
-  await getDb()
-    .update(aiAnalyses)
-    .set({ status: "queued", errorCode: "unreachable", leaseUntil: null, nextAttemptAt: new Date(now + backoffMs(run.attempts)) })
-    .where(held(run));
+  await waitAgainOrFail(run, "unreachable", now);
 }
 
 /** The requester's folders for a project and the projects read with it, in their order (Settings › Repository). */
@@ -125,14 +108,13 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
   const r = await resolutionFor(user, featureOf(run));
   if (!r.ok) return end(r.refusal);
   if (r.payMode !== "localClaude") {
-    const [moved] = await getDb().update(aiAnalyses).set({ status: "queued", payMode: r.payMode, provider: r.provider, leaseUntil: null }).where(held(run)).returning();
-    if (moved) await tellViewers(moved);
+    const moved = await requeuePaidAs(run, r);
     if (moved && SERVER_PAY_MODES.includes(r.payMode)) kickPlanning();
     return null;
   }
-  const [conn] = run.connectionId === null ? [] : await getDb().select().from(connections).where(and(eq(connections.id, run.connectionId), eq(connections.userId, user.id), isNull(connections.archivedAt))).limit(1);
-  const row = conn ? await issueRowOf(user.id, conn.id, run.issueKey) : null;
-  if (!conn || !row || row.remoteId !== run.issueRemoteId) return end("noAccess");
+  const owned = await ownedIssue(user, run);
+  if (!owned) return end("noAccess");
+  const { conn, row } = owned;
   const [scope] = run.scopeId === null ? [] : await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, run.scopeId)).limit(1);
   if (!scope) return end("scopeGone");
   let copy;
@@ -143,18 +125,7 @@ async function prepare(user: Account, run: AiAnalysis, now: number): Promise<Loc
     await later(run, now);
     return null;
   }
-  if (run.trigger === "assigned" && run.parentId !== null) {
-    const [parent] = await getDb().select().from(aiAnalyses).where(eq(aiAnalyses.id, run.parentId)).limit(1);
-    if (parent?.status === "done" && parent.sourceHash === copy.fingerprint) {
-      // Assigned again, words unchanged: the plan in place stays, this run never was.
-      const [dropped] = await getDb().delete(aiAnalyses).where(held(run)).returning();
-      if (dropped) {
-        const [kept] = await getDb().update(aiAnalyses).set({ sourceUpdatedAt: row.remoteUpdatedAt === null ? null : new Date(row.remoteUpdatedAt) }).where(eq(aiAnalyses.id, parent.id)).returning();
-        await tellViewers(kept ?? parent);
-      }
-      return null;
-    }
-  }
+  if (await droppedUnchanged(run, row.remoteUpdatedAt, copy.fingerprint)) return null;
   const linked = parseStringList(scope.linkedProjects);
   const [{ containerId } = { containerId: null }] = await getDb()
     .select({ containerId: issues.containerId })
@@ -300,7 +271,7 @@ export async function completeLocal(user: Account, o: LocalOutcome, now = Date.n
   const parsed = o.outcome === "done" ? resultSchemaFor(run.trigger).safeParse(o.result) : null;
   const code = forbidden ? "denyViolation" : o.outcome === "failed" ? ((LOCAL_ERRORS as readonly string[]).includes(o.errorCode ?? "") ? o.errorCode : "cliFailed") : parsed?.success ? null : "badOutput";
   const status = code === "cancelled" ? "cancelled" : code ? "failed" : "done";
-  const read = [...new Set(o.observed.filter((x) => x.ok && x.via === "read" && x.root !== "").map((x) => (labels.length > 1 ? `${x.root}/${x.path}` : x.path)))].slice(0, 500);
+  const read = filesReadOf(o.observed, labels);
   const [ended] = await getDb()
     .update(aiAnalyses)
     .set({

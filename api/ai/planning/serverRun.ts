@@ -26,6 +26,7 @@ import { runDataPath } from "../data/routes";
 import { trackRun } from "./inflight";
 import { noteProgress } from "./progress";
 import { forbiddenRead } from "./local";
+import { filesReadOf } from "./lifecycle";
 import { planningMessages, type ChatTurnInput } from "./prompt";
 import { featureOf, resultJsonSchemaFor, resultSchemaFor } from "./schema";
 import { finish, provenanceOf, tellViewers, type IssueRow } from "./store";
@@ -282,7 +283,7 @@ export async function runOnRunner(c: ServerRunContext): Promise<void> {
     }
     const parsed = resultSchemaFor(run.trigger).safeParse(outcome.result);
     if (!parsed.success) return end("badOutput", used);
-    const read = [...new Set(outcome.observed.filter((x) => x.ok && x.via === "read" && x.root !== "").map((x) => (labels.length > 1 ? `${x.root}/${x.path}` : x.path)))].slice(0, 500);
+    const read = filesReadOf(outcome.observed, labels);
     for (const r of outcome.repos) {
       const repo = repoOf(r.label);
       if (repo) await noteRepo(repo, { commit: r.commit, now: now() });
