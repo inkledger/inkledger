@@ -294,8 +294,9 @@ export async function createNote(
     const parent = await activeParent(tx, userId, input.parentId);
     if (kind === "folder" && parent?.kind === "note") throw folderInNote();
     await checkPlacement(tx, userId, parent, []);
-    const siblings = await tx
-      .select({ id: markdownNotes.id })
+    // After the last sibling: a trashed one may have left a hole, so the count can be taken.
+    const [{ next }] = await tx
+      .select({ next: sql<number>`coalesce(max(${markdownNotes.position}) + 1, 0)::int` })
       .from(markdownNotes)
       .where(
         and(
@@ -312,7 +313,7 @@ export async function createNote(
         userId,
         parentId: input.parentId,
         kind,
-        position: siblings.length,
+        position: next,
         title: input.title,
         body: input.body,
         bodyText: derived.bodyText,

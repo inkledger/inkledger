@@ -36,6 +36,19 @@ describe("Markdown note tree invariants, trash and version retention", () => {
     expect(await q("SELECT count(*)::int AS n FROM markdown_notes WHERE parent_id = id")).toEqual([{ n: 0 }]);
   });
 
+  it("a new note goes after the last one at its level, also after a trashed sibling left a hole", async () => {
+    const root = await create(null, "root");
+    const a = await create(root.id, "a");
+    const b = await create(root.id, "b");
+    const c = await create(root.id, "c");
+    const { deleteNote } = await import("./notes");
+    await deleteNote(userId, b.id);
+    const d = await create(root.id, "d");
+    const order = await q<{ title: string; position: number }>("SELECT title, position FROM markdown_notes WHERE parent_id = ? AND deleted_at IS NULL ORDER BY position, id", root.id);
+    expect(order.map((n) => n.title)).toEqual([a.title, c.title, "d"]);
+    expect(d.position).toBeGreaterThan(Math.max(...order.filter((n) => n.title !== "d").map((n) => n.position)));
+  });
+
   it("rejects self-parent, descendants and depth beyond 32; move does not change content revision", async () => {
     const root = await create();
     const child = await create(root.id);
