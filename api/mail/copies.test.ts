@@ -1,5 +1,6 @@
 // Copies of pinned mails (docs/work/ideas/mail-copies.md): sealed per mail, captured, counted, deleted.
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import PostalMime from "postal-mime";
 import { jiraSignIn } from "../testing/signIn";
 
 process.env.DATABASE_URL = ":memory:";
@@ -156,7 +157,6 @@ describe("mail copies: capture", () => {
     const u = await signedIn("parse1");
     await u.caller.settings.update({ mailCopies: "full", mailCopiesConsent: true });
     const { mail } = await pin(u.caller);
-    const PostalMime = (await import("postal-mime")).default;
     const parse = vi.spyOn(PostalMime, "parse");
     try {
       const app = (await import("../boot")).default;
@@ -203,6 +203,32 @@ describe("mail copies: capture", () => {
     (await import("./simulator")).simulateContentFailure(false);
     const retried = await u.caller.mails.retryCopy({ id: mail.id });
     expect(retried).toMatchObject({ copy: { mode: "body" }, copyError: null });
+  });
+
+  it("a kept copy is replaced only by the same message, by its sender and date", async () => {
+    const u = await signedIn("same1");
+    await u.caller.settings.update({ mailCopies: "full", mailCopiesConsent: true });
+    const { mail } = await pin(u.caller);
+    const kept = await plainOf(u.userId, mail.id);
+    const app = (await import("../boot")).default;
+    const send = (body: string) => app.request(`/api/mail/${mail.id}/copy`, { method: "POST", body, headers: { cookie: u.cookie, "Content-Type": "message/rfc822" } });
+    const { from, date } = await PostalMime.parse(kept);
+    const eml = (address: string, at: string, text: string) => `From: ${address}\r\nDate: ${at}\r\nMessage-ID: ${SIM.internetMessageId}\r\nSubject: ${SIM.subject}\r\n\r\n${text}`;
+    for (const other of [eml("other@example.com", date!, "x"), eml(from!.address!, "Mon, 05 Jan 2026 10:00:00 +0000", "x"), "From: a@b.c\r\n\r\nx"]) {
+      const res = await send(other);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: "This is another message: the copy already kept stays as it is." });
+    }
+    expect((await plainOf(u.userId, mail.id)).equals(kept)).toBe(true);
+    // Nothing was lost: no error on the mail.
+    expect((await u.caller.mails.copyInfo({ id: mail.id })).copyError).toBeNull();
+    // The same message, another rendering of it (or another mode): replaced, whichever way the kept one is held.
+    expect((await send(eml(from!.address!.toUpperCase(), date!, "again"))).status).toBe(200);
+    expect((await plainOf(u.userId, mail.id)).toString()).toContain("again");
+    await u.caller.settings.update({ mailCopies: "body" });
+    expect((await send(eml(from!.address!, date!, "body"))).status).toBe(200);
+    expect((await send(eml(`Anna <${from!.address!}>`, date!, "body again"))).status).toBe(200);
+    expect((await send(eml("other@example.com", date!, "x"))).status).toBe(409);
   });
 
   it("a copy over the limit is refused", async () => {

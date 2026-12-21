@@ -29,8 +29,8 @@ export type CopyAttachment = { name: string; type: string; size: number };
 
 /** Why a copy wasn't made: said to the user (E-1.2, E-1.3, E-1.5). */
 export class CopyError extends Error {
-  readonly kind: "off" | "tooLarge" | "badEml";
-  constructor(kind: "off" | "tooLarge" | "badEml", message: string) {
+  readonly kind: "off" | "tooLarge" | "badEml" | "other";
+  constructor(kind: CopyError["kind"], message: string) {
     super(message);
     this.kind = kind;
   }
@@ -131,10 +131,33 @@ const offMessage = () => (env.mailCopies ? t("server.mails.copy.userOff") : t("s
 
 const maxBytes = () => Math.floor(env.mailCopyMaxMb * 1024 * 1024);
 
+type Said = { from: string; date: string | null };
+
+/** Who sent the kept copy and when, as it says itself; null when it no longer opens (nothing left to keep). */
+async function saidBy(userId: number, mailId: number, kept: { mode: string; sealed: Buffer }): Promise<Said | null> {
+  try {
+    const plain = openBytesFor(Buffer.from(kept.sealed), `mailcopy:${userId}:${mailId}`);
+    if (kept.mode === "body") return mailCopyBodySchema.parse(JSON.parse(plain.toString("utf8"))).headers;
+    const parsed = await PostalMime.parse(plain);
+    return { from: addressOf(parsed.from), date: parsed.date ?? null };
+  } catch {
+    return null;
+  }
+}
+
+/** The address of "Name <address>", for comparing (the name may be written otherwise). */
+const bareAddress = (from: string) => (/<([^<>]*)>$/.exec(from)?.[1] ?? from).trim().toLowerCase();
+/** The same message: the same sender, sent at the same moment. Its Message-ID is what any sender writes. */
+function sameMessage(a: Said, b: Said): boolean {
+  const [x, y] = [a, b].map((s) => (s.date ? Date.parse(s.date) : NaN));
+  return x === y && bareAddress(a.from) !== "" && bareAddress(a.from) === bareAddress(b.from);
+}
+
 /**
  * Keeps `raw` (a whole message, MIME) as the copy of mail `mailId`: in body mode its
  * headers, text, HTML and attachments' names (R-1.3); in full mode the raw bytes (R-1.4).
- * Replaced only when it changed. Throws CopyError when it may not or can't be kept.
+ * Replaced only when it changed, and only by the same message (sameMessage): never by another
+ * known by the same id. Throws CopyError when it may not or can't be kept.
  */
 export async function keepCopy(userId: number, mailId: number, raw: Buffer, source: CopySource): Promise<{ mode: "body" | "full"; bytes: number }> {
   const mode = await copyMode(userId);
@@ -166,8 +189,10 @@ export async function keepCopy(userId: number, mailId: number, raw: Buffer, sour
   }
   const sha = sha256Hex(plain);
   const db = getDb();
-  const [known] = await db.select({ sha: mailCopies.plainSha256 }).from(mailCopies).where(eq(mailCopies.mailId, mailId));
+  const [known] = await db.select({ sha: mailCopies.plainSha256, mode: mailCopies.mode, sealed: mailCopies.sealed }).from(mailCopies).where(eq(mailCopies.mailId, mailId));
   if (known?.sha !== sha) {
+    const said = known ? await saidBy(userId, mailId, known) : null;
+    if (said && !sameMessage(said, { from: addressOf(parsed.from), date: parsed.date ?? null })) throw new CopyError("other", t("server.mails.copy.other"));
     const row = {
       userId,
       mode,
@@ -201,6 +226,8 @@ export async function captureFromGraph(userId: number, mail: { id: number; inter
     if (raw === "tooLarge") return void (await fail(t("server.mails.copy.tooLarge", { mb: env.mailCopyMaxMb })));
     await keepCopy(userId, mail.id, raw, "graph");
   } catch (e) {
+    // Another message under this one's id: the copy kept is still this mail's, nothing to say on it.
+    if (e instanceof CopyError && e.kind === "other") return;
     await fail(e instanceof CopyError ? e.message : t("server.mails.copy.graphFailed"));
   }
 }
@@ -407,8 +434,8 @@ export function registerCopyRoutes(app: App) {
     } catch (e) {
       if (!(e instanceof CopyError)) throw e;
       // Kept on the mail as a capture from Graph would be (R-1.6): the card says it.
-      if (e.kind !== "off") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, id));
-      return c.json({ error: e.message }, e.kind === "off" ? 403 : e.kind === "tooLarge" ? 413 : 400);
+      if (e.kind !== "off" && e.kind !== "other") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, id));
+      return c.json({ error: e.message }, ({ off: 403, tooLarge: 413, badEml: 400, other: 409 } as const)[e.kind]);
     }
   });
 }

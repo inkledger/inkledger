@@ -465,6 +465,7 @@ export const server = {
       userOff: "Copies of your mails are off: turn them on in Settings → Outlook.",
       tooLarge: "This mail is too big to keep a copy of (limit {mb} MB).",
       badEml: "This file isn't a mail that can be read.",
+      other: "This is another message: the copy already kept stays as it is.",
       notInMailbox: "This mail isn't in your mailbox: drop its .eml file to keep a copy.",
       graphFailed: "Outlook didn't give the mail's content: try again.",
       noGraph: "Sign in to your mailbox in Settings → Outlook first.",

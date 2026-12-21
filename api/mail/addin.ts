@@ -252,8 +252,9 @@ export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
         return { mailId: mail.id, ...(await keepCopy(user.id, mail.id, raw, "addin")) };
       } catch (e) {
         if (!(e instanceof CopyError)) throw e;
-        if (e.kind !== "off") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, mail.id));
-        throw new TRPCError({ code: e.kind === "off" ? "FORBIDDEN" : e.kind === "tooLarge" ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST", message: e.message });
+        if (e.kind !== "off" && e.kind !== "other") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, mail.id));
+        const code = ({ off: "FORBIDDEN", tooLarge: "PAYLOAD_TOO_LARGE", badEml: "BAD_REQUEST", other: "CONFLICT" } as const)[e.kind];
+        throw new TRPCError({ code, message: e.message });
       }
     }, owner);
   });
