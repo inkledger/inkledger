@@ -12,7 +12,7 @@
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { connections, issues, outbox, sinkMappings, worklogs, worklogSinks, type Connection, type Worklog } from "@db/schema";
 import { TIME_SINK_TYPES, type TimeSinkType, type TrackerType } from "@contracts/providers";
-import { instant, instantAtLocal, localDate, localDateOf, type TimeZone } from "@contracts/values";
+import { instant, instantAtLocal, localDate, localDateOf, type LocalDate, type TimeZone } from "@contracts/values";
 import { getDb, type Tx } from "../queries/connection";
 import { liveConnections } from "../queries/liveConnections";
 import { issueAt } from "../queries/issueAt";
@@ -304,6 +304,16 @@ async function buriedEntries(b: BoundSink, sink: Connection, g: typeof outbox.$i
   return found;
 }
 
+type Times = { started: Date; seconds: number }[];
+/** An issue's worklogs, as a day's total counts them: on its tracker only, or by the key alone when the tracker isn't known. */
+const issueTimes = (w: { userId: number; issueKey: string; connectionId: number | null }): Promise<Times> =>
+  getDb()
+    .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
+    .from(worklogs)
+    .where(and(eq(worklogs.userId, w.userId), eq(worklogs.issueKey, w.issueKey), ...(w.connectionId === null ? [] : [eq(worklogs.connectionId, w.connectionId)])));
+/** Their seconds on that day, all together. */
+const dayTotal = (times: Times, day: LocalDate, zone: TimeZone) => times.filter((x) => localDateOf(instant(x.started.getTime()), zone) === day).reduce((a, x) => a + x.seconds, 0);
+
 /** One worklog onto one sink: created, changed, or its day's total set. */
 export async function pushOne(b: BoundSink, sink: Connection, w: Worklog, remoteId: string | null) {
   const c = b.capabilities;
@@ -321,17 +331,13 @@ export async function pushOne(b: BoundSink, sink: Connection, w: Worklog, remote
     // The issue's total that day, all its worklogs together.
     const on = localDateOf(instant(w.started.getTime()), zone);
     day = on;
-    const same = await getDb()
-      .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
-      .from(worklogs)
-      .where(and(eq(worklogs.userId, w.userId), eq(worklogs.connectionId, w.connectionId ?? -1), eq(worklogs.issueKey, w.issueKey)));
-    const totalOn = (d: string) => same.filter((x) => localDateOf(instant(x.started.getTime()), zone) === d).reduce((a, x) => a + x.seconds, 0);
-    const total = totalOn(on);
+    const times = await issueTimes(w);
+    const total = dayTotal(times, on, zone);
     landed = await b.entries.setDayTotal!(meta(), ref, target, on, total, { idempotencyKey: `${w.uuid}:${on}:${total}` });
     // Moved from another day: that day's total is set again too, without it.
     const before = link?.pushedDay ? localDate(link.pushedDay) : null;
     if (before && before !== on) {
-      const left = totalOn(before);
+      const left = dayTotal(times, before, zone);
       await b.entries.setDayTotal!(meta(), ref, target, before, left, { idempotencyKey: `${w.uuid}:${before}:${left}` });
     }
   } else {
@@ -488,7 +494,7 @@ async function pushPass(userId: number, now: () => number, o: { force?: boolean 
     // What a day's total is made of, read once per issue for the pass: its tracker, its ref, its worklogs.
     const trackers = new Map<number, number | null>();
     const refs = new Map<string, Awaited<ReturnType<typeof refOf>>>();
-    const left = new Map<string, { started: Date; seconds: number }[]>();
+    const left = new Map<string, Times>();
     const done: number[] = [];
     try {
       for (let i = 0; i < claimed.length; i++) {
@@ -520,19 +526,11 @@ async function pushPass(userId: number, now: () => number, o: { force?: boolean 
             }
             const group = `${g.userId}:${tracker ?? ""}:${g.issueKey}`;
             if (!refs.has(group)) refs.set(group, await refOf({ connectionId: tracker, userId: g.userId, issueKey: g.issueKey }));
-            if (!left.has(group)) {
-              left.set(
-                group,
-                await db
-                  .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
-                  .from(worklogs)
-                  .where(and(eq(worklogs.userId, g.userId), eq(worklogs.issueKey, g.issueKey), ...(tracker === null ? [] : [eq(worklogs.connectionId, tracker)]))),
-              );
-            }
+            if (!left.has(group)) left.set(group, await issueTimes({ userId: g.userId, issueKey: g.issueKey, connectionId: tracker }));
             const { ref } = refs.get(group)!;
             const zone = connOf(sink).timeZone;
             const day = localDateOf(instant((g.started ?? new Date()).getTime()), zone);
-            const total = left.get(group)!.filter((x) => localDateOf(instant(x.started.getTime()), zone) === day).reduce((a, x) => a + x.seconds, 0);
+            const total = dayTotal(left.get(group)!, day, zone);
             await b.entries.setDayTotal!(meta(), ref, null, day, total, { idempotencyKey: `del:${g.id}` });
           } else if (b.entries.delete) {
             await goneIsDone(b.entries.delete(meta(), g.remoteId, {}));
