@@ -176,6 +176,16 @@ describe("monday, items", () => {
     expect(next.items.map((i) => i.key)).not.toContain(keyOf(login));
   });
 
+  it("a board archived while a pass runs doesn't hide the next one; the boards are listed once a pass", async () => {
+    const { b, sim, ops, login, csv } = simulated();
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected another page");
+    sim.outside.archiveBoard(ops.id);
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    expect(second.items.map((i) => i.key)).toEqual([keyOf(login), keyOf(csv)]);
+    expect(sim.calls.filter((c) => c.operationName === "Boards")).toHaveLength(1);
+  });
+
   it("reports deleted and archived items as deleted when they left a board; a first read says nothing; by id a deleted one is none and an archived one is readable", async () => {
     const { b, sim, ops } = simulated();
     const gone = sim.add(ops.id, "To delete");

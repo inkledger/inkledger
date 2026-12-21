@@ -18,6 +18,7 @@ import { utcDayOf } from "../core/time";
 import { approximations, escapeHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
 import type { ActiveWorkflowSource, CallContext, ChangeValue, ConversionWarning, IssueHandle, IssueRef, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, TrackerProvider, Transition } from "../types";
 import {
   ITEM_FIELDS,
@@ -96,14 +97,16 @@ type X = CallContext<"monday", MondayOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-/** Where a pass is: a board (page of the boards list, and place in it), its items by cursor, then, on an incremental pass, what left it. */
-type PageAt = { page: number; b: number; phase: "items" | "gone"; cursor: string | null; at: number };
+/** Where a pass is: the boards left to read, listed as it began (each with its people column; the first is being read), its items by cursor, then, on an incremental pass, what left it. */
+type PageAt = { boards: [id: string, people: string][]; phase: "items" | "gone"; cursor: string | null; at: number };
 
 /** Overlap read again at each pass: updates may land while a pass runs. */
 const OVERLAP_MS = 60_000;
 /** monday allows 500 items a page; each item carries its board's columns, which weighs on the complexity budget. */
 const PER_PAGE = 50;
 const BOARDS_PER_PAGE = 25;
+/** The boards a pass reads, at most (5,000 of them): past it, it is refused rather than cut short. */
+const MAX_BOARD_PAGES = 200;
 const LOG_PAGE = 100;
 /** Boards asked for in one search query. */
 const SEARCH_BOARDS = 5;
@@ -533,25 +536,21 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
     const c = await credsOf(x);
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     // The pass starts now: its checkpoint (on the last page) is this moment, less the overlap.
-    let at: PageAt = decodePageToken<PageAt>(x.conn, "issues", V, q.since, q.page) ?? { page: 1, b: 0, phase: "items", cursor: null, at: Date.now() };
+    const held = decodePageToken<Partial<PageAt> & { at: number }>(x.conn, "issues", V, q.since, q.page);
+    const { at: startedAt } = held ?? { at: Date.now() };
+    // Listed once: page numbers would shift under the pass when a board is archived or made meanwhile. (A token of an earlier build has no list: from the first board again.)
+    let at: PageAt = held?.boards
+      ? { boards: held.boards, phase: held.phase ?? "items", cursor: held.cursor ?? null, at: startedAt }
+      : { boards: (await allPages(BOARDS_PER_PAGE, (p) => boardsPage(c, p), MAX_BOARD_PAGES, listTooLong("monday boards"))).filter(usable).map((b) => [b.id, peopleColumn(b.columns)!.id]), phase: "items", cursor: null, at: startedAt };
     const last = { last: true as const, items: [] as RemoteIssue[], gone: [] as { remoteId: string; reason: "deleted" }[], checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: at.at - OVERLAP_MS } satisfies Since) };
     const next = (p: PageAt, items: RemoteIssue[], gone: { remoteId: string; reason: "deleted" }[]) => ({ last: false as const, items, gone, next: encodePageToken(x.conn, "issues", V, q.since, p) });
-    const nextBoard = (p: PageAt): PageAt => ({ ...p, b: p.b + 1, phase: "items", cursor: null });
+    const nextBoard = (p: PageAt): PageAt => ({ ...p, boards: p.boards.slice(1), phase: "items", cursor: null });
+    // A board the user lost sight of meanwhile.
+    const outOfSight = (e: unknown) => e instanceof ProviderError && (e.kind === "notFound" || e.kind === "forbidden");
 
-    let boards = await boardsPage(c, at.page);
     for (;;) {
-      const board = boards[at.b];
-      if (!board) {
-        // A short page was the last one.
-        if (boards.length < BOARDS_PER_PAGE) return last;
-        at = { ...at, page: at.page + 1, b: 0, phase: "items", cursor: null };
-        boards = await boardsPage(c, at.page);
-        continue;
-      }
-      if (!usable(board)) {
-        at = nextBoard(at);
-        continue;
-      }
+      if (!at.boards.length) return last;
+      const [board, people] = at.boards[0];
 
       if (at.phase === "items") {
         type Items = { cursor: string | null; items: MondayItem[] };
@@ -559,14 +558,13 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
         try {
           if (at.cursor) got = (await gql<{ next_items_page: Items }>(c, "NextItems", NEXT_ITEMS, { cursor: at.cursor, limit: PER_PAGE })).next_items_page;
           else {
-            const rules: unknown[] = [{ column_id: peopleColumn(board.columns)!.id, compare_value: [`person-${x.conn.remoteAccountId}`], operator: "any_of" }];
+            const rules: unknown[] = [{ column_id: people, compare_value: [`person-${x.conn.remoteAccountId}`], operator: "any_of" }];
             // The last-updated filter takes a day, not a moment, and counts days in its own zone: a day early, then the exact cut here.
             if (since !== null) rules.push({ column_id: "__last_updated__", compare_value: ["EXACT", utcDayOf(since - 86_400_000)], operator: "greater_than_or_equals" });
-            got = (await gql<{ boards: { items_page: Items }[] }>(c, "BoardItems", FIRST_ITEMS, { board: board.id, limit: PER_PAGE, rules })).boards[0]?.items_page ?? { cursor: null, items: [] };
+            got = (await gql<{ boards: { items_page: Items }[] }>(c, "BoardItems", FIRST_ITEMS, { board, limit: PER_PAGE, rules })).boards[0]?.items_page ?? { cursor: null, items: [] };
           }
         } catch (e) {
-          // A board the user lost sight of meanwhile.
-          if (e instanceof ProviderError && (e.kind === "notFound" || e.kind === "forbidden") && !at.cursor) {
+          if (outOfSight(e) && !at.cursor) {
             at = nextBoard(at);
             continue;
           }
@@ -579,7 +577,14 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
       }
 
       // What left this board since the last pass: the activity log says deleted and archived items.
-      const logs = await allPages(LOG_PAGE, (p) => activityPage(c, board.id, p, { from: since ?? undefined, to: at.at }), 20);
+      let logs: MondayActivity[];
+      try {
+        logs = await allPages(LOG_PAGE, (p) => activityPage(c, board, p, { from: since ?? undefined, to: startedAt }), 20);
+      } catch (e) {
+        if (!outOfSight(e)) throw e;
+        at = nextBoard(at);
+        continue;
+      }
       const ids = new Set<string>();
       for (const l of logs) if (l.event === "delete_pulse" || l.event === "archive_pulse") {
         const id = idStr(rec(parseJson(l.data)).pulse_id);
