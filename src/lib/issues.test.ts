@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { activityText, branchName, byRelevance, commitMessage, issuePath, parseIssuePath, readIssueDragData, relevanceText, setIssueDragData, ISSUE_DRAG_TYPE } from "./issues";
+import { activityText, branchName, issueTransitionName, byRelevance, commitMessage, issuePath, parseIssuePath, readIssueDragData, relevanceText, setIssueDragData, ISSUE_DRAG_TYPE } from "./issues";
 
 describe("branchName", () => {
   it("builds a short ASCII slug after the key", () => {
@@ -127,5 +127,13 @@ describe("issue drag data", () => {
     expect(readIssueDragData(dt)).toBeNull();
     dt.setData(ISSUE_DRAG_TYPE, JSON.stringify({ key: "A-1" }));
     expect(readIssueDragData(dt)).toBeNull();
+  });
+});
+
+describe("issueTransitionName", () => {
+  // Two trackers can hold the same key: one name for both made the browser skip the transition.
+  it("is unique per connection, not only per key", () => {
+    expect(issueTransitionName({ connectionId: 1, key: "APP-12" })).not.toBe(issueTransitionName({ connectionId: 2, key: "APP-12" }));
+    expect(issueTransitionName({ connectionId: 1, key: "APP-12" })).toBe(issueTransitionName({ connectionId: 1, key: "APP-12" }));
   });
 });

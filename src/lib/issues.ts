@@ -3,6 +3,9 @@ import { relativeFormat, t } from "@contracts/i18n";
 import { withoutControls } from "@contracts/analyze";
 import { issueAppPath } from "@contracts/links";
 
+/** The view-transition name of an issue's picture: one per document, so with its connection (two trackers can share a key). */
+export const issueTransitionName = (issue: { connectionId: number; key: string }): string => `issue-${issue.connectionId}-${issue.key}`;
+
 /** Issue fields used by the helpers below (any issue list row fits). */
 type ActivityFields = {
   activityAt: number | null;
