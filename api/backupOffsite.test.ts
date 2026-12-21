@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -125,12 +125,25 @@ describe("encryption", () => {
     flipped[HEADER_BYTES + 10] ^= 1;
     await expect(open(flipped)).rejects.toThrow();
     // The first two records whole, the last one gone: each says whether it is the last.
-    await expect(open(sealed.subarray(0, HEADER_BYTES + 2 * (CHUNK + 16)))).rejects.toThrow();
+    await expect(open(sealed.subarray(0, HEADER_BYTES + 1 + 2 * (CHUNK + 16)))).rejects.toThrow();
     await expect(open(sealed, backupKeys({ BACKUP_KEY: KEY_B }))).rejects.toThrow(/neither BACKUP_KEY nor BACKUP_KEY_OLD/);
     // Rotated: the new key encrypts, the old one still opens what came before.
     expect((await open(sealed, backupKeys({ BACKUP_KEY: KEY_B, BACKUP_KEY_OLD: KEY_A }))).equals(plain)).toBe(true);
   });
 });
+
+/** A copy as version 1 wrote it (one record): no name in its header. */
+function sealedV1(plain: string): Buffer {
+  const master = Buffer.from(KEY_A, "hex");
+  const salt = randomBytes(16);
+  const prefix = randomBytes(7);
+  const id = Buffer.from(hkdfSync("sha256", master, Buffer.alloc(0), "inkledger-backup-id", 8));
+  const header = Buffer.concat([Buffer.from("IKLB"), Buffer.from([1]), id, salt, prefix]);
+  const key = Buffer.from(hkdfSync("sha256", master, salt, "inkledger-backup-v1", 32));
+  const c = createCipheriv("aes-256-gcm", key, Buffer.concat([prefix, Buffer.from([0, 0, 0, 0, 1])]), { authTagLength: 16 });
+  c.setAAD(header);
+  return Buffer.concat([header, c.update(plain), c.final(), c.getAuthTag()]);
+}
 
 async function collect(stream: NodeJS.ReadableStream): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -198,6 +211,26 @@ describe("off-site copies to S3", () => {
     expect(listed).toContain("instance.key");
     expect(listed).toContain("modules/m.json");
     await expect(o.fetchOffsite("../../etc/passwd")).rejects.toMatchObject({ kind: "invalid" });
+  });
+
+  it("a copy says which backup it is: one stored under another's name is refused, one from before copies were named still opens", async () => {
+    const o = await import("./backupOffsite");
+    const s3 = stubS3();
+    o.offsiteDeps.transport = s3.transport;
+    await o.setOffsite({ ...s3Settings, keepDaily: 30 });
+    const [older, newer] = [dumpName("20261105"), dumpName("20261106")];
+    for (const name of [older, newer]) {
+      writeDump(name, `body of ${name}`);
+      expect((await o.uploadOffsite(name))?.lastName).toBe(name);
+    }
+    fs.rmSync(path.join(DIR, newer));
+    const real = s3.objects.get(`srv1/${newer}.enc`)!;
+    s3.objects.set(`srv1/${newer}.enc`, s3.objects.get(`srv1/${older}.enc`)!);
+    await expect(o.fetchOffsite(newer)).rejects.toThrow(/another backup/);
+    expect(fs.existsSync(path.join(DIR, newer))).toBe(false);
+    s3.objects.set(`srv1/${newer}.enc`, { ...real, body: sealedV1("the first format") });
+    await o.fetchOffsite(newer);
+    expect(fs.readFileSync(path.join(DIR, newer), "utf8")).toBe("the first format");
   });
 
   it("Object Lock asks for retention on each copy", async () => {

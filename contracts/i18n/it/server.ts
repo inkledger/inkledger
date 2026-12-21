@@ -309,6 +309,7 @@ export const server: Shape<typeof en> = {
     copyWrongKey: "Questa copia è stata cifrata con una chiave che non è né BACKUP_KEY né BACKUP_KEY_OLD.",
     copyDamaged: "Questa copia fuori sede è danneggiata o incompleta: non è stata ripristinata.",
     copyNotOurs: "Questa non è una copia di backup di inkledger.",
+    copyOther: "Questa è la copia di un altro backup, salvata con il nome di questo: non è stata ripristinata.",
     drillBusy: "È in corso un ripristino: la prova aspetta la prossima volta.",
     drillNeedsPostgres: "La prova richiede un database Postgres (DATABASE_URL).",
     drillLiveName: "Il database in uso si chiama {name}: la prova lo sostituirebbe, quindi non parte.",

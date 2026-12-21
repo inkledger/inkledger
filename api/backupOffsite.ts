@@ -221,7 +221,7 @@ async function uploadS3(s: Stored, name: string, dump: string, archive: () => Pr
   const send = async (src: string, object: string) => {
     const tmp = path.join(backupDir(), `.${path.basename(object)}.partial`);
     try {
-      const digest = await encryptFile(src, tmp, key);
+      const digest = await encryptFile(src, tmp, path.basename(object, ".enc"), key);
       await client.putFile(object, tmp, digest, lock);
       bytes += digest.size;
     } finally {
@@ -391,10 +391,10 @@ export async function fetchOffsite(name: string): Promise<{ name: string; data: 
   const dataTarget = path.join(dir, dataArchiveName(name));
   if (s.kind === "s3") {
     const client = clientOf(s);
-    if (!fs.existsSync(target)) await decryptToFile(await client.get(dumpObject(s.prefix, name)), target);
+    if (!fs.existsSync(target)) await decryptToFile(await client.get(dumpObject(s.prefix, name)), target, name);
     let data: string | null = null;
     try {
-      if (!fs.existsSync(dataTarget)) await decryptToFile(await client.get(dataObject(s.prefix, name)), dataTarget);
+      if (!fs.existsSync(dataTarget)) await decryptToFile(await client.get(dataObject(s.prefix, name)), dataTarget, path.basename(dataTarget));
       data = path.basename(dataTarget);
     } catch (e) {
       console.warn(`[backup] no data archive for ${name}: ${String(e)}`);

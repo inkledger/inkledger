@@ -28,6 +28,7 @@
 // data steps), read only. docker-update.mjs --cluster asks the new image this before a swap.
 import "./lib/tz";
 import fs from "node:fs";
+import path from "node:path";
 import { eq } from "drizzle-orm";
 import { users } from "@db/schema";
 import pg from "pg";
@@ -83,7 +84,9 @@ async function migrationsCompat(args: string[]) {
 async function decryptBackup([from, to]: string[]) {
   if (!from || !to) throw new Error("usage: decrypt-backup <copy.enc> <out>");
   if (fs.existsSync(to)) throw new Error(`${to} exists: give a new file name`);
-  await decryptToFile(fs.createReadStream(from), to);
+  // Under the name it was downloaded with, it must be that backup's copy; renamed, any.
+  const name = path.basename(from, ".enc");
+  await decryptToFile(fs.createReadStream(from), to, /^inkledger-\d{8}-\d{6}\.(dump|data\.tar\.gz)$/.test(name) ? name : undefined);
   console.log(`Decrypted into ${to}`);
 }
 import { ssoEnforced } from "./sso/store";

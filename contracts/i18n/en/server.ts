@@ -309,6 +309,7 @@ export const server = {
     copyWrongKey: "This copy was encrypted with a key that is neither BACKUP_KEY nor BACKUP_KEY_OLD.",
     copyDamaged: "This off-site copy is damaged or cut short: it was not restored.",
     copyNotOurs: "This is not an inkledger backup copy.",
+    copyOther: "This is the copy of another backup, stored under this one's name: it was not restored.",
     drillBusy: "A restore is under way: the drill waits for the next time.",
     drillNeedsPostgres: "The drill needs a Postgres database (DATABASE_URL).",
     drillLiveName: "The live database is named {name}: the drill would replace it, so it does not run.",
