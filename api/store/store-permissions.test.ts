@@ -59,7 +59,7 @@ const item = (id: string) => ({
 });
 
 /** The Worker: each request its own token (and, approved, its own licence); a code per paid order. */
-const worker = { tokens: new Map<string, { product: string; email: string }>(), approved: new Set<string>(), requests: [] as { product: string; email: string }[] };
+const worker = { tokens: new Map<string, { product: string; email: string }>(), approved: new Set<string>(), requests: [] as { product: string; email: string }[], downloads: 0 };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const approveAll = () => worker.tokens.forEach((_, token) => worker.approved.add(token));
 
@@ -128,6 +128,7 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
         const { code } = JSON.parse(String(init?.body)) as { code: string };
         return code.startsWith("PAID-") ? json({ license: license("inkledger.hello", "P-" + code), product: "inkledger.hello" }) : json({ error: "code" }, 404);
       }
+      if (url.pathname.startsWith("/download/")) worker.downloads++;
       if (url.pathname === "/download/inkledger.hello" || url.pathname === "/bundle/inkledger.hello") return new Response(bundle());
       return json({ error: "nope" }, 404);
     });
@@ -306,5 +307,16 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect((await events("store.grantAcquired")).filter((e) => e.target_id === String(dee)).map((e) => e.actor_user_id)).toEqual([manager]);
     const installs = (await events("store.install")).slice(installsBefore);
     expect(installs.map((e) => [e.actor_user_id, (JSON.parse(e.after ?? "{}") as { product?: string }).product])).toEqual([[manager, "inkledger.hello"]]);
+  });
+
+  it("two pages polling at once ask the store and install once; each is told only of what is its own", async () => {
+    const eve = await member(["acquireModules"]);
+    await (await as(eve)).store.requestLicense({ product: "inkledger.hello", email: "eve@example.com" });
+    approveAll();
+    worker.downloads = 0;
+    const [a, b, others] = await Promise.all([(await as(eve)).store.pending(), (await as(eve)).store.pending(), (await as(whole)).store.pending()]);
+    expect(worker.downloads).toBe(1);
+    expect([a.installed, b.installed, others.installed]).toEqual([["inkledger.hello"], ["inkledger.hello"], []]);
+    expect((await ledger("inkledger.hello")).filter((x) => x.holder_user_id === eve)).toHaveLength(1);
   });
 });
