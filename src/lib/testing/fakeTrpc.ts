@@ -23,7 +23,7 @@ function queryResult(state: FakeQuery | undefined) {
   };
 }
 
-export type FakeMutation = { isPending?: boolean; isError?: boolean; error?: unknown };
+export type FakeMutation = { isPending?: boolean; isError?: boolean; error?: unknown; /** A spy: what the component sent. */ mutate?: (...args: unknown[]) => void };
 
 const mutation = { mutate: noop, mutateAsync: () => Promise.resolve(), reset: noop, isPending: false, isError: false, isSuccess: false };
 

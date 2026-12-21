@@ -330,6 +330,8 @@ export function SsoSection() {
   const [editing, setEditing] = useState<Provider | "new" | null>(null);
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [token, setToken] = useState<{ name: string; value: string } | null>(null);
+  // A token revoked stops the provider's provisioning at once: asked first.
+  const [revoking, setRevoking] = useState<{ id: number; label: string } | null>(null);
   const refresh = () => void utils.sso.list.invalidate();
   const remove = trpc.sso.removeProvider.useMutation({
     onSuccess: () => {
@@ -499,7 +501,7 @@ export function SsoSection() {
                             {tk.label || `#${tk.id}`}
                             <span className="ml-2 text-caption text-muted-foreground">{tk.lastUsedAt ? t("settings.sso.tokenUsed", { when: relativeTime(new Date(tk.lastUsedAt), now) }) : t("settings.sso.tokenNever")}</span>
                           </span>
-                          <Button variant="ghost" size="sm" onClick={() => revoke.mutate({ id: tk.id })}>
+                          <Button variant="ghost" size="sm" disabled={revoke.isPending} onClick={() => setRevoking({ id: tk.id, label: tk.label || `#${tk.id}` })}>
                             {t("settings.sso.revoke")}
                           </Button>
                         </li>
@@ -527,6 +529,19 @@ export function SsoSection() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={revoking !== null} onOpenChange={o => !o && setRevoking(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.sso.revokeTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.sso.revokeHint", { label: revoking?.label ?? "" })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => revoking && revoke.mutate({ id: revoking.id })}>{t("settings.sso.revoke")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={removing !== null} onOpenChange={o => !o && setRemoving(null)}>
         <AlertDialogContent>

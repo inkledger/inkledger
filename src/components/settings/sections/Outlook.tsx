@@ -227,6 +227,8 @@ function AddinGroup() {
   const utils = trpc.useUtils();
   const key = trpc.mails.addinKey.useQuery();
   const [shown, setShown] = useState<string | null>(null);
+  // Replacing or revoking the key cuts off the installed add-in: asked first.
+  const [cutting, setCutting] = useState<"renew" | "revoke" | null>(null);
   const make = trpc.mails.newAddinKey.useMutation({
     onSuccess: r => {
       setShown(r.key);
@@ -289,18 +291,32 @@ function AddinGroup() {
         ) : null}
         {(shown || key.isSuccess) && (
           <div className="flex flex-wrap gap-2">
-            <Button variant={key.data ? "outline" : "default"} onClick={() => make.mutate()} disabled={make.isPending}>
+            <Button variant={key.data ? "outline" : "default"} onClick={() => (key.data ? setCutting("renew") : make.mutate())} disabled={make.isPending}>
               <KeyRound />
               {key.data ? t("settings.outlook.keyRenew") : t("settings.outlook.keyMake")}
             </Button>
             {key.data && (
-              <Button variant="ghost" onClick={() => revoke.mutate()} disabled={revoke.isPending}>
+              <Button variant="ghost" onClick={() => setCutting("revoke")} disabled={revoke.isPending}>
                 {t("settings.outlook.keyRevoke")}
               </Button>
             )}
           </div>
         )}
       </div>
+      <AlertDialog open={cutting !== null} onOpenChange={o => !o && setCutting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{cutting === "renew" ? t("settings.outlook.keyRenewTitle") : t("settings.outlook.keyRevokeTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{cutting === "renew" ? t("settings.outlook.keyRenewHint") : t("settings.outlook.keyRevokeHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => (cutting === "renew" ? make.mutate() : revoke.mutate())}>
+              {cutting === "renew" ? t("settings.outlook.keyRenew") : t("settings.outlook.keyRevoke")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsGroup>
   );
 }
