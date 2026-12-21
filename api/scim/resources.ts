@@ -256,11 +256,14 @@ export async function deactivate(u: User): Promise<User> {
 }
 
 /**
- * Applies what a PUT or PATCH sets, all of it or nothing: the fields, this provider's pending
- * sign-in link (it follows a new userName), and active (turning off goes through the owner lock).
+ * Applies what a PUT or PATCH sets, all of it or nothing: the fields, this provider's sign-in link
+ * (it follows a new externalId, and a pending one a new userName), and active (turning off goes
+ * through the owner lock).
  */
 export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
+  const relink = f.externalId && f.externalId !== u.externalId ? f.externalId : null;
+  if (relink) await assertFreeExternalId(actor.provider.id, relink);
   const values: Partial<typeof users.$inferInsert> = {};
   if (f.userName) values.scimUserName = f.userName;
   if (f.displayName) values.displayName = f.displayName;
@@ -278,6 +281,8 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       if (values.scimUserName && u.scimUserName) {
         await tx.update(userIdentities).set({ subject: pendingSubject(values.scimUserName) }).where(and(link, eq(userIdentities.subject, pendingSubject(u.scimUserName))));
       }
+      // Signed in by its externalId: a new one moves the link with it.
+      if (relink) await tx.update(userIdentities).set({ subject: relink }).where(link);
       if (turnsOff) return { user: await turnOff(tx, u.id, enforced), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
@@ -286,7 +291,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       return { user, deactivated: false, reactivated: false };
     });
   } catch (e) {
-    if (uniqueViolation(e)) throw takenName();
+    if (uniqueViolation(e)) throw relink ? new ScimError(409, "externalId already linked", "uniqueness") : takenName();
     throw ownerRefusal(e);
   }
   if (out.deactivated) await signOutEverywhere(u.id);

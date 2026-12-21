@@ -97,6 +97,18 @@ describe("SCIM users", () => {
 });
 
 describe("SCIM user updates", () => {
+  it("a changed externalId moves this provider's sign-in link with it; one linked elsewhere is refused", async () => {
+    const made = await sim.okta.create({ userName: "eve@example.com", externalId: "nick-eve" });
+    const id = String(made.body?.id);
+    const patch = (value: string) => sim.send("PATCH", `/Users/${id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+    expect((await patch("oid-eve")).status).toBe(200);
+    expect(await q("SELECT subject FROM user_identities WHERE user_id = ? AND provider_id = ?", Number(id), providerId)).toEqual([{ subject: "oid-eve" }]);
+    await sim.okta.create({ userName: "fay@example.com", externalId: "oid-fay" });
+    const clash = await patch("oid-fay");
+    expect(clash.status).toBe(409);
+    expect(await q("SELECT external_id FROM users WHERE id = ?", Number(id))).toEqual([{ external_id: "oid-eve" }]);
+  });
+
   it("a full update that also turns off the last owner changes nothing", async () => {
     const made = await sim.okta.create({ userName: "solo@example.com" });
     const id = Number(made.body?.id);
