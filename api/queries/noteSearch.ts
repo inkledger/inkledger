@@ -93,8 +93,26 @@ function fingerprint(input: Omit<SearchOptions, "cursor" | "limit">): string {
   return sha256Hex(value);
 }
 
+/**
+ * Packed as bytes (fingerprint, offset, then each id's 16 bytes): a full snapshot's cursor
+ * stays well inside the request line a proxy accepts (a "load more" is a GET).
+ */
 export function encodeNoteCursor(cursor: Cursor): string {
-  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+  const out = Buffer.alloc(32 + 2 + cursor.ids.length * 16);
+  out.write(cursor.fingerprint, 0, "hex");
+  out.writeUInt16BE(cursor.offset, 32);
+  cursor.ids.forEach((id, i) => out.write(id.replaceAll("-", ""), 34 + i * 16, "hex"));
+  return out.toString("base64url");
+}
+
+const uuidOf = (hex: string) => `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+
+function unpackCursor(raw: string): unknown {
+  const bytes = Buffer.from(raw, "base64url");
+  if (bytes.length < 34 || (bytes.length - 34) % 16 !== 0) throw new Error("bad cursor");
+  const ids: string[] = [];
+  for (let at = 34; at < bytes.length; at += 16) ids.push(uuidOf(bytes.toString("hex", at, at + 16)));
+  return { v: 1, fingerprint: bytes.toString("hex", 0, 32), offset: bytes.readUInt16BE(32), ids };
 }
 
 export function decodeNoteCursor(
@@ -102,9 +120,7 @@ export function decodeNoteCursor(
   input: Omit<SearchOptions, "cursor" | "limit">
 ): Cursor {
   try {
-    const cursor = cursorSchema.parse(
-      JSON.parse(Buffer.from(raw, "base64url").toString("utf8"))
-    );
+    const cursor = cursorSchema.parse(unpackCursor(raw));
     if (
       cursor.fingerprint !== fingerprint(input) ||
       cursor.offset > cursor.ids.length

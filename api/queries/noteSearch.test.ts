@@ -78,4 +78,18 @@ describe("Markdown note derived text and search", () => {
     const encoded = encodeNoteCursor({ v: 1, fingerprint: "0".repeat(64), ids: [], offset: 0 });
     expect(() => decodeNoteCursor(encoded, { query: "app", filter: "all" })).toThrow();
   });
+
+  it("a cursor over a full snapshot fits in a request line a proxy accepts (8 kB)", async () => {
+    const { encodeNoteCursor, decodeNoteCursor } = await import("./noteSearch");
+    const { randomUUID, createHash } = await import("node:crypto");
+    const { NOTE_SEARCH_SNAPSHOT_MAX } = await import("@contracts/notes");
+    const ids = Array.from({ length: NOTE_SEARCH_SNAPSHOT_MAX }, () => randomUUID());
+    const base = { query: "app", filter: "all" as const };
+    const fingerprint = createHash("sha256").update(JSON.stringify({ q: "app", filter: "all", issue: null, dates: [] })).digest("hex");
+    const cursor = encodeNoteCursor({ v: 1, fingerprint, ids, offset: 30 });
+    // The GET a tRPC batch link sends for page 2.
+    const url = "/api/trpc/notes.search?batch=1&input=" + encodeURIComponent(JSON.stringify({ 0: { json: { ...base, limit: 30, cursor } } }));
+    expect(url.length).toBeLessThanOrEqual(8000);
+    expect(decodeNoteCursor(cursor, base)).toEqual({ v: 1, fingerprint, ids, offset: 30 });
+  });
 });
