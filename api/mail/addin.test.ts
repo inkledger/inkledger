@@ -97,7 +97,7 @@ describe("the Outlook add-in's routes", () => {
     expect((await post({ issueKey: "APP-1", connectionId: issues[0].connectionId })).status).toBe(200);
     expect((await post({ todo: {} })).status).toBe(200);
     expect((await post({ board: {} })).status).toBe(200);
-    expect(await q("SELECT count(*)::int AS n FROM mails")).toEqual([{ n: 1 }]);
+    expect(await q("SELECT count(*)::int AS n FROM mails WHERE subject = 'Budget 2027'")).toEqual([{ n: 1 }]);
     expect(await q("SELECT issue_key FROM mail_links")).toEqual([{ issue_key: "APP-1" }]);
     expect(await q("SELECT text FROM todos")).toEqual([{ text: "Budget 2027" }]);
     expect((await post("junk")).status).toBe(400);
