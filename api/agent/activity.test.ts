@@ -176,6 +176,32 @@ describe("my work vs. Claude's", () => {
     expect((await ann.caller.timers.list()).find((x) => x.issueKey === "PRJ-4")?.agentSplit ?? null).toBeNull();
   });
 
+  it("reads only the stretches of the timers asked about", async () => {
+    const { liveSplits } = await import("./activity");
+    const { PGlite } = await import("@electric-sql/pglite");
+    for (let i = 0; i < 5; i++) {
+      await q(
+        "INSERT INTO agent_activity (user_id, connection_id, issue_key, session_hash, instance, seq, bucket, started_at, ended_at, created_at) VALUES (?, ?, 'PRJ-5', 'other', 'other', ?, 'you', ?, ?, ?)",
+        ann.userId, ann.conn, 100 + i, T0 + i * MIN, T0 + (i + 1) * MIN, Date.now(),
+      );
+    }
+    const [{ n }] = await q<{ n: number }>("SELECT count(*)::int AS n FROM agent_activity WHERE user_id = ? AND issue_key = 'PRJ-1'", ann.userId);
+    const read: number[] = [];
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- called with apply on the instance below
+    const query = PGlite.prototype.query;
+    const spy = vi.spyOn(PGlite.prototype, "query").mockImplementation(async function (this: PGlite, ...a: Parameters<PGlite["query"]>) {
+      const r = await query.apply(this, a);
+      if (String(a[0]).includes('from "agent_activity"')) read.push(r.rows.length);
+      return r;
+    } as PGlite["query"]);
+    try {
+      await liveSplits(ann.userId, [{ connectionId: ann.conn, issueKey: "PRJ-1" }]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(read).toEqual([n]);
+  });
+
   it("follows the timer moved to another issue, and leaves the trimmed-away time out", async () => {
     const t = (await ann.caller.timers.list()).find((x) => x.issueKey === "PRJ-2")!;
     await ann.caller.timers.move({ issueKey: "PRJ-2", toIssueKey: "PRJ-6", epoch: t.epoch, force: true });

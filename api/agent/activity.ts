@@ -6,7 +6,7 @@
 // process of the same session, adds nothing). Informative only: nothing here touches logged time.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { and, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentActivity, agentActivityApps, agentTracking, timerRuns, timers } from "@db/schema";
 import { ACTIVITY_LIMITS, AGENT_BUCKETS, clipTo, uncovered, unionSeconds, type AgentBucket, type AgentSpan, type BucketSeconds } from "@contracts/agentActivity";
 import { getDb } from "../queries/connection";
@@ -207,13 +207,26 @@ export async function liveSplits(userId: number, timersOf: readonly { connection
   const out = new Map<string, LiveSplit>();
   if (timersOf.length === 0) return out;
   const db = getDb();
-  const runs = await db.select().from(timerRuns).where(and(eq(timerRuns.userId, userId), isNull(timerRuns.loggedAt)));
+  // Only the timers' own issues, and only within their runs: never the user's whole activity since the oldest run.
+  const runs = await db
+    .select()
+    .from(timerRuns)
+    .where(and(eq(timerRuns.userId, userId), isNull(timerRuns.loggedAt), or(...timersOf.map((t) => and(eq(timerRuns.connectionId, t.connectionId), eq(timerRuns.issueKey, t.issueKey))))));
   if (runs.length === 0) return out;
   const since = Math.min(...runs.map((r) => r.startedAt.getTime()));
+  const until = Math.max(...runs.map((r) => (r.endedAt ?? now).getTime()));
+  const ran = [...new Map(runs.map((r) => [`${r.connectionId}|${r.issueKey}`, r])).values()];
   const acts = await db
     .select()
     .from(agentActivity)
-    .where(and(eq(agentActivity.userId, userId), gt(agentActivity.endedAt, new Date(since))));
+    .where(
+      and(
+        eq(agentActivity.userId, userId),
+        or(...ran.map((r) => and(eq(agentActivity.connectionId, r.connectionId), eq(agentActivity.issueKey, r.issueKey)))),
+        lt(agentActivity.startedAt, new Date(until)),
+        gt(agentActivity.endedAt, new Date(since)),
+      ),
+    );
   if (acts.length === 0) return out;
   for (const t of timersOf) {
     const id = `${t.connectionId}|${t.issueKey}`;
