@@ -294,4 +294,17 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect(await grantsOf(eve)).toEqual([]);
     expect(await grantsOf(fred)).toEqual(["hello"]);
   });
+
+  it("a licence that lands while someone else polls is recorded as its buyer's, with its install", async () => {
+    const m = await as(manager);
+    const dee = await member(["useModules"]);
+    await m.store.assign({ product: "inkledger.hello", kind: "request", people: [{ userId: dee, email: "dee@example.com" }] });
+    const installsBefore = (await events("store.install")).length;
+    approveAll();
+    // Ugo's Store tab polls: the licence lands for Dee, bought by the manager.
+    await (await as(ugo)).store.pending();
+    expect((await events("store.grantAcquired")).filter((e) => e.target_id === String(dee)).map((e) => e.actor_user_id)).toEqual([manager]);
+    const installs = (await events("store.install")).slice(installsBefore);
+    expect(installs.map((e) => [e.actor_user_id, (JSON.parse(e.after ?? "{}") as { product?: string }).product])).toEqual([[manager, "inkledger.hello"]]);
+  });
 });
