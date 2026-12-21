@@ -17,6 +17,7 @@ import { pathUnderSite } from "../core/http";
 import { isoDuration } from "../core/time";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
 import type {
   CallContext,
   CatalogItem,
@@ -523,7 +524,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
     async list(x, ref) {
       const creds = await tokenCreds(x);
       const filters: Filter[] = [{ workPackage: { operator: "=", values: [wpId(ref)] } }];
-      const list = (await allPages<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`)) ?? [];
+      const list = (await allPages<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`, { overflow: listTooLong("OpenProject: time entries") })) ?? [];
       return list.map((e) => toRemoteWorklog(e, ref));
     },
     async get(x, ref, id) {

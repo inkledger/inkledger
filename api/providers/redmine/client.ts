@@ -10,6 +10,7 @@
 // - there is no built-in rate limit, a proxy in front may answer 429 (Retry-After).
 import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
 import { GONE, jsonCall } from "../core/http";
+import { collectPages } from "../core/paging";
 
 export type RedmineCreds = {
   /** The site root, with its sub-URI if it has one: https://redmine.example.com, https://host/redmine */
@@ -141,17 +142,21 @@ export const paged = (path: string, limit: number, offset: number) => `${path}${
 /** A list answer: the rows under `key`, and how many there are in all. */
 export type Listed<T> = Record<string, T[] | number | undefined> & { total_count?: number };
 
-/** Every page of a list (limit tops out at 100), `offset` by what came back, ending on `total_count` or an empty page; bounded. null when the path is a 404. */
-export async function rdPages<T>(c: RedmineCreds, path: string, key: string, opts: { maxPages?: number; missingIsNull?: boolean } = {}): Promise<T[] | null> {
-  const out: T[] = [];
-  let offset = 0;
-  for (let n = 0; n < (opts.maxPages ?? 50); n++) {
-    const r = await rd<Listed<T>>(c, paged(path, 100, offset), { missingIsNull: opts.missingIsNull });
-    if (r === null) return null;
-    const rows = (r.data?.[key] as T[] | undefined) ?? [];
-    out.push(...rows);
-    offset += rows.length;
-    if (rows.length === 0 || (typeof r.data?.total_count === "number" && offset >= r.data.total_count)) return out;
-  }
-  return out;
+/** Every page of a list (limit tops out at 100), `offset` by what came back, ending on `total_count` or an empty page; past the bound `overflow` is thrown (none: the rows so far). null when the path is a 404. */
+export async function rdPages<T>(c: RedmineCreds, path: string, key: string, opts: { maxPages?: number; missingIsNull?: boolean; overflow?: () => Error } = {}): Promise<T[] | null> {
+  let missing = false;
+  const all = await collectPages<T, number>(
+    0,
+    async (offset) => {
+      const r = await rd<Listed<T>>(c, paged(path, 100, offset), { missingIsNull: opts.missingIsNull });
+      missing ||= r === null;
+      const rows = (r?.data?.[key] as T[] | undefined) ?? [];
+      const end = offset + rows.length;
+      const last = rows.length === 0 || (typeof r?.data?.total_count === "number" && end >= r.data.total_count);
+      return { rows, next: last ? null : end };
+    },
+    opts.maxPages ?? 50,
+    opts.overflow,
+  );
+  return missing ? null : all;
 }

@@ -511,6 +511,12 @@ describe("redmine, time", () => {
     expect(await errorOf(b.worklogs!.delete!(meta(), ref(sim.issues[0]), String(theirs.id), {}))).toMatchObject({ kind: "forbidden" });
   });
 
+  it("an issue with more entries than a list reads is refused, never cut short", async () => {
+    const { b, sim } = simulated();
+    for (let n = 0; n < 5100; n++) sim.entry(sim.issues[0], { hours: 0.25, spentOn: "2026-10-14" });
+    expect(await errorOf(b.worklogs!.list(meta(), ref(sim.issues[0])))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
+  });
+
   it("spent time is left out of the issue when the account may not see time entries", async () => {
     const { b, sim } = simulated();
     sim.entry(sim.issues[0], { hours: 2, spentOn: "2026-10-14" });

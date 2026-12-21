@@ -14,6 +14,7 @@
 //   attributes at fault in `_embedded.errors`.
 import { ProviderError, kindOfStatus, retryAfterMs } from "../core/errors";
 import { GONE, jsonCall } from "../core/http";
+import { collectPages } from "../core/paging";
 import type { Network } from "../../lib/security";
 
 export type OpenProjectCreds = {
@@ -184,16 +185,20 @@ export async function pageOf<T>(c: OpenProjectCreds, path: string, page: number,
 /** True when the page just read was the last one. */
 export const lastPage = (p: Collection<unknown>, page: number) => p.count === 0 || (page - 1) * p.pageSize + p.count >= p.total;
 
-/** Every page of a list, until `total` is read; bounded. */
-export async function allPages<T>(c: OpenProjectCreds, path: string, opts: { pageSize?: number; maxPages?: number; missingIsNull?: boolean } = {}): Promise<T[] | null> {
-  const out: T[] = [];
-  for (let page = 1; page <= (opts.maxPages ?? 50); page++) {
-    const p = await pageOf<T>(c, path, page, opts.pageSize ?? 100, { missingIsNull: opts.missingIsNull });
-    if (p === null) return null;
-    out.push(...p.elements);
-    if (lastPage(p, page)) return out;
-  }
-  return out;
+/** Every page of a list, until `total` is read; past the bound `overflow` is thrown (none: the rows so far). */
+export async function allPages<T>(c: OpenProjectCreds, path: string, opts: { pageSize?: number; maxPages?: number; missingIsNull?: boolean; overflow?: () => Error } = {}): Promise<T[] | null> {
+  let missing = false;
+  const all = await collectPages<T, number>(
+    1,
+    async (page) => {
+      const p = await pageOf<T>(c, path, page, opts.pageSize ?? 100, { missingIsNull: opts.missingIsNull });
+      missing ||= p === null;
+      return { rows: p?.elements ?? [], next: p === null || lastPage(p, page) ? null : page + 1 };
+    },
+    opts.maxPages ?? 50,
+    opts.overflow,
+  );
+  return missing ? null : all;
 }
 
 export type Filter = Record<string, { operator: string; values: string[] | null }>;

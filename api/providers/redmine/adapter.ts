@@ -17,6 +17,7 @@ import { markdownWarnings } from "../core/richtext/toHtml";
 import { pathUnderSite } from "../core/http";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
 import { IncompatibleResultError } from "../core/results";
 import type {
   CallContext,
@@ -582,7 +583,7 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       const c = await tokenCreds(x);
       const id = idOf(ref);
       if (id === null) return [];
-      const rows = (await rdPages<RmTimeEntry>(c, `/time_entries.json?issue_id=${id}`, "time_entries")) ?? [];
+      const rows = (await rdPages<RmTimeEntry>(c, `/time_entries.json?issue_id=${id}`, "time_entries", { overflow: listTooLong("Redmine: time entries") })) ?? [];
       // The issue filter also returns the entries of its subtasks: only this issue's own.
       return rows.filter((e) => e.issue?.id === id).map((e) => toRemoteWorklog(e, x.conn.remoteAccountId));
     },

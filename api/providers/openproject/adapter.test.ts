@@ -502,6 +502,13 @@ describe("openproject: time entries", () => {
     expect((await b.worklogs!.list(meta(), ref)).map((w) => w.authorRemoteId)).toEqual(["6"]);
   });
 
+  it("a work package with more entries than a list reads is refused, never cut short", async () => {
+    const { sim, bound: b } = simulated();
+    const ref = refOf(await first(b, "#1"));
+    for (let n = 0; n < 5100; n++) sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 60 });
+    expect(await errorOf(b.worklogs!.list(meta(), ref))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
+  });
+
   it("the feed pages like the work packages, in a stable order", async () => {
     const { sim, bound: b } = simulated();
     sim.state.maxPageSize = 4;
