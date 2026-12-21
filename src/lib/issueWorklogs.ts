@@ -37,3 +37,12 @@ export function mergeIssueWorklogs<M extends { remoteId: string; started: string
   ];
   return rows.sort((a, b) => b.at - a.at);
 }
+
+/**
+ * The person the worklogs are narrowed to: the one pressed, while their chip is still there (the chips
+ * show with two people or more). Pressed and then gone (their last worklog deleted), the list is whole
+ * again rather than empty with nothing to clear it.
+ */
+export function pressedPerson(person: string | null, people: readonly (readonly [string, number])[]): string | null {
+  return person !== null && people.length > 1 && people.some(([who]) => who === person) ? person : null;
+}
