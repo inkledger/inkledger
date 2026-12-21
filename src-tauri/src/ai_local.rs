@@ -246,11 +246,22 @@ fn consent_of(app: &AppHandle, origin: &str) -> Option<Consent> {
     consents(app).remove(origin).filter(|c| runnable(Path::new(&c.program)))
 }
 
-/// A server's profile is removed or signed out: its consent goes with it.
+/// A server's profile is removed or signed out, or its consent taken back: its consent goes, and its run stops.
 pub fn forget(app: &AppHandle, origin: &str) {
-    let mut all = consents(app);
-    if all.remove(origin).is_some() {
-        let _ = save_consents(app, &all);
+    forget_in(&app.state::<AiLocalState>(), origin, || {
+        let mut all = consents(app);
+        if all.remove(origin).is_some() {
+            let _ = save_consents(app, &all);
+        }
+    });
+}
+
+fn forget_in(state: &AiLocalState, origin: &str, drop_consent: impl FnOnce()) {
+    drop_consent();
+    if let Ok(running) = state.running.lock() {
+        if let Some(r) = running.as_ref().filter(|r| r.origin == origin) {
+            let _ = r.cancel.send(Msg::Cancel);
+        }
     }
 }
 
@@ -748,13 +759,9 @@ pub async fn ai_local_consent(app: AppHandle, webview: Webview, auto: bool) -> R
 
 /// This server may no longer run Claude Code here (its run, if any, is stopped).
 #[tauri::command]
-pub fn ai_local_revoke(app: AppHandle, webview: Webview, state: State<'_, AiLocalState>) -> Result<(), String> {
+pub fn ai_local_revoke(app: AppHandle, webview: Webview) -> Result<(), String> {
     crate::ensure_trusted(&app, &webview)?;
-    let origin = code::origin_of(&webview)?;
-    forget(&app, &origin);
-    if let Some(r) = state.running.lock().map_err(fault)?.as_ref().filter(|r| r.origin == origin) {
-        let _ = r.cancel.send(Msg::Cancel);
-    }
+    forget(&app, &code::origin_of(&webview)?);
     Ok(())
 }
 
@@ -1226,6 +1233,19 @@ mod tests {
         running.end();
         starting.end();
         assert_eq!((first, second), (true, true));
+    }
+
+    #[test]
+    fn a_server_forgotten_has_its_run_cancelled_not_anothers() {
+        let state = AiLocalState::default();
+        let (cancel, events) = channel();
+        *state.running.lock().unwrap() =
+            Some(Running { origin: "https://a".into(), run_id: 1, cancel, program: Arc::new(RunChild::default()) });
+        forget_in(&state, "https://b", || {});
+        assert!(events.try_recv().is_err());
+        let mut dropped = false;
+        forget_in(&state, "https://a", || dropped = true);
+        assert!(dropped && matches!(events.try_recv(), Ok(Msg::Cancel)));
     }
 
     #[cfg(unix)]
