@@ -647,6 +647,8 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       await rd(c, entryPath(id), { method: "PUT", body: JSON.stringify(entryBody(w, null)) });
       const e = await readEntry(c, id);
       if (!e) throw new ProviderError("notFound", `Redmine: no time entry ${id}`);
+      // As on a create: a user_id the account may not log for is ignored without a word.
+      if (w.onBehalfOfRemoteId && String(e.user.id) !== w.onBehalfOfRemoteId) throw new ProviderError("forbidden", "Redmine: not allowed to log time for other users (the entry kept its author)");
       return written(e, x.conn.remoteAccountId);
     },
     async delete(x, _ref, id) {

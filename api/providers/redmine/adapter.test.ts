@@ -536,6 +536,16 @@ describe("redmine, time", () => {
     expect(err!.message).not.toContain("not kept");
   });
 
+  it("an entry moved to someone else without the permission is refused: Redmine keeps its author without a word", async () => {
+    const { b, sim } = simulated();
+    const r = ref(sim.issues[0]);
+    const made = await b.worklogs!.create!(meta(), r, input(3600), { idempotencyKey: "k" });
+    const forAnna = { ...input(3600), onBehalfOfRemoteId: "78" };
+    expect(await errorOf(b.worklogs!.update!(meta(), r, made.remoteId, forAnna, {}))).toMatchObject({ kind: "forbidden" });
+    sim.state.canLogForOthers = true;
+    expect(await b.worklogs!.update!(meta(), r, made.remoteId, forAnna, {})).toMatchObject({ authorRemoteId: "78" });
+  });
+
   it("spent time is left out of the issue when the account may not see time entries", async () => {
     const { b, sim } = simulated();
     sim.entry(sim.issues[0], { hours: 2, spentOn: "2026-10-14" });

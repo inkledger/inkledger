@@ -465,6 +465,8 @@ export function redmineSimulator(apiBase = "https://redmine.example.com", me: Rm
         if (typeof f.spent_on === "string") e.spentOn = f.spent_on;
         if (typeof f.comments === "string") e.comments = f.comments;
         if (f.activity_id !== undefined) e.activity = Number(f.activity_id);
+        // As on a create: a user_id the account may not log for is dropped without a word.
+        if (f.user_id !== undefined && state.canLogForOthers && users.has(Number(f.user_id))) e.user = Number(f.user_id);
         e.updated = now();
         return respond(null, 204);
       }
