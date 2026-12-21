@@ -272,18 +272,27 @@ async fn check_trust_with(origin: &str, roots: &[reqwest::Certificate]) -> Resul
 /// Unlinks a server: its key revokes itself there (best effort: the server may be gone), then
 /// leaves the credential store and the list. Used by the page's Unlink and when a profile goes.
 pub async fn unlink(origin: &str) {
-    if let Some(key) = key_of(origin) {
+    if let Some(path) = links_path() {
+        unlink_with(origin, &path, key_of, drop_key).await;
+    }
+}
+
+async fn unlink_with(origin: &str, path: &Path, stored: impl Fn(&str) -> Option<String>, forget: impl Fn(&str)) {
+    let revoked = stored(origin);
+    if let Some(key) = &revoked {
         if let Ok(client) = client_for(origin, DEFAULT_TIMEOUT) {
             let _ = client.delete(format!("{origin}/{API}/key")).bearer_auth(key).send().await;
         }
     }
-    drop_key(origin);
-    if let Some(path) = links_path() {
-        let _ = edit_links(&path, |links| {
-            links.retain(|l| l.origin != origin);
-            Ok(())
-        });
-    }
+    let _ = edit_links(path, |links| {
+        // Linked again meanwhile: that link and its key stay.
+        if stored(origin).is_some_and(|now| Some(now) != revoked) {
+            return Ok(());
+        }
+        forget(origin);
+        links.retain(|l| l.origin != origin);
+        Ok(())
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -400,10 +409,10 @@ fn link_store_for(app: &tauri::AppHandle, origin: String, key: &str) -> Result<(
     if !linkable(&origin) {
         return Err(tr("agent.not_linkable").into());
     }
-    keep_key(&origin, key)?;
     let name = crate::profiles::load(app).list.into_iter().find(|p| p.url == origin).map(|p| p.name).unwrap_or_else(|| origin.clone());
     let path = links_path().ok_or_else(|| tr("agent.no_home").to_string())?;
     edit_links(&path, |links| {
+        keep_key(&origin, key)?;
         links.retain(|l| l.origin != origin);
         links.push(Link { origin, name, write, issues, timers });
         Ok(())
@@ -3301,6 +3310,28 @@ mod tests {
         });
         assert_eq!(read_links(&path).len(), 9);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_link_made_again_while_unlinking_stays() {
+        let dir = temp_dir("unlink");
+        let path = dir.join(LINKS_FILE);
+        for (after, stays) in [("ikl_ag_new", true), ("ikl_ag_old", false)] {
+            let (origin, _req) = serve_once("200 OK", "{}");
+            edit_links(&path, |l| {
+                *l = vec![Link { origin: origin.clone(), name: "Dev".into(), write: false, issues: false, timers: false }];
+                Ok(())
+            })
+            .unwrap();
+            let (reads, dropped) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+            let stored = |_: &str| {
+                reads.set(reads.get() + 1);
+                Some(if reads.get() == 1 { "ikl_ag_old" } else { after }.to_string())
+            };
+            block(unlink_with(&origin, &path, stored, |_| dropped.set(true)));
+            assert_eq!((dropped.get(), read_links(&path).len()), (!stays, usize::from(stays)), "{after}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
