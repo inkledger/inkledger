@@ -4,7 +4,32 @@
 import { and, desc, eq, like } from "drizzle-orm";
 import { containers } from "@db/schema";
 import type { ContainerRef } from "../providers/types";
+import { callMeta } from "../lib/callMeta";
 import { getDb } from "./connection";
+
+type Lists = { containers?: (meta: ReturnType<typeof callMeta>) => Promise<ContainerRef[]> };
+
+/** What each connection's tracker listed, kept ten minutes: some take several calls to say it. */
+const LISTED_MS = 10 * 60_000;
+const listed = new Map<number, { at: number; list: ContainerRef[] }>();
+
+/**
+ * A connection's containers as its tracker lists them, read at most every ten minutes (`fresh`:
+ * read now); null when it can't list them or doesn't answer (never kept: the next one asks again).
+ */
+export async function listedContainers(connectionId: number, tracker: Lists | null, purpose: string, o: { fresh?: boolean } = {}): Promise<ContainerRef[] | null> {
+  const kept = listed.get(connectionId);
+  if (kept && !o.fresh && kept.at > Date.now() - LISTED_MS) return kept.list;
+  if (!tracker?.containers) return null;
+  try {
+    const list = await tracker.containers(callMeta(purpose));
+    listed.set(connectionId, { at: Date.now(), list });
+    return list;
+  } catch (e) {
+    console.warn(`[${purpose}] containers of connection ${connectionId}: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
+}
 
 /**
  * The container's id when the connection already knows it (by its id on the service, else by its key),

@@ -4,7 +4,7 @@ import { and, asc, desc, eq, getTableColumns, inArray, notInArray, or, sql, type
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
-import { knownContainerId } from "../queries/containers";
+import { knownContainerId, listedContainers } from "../queries/containers";
 import { activity, containers, issues, itemAliases, type Connection, syncState, timers, worklogs, type User, type Issue } from "@db/schema";
 import { boundTracker, budgetFor, freshError, syncConnectionEntries, syncConnectionIssues, withStream } from "../sync/engine";
 import { toRichDoc } from "../providers/core/richtext";
@@ -105,24 +105,13 @@ const listColumns = (() => {
   return rest;
 })();
 
-/** Each connection's projects or repositories, read live at most every 10 minutes. */
-const containerCache = new Map<number, { at: number; list: { key: string; name: string }[] }>();
-
 /** A connection's containers: live from its tracker (cached), else the ones the catalogue knows. */
 async function containersOf(conn: Connection, b: NonNullable<ReturnType<typeof boundTracker>>): Promise<{ key: string; name: string }[]> {
-  const cached = containerCache.get(conn.id);
-  if (cached && cached.at > Date.now() - 10 * 60_000) return cached.list;
-  if (b.containers) {
-    try {
-      const list = (await b.containers(callMeta())).map((c) => ({ key: c.key, name: c.name ?? c.key }));
-      containerCache.set(conn.id, { at: Date.now(), list });
-      return list;
-    } catch (e) {
-      // Offline or no permission: the ones already known are still enough to create.
-      console.warn(`[issues.createTargets] ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-  return (await getDb().select({ key: containers.key, name: containers.name }).from(containers).where(eq(containers.connectionId, conn.id))).map((c) => ({ key: c.key, name: c.name ?? c.key }));
+  // Offline or no permission: the ones already known are still enough to create.
+  const list =
+    (await listedContainers(conn.id, b, "createTargets")) ??
+    (await getDb().select({ key: containers.key, name: containers.name }).from(containers).where(eq(containers.connectionId, conn.id)));
+  return list.map((c) => ({ key: c.key, name: c.name ?? c.key }));
 }
 
 /**

@@ -13,6 +13,8 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 /** Every call that reached the tracker, after signing in. */
 const calls: string[] = [];
+/** The projects the tracker lists (null: out of reach). */
+let projects: { id: string; key: string; name: string }[] | null = null;
 vi.stubGlobal(
   "fetch",
   vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -21,6 +23,7 @@ vi.stubGlobal(
     calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
     // The site's statuses: one the followed project hasn't used yet.
     if (url.pathname.endsWith("/status")) return json([{ id: "31", name: "Risolta", statusCategory: { key: "done" } }, { id: "40", name: "In revisione", statusCategory: { key: "indeterminate" } }]);
+    if (projects && url.pathname.endsWith("/project/search")) return json({ values: projects, isLast: true });
     // The tracker out of reach: what can be followed comes from the catalogue.
     return json({ errorMessages: ["down"] }, 503);
   }),
@@ -251,5 +254,30 @@ describe("following an issue", () => {
     await expect(caller.issues.follow({ key: "OPS-5", connectionId, follow: true })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     // One already followed is followed again without counting itself.
     expect(await caller.issues.follow({ key: "FOL-1", connectionId, follow: true })).toMatchObject({ followed: true });
+  });
+});
+
+describe("following projects: how often the tracker is asked", () => {
+  it("one reading of its projects serves the options, the saves and a new issue's targets; one made since is read again", async () => {
+    const reads = () => calls.filter((c) => c.endsWith("/project/search")).length;
+    const all = [{ id: "100", key: "APP", name: "App" }, { id: "101", key: "WEB", name: "Web" }];
+    projects = all;
+    try {
+      expect((await caller.follows.options({ connectionId })).containers.map((c) => c.key)).toEqual(["APP", "WEB"]);
+      await caller.follows.set({ connectionId, remoteIds: ["100"] });
+      await caller.follows.options({ connectionId });
+      await caller.follows.set({ connectionId, remoteIds: ["100", "101"] });
+      await caller.follows.options({ connectionId });
+      await caller.issues.createTargets();
+      expect(reads()).toBe(1);
+      // Made on the tracker after that reading: found all the same.
+      projects = [...all, { id: "102", key: "NEW", name: "New" }];
+      await caller.follows.set({ connectionId, remoteIds: ["100", "101", "102"] });
+      expect((await caller.follows.list()).map((f) => f.key)).toEqual(["APP", "NEW", "WEB"]);
+      expect(reads()).toBe(2);
+      await expect(caller.follows.set({ connectionId, remoteIds: ["999"] })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    } finally {
+      projects = null;
+    }
   });
 });
