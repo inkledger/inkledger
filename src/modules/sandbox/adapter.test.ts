@@ -9,6 +9,7 @@ import { createModuleCache, type CacheBackend } from "./cache";
 import { sheetOpen } from "./sheet";
 import { ownReports } from "./gesture";
 import type { ImportancePage } from "./importance";
+import { createSessionStore } from "./session";
 import { frameMethods, MASK_MAX_SIDE, type Cas, type ViewBox } from "./methods";
 import { BEAT_MS } from "./watchdog";
 import { BOOTSTRAP } from "../../../api/modules/frame";
@@ -836,6 +837,22 @@ describe("storage writes from a frame", () => {
       ),
     );
     expect(errors).toEqual(Array.from({ length: 36 }, () => "kept"));
+  });
+
+  it.each([
+    ["storage.get", 40, (host: HostApiV2, i: number) => host.storage.get("k" + i)],
+    ["session.get", 40, (host: HostApiV2, i: number) => host.session?.get("k" + i)],
+    ["session.set", 20, (host: HostApiV2, i: number) => host.session?.set("k" + i, "1")],
+    ["files.get", 20, (host: HostApiV2, i: number) => host.files?.get("k" + i)],
+  ] as const)("a burst of %s keeps the host's pace: more than it takes at once, none refused", async (_what, n, ask) => {
+    const api = { storage: { get: async () => null }, files: { get: async () => null } } as unknown as HostApiV1;
+    const { methods } = frameMethods(api, {} as Cas, null, undefined, { moduleId: "m", store: createSessionStore(() => null) });
+    const errors: string[] = [];
+    // Every caller's answer, however long the pace makes it.
+    await new Promise(done =>
+      run(methods, host => done(Promise.all(Array.from({ length: n }, (_, i) => Promise.resolve(ask(host, i)).catch((e: Error) => errors.push(e.message)))))),
+    );
+    expect(errors).toEqual([]);
   });
 
   it("writes to many keys wait their turn at the host's pace instead of being refused", async () => {

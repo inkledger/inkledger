@@ -137,32 +137,34 @@ const alphaMask = (pic) => {
   for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
   return { kind: "mask", w, h, alpha };
 };
-// Storage at the host's pace (a little under it here, the clocks differ): a burst waits here instead
-// of being refused there.
+// Storage, session and files at the host's pace (a little under it here, the clocks differ): a burst
+// waits here, first come first served, instead of being refused there. With room it goes at once, in
+// the same turn: what a cleanup asks for leaves before the frame says it is done.
 const pacer = ([perSecond, burst]) => {
   const rate = perSecond * 0.875;
   // The frame's monotonic clock: a wall clock set back would hold every call for as long.
   let tokens = burst, at = performance.now();
-  return () => new Promise((resolve) => {
-    const go = () => {
-      const now = performance.now();
-      tokens = Math.min(burst, tokens + ((now - at) / 1000) * rate);
-      at = now;
-      if (tokens >= 1) { tokens -= 1; resolve(); }
-      else setTimeout(go, Math.ceil(((1 - tokens) / rate) * 1000));
-    };
-    go();
-  });
+  const waiting = [];
+  const serve = () => {
+    const now = performance.now();
+    tokens = Math.min(burst, tokens + ((now - at) / 1000) * rate);
+    at = now;
+    while (waiting.length && tokens >= 1) { tokens -= 1; waiting.shift()(); }
+    if (waiting.length) setTimeout(serve, Math.ceil(((1 - tokens) / rate) * 1000));
+  };
+  return (run) => { if (waiting.push(run) === 1) serve(); };
 };
-const writePace = pacer(LIMITS.write), readPace = pacer(LIMITS.read);
-// Refused for its pace all the same (a message held up on the way): again after a moment.
-const paced = async (pace, m, a) => {
-  for (let i = 0; ; i++) {
-    await pace();
-    try { return await call(m, a); }
-    catch (e) { if (i >= 3 || !e || e.message !== "rate-limited") throw e; await new Promise((r) => setTimeout(r, 300)); }
-  }
-};
+// One for each method the host counts apart (every kind of write takes one turn).
+const writePace = pacer(LIMITS.write), readPace = pacer(LIMITS.read), getPace = pacer(LIMITS.read);
+const sessionPace = pacer(LIMITS.read), sessionWritePace = pacer(LIMITS.write), filePace = pacer(LIMITS.files);
+// Refused all the same (a message held up on the way, too many calls at once): again after a moment.
+const paced = (pace, m, a) => new Promise((resolve, reject) => {
+  const go = (tries) => pace(() => call(m, a).then(resolve, (e) => {
+    if (tries >= 3 || !e || (e.message !== "rate-limited" && e.message !== "busy")) reject(e);
+    else setTimeout(() => go(tries + 1), 300);
+  }));
+  go(0);
+});
 const written = (m, a) => paced(writePace, m, a);
 // One write per key at a time; those waiting their turn merge: a set or delete, the latest wins;
 // an update joins the batch, its change applied in order over one read and one conditional write.
@@ -345,17 +347,17 @@ async function start(init, port) {
     surfaces: { catalog: () => init.catalog },
     openSettings: () => fire("openSettings"),
     files: {
-      get: (k) => call("files.get", [k]),
+      get: (k) => paced(filePace, "files.get", [k]),
       put: (k, b) => call("files.put", [k, b]).then(quiet),
       delete: (k) => call("files.delete", [k]).then(quiet),
     },
     session: {
-      get: (k) => call("session.get", [String(k)]),
-      set: (k, v) => call("session.set", [String(k), String(v)]).then(quiet),
-      delete: (k) => call("session.delete", [String(k)]).then(quiet),
+      get: (k) => paced(sessionPace, "session.get", [String(k)]),
+      set: (k, v) => paced(sessionWritePace, "session.set", [String(k), String(v)]).then(quiet),
+      delete: (k) => paced(sessionWritePace, "session.delete", [String(k)]).then(quiet),
     },
     storage: {
-      get: (k) => call("storage.get", [k]),
+      get: (k) => paced(getPace, "storage.get", [k]),
       set: (k, v) => queueWrite(k, "write", { value: v }),
       delete: (k) => queueWrite(k, "write", { del: true }),
       // Run here over a read and a write that holds only if nobody wrote meanwhile.
