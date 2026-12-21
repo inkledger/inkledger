@@ -97,12 +97,16 @@ export const badBody = (c: C) => c.json({ error: t("server.agent.badBody") }, 40
 export const badInput = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
 /** Who made the request, as the audit log keeps it (the key's id among it, when one). */
-export const agentWho = (c: C, user: User, keyId?: number): AuditRequest & { user: User } => ({
-  req: c.req.raw,
-  remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
-  user,
-  ...(keyId !== undefined ? { agentKeyId: keyId } : {}),
-});
+export function agentWho(c: C, user: User, keyId: number): AuditRequest & { user: User; agentKeyId: number };
+export function agentWho(c: C, user: User, keyId?: number): AuditRequest & { user: User; agentKeyId?: number };
+export function agentWho(c: C, user: User, keyId?: number): AuditRequest & { user: User; agentKeyId?: number } {
+  return {
+    req: c.req.raw,
+    remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
+    user,
+    ...(keyId !== undefined ? { agentKeyId: keyId } : {}),
+  };
+}
 
 /** The issue's title, from what issues.get answers (a catalogue row or a live one). */
 export function issueTitle(issue: unknown): string {
