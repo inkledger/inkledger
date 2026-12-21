@@ -2,9 +2,10 @@
 import { describe, expect, it } from "vitest";
 import { toAsanaHtml } from "../../asana/adapter";
 import { toBasecampHtml } from "../../basecamp/adapter";
+import { toClickUpText } from "../../clickup/adapter";
 import { toMondayHtml } from "../../monday/adapter";
 import { toWrikeHtml } from "../../wrike/adapter";
-import { htmlParagraphs, inlineHtml, markdownWarnings } from "./toHtml";
+import { htmlParagraphs, inlineHtml, linesToHtml, markdownWarnings } from "./toHtml";
 
 const MIXED = "mixed **all** _the_ `things` [x](https://x.y) ![i](https://i.j/k.png)\n\n# head\n> q\n- l\n1. n\n```\nc\n```\n| t |";
 
@@ -19,8 +20,30 @@ describe("Markdown out as each service's HTML", () => {
     expect(toBasecampHtml(MIXED).html).toBe(
       '<div>mixed <strong>all</strong> <em>the</em> things <a href="https://x.y">x</a> <a href="https://i.j/k.png">i</a></div><h1>head</h1><blockquote><div>q</div></blockquote><ul><li>l</li></ul><ol><li>n</li></ol><pre>c</pre><div>| t |</div>',
     );
-    expect(toMondayHtml(MIXED).html).toBe('<p>mixed <strong>all</strong> <em>the</em> things <a href="https://x.y">x</a> !<a href="https://i.j/k.png">i</a></p><p>head</p><p>q</p><ul><li>l</li></ul><ol><li>n</li></ol><p>c</p><p>| t |</p>');
+    expect(toMondayHtml(MIXED).html).toBe('<p>mixed <strong>all</strong> <em>the</em> things <a href="https://x.y">x</a> <a href="https://i.j/k.png">i</a></p><p>head</p><p>q</p><ul><li>l</li></ul><ol><li>n</li></ol><p>c</p><p>| t |</p>');
     expect(toAsanaHtml(MIXED).warnings.map((w) => w.feature)).toEqual(["image", "heading", "quote", "codeBlock", "table"]);
+  });
+
+  it("writes monday's updates with the shared inline marks, strike as typed, blank lines dropped", () => {
+    expect(toMondayHtml("a **b** *c* `d` ~~e~~ [f](https://g.h/?a=1&b=2)\r\n\n* x **y**\n+ z\n\n```\n\n<p>\n```").html).toBe(
+      '<p>a <strong>b</strong> <em>c</em> d ~~e~~ <a href="https://g.h/?a=1&amp;b=2">f</a></p><ul><li>x <strong>y</strong></li><li>z</li></ul><p></p><p>&lt;p&gt;</p>',
+    );
+    expect(toMondayHtml(MIXED).warnings.map((w) => w.feature)).toEqual(["image", "code", "heading", "quote", "codeBlock", "table"]);
+  });
+
+  it("writes ClickUp's plain text, each loss said once in the order met", () => {
+    const { text, warnings } = toClickUpText(MIXED);
+    expect(text).toBe("mixed all the things x (https://x.y) i (https://i.j/k.png)\n\nhead\n> q\n- l\n1. n\nc\n| t |");
+    expect(warnings.map((w) => w.feature)).toEqual(["image", "link", "strong", "emphasis", "code", "heading", "quote", "list", "codeBlock", "table"]);
+    expect(warnings[0]).toEqual({ code: "approximated", feature: "image", serverDetail: "markdown image sent to ClickUp as plain text" });
+  });
+
+  it("writes lines as a service's blocks: lists apart, fenced lines as text", () => {
+    const lost: string[] = [];
+    const o = { inline: (t: string) => `i(${t})`, block: (h: string) => `[${h}]`, approximate: (f: string) => void lost.push(f) };
+    expect(linesToHtml("# a\n\n- b\n1. c\n~~~\n- <d>\n~~~", o)).toEqual(["[i(a)]", "[i()]", "<ul><li>i(b)</li></ul>", "<ol><li>i(c)</li></ol>", "[- &lt;d&gt;]"]);
+    expect(linesToHtml("a\n \nb", { ...o, skipBlank: true })).toEqual(["[i(a)]", "[i(b)]"]);
+    expect(lost).toEqual(["heading", "codeBlock", "codeBlock"]);
   });
 
   it("says an image once and keeps it as a link where images are noted (Basecamp)", () => {

@@ -13,6 +13,7 @@ import { tokenCreds } from "../core/context";
 import { optionsParser } from "../core/options";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { approximations } from "../core/richtext/toHtml";
 import { withQuery } from "../core/http";
 import { hmacHex, sameSecret } from "../core/webhooks";
 import type {
@@ -437,8 +438,7 @@ function toRemoteComment(c: ClickUpComment): RemoteComment {
  * marker), and each feature the page loses is said.
  */
 export function toClickUpText(md: string): { text: string; warnings: ConversionWarning[] } {
-  const warnings = new Map<string, ConversionWarning>();
-  const approximate = (feature: NonNullable<ConversionWarning["feature"]>) => warnings.set(feature, { code: "approximated", feature, serverDetail: `markdown ${feature} sent to ClickUp as plain text` });
+  const { approximate, warnings } = approximations("ClickUp as plain text");
   let fenced = false;
   const out: string[] = [];
   for (const raw of md.replace(/\r\n?/g, "\n").split("\n")) {
@@ -482,7 +482,7 @@ export function toClickUpText(md: string): { text: string; warnings: ConversionW
       });
     out.push(line);
   }
-  return { text: out.join("\n").trim(), warnings: [...warnings.values()] };
+  return { text: out.join("\n").trim(), warnings: warnings() };
 }
 
 // ---------- Webhooks ----------

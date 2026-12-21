@@ -344,7 +344,7 @@ describe("monday, items", () => {
   it("writes Markdown as the HTML an update keeps, and says what it could not keep", () => {
     const r = toMondayHtml("# Title\n\nSome *emphasis*, **strong**, `code` & [a link](https://example.com/a?b=1&c=2) and [bad](javascript:alert(1))\n\n1. one\n2. two\n\n> quoted\n\n| a | b |\n|---|---|");
     expect(r.html).toBe(
-      '<p>Title</p><p>Some <em>emphasis</em>, <strong>strong</strong>, code &amp; <a href="https://example.com/a?b=1&amp;c=2">a link</a> and bad)</p><ol><li>one</li><li>two</li></ol><p>quoted</p><p>| a | b |</p><p>|---|---|</p>',
+      '<p>Title</p><p>Some <em>emphasis</em>, <strong>strong</strong>, code &amp; <a href="https://example.com/a?b=1&amp;c=2">a link</a> and [bad](javascript:alert(1))</p><ol><li>one</li><li>two</li></ol><p>quoted</p><p>| a | b |</p><p>|---|---|</p>',
     );
     expect(r.warnings.map((w) => w.feature).sort()).toEqual(["code", "heading", "quote", "table"]);
     expect(toMondayHtml("<script>x</script>").html).toBe("<p>&lt;script&gt;x&lt;/script&gt;</p>");

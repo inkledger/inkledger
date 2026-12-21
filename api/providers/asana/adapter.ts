@@ -12,7 +12,7 @@ import { mapInPool } from "../../lib/pool";
 import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
+import { approximations, escapeHtml, inlineHtml, linesToHtml } from "../core/richtext/toHtml";
 import { COMPLETED, completedAfter, OPEN } from "../core/statusSteps";
 import { wholeMinutes } from "../core/time";
 import { z } from "zod";
@@ -416,35 +416,7 @@ const inline = (text: string) => inlineHtml(text, { strong: "strong", em: "em", 
  */
 export function toAsanaHtml(md: string): { html: string; warnings: ConversionWarning[] } {
   const { approximate, warnings } = approximations("Asana as plain text");
-  const out: string[] = [];
-  let list: HtmlList | null = null;
-  let fenced = false;
-  const flush = () => {
-    if (list) out.push(listHtml(list));
-    list = null;
-  };
-  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      approximate("codeBlock");
-      continue;
-    }
-    if (fenced) {
-      flush();
-      out.push(escapeHtml(line));
-      continue;
-    }
-    const item = listItemOf(line);
-    if (item) {
-      if (list && list.tag !== item.tag) flush();
-      list ??= { tag: item.tag, items: [] };
-      list.items.push(inline(item.text));
-      continue;
-    }
-    flush();
-    out.push(inline(withoutBlockMarks(line, approximate)));
-  }
-  flush();
+  const out = linesToHtml(md, { inline, block: (html) => html, approximate });
   return { html: `<body>${out.join("\n").replace(/(<\/[uo]l>)\n/g, "$1").replace(/\n(<[uo]l>)/g, "$1")}</body>`, warnings: warnings() };
 }
 

@@ -15,7 +15,7 @@ import { secretOf } from "../core/context";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { localDateOrNull, utcDayOf } from "../core/time";
-import { approximations, escapeHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
+import { approximations, inlineHtml, linesToHtml } from "../core/richtext/toHtml";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
 import { listTooLong } from "../core/paging";
@@ -394,29 +394,6 @@ const activityPage = async (c: MondayCreds, board: string, page: number, o: { fr
 
 // ---------- Markdown to monday's HTML ----------
 
-const SAFE_URL = /^(https?:\/\/|mailto:)/i;
-
-/** Inline Markdown as the HTML an update keeps: strong, emphasis, links; code is written as text. */
-function inline(text: string, note: (f: NonNullable<ConversionWarning["feature"]>) => void): string {
-  const parts = text.split(/(\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\s][^*\n]*\*|\b_[^_\n]+_\b|\[[^\]\n]+\]\([^)\s]+\)|`[^`\n]+`)/);
-  return parts
-    .map((p, n) => {
-      if (n % 2 === 0) return escapeHtml(p);
-      if (p.startsWith("**") || p.startsWith("__")) return `<strong>${escapeHtml(p.slice(2, -2))}</strong>`;
-      if (p.startsWith("`")) {
-        note("code");
-        return escapeHtml(p.slice(1, -1));
-      }
-      if (p.startsWith("[")) {
-        const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(p);
-        if (m && SAFE_URL.test(m[2])) return `<a href="${escapeHtml(m[2]).replace(/"/g, "&quot;")}">${escapeHtml(m[1])}</a>`;
-        return escapeHtml(m ? m[1] : p);
-      }
-      return `<em>${escapeHtml(p.slice(1, -1))}</em>`;
-    })
-    .join("");
-}
-
 /**
  * Markdown as the HTML of a monday update: paragraphs, strong, emphasis,
  * links and lists. What it can't keep (headings, quotes, code, tables,
@@ -424,36 +401,9 @@ function inline(text: string, note: (f: NonNullable<ConversionWarning["feature"]
  */
 export function toMondayHtml(md: string): { html: string; warnings: ConversionWarning[] } {
   const { approximate, warnings } = approximations("monday as plain text");
-  const out: string[] = [];
-  let list: HtmlList | null = null;
-  let fenced = false;
-  const flush = () => {
-    if (list) out.push(listHtml(list));
-    list = null;
-  };
-  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      approximate("codeBlock");
-      continue;
-    }
-    if (fenced) {
-      flush();
-      out.push(`<p>${escapeHtml(line)}</p>`);
-      continue;
-    }
-    const item = listItemOf(line);
-    if (item) {
-      if (list && list.tag !== item.tag) flush();
-      list ??= { tag: item.tag, items: [] };
-      list.items.push(inline(item.text, approximate));
-      continue;
-    }
-    flush();
-    if (line.trim() === "") continue;
-    out.push(`<p>${inline(withoutBlockMarks(line, approximate), approximate)}</p>`);
-  }
-  flush();
+  // Code is written as text, strike as typed: an update keeps neither.
+  const inline = (text: string) => inlineHtml(text, { strong: "strong", em: "em" }, approximate);
+  const out = linesToHtml(md, { inline, block: (html) => `<p>${html}</p>`, approximate, skipBlank: true });
   return { html: out.join(""), warnings: warnings() };
 }
 
