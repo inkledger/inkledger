@@ -2,7 +2,7 @@
 // someone whose policy plans automatically queues a run for each such issue. It runs inside the
 // sync, after the notifications are stored, and reads only the database (the worker reads the
 // tracker): never awaited for long, and a failure is logged, never the sync's.
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { aiAnalyses, aiUserSettings, connections } from "@db/schema";
 import { isClosed } from "@contracts/categories";
 import { getDb } from "../../queries/connection";
@@ -49,12 +49,13 @@ export async function planOnAssigned(userId: number, stored: readonly InsertedNo
  * cancelled (a run under way ends; a plan already written stays everyone's).
  */
 export async function cancelOnUnassigned(userId: number, stored: readonly InsertedNotification[]): Promise<number> {
-  const keys = [...new Set(stored.filter((n) => n.kind === "unassigned").map((n) => n.issueKey))];
-  if (keys.length === 0) return 0;
+  // The issue on the tracker the notification came from: the same key on another of the person's trackers is another issue.
+  const gone = stored.filter((n) => n.kind === "unassigned").map((n) => (n.connectionId === null ? eq(aiAnalyses.issueKey, n.issueKey) : and(eq(aiAnalyses.issueKey, n.issueKey), eq(aiAnalyses.connectionId, n.connectionId))));
+  if (gone.length === 0) return 0;
   const ended = await getDb()
     .update(aiAnalyses)
     .set({ status: "cancelled", errorCode: "unassigned", finishedAt: new Date(), leaseUntil: null, nextAttemptAt: null })
-    .where(and(eq(aiAnalyses.requestedBy, userId), eq(aiAnalyses.trigger, "assigned"), eq(aiAnalyses.status, "queued"), inArray(aiAnalyses.issueKey, keys)))
+    .where(and(eq(aiAnalyses.requestedBy, userId), eq(aiAnalyses.trigger, "assigned"), eq(aiAnalyses.status, "queued"), or(...gone)))
     .returning();
   for (const run of ended) await tellViewers(run);
   return ended.length;

@@ -187,6 +187,19 @@ describe("planning on assignment", () => {
     await q("UPDATE ai_analyses SET status = 'cancelled' WHERE issue_key = 'PRJ-79'");
   });
 
+  it("unassigned on one tracker cancels only that tracker's run, never the same key's on another", async () => {
+    const { planOnAssigned, cancelOnUnassigned } = await import("./trigger");
+    const u = await signedIn("two-sites@x.it");
+    await plans(u.id, "auto");
+    await issue(u.id, u.conn, "PRJ-81");
+    expect(await planOnAssigned(u.id, assigned(u.conn, "PRJ-81"))).toBe(1);
+    const elsewhere = u.conn + 1000;
+    expect(await cancelOnUnassigned(u.id, [{ connectionId: elsewhere, kind: "unassigned", issueKey: "PRJ-81" }])).toBe(0);
+    expect(await runs("PRJ-81")).toMatchObject([{ status: "queued" }]);
+    expect(await cancelOnUnassigned(u.id, [{ connectionId: u.conn, kind: "unassigned", issueKey: "PRJ-81" }])).toBe(1);
+    expect(await runs("PRJ-81")).toMatchObject([{ status: "cancelled", error_code: "unassigned" }]);
+  });
+
   it("nothing queued: planning by hand, declined, no scope, an issue hidden or closed, no permission", async () => {
     const { planOnAssigned } = await import("./trigger");
     const u = await signedIn("quiet@x.it");
