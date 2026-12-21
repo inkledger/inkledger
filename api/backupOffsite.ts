@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { env } from "./lib/env";
-import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
+import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { openFor, sealFor } from "./lib/crypto";
 import { assertSafeUrl } from "./lib/security";
 import { backupDir, isRestoring, BACKUP_FILE, BACKUP_STEM } from "./backup";
@@ -108,6 +108,12 @@ export async function getOffsite(): Promise<OffsiteView> {
 
 export async function getOffsiteState(): Promise<OffsiteState> {
   return { ...EMPTY_STATE, ...(await getServerSetting<Partial<OffsiteState>>(STATE_KEY, {})) };
+}
+
+/** A copy's outcome merged into the state in one step (never over a change made meanwhile). */
+async function recordOffsite(patch: Partial<OffsiteState>): Promise<OffsiteState> {
+  const next = await updateServerSetting<Partial<OffsiteState>>(STATE_KEY, {}, (s) => ({ ...s, ...patch }));
+  return { ...EMPTY_STATE, ...next };
 }
 
 /**
@@ -334,15 +340,13 @@ export async function uploadOffsite(name: string): Promise<OffsiteState | null> 
     if (!BACKUP_FILE.test(name) || !fs.existsSync(dump)) throw new OffsiteError("notFound", t("server.backup.notFound"));
     const archive = () => archiveData(data);
     const bytes = s.kind === "s3" ? await uploadS3(s, name, dump, archive) : await uploadRestic(s, name, dump, archive);
-    const state: OffsiteState = { ...(await getOffsiteState()), lastOkAt: Date.now(), lastName: name, lastBytes: bytes };
-    await setServerSetting(STATE_KEY, state);
+    const state = await recordOffsite({ lastOkAt: Date.now(), lastName: name, lastBytes: bytes });
     await resolveAlert("offsite").catch(() => undefined);
     return state;
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);
     console.warn(`[backup] off-site copy of ${name} failed: ${msg}`);
-    const state: OffsiteState = { ...(await getOffsiteState()), lastError: msg, lastErrorAt: Date.now() };
-    await setServerSetting(STATE_KEY, state);
+    const state = await recordOffsite({ lastError: msg, lastErrorAt: Date.now() });
     await raiseAlert({ key: "offsite", kind: "offsite", name: s.kind });
     return state;
   } finally {

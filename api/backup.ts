@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { env } from "./lib/env";
-import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
+import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { decisions, rememberedDevices, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
@@ -107,8 +107,15 @@ export async function setBackupSettings(patch: Partial<BackupSettings>): Promise
   return next as BackupSettings;
 }
 
+const NO_STATE: BackupState = { lastOkAt: null, lastError: null, lastErrorAt: null };
+
 export async function getBackupState(): Promise<BackupState> {
-  return getServerSetting<BackupState>(STATE_KEY, { lastOkAt: null, lastError: null, lastErrorAt: null });
+  return getServerSetting<BackupState>(STATE_KEY, NO_STATE);
+}
+
+/** The outcome merged into the state in one step: a drill or another run recording at once keeps its part. */
+async function recordState(patch: Partial<BackupState>): Promise<void> {
+  await updateServerSetting<BackupState>(STATE_KEY, NO_STATE, (s) => ({ ...s, ...patch }));
 }
 
 export function listBackups(dir = backupDir()): { name: string; size: number; at: number }[] {
@@ -264,8 +271,7 @@ export function runBackup(): Promise<string> {
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       const msg = e instanceof Error ? e.message : String(e);
-      const state = await getBackupState();
-      await setServerSetting(STATE_KEY, { ...state, lastError: msg.slice(0, 500), lastErrorAt: Date.now() });
+      await recordState({ lastError: msg.slice(0, 500), lastErrorAt: Date.now() });
       await backupFailed();
       throw e;
     }
@@ -277,8 +283,7 @@ export function runBackup(): Promise<string> {
       console.warn(`[backup] old backups not pruned: ${String(e)}`);
     }
     try {
-      const state = await getBackupState();
-      await setServerSetting(STATE_KEY, { ...state, lastOkAt: Date.now() });
+      await recordState({ lastOkAt: Date.now() });
       await backupSucceeded();
     } catch (e) {
       console.warn(`[backup] outcome not recorded: ${String(e)}`);
