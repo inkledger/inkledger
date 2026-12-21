@@ -194,16 +194,38 @@ pub fn linkable(origin: &str) -> bool {
 
 /// An HTTP client for a server: certificates always checked, no redirects (the key stays
 /// with the origin it was made for).
-fn client_for(origin: &str, timeout: Duration) -> Result<reqwest::Client, String> {
-    client_with(origin, timeout, &[])
+fn client_for(origin: &str) -> Result<reqwest::Client, String> {
+    kept_client(origin, || make_client(origin, &[]))
+}
+
+/// One client per server for the whole process: making one sets TLS up anew, and the heartbeat calls every 25 s.
+static CLIENTS: Mutex<std::collections::BTreeMap<String, reqwest::Client>> = Mutex::new(std::collections::BTreeMap::new());
+
+fn kept_client(origin: &str, make: impl FnOnce() -> Result<reqwest::Client, String>) -> Result<reqwest::Client, String> {
+    let mut kept = CLIENTS.lock().map_err(fault)?;
+    if let Some(client) = kept.get(origin) {
+        return Ok(client.clone());
+    }
+    let client = make()?;
+    kept.insert(origin.to_string(), client.clone());
+    Ok(client)
 }
 
 /// client_for, also trusting these roots (tests: a CA the system doesn't know).
-fn client_with(origin: &str, timeout: Duration, roots: &[reqwest::Certificate]) -> Result<reqwest::Client, String> {
+fn client_with(origin: &str, roots: &[reqwest::Certificate]) -> Result<reqwest::Client, String> {
+    if roots.is_empty() {
+        return client_for(origin);
+    }
+    make_client(origin, roots)
+}
+
+fn make_client(origin: &str, roots: &[reqwest::Certificate]) -> Result<reqwest::Client, String> {
     if !linkable(origin) {
         return Err(format!("{origin} can't be linked: only a server over HTTPS or on this computer can."));
     }
-    let builder = reqwest::Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none());
+    // No idle connection kept: it would live on the runtime that opened it, and the heartbeat's (asleep
+    // between ticks) and the tools' share this client.
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).pool_max_idle_per_host(0);
     builder.tls_certs_merge(roots.iter().cloned()).build().map_err(fault)
 }
 
@@ -264,8 +286,8 @@ async fn check_trust(origin: &str) -> Result<(), String> {
 }
 
 async fn check_trust_with(origin: &str, roots: &[reqwest::Certificate]) -> Result<(), String> {
-    let client = client_with(origin, Duration::from_secs(6), roots)?;
-    let Err(e) = client.get(format!("{origin}/api/health")).send().await else { return Ok(()) };
+    let client = client_with(origin, roots)?;
+    let Err(e) = client.get(format!("{origin}/api/health")).timeout(Duration::from_secs(6)).send().await else { return Ok(()) };
     Err(match bad_cert(&e) {
         Some(BadCert::UnknownCa) => trf("agent.untrusted_cert", &[("server", origin)]),
         Some(BadCert::NotValid) => trf("agent.cert_not_valid", &[("server", origin)]),
@@ -293,8 +315,8 @@ pub async fn unlink(origin: &str) {
 async fn unlink_with(origin: &str, path: &Path, stored: impl Fn(&str) -> Option<String>, forget: impl Fn(&str)) {
     let revoked = stored(origin);
     if let Some(key) = &revoked {
-        if let Ok(client) = client_for(origin, DEFAULT_TIMEOUT) {
-            let _ = client.delete(format!("{origin}/{API}/key")).bearer_auth(key).send().await;
+        if let Ok(client) = client_for(origin) {
+            let _ = client.delete(format!("{origin}/{API}/key")).timeout(DEFAULT_TIMEOUT).bearer_auth(key).send().await;
         }
     }
     let _ = edit_links(path, |links| {
@@ -1149,8 +1171,8 @@ async fn call_with(
     roots: &[reqwest::Certificate],
 ) -> Result<Value, CallError> {
     let unanswered = |said: String| CallError { status: None, said };
-    let client = client_with(&link.origin, timeout, roots).map_err(unanswered)?;
-    let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).bearer_auth(key).query(query);
+    let client = client_with(&link.origin, roots).map_err(unanswered)?;
+    let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).timeout(timeout).bearer_auth(key).query(query);
     if let Some(b) = body {
         req = req.json(b);
     }
@@ -2630,7 +2652,7 @@ mod tests {
         assert!(!linkable("http://my-mac.local:3000"));
         assert!(!linkable("ftp://x"));
         assert!(!linkable("not a url"));
-        assert!(client_for("http://192.168.1.20:3000", DEFAULT_TIMEOUT).is_err());
+        assert!(client_for("http://192.168.1.20:3000").is_err());
     }
 
     /// A LAN server over HTTPS with its own CA, as the Docker stack's :3443: one HTTPS answer per
@@ -3479,6 +3501,25 @@ mod tests {
         // Any other failure that happens to name one is told as it is.
         let (out, posts) = save(("500 Internal Server Error", r#"{"error":"repo-box is restarting"}"#));
         assert_eq!((out.unwrap_err().as_str(), posts), ("repo-box is restarting", 1));
+    }
+
+    #[test]
+    fn a_server_keeps_its_client_and_one_that_cannot_be_made_is_tried_again() {
+        let made = std::cell::Cell::new(0);
+        let make = |ok: bool| {
+            made.set(made.get() + 1);
+            if ok {
+                make_client("https://kept.example", &[])
+            } else {
+                Err("not now".into())
+            }
+        };
+        assert!(kept_client("https://kept.example", || make(false)).is_err());
+        assert!(kept_client("https://kept.example", || make(true)).is_ok());
+        assert!(kept_client("https://kept.example", || make(true)).is_ok());
+        assert_eq!(made.get(), 2);
+        assert!(kept_client("https://other.example", || make(true)).is_ok());
+        assert_eq!(made.get(), 3, "another server, another client");
     }
 
     #[test]
