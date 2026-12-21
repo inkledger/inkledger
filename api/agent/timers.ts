@@ -15,7 +15,7 @@ import { agentActivityViewers, agentTracking, decisions, issues, timers, type Ti
 import { AGENT_DEVICE_PREFIX, AGENT_IDLE_MS, TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { isClosed } from "@contracts/categories";
 import { t as tr } from "@contracts/i18n";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { issueConnection } from "../providers/connections";
 import { issueKeyInput } from "../lib/inputs";
 import { record, recordSystem, type AuditRequest } from "../lib/audit";
@@ -29,9 +29,6 @@ import { AGENT_WRITE, askAgentWrite, openAgentWrite, type AgentTimerStartAsk, ty
 import { instantOf } from "./worklogs";
 import { activityInput, appsInput, recordActivity, sessionHash, sessionInput, type ActivityInput, type AppsInput } from "./activity";
 import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf } from "./http";
-
-type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export { sessionInput };
 

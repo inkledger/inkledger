@@ -13,7 +13,7 @@ import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "d
 import { connections, issues, outbox, sinkMappings, worklogs, worklogSinks, type Connection, type Worklog } from "@db/schema";
 import { TIME_SINK_TYPES, type TimeSinkType, type TrackerType } from "@contracts/providers";
 import { instant, instantAtLocal, localDate, localDateOf, type TimeZone } from "@contracts/values";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { liveConnections } from "../queries/liveConnections";
 import { issueAt } from "../queries/issueAt";
 import { bindSink, type BoundSink } from "../providers/core/bind";
@@ -138,8 +138,6 @@ export async function holdSinkDeletes(w: Worklog): Promise<void> {
     if (values.length > 0) await tx.insert(outbox).values(values);
   });
 }
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 /**
  * In the transaction deleting a worklog's row, just before it: a create on a sink that landed

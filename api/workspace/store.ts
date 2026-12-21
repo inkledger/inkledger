@@ -12,7 +12,7 @@ import {
   workspacePresentations,
   workspaceRevisions,
 } from "@db/schema";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import type { ApplyState, PresentationState, PreparedRevision } from "@contracts/workspace/applyMachine";
 import type { ActiveRevision, Draft, PresentationDescriptor, Scope } from "@contracts/workspace/model";
 import {
@@ -202,8 +202,6 @@ async function insertDescriptor(tx: Tx | ReturnType<typeof getDb>, userId: numbe
 export async function saveDescriptor(userId: number, scope: Scope, descriptor: PresentationDescriptor): Promise<void> {
   await insertDescriptor(getDb(), userId, scope, descriptor);
 }
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 /** The lock every apply transition of one user's scope takes, commit included. */
 async function lockApply(tx: Tx, userId: number, scope: Scope): Promise<void> {

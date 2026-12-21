@@ -9,13 +9,12 @@ import { z } from "zod";
 import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentActivity, agentActivityApps, agentTracking, timerRuns, timers } from "@db/schema";
 import { ACTIVITY_LIMITS, AGENT_BUCKETS, clipTo, uncovered, unionSeconds, type AgentBucket, type AgentSpan, type BucketSeconds } from "@contracts/agentActivity";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { publish } from "../lib/userEvents";
 import { getSettings } from "../routers/settings";
 import { withTimerLock } from "../routers/timers";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A session as its rows keep it: hashed as its timer's device is (api/agent/timers.ts agentDevice). */
 export const sessionHash = (session: string) => createHash("sha256").update(session).digest("hex").slice(0, 12);

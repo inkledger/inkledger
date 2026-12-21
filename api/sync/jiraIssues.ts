@@ -1,5 +1,5 @@
 import { and, eq, getTableColumns, inArray, ne, sql, type SQL } from "drizzle-orm";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import type { ReplayResult } from "./outboxLocks";
 import { issues, type Connection, syncState, type User } from "@db/schema";
@@ -318,8 +318,6 @@ function incrementalWindowMin(): number {
 
 /** How far before the last pass others' comments and status changes are still news (Jira's clock vs ours). */
 const EVENTS_MARGIN_MS = 10 * 60_000;
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 type UpsertContext = {
   user: JiraUser;

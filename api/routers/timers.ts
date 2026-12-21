@@ -4,7 +4,7 @@ import { sql } from "drizzle-orm";
 import superjson from "superjson";
 import { TRPCError } from "@trpc/server";
 import { createRouter, protectedProcedure } from "../middleware";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { agentTracking, connections, issues, timerOps, timers, todos, worklogs, type Timer } from "@db/schema";
 import { issueKeyInput } from "../lib/inputs";
@@ -51,7 +51,6 @@ export function elapsedSeconds(t: Timer, now: Date = new Date()): number {
 export { roundToMinute };
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /**
  * Timer writes one at a time per user, under the same lock as `start`: a

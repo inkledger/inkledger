@@ -6,10 +6,9 @@
 import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { timerRuns, timerShares } from "@db/schema";
 import { cededOf, timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
-import type { getDb } from "./connection";
+import type { getDb, Tx } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A timer by its issue: what its runs are kept by. */
 export type TimerRef = { userId: number; connectionId: number; issueKey: string };

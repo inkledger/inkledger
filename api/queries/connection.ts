@@ -26,6 +26,10 @@ const fullSchema = { ...schema, ...relations };
 
 /** The app's database: Postgres (shared by the container and the dev server), PGlite in tests. */
 export type Db = PgDatabase<PgQueryResultHKT, typeof fullSchema>;
+/** A transaction under way, as db.transaction hands it over. */
+export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+/** The database, or a transaction under way. */
+export type DbOrTx = Db | Tx;
 
 // Epoch milliseconds live in bigint columns, and sum()/count() return
 // bigint/numeric: read them as numbers (all well below 2^53).

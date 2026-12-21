@@ -2,13 +2,11 @@
 // why a delete happens, told to the database, and what is kept 30 days.
 import { lt, sql } from "drizzle-orm";
 import { worklogTrash } from "@db/schema";
-import { getDb } from "./connection";
+import { getDb, type Tx } from "./connection";
 import { purgeMarkdownNotes } from "./notes";
 
 /** How long deleted worklogs can be restored. */
 export const TRASH_DAYS = 30;
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 /**
  * Tells the database why the worklog deletes of this transaction happen:

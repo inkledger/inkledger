@@ -1,12 +1,9 @@
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { decisions, timers, type Decision, type Timer } from "@db/schema";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { publish } from "../lib/userEvents";
 import { stopSpan } from "@contracts/time";
-
-type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** Who acted: the page (x-client-id) and how its device is named. */
 export type Actor = { client?: string; label: string };

@@ -27,7 +27,7 @@ import {
   type WorkTagView,
   type WorkUpdate,
 } from "@contracts/work";
-import { getDb, uniqueViolation } from "../queries/connection";
+import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { baseFolder, repoIdentity } from "@contracts/repo";
 import type { Anchor } from "./anchor";
 import { visibleTo } from "./access";
@@ -35,7 +35,6 @@ import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Exec = Db | Tx;
 
 /** An issue as work is anchored on it, with the key it has now. */

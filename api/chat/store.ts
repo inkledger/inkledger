@@ -23,7 +23,7 @@ import type {
   ChatThreadView,
 } from "@contracts/chat";
 import { t } from "@contracts/i18n";
-import { getDb, type Db } from "../queries/connection";
+import { getDb, type Db, type Tx } from "../queries/connection";
 import { holds, userById, withAccess } from "../queries/accounts";
 import { xactLock } from "../queries/locks";
 import { contextFor, ownConnection } from "../providers/connections";
@@ -34,8 +34,6 @@ import { fromMarkdown } from "../providers/core/richtext";
 import { escapeLike } from "../queries/issueQuery";
 import { openChatFile } from "./sealing";
 import { candidates as candidatesFor, connectionsTo, findIssueByKey, lookIssue, ownIssueRow, teammates, type Reach, type TrackerOf } from "./access";
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.chat.notFound") });
 const refused = (message: string) => new TRPCError({ code: "PRECONDITION_FAILED", message });

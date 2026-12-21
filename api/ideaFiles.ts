@@ -7,7 +7,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ideaFiles, ideas } from "@db/schema";
 import { IDEA_FILE_MAX_BYTES, IDEA_FILES_PER_IDEA, IDEA_FILES_QUOTA_BYTES, ideaFileIds, ideaFileMarkdown, replaceIdeaFiles } from "@contracts/ideaFiles";
 import { t } from "@contracts/i18n";
-import { getDb } from "./queries/connection";
+import { getDb, type Tx } from "./queries/connection";
 import { xactLockIn } from "./queries/locks";
 import { restUser } from "./context";
 import { openBytesFor, sealBytesFor } from "./lib/crypto";
@@ -18,7 +18,6 @@ import { getSettings } from "./routers/settings";
 type App = Hono<{ Bindings: HttpBindings }>;
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** The pictures the user's ideas still show (a trashed idea's too: Undo brings it back whole). */
 async function shownIds(db: Db | Tx, userId: number): Promise<Set<number>> {

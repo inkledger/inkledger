@@ -6,7 +6,7 @@ import { sameSecret } from "../lib/secrets";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { can, mayRunModule, withAccess } from "../queries/accounts";
 import type { User } from "@db/schema";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { moduleStorage, worklogs } from "@db/schema";
 import { FILE_MAX_BYTES, FILE_TYPES, PROGRESS_FILE_FORMAT, STORAGE_MAX_BYTES, STORAGE_MAX_KEYS } from "@contracts/modules";
 import { moduleIdSchema } from "@contracts/modulesSchema";
@@ -85,7 +85,6 @@ async function requireActive(found: User, moduleId: string) {
 
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** One writer at a time per user and module (caps and revisions hold under parallel writes). */
 const lockStorage = (tx: Tx, userId: number, moduleId: string) => xactLockIn(tx, `module-storage:${moduleId}`, userId);

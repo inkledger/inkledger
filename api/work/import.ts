@@ -12,7 +12,7 @@ import { and, eq } from "drizzle-orm";
 import { issueWork, issueWorkIssues, issueWorkRemoved, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_RELATIONS, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX, type WorkKind, type WorkOutcome } from "@contracts/work";
-import { getDb, uniqueViolation } from "../queries/connection";
+import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
 import { hashOf, normalize, NUMBER_ATTEMPTS, type WorkAnchor } from "./store";
 import { answerText, commitSchema, questionText, sectionsSchema, updateEntrySchema } from "./schema";
@@ -163,8 +163,6 @@ function issuePatch(had: IssueWorkIssue | undefined, given: NonNullable<ImportIn
     (set.verifiedAt !== undefined && (had.verifiedAt?.getTime() ?? null) !== (set.verifiedAt?.getTime() ?? null));
   return { changed, set };
 }
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pick<ImportInput, "issue" | "items">, now: Date): Promise<ImportResult> {
   const onIssue = and(eq(issueWork.trackerType, anchor.trackerType), eq(issueWork.trackerBase, anchor.trackerBase), eq(issueWork.remoteId, anchor.remoteId));

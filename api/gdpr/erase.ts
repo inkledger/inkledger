@@ -6,12 +6,10 @@
 import { and, count, eq, getTableName, inArray, isNull, or, sql } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { aiAnalyses, connections, issueWork, users } from "@db/schema";
-import type { getDb } from "../queries/connection";
+import type { Tx } from "../queries/connection";
 import { pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
 import { forgetPerson, parseQuestions } from "../work/questions";
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 /** A foreign key that holds a delete back (no cascade, no set null). */
 const blocks = (onDelete: string | undefined) => onDelete === undefined || onDelete === "no action" || onDelete === "restrict";

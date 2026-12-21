@@ -5,10 +5,9 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { todoSessions, todos } from "@db/schema";
 import { addDays, startOfDay } from "@contracts/time";
-import type { getDb } from "./connection";
+import type { getDb, Tx } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const openOf = (userId: number) => and(eq(todoSessions.userId, userId), isNull(todoSessions.endedAt));
 

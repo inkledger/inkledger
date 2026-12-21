@@ -11,7 +11,7 @@ import { TIME_SINK_TYPES } from "@contracts/providers";
 import { COMPANION_TYPES } from "./companions";
 import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
 import { instant, localDateOf, type TimeZone } from "@contracts/values";
-import { getDb, type Db } from "../queries/connection";
+import { getDb, type Db, type Tx } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { withDeleteReason } from "../queries/trash";
 import { connOf } from "../providers/connections";
@@ -34,8 +34,6 @@ const meta = () => callMeta("time");
 
 /** A failure worth trying again later (the tracker unreachable, busy, slow), not a refusal. */
 const queueable = (e: unknown) => e instanceof ProviderError && e.transient;
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A fault's details to the log (a ProviderError is the tracker's own words, shown to the user). */
 const logFault = (e: unknown) => {

@@ -20,13 +20,13 @@ import {
   markdownNotes,
   type MarkdownNote,
 } from "@db/schema";
-import { getDb, type Db } from "./connection";
+import { getDb, type Db, type Tx } from "./connection";
 import { noteDerived } from "./noteSearch";
 import { t } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { xactLockIn } from "./locks";
 
-export type NoteTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type NoteTx = Tx;
 type Store = Db | NoteTx;
 
 const notFound = () =>

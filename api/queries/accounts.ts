@@ -11,7 +11,7 @@ import { moduleIdSchema } from "@contracts/modulesSchema";
 import { env } from "../lib/env";
 import { parseStringList } from "../lib/json";
 import { hashPassword } from "../lib/password";
-import { getDb, type Db } from "./connection";
+import { getDb, type Db, type Tx } from "./connection";
 
 const isPermission = (x: unknown): x is Permission => typeof x === "string" && (PERMISSIONS as readonly string[]).includes(x);
 
@@ -327,7 +327,7 @@ export async function defaultAdminPending(): Promise<boolean> {
 }
 
 /** A transaction under way (what a locked write runs in). */
-export type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type { Tx };
 
 /** Why a write was refused to keep the server reachable: no owner left, or (single sign-on enforced) no break-glass owner. */
 export class OwnerLockError extends Error {

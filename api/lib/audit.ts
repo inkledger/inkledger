@@ -21,7 +21,7 @@ import {
   type AuditOutcome,
   type AuditVerifyResult,
 } from "@contracts/audit";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { clientIp } from "./session";
 import { env } from "./env";
 import { getServerSetting } from "./serverSettings";
@@ -434,7 +434,7 @@ export function auditAbout(userId: number, handles: readonly string[]): SQL {
   return or(eq(auditEvents.actorUserId, userId), eq(auditEvents.targetOwnerUserId, userId), and(eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))), ...byHandle) ?? sql`false`;
 }
 
-type AuditTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+type AuditTx = Tx;
 
 /**
  * An erased account's rows in the log pseudonymised, inside the erasure's transaction: the
