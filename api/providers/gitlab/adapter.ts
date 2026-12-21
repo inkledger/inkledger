@@ -453,6 +453,24 @@ async function modern<T>(c: GitLabCreds, call: () => Promise<T>): Promise<T> {
   }
 }
 
+/** An issue's timelogs, everyone's; none when the issue isn't there (or isn't visible). */
+async function timelogsOf(c: GitLabCreds, ref: { remoteId: string }): Promise<RemoteWorklog[]> {
+  const out: RemoteWorklog[] = [];
+  let after: string | null = null;
+  for (let n = 0; n < 50; n++) {
+    const r: { issue: { timelogs: TimelogPage } | null } = await modern(c, () => gql(c, "IssueTimelogs", ISSUE_TIMELOGS, { id: gidOf("Issue", ref.remoteId), after }));
+    if (!r.issue) return out;
+    out.push(...r.issue.timelogs.nodes.map(toRemoteWorklog));
+    // More with no cursor to ask from: the list ends here (asking with none would read the first page again).
+    if (!r.issue.timelogs.pageInfo.hasNextPage || !r.issue.timelogs.pageInfo.endCursor) break;
+    after = r.issue.timelogs.pageInfo.endCursor;
+  }
+  return out;
+}
+
+/** GitLab's words for an entry that isn't there; a field its schema lacks ("doesn't exist on type") is another matter. */
+const notThere = (said: string) => /not found|doesn't exist|does not exist/i.test(said) && !/exist on type/.test(said);
+
 // ---------- Quick actions ----------
 
 /**
@@ -747,17 +765,7 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
         const i = await locate(c, ref);
         return i ? listByNotes(c, i) : [];
       }
-      const out: RemoteWorklog[] = [];
-      let after: string | null = null;
-      for (let n = 0; n < 50; n++) {
-        const r: { issue: { timelogs: TimelogPage } | null } = await modern(c, () => gql(c, "IssueTimelogs", ISSUE_TIMELOGS, { id: gidOf("Issue", ref.remoteId), after }));
-        if (!r.issue) return out;
-        out.push(...r.issue.timelogs.nodes.map(toRemoteWorklog));
-        // More with no cursor to ask from: the list ends here (asking with none would read the first page again).
-        if (!r.issue.timelogs.pageInfo.hasNextPage || !r.issue.timelogs.pageInfo.endCursor) break;
-        after = r.issue.timelogs.pageInfo.endCursor;
-      }
-      return out;
+      return timelogsOf(c, ref);
     },
     async changed(x, q) {
       const c = await credsOf(x);
@@ -812,10 +820,17 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
         if (i) await deleteByNote(c, i, id);
         return;
       }
-      const r = await modern(c, () => gql<{ timelogDelete: { errors: string[] } | null }>(c, "TimelogDelete", TIMELOG_DELETE, { input: { id: gidOf("Timelog", id) } }, "write"));
-      const errors = r.timelogDelete?.errors ?? [];
-      // Already gone is what was asked.
-      if (errors.length && !errors.some((e) => /not found|doesn't exist|does not exist/i.test(e))) throw new ProviderError("invalid", `GitLab: ${errors.join("; ")}`);
+      const said = await modern(c, () => gql<{ timelogDelete: { errors: string[] } | null }>(c, "TimelogDelete", TIMELOG_DELETE, { input: { id: gidOf("Timelog", id) } }, "write")).then(
+        (r) => (r.timelogDelete?.errors ?? []).join("; "),
+        (e: unknown) => {
+          if (e instanceof ProviderError && e.kind === "invalid" && notThere(e.message)) return e.message.replace(/^GitLab: /, "");
+          throw e;
+        },
+      );
+      if (said === "") return;
+      if (!notThere(said)) throw new ProviderError("invalid", `GitLab: ${said}`);
+      // The same words for an entry already gone (what was asked) and one the user may not delete: the issue's entries say which.
+      if ((await timelogsOf(c, ref)).some((w) => w.remoteId === id)) throw new ProviderError("forbidden", `GitLab: ${said}`);
     },
   },
 

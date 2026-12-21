@@ -501,6 +501,33 @@ describe("gitlab, time", () => {
   });
 });
 
+describe("gitlab, time refused by GitLab", () => {
+  const REFUSED = "The resource that you are attempting to access does not exist or you don't have permission to perform this action";
+  /** GitLab answers one mutation with a null field and the reason beside it, changing nothing. */
+  const refuse = (sim: ReturnType<typeof simulated>["sim"], operation: string, field: string) =>
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) =>
+      typeof init?.body === "string" && init.body.includes(`"${operation}"`)
+        ? new Response(JSON.stringify({ data: { [field]: null }, errors: [{ message: REFUSED }] }), { headers: { "Content-Type": "application/json" } })
+        : sim.fetch(url, init),
+    );
+
+  it("a delete GitLab refuses is an error while the entry is still there", async () => {
+    const { b, sim } = simulated();
+    const i = sim.issues[0];
+    const t = sim.timelog(i, { seconds: 600, at: Date.parse("2026-10-14T08:30:00Z") });
+    refuse(sim, "TimelogDelete", "timelogDelete");
+    expect(await errorOf(b.worklogs!.delete!(meta(), ref(i, "acme/web#1"), String(t.id), {}))).toMatchObject({ kind: "forbidden", message: expect.stringContaining("permission") });
+    expect(sim.timelogs).toHaveLength(1);
+  });
+
+  it("a create GitLab refuses says GitLab's reason", async () => {
+    const { b, sim } = simulated();
+    refuse(sim, "TimelogCreate", "timelogCreate");
+    const err = await errorOf(b.worklogs!.create!(meta(), ref(sim.issues[0], "acme/web#1"), { time: { kind: "session", start: instant(Date.now() - 3_600_000), seconds: 600 }, comment: "" }, { idempotencyKey: "k" }));
+    expect(err).toMatchObject({ kind: "invalid", message: expect.stringContaining("permission") });
+  });
+});
+
 describe("gitlab, time on an older server (13.6: no timelogs in GraphQL)", () => {
   const today = (h: number, m = 0) => {
     const d = new Date();

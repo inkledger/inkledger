@@ -152,7 +152,10 @@ export async function gql<T>(c: GitLabCreds, operationName: string, query: strin
   });
   if (!res.ok) throw await refused(res);
   const body = (await res.json()) as { data?: T | null; errors?: { message?: string }[] };
-  if (body.errors?.length && !body.data) throw new ProviderError("invalid", `GitLab: ${body.errors.map((e) => e.message ?? "error").join("; ")}`);
+  const said = (errors: { message?: string }[]) => new ProviderError("invalid", `GitLab: ${errors.map((e) => e.message ?? "error").join("; ")}`);
+  if (body.errors?.length && !body.data) throw said(body.errors);
+  // A mutation refused gives a null field and its reason beside it: said, never taken for done.
+  if (intent === "write" && body.data && body.errors?.length && Object.values(body.data).every((v) => v === null)) throw said(body.errors);
   if (!body.data) throw new ProviderError("incompatible", "GitLab: GraphQL answered neither data nor errors");
   return body.data;
 }
