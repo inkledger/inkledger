@@ -378,6 +378,29 @@ describe("backups on disk", () => {
     }
   });
 
+  it("a dump in place is a backup made even when pruning the old ones fails", async () => {
+    const b = await import("./backup");
+    await b.setBackupSettings({ keep: 1 });
+    // An old backup's name that can't be removed as a file.
+    const stuck = path.join(DIR, "inkledger-20000101-000000.dump");
+    fs.mkdirSync(stuck);
+    fs.writeFileSync(path.join(stuck, "x"), "x");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const before = await b.getBackupState();
+      nextSecond();
+      const name = await b.runBackup();
+      expect(fs.existsSync(path.join(DIR, name))).toBe(true);
+      const after = await b.getBackupState();
+      expect(after.lastErrorAt).toBe(before.lastErrorAt);
+      expect(after.lastOkAt).toBeGreaterThan(before.lastOkAt ?? 0);
+    } finally {
+      warn.mockRestore();
+      fs.rmSync(stuck, { recursive: true });
+      await b.setBackupSettings({ keep: 2 });
+    }
+  });
+
   it("a folder that can't be written is an error, not a crash", async () => {
     const b = await import("./backup");
     process.env.BACKUP_DIR = path.join(DIR, "missing");

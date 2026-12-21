@@ -265,15 +265,6 @@ export function runBackup(): Promise<string> {
       await run(process.env.PG_DUMP_BIN ?? "pg_dump", ["--format=custom", `--file=${tmp}`, target.url], target.env);
       fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, path.join(dir, name));
-      const { keep } = await getBackupSettings();
-      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) fs.rmSync(path.join(dir, old), { force: true });
-      const state = await getBackupState();
-      await setServerSetting(STATE_KEY, { ...state, lastOkAt: Date.now() });
-      await backupSucceeded();
-      // Off-site after it, on its own: a slow upload never holds the next backup, and a
-      // failed one never fails this. Not the safety copy a restore takes first.
-      if (!restoring) void import("./backupOffsite").then((m) => m.queueOffsite(name)).catch((e: unknown) => console.warn(`[backup] off-site: ${String(e)}`));
-      return name;
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       const msg = e instanceof Error ? e.message : String(e);
@@ -282,6 +273,24 @@ export function runBackup(): Promise<string> {
       await backupFailed();
       throw e;
     }
+    // The dump is in place: what follows is housekeeping, and its failing never makes this a failed backup.
+    try {
+      const { keep } = await getBackupSettings();
+      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) fs.rmSync(path.join(dir, old), { force: true });
+    } catch (e) {
+      console.warn(`[backup] old backups not pruned: ${String(e)}`);
+    }
+    try {
+      const state = await getBackupState();
+      await setServerSetting(STATE_KEY, { ...state, lastOkAt: Date.now() });
+      await backupSucceeded();
+    } catch (e) {
+      console.warn(`[backup] outcome not recorded: ${String(e)}`);
+    }
+    // Off-site after it, on its own: a slow upload never holds the next backup, and a
+    // failed one never fails this. Not the safety copy a restore takes first.
+    if (!restoring) void import("./backupOffsite").then((m) => m.queueOffsite(name)).catch((e: unknown) => console.warn(`[backup] off-site: ${String(e)}`));
+    return name;
   })().finally(() => {
     running = null;
   });
