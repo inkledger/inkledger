@@ -2,9 +2,9 @@
 // decided here too (a member of the thread, nobody else: anyone else's thread reads as missing),
 // and every change is told live to the thread's members (api/lib/userEvents.ts).
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, users, type ChatThread, type Connection, type User } from "@db/schema";
+import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, connections, issues, users, type ChatThread, type Connection, type User } from "@db/schema";
 import { CHAT_MEMBERS_MAX, CHAT_PAGE, CHAT_SEARCH_MAX, CHAT_THREADS_PAGE, chatPreview, isChatReaction } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
 import type {
@@ -590,6 +590,25 @@ async function refreshSnapshot(userId: number, th: ChatThread): Promise<{ thread
   const row = await ownIssueRow(userId, conn.id, th.issueRemoteId, th.issueKey);
   if (!row || row.remoteId !== th.issueRemoteId) return { thread: th, conn };
   if (row.key === th.issueKey && row.summary === th.issueTitle && row.status === th.issueStatus && row.category === th.issueCategory) return { thread: th, conn };
+  // The members' catalogues sync at different times: a copy older than another member's never overwrites the snapshot.
+  const others = (await activeMemberIds(th.id)).filter((id) => id !== userId);
+  const [newer] = others.length
+    ? await getDb()
+        .select({ id: issues.id })
+        .from(issues)
+        .innerJoin(connections, eq(connections.id, issues.connectionId))
+        .where(
+          and(
+            inArray(issues.userId, others),
+            eq(issues.remoteId, th.issueRemoteId),
+            eq(connections.type, th.trackerType),
+            eq(connections.baseUrl, th.trackerBase),
+            row.remoteUpdatedAt === null ? isNotNull(issues.remoteUpdatedAt) : gt(issues.remoteUpdatedAt, row.remoteUpdatedAt),
+          ),
+        )
+        .limit(1)
+    : [];
+  if (newer) return { thread: th, conn };
   const fresh = { issueKey: row.key, issueTitle: row.summary, issueStatus: row.status, issueCategory: row.category };
   await getDb().update(chatThreads).set(fresh).where(eq(chatThreads.id, th.id));
   return { thread: { ...th, ...fresh }, conn };

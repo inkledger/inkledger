@@ -545,6 +545,19 @@ describe("one message read again", () => {
     expect(await codeOf((await as(ann)).chat.message({ messageId: 999_999 }))).toBe("NOT_FOUND");
   });
 
+  it("a member's copy older than another's never turns the thread's issue back", async () => {
+    remote.set("APP-7", { remoteId: "10007", key: "APP-7", title: "Two copies", status: "In corso", category: "doing" });
+    await issue(ann, annConn, "10007", "APP-7", "Two copies");
+    await issue(bob, bobConn, "10007", "APP-7", "Two copies");
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-7", userIds: [bob] })).threadId;
+    await q("UPDATE issues SET status = 'In corso', jira_updated_at = 1000 WHERE user_id = ? AND jira_id = '10007'", ann);
+    await q("UPDATE issues SET status = 'Fatto', category = 'done', jira_updated_at = 2000 WHERE user_id = ? AND jira_id = '10007'", bob);
+    await (await as(bob)).chat.thread({ threadId: thread });
+    expect(await one("SELECT issue_status FROM chat_threads WHERE id = ?", thread)).toEqual({ issue_status: "Fatto" });
+    await (await as(ann)).chat.thread({ threadId: thread });
+    expect(await one("SELECT issue_status FROM chat_threads WHERE id = ?", thread)).toEqual({ issue_status: "Fatto" });
+  });
+
   it("a thread's header shows the issue as the reader's own copy has it, on the call that refreshes it", async () => {
     const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-1", userIds: [bob] })).threadId;
     await q("UPDATE issues SET summary = 'Fix the export, renamed' WHERE user_id = ? AND jira_id = '10001'", ann);

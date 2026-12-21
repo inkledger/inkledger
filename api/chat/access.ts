@@ -111,7 +111,7 @@ export async function findIssueByKey(conn: Connection, key: string): Promise<{ r
 /** A user's own issue row for a thread's issue: by the tracker's id (when known), else by its key, else by an old key it had. */
 export async function ownIssueRow(userId: number, connectionId: number, remoteId: string | null, key: string) {
   const db = getDb();
-  const cols = { id: issues.id, key: issues.key, remoteId: issues.remoteId, summary: issues.summary, status: issues.status, category: issues.category, hidden: issues.hidden };
+  const cols = { id: issues.id, key: issues.key, remoteId: issues.remoteId, summary: issues.summary, status: issues.status, category: issues.category, hidden: issues.hidden, remoteUpdatedAt: issues.remoteUpdatedAt };
   if (remoteId !== null) {
     const [byId] = await db
       .select(cols)
