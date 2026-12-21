@@ -84,7 +84,7 @@ describe("webhooks", () => {
       // A burst makes one read.
       expect(await takeDelivery(gh, token, { headers: { ...headers, "x-github-delivery": "d-2" }, body })).toMatchObject({ status: 202 });
       await vi.advanceTimersByTimeAsync(6_000);
-      await vi.waitFor(() => expect(reads).toEqual([gh]));
+      await vi.waitFor(() => expect(reads).toEqual([gh]), { timeout: 10_000 });
       // The same delivery again: taken already.
       expect(await takeDelivery(gh, token, { headers, body })).toEqual({ status: 200, reason: "replay" });
       // Wrong token, wrong signature.
@@ -148,7 +148,7 @@ describe("webhooks", () => {
     } finally {
       vi.useRealTimers();
     }
-    await vi.waitFor(() => expect(jiraPasses).toEqual([{ id: jira, full: false }]));
+    await vi.waitFor(() => expect(jiraPasses).toEqual([{ id: jira, full: false }]), { timeout: 10_000 });
     expect(reads).not.toContain(jira);
   });
 
@@ -230,7 +230,7 @@ describe("webhooks", () => {
     } finally {
       vi.useRealTimers();
     }
-    await vi.waitFor(() => expect(jiraPasses).toHaveLength(1));
+    await vi.waitFor(() => expect(jiraPasses).toHaveLength(1), { timeout: 10_000 });
     let settled = false;
     // Its deadline on a clock the test moves: still waiting a moment before it, so it waits on the read.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

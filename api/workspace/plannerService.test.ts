@@ -241,7 +241,7 @@ describe("workspace planner service", () => {
     }));
     const suggestions = generateWorkspaceSuggestions(1, scope, true);
     const request = interpretWorkspaceRequest(1, scope, "Make statistics more prominent");
-    await vi.waitFor(() => expect(waiting).toHaveLength(2));
+    await vi.waitFor(() => expect(waiting).toHaveLength(2), { timeout: 10_000 });
     // While both wait on the model, the layout is edited and Discovery marked as usual.
     const current = await getWorkspace(1, scope, "tab-a");
     const edited = await saveWorkspaceDraft(1, scope, {

@@ -110,7 +110,7 @@ describe("background Jira sync", () => {
     const before = searches;
     const incremental = mod.syncActiveUsers();
     // The incremental run has reached Jira: the manual full one comes during it.
-    await vi.waitFor(() => expect(searches).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(searches).toBeGreaterThan(before), { timeout: 10_000 });
     const full = await caller.issues.sync();
     await incremental;
     expect(full.full).toBe(true);

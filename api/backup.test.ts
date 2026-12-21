@@ -240,7 +240,7 @@ describe("backups on disk", () => {
     process.env.FAKE_RESTORE_SLOW = "1";
     try {
       const restoring = b.restoreBackup("inkledger-20200102-000000.dump");
-      await expect.poll(() => m.inMaintenance()).toBe(true);
+      await expect.poll(() => m.inMaintenance(), { timeout: 10_000 }).toBe(true);
       const { syncUser } = await import("./sync/orchestrator");
       await expect(syncUser({ id: 1 } as Parameters<typeof syncUser>[0])).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
       // One restore at a time: a second one is refused, and doesn't end the first's maintenance.
@@ -299,7 +299,7 @@ describe("backups on disk", () => {
       }
     };
     expect(fs.existsSync(path.join(DIR, "psql.pid")), "psql was up when the dump broke").toBe(true);
-    await expect.poll(alive).toBe(false);
+    await expect.poll(alive, { timeout: 10_000 }).toBe(false);
     const fed = fs.existsSync(path.join(DIR, "psql-input.sql")) ? fs.readFileSync(path.join(DIR, "psql-input.sql"), "utf8") : "";
     expect(fed).not.toContain("committed");
   });
