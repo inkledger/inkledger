@@ -10,7 +10,7 @@ import { myRemoteIds } from "../providers/connections";
 import { isClosed } from "@contracts/categories";
 import { dayKeyInput, issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
-import { act, epochOf, heldElsewhere, refuse, startTimerIn, switchAway, whoOf, type SwitchedFrom } from "./timers";
+import { act, epochOf, heldElsewhere, refuse, startTimerIn, switchAll, whoOf } from "./timers";
 import { beginSession, closeStaleSession, endSession, openSession } from "../queries/todoSessions";
 import { addDays, dayKey, parseDayKey } from "@contracts/time";
 import { MAX_STEP_TEXT, MAX_TODO_STEPS, TODO_REPEATS, nextOccurrence, parseSteps } from "@contracts/todo";
@@ -433,16 +433,10 @@ export const todosRouter = createRouter({
       return act(ctx.user.id, input.opId, async (tx, decided) => {
         const running = await tx.select().from(timers).where(and(eq(timers.userId, ctx.user.id), eq(timers.state, "running")));
         for (const r of running) if (heldElsewhere(r, w, now) && !input.force) refuse("held", r);
-        const switchedFromAll: SwitchedFrom[] = [];
-        let gone = 0;
-        for (const o of running) {
-          // Switched away from: asked to be logged on every page, as by a timer start.
-          const away = await switchAway(tx, o, now, w, decided);
-          if (away.switched) switchedFromAll.push(away.switched);
-          gone = Math.max(gone, away.gone);
-        }
+        // Switched away from: asked to be logged on every page, as by a timer start.
+        const { gone, ...switched } = await switchAll(tx, running, now, w, decided);
         await beginSession(tx, ctx.user.id, row, false, now);
-        return { ok: true, switchedFrom: switchedFromAll.at(-1) ?? null, switchedFromAll, tookOver: false, linked: false, epoch: Math.max(await epochOf(tx, ctx.user.id), gone) };
+        return { ok: true, ...switched, linked: false, epoch: Math.max(await epochOf(tx, ctx.user.id), gone) };
       }, w.client);
     }),
 

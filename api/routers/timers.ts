@@ -537,7 +537,7 @@ const switchedOf = (o: Timer, now: Date): SwitchedFrom => {
  * click, its moments rounded to the same minute), it goes as a discard does.
  * `gone`: the epoch the removed row reached, for the next one to start above.
  */
-export async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided): Promise<{ switched: SwitchedFrom | null; gone: number }> {
+async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided): Promise<{ switched: SwitchedFrom | null; gone: number }> {
   const switched = switchedOf(o, now);
   if (switched.seconds === 0) {
     await endLinkedSessionOf(tx, o.userId, now, o);
@@ -552,6 +552,18 @@ export async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: D
   const [paused] = await tx.select().from(timers).where(eq(timers.id, o.id));
   decided(await openTimerLogIn(tx, paused, { end: switched.stoppedAt, seconds: switched.seconds }, { client: w.client, label: w.label }));
   return { switched, gone: 0 };
+}
+
+/** Every timer of `running` switched away from, in turn: what each leaves to log, whether one was another device's, and the epoch the gone ones reached. */
+export async function switchAll(tx: Tx, running: Timer[], now: Date, w: Who, decided: Decided) {
+  const switchedFromAll: SwitchedFrom[] = [];
+  let gone = 0;
+  for (const o of running) {
+    const away = await switchAway(tx, o, now, w, decided);
+    if (away.switched) switchedFromAll.push(away.switched);
+    gone = Math.max(gone, away.gone);
+  }
+  return { switchedFromAll, switchedFrom: switchedFromAll.at(-1) ?? null, tookOver: running.some((o) => heldElsewhere(o, w, now)), gone };
 }
 
 /** A hole shorter than this before a Play is never asked about (openGap): no hole, the time joins on. */
@@ -626,17 +638,9 @@ export async function startTimerIn(
   if (!opts.keepTodo) await endSession(tx, userId, startedAt, false);
   // A switch pauses every other running timer; alongside they run on.
   const others = mode === "switch" ? running.filter((o) => !isTarget(o)) : [];
-  const switchedFromAll: SwitchedFrom[] = [];
-  let tookOver = false;
-  // The epoch a timer gone in the switch reached: what comes next starts above it.
-  let gone = 0;
-  for (const o of others) {
-    tookOver ||= heldElsewhere(o, w, now);
-    const away = await switchAway(tx, o, now, w, decided);
-    if (away.switched) switchedFromAll.push(away.switched);
-    gone = Math.max(gone, away.gone);
-  }
-  const switchedFrom = switchedFromAll.at(-1) ?? null;
+  // `gone`: the epoch a timer gone in the switch reached; what comes next starts above it.
+  const { switchedFromAll, switchedFrom, gone, ...switched } = await switchAll(tx, others, now, w, decided);
+  let tookOver = switched.tookOver;
   const existing = await rowOf(tx, userId, connectionId, issueKey);
   if (existing?.state === "running" && heldByAgent(existing, now) && !isAgentDevice(w.device)) {
     // A coding agent runs it: the user's Play leaves it the agent's (the time is the same, once).
