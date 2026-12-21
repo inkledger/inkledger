@@ -50,6 +50,9 @@ export type GitLabIssue = {
   confidential?: boolean;
 };
 
+/** An issue's project, by its path. */
+export const projectPathOf = (i: GitLabIssue) => i.references.full.slice(0, i.references.full.lastIndexOf("#"));
+
 export type GitLabNote = { id: number; body: string; author: GitLabUser; created_at: string; updated_at: string; system: boolean };
 export type GitLabLabelEvent = { id: number; user?: GitLabUser | null; created_at: string; label: { id: number; name: string } | null; action: "add" | "remove" };
 export type GitLabStateEvent = { id: number; user?: GitLabUser | null; created_at: string; state: string };

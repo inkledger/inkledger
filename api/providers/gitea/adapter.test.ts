@@ -456,6 +456,8 @@ describe("gitea webhooks", () => {
     expect(giteaWebhook.deliveryId(headers(payload))).toBe("6f1c0e52-0000-4000-8000-000000000001");
     expect(giteaWebhook.deliveryId({})).toBeNull();
     expect(giteaWebhook.canonicalEvent(giteaWebhook.event(headers(payload)))).toBe("commentAdded");
+    // A header sent twice: its first value, as for every provider.
+    expect(giteaWebhook.event({ "x-gitea-event": ["issues", "push"] })).toBe("issues");
     expect(giteaWebhook.canonicalEvent("issues")).toBe("issueChanged");
     expect(giteaWebhook.canonicalEvent("push")).toBeNull();
     expect(giteaWebhook.sentAt(payload)).toBe(Date.UTC(2026, 9, 20, 10, 0, 0));

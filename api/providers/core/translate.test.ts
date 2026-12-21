@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseQuery } from "@contracts/query";
-import { toJql } from "../jira/translate";
+import { jqlString, toJql } from "../jira/translate";
 import { toGitHubQuery } from "../github/translate";
 
 const now = new Date(2026, 9, 21, 10);
@@ -20,6 +20,11 @@ describe("the search language in a tracker's own words", () => {
     expect(jql("login client:Acme")).toEqual({ query: '(text ~ "login")', unsupported: ["client:Acme"] });
     // One unsayable term makes its OR unsayable.
     expect(jql("project:APP (client:Acme OR label:x)")).toEqual({ query: '(project = "APP")', unsupported: ["client:Acme", "client:Acme OR label:x"] });
+  });
+
+  it("Jira: a string literal keeps its quotes and backslashes, escaped", () => {
+    expect(jqlString('5" \\ disk')).toBe('"5\\" \\\\ disk"');
+    expect(jqlString("557058:ab-1")).toBe('"557058:ab-1"');
   });
 
   it("GitHub: qualifiers, no OR, negation of one qualifier only", () => {

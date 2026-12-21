@@ -308,15 +308,7 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
   async containers(x) {
     const creds = await credsOf(x);
     const excluded = new Set(x.conn.options.excludeRepos.map((full) => full.toLowerCase()));
-    const out: GiteaRepo[] = [];
-    let next: string | null = `/user/repos?limit=${PER_PAGE}`;
-    // Pages by the Link header, bounded.
-    for (let n = 0; next && n < 20; n++) {
-      const r: Awaited<ReturnType<typeof gt<GiteaRepo[]>>> = await gt<GiteaRepo[]>(creds, next);
-      out.push(...(r?.data ?? []));
-      next = r?.next ?? null;
-    }
-    return out
+    return (await allPages<GiteaRepo>(creds, `/user/repos?limit=${PER_PAGE}`, 20))
       .filter((r) => r.has_issues !== false && !excluded.has(r.full_name.toLowerCase()))
       .map((r) => ({ remoteId: String(r.id), key: r.full_name, name: r.name, kind: "repository" as const, avatarUrl: r.owner?.avatar_url ?? null, group: r.full_name.split("/")[0] }));
   },

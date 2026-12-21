@@ -3,7 +3,8 @@ import type { QueryTerm } from "@contracts/query";
 import { dayBounds, translateWith, type Dialect, type Translated } from "../core/translate";
 import type { QueryExpr } from "@contracts/query";
 
-const quoted = (v: string) => `"${v.replace(/["\\]/g, "\\$&")}"`;
+/** A JQL string literal: quoted, its quotes and backslashes escaped (a Cloud accountId holds a colon). */
+export const jqlString = (v: string) => `"${v.replace(/["\\]/g, "\\$&")}"`;
 
 /** Jira's own status categories, by id (the same on every site, any language). */
 const CATEGORY_ID: Record<string, number> = { todo: 2, doing: 4, done: 3, closed: 3 };
@@ -11,7 +12,7 @@ const CATEGORY_ID: Record<string, number> = { todo: 2, doing: 4, done: 3, closed
 function term(t: QueryTerm, now: Date): string | null {
   switch (t.kind) {
     case "text":
-      return `text ~ ${quoted(t.text)}`;
+      return `text ~ ${jqlString(t.text)}`;
     case "ref":
       return /^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(t.ref) ? `key = ${t.ref.toUpperCase()}` : null;
     case "me":
@@ -21,9 +22,9 @@ function term(t: QueryTerm, now: Date): string | null {
       const me = /^(me|io|@me|@io)$/i.test(v);
       switch (t.field) {
         case "project":
-          return `project = ${quoted(v)}`;
+          return `project = ${jqlString(v)}`;
         case "status":
-          return `status = ${quoted(v)}`;
+          return `status = ${jqlString(v)}`;
         case "cat":
           return v in CATEGORY_ID ? `statusCategory = ${CATEGORY_ID[v]}` : null;
         case "assignee":
@@ -31,13 +32,13 @@ function term(t: QueryTerm, now: Date): string | null {
         case "author":
           return me ? "reporter = currentUser()" : null;
         case "type":
-          return `issuetype = ${quoted(v)}`;
+          return `issuetype = ${jqlString(v)}`;
         case "label":
-          return `labels = ${quoted(v)}`;
+          return `labels = ${jqlString(v)}`;
         case "component":
-          return `component = ${quoted(v)}`;
+          return `component = ${jqlString(v)}`;
         case "priority":
-          return t.op === "=" ? `priority = ${quoted(v)}` : null;
+          return t.op === "=" ? `priority = ${jqlString(v)}` : null;
         case "updated":
         case "created":
         case "due": {

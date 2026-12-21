@@ -13,6 +13,7 @@ import { instant, instantFrom } from "@contracts/values";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { phasedFeed } from "../core/feed";
 import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
+import { collectPages } from "../core/paging";
 import { assigneePage, assigneeToken } from "../core/people";
 import { ownerRepoKey } from "../core/repoKey";
 import { randomUUID } from "node:crypto";
@@ -189,16 +190,16 @@ const repoContainer = (r: Pick<GitHubRepo, "full_name" | "name" | "owner">) => (
   group: r.full_name.split("/")[0],
 });
 
-/** Every page of a list (bounded: 50 pages). */
-async function allPages<T>(creds: GitHubCreds, path: string): Promise<T[]> {
-  const out: T[] = [];
-  let next: string | null = path;
-  for (let n = 0; next && n < 50; n++) {
-    const r: { data: T[]; next: string | null } | null = await gh<T[]>(creds, next);
-    out.push(...(r?.data ?? []));
-    next = r?.next ?? null;
-  }
-  return out;
+/** Every page of a list, following the Link header (bounded). */
+function allPages<T>(creds: GitHubCreds, path: string, maxPages = 50): Promise<T[]> {
+  return collectPages<T, string>(
+    path,
+    async (at) => {
+      const r = await gh<T[]>(creds, at);
+      return { rows: r?.data ?? [], next: r?.next || null };
+    },
+    maxPages,
+  );
 }
 
 /** Watched repositories the `filter=all` feed doesn't cover (not owned, collaborated on or org-member), with issues on. */
@@ -544,15 +545,7 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
 
   comments: {
     async list(x, ref) {
-      const creds = await tokenCreds(x);
-      const out: RemoteComment[] = [];
-      let next: string | null = `${issuePath(ref.key)}/comments?per_page=100`;
-      for (let n = 0; next && n < 20; n++) {
-        const r: { data: GitHubComment[]; next: string | null } | null = await gh<GitHubComment[]>(creds, next);
-        out.push(...(r?.data ?? []).map(toRemoteComment));
-        next = r?.next ?? null;
-      }
-      return out;
+      return (await allPages<GitHubComment>(await tokenCreds(x), `${issuePath(ref.key)}/comments?per_page=100`, 20)).map(toRemoteComment);
     },
     async add(x, ref, body) {
       // GFM takes CommonMark as is: nothing to approximate.

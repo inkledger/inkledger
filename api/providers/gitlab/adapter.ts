@@ -43,6 +43,7 @@ import {
   glPages,
   gql,
   idOfGid,
+  projectPathOf,
   ISSUE_BY_ID,
   ISSUE_TIMELOGS,
   USER_TIMELOGS,
@@ -327,8 +328,6 @@ const absolute = (web: string, url: string | null | undefined) => (url ? new URL
 function person(web: string, u: GitLabUser): RemotePerson {
   return { remoteId: String(u.id), name: u.name || u.username, avatarUrl: absolute(web, u.avatar_url), handle: u.username };
 }
-
-const projectPathOf = (i: GitLabIssue) => i.references.full.slice(0, i.references.full.lastIndexOf("#"));
 
 export function toRemoteIssue(s: Shape, i: GitLabIssue): RemoteIssue {
   const path = projectPathOf(i);
