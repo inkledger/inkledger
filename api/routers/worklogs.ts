@@ -7,7 +7,7 @@ import { worklogScope } from "../queries/worklogScope";
 import type { RemoteSnapshot } from "../sync/worklogs";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, like, lt, not, notInArray, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, like, lt, not, notInArray, type SQL } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { randomUUID } from "node:crypto";
@@ -38,7 +38,7 @@ import { t } from "@contracts/i18n";
 import { isPendingId, PENDING_PREFIX } from "@contracts/types";
 import { contextFor, issueConnection } from "../providers/connections";
 import { trackerAdapter } from "../providers/registry";
-import { buryLostCreate, CLAIM_TTL_MS, contractTime, createThrough, creationInFlight, deleteThrough, updateThrough } from "../sync/timeWrites";
+import { buryLostCreate, contractTime, createThrough, creationInFlight, deleteThrough, unclaimed, updateThrough } from "../sync/timeWrites";
 import { withWriteLease } from "../queries/writeLease";
 import { deleteThere } from "../sync/worklogs";
 import { callMeta } from "../lib/callMeta";
@@ -103,7 +103,7 @@ function keepsTimeLocally(conn: Pick<Connection, "type">): boolean {
  * database (a claim past its lease is a dead process's).
  */
 function stillQueued(userId: number, outboxId: number) {
-  return and(eq(outbox.id, outboxId), eq(outbox.userId, userId), eq(outbox.kind, "create"), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, Date.now() - CLAIM_TTL_MS)));
+  return and(eq(outbox.id, outboxId), eq(outbox.userId, userId), eq(outbox.kind, "create"), unclaimed(outbox.claimedAt, Date.now()));
 }
 
 function pendingOutboxId(remoteId: string): number {

@@ -26,7 +26,7 @@ import { linkSink, roundingSlack, timeInput } from "./worklogs";
 import { COMPANIONS } from "./companions";
 import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
 import { backoffMs } from "./state";
-import { ADOPT_WINDOW_MS, buriedBy, CLAIM_TTL_MS, CLOCK_SKEW_MS, holds, isLostCreate, sameWords, unbury } from "./timeWrites";
+import { ADOPT_WINDOW_MS, buriedBy, CLOCK_SKEW_MS, holds, isLostCreate, sameWords, unbury, unclaimed } from "./timeWrites";
 import { inMaintenance } from "../lib/maintenance";
 import { callMeta } from "../lib/callMeta";
 
@@ -414,7 +414,7 @@ export async function pushSinks(userId: number, now: () => number = Date.now, o:
     for (const sink of [...beside, ...companions]) {
       const b = boundSink(sink);
       if (!b || !mayWrite(sink)) continue;
-      const leaseOver = () => or(isNull(worklogSinks.claimedAt), lt(worklogSinks.claimedAt, now() - CLAIM_TTL_MS));
+      const leaseOver = () => unclaimed(worklogSinks.claimedAt, now());
       const due = await db
         .select({ w: worklogs, remoteId: worklogSinks.remoteId, linkId: worklogSinks.id })
         .from(worklogSinks)
@@ -479,7 +479,7 @@ export async function pushSinks(userId: number, now: () => number = Date.now, o:
         : await db
             .update(outbox)
             .set({ claimedAt: at })
-            .where(and(inArray(outbox.id, gone.map((g) => g.id)), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, at - CLAIM_TTL_MS))))
+            .where(and(inArray(outbox.id, gone.map((g) => g.id)), unclaimed(outbox.claimedAt, at)))
             .returning();
       const order = new Map(gone.map((g, i) => [g.id, i]));
       const claimed = claimedRows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));

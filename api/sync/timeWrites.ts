@@ -181,6 +181,9 @@ export async function deleteThrough(t: ContractTime, current: Worklog): Promise<
  */
 export const CLAIM_TTL_MS = 5 * 60_000;
 
+/** Not being sent by any process at `now`: never claimed, or its claim is over (`claimedAt`: the queue's, or a sink's). */
+export const unclaimed = (claimedAt: typeof outbox.claimedAt | typeof worklogSinks.claimedAt, now: number) => or(isNull(claimedAt), lt(claimedAt, now - CLAIM_TTL_MS));
+
 /**
  * A worklog still being created on its tracker: its row "new-…", younger than
  * a claim's lease (every call has a shorter timeout), or filed through a sink
@@ -511,7 +514,7 @@ async function doReplay(conn: Connection): Promise<ReplayResult> {
     const [entry] = await db
       .update(outbox)
       .set({ claimedAt: now })
-      .where(and(eq(outbox.id, queued.id), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, now - CLAIM_TTL_MS))))
+      .where(and(eq(outbox.id, queued.id), unclaimed(outbox.claimedAt, now)))
       .returning();
     if (!entry) {
       const [still] = await db.select({ id: outbox.id }).from(outbox).where(eq(outbox.id, queued.id));
@@ -612,7 +615,7 @@ async function claimQueuedUpdates(conn: Pick<Connection, "id">, worklogId: numbe
   const taken = await db
     .update(outbox)
     .set({ claimedAt: now })
-    .where(and(inArray(outbox.id, ids), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, now - CLAIM_TTL_MS))))
+    .where(and(inArray(outbox.id, ids), unclaimed(outbox.claimedAt, now)))
     .returning({ id: outbox.id });
   if (taken.length < ids.length) {
     await releaseClaims(taken.map((r) => r.id));

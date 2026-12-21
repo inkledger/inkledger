@@ -2,7 +2,7 @@
 // (each connection against its own tracker, through the contract:
 // sync/timeWrites.ts replayContract), discarded.
 import { z } from "zod";
-import { and, asc, count, eq, inArray, isNull, lt, not, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, not, sql } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { t } from "@contracts/i18n";
 import { TIME_SINK_TYPES } from "@contracts/providers";
@@ -13,7 +13,7 @@ import { withDeleteReason } from "../queries/trash";
 import { issueAt } from "../queries/issueAt";
 import { connections, issues, outbox, worklogs } from "@db/schema";
 import { PENDING_PREFIX } from "@contracts/types";
-import { CLAIM_TTL_MS, replayContract, unbury } from "../sync/timeWrites";
+import { replayContract, unbury, unclaimed } from "../sync/timeWrites";
 import { dropHeldSinkDeletes, heldSinkDelete, holdSinkDeletes, pushSinks } from "../sync/extraSinks";
 import { withOutboxLock, type ReplayResult } from "../sync/outboxLocks";
 import { singleFlight } from "../lib/locks";
@@ -103,7 +103,7 @@ export const outboxRouter = createRouter({
           const done = await withDeleteReason("user", async (db) => {
           const [entry] = await db
             .delete(outbox)
-            .where(and(eq(outbox.id, input.id), eq(outbox.userId, ctx.user.id), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, Date.now() - CLAIM_TTL_MS))))
+            .where(and(eq(outbox.id, input.id), eq(outbox.userId, ctx.user.id), unclaimed(outbox.claimedAt, Date.now())))
             .returning();
           if (!entry) {
             const [still] = await db.select({ id: outbox.id }).from(outbox).where(and(eq(outbox.id, input.id), eq(outbox.userId, ctx.user.id)));
@@ -115,15 +115,7 @@ export const outboxRouter = createRouter({
           if (entry.kind === "create") {
             // The queued create given up: its worklog goes, and the log says so (written after the commit, below).
             discarded.worklog = { issueKey: entry.issueKey, connectionId: entry.connectionId, seconds: entry.timeSpentSeconds };
-            await db
-              .delete(worklogs)
-              .where(
-                and(
-                  eq(worklogs.userId, ctx.user.id),
-                  eq(worklogs.connectionId, entry.connectionId),
-                  entry.worklogId !== null ? eq(worklogs.id, entry.worklogId) : and(eq(worklogs.issueKey, entry.issueKey), eq(worklogs.remoteId, `${PENDING_PREFIX}${entry.id}`)),
-                ),
-              );
+            await db.delete(worklogs).where(worklogOfCreate(entry));
           }
           return { ok: true };
           });
@@ -137,6 +129,14 @@ export const outboxRouter = createRouter({
     ),
 });
 
+/** The row of the worklog a queued create stands for (an older entry names it by its pending id). */
+const worklogOfCreate = (entry: typeof outbox.$inferSelect) =>
+  and(
+    eq(worklogs.userId, entry.userId),
+    eq(worklogs.connectionId, entry.connectionId),
+    entry.worklogId !== null ? eq(worklogs.id, entry.worklogId) : and(eq(worklogs.issueKey, entry.issueKey), eq(worklogs.remoteId, `${PENDING_PREFIX}${entry.id}`)),
+  );
+
 /** The worklog a queued create stands for. */
 async function createdWorklog(userId: number, id: number) {
   const [entry] = await getDb().select().from(outbox).where(and(eq(outbox.id, id), eq(outbox.userId, userId), eq(outbox.kind, "create")));
@@ -144,6 +144,6 @@ async function createdWorklog(userId: number, id: number) {
   const [w] = await getDb()
     .select()
     .from(worklogs)
-    .where(and(eq(worklogs.userId, userId), eq(worklogs.connectionId, entry.connectionId), entry.worklogId !== null ? eq(worklogs.id, entry.worklogId) : and(eq(worklogs.issueKey, entry.issueKey), eq(worklogs.remoteId, `${PENDING_PREFIX}${entry.id}`))));
+    .where(worklogOfCreate(entry));
   return w ?? null;
 }
