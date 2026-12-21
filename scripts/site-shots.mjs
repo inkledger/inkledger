@@ -91,6 +91,25 @@ const SHOTS = [
     },
   },
   { name: "status-advance", path: "/settings/statusPolicies" },
+  // The feature pages (site/features.tsx).
+  {
+    name: "search",
+    path: "/",
+    before: async (p) => {
+      await p.keyboard.press("ControlOrMeta+k");
+      await p.getByRole("dialog", { name: "Search" }).waitFor();
+      await p.keyboard.type("app");
+      await p.getByRole("dialog", { name: "Search" }).getByText("APP-214").first().waitFor();
+    },
+  },
+  { name: "issues", path: "/issues" },
+  { name: "diary", path: "/notes/diary" },
+  { name: "pinboard", path: "/pinboard" },
+  { name: "trackers", path: "/settings/connections" },
+  { name: "appearance", path: "/settings/appearance" },
+  { name: "users", path: "/settings/users" },
+  { name: "audit", path: "/settings/audit" },
+  { name: "backup", path: "/settings/backup" },
   { name: "dashboard-dark", path: "/", dark: true },
   { name: "mobile-dashboard", path: "/", size: PHONE },
   { name: "mobile-timesheet", path: "/timesheet", size: PHONE },

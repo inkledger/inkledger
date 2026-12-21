@@ -33,5 +33,14 @@ Rules for every capture:
 | `work.webp` | Notes › Work | A coding agent's plan for an issue and its resolution |
 | `assessments.webp` | Notes › Work, batches | A triage of bugs, one verdict per issue |
 | `status-advance.webp` | Settings › Status advance | The team's rules: which status each situation moves an issue to |
+| `search.webp` | Dashboard, search open | The ⌘K palette with a query and issue results |
+| `issues.webp` | Issues | The catalogue with its search field, quick filters and preview |
+| `diary.webp` | Notes › Diary | A week day by day: notes and time logged |
+| `pinboard.webp` | Pinboard | Post-its and pinned issues on a board |
+| `trackers.webp` | Settings › Connections | The connected trackers |
+| `appearance.webp` | Settings › Appearance | Language, theme, style, contrast, density and colour |
+| `users.webp` | Settings › Users | The accounts, roles and teams, with Invite someone |
+| `audit.webp` | Settings › Audit log | The event list, retention and exports |
+| `backup.webp` | Settings › Backup | The schedule, status, saved backups and the off-site copy |
 | `dashboard-dark.webp` | Dashboard | The dark theme |
 | `mobile-dashboard.webp`, `mobile-timesheet.webp` | Phone | The dashboard and the timesheet at 390 × 844 |
