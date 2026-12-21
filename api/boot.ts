@@ -50,7 +50,7 @@ import { settleInFlightSyncs } from "./sync/orchestrator";
 import { t } from "@contracts/i18n";
 import { DEFAULT_ADMIN } from "@contracts/accounts";
 import { defaultAdminPending, ensureAdmin } from "./queries/accounts";
-import { registerOpsRoutes } from "./ops/routes";
+import { registerOpsRoutes, timeRequests } from "./ops/routes";
 import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
 import { runnerState } from "./ai/runner/client";
@@ -69,6 +69,9 @@ if (!process.env.VITEST) {
 }
 
 const app = new Hono<{ Bindings: HttpBindings }>();
+
+// Timed first: the answers of the gates below count too.
+timeRequests(app);
 
 // A request line in absolute form ("GET https://x/… HTTP/1.1") sets the URL, scheme included,
 // which clientIp reads to tell this server's own TLS: only a proxy is sent one.

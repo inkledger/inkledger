@@ -76,8 +76,9 @@ describe("routes", { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     await (await import("../queries/connection")).initDb();
-    const { registerOpsRoutes } = await import("./routes");
+    const { registerOpsRoutes, timeRequests } = await import("./routes");
     app = new Hono<{ Bindings: HttpBindings }>();
+    timeRequests(app);
     registerOpsRoutes(app, { token: TOKEN });
     app.get("/api/things/:id", (c) => c.json({ id: c.req.param("id") }));
     off = new Hono<{ Bindings: HttpBindings }>();
@@ -211,6 +212,16 @@ describe("rate limits", () => {
     noteSignIn("auth.login", "TOO_MANY_REQUESTS");
     noteSignIn("timers.list", "UNAUTHORIZED");
     expect([await read("refused"), await read("throttled")]).toEqual([r0 + 1, t0 + 1]);
+  });
+});
+
+describe("the server's own gates", { timeout: 60_000 }, () => {
+  it("an answer a gate gives before any route (a request line in absolute form) is counted too", async () => {
+    const app = (await import("../boot")).default;
+    const res = await app.request("http://localhost/api/health", {}, { incoming: { url: "http://elsewhere.example/api/health" } });
+    expect(res.status).toBe(400);
+    const { renderMetrics } = await import("./metrics");
+    expect((await renderMetrics()).body).toMatch(/inkledger_http_requests_total\{[^}]*status="400"/);
   });
 });
 
