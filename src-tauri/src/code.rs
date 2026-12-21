@@ -101,8 +101,8 @@ pub(crate) fn resolve_root(raw: &str, home: Option<&Path>) -> Result<PathBuf, St
     Ok(real)
 }
 
-pub(crate) const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
-pub(crate) const PRIVATE_FILES: &[&str] = &[
+const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
+const PRIVATE_FILES: &[&str] = &[
     ".npmrc",
     ".netrc",
     ".pypirc",
@@ -116,8 +116,7 @@ pub(crate) const PRIVATE_FILES: &[&str] = &[
     "id_ecdsa",
     "id_ed25519",
 ];
-pub(crate) const PRIVATE_EXTENSIONS: &[&str] =
-    &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
+const PRIVATE_EXTENSIONS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
 const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 /// A file or folder the model never sees: version control (the git tools read history)
@@ -132,6 +131,15 @@ pub(crate) fn is_private(name: &str) -> bool {
         return true;
     }
     PRIVATE_EXTENSIONS.iter().any(|ext| n.ends_with(ext))
+}
+
+/// The names `is_private` refuses, as globs from a root (.env examples go too: one pattern).
+pub(crate) fn private_globs() -> Vec<String> {
+    let mut out: Vec<String> = PRIVATE_DIRS.iter().map(|d| format!("**/{d}/**")).collect();
+    out.extend(PRIVATE_FILES.iter().map(|f| format!("**/{f}")));
+    out.extend(PRIVATE_EXTENSIONS.iter().map(|e| format!("**/*{e}")));
+    out.extend(["**/.env".to_string(), "**/.env.*".to_string()]);
+    out
 }
 
 /// A path relative to a repository as its segments, or why it could leave it: absolute,
@@ -494,15 +502,9 @@ fn git_command(root: Option<&Path>) -> Command {
     cmd
 }
 
-/// Pathspecs that keep private files out of what git prints (their names and contents in
-/// history), the same names `is_private` refuses (.env examples go too: one pattern).
+/// Pathspecs that keep private files out of what git prints (their names and contents in history).
 fn private_excludes() -> Vec<String> {
-    let ex = |glob: String| format!(":(exclude,glob,icase){glob}");
-    let mut out: Vec<String> = PRIVATE_DIRS.iter().map(|d| ex(format!("**/{d}/**"))).collect();
-    out.extend(PRIVATE_FILES.iter().map(|f| ex(format!("**/{f}"))));
-    out.extend(PRIVATE_EXTENSIONS.iter().map(|e| ex(format!("**/*{e}"))));
-    out.extend([ex("**/.env".into()), ex("**/.env.*".into())]);
-    out
+    private_globs().into_iter().map(|glob| format!(":(exclude,glob,icase){glob}")).collect()
 }
 
 /// The pathspecs after `--`: the path asked for, if any (literal, refused if private), then the exclusions.

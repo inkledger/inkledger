@@ -324,15 +324,6 @@ fn check_job(job: &Job) -> Result<(), String> {
     Ok(())
 }
 
-/// The globs never read in any folder, whatever the scope says (code.rs `is_private`).
-fn private_globs() -> Vec<String> {
-    let mut out: Vec<String> = code::PRIVATE_DIRS.iter().map(|d| format!("**/{d}/**")).collect();
-    out.extend(code::PRIVATE_FILES.iter().map(|f| format!("**/{f}")));
-    out.extend(code::PRIVATE_EXTENSIONS.iter().map(|e| format!("**/*{e}")));
-    out.extend(["**/.env".to_string(), "**/.env.*".to_string()]);
-    out
-}
-
 /// Expands `{a,b}` alternatives (not nested): Claude Code's rules may not read them.
 fn expand_braces(glob: &str) -> Vec<String> {
     let (Some(open), Some(close)) = (glob.find('{'), glob.find('}')) else { return vec![glob.to_string()] };
@@ -358,7 +349,7 @@ fn rule_root(root: &Path) -> Option<String> {
 /// The deny rules of a run: every tool that reads, every folder, every glob (the scope's
 /// and the private names); a glob without a slash is a name anywhere.
 fn deny_rules(roots: &[PathBuf], globs: &[String]) -> Vec<String> {
-    let mut all: Vec<String> = private_globs();
+    let mut all: Vec<String> = code::private_globs();
     all.extend(globs.iter().flat_map(|g| expand_braces(g.trim())));
     let mut rules = Vec::new();
     for root in roots.iter().filter_map(|r| rule_root(r)) {
