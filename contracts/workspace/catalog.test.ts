@@ -81,7 +81,10 @@ describe("workspace UI catalog", () => {
     expect(() => assertCatalogManifest(CATALOG_V1)).not.toThrow();
     expect(CATALOG_V1.areas.map(area => area.id)).toEqual([...CATALOG_V1.areas.map(area => area.id)].sort());
     const duplicate = { ...CATALOG_V1, anchors: [...CATALOG_V1.anchors, CATALOG_V1.anchors[0]] } as CatalogManifest;
-    expect(() => buildCatalogManifest(duplicate)).toThrow("duplicate id");
+    expect(() => buildCatalogManifest(duplicate)).toThrow("duplicate stable id");
+    // An id the canon can't name: refused as the canon's own sort refuses it.
+    const unnamed = { ...CATALOG_V1, surfaces: [...CATALOG_V1.surfaces, { ...CATALOG_V1.surfaces[0], id: "" }] } as CatalogManifest;
+    expect(() => buildCatalogManifest(unnamed)).toThrow("empty stable id");
     const sensitive = {
       ...CATALOG_V1,
       controls: CATALOG_V1.controls.map(control => control.id === "dashboard.quickLog.input"
