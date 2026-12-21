@@ -1212,6 +1212,10 @@ export const settings = {
         setEnabled: "Turned a module off or on",
         importProgress: "Imported module progress",
         configure: "Changed a module's settings",
+        releaseClosures: "Told a module closed issues it had not counted",
+      },
+      credentials: {
+        reseal: "Sealed stored credentials with the current key",
       },
       cluster: {
         setCanary: "Turned the canary off or on",

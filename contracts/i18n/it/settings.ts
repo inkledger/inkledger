@@ -1212,6 +1212,10 @@ export const settings: Shape<typeof en> = {
         setEnabled: "Ha spento o acceso un modulo",
         importProgress: "Ha importato i progressi di un modulo",
         configure: "Ha cambiato le impostazioni di un modulo",
+        releaseClosures: "Ha comunicato a un modulo chiusure non ancora contate",
+      },
+      credentials: {
+        reseal: "Ha risigillato le credenziali salvate con la chiave attuale",
       },
       cluster: {
         setCanary: "Ha spento o acceso il canary",
