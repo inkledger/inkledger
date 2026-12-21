@@ -2,6 +2,37 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## 0.3.4 — 2026-12-21
+
+Fixes from the review's smaller findings, a page per feature and a keyboard shortcuts page on the site,
+and the cluster deployed by CI.
+
+### Added
+- Site: a page for each feature, with screenshots on demo data, and a page with every keyboard shortcut.
+  The site is published again on each release tag.
+
+### Changed
+- Cluster: the deployment reads the host's settings (name, ports, certificates) from the runner's own
+  environment; sessions stay on their replica with a plain hash of the session cookie.
+- Webhooks: Asana, ClickUp, monday and Trello show the webhook option disabled, with a note: syncing them
+  is by polling for now.
+- Issues: following an issue refreshes the issue and its lists at once.
+- Database: issues are indexed by connection and tracker id.
+
+### Fixed
+- Desk: a pane that can no longer be opened stays in its place, marked invalid with the reason, instead
+  of the whole desk being reset; repository keys up to 220 characters are accepted, and a long key stays
+  inside its pane and tab.
+- TODO panel: a long "Plan today" and the list scroll together, so every TODO stays reachable.
+- GitHub, GitLab and Azure DevOps: changed items are paged by a stable key, so none are skipped or repeated
+  when several change at once.
+- Single sign-on: a failed test sign-in is reported in Settings; SCIM answers 409 at once for an external
+  id that is already linked.
+- Resolutions saved by two authors at once no longer overwrite each other.
+- Telemetry sends one export at a time; the agent tracker no longer emits an event when nothing changed.
+- Deploy: the single-stack update builds the new image before taking its dump.
+- Tests: page-readiness waits fail with a clear message instead of passing silently.
+
 ## 0.3.3 — 2026-12-20
 
 A stability release: no new features, bug fixes from a review of the busiest code, steadier tests and less
