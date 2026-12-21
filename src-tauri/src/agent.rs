@@ -1081,13 +1081,12 @@ pub(crate) async fn send(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let key = key_of(&link.origin).ok_or_else(|| {
-        format!(
-            "{} has no key in this computer's credential store: link it again in the inkledger app (Settings › Agent access).",
-            link.origin
-        )
-    })?;
+    let key = key_of(&link.origin).ok_or_else(|| no_key(&link.origin))?;
     send_with(link, &key, method, path, query, body, timeout).await
+}
+
+fn no_key(origin: &str) -> String {
+    format!("{origin} has no key in this computer's credential store: link it again in the inkledger app (Settings › Agent access).")
 }
 
 /// One GET to a server's agent API, as text the agent reads.
@@ -1101,6 +1100,13 @@ async fn ask_with(link: &Link, key: &str, path: &str, query: &[(&str, String)]) 
     send_with(link, key, reqwest::Method::GET, path, query, None, DEFAULT_TIMEOUT).await
 }
 
+/// A call that got no result: the HTTP status, if the server answered, and what went wrong in words the user reads.
+#[derive(Debug)]
+pub(crate) struct CallError {
+    pub status: Option<u16>,
+    pub said: String,
+}
+
 /// The call itself, with the key in hand: the answer, or what went wrong in words the user reads.
 pub(crate) async fn send_with(
     link: &Link,
@@ -1111,11 +1117,11 @@ pub(crate) async fn send_with(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    send_with_roots(link, key, method, path, query, body, timeout, &[]).await
+    call_with(link, key, method, path, query, body, timeout, &[]).await.map_err(|e| e.said)
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_with_roots(
+async fn call_with(
     link: &Link,
     key: &str,
     method: reqwest::Method,
@@ -1124,28 +1130,29 @@ async fn send_with_roots(
     body: Option<&Value>,
     timeout: Duration,
     roots: &[reqwest::Certificate],
-) -> Result<Value, String> {
-    let client = client_with(&link.origin, timeout, roots)?;
+) -> Result<Value, CallError> {
+    let unanswered = |said: String| CallError { status: None, said };
+    let client = client_with(&link.origin, timeout, roots).map_err(unanswered)?;
     let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).bearer_auth(key).query(query);
     if let Some(b) = body {
         req = req.json(b);
     }
-    let res = req.send().await.map_err(|e| unreachable(&link.origin, &e))?;
+    let res = req.send().await.map_err(|e| unanswered(unreachable(&link.origin, &e)))?;
     let status = res.status().as_u16();
     let body: Value = res.json().await.unwrap_or(Value::Null);
     let said = body.get("error").and_then(Value::as_str).unwrap_or("").to_string();
-    match status {
-        200 => Ok(body),
-        401 => {
-            Err(format!("The key for {} is not valid any more: link it again in the inkledger app (Settings › Agent access).", link.origin))
-        }
-        403 if said.is_empty() => Err(format!(
+    let said = match status {
+        200 => return Ok(body),
+        401 => format!("The key for {} is not valid any more: link it again in the inkledger app (Settings › Agent access).", link.origin),
+        403 if said.is_empty() => format!(
             "The link to {} isn't allowed to do this: in the inkledger app, open Settings › Agent access › Link again, and allow what this tool needs.",
             link.origin
-        )),
-        404 if said.is_empty() => Err(format!("{} has no agent API: update the inkledger server.", link.origin)),
-        _ => Err(if said.is_empty() { format!("{} answered HTTP {status}.", link.origin) } else { said }),
-    }
+        ),
+        404 if said.is_empty() => format!("{} has no agent API: update the inkledger server.", link.origin),
+        _ if said.is_empty() => format!("{} answered HTTP {status}.", link.origin),
+        _ => said,
+    };
+    Err(CallError { status: Some(status), said })
 }
 
 /// list_worklogs' arguments as the query of GET worklogs: the days, the issue and its connection.
@@ -1969,14 +1976,35 @@ async fn send_tracking(
     query: &[(&str, String)],
     body: Option<&Value>,
 ) -> Result<Value, String> {
-    let key = key_of(&link.origin).ok_or_else(|| {
-        format!(
-            "{} has no key in this computer's credential store: link it again in the inkledger app (Settings › Agent access).",
-            link.origin
-        )
-    })?;
+    let key = key_of(&link.origin).ok_or_else(|| no_key(&link.origin))?;
     remember_key(&link.origin, &key);
     send_with(link, &key, method, path, query, body, DEFAULT_TIMEOUT).await
+}
+
+/// One heartbeat to a server, with the key its last tracking call used. A key the server refuses: the
+/// store may hold a newer one (linked again since), then it goes on with that; or none (unlinked), then it ends.
+async fn send_heartbeat(link: &Link, body: &Value, stored: impl Fn(&str) -> Option<String>) -> Result<Value, String> {
+    let key = heartbeat_key(&link.origin).ok_or_else(|| no_key(&link.origin))?;
+    let send = |key: String| async move {
+        call_with(link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(body), HEARTBEAT_TIMEOUT, &[]).await
+    };
+    let refused = match send(key.clone()).await {
+        Err(e) if e.status == Some(401) => e,
+        out => return out.map_err(|e| e.said),
+    };
+    match stored(&link.origin) {
+        Some(now) if now != key => {
+            remember_key(&link.origin, &now);
+            send(now).await.map_err(|e| e.said)
+        }
+        Some(_) => Err(refused.said),
+        None => {
+            if let Ok(mut keys) = KEYS.lock() {
+                keys.remove(&link.origin);
+            }
+            Err(refused.said)
+        }
+    }
 }
 
 /// Starts the heartbeat thread once per process: its own runtime (run_mcp's is blocked on stdin
@@ -2021,7 +2049,9 @@ async fn heartbeat_tick() {
     };
     let dir = activity_dir();
     for (origin, batches) in active_sessions(&snapshot, dir.as_deref(), Instant::now(), std::time::SystemTime::now()) {
-        let Some(key) = heartbeat_key(&origin) else { continue };
+        if heartbeat_key(&origin).is_none() {
+            continue;
+        }
         let link = Link { origin: origin.clone(), name: String::new(), write: false, issues: false, timers: true };
         // What was measured of the server's sessions (any of them, active or not) goes with its first batch.
         let mut measured = Some(measured_for(&origin, &snapshot));
@@ -2033,7 +2063,7 @@ async fn heartbeat_tick() {
                     body["apps"] = apps;
                 }
             }
-            match send_with(&link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(&body), HEARTBEAT_TIMEOUT).await {
+            match send_heartbeat(&link, &body, key_of).await {
                 Ok(v) => {
                     if let Some(stopped) = v.get("stopped").and_then(Value::as_array).filter(|s| !s.is_empty()) {
                         eprintln!("inkledger mcp: stopped, the work being done: {}", Value::Array(stopped.clone()));
@@ -2614,7 +2644,7 @@ mod tests {
 
         // Its CA trusted: the link is checked and the call goes through.
         block(check_trust_with(&origin, std::slice::from_ref(&root))).unwrap();
-        let got = block(send_with_roots(&link, &key, reqwest::Method::GET, "me", &[], None, DEFAULT_TIMEOUT, &[root])).unwrap();
+        let got = block(call_with(&link, &key, reqwest::Method::GET, "me", &[], None, DEFAULT_TIMEOUT, &[root])).unwrap();
         assert_eq!(got, json!({}));
         assert_eq!(served.load(Ordering::SeqCst), 2);
 
@@ -3333,6 +3363,26 @@ mod tests {
             assert_eq!((dropped.get(), read_links(&path).len()), (!stays, usize::from(stays)), "{after}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_heartbeat_goes_on_with_the_key_of_a_link_made_again() {
+        let link = |origin: String| Link { origin, name: String::new(), write: false, issues: false, timers: true };
+        let (origin, req) = serve_seq(vec![("401 Unauthorized", "{}"), ("200 OK", r#"{"stopped":[]}"#)]);
+        remember_key(&origin, "ikl_ag_old");
+        let l = link(origin.clone());
+        assert!(block(send_heartbeat(&l, &json!({ "sessions": [] }), |_| Some("ikl_ag_new".into()))).is_ok());
+        assert_eq!(req.iter().take(2).count(), 2);
+        assert_eq!(heartbeat_key(&origin).as_deref(), Some("ikl_ag_new"));
+        // Unlinked: no more heartbeats to it.
+        let (origin, _req) = serve_seq(vec![("401 Unauthorized", "{}")]);
+        remember_key(&origin, "ikl_ag_old");
+        assert!(block(send_heartbeat(&link(origin.clone()), &json!({ "sessions": [] }), |_| None)).is_err());
+        assert_eq!(heartbeat_key(&origin), None);
+        // An answer that isn't about the key: the store isn't read.
+        let (origin, _req) = serve_seq(vec![("500 Internal Server Error", "{}")]);
+        remember_key(&origin, "ikl_ag_old");
+        assert!(block(send_heartbeat(&link(origin), &json!({ "sessions": [] }), |_| panic!("store read"))).is_err());
     }
 
     #[test]
