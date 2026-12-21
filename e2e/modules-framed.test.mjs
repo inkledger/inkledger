@@ -190,6 +190,27 @@ test("a framed module draws in its card, talks to the host and its runtime, and 
     assert.equal(await page.locator("iframe[data-module-frame]").count(), 0);
   }));
 
+test("the module's own code reaches no peer connection through a frame it nests", () =>
+  withFramed(async ({ page }) => {
+    await page.locator(`${WIDGET}[data-state="live"]`).waitFor();
+    const frame = await viewFrame(page);
+    const got = await frame.evaluate(() => {
+      const f = document.createElement("iframe");
+      document.body.append(f);
+      const read = w => {
+        try {
+          return typeof w.RTCPeerConnection;
+        } catch {
+          return "cross-origin";
+        }
+      };
+      const seen = { element: read(f.contentWindow), indexed: read(window[window.length - 1]), document: read(f.contentDocument?.defaultView ?? {}) };
+      f.remove();
+      return seen;
+    });
+    for (const [via, kind] of Object.entries(got)) assert.ok(kind === "undefined" || kind === "cross-origin", `${via}: ${kind}`);
+  }));
+
 test("a frame the module nests runs nothing with a peer connection, and its code loads from nowhere else", () =>
   withFramed(async ({ page, base, context }) => {
     await page.locator(`${WIDGET}[data-state="live"]`).waitFor();
