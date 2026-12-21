@@ -98,6 +98,16 @@ export function expandBraces(glob: string): string[] {
  * segments, `{a,b}` alternatives (nested too). Without a slash it matches the file name
  * anywhere. The same reading as glob_regex in src-tauri/src/code.rs.
  */
+/**
+ * Whether a repository path (its segments) is kept from a run: a private name in any segment, or a
+ * deny glob over it (with a slash, the whole path from the root; without, any one segment). The one
+ * rule the server and the runner both apply.
+ */
+export function pathDenied(parts: readonly string[], deny: readonly string[]): boolean {
+  const rel = parts.join("/");
+  return parts.some(isPrivateName) || deny.some(g => (g.includes("/") ? globMatch(g, rel) : parts.some(s => globMatch(g, s))));
+}
+
 export function globMatch(glob: string, path: string): boolean {
   const target = glob.includes("/") ? path : (path.split("/").pop() ?? path);
   let re = "";

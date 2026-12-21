@@ -9,7 +9,7 @@ import { z } from "zod";
 import { aiAnalyses, aiProjectScopes, containerPaths, containers, issues, type AiAnalysis } from "@db/schema";
 import { LOCAL_ERRORS, LOCAL_LEASE_MS, LOCAL_MAX_TURNS, type LocalJob, type LocalOutcome } from "@contracts/aiLocal";
 import type { ProgressVia } from "@contracts/aiPlanning";
-import { globMatch, isPrivateName } from "@contracts/codeTools";
+import { pathDenied } from "@contracts/codeTools";
 import { isLocale, type Locale } from "@contracts/i18n";
 import { getDb } from "../../queries/connection";
 import type { Account } from "../../queries/accounts";
@@ -237,7 +237,7 @@ export function forbiddenRead(observed: LocalOutcome["observed"], labels: readon
     // The run's own folder holds the playbook and the settings only.
     const outside = o.root === "" ? !["playbook.md", "settings.json"].includes(rel) : !labels.includes(o.root);
     const escapes = o.path.startsWith("/") || /^[a-zA-Z]:/.test(o.path) || parts.includes("..");
-    const denied = parts.some(isPrivateName) || deny.some((g) => (g.includes("/") ? globMatch(g, rel) : parts.some((s) => globMatch(g, s))));
+    const denied = pathDenied(parts, deny);
     if (outside || escapes || denied) return o;
   }
   return null;

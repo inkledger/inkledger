@@ -1,17 +1,16 @@
 // "Tidy up with AI" on a note: the model rewrites the text formally, with clean
 // Markdown, and must keep every fact. What it dropped is said beside its copy.
+import { languageInEnglish } from "./i18n/core";
 
 /** Up to this much text goes to a local model (it writes the whole note back, inside JSON). */
 export const TIDY_MAX = 10_000;
-
-const LANGUAGE: Record<string, string> = { en: "English", it: "Italian" };
 
 export function tidyInstructions(locale: string): string {
   return [
     "You tidy up a person's working note.",
     "Rewrite it in a clear, formal style, in the note's own language, and fix its Markdown: headings, lists, tables and code blocks where they fit.",
     "Keep every fact: do not add information, do not remove any, do not change names, numbers, dates, issue keys (like APP-12), links or image references (like ![x](idea-file:3)).",
-    `If the language of the note is unclear, write in ${LANGUAGE[locale] ?? "English"}.`,
+    `If the language of the note is unclear, write in ${languageInEnglish(locale)}.`,
   ].join(" ");
 }
 

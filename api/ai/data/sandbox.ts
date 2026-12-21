@@ -6,7 +6,7 @@
 // second layer: the role's grants are the first). Errors keep only their SQLSTATE and position.
 import { columnMasked, tableShown } from "@contracts/aiData";
 import { cell, type DataDb, type DataField } from "./db";
-import { inReadOnly, type ShownLists } from "./roleCheck";
+import { inReadOnly, USER_NS, type ShownLists } from "./roleCheck";
 
 export type SandboxLimits = { rowCap: number; statementTimeoutMs: number };
 
@@ -26,8 +26,6 @@ const CELL_MAX = 200;
 const COLUMNS_SHOWN = 60;
 const OUTPUT_BUDGET = 48_000;
 const TABLES_SHOWN = 500;
-
-const USER_NS = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'`;
 
 /** What Postgres's code means, in fixed words (never its message: it can quote values). */
 export function sqlstateText(code: string): string {

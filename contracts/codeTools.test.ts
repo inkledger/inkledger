@@ -1,7 +1,7 @@
 // The code tools of the Desk's chat (docs/work/desk.md, batch 4d): paths confined to a
 // repository, globs, the arguments a model sends, and what each result reads like.
 import { describe, expect, it } from "vitest";
-import { TOOL_RESULT_CHARS, formatToolResult, globMatch, isPrivateName, parseToolArgs, repoPathParts } from "./codeTools";
+import { TOOL_RESULT_CHARS, formatToolResult, globMatch, isPrivateName, parseToolArgs, pathDenied, repoPathParts } from "./codeTools";
 
 describe("isPrivateName", () => {
   it("secrets and version-control folders are private; examples and ordinary files are not", () => {
@@ -95,5 +95,14 @@ describe("formatToolResult", () => {
     const long = formatToolResult("git_show", { text: "x".repeat(TOOL_RESULT_CHARS * 2), truncated: false });
     expect(long.length).toBeLessThanOrEqual(TOOL_RESULT_CHARS);
     expect(long).toMatch(/cut here/);
+  });
+});
+
+describe("pathDenied", () => {
+  it("a private name anywhere, a rooted glob over the whole path, a bare glob over any segment", () => {
+    const deny = ["docs/internal/**", "*.sql"];
+    const kept = (path: string) => pathDenied(path.split("/"), deny);
+    expect(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"].filter(kept)).toEqual(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"]);
+    expect(["src/app.ts", "docs/public/internal/x.md", ".env.example"].filter(kept)).toEqual([]);
   });
 });

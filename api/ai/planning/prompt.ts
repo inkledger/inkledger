@@ -2,11 +2,10 @@
 // never read and the project's house rules as the system prompt; the issue, fenced as data,
 // as the request. The same for every provider and pay mode.
 import { dataBlock } from "@contracts/issueCopy";
-import type { Locale } from "@contracts/i18n";
+import { languageInEnglish, type Locale } from "@contracts/i18n";
 import { PLAYBOOK } from "../playbooks/issue-planning/playbook";
 import type { AiMessage } from "../types";
 
-const LANGUAGE: Record<Locale, string> = { en: "English", it: "Italian" };
 
 export type PlanningInput = {
   /** The issue as copied for an agent (attachments named only) */
@@ -35,7 +34,7 @@ export function planningSystem(o: Pick<PlanningInput, "deny" | "addendum" | "loc
     ...o.deny.map((g) => `- ${g}`),
     ...(o.addendum.trim() ? ["", "House rules for this project, from its administrator:", o.addendum.trim()] : []),
     "",
-    `Write the plan in ${LANGUAGE[o.locale]}.`,
+    `Write the plan in ${languageInEnglish(o.locale)}.`,
   ].join("\n");
 }
 

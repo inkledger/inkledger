@@ -2,9 +2,9 @@
 // shown on the desk, and the code the user's machine can read for it. English
 // instructions, kept short and steady; the answer in the user's language.
 import type { CodeToolName } from "@contracts/codeTools";
+import { languageInEnglish } from "@contracts/i18n";
 import type { AiToolDef } from "../types";
 
-const LANGUAGE: Record<string, string> = { en: "English", it: "Italian" };
 
 /** One line per tool: what the system prompt lists, and the tool's own description. */
 const TOOL_LINES: Record<CodeToolName, string> = {
@@ -81,7 +81,7 @@ export function deskChatSystem(issuesMarkdown: string, keys: readonly string[], 
   }
   rules.push(
     "Be concise; use Markdown lists and short headings when they help.",
-    `Reply in the language the person writes in; when unsure, in ${LANGUAGE[locale] ?? "English"}.`,
+    `Reply in the language the person writes in; when unsure, in ${languageInEnglish(locale)}.`,
   );
   const found = code.mode === "extracts" || code.mode === "tools" ? code.extracts?.trim() : "";
   const extracts = found ? `\n\n---\n\n## Extracts from the code\n\n${found}` : "";
@@ -93,7 +93,7 @@ export function deskChatSystem(issuesMarkdown: string, keys: readonly string[], 
  * the conversation more than its start (qwen3 answered an Italian question in English).
  */
 export function languageReminder(locale: string): string {
-  const language = LANGUAGE[locale] ?? "English";
+  const language = languageInEnglish(locale);
   return `Reply in ${language}, unless the person's last message is written in another language: then in that one.`;
 }
 

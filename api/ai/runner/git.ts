@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { expandBraces, globMatch, isPrivateName } from "@contracts/codeTools";
+import { expandBraces, pathDenied } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
 import type { RepoTestAnswer, RunnerRepo } from "./protocol";
@@ -53,10 +53,9 @@ export function sparsePatterns(deny: readonly string[]): string[] {
   return out;
 }
 
-/** A path a run never keeps: a private name in it, or a deny glob over it (globMatch, as the server checks reads). */
+/** A path a run never keeps: the server's own read rule (pathDenied), plus what always stays out. */
 export function deniedPath(rel: string, deny: readonly string[]): boolean {
-  const parts = rel.split("/");
-  return parts.some(isPrivateName) || [...deny, ...ALWAYS_DENIED].some((g) => (g.includes("/") ? globMatch(g, rel) : parts.some((s) => globMatch(g, s))));
+  return pathDenied(rel.split("/"), [...deny, ...ALWAYS_DENIED]);
 }
 
 type Keys = { dir: string; key: string; knownHosts: string };

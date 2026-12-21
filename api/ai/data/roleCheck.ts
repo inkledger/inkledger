@@ -30,7 +30,8 @@ export async function inReadOnly<T>(db: DataDb, timeoutMs: number, run: () => Pr
 
 /** The roles this session is or can become: what it may do is what any of them may. */
 const REACH = `reach AS (SELECT r.oid, r.rolname, r.rolsuper, r.rolcreaterole, r.rolcreatedb, r.rolreplication, r.rolbypassrls FROM pg_catalog.pg_roles r WHERE pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER'))`;
-const USER_NS = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'`;
+/** The database's own schemas left out: what a source's tables live in. */
+export const USER_NS = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'`;
 const DBLINK = ["dblink", "dblink_exec", "dblink_connect", "dblink_connect_u", "dblink_open", "dblink_send_query", "dblink_fetch"];
 
 /** One query listing every way the role reaches beyond reading, as (code, object name). */
