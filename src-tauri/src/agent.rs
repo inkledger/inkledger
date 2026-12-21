@@ -1081,8 +1081,12 @@ pub(crate) async fn send(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    let key = key_of(&link.origin).ok_or_else(|| no_key(&link.origin))?;
+    let key = stored_key(link)?;
     send_with(link, &key, method, path, query, body, timeout).await
+}
+
+fn stored_key(link: &Link) -> Result<String, String> {
+    key_of(&link.origin).ok_or_else(|| no_key(&link.origin))
 }
 
 fn no_key(origin: &str) -> String {
@@ -1243,28 +1247,44 @@ pub fn resolution_body(args: &Value) -> Value {
     body
 }
 
+/// The query of GET work/answers, for the tool (plan_answers) and the command line (`inkledger work answers`).
+pub(crate) struct AnswersQuery {
+    pub key: Option<String>,
+    pub plan: Option<String>,
+    pub connection: Option<u64>,
+    pub since: Option<String>,
+    pub since_my_last_plan: bool,
+}
+
+impl AnswersQuery {
+    pub fn pairs(self) -> Vec<(&'static str, String)> {
+        [
+            ("key", self.key),
+            ("plan", self.plan),
+            ("connection", self.connection.map(|c| c.to_string())),
+            ("since", self.since),
+            ("sinceMyLastPlan", self.since_my_last_plan.then(|| "1".into())),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|v| (name, v)))
+        .collect()
+    }
+}
+
 /// plan_answers' arguments as the query of GET work/answers: an issue (key, connection) or a plan (id).
 pub fn answers_query(args: &Value) -> Result<Vec<(&'static str, String)>, String> {
-    let mut q = Vec::new();
-    if let Some(key) = args.get("key").and_then(Value::as_str).filter(|k| !k.trim().is_empty()) {
-        q.push(("key", key.to_string()));
-    }
-    if args.get("id").is_some() {
-        q.push(("plan", work_id(args)?));
-    }
-    if q.is_empty() {
+    let text = |name: &str| args.get(name).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let q = AnswersQuery {
+        key: text("key"),
+        plan: args.get("id").map(|_| work_id(args)).transpose()?,
+        connection: args.get("connectionId").and_then(Value::as_u64),
+        since: text("since"),
+        since_my_last_plan: args.get("sinceMyLastPlan").and_then(Value::as_bool) == Some(true),
+    };
+    if q.key.is_none() && q.plan.is_none() {
         return Err("\"key\" (the issue) or \"id\" (one plan) is required.".into());
     }
-    if let Some(c) = args.get("connectionId").and_then(Value::as_u64) {
-        q.push(("connection", c.to_string()));
-    }
-    if let Some(s) = args.get("since").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
-        q.push(("since", s.to_string()));
-    }
-    if args.get("sinceMyLastPlan").and_then(Value::as_bool) == Some(true) {
-        q.push(("sinceMyLastPlan", "1".into()));
-    }
-    Ok(q)
+    Ok(q.pairs())
 }
 
 /// update_work's arguments as the server's body: add_questions and remove_questions become `questions`, keep_open `keepOpen`.
@@ -1857,18 +1877,29 @@ pub fn with_app_url(mut said: Value, origin: &str) -> Value {
     said
 }
 
-/// Saves a plan or an assessment with its folder (`with_folder`); a server that doesn't know the repository
-/// field yet (an older one refuses it) gets the same save once more without it.
+/// Posts a plan or an assessment that names its folder; a server that doesn't know the repository field yet
+/// (it refuses the body, naming the field) gets the same save once more without it.
+pub(crate) async fn save_with_folder(link: &Link, path: &str, body: Value, timeout: Duration) -> Result<Value, String> {
+    let key = stored_key(link)?;
+    save_with_key(link, &key, path, body, timeout).await
+}
+
+async fn save_with_key(link: &Link, key: &str, path: &str, body: Value, timeout: Duration) -> Result<Value, String> {
+    let had_repo = body.pointer("/session/repo").is_some();
+    match call_with(link, key, reqwest::Method::POST, path, &[], Some(&body), timeout, &[]).await {
+        Err(e) if had_repo && e.status == Some(400) && e.said.contains("repo") => {
+            send_with(link, key, reqwest::Method::POST, path, &[], Some(&without_repo(body)), timeout).await
+        }
+        out => out.map_err(|e| e.said),
+    }
+}
+
+/// Saves a plan or an assessment with its folder (`with_folder`).
 async fn save_work(links: &[Link], account: Option<&str>, path: &str, args: &Value) -> Result<Value, String> {
     let (name, remote) = tokio::task::spawn_blocking(this_folder).await.unwrap_or((None, None));
     let body = with_folder(body_of(args, &[]), name, remote);
-    let had_repo = body.pointer("/session/repo").is_some();
-    match write_call(links, account, reqwest::Method::POST, path.into(), body.clone()).await {
-        Err(e) if had_repo && e.contains("repo") => {
-            write_call(links, account, reqwest::Method::POST, path.into(), without_repo(body)).await
-        }
-        out => out,
-    }
+    let l = pick(links, account)?;
+    save_with_folder(l, path, body, DEFAULT_TIMEOUT).await.map(|v| json!({ "account": l.origin, "result": v }))
 }
 
 /// The folder of the sessions' activity files, the same for the hooks (which ask
@@ -1980,7 +2011,7 @@ async fn send_tracking(
     query: &[(&str, String)],
     body: Option<&Value>,
 ) -> Result<Value, String> {
-    let key = key_of(&link.origin).ok_or_else(|| no_key(&link.origin))?;
+    let key = stored_key(link)?;
     remember_key(&link.origin, &key);
     send_with(link, &key, method, path, query, body, DEFAULT_TIMEOUT).await
 }
@@ -3420,6 +3451,22 @@ mod tests {
         }
         let (activity, _) = measured_in(&mut m, "https://a", &tracked, 500_000);
         assert_eq!(activity.as_array().unwrap().len(), 20, "20 sessions at most");
+    }
+
+    #[test]
+    fn a_plan_is_saved_again_only_where_the_server_refuses_its_repository() {
+        let body = json!({ "issueKey": "APP-1", "text": "Plan", "session": { "repo": "https://host/p", "project": "p" } });
+        let save = |first: (&'static str, &'static str)| {
+            let (origin, req) = serve_seq(vec![first, ("200 OK", r#"{"outcome":"created"}"#)]);
+            let link = Link { origin, name: "Dev".into(), write: true, issues: false, timers: false };
+            let out = block(save_with_key(&link, "ikl_ag_x", "work/plan", body.clone(), DEFAULT_TIMEOUT));
+            (out, req.try_iter().count())
+        };
+        let (out, posts) = save(("400 Bad Request", r#"{"error":"session: Unrecognized key: \"repo\""}"#));
+        assert_eq!((out.unwrap()["outcome"].as_str(), posts), (Some("created"), 2));
+        // Any other failure that happens to name one is told as it is.
+        let (out, posts) = save(("500 Internal Server Error", r#"{"error":"repo-box is restarting"}"#));
+        assert_eq!((out.unwrap_err().as_str(), posts), ("repo-box is restarting", 1));
     }
 
     #[test]
