@@ -508,6 +508,7 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["timers.setNote", (c, r) => c.timers.setNote({ ...r, note: "mine" })],
   ["timers.trim", (c, r) => c.timers.trim({ ...r, seconds: 60 })],
   ["timers.split", (c, r) => c.timers.split(r)],
+  ["timers.setCuts", (c, r) => c.timers.setCuts({ ...r, epoch: 0, cuts: [] })],
   ["timers.discard", (c, r) => c.timers.discard(r)],
   ["issueNotes.list", (c, r) => c.issueNotes.list(r)],
   ["issueNotes.add", (c, r) => c.issueNotes.add({ ...r, body: "hi" })],

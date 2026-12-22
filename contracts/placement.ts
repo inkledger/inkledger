@@ -63,6 +63,16 @@ export function timerBlock(t: { trackedFrom: Date | string; pausedAt: Date | str
   return end > start ? { start: new Date(start), seconds: (end - start) / 1000 } : null;
 }
 
+/** When a block ends (ms). */
+export const endOfBlock = (b: { start: Date | string; seconds: number }): number => new Date(b.start).getTime() + b.seconds * 1000;
+
+/** The time a timer took on the day, in order: its pieces when holes are cut in it, else its block (none when it took no time). */
+export function timerBlocks(t: Parameters<typeof timerBlock>[0] & { pieces?: readonly { start: Date | string; seconds: number }[] | null }): Block[] {
+  if (t.pieces) return t.pieces.map((p) => ({ start: new Date(p.start), seconds: p.seconds }));
+  const block = timerBlock(t);
+  return block ? [block] : [];
+}
+
 /** The occupied items `block` would cover (beyond the tolerance). */
 export function overlapping(block: Block, occupied: Occupied[], exceptId?: string): Occupied[] {
   const a = block.start.getTime();
@@ -178,11 +188,15 @@ export const partsLabel = (parts: Block[]) => parts.map((p) => `${hhmm(p.start)}
 
 /**
  * The pieces as `worklogs.create` takes them: whole seconds adding up to
- * `seconds` exactly (the last one takes the rounding).
+ * `seconds` exactly (the last one takes the rounding, the longest one when
+ * that would leave it under a minute, a worklog's least).
  */
 export function partsInput(parts: Block[], seconds: number): { started: string; seconds: number }[] {
   const out = parts.map((p) => ({ started: p.start.toISOString(), seconds: Math.round(p.seconds) }));
-  out[out.length - 1].seconds += seconds - out.reduce((a, p) => a + p.seconds, 0);
+  const rounding = seconds - out.reduce((a, p) => a + p.seconds, 0);
+  const last = out[out.length - 1];
+  const takes = last.seconds + rounding >= 60 ? last : out.reduce((a, p) => (p.seconds > a.seconds ? p : a), last);
+  takes.seconds += rounding;
   return out;
 }
 

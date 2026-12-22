@@ -671,6 +671,32 @@ describe("an agent's timer starts and stops only once the user approves it on it
       expect((await cid.caller.timers.list()).filter((t) => t.state === "running").map((t) => t.issueKey)).toEqual(["PRJ-44"]);
     });
 
+    it("holes cut in the other: one before the start stays, one across it ends there, one after it takes nothing", async () => {
+      const cut = async (...holes: [number, number][]) =>
+        cid.caller.timers.setCuts({
+          issueKey: "PRJ-43",
+          epoch: (await timer("PRJ-43"))?.epoch ?? 0,
+          cuts: holes.map(([from, to]) => ({ from: new Date(from).toISOString(), to: new Date(to).toISOString() })),
+        });
+      await runsSince("PRJ-43", at(9, 0));
+      await cut([at(10, 0), at(10, 30)], [at(11, 10), at(11, 25)], [at(11, 30), at(11, 45)]);
+      await answered((await asksFrom(at(11, 18))).id, at(11, 18));
+      const left = await timer("PRJ-43");
+      expect(left).toMatchObject({ state: "paused", elapsedSeconds: 100 * 60 });
+      expect(left?.cuts.map((c) => [c.from.getTime(), c.to.getTime()])).toEqual([[at(10, 0), at(10, 30)], [at(11, 10), at(11, 18)]]);
+      expect(await toLog("PRJ-43")).toMatchObject({ seconds: 100 * 60 });
+    });
+
+    it("refused where the holes would leave the other nothing: it stays, with its holes", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await cid.caller.timers.setCuts({ issueKey: "PRJ-43", epoch: (await timer("PRJ-43"))?.epoch ?? 0, cuts: [{ from: new Date(at(9, 0)).toISOString(), to: new Date(at(11, 0)).toISOString() }] });
+      const d = await asksFrom(at(10, 30));
+      const before = await written();
+      await expect(answered(d.id, at(10, 30))).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringMatching(/PRJ-43/) });
+      expect(await written()).toEqual(before);
+      expect((await timer("PRJ-43"))?.cuts).toHaveLength(1);
+    });
+
     it("Parallel starts now, whatever was proposed, and the other runs on", async () => {
       await runsSince("PRJ-43", at(9, 0));
       const s = await answered((await asksFrom(at(11, 18))).id, at(11, 18), "alongside");

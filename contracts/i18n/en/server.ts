@@ -584,6 +584,13 @@ export const server = {
     held: "The timer of {key} runs on {device}: take it over to act here.",
     anotherDevice: "another device",
     moved: "The timer of {key} changed on another device: here is how it is now.",
+    cut: {
+      minute: "A hole is cut on whole minutes, one minute at least.",
+      future: "A hole can't end after now.",
+      outside: "The timer wasn't running then: cut the hole inside its time.",
+      whole: "Nothing would be left to log: leave at least a minute, or discard the timer.",
+      tooMany: "Too many holes in one timer: a log makes 20 pieces at most.",
+    },
   },
   worklogs: {
     noTimeHere: "This tracker keeps no time of its own.",

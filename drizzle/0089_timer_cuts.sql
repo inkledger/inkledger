@@ -1,0 +1,1 @@
+ALTER TABLE "timers" ADD COLUMN "cuts" text DEFAULT '[]' NOT NULL;

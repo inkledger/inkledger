@@ -3,9 +3,10 @@
 // splits (contracts/timerSplit.ts). Written inside the timer lock's
 // transaction by the timer actions; a run is kept while it shares time with a
 // run not logged yet, then pruned.
-import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { timerRuns, timerShares } from "@db/schema";
+import { and, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { timerRuns, timers as timerRows, timerShares } from "@db/schema";
 import { cededOf, timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
+import { intervalsOf, parseCuts, without, type Interval } from "@contracts/timerCuts";
 import type { getDb, Tx } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
@@ -123,6 +124,37 @@ export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
   c.added = c.added.filter((id) => !left.some((r) => r.id === id));
 }
 
+/** When the timer ran, not logged yet (an open run up to `now`), its holes not taken out. */
+export async function ranOf(db: Db | Tx, t: TimerRef, now: Date): Promise<Interval[]> {
+  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged)).orderBy(timerRuns.startedAt);
+  return runs.map((r) => ({ start: r.startedAt.getTime(), end: (r.endedAt ?? now).getTime() })).filter((r) => r.end > r.start);
+}
+
+/**
+ * The timer's holes settled by its log: their time out of its runs not
+ * logged yet for good, so what the log marks is only what it logs. What went,
+ * to give back with `uncedeRuns`.
+ */
+export async function punchRuns(db: Db | Tx, t: TimerRef, holes: readonly Interval[]): Promise<Interval[]> {
+  const gone: Interval[] = [];
+  for (const h of holes) {
+    const from = new Date(h.start);
+    const to = new Date(h.end);
+    const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, to), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from))));
+    for (const r of runs) {
+      const before = r.startedAt.getTime() < h.start;
+      const after = r.endedAt === null || r.endedAt.getTime() > h.end;
+      gone.push({ start: Math.max(r.startedAt.getTime(), h.start), end: r.endedAt ? Math.min(r.endedAt.getTime(), h.end) : h.end });
+      if (before) {
+        await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
+        if (after) await db.insert(timerRuns).values({ ...t, startedAt: to, endedAt: r.endedAt });
+      } else if (after) await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+      else await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+    }
+  }
+  return gone;
+}
+
 /** What the other timers gave up to an interval picked: seconds and the pieces of their runs, by timer. */
 export type Ceded = Record<string, { ref: TimerRef; seconds: number; pieces: { start: number; end: number }[] }>;
 
@@ -214,13 +246,17 @@ type RunRow = typeof timerRuns.$inferSelect;
 type ShareRow = typeof timerShares.$inferSelect;
 type SplitRead = { runs: SplitRun[]; shares: SplitShare[] };
 
-const splitRows = (runs: RunRow[], shares: ShareRow[], now: Date): SplitRead => ({
-  runs: runs.map((r) => ({
-    timer: timerId(r.connectionId, r.issueKey),
-    start: r.startedAt.getTime(),
-    end: Math.max(r.startedAt.getTime(), (r.endedAt ?? now).getTime()),
-    logged: r.loggedAt !== null,
-  })),
+/** The holes cut in each of the user's timers, by timer: time it did not run, for its own log and for the ones beside it. */
+type Holes = Map<string, Interval[]>;
+
+const splitRows = (runs: RunRow[], shares: ShareRow[], now: Date, holes: Holes): SplitRead => ({
+  runs: runs.flatMap((r) => {
+    const timer = timerId(r.connectionId, r.issueKey);
+    const run = { timer, start: r.startedAt.getTime(), end: Math.max(r.startedAt.getTime(), (r.endedAt ?? now).getTime()), logged: r.loggedAt !== null };
+    // A run logged has its holes out of it already (punchRuns).
+    const cut = run.logged ? undefined : holes.get(timer);
+    return cut ? without([run], cut).map((x) => ({ ...run, start: x.start, end: x.end })) : [run];
+  }),
   shares: shares.map((s) => ({ timer: timerId(s.connectionId, s.issueKey), start: s.startedAt.getTime(), end: s.endedAt.getTime(), bp: s.shareBp })),
 });
 
@@ -249,7 +285,8 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
   if (windows.size === 0) return out;
   const from = Math.min(...[...windows.values()].map((w) => w.from));
   const to = Math.max(...[...windows.values()].map((w) => w.to));
-  const [runs, shares] = await Promise.all([
+  const [cut, runs, shares] = await Promise.all([
+    db.select({ connectionId: timerRows.connectionId, issueKey: timerRows.issueKey, cuts: timerRows.cuts }).from(timerRows).where(and(eq(timerRows.userId, userId), ne(timerRows.cuts, "[]"))),
     db
       .select()
       .from(timerRuns)
@@ -259,6 +296,7 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
       .from(timerShares)
       .where(and(eq(timerShares.userId, userId), lt(timerShares.startedAt, new Date(to)), gt(timerShares.endedAt, new Date(from)))),
   ]);
+  const holes: Holes = new Map(cut.map((r) => [keyOf(r), intervalsOf(parseCuts(r.cuts))]));
   for (const [key, w] of windows) {
     out.set(
       key,
@@ -266,6 +304,7 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
         runs.filter((r) => r.startedAt.getTime() < w.to && (r.endedAt === null || r.endedAt.getTime() > w.from)),
         shares.filter((x) => x.startedAt.getTime() < w.to && x.endedAt.getTime() > w.from),
         now,
+        holes,
       ),
     );
   }

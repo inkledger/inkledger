@@ -410,7 +410,18 @@ type TimerNow = {
   runningSince: Date | null;
   trackedFrom: Date;
   pausedAt: Date | null;
+  /** With holes cut in it: where its time is, on whole minutes */
+  pieces?: readonly { start: Date; seconds: number }[] | null;
 };
+
+/** What a running timer has to log up to `at`, its holes left out. */
+const toLogAt = (x: TimerNow, at: Date): number =>
+  x.pieces
+    ? x.pieces.reduce((sum, p) => {
+        const until = Math.min(at.getTime(), p.start.getTime() + p.seconds * 1000);
+        return sum + Math.max(0, until - p.start.getTime()) / 1000;
+      }, 0)
+    : Math.floor((at.getTime() - x.trackedFrom.getTime()) / 1000);
 /** Why a Switch can't start at a moment: before a timer last started or stopped, a timer left with no time, or not yet come. */
 export type SwitchProblem =
   | { why: "before"; since: Date }
@@ -435,7 +446,9 @@ function switchProblemAt(
   );
   if (at.getTime() < since) return { why: "before", since: new Date(since) };
   if (at.getTime() > now.getTime()) return { why: "future" };
-  const emptied = others.find(x => leftWithNothing(x, at, now));
+  const emptied = others.find(x =>
+    leftWithNothing(toLogAt(x, now), at, toLogAt(x, at))
+  );
   return emptied ? { why: "empties", key: emptied.issueKey } : null;
 }
 

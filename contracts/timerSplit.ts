@@ -1,5 +1,6 @@
 import { issueIdentity } from "./links";
 import { roundToMinute } from "./time";
+import { MAX_PIECES } from "./timerCuts";
 
 /**
  * Timers run side by side: the time two (or more) of them ran together is
@@ -132,8 +133,6 @@ export type Split = {
   pieces: { start: number; seconds: number }[] | null;
 };
 
-const MAX_PIECES = 5;
-
 /**
  * The target's log with the shares `bpByGroup` gives (a group not given: its
  * default). `trackedSeconds`: the timer's own count, whose part no run shows
@@ -172,6 +171,22 @@ export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, 
   };
 }
 
+/** No piece under a minute (a worklog's least): a sliver goes on the piece before it, else on the next one, which starts that much earlier. */
+function foldSlivers(pieces: { start: number; seconds: number }[]): { start: number; seconds: number }[] {
+  const out: { start: number; seconds: number }[] = [];
+  let early = 0;
+  for (const p of pieces) {
+    const last = out.at(-1);
+    if (p.seconds >= 60) {
+      out.push({ start: p.start - early * 1000, seconds: p.seconds + early });
+      early = 0;
+    } else if (last) last.seconds += p.seconds;
+    else early += p.seconds;
+  }
+  // Slivers only: one piece where they begin.
+  return out.length === 0 && early > 0 ? [{ start: pieces[0].start, seconds: early }] : out;
+}
+
 /** The target's alone time and, in each stretch, its slice after the slices of the timers that started before it. */
 function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>): Split["pieces"] {
   const parts: { start: number; end: number }[] = s.alone.map((x) => ({ ...x }));
@@ -197,6 +212,6 @@ function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>):
     if (last && p.start - last.end < 60_000) last.end = Math.max(last.end, p.end);
     else merged.push({ ...p });
   }
-  const pieces = merged.map((p) => ({ start: Math.round(p.start), seconds: Math.round(sec(p.end - p.start)) })).filter((p) => p.seconds > 0);
+  const pieces = foldSlivers(merged.map((p) => ({ start: Math.round(p.start), seconds: Math.round(sec(p.end - p.start)) })).filter((p) => p.seconds > 0));
   return pieces.length === 0 || pieces.length > MAX_PIECES ? null : pieces;
 }

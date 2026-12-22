@@ -9,6 +9,7 @@ import { z } from "zod";
 import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentActivity, agentActivityApps, agentTracking, timerRuns, timers } from "@db/schema";
 import { ACTIVITY_LIMITS, AGENT_BUCKETS, clipTo, uncovered, unionSeconds, type AgentBucket, type AgentSpan, type BucketSeconds } from "@contracts/agentActivity";
+import { intervalsOf, parseCuts, without } from "@contracts/timerCuts";
 import { getDb, type Tx } from "../queries/connection";
 import { publish } from "../lib/userEvents";
 import { getSettings } from "../routers/settings";
@@ -199,7 +200,7 @@ export async function trimActivity(tx: Tx, ref: { userId: number; connectionId: 
 export type LiveSplit = { buckets: BucketSeconds; noSession: number };
 
 /** The live split of each of the user's timers that has stretches (by "connectionId|issueKey"). */
-export async function liveSplits(userId: number, timersOf: readonly { connectionId: number; issueKey: string }[], now = new Date()): Promise<Map<string, LiveSplit>> {
+export async function liveSplits(userId: number, timersOf: readonly { connectionId: number; issueKey: string; cuts?: string }[], now = new Date()): Promise<Map<string, LiveSplit>> {
   const out = new Map<string, LiveSplit>();
   if (timersOf.length === 0) return out;
   const db = getDb();
@@ -226,7 +227,9 @@ export async function liveSplits(userId: number, timersOf: readonly { connection
   if (acts.length === 0) return out;
   for (const t of timersOf) {
     const id = `${t.connectionId}|${t.issueKey}`;
-    const windows = runs.filter((r) => r.connectionId === t.connectionId && r.issueKey === t.issueKey).map((r) => ({ from: r.startedAt.getTime(), to: (r.endedAt ?? now).getTime() }));
+    const ranThen = runs.filter((r) => r.connectionId === t.connectionId && r.issueKey === t.issueKey).map((r) => ({ start: r.startedAt.getTime(), end: (r.endedAt ?? now).getTime() }));
+    // A hole cut in the timer is no time of it: neither mine nor Claude's.
+    const windows = without(ranThen, intervalsOf(parseCuts(t.cuts))).map((r) => ({ from: r.start, to: r.end }));
     const mine = acts.filter((a) => a.connectionId === t.connectionId && a.issueKey === t.issueKey);
     if (windows.length === 0 || mine.length === 0) continue;
     const spans: AgentSpan[] = mine.flatMap((a) => clipTo(a.startedAt.getTime(), a.endedAt.getTime(), windows).map((p) => ({ ...p, bucket: a.bucket as AgentBucket })));

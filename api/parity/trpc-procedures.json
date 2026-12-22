@@ -1928,6 +1928,10 @@
     "type": "mutation"
   },
   {
+    "path": "timers.setCuts",
+    "type": "mutation"
+  },
+  {
     "path": "timers.setNote",
     "type": "mutation"
   },

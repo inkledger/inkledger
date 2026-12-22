@@ -107,8 +107,11 @@ describe("splitOf", () => {
   });
 
   it("too many pieces: placed the usual way", () => {
-    const runs = [run(A, at(8), at(18)), ...[9, 11, 13, 15, 17].map((h) => run(B, at(h), at(h, 30)))];
-    expect(splitOf(A, stretchesOf(A, runs, []), { [B]: 0 }, 10 * 3600).pieces).toBeNull();
+    // 21 pieces of A: B runs ten minutes every half hour, none of it A's.
+    const beside = (n: number) => [run(A, at(8), at(8, 30 * n + 20)), ...Array.from({ length: n }, (_, i) => run(B, at(8, 20 + 30 * i), at(8, 30 + 30 * i)))];
+    const piecesOf = (n: number) => splitOf(A, stretchesOf(A, beside(n), []), { [B]: 0 }, (30 * n + 20) * 60).pieces;
+    expect(piecesOf(19)).toHaveLength(20);
+    expect(piecesOf(20)).toBeNull();
   });
 
   it("rounds what to log to the minute, as a stop does", () => {

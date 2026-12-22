@@ -612,6 +612,13 @@ export const server: Shape<typeof en> = {
     held: "Il timer di {key} è in corso su {device}: prendine il controllo per agire da qui.",
     anotherDevice: "un altro dispositivo",
     moved: "Il timer di {key} è cambiato su un altro dispositivo: ecco com'è ora.",
+    cut: {
+      minute: "Una pausa si taglia a minuti interi, almeno uno.",
+      future: "Una pausa non può finire dopo adesso.",
+      outside: "In quel momento il timer non era in corso: taglia una pausa dentro il suo tempo.",
+      whole: "Non resterebbe niente da registrare: lascia almeno un minuto, oppure scarta il timer.",
+      tooMany: "Troppe pause in un timer solo: una registrazione fa al massimo 20 pezzi.",
+    },
   },
   worklogs: {
     noTimeHere: "Questo tracker non tiene tempo suo.",

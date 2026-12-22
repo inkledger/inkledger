@@ -49,6 +49,11 @@ describe("switchStart: where a Switch starts, with timers running", () => {
     // One resumed keeps what it counted before: never emptied.
     expect(start([runs("PRJ-1", at(11, 18), 600)], at(11, 18, 10))).toMatchObject({ clock: "11:18", problem: null });
   });
+  it("leaves the holes cut in a timer out of what a Switch leaves it", () => {
+    const cut = { ...runs("PRJ-1", at(9, 0)), pieces: [{ start: at(11, 0), seconds: 3600 }] };
+    expect(start([cut], at(10, 30))).toMatchObject({ clock: "", problem: { why: "empties", key: "PRJ-1" } });
+    expect(start([cut], at(11, 18))).toMatchObject({ clock: "11:18", problem: null });
+  });
   it("refuses a clock typed too early or not yet come; in the minute a timer started, it is that start", () => {
     expect(start(one, null, "08:59")).toMatchObject({ clock: "08:59", at: null, problem: { why: "before" } });
     expect(start(one, null, "12:01")).toMatchObject({ clock: "12:01", at: null, problem: { why: "future" } });

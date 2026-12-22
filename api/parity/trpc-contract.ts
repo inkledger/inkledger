@@ -487,6 +487,7 @@ export interface FrozenIn {
   "timers.list": void;
   "timers.move": { connectionId?: number | undefined; epoch?: number | undefined; force?: false | true | undefined; issueKey: string; opId?: string | undefined; toConnectionId?: number | undefined; toIssueKey: string };
   "timers.pause": { connectionId?: number | undefined; epoch?: number | undefined; force?: false | true | undefined; issueKey: string; opId?: string | undefined };
+  "timers.setCuts": { connectionId?: number | undefined; cuts: { from: string; to: string }[]; epoch: number; issueKey: string; opId?: string | undefined };
   "timers.setNote": { connectionId?: number | undefined; issueKey: string; note: string };
   "timers.split": { connectionId?: number | undefined; issueKey: string; until?: string | undefined };
   "timers.start": { connectionId?: number | undefined; device?: string | undefined; epoch?: number | undefined; force?: false | true | undefined; from?: string | undefined; issueKey: string; mode?: "alongside" | "switch" | undefined; opId?: string | undefined };
@@ -1050,11 +1051,12 @@ export interface FrozenOut {
   "teams.setMember": { ok: boolean };
   "timers.discard": { epoch: number; ok: boolean };
   "timers.heartbeat": { epoch: number; owned: boolean };
-  "timers.list": { agentSplit: null | { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; noSession: number }; byAgent: null | { label: string; live: boolean }; connectionId: number; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
+  "timers.list": { agentSplit: null | { buckets: { elsewhere: number; following: number; idle: number; testing: number; unknown: number; waiting: number; you: number }; noSession: number }; byAgent: null | { label: string; live: boolean }; connectionId: number; cuts: { from: Date; to: Date }[]; defaultSeconds: number; elapsedSeconds: number; epoch: number; heldElsewhere: boolean; issueKey: string; leaseUntil: Date | null; note: string; orphaned: boolean; overlapSeconds: number; ownedHere: boolean; ownerLabel: string; pausedAt: Date | null; pieces: null | { seconds: number; start: Date }[]; ranFrom: Date; runningSince: Date | null; serverNow: Date; state: string; trackedFrom: Date; unbroken: boolean }[];
   "timers.move": { epoch: number; merged: boolean; note: string; ok: boolean; running: boolean; seconds: number; toLog: number; total: number };
   "timers.pause": { epoch: number; ok: boolean };
+  "timers.setCuts": { cuts: { from: Date; to: Date }[]; elapsedSeconds: number; epoch: number; ok: boolean };
   "timers.setNote": { epoch: number; ok: boolean };
-  "timers.split": { runs: { end: number; logged: boolean; start: number; timer: string }[]; shares: { bp: number; end: number; start: number; timer: string }[]; target: string; trackedSeconds: number; until: Date };
+  "timers.split": { cuts: { from: Date; to: Date }[]; epoch: null; runs: { end: number; logged: boolean; start: number; timer: string }[]; shares: { bp: number; end: number; start: number; timer: string }[]; target: string; trackedSeconds: number; until: Date } | { cuts: { from: Date; to: Date }[]; epoch: number; runs: { end: number; logged: boolean; start: number; timer: string }[]; shares: { bp: number; end: number; start: number; timer: string }[]; target: string; trackedSeconds: number; until: Date };
   "timers.start": { epoch: number; ok: boolean; switchedFrom: null | { connectionId: number; issueKey: string; note: string; seconds: number; stoppedAt: Date }; switchedFromAll: { connectionId: number; issueKey: string; note: string; seconds: number; stoppedAt: Date }[]; tookOver: boolean };
   "timers.stop": { decision: null | { id: string; revision: number }; epoch: number; found: true; note: string; seconds: number; stoppedAt: Date } | { decision?: undefined; epoch: number; found: false; note: string; seconds: number; stoppedAt: null };
   "timers.trim": { elapsedSeconds: number; epoch: number; found: false } | { elapsedSeconds: number; epoch: number; found: true };

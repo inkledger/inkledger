@@ -2,7 +2,7 @@
 // worklogs day by day with the issue each went to, and per day the hours expected (work schedule,
 // day overrides, vacation), what is logged, the timers' time not logged yet, and the gaps: working
 // time no worklog or timer covers yet, as the Dashboard's day draws them (contracts/workSchedule.ts
-// missingSpans, contracts/placement.ts timerBlock). Read only. Days and clock times are the
+// missingSpans, contracts/placement.ts timerBlocks: one per piece of a timer with holes cut in it). Read only. Days and clock times are the
 // server's local ones, as Reports and the team report count them.
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
@@ -12,7 +12,7 @@ import { and, eq, gte, inArray, lt } from "drizzle-orm";
 import { decisions, issues, worklogs, type User } from "@db/schema";
 import { MAX_WORKLOG_SECONDS, addDays, dayKey, hhmm, onMinute, parseDayKey, parseDurationToSeconds, roundToMinute, startOfDay } from "@contracts/time";
 import { effectiveTargetSeconds, expectedSeconds, missingSpans, scheduleFor, weekdayIndex } from "@contracts/workSchedule";
-import { occupiedId, overlapping, timerBlock, type Block } from "@contracts/placement";
+import { occupiedId, overlapping, timerBlocks, type Block } from "@contracts/placement";
 import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { dayOverridesOf, scheduleVersionsOf, vacationsOf } from "../queries/teamTime";
@@ -68,8 +68,10 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
   const planned = away.get(userId) ?? [];
   // A timer just started took no time yet: listed all the same (on today), as running.
   const blocks = timers.flatMap((x) => {
-    const b = timerBlock(x) ?? (x.state === "running" ? { start: now, seconds: 0 } : null);
-    return b ? [{ x, b }] : [];
+    const took = timerBlocks(x);
+    const all = took.length === 0 && x.state === "running" ? [{ start: now, seconds: 0 }] : took;
+    // Only its last piece is the one running.
+    return all.map((b, i) => ({ x, b, open: x.state === "running" && i === all.length - 1 }));
   });
   const today = dayKey(now);
   const days = [];
@@ -82,10 +84,10 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
     // A timer across midnight counts on each day only for its part of that day.
     const running = blocks
       .filter(({ b }) => b.start < next && (b.seconds > 0 ? endOf(b) > d : key === today))
-      .map(({ x, b }) => {
+      .map(({ x, b, open }) => {
         const start = Math.max(b.start.getTime(), d.getTime());
         const stop = Math.min(endOf(b).getTime(), next.getTime());
-        return { x, b: { start: new Date(start), seconds: Math.max(0, (stop - start) / 1000) } };
+        return { x, open, b: { start: new Date(start), seconds: Math.max(0, (stop - start) / 1000) } };
       });
     const occupied = [...mine.map((w) => ({ start: new Date(w.started), seconds: w.timeSpentSeconds })), ...running.map(({ b }) => b)];
     const gaps = key <= today ? missingSpans(d, schedule, occupied, now, planned) : [];
@@ -115,13 +117,13 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
           sync: w.sink.state ?? "local",
         };
       }),
-      timers: running.filter(({ x }) => wanted(x)).map(({ x, b }) => ({
+      timers: running.filter(({ x }) => wanted(x)).map(({ x, b, open }) => ({
         issueKey: x.issueKey,
         connectionId: x.connectionId,
         summary: summaryOf(x.issueKey, x.connectionId),
         state: x.state,
         start: hhmm(b.start),
-        end: x.state === "running" ? null : hhmm(endOf(b)),
+        end: open ? null : hhmm(endOf(b)),
         seconds: b.seconds,
         byAgent: x.byAgent !== null,
       })),

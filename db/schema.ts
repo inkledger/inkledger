@@ -886,6 +886,8 @@ export const timers = pgTable(
     startedAt: ms("started_at").notNull(),
     /** Seconds accumulated across previous run/pause segments */
     accumulatedSeconds: integer("accumulated_seconds").notNull().default(0),
+    /** Holes cut in it before its log (contracts/timerCuts.ts, JSON): time it counted and will not log, until then given back when removed */
+    cuts: text("cuts").notNull().default("[]"),
     /** When it was last paused / stopped: its worklog ends there */
     pausedAt: ms("paused_at"),
     /** What the user is doing; becomes the worklog comment */

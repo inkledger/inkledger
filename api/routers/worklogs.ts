@@ -35,6 +35,7 @@ import { TRASH_DAYS, withDeleteReason } from "../queries/trash";
 import { buriedOn, syncWorklogs } from "../worklogSync";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { t } from "@contracts/i18n";
+import { MAX_PIECES } from "@contracts/timerCuts";
 import { isPendingId, PENDING_PREFIX } from "@contracts/types";
 import { contextFor, issueConnection } from "../providers/connections";
 import { trackerAdapter } from "../providers/registry";
@@ -498,14 +499,14 @@ export const worklogsRouter = createRouter({
           /** With fromTimer: the timer's epoch the page saw. Changed since (another device logged it), the log is refused. */
           timerEpoch: z.number().int().nonnegative().optional(),
           /**
-           * The same time split around the day's breaks (contracts/placement.ts):
-           * one worklog per part, in order, adding up to `seconds`. The timer's
+           * The same time split around the day's breaks (contracts/placement.ts)
+           * or the holes cut in its timer (contracts/timerCuts.ts): one worklog per part, in order, adding up to `seconds`. The timer's
            * time is taken once for all of them.
            */
           parts: z
             .array(z.object({ started: z.iso.datetime({ offset: true }), seconds: z.number().int().min(60).max(MAX_WORKLOG_SECONDS) }))
             .min(2)
-            .max(5)
+            .max(MAX_PIECES)
             .optional(),
           /**
            * A timer that ran beside others (contracts/timerSplit.ts): the time it
@@ -563,7 +564,7 @@ export const worklogsRouter = createRouter({
             }
           : undefined;
         const claim = input.fromTimer
-          ? await claimTimerSeconds(ctx.user.id, input.issueKey, seconds, input.connectionId, new Date(), { split, keepRest: input.keepRest, epoch: input.timerEpoch })
+          ? await claimTimerSeconds(ctx.user.id, input.issueKey, seconds, input.connectionId, new Date(), { split, keepRest: input.keepRest, epoch: input.timerEpoch, parts })
           : null;
         if (input.fromTimer && !claim) {
           throw new TRPCError({ code: "CONFLICT", message: t("server.worklogs.timerLogged", { key: input.issueKey }) });
@@ -573,7 +574,7 @@ export const worklogsRouter = createRouter({
         let left = seconds;
         for (const p of parts) {
           const one = await createWorklog(ctx.user, input, p.seconds, p.started).catch(async (e: unknown) => {
-            await claim?.undo(left);
+            await claim?.undo(left, p.started);
             throw e;
           });
           left -= p.seconds;
