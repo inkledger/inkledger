@@ -83,6 +83,7 @@ Run `pnpm docker:update --rehearse-rollback` on a staging copy before relying on
 
 With `deploy/cluster.yml` ([self-hosting: Behind nginx](../self-hosting.md#behind-nginx-cluster)) the script finds containers by compose service (`docker compose ps -q <service>`: the web services have replicas, nothing has a fixed name) and waits on each container's own health check (`WEB_REPLICAS` of them for a colour). Logs: `docker compose -p inkledger -f deploy/cluster.yml logs <service>`.
 
+- **A server made by `scripts/prod-init.mjs`** keeps its settings in `deploy/.env`: load them in the shell first (`set -a; . deploy/.env; set +a`), as the script reads `INKLEDGER_ENV_FILE` and `INKLEDGER_BACKUP_DIR` from there only.
 - **0.3.1 or later only.** The script refuses an image without the `io.inkledger.roles` label (older versions run every job in each replica).
 - **One run at a time.** A lock file in `INKLEDGER_BACKUP_DIR` (`.docker-update.lock`, with the run's pid) keeps a manual `--canary` or `--restore` from crossing a deploy. A lock left by a run that died is reported with its path: remove it once no run is going on.
 - **One checkout.** nginx reads its configuration from the `deploy/nginx` folder of the checkout compose ran from. Run the script (and any `docker compose` on the stack) from the deploy runner's checkout: each run brings nginx in line with its compose file (recreated when that changed, another checkout's path included) and reloads it.
