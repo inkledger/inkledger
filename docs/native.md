@@ -276,6 +276,12 @@ user's issues on that server and, when the user allows it, write their plans and
   writes are (the card lets them change start, duration and comment, and flags overlaps), then logged
   by the app's own Log time; the tool waits for the answer as add_comment does, `write_status` reads it
   later. Times as `YYYY-MM-DDTHH:MM` in the server's time zone, or ISO with an offset.
+- Time correction tools (scope `timer:write` too): `edit_worklog` (`id` from `list_worklogs`, then only what
+  changes: `start`, `end` or `duration`, `comment`) → `POST worklogs/edit`, and `delete_worklog` (`id`) →
+  `POST worklogs/delete`. Each is held for approval on a card that shows the worklog as it is now; approved, it
+  is changed or deleted on its tracker by the app's own procedures (a deleted one stays in the trash for 30
+  days). The result's `sync` says whether the tracker has it (`synced`), will get it (`pending`) or never sees
+  it (`local`). A server without these routes answers "update the inkledger server".
 - `inkledger work` is the same calls from a shell or a hook, with the same linked server
   (`--account` as the tools' `account`) and Keychain key:
   - `inkledger work save-plan --key K --file F [--connection N] [--pending] [--source-id S]

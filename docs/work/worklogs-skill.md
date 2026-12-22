@@ -17,3 +17,15 @@ the duration and the comment: report `done`, `rejected` or `pending` (then read 
 `write_status`, never ask twice). For work still going on, use `start_tracking` instead. If a tool
 says the link lacks a permission, relay its words: the user fixes it in Settings › Agent access › Link
 again.
+
+## Correcting logged time
+
+To correct time already logged, take the worklog's `id` from `list_worklogs` and call `edit_worklog` with only
+what changes (`end` alone shortens it), or `delete_worklog`. Only when the user asked for it, one worklog per
+call; both wait for their approval in the app. `done` with `sync: pending` means the tracker gets it later.
+
+- Time logged on one issue that belongs to several: shorten that worklog first, wait for `done` and
+  `sync: synced`, then `log_work` the rest, one card at a time. Never the other way round: it would count twice.
+- The user moves to another issue: ask for its timer at once, not at the end.
+- Before a Switch from a timer that covered more than one issue, tell the user at what time to end it in Log
+  time, then `log_work` the rest on the other issues.

@@ -4,6 +4,12 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+### Added
+- Coding agents: an agent can ask to correct time you already logged (its start, end, duration or comment) or
+  to delete it. A card shows the entry as it is now and what it becomes, and nothing changes until you approve;
+  a deleted entry stays in the trash for 30 days. Agents already allowed to track your time can ask this without
+  linking again. Needs the updated server, app and plugin.
+
 ### Changed
 - macOS: the app now comes as two downloads, one for Apple silicon Macs and one for Intel Macs, instead of
   one app for both. Each Mac updates itself to its own build; where the app offers the installer and can't
