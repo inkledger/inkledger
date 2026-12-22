@@ -326,6 +326,8 @@ describe("notes tRPC router", () => {
     const first = await me.notes.saveVersion({ id: note.id });
     expect((await me.notes.compactVersions({ id: note.id })).deleted).toBe(0);
     await me.notes.saveVersion({ id: note.id });
+    // Saved a second earlier: two in the same millisecond have no newest.
+    await q("UPDATE markdown_note_versions SET created_at = created_at - 1000 WHERE note_id = ?", note.id);
     const latest = await me.notes.saveVersion({ id: note.id });
     await expect(
       other.notes.compactVersions({ id: note.id })
