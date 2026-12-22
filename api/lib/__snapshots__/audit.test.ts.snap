@@ -154,6 +154,24 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.worklogDelete": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "seconds",
+      "worklogId",
+    ],
+    "redacted": 17,
+  },
+  "agentIssues.worklogEdit": {
+    "kept": [
+      "connectionId",
+      "issueKey",
+      "seconds",
+      "worklogId",
+    ],
+    "redacted": 17,
+  },
   "agentKeys.create": {
     "kept": [
       "label",
