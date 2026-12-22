@@ -109,6 +109,19 @@ describe("SCIM user updates", () => {
     expect(await q("SELECT external_id FROM users WHERE id = ?", Number(id))).toEqual([{ external_id: "oid-eve" }]);
   });
 
+  it("an account signed in under another subject keeps its link when an externalId comes, equal to it or not", async () => {
+    const patch = (id: string, value: string) => sim.send("PATCH", `/Users/${id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+    for (const [name, subject] of [["hal", "sub-hal"], ["ivy", "oid-ivy"]] as const) {
+      const made = await sim.okta.create({ userName: `${name}@example.com` });
+      const id = String(made.body?.id);
+      // Its first sign-in took the pending link over.
+      await q("UPDATE user_identities SET subject = ? WHERE user_id = ? AND provider_id = ?", subject, Number(id), providerId);
+      expect((await patch(id, `oid-${name}`)).status).toBe(200);
+      expect(await q("SELECT subject FROM user_identities WHERE user_id = ? AND provider_id = ?", Number(id), providerId)).toEqual([{ subject }]);
+      expect(await q("SELECT external_id FROM users WHERE id = ?", Number(id))).toEqual([{ external_id: `oid-${name}` }]);
+    }
+  });
+
   it("a full update that also turns off the last owner changes nothing", async () => {
     const made = await sim.okta.create({ userName: "solo@example.com" });
     const id = Number(made.body?.id);

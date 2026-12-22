@@ -3,7 +3,7 @@
 // off); Groups are teams that came from it (teams.external_id). Accounts made here any other
 // way are invisible to SCIM: provisioning can't take over a local account.
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { assertOwnerStays, lockOwners, OwnerLockError, signOutEverywhere } from "../queries/accounts";
@@ -177,13 +177,13 @@ async function assertFreeUserName(userName: string, exceptId?: number) {
   if (holder && holder.id !== exceptId) throw takenName();
 }
 
-/** The externalId is not yet the sign-in subject of any account of this provider (the link is unique per provider). */
-async function assertFreeExternalId(providerId: number, externalId: string | null | undefined) {
+/** The externalId is not yet the sign-in subject of any (other) account of this provider (the link is unique per provider). */
+async function assertFreeExternalId(providerId: number, externalId: string | null | undefined, exceptUser?: number) {
   if (!externalId) return;
   const [link] = await getDb()
     .select({ id: userIdentities.id })
     .from(userIdentities)
-    .where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.subject, externalId)))
+    .where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.subject, externalId), exceptUser === undefined ? undefined : ne(userIdentities.userId, exceptUser)))
     .limit(1);
   if (link) throw new ScimError(409, "externalId already linked", "uniqueness");
 }
@@ -263,7 +263,7 @@ export async function deactivate(u: User): Promise<User> {
 export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
   const relink = f.externalId && f.externalId !== u.externalId ? f.externalId : null;
-  if (relink) await assertFreeExternalId(actor.provider.id, relink);
+  if (relink) await assertFreeExternalId(actor.provider.id, relink, u.id);
   const values: Partial<typeof users.$inferInsert> = {};
   if (f.userName) values.scimUserName = f.userName;
   if (f.displayName) values.displayName = f.displayName;
@@ -282,8 +282,12 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       if (values.scimUserName && u.scimUserName) {
         await tx.update(userIdentities).set({ subject: pendingSubject(values.scimUserName) }).where(and(link, eq(userIdentities.subject, pendingSubject(u.scimUserName))));
       }
-      // Signed in by its externalId: a new one moves the link with it.
-      if (relink) await tx.update(userIdentities).set({ subject: relink }).where(link);
+      // Signed in by its externalId, or not signed in yet: a new one moves the link with it. A link
+      // under another subject (the claim the provider signs in with is not the externalId) stays.
+      if (relink) {
+        const held = [u.externalId, ...[u.scimUserName, values.scimUserName].map((n) => (n ? pendingSubject(n) : null))].filter((s) => s !== null && s !== undefined);
+        if (held.length) await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held)));
+      }
       if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
