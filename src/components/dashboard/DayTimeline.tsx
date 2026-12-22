@@ -16,9 +16,9 @@ import type { EditAxis } from "./useDayHoursEdit";
 import { projectOf, type ProjectColor } from "@/lib/projectColors";
 import { realSeconds } from "@contracts/placement";
 import { bandClip, bandOutline, bandsOf, isWhole } from "./timelineBands";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
-import { issuePath } from "@/lib/issues";
+import { issueId, issuePath } from "@/lib/issues";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { surface } from "@/components/app/surface";
@@ -79,6 +79,8 @@ export function DayTimeline({
   plannedEntries = [],
   onEditPlanned,
   onPending,
+  onLive,
+  openLive,
   readOnly = false,
   hoursEdit,
 }: {
@@ -110,6 +112,10 @@ export function DayTimeline({
   onEditPlanned?: (entry: PlannedEntry) => void;
   /** A stopped timer's block: log it (the same dialog as at its stop). */
   onPending?: (entry: TimelineEntry) => void;
+  /** A running timer's block: its panel, on the control pressed (open its issue, its controls, its holes). */
+  onLive?: (entry: TimelineEntry, el: HTMLElement) => void;
+  /** The running timer (issueId) whose panel is open. */
+  openLive?: string | null;
   /** Someone else's day (team report): its blocks open nothing (their issues aren't the viewer's). */
   readOnly?: boolean;
   /**
@@ -238,6 +244,21 @@ export function DayTimeline({
   const logged = counted.reduce((a, e) => a + e.seconds, 0);
   const clock_ = realSeconds(counted);
   const pendingEntries = sorted.filter(e => e.pending);
+  // One row per running timer, whatever the pieces its holes make: its first start, its time in all.
+  const liveRows = new Map<string, TimelineEntry>();
+  for (const e of sorted.filter(x => x.live)) {
+    const first = liveRows.get(issueId(e));
+    liveRows.set(issueId(e), first ? { ...first, seconds: first.seconds + e.seconds } : e);
+  }
+  const liveControl = (e: TimelineEntry) => ({
+    type: "button" as const,
+    "data-live-timer": issueId(e),
+    "aria-haspopup": "dialog" as const,
+    "aria-expanded": openLive === issueId(e),
+    onClick: (ev: MouseEvent<HTMLElement>) => onLive?.(e, ev.currentTarget),
+    ...flowControlProps("dashboard.timeline.timerOpen"),
+  });
+  const liveLabel = (e: TimelineEntry) => t("views.dashboard.timeline.liveLabel", { key: e.issueKey, time: timeOfDay(e.start), duration: formatDurationLong(Math.round(e.seconds / 60) * 60) });
 
   // The running timer's Pause / Stop, just over the band at its end: never over a shape. Unless that end is in the
   // axis' first stretch (just past midnight): there they open rightwards from its start.
@@ -424,6 +445,26 @@ export function DayTimeline({
             </svg>
           );
           // The running one is see-through stripes: glass, no shadow (it would show through).
+          // A press opens its panel: the issue, its controls, the holes cut in it.
+          if (b.live && onLive && !readOnly)
+            return (
+              <button
+                key={b.id}
+                {...liveControl(b)}
+                title={title}
+                aria-label={liveLabel(b)}
+                {...surface("glass")}
+                className={cn(
+                  "stripes-pending stripes-live group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
+                  b.tone === 1 && "stripes-flip",
+                  b.whole && "min-w-target"
+                )}
+                style={style}
+              >
+                {body}
+                {ring}
+              </button>
+            );
           if (b.live)
             return (
               <div
@@ -615,6 +656,24 @@ export function DayTimeline({
                   {timeOfDay(g.start)}–{timeOfDay(endOf(g))}
                 </span>
                 <span aria-hidden className="font-medium text-primary-strong tabular">{formatDuration(g.seconds)}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {/* The running timers, as rows big enough to tap on a phone: the same panel as their blocks. */}
+      {onLive && !readOnly && liveRows.size > 0 && (
+        <ul className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-1.5 sm:hidden" aria-label={t("views.dashboard.timeline.liveList")}>
+          {[...liveRows].map(([timer, e]) => (
+            <li key={timer} className="min-w-0">
+              <button
+                {...liveControl(e)}
+                {...surface("glass")}
+                className="stripes-pending stripes-live flex min-h-touch w-full min-w-0 items-center justify-between gap-3 rounded-lg [--h:var(--spacing-touch)] pad-optical text-body-sm outline-clear focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span className="sr-only">{liveLabel(e)}</span>
+                <span aria-hidden className="min-w-0 truncate font-medium">{e.issueKey}</span>
+                <span aria-hidden className="shrink-0 tabular">{formatDuration(Math.round(e.seconds / 60) * 60)}</span>
               </button>
             </li>
           ))}

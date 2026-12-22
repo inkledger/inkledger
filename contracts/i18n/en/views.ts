@@ -46,6 +46,8 @@ export const views = {
       toLog: " (stopped, to log)",
       pendingLabel: "{key}, {duration} tracked and not logged yet: log it",
       pendingList: "Stopped timers to log",
+      liveLabel: "{key}, timer running from {time}, {duration}: open or manage it",
+      liveList: "Running timers",
       hours: {
         edit: "Hours of the day",
         editHint: "Change this day's hours only: the break, the start and the end",
