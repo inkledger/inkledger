@@ -11,6 +11,9 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   linking again. Needs the updated server, app and plugin.
 
 ### Changed
+- Coding agents: when an agent asks to start a timer while another one runs, Switch now starts from the time on the
+  card (when the work began, editable) and ends the running timers there, instead of starting now and counting
+  that time on the old issue. A time that can't be used is explained on the card. Parallel still starts now.
 - macOS: the app now comes as two downloads, one for Apple silicon Macs and one for Intel Macs, instead of
   one app for both. Each Mac updates itself to its own build; where the app offers the installer and can't
   tell which Mac it runs on, it shows both, with how to check yours.

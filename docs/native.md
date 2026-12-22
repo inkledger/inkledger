@@ -251,7 +251,8 @@ user's issues on that server and, when the user allows it, write their plans and
   comment; `mode`/`seen_epoch` accepted and ignored) → `POST timers/track` with a fresh `opId` and
   `confirm: true` (an older app is told to update); a new timer is a card the user approves
   (`pending`, waited for as the tracker writes, the session's heartbeat registered at once so a late
-  approval stays live); `stop_tracking` (`stop` true by default, `confirm: true`) → `POST timers/release`,
+  approval stays live; with other timers running, Switch ends them at the card's time and starts there,
+  Parallel starts now); `stop_tracking` (`stop` true by default, `confirm: true`) → `POST timers/release`,
   each stop a card waited for (`stops`);
   `tracking_status` → `GET timers?session=&project=`. `session` is the Claude Code session id the
   plugin's SessionStart hook gives (checked: `^[A-Za-z0-9_-]{8,64}$`); without it the process uses
