@@ -18,6 +18,7 @@ import {
   worklogSpan,
   type AgentWriteAnswer,
   type AgentWriteView,
+  type SwitchProblem,
 } from "./agentWriteAnswer";
 
 /**
@@ -321,7 +322,7 @@ export function AgentWriteForm({
               <Button
                 size={size}
                 onClick={() => a.approveTimer("switch")}
-                disabled={a.busy || !a.timersReady}
+                disabled={a.busy || !a.timersReady || a.timerBadClock}
               >
                 {t("ui.agentWrite.timerSwitch")}
               </Button>
@@ -555,10 +556,28 @@ function WorklogFields({
   );
 }
 
+/** Why a Switch can't start at the clock typed, or at the time the agent proposed (`proposed`: the field is empty, it starts now). */
+function switchProblemText(p: SwitchProblem, proposed: Date | null): string {
+  const from = proposed ? hhmm(proposed) : null;
+  switch (p.why) {
+    case "before":
+      return from
+        ? t("ui.agentWrite.timerSwitchEarly", { from, since: hhmm(p.since) })
+        : t("ui.agentWrite.timerSwitchBefore", { since: hhmm(p.since) });
+    case "empties":
+      return from
+        ? t("ui.agentWrite.timerSwitchProposedEmpties", { from, key: p.key })
+        : t("ui.agentWrite.timerSwitchEmpties", { key: p.key });
+    case "future":
+      return t("ui.agentWrite.timerSwitchFuture");
+  }
+}
+
 /**
  * A coding agent's timer to start or stop: from when it starts (proposed: when the work began, earlier
  * today) or where it ends (when it was asked), editable; for a start, the timers running now, among
- * which the user chooses Switch or Parallel (then it starts now: that time would count twice).
+ * which the user chooses Switch (they end where it starts, at the time in the field) or Parallel (it
+ * starts now: that time would count twice).
  */
 function TimerFields({
   d,
@@ -571,9 +590,18 @@ function TimerFields({
 }) {
   const text = size === "sm" ? "text-body-sm" : "text-body";
   const note = str(d.payload.note);
+  const switching = a.isTimerStart && a.running.length > 0;
+  const hintId = `agent-write-clock-hint-${d.id}`;
+  const hint = !a.isTimerStart
+    ? null
+    : a.switchProblem
+      ? switchProblemText(a.switchProblem, a.timerClock ? null : a.proposed)
+      : !a.timerClock
+        ? t("ui.agentWrite.timerFromNow")
+        : null;
   return (
     <div className="grid gap-2">
-      {a.isTimerStart && a.running.length > 0 ? (
+      {switching && (
         <div className={cn(text, "grid gap-0.5")}>
           <p>
             {t("ui.agentWrite.timerRunning", {
@@ -586,28 +614,38 @@ function TimerFields({
               : t("ui.agentWrite.timerNowOnly")}
           </p>
         </div>
-      ) : (
-        <div className="grid max-w-[12rem] gap-1.5">
-          <Label htmlFor={`agent-write-clock-${d.id}`}>
-            {a.isTimerStart
+      )}
+      <div className="grid gap-1.5">
+        <Label htmlFor={`agent-write-clock-${d.id}`}>
+          {switching
+            ? t("ui.agentWrite.timerSwitchFrom")
+            : a.isTimerStart
               ? t("ui.agentWrite.timerFrom")
               : t("ui.agentWrite.timerEnd")}
-          </Label>
-          <Input
-            id={`agent-write-clock-${d.id}`}
-            type="time"
-            value={a.timerClock}
-            onChange={e => a.setTimerClock(e.target.value)}
-            disabled={a.busy}
-            aria-invalid={a.timerBadClock || undefined}
-          />
-          {a.isTimerStart && !a.timerClock && (
-            <p className="text-body-sm text-muted-foreground">
-              {t("ui.agentWrite.timerFromNow")}
-            </p>
-          )}
-        </div>
-      )}
+        </Label>
+        <Input
+          id={`agent-write-clock-${d.id}`}
+          type="time"
+          className="max-w-[12rem]"
+          value={a.timerClock}
+          onChange={e => a.setTimerClock(e.target.value)}
+          disabled={a.busy}
+          aria-invalid={a.timerBadClock || undefined}
+          aria-describedby={hint ? hintId : undefined}
+        />
+        {hint && (
+          <p
+            id={hintId}
+            role={a.timerBadClock ? "alert" : undefined}
+            className={cn(
+              "text-body-sm [overflow-wrap:anywhere]",
+              a.timerBadClock ? "text-destructive" : "text-muted-foreground"
+            )}
+          >
+            {hint}
+          </p>
+        )}
+      </div>
       {a.isTimerStop && a.own && !a.own.byAgent && (
         <p className="text-body-sm text-muted-foreground">
           {t("ui.agentWrite.timerUsersOwn")}

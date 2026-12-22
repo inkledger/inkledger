@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fieldLines, versionStateOf } from "./agentWriteAnswer";
+import { fieldLines, switchStart, versionStateOf } from "./agentWriteAnswer";
 
 describe("fieldLines: every field a write sets, on its card", () => {
   it("names each field as asked, else by id, with its value", () => {
@@ -25,5 +25,34 @@ describe("versionStateOf: what a version's name is in the issue's project, for i
   });
   it("is null while the versions are read", () => {
     expect(versionStateOf(undefined, "1.0.0")).toBeNull();
+  });
+});
+
+describe("switchStart: where a Switch starts, with timers running", () => {
+  const at = (h: number, m: number, s = 0) => new Date(2026, 5, 15, h, m, s);
+  const now = at(12, 0);
+  const runs = (issueKey: string, since: Date, before = 0) => ({ issueKey, state: "running", runningSince: since, trackedFrom: new Date(since.getTime() - before * 1000), pausedAt: null });
+  const paused = (issueKey: string, pausedAt: Date) => ({ issueKey, state: "paused", runningSince: null, trackedFrom: pausedAt, pausedAt });
+  const one = [runs("PRJ-1", at(9, 0))];
+  const start = (timers: Parameters<typeof switchStart>[0], proposed: Date | null, typed: string | null = null) => switchStart(timers, "PRJ-9", proposed, typed, now);
+
+  it("takes the start proposed, to the second, until a clock is typed", () => {
+    expect(start(one, at(11, 18, 10))).toEqual({ clock: "11:18", at: at(11, 18, 10), problem: null });
+    expect(start(one, at(11, 18, 10), "11:20")).toEqual({ clock: "11:20", at: at(11, 20), problem: null });
+    expect(start(one, at(11, 18, 10), "")).toEqual({ clock: "", at: null, problem: null });
+    expect(start(one, null)).toEqual({ clock: "", at: null, problem: null });
+  });
+  it("is empty, saying why, when the proposal is before a timer last started or stopped, or leaves one nothing", () => {
+    expect(start([...one, runs("PRJ-2", at(11, 0))], at(10, 0))).toEqual({ clock: "", at: null, problem: { why: "before", since: at(11, 0) } });
+    expect(start([...one, paused("PRJ-3", at(11, 30))], at(11, 18))).toMatchObject({ clock: "", problem: { why: "before", since: at(11, 30) } });
+    expect(start([runs("PRJ-1", at(11, 18))], at(11, 18, 10))).toMatchObject({ clock: "", problem: { why: "empties", key: "PRJ-1" } });
+    // One resumed keeps what it counted before: never emptied.
+    expect(start([runs("PRJ-1", at(11, 18), 600)], at(11, 18, 10))).toMatchObject({ clock: "11:18", problem: null });
+  });
+  it("refuses a clock typed too early or not yet come; in the minute a timer started, it is that start", () => {
+    expect(start(one, null, "08:59")).toMatchObject({ clock: "08:59", at: null, problem: { why: "before" } });
+    expect(start(one, null, "12:01")).toMatchObject({ clock: "12:01", at: null, problem: { why: "future" } });
+    expect(start([runs("PRJ-1", at(9, 0, 40), 600)], null, "09:00")).toEqual({ clock: "09:00", at: at(9, 0, 40), problem: null });
+    expect(start([runs("PRJ-1", at(9, 0, 40))], null, "09:00")).toMatchObject({ at: null, problem: { why: "empties" } });
   });
 });

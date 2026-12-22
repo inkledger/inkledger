@@ -7,6 +7,7 @@ import {
   hhmm,
   parseDurationToSeconds,
 } from "@contracts/time";
+import { leftWithNothing, switchEarliest } from "@contracts/timerSwitch";
 import { trpc } from "@/lib/trpc";
 import { useInvalidateWorklogs } from "@/hooks/useInvalidateWorklogs";
 import { t } from "@/i18n";
@@ -182,14 +183,27 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   );
   const seenEpoch = Math.max(0, ...(timersNow ?? []).map(x => x.epoch));
   const askedAt = new Date(d.createdAt);
-  // From when it starts: as proposed when that is earlier today, else now (empty).
+  // From when it starts: as proposed when that is earlier today, else now (empty). With timers running, as
+  // far as a Switch may go back among them, read again as they change until the user types a time.
   const proposed = timerStartProposed(str(p.from));
-  const [timerClock, setTimerClock] = useState(
-    isTimerStart && proposed ? hhmm(proposed) : isTimerStop ? hhmm(askedAt) : ""
-  );
-  const timerAt = isTimer
-    ? clockToday(timerClock, isTimerStop ? askedAt : new Date())
+  const [typedClock, setTimerClock] = useState<string | null>(null);
+  const switching = isTimerStart && running.length > 0;
+  const switchFrom = switching
+    ? switchStart(timersNow ?? [], key, proposed, typedClock)
     : null;
+  const timerClock =
+    switchFrom?.clock ??
+    typedClock ??
+    (isTimerStart && proposed
+      ? hhmm(proposed)
+      : isTimerStop
+        ? hhmm(askedAt)
+        : "");
+  const timerAt = switchFrom
+    ? switchFrom.at
+    : isTimer
+      ? clockToday(timerClock, isTimerStop ? askedAt : new Date())
+      : null;
   // A comment to write: the request itself, or the one after a move (advance_issue); a new issue's description; a worklog's comment.
   const asked = isComment
     ? str(p.text)
@@ -234,8 +248,11 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
       ...(isTimerStart
         ? {
             timer: {
+              // Parallel starts now: the time before is the running timers' already.
               from:
-                running.length === 0 && timerAt ? timerAt.toISOString() : null,
+                timerAt && (!switching || mode === "switch")
+                  ? timerAt.toISOString()
+                  : null,
               seenEpoch,
               ...(mode ? { mode } : {}),
             },
@@ -265,8 +282,12 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     timerClock,
     setTimerClock,
     timerAt,
-    /** The clock typed isn't a time of the day (empty is: now) */
+    /** The clock typed isn't a time of the day, or not one a Switch may start from (empty is: now) */
     timerBadClock: timerClock.trim() !== "" && !timerAt,
+    /** With timers running: why a Switch can't start at the clock typed, or (left empty) at the time proposed */
+    switchProblem: switchFrom?.problem ?? null,
+    /** The start the agent proposed, when it is earlier today */
+    proposed,
     /** The timers running on other issues now: Switch or Parallel is chosen among them */
     running,
     /** The issue's own timer now, if any (a stop shows how long it ran) */
@@ -381,6 +402,70 @@ export function timerStartProposed(
   )
     return null;
   return at;
+}
+
+type TimerNow = {
+  issueKey: string;
+  state: string;
+  runningSince: Date | null;
+  trackedFrom: Date;
+  pausedAt: Date | null;
+};
+/** Why a Switch can't start at a moment: before a timer last started or stopped, a timer left with no time, or not yet come. */
+export type SwitchProblem =
+  | { why: "before"; since: Date }
+  | { why: "empties"; key: string }
+  | { why: "future" };
+
+/** What keeps a Switch to `key` from starting at `at`, as the server checks it (api/routers/timers.ts startTimerIn); null when nothing does. */
+function switchProblemAt(
+  timers: readonly TimerNow[],
+  key: string,
+  at: Date,
+  now: Date
+): SwitchProblem | null {
+  const others = timers.flatMap(x =>
+    x.runningSince && x.issueKey !== key
+      ? [{ ...x, runningSince: x.runningSince }]
+      : []
+  );
+  const since = Math.max(
+    switchEarliest(others),
+    ...timers.flatMap(x => (x.pausedAt ? [x.pausedAt.getTime()] : []))
+  );
+  if (at.getTime() < since) return { why: "before", since: new Date(since) };
+  if (at.getTime() > now.getTime()) return { why: "future" };
+  const emptied = others.find(x => leftWithNothing(x, at, now));
+  return emptied ? { why: "empties", key: emptied.issueKey } : null;
+}
+
+/**
+ * Where a Switch starts, with timers running: the clock as typed, else the start proposed when it can be
+ * (exactly that moment), else empty, from now, with what was wrong with it. `at`: null for now, or when
+ * the clock typed can't be (`problem`). A clock in the minute a timer started is that start: it shows no seconds.
+ */
+export function switchStart(
+  timers: readonly TimerNow[],
+  key: string,
+  proposed: Date | null,
+  typed: string | null,
+  now = new Date()
+): { clock: string; at: Date | null; problem: SwitchProblem | null } {
+  if (!typed) {
+    const problem = proposed && switchProblemAt(timers, key, proposed, now);
+    return typed === null && proposed && !problem
+      ? { clock: hhmm(proposed), at: proposed, problem: null }
+      : { clock: "", at: null, problem };
+  }
+  const clock = clockToday(typed, now);
+  if (!clock) return { clock: typed, at: null, problem: null };
+  const problem = switchProblemAt(timers, key, clock, now);
+  if (problem?.why === "before" && hhmm(problem.since) === typed) {
+    const since = problem.since;
+    const still = switchProblemAt(timers, key, since, now);
+    return { clock: typed, at: still ? null : since, problem: still };
+  }
+  return { clock: typed, at: problem ? null : clock, problem };
 }
 
 /** A clock typed on a card (14:20), on the given day; null when empty or not a time. */
