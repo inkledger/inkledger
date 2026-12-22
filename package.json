@@ -48,6 +48,7 @@
     "native:publish": "node scripts/native-publish.mjs",
     "dist": "node scripts/dist.mjs",
     "docker:update": "node scripts/docker-update.mjs",
+    "prod:init": "node scripts/prod-init.mjs",
     "docker:from-dev": "node scripts/docker-from-dev.mjs",
     "lighthouse": "node scripts/lighthouse.mjs",
     "perf": "node scripts/perf.mjs",

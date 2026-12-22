@@ -126,7 +126,21 @@ INKLEDGER_SERVER_NAME=inkledger.example.com
 INKLEDGER_BIND_IP=192.0.2.10      # what inkledger.example.com resolves to on this host
 ``` The certificate files must exist: a missing one stops the start (no empty folder is made in its place).
 
-**First start**: coming from the single stack (same project, same database and volumes), remove its app first, or two processes would run the background jobs: `docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner` (the script refuses `--cluster` while it runs). Then `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, then `node scripts/docker-update.mjs --cluster` brings the web replicas up, copies the assets and points nginx at them. Updates, the canary and restores: [runbook: upgrade](it/runbook-upgrade.md). Moving an existing server: [runbook: move](it/runbook-move.md).
+**A new server, from nothing**: put the certificate in place, clone the repository at a release (`git checkout vX.Y.Z`), then
+
+```sh
+node scripts/prod-init.mjs --name inkledger.example.com --bind-ip 192.0.2.10   # --dry-run first, to only look
+```
+
+It needs Node 24, git and Docker, no `pnpm install`. It makes three files, readable by you only and ignored by git: `.env.prod` (new `POSTGRES_PASSWORD`, `SESSION_SECRET`, `CREDENTIALS_KEY` and `BACKUP_KEY`, with `PUBLIC_URL` and `ALLOWED_HOSTS`), `deploy/.env` (this host's settings, `INKLEDGER_ENV_FILE` pointing at `.env.prod`) and `.env.canary`; and the backups folder. Then it checks the host (Docker, the certificate and its key, the ports, the time zone files, the containers' access to the backups folder) and either lists what to fix or prints the commands of the first start. It starts nothing. Options: `--http-port`, `--https-port`, `--canary-port`, `--db-port`, `--replicas`, `--cert-dir`, `--backup-dir`.
+
+- Run it again after a fix: a file already there is never rewritten. Where an inkledger stack exists (this one, the single stack, `install.sh`'s) and one of the files is missing, it writes nothing: new secrets would not open that database.
+- **Load `deploy/.env` in every new shell** before `docker compose` or `scripts/docker-update.mjs`, updates included: `set -a; . deploy/.env; set +a`. The script reads `INKLEDGER_ENV_FILE` and `INKLEDGER_BACKUP_DIR` from the shell only.
+- Keep a copy of `.env.prod` somewhere safe, apart from the backups: without `CREDENTIALS_KEY` the stored credentials don't open, without `BACKUP_KEY` the off-site copies don't.
+- On the empty database the first `docker-update.mjs --cluster` says `migrations-compat failed` and takes the full-stop path: expected, there is no schema to read yet.
+- Moving an existing server keeps its secrets: not this script, the [move runbook](it/runbook-move.md).
+
+**First start from the single stack** (same project, same database and volumes): remove its app first, or two processes would run the background jobs: `docker compose -p inkledger -f deploy/staging.yml rm -sf inkledger ai-runner` (the script refuses `--cluster` while it runs). Then `docker compose -p inkledger -f deploy/cluster.yml up -d db inkledger-worker nginx`, then `node scripts/docker-update.mjs --cluster` brings the web replicas up, copies the assets and points nginx at them. Updates, the canary and restores: [runbook: upgrade](it/runbook-upgrade.md). Moving an existing server: [runbook: move](it/runbook-move.md).
 
 **What differs from a single process.** The roles replace one process doing everything (`INKLEDGER_ROLE=all`, the default, as in the single stack). Live events reach every replica through the database; a replica keeps a session's live stream and desk chat because nginx keeps the session on it. The sign-in, single sign-on, SCIM and shared-link limits are counted in the database; the other request limits count per web replica, so at most `WEB_REPLICAS` times the setting. Restoring a backup from Settings is refused outside `INKLEDGER_ROLE=all`: restore with the stack stopped (`docker-update.mjs --cluster --restore`).
 
