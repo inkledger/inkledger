@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 import { AgentWriteForm } from "./AgentWriteForm";
-import { useAgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
+import { useInvalidateWorklogs } from "@/hooks/useInvalidateWorklogs";
+import { isWorklogWrite, useAgentWriteAnswer, type AgentWriteView } from "./agentWriteAnswer";
 import { announceCreated } from "./createdToast";
 import { createdIssueOf } from "./createdIssue";
 
@@ -51,6 +52,16 @@ export function AgentWriteHost() {
     }
     if (fresh.length) void Promise.all([utils.issues.invalidate(), utils.work.invalidate()]);
   }, [list, utils]);
+  // Time logged, changed or deleted by an approval given anywhere: this page's hours are read again.
+  const hoursMoved = useInvalidateWorklogs();
+  const written = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!list) return;
+    const ids = list.filter(d => d.kind === "agent-write" && isWorklogWrite(d.payload.write) && d.state !== "open" && d.state !== "resolving" && d.resolution.choice === "approved").map(d => d.id);
+    const fresh = written.current !== null && ids.some(id => !written.current?.has(id));
+    written.current = new Set(ids);
+    if (fresh) hoursMoved();
+  }, [list, hoursMoved]);
   useEffect(() => {
     if (!list) return;
     const ids = pending.map(d => d.id);

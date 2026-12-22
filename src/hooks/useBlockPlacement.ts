@@ -28,8 +28,9 @@ export function useBlockPlacement(
   /**
    * excludeTimer: a timer's identity (issueId) whose own time is being placed;
    * shared: the timers it ran beside, whose time together it shares (not a collision).
+   * excludeWorklog: the worklog being changed (its id in inkledger), which never collides with itself.
    */
-  opts: { excludeTimer?: string; shared?: readonly string[] } = {}
+  opts: { excludeTimer?: string; shared?: readonly string[]; excludeWorklog?: number } = {}
 ) {
   const today = useToday();
   const from = useMemo(() => startOfDay(day ?? today), [day, today]);
@@ -46,7 +47,7 @@ export function useBlockPlacement(
   const ready = !!logs.data && !schedule.isPending && !schedule.isError && !!timersQuery.data;
 
   const occupied = useMemo<Occupied[]>(() => {
-    const out: Occupied[] = (logs.data ?? []).map(w => ({
+    const out: Occupied[] = (logs.data ?? []).filter(w => w.id !== opts.excludeWorklog).map(w => ({
       start: new Date(w.started),
       seconds: w.timeSpentSeconds,
       id: occupiedId(w),
@@ -63,7 +64,7 @@ export function useBlockPlacement(
       });
     }
     return out;
-  }, [logs.data, timers, opts.excludeTimer, sharedKey]);
+  }, [logs.data, timers, opts.excludeTimer, opts.excludeWorklog, sharedKey]);
 
   /**
    * Place `seconds` (ending at `endAt` for a stopped timer), around the day's

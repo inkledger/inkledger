@@ -1,12 +1,14 @@
 import { useState } from "react";
 import {
   MAX_WORKLOG_SECONDS,
+  formatDate,
   formatDuration,
   formatSeconds,
   hhmm,
   parseDurationToSeconds,
 } from "@contracts/time";
 import { trpc } from "@/lib/trpc";
+import { useInvalidateWorklogs } from "@/hooks/useInvalidateWorklogs";
 import { t } from "@/i18n";
 import { toast } from "sonner";
 import type { inferRouterOutputs } from "@trpc/server";
@@ -30,6 +32,7 @@ export const str = (v: unknown, fallback = ""): string =>
  */
 export function useAgentWriteAnswer(d: AgentWriteView) {
   const utils = trpc.useUtils();
+  const timeChangedHere = useInvalidateWorklogs();
   const done = () => void utils.decisions.list.invalidate();
   // A new issue shows in the lists at once (the catalogue has it: api/routers/issues.ts createIn).
   const listsChanged = () =>
@@ -37,6 +40,8 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const approve = trpc.decisions.approveAgentWrite.useMutation({
     onSettled: done,
     onSuccess: s => {
+      // Logged time moved: every view of it on this page (the others hear of it: AgentWriteHost).
+      if (isWorklogWrite(s.write)) timeChangedHere();
       if (s.status === "failed")
         toast.error(t("ui.agentWrite.failed", { error: s.error ?? "" }));
       else if (s.status === "unknown")
@@ -60,6 +65,30 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
             duration: formatDuration(s.result.seconds),
             key: s.issueKey,
           })
+        );
+      else if (s.write === "worklog-edit" && s.status === "done")
+        toast.success(
+          t(
+            s.result?.sync === "pending"
+              ? "ui.agentWrite.worklogEditedPending"
+              : "ui.agentWrite.worklogEdited",
+            {
+              key: s.issueKey,
+              ...worklogSpan(s.result?.started, s.result?.seconds),
+            }
+          )
+        );
+      else if (s.write === "worklog-delete" && s.status === "done")
+        toast.success(
+          t(
+            s.result?.sync === "pending"
+              ? "ui.agentWrite.worklogDeletedPending"
+              : "ui.agentWrite.worklogDeleted",
+            {
+              key: s.issueKey,
+              duration: worklogSpan(undefined, s.result?.seconds).duration,
+            }
+          )
         );
       else if (s.write === "timer-start" && s.status === "done")
         toast.success(
@@ -102,7 +131,10 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const p = d.payload;
   const isComment = p.write === "comment";
   const isCreate = p.write === "create";
-  const isWorklog = p.write === "worklog";
+  const isWorklogEdit = p.write === "worklog-edit";
+  const isWorklogDelete = p.write === "worklog-delete";
+  // Time on the card, to log or to correct: its start, length and comment are the user's to change.
+  const isWorklog = p.write === "worklog" || isWorklogEdit;
   const isTimerStart = p.write === "timer-start";
   const isTimerStop = p.write === "timer-stop";
   const isTimer = isTimerStart || isTimerStop;
@@ -115,6 +147,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     !isComment &&
     !isCreate &&
     !isWorklog &&
+    !isWorklogDelete &&
     !isTimer &&
     !isVersion &&
     !isTransition &&
@@ -168,6 +201,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     !isTie &&
     !isVersion &&
     !isUnknown &&
+    !isWorklogDelete &&
     (isComment || isCreate || isWorklog || asked !== "");
   const [text, setText] = useState(asked);
   const summary = str(p.summary);
@@ -175,15 +209,20 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   // Time to log: its start (the clock on its day) and its length, as typed.
   const askedStart = new Date(str(p.started));
   const askedSeconds = typeof p.seconds === "number" ? p.seconds : 0;
-  const [startClock, setStartClock] = useState(
-    isWorklog ? hhmm(askedStart) : ""
-  );
-  const [durationText, setDurationText] = useState(
-    isWorklog ? formatSeconds(askedSeconds, { days: false }) : ""
-  );
-  const time = isWorklog
+  const askedClock = isWorklog ? hhmm(askedStart) : "";
+  const askedDuration = isWorklog
+    ? formatSeconds(askedSeconds, { days: false })
+    : "";
+  const [startClock, setStartClock] = useState(askedClock);
+  const [durationText, setDurationText] = useState(askedDuration);
+  const typed = isWorklog
     ? worklogTime(askedStart, startClock, durationText)
     : null;
+  // A field left alone stays exactly as asked (a logged time may have seconds the clock doesn't show).
+  const time = typed && {
+    start: startClock === askedClock ? askedStart : typed.start,
+    seconds: durationText === askedDuration ? askedSeconds : typed.seconds,
+  };
   const timeChanged =
     !!time &&
     (time.start.getTime() !== askedStart.getTime() ||
@@ -212,6 +251,8 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     isComment,
     isCreate,
     isWorklog,
+    isWorklogEdit,
+    isWorklogDelete,
     isTimerStart,
     isTimerStop,
     isVersion,
@@ -282,6 +323,26 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
           : {}),
       }),
     reject: () => reject.mutate({ id: d.id, revision: d.revision }),
+  };
+}
+
+/** A write of the user's logged time: logged, changed or deleted. */
+export const isWorklogWrite = (write: unknown): boolean =>
+  ["worklog", "worklog-edit", "worklog-delete"].includes(str(write));
+
+/** A worklog's day, start, end and length in words, from its start (ISO) and seconds as a request holds them. */
+export function worklogSpan(
+  started: unknown,
+  seconds: unknown
+): { day: string; start: string; end: string; duration: string } {
+  const at = new Date(str(started));
+  const length = typeof seconds === "number" ? seconds : 0;
+  const ok = !Number.isNaN(at.getTime());
+  return {
+    day: ok ? formatDate(at, "long") : "",
+    start: ok ? hhmm(at) : "",
+    end: ok ? hhmm(new Date(at.getTime() + length * 1000)) : "",
+    duration: formatDuration(length),
   };
 }
 
@@ -440,6 +501,10 @@ export function agentWriteTitle(d: AgentWriteView): string {
       return t("ui.agentWrite.createTitle", { project: str(p.project) });
     case "worklog":
       return t("ui.agentWrite.worklogTitle", { key });
+    case "worklog-edit":
+      return t("ui.agentWrite.worklogEditTitle", { key });
+    case "worklog-delete":
+      return t("ui.agentWrite.worklogDeleteTitle", { key });
     case "timer-start":
       return t("ui.agentWrite.timerStartTitle", { key });
     case "timer-stop":

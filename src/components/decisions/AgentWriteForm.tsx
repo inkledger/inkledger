@@ -15,6 +15,7 @@ import {
   str,
   tieApproveLabel,
   tieLines,
+  worklogSpan,
   type AgentWriteAnswer,
   type AgentWriteView,
 } from "./agentWriteAnswer";
@@ -67,8 +68,15 @@ export function AgentWriteForm({
         title: agentWriteTitle(d),
         description: (
           <>
-            {a.isWorklog
-              ? t("ui.agentWrite.worklogAsked", { agent })
+            {a.isWorklogEdit || a.isWorklogDelete || a.isWorklog
+              ? t(
+                  a.isWorklogEdit
+                    ? "ui.agentWrite.worklogEditAsked"
+                    : a.isWorklogDelete
+                      ? "ui.agentWrite.worklogDeleteAsked"
+                      : "ui.agentWrite.worklogAsked",
+                  { agent }
+                )
               : a.isTimerStart
                 ? t("ui.agentWrite.timerStartAsked", {
                     agent,
@@ -145,6 +153,9 @@ export function AgentWriteForm({
             maxLength={500}
           />
         </div>
+      )}
+      {(a.isWorklogEdit || a.isWorklogDelete) && (
+        <WorklogWas d={d} a={a} size={size} />
       )}
       {a.isWorklog && <WorklogFields d={d} a={a} size={size} />}
       {(a.isTimerStart || a.isTimerStop) && (
@@ -237,7 +248,11 @@ export function AgentWriteForm({
             {a.isCreate
               ? t("ui.agentWrite.descriptionLabel")
               : a.isWorklog
-                ? t("ui.agentWrite.worklogComment")
+                ? t(
+                    a.isWorklogEdit
+                      ? "ui.agentWrite.worklogEditComment"
+                      : "ui.agentWrite.worklogComment"
+                  )
                 : t("ui.agentWrite.textLabel")}
           </label>
           <Textarea
@@ -251,8 +266,14 @@ export function AgentWriteForm({
         </div>
       )}
       <p className="text-body-sm text-muted-foreground">
-        {a.isWorklog
-          ? t("ui.agentWrite.worklogEveryone")
+        {a.isWorklogEdit || a.isWorklogDelete || a.isWorklog
+          ? t(
+              a.isWorklogEdit
+                ? "ui.agentWrite.worklogEditEveryone"
+                : a.isWorklogDelete
+                  ? "ui.agentWrite.worklogDeleteEveryone"
+                  : "ui.agentWrite.worklogEveryone"
+            )
           : a.isTimerStart || a.isTimerStop
             ? t("ui.agentWrite.timerYours")
             : a.isTie
@@ -330,6 +351,15 @@ export function AgentWriteForm({
                 ? t("ui.agentWrite.versionCreateIt")
                 : t("ui.agentWrite.versionSetIt")}
             </Button>
+          ) : a.isWorklogDelete ? (
+            <Button
+              variant="destructive"
+              size={size}
+              onClick={a.approve}
+              disabled={a.busy}
+            >
+              {t("ui.agentWrite.deleteIt")}
+            </Button>
           ) : a.isUnknown ? null : (
             <Button
               size={size}
@@ -344,7 +374,11 @@ export function AgentWriteForm({
               }
             >
               {a.isWorklog
-                ? t("ui.agentWrite.logIt")
+                ? t(
+                    a.isWorklogEdit
+                      ? "ui.agentWrite.changeIt"
+                      : "ui.agentWrite.logIt"
+                  )
                 : a.isCreate
                   ? t("ui.agentWrite.createIt")
                   : a.isComment
@@ -361,7 +395,55 @@ export function AgentWriteForm({
 }
 
 /**
- * Time to log (log_work): its day, start and duration, editable, where it ends, and what it
+ * A logged worklog an agent asks to change or delete: its day, time and comment as they are now, so
+ * the user sees what goes. For a change, its comment only when that changes too (the new one is below).
+ */
+function WorklogWas({
+  d,
+  a,
+  size,
+}: {
+  d: AgentWriteView;
+  a: AgentWriteAnswer;
+  size: "default" | "sm";
+}) {
+  const was =
+    d.payload.before && typeof d.payload.before === "object"
+      ? (d.payload.before as Record<string, unknown>)
+      : {};
+  const span = worklogSpan(was.started, was.seconds);
+  const comment = str(was.comment).trim();
+  return (
+    <div
+      className={cn(
+        "grid gap-0.5 [overflow-wrap:anywhere]",
+        size === "sm" ? "text-body-sm" : "text-body"
+      )}
+    >
+      <p className="tabular">
+        {t(
+          a.isWorklogDelete
+            ? "ui.agentWrite.worklogDeleteWhat"
+            : "ui.agentWrite.worklogWas",
+          span
+        )}
+      </p>
+      {(a.isWorklogDelete ? comment !== "" : comment !== a.text.trim()) && (
+        <p className="line-clamp-4 whitespace-pre-line [overflow-wrap:anywhere] text-body-sm text-muted-foreground">
+          {t(
+            a.isWorklogDelete
+              ? "ui.agentWrite.worklogDeleteComment"
+              : "ui.agentWrite.worklogWasComment",
+            { comment: comment || t("ui.agentWrite.worklogNoComment") }
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Time to log (log_work) or to correct (edit_worklog): its day, start and duration, editable, where it ends, and what it
  * overlaps on that day (worklogs and timers, as every Log time checks it), flagged before approving.
  */
 function WorklogFields({
@@ -374,7 +456,10 @@ function WorklogFields({
   size: "default" | "sm";
 }) {
   const day = new Date(str(d.payload.started));
-  const placement = useBlockPlacement(day);
+  const placement = useBlockPlacement(day, {
+    excludeWorklog:
+      typeof d.payload.worklogId === "number" ? d.payload.worklogId : undefined,
+  });
   const asked: Occupied[] = (
     Array.isArray(d.payload.overlaps) ? (d.payload.overlaps as unknown[]) : []
   ).flatMap(o =>
@@ -404,7 +489,12 @@ function WorklogFields({
   return (
     <div className="grid gap-2">
       <p className={cn(text, "text-muted-foreground")}>
-        {t("ui.agentWrite.worklogDay", { day: formatDate(day, "long") })}
+        {t(
+          a.isWorklogEdit
+            ? "ui.agentWrite.worklogEditDay"
+            : "ui.agentWrite.worklogDay",
+          { day: formatDate(day, "long") }
+        )}
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="grid gap-1.5">
@@ -453,7 +543,12 @@ function WorklogFields({
           role="status"
           className="text-body-sm text-warning [overflow-wrap:anywhere]"
         >
-          {t("ui.agentWrite.worklogOverlap", { message: overlap })}
+          {t(
+            a.isWorklogEdit
+              ? "ui.agentWrite.worklogEditOverlap"
+              : "ui.agentWrite.worklogOverlap",
+            { message: overlap }
+          )}
         </p>
       )}
     </div>
