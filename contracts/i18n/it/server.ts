@@ -443,6 +443,10 @@ export const server: Shape<typeof en> = {
     worklogBadDuration: "duration dev'essere in secondi, oppure una durata come 1h 12m.",
     worklogLength: "Il tempo da registrare dura da 1 minuto a 24 ore, e finisce dopo l'inizio.",
     worklogFuture: "Si può registrare solo tempo già lavorato: questo finisce dopo adesso. Traccia quello ancora in corso con start_tracking.",
+    worklogGone: "Nessun worklog dell'utente con questo id: è stato eliminato, oppure l'id è sbagliato. list_worklogs dà gli id.",
+    worklogChanged: "Questo worklog è cambiato dopo la richiesta, quindi non è stato scritto niente. Rileggilo (list_worklogs) e chiedi di nuovo.",
+    worklogConflict: "Questo worklog è stato modificato anche sul suo tracker e le due versioni sono diverse: prima scegline una in inkledger, poi chiedi di nuovo.",
+    worklogSame: "Il worklog è già così: niente da modificare.",
   },
   agentTimers: {
     changed: "I timer in corso sono cambiati da quando questa scheda li ha mostrati: ricontrollali e scegli.",

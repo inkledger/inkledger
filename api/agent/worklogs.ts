@@ -19,7 +19,7 @@ import { dayOverridesOf, scheduleVersionsOf, vacationsOf } from "../queries/team
 import { assertNoOverlap } from "../queries/overlap";
 import { assertWeekOpen } from "../routers/weeks";
 import { dayKeyInput, issueKeyInput } from "../lib/inputs";
-import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type WorklogEdit } from "./writeRequests";
+import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type AgentWorklogDeleteAsk, type AgentWorklogEditAsk, type AgentWritePayload, type WorklogEdit } from "./writeRequests";
 import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 /** The longest range one call reads. */
@@ -173,19 +173,20 @@ const refuse = (message: string): never => {
 /**
  * Time to log, checked as Log time will check it, so a refusal comes before anything waits: 1 minute
  * to 24 hours, over already, its week open, no overlap the user's overlap policy refuses. Answers
- * the worklogs it overlaps all the same (the card flags them).
+ * the worklogs it overlaps all the same (the card flags them). `exceptId` (occupiedId): the worklog
+ * being changed, which never overlaps itself.
  */
-export async function checkWorklogTime(userId: number, started: Date, seconds: number, now = new Date()): Promise<AgentWorklogAsk["overlaps"]> {
+export async function checkWorklogTime(userId: number, started: Date, seconds: number, now = new Date(), exceptId?: string): Promise<AgentWorklogAsk["overlaps"]> {
   if (!Number.isFinite(started.getTime())) refuse(t("server.agentWrites.worklogBadStart"));
   if (seconds < 60 || seconds > MAX_WORKLOG_SECONDS) refuse(t("server.agentWrites.worklogLength"));
   if (started.getTime() + seconds * 1000 > now.getTime() + 60_000) refuse(t("server.agentWrites.worklogFuture"));
   await assertWeekOpen(userId, started);
-  await assertNoOverlap(userId, { start: started, seconds });
+  await assertNoOverlap(userId, { start: started, seconds }, exceptId);
   const near = await getDb()
     .select({ connectionId: worklogs.connectionId, remoteId: worklogs.remoteId, issueKey: worklogs.issueKey, started: worklogs.started, seconds: worklogs.timeSpentSeconds })
     .from(worklogs)
     .where(and(eq(worklogs.userId, userId), gte(worklogs.started, new Date(started.getTime() - MAX_WORKLOG_SECONDS * 1000)), lt(worklogs.started, new Date(started.getTime() + seconds * 1000))));
-  return overlapping({ start: started, seconds }, near.map((w) => ({ start: w.started, seconds: w.seconds, id: occupiedId(w), label: w.issueKey })))
+  return overlapping({ start: started, seconds }, near.map((w) => ({ start: w.started, seconds: w.seconds, id: occupiedId(w), label: w.issueKey })), exceptId)
     .map((o) => ({ issueKey: o.label ?? "", started: o.start.toISOString(), seconds: o.seconds }));
 }
 
@@ -219,7 +220,13 @@ export async function worklogEditOf(user: User, id: string, change: WorklogEdit 
     if (change) throw new TRPCError({ code: "NOT_FOUND", message: t("server.agentWrites.notFound") });
     return undefined;
   }
-  const p = JSON.parse(d.payload) as Partial<AgentWorklogAsk> | null;
+  const held = JSON.parse(d.payload) as Partial<AgentWritePayload> | null;
+  // A logged worklog to correct or delete: its own checks.
+  if (held?.write === "worklog-edit" || held?.write === "worklog-delete") {
+    const { checkedChange } = await import("./worklogChange");
+    return checkedChange(user.id, held as AgentWorklogEditAsk | AgentWorklogDeleteAsk, change);
+  }
+  const p = held as Partial<AgentWorklogAsk> | null;
   if (p?.write !== "worklog") {
     if (change) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
     return undefined;

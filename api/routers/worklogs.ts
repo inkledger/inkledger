@@ -254,7 +254,7 @@ const parseJson = <T>(raw: string | null | undefined): T | null => {
 };
 
 /** Locked on its service (approved, invoiced, period closed…): changed there only (D13). */
-async function assertUnlocked(where: SQL | undefined) {
+export async function assertUnlocked(where: SQL | undefined) {
   const [row] = await getDb()
     .select({ locked: worklogSinks.locked })
     .from(worklogs)

@@ -435,6 +435,10 @@ export const server = {
     worklogBadDuration: "duration must be seconds, or a duration like 1h 12m.",
     worklogLength: "Time to log lasts from 1 minute to 24 hours, and ends after it starts.",
     worklogFuture: "Only time already worked can be logged: this ends after now. Track what is still going on with start_tracking.",
+    worklogGone: "No such worklog among the user's: it was deleted, or the id is wrong. list_worklogs gives the ids.",
+    worklogChanged: "This worklog changed after the request was made, so nothing was written. Read it again (list_worklogs) and ask again.",
+    worklogConflict: "This worklog was also changed on its tracker, and the two versions differ: choose one in inkledger first, then ask again.",
+    worklogSame: "The worklog is already like this: nothing to change.",
   },
   agentTimers: {
     changed: "The timers running changed since this card showed them: check them again and choose.",

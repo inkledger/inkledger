@@ -68,6 +68,9 @@ export const AUDIT_ACTIONS = {
   "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
   // Time logged for a session that already happened (log_work): how long, never the comment
   "agentIssues.worklog": ["issueKey", "connectionId", "worklogId", "seconds"],
+  // A worklog corrected or deleted for the user (edit_worklog, delete_worklog): how long it was and is, never the comment
+  "agentIssues.worklogEdit": ["issueKey", "connectionId", "worklogId", "seconds"],
+  "agentIssues.worklogDelete": ["issueKey", "connectionId", "worklogId", "seconds"],
   // Ties between existing issues and their watchers (api/agent/issueTies.ts): which issues and which link, never names
   "agentIssues.link": ["issueKey", "connectionId", "otherKey", "typeId", "direction"],
   "agentIssues.unlink": ["issueKey", "connectionId", "otherKey", "typeId", "linkId"],

@@ -21,6 +21,7 @@ import { registerAgentAdvanceRoutes } from "./advance";
 import { registerAgentTimerRoutes } from "./timers";
 import { registerAgentIssueCreateRoutes } from "./issueCreate";
 import { registerAgentWorklogRoutes } from "./worklogs";
+import { registerAgentWorklogChangeRoutes } from "./worklogChange";
 import { registerAgentTieRoutes } from "./issueTies";
 
 export { AGENT_BASE } from "./http";
@@ -153,5 +154,6 @@ export function registerAgentRoutes(app: Hono<{ Bindings: HttpBindings }>): void
   registerAgentTimerRoutes(app);
   registerAgentIssueCreateRoutes(app);
   registerAgentWorklogRoutes(app);
+  registerAgentWorklogChangeRoutes(app);
   registerAgentTieRoutes(app);
 }
