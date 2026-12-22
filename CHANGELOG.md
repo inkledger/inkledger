@@ -5,6 +5,10 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 ## Unreleased
 
 ### Added
+- Timers: forgot to pause for a break? The running timer's strip on the dashboard now opens a panel with its
+  issue, its controls and its holes: cut a break out from a time to a time, change it or put it back. The strip
+  and the time counted leave it out at once, and logging the timer makes one entry per piece, with the same
+  comment. A stopped timer's holes can be cut and changed in its Log time dialog too.
 - Coding agents: an agent can ask to correct time you already logged (its start, end, duration or comment) or
   to delete it. A card shows the entry as it is now and what it becomes, and nothing changes until you approve;
   a deleted entry stays in the trash for 30 days. Agents already allowed to track your time can ask this without

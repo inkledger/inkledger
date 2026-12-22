@@ -32,17 +32,19 @@ Technical:
 - Log time: untouched, one worklog per piece; an End time ends the pieces there and the rest keeps its own holes; a start or a
   duration typed is one block as typed, and the dialog says the holes are ignored.
 - Moved, the holes go with the timer; merged, both keep theirs where the time still ran; trimmed, those past the new end go; discarded, all go.
+- On the strip only a timer's last piece is widened to a 24 px tap: a short piece widened would cover the hole after it.
 
 ## Batches and progress
 - [x] 1. Pure logic and tests (contracts), column and migration, server procedures
 - [x] 2. Log: pieces of a lone timer, limits, claim and undo, keep the rest, end typed earlier
-- [ ] 3. (written, not seen in a browser yet) Strip: holes shown, clickable, the panel
+- [x] 3. Strip: holes shown, clickable, the panel
 - [x] 4. Other readers: day review, placement, gaps, list_worklogs, demo
-- [ ] 5. Browser tests, texts, changelog, checks
+- [x] 5. Browser tests, texts, changelog (the full check runs once, on everything merged)
 
 ## Checks
 | Command | Scope | Result |
 | ------- | ----- | ------ |
 | `pnpm check` | all | clean |
 | `vitest run` timerCuts, timerSplit, timers-cuts, authz-idor, timerHoles, demo/overlay | the test files written or changed | 762 passed |
+| `node --test e2e/timer-cuts.test.mjs` | every look, desktop and phone | 5 passed |
 | `check-migrations`, `check-design`, `check-test-waits` | all | clean |
