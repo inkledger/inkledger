@@ -636,7 +636,9 @@ export type JiraLinkedIssue = {
     summary?: string;
     status?: { id?: string; name?: string; statusCategory?: { key?: string } };
     issuetype?: { name?: string; subtask?: boolean; hierarchyLevel?: number };
+    /** Never embedded by Jira: filled by a read with details */
     assignee?: { accountId?: string; name?: string; displayName?: string } | null;
+    updated?: string;
   };
 };
 
@@ -656,6 +658,8 @@ export type JiraRelations = {
   childrenComplete: boolean;
   subtasks: JiraLinkedIssue[];
   links: JiraIssueLink[];
+  /** Asked with details: false when some sub-task or linked issue stays without its assignee and last change */
+  detailsComplete: boolean;
 };
 
 /** Jira Software's Epic Link and Epic Name fields, by what they are (their names are translated, their ids differ per site). */
@@ -755,9 +759,10 @@ export async function setIssueParent(creds: JiraCredentials, key: string, parent
  * known without its type's name (translated on a localized site): on Cloud by its hierarchy level, on
  * Server by its Epic Name. Its issues are found by the field's id (cf[N]), never by "Epic Link", a name:
  * all of them, read page by page, the newest first (oldest first, an old epic's cut showed only done ones).
- * Null when the issue can't be read.
+ * With `details`, sub-tasks and linked issues get the assignee and last change Jira doesn't embed
+ * (fillDetails: one search more, only when needed). Null when the issue can't be read.
  */
-export async function fetchIssueRelations(creds: JiraCredentials, key: string, limit: number): Promise<JiraRelations | null> {
+export async function fetchIssueRelations(creds: JiraCredentials, key: string, limit: number, { details = false }: { details?: boolean } = {}): Promise<JiraRelations | null> {
   if (!ISSUE_KEY_RE.test(key)) return null;
   const server = creds.deployment === "server";
   const epic = server ? await epicFields(creds) : { link: null, name: null };
@@ -779,16 +784,55 @@ export async function fetchIssueRelations(creds: JiraCredentials, key: string, l
   const parent = (f.parent as JiraLinkedIssue | undefined) ?? (epicKey ? await fetchIssueByKey(creds, epicKey) : null);
   let children: JiraSearchedIssue[] = [];
   let childrenComplete = true;
+  let found: JiraSearchedIssue[] = [];
   const by = server ? (epic.link ? `cf[${epic.link.replace(/^customfield_/, "")}]` : null) : "parent";
   if (isEpic && by) {
-    const found = await searchIssues(creds, `${by} = ${key} ORDER BY created DESC`, limit + 1);
+    found = await searchIssues(creds, `${by} = ${key} ORDER BY created DESC`, limit + 1);
     // Cloud's parent = KEY finds sub-tasks too: they are listed as sub-tasks only.
     const own = new Set(subtasks.map((s) => s.key));
     children = found.filter((c) => !own.has(c.key)).slice(0, limit);
     // One more than asked for was looked for: finding it means there are more.
     childrenComplete = found.length <= limit;
   }
-  return { parent, children, childrenComplete, subtasks, links };
+  const plain = { parent, children, childrenComplete, subtasks, links, detailsComplete: true };
+  return details ? fillDetails(creds, key, plain, found, server && isEpic ? by : null) : plain;
+}
+
+/** Rows the details search may bring beyond those asked for (on Server linkedIssues() may list the issue's own epic): never cut in their place. */
+const DETAILS_ROOM = 100;
+
+/**
+ * The assignee and last change of an issue's sub-tasks and linked issues, which Jira embeds without them:
+ * from the issues already read (an epic's), else by one search for what is still missing. `epicBy`: the
+ * Epic Link clause of an epic on Server, whose linkedIssues() may also list its own issues (each is an
+ * Epic-Story link there): left out, they were read already. A refused or timed-out search keeps the
+ * embedded version, said incomplete; a refused sign-in or a rate limit is an error like any other read's.
+ */
+async function fillDetails(creds: JiraCredentials, key: string, r: JiraRelations, read: JiraSearchedIssue[], epicBy: string | null): Promise<JiraRelations> {
+  const known = new Map(read.map((i) => [i.id, i.fields]));
+  const linked = r.links.flatMap((l) => l.outwardIssue ?? l.inwardIssue ?? []);
+  const missing = (list: JiraLinkedIssue[]) => list.some((i) => !known.has(i.id));
+  const clauses = [...(missing(r.subtasks) ? [`parent = ${key}`] : []), ...(missing(linked) ? [`issue in linkedIssues(${key})`] : [])];
+  if (clauses.length > 0) {
+    const jql = `(${clauses.join(" OR ")})${epicBy ? ` AND (${epicBy} is EMPTY OR ${epicBy} != ${key})` : ""}`;
+    try {
+      for (const i of await searchIssues(creds, jql, r.subtasks.length + linked.length + DETAILS_ROOM, "assignee,updated")) known.set(i.id, i.fields);
+    } catch (e) {
+      const refused = e instanceof JiraApiError && e.status !== 401 && e.status !== 429;
+      if (!refused && !isNetworkError(e)) throw e;
+      console.warn(`[jira] who has the issues tied to ${key}, and when they changed, couldn't be read: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const filled = (i: JiraLinkedIssue): JiraLinkedIssue => {
+    const f = known.get(i.id);
+    return f ? { ...i, fields: { ...i.fields, assignee: f.assignee ?? null, updated: f.updated } } : i;
+  };
+  return {
+    ...r,
+    subtasks: r.subtasks.map(filled),
+    links: r.links.map((l) => ({ ...l, ...(l.outwardIssue ? { outwardIssue: filled(l.outwardIssue) } : {}), ...(l.inwardIssue ? { inwardIssue: filled(l.inwardIssue) } : {}) })),
+    detailsComplete: ![...r.subtasks, ...linked].some((i) => !known.has(i.id)),
+  };
 }
 
 /** A field a transition's screen shows (expand=transitions.fields). */

@@ -248,6 +248,25 @@ export function jiraSimulator(
     if (path === (server ? "/search" : "/search/jql")) {
       const jql = url.searchParams.get("jql") ?? "";
       // An epic's issues: Cloud by parent (sub-tasks too), Server by the Epic Link field's id.
+      // The relations read's details: "(parent = K OR issue in linkedIssues(K)) AND (cf[N] is EMPTY OR cf[N] != K)", either
+      // clause alone too. The whole query is read: a clause it doesn't know is refused, never passed over.
+      const tied = /^\(((?:parent = [A-Z0-9_-]+|issue in linkedIssues\([A-Z0-9_-]+\))(?: OR (?:parent = [A-Z0-9_-]+|issue in linkedIssues\([A-Z0-9_-]+\)))*)\)(?: AND \(cf\[(\d+)\] is EMPTY OR cf\[\2\] != ([A-Z0-9_-]+)\))?$/.exec(jql);
+      if (tied) {
+        const [, clauses, field, notUnder] = tied;
+        const inEpicOf = (i: Issue, epic: string) => server && i.parent === epic && issues.get(epic)?.level === 1;
+        const any = clauses.split(" OR ").map((c) => {
+          const child = /^parent = (\S+)$/.exec(c)?.[1];
+          // Server's parent is a sub-task's only; Cloud's any level's.
+          if (child) return (i: Issue) => i.parent === child && (!server || i.level === -1);
+          const to = /linkedIssues\((\S+)\)/.exec(c)![1];
+          const links = issues.get(to)?.links ?? [];
+          const of = issues.get(to);
+          // Server keeps an epic's issues as links too (Epic-Story Link), so listed from either end.
+          return (i: Issue) => links.some((l) => l.to === i.key) || (i.links ?? []).some((l) => l.to === to) || inEpicOf(i, to) || (of !== undefined && inEpicOf(of, i.key));
+        });
+        if (field !== undefined && (!server || `customfield_${field}` !== EPIC_LINK)) return json({ errorMessages: [`simulator: ${jql} is not valid here`] }, 400);
+        return answer([...issues.values()].filter((i) => any.some((f) => f(i)) && (notUnder === undefined || !inEpicOf(i, notUnder))));
+      }
       const under = /^parent = (\S+)/.exec(jql)?.[1];
       const inEpic = /^cf\[(\d+)\] = (\S+)/.exec(jql);
       // "ORDER BY created DESC", as the relations read asks: the newest made first (ids grow as issues are made).

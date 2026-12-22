@@ -711,17 +711,18 @@ export const issuesRouter = createRouter({
    * What the issue is tied to (its parent, the issues it groups, its sub-tasks, its links), read live
    * when its page opens, never stored; kept a few seconds (api/issues/relations.ts). Nothing when its
    * tracker can't read them. The call waits its turn in the connection's budget like a sync call.
+   * `details` (the issue's board): who has each issue and when it last changed too, one search more at most.
    */
   relations: protectedProcedure
-    .input(z.object({ ...onConnection, key: issueKeyInput }))
+    .input(z.object({ ...onConnection, key: issueKeyInput, details: z.boolean().optional() }))
     .query(async ({ ctx, input }) => {
       const found = await boundFor(ctx.user, input.key, input.connectionId);
       if (!found.b.relations) return noRelations(found.conn.id);
-      return keptRelations({ userId: ctx.user.id, connectionId: found.conn.id, key: input.key }, async () => {
+      return keptRelations({ userId: ctx.user.id, connectionId: found.conn.id, key: input.key, details: input.details }, async () => {
         const meta = callMeta();
         const budget = await budgetFor(found.conn, found.b, meta.signal);
         await budget.take(meta.signal);
-        const r = await providerCall(() => found.b.relations!(meta, found.ref, RELATIONS_LIMIT));
+        const r = await providerCall(() => found.b.relations!(meta, found.ref, RELATIONS_LIMIT, { details: input.details === true }));
         return relationsView(found.conn.id, r);
       });
     }),

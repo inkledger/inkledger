@@ -1,6 +1,9 @@
 import { Link } from "react-router";
+import { KanbanSquare } from "lucide-react";
 import { trpc } from "@/lib/trpc";
 import { issuePath } from "@/lib/issues";
+import { hasIssueBoard } from "@/lib/issueBoard";
+import { issueBoardPath } from "@contracts/links";
 import { useProviderName } from "@/hooks/useConnections";
 import { isClosed, isWaiting } from "@contracts/categories";
 import { PanelSection } from "@/components/app/Panel";
@@ -11,6 +14,7 @@ import { Disclosure } from "@/components/app/Disclosure";
 import { ExternalLink } from "@/components/app/ExternalLink";
 import { Chip } from "@/components/app/Chip";
 import { statusCategoryTone } from "@/lib/jira";
+import { Button } from "@/components/ui/button";
 import { PersonAvatar } from "@/components/chat/People";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../api/router";
@@ -30,9 +34,9 @@ const SPLIT_OVER = 5;
  * (an epic's children), its sub-tasks and its links by type and end ("blocks", "is blocked by"), each a
  * row that opens the issue here (live when not imported). Hidden when there is none, while it loads and
  * when the tracker can't say. A long group is split by status category, done ones folded (§7.1: bounded,
- * nothing hidden for good).
+ * nothing hidden for good). More than a parent: the way to them as a board.
  */
-export function LinkedIssues({ issueKey, connectionId, trackerUrl }: { issueKey: string; connectionId?: number | null; trackerUrl?: string | null }) {
+export function LinkedIssues({ issueKey, connectionId, remoteId, trackerUrl }: { issueKey: string; connectionId?: number | null; remoteId?: string | null; trackerUrl?: string | null }) {
   const read = trpc.issues.relations.useQuery({ key: issueKey, connectionId: connectionId ?? undefined }, { retry: false, staleTime: 60_000 });
   const provider = useProviderName(read.data?.connectionId);
   const r = read.data;
@@ -47,6 +51,17 @@ export function LinkedIssues({ issueKey, connectionId, trackerUrl }: { issueKey:
           {t("views.issue.related.title")}
           <span className="ms-2 tabular-nums text-body-sm font-normal text-muted-foreground">{r.childrenComplete ? count : `${count}+`}</span>
         </>
+      }
+      actions={
+        remoteId &&
+        hasIssueBoard(r) && (
+          <Button asChild variant="outline" size="sm">
+            <Link to={issueBoardPath({ key: issueKey, connectionId: on, remoteId })}>
+              <KanbanSquare className="h-4 w-4" aria-hidden />
+              {t("views.issue.related.openBoard")}
+            </Link>
+          </Button>
+        )
       }
       className="border-b"
     >

@@ -346,6 +346,9 @@ export const views: Shape<(typeof en)["views"]> = {
       favorite: "Preferita",
       lastActivityAt: "Ultima attività: {date}",
       lastActivity: "Ultima attività:",
+      lastUpdateAt: "Ultimo aggiornamento: {date}",
+      lastUpdate: "Ultimo aggiornamento:",
+      assigneeUnknown: "Assegnatario non disponibile",
       due: "Scadenza:",
     },
     pinboard: {
@@ -546,7 +549,16 @@ export const views: Shape<(typeof en)["views"]> = {
       assignee: "Assegnata a {name}",
       more: "Qui sono mostrate le {count} più recenti.",
       openAll: "Vedile tutte su {provider}",
+      openBoard: "Apri come board",
     },
+  },
+  issueBoard: {
+    name: "Board dell'issue",
+    description: { one: "{key} · 1 issue collegata per stato", other: "{key} · {count} issue collegate per stato" },
+    emptyTitle: "Nessuna issue collegata",
+    emptyMessage: "{key} non ha issue figlie, sotto-attività o link leggibili da qui.",
+    partial: "Per alcune issue non è stato possibile leggere da {provider} l'assegnatario e l'ultimo aggiornamento.",
+    cut: "Qui sono mostrate solo le {count} issue figlie più recenti.",
   },
   worklogSink: {
     locked: "Bloccato su {provider}",

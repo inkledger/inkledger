@@ -251,7 +251,7 @@ function watcherOf(u: JiraUser, server: boolean) {
   return { remoteId: id, name: u.displayName ?? u.name ?? id, avatarUrl: u.avatarUrls?.["48x48"] ?? null, ...(server && u.name ? { handle: u.name } : {}) };
 }
 
-/** An issue Jira embeds (parent, sub-task, link) or finds (an epic's), as a related one: no assignee where Jira embeds none. */
+/** An issue Jira embeds (parent, sub-task, link) or finds (an epic's), as a related one: no assignee nor last change said where Jira embeds none. */
 function relatedOf(site: string, i: JiraLinkedIssue | JiraSearchedIssue): RelatedIssue {
   const f = i.fields;
   const a = f?.assignee;
@@ -263,7 +263,8 @@ function relatedOf(site: string, i: JiraLinkedIssue | JiraSearchedIssue): Relate
     // By the category's key: a localized site translates the names.
     status: { name: f?.status?.name ?? "", category: jiraCategory(f?.status?.statusCategory?.key) },
     type: f?.issuetype?.name ?? null,
-    assignee: a ? { remoteId: a.accountId ?? a.name ?? "", name: a.displayName ?? "" } : null,
+    assignee: a ? { remoteId: a.accountId ?? a.name ?? "", name: a.displayName ?? "" } : a,
+    updatedAt: instantFrom(f?.updated),
   };
 }
 
@@ -530,8 +531,8 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     return fetchOtherFields(await credsOf(x), ref.key);
   },
 
-  async relations(x, ref, limit) {
-    const r = await fetchIssueRelations(await credsOf(x), ref.key, limit);
+  async relations(x, ref, limit, options) {
+    const r = await fetchIssueRelations(await credsOf(x), ref.key, limit, options);
     if (!r) throw new ProviderError("notFound", `${ref.key} can't be read on Jira`);
     const site = x.conn.baseUrl;
     // A link is listed from this issue's side: the other end, and the type's words for this one.
@@ -547,6 +548,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
       children: { items: r.children.map((c) => relatedOf(site, c)), complete: r.childrenComplete },
       subtasks: r.subtasks.map((s) => relatedOf(site, s)),
       links,
+      ...(options?.details ? { detailsComplete: r.detailsComplete } : {}),
     };
   },
 

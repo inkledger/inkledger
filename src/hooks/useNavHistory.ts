@@ -36,6 +36,6 @@ export function useBack(): (NavFrom & { go: () => void }) | null {
   const from = navHistory.from(location.key);
   const idx = typeof window === "undefined" ? 0 : (window.history.state as { idx?: number } | null)?.idx ?? 0;
   if (from && idx > 0) return { ...from, go: () => void navigate(-1) };
-  const parent = parentOf(location.pathname);
+  const parent = parentOf(location.pathname, location.search);
   return parent ? { ...parent, go: () => void navigate(parent.path) } : null;
 }

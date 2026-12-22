@@ -75,6 +75,8 @@ describe("issues.relations", () => {
       category: "todo",
       type: "Task",
       assignee: "Sim User",
+      assigneeKnown: true,
+      updatedAt: Date.parse(sim.issues.get("APP-2")!.updated),
     });
     expect(r.links.map((g) => [g.label, g.direction, g.issues.map((i) => i.key)])).toEqual([
       ["blocks", "outward", ["APP-4"]],
@@ -89,6 +91,25 @@ describe("issues.relations", () => {
     expect(calls).toBe(before);
     const alone = await caller.issues.relations({ key: "APP-2", connectionId: conn });
     expect(alone).toMatchObject({ parent: { key: "APP-1" }, children: [], subtasks: [], links: [] });
+  });
+
+  it("with details (the board): a linked issue's assignee and last change too, kept apart from the page's read", async () => {
+    const plain = await caller.issues.relations({ key: "APP-1", connectionId: conn });
+    expect(plain.links[0].issues[0]).toMatchObject({ key: "APP-4", assignee: null, assigneeKnown: false, updatedAt: null });
+    const before = calls;
+    const r = await caller.issues.relations({ key: "APP-1", connectionId: conn, details: true });
+    expect(r.links[0].issues[0]).toMatchObject({ key: "APP-4", assignee: "Sim User", assigneeKnown: true, updatedAt: Date.parse(sim.issues.get("APP-4")!.updated) });
+    expect(r.detailsComplete).toBe(true);
+    const asked = calls - before;
+    expect(asked).toBeGreaterThan(0);
+    await caller.issues.relations({ key: "APP-1", connectionId: conn, details: true });
+    expect(calls - before, "kept").toBe(asked);
+  });
+
+  it("an agent's read of the ties asks nothing more", async () => {
+    const before = calls;
+    await caller.issues.currentTies({ key: "APP-4", connectionId: conn });
+    expect(calls - before, "the issue alone").toBe(1);
   });
 
   it("never writes to the tracker", async () => {
@@ -121,5 +142,24 @@ describe("relations kept a few seconds", () => {
     await expect(keptRelations({ ...at, key: "A-2" }, async () => Promise.reject(new Error("down")))).rejects.toThrow("down");
     await keptRelations({ ...at, key: "A-2" }, read);
     expect(reads, "a failed read is never kept").toBe(4);
+  });
+
+  it("a read with details missing is never kept; a tie changed forgets both reads", async () => {
+    const { keptRelations, forgetRelations, forgetRelationsOf, noRelations } = await import("../issues/relations");
+    forgetRelations();
+    let reads = 0;
+    const at = { userId: 1, connectionId: 1, key: "A-1" };
+    const partial = async () => (reads++, { ...noRelations(1), detailsComplete: false });
+    await keptRelations({ ...at, details: true }, partial);
+    await keptRelations({ ...at, details: true }, partial);
+    expect(reads).toBe(2);
+    const whole = async () => (reads++, noRelations(1));
+    await keptRelations(at, whole);
+    await keptRelations({ ...at, details: true }, whole);
+    expect(reads).toBe(4);
+    forgetRelationsOf(1, 1, ["A-1"]);
+    await keptRelations(at, whole);
+    await keptRelations({ ...at, details: true }, whole);
+    expect(reads).toBe(6);
   });
 });

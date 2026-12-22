@@ -10,6 +10,7 @@ import { reachable, type BoardColumn } from "@/lib/boardTargets";
 import { Link } from "react-router";
 import {
   Columns2,
+  Link2,
   ListChecks,
   MoveRight,
   Star,
@@ -73,8 +74,12 @@ type Movable = {
   /** About to be moved (hover, focus, a touch): its ways on, loaded ahead */
   onPrefetch: () => void;
 };
-/** A card only looked at (a board of areas it is not moved between): no drag, no "Move to". */
-type ReadOnly = { readOnly: true };
+/**
+ * A card only looked at (a board of areas it is not moved between): no drag, no "Move to". `viewOnly`
+ * (an issue's board, whose cards may not be in the catalogue): nothing is done from it either (no pin,
+ * TODO or timer), and its date is the issue's last change.
+ */
+type ReadOnly = { readOnly: true; viewOnly?: boolean };
 
 export function BoardCard(
   props: {
@@ -84,7 +89,9 @@ export function BoardCard(
     /** The caller's own actions, first in its menu */
     menuItems?: ReactNode;
     /** Whose it is, said on the card (the People filter with more than one person picked) */
-    assignee?: { name: string; nobody: boolean };
+    assignee?: { name: string; nobody: boolean } | "unknown";
+    /** How it is tied to the issue whose board this is, in the tracker's words ("blocks") */
+    ties?: readonly string[];
     /**
      * Someone else's issue read live from its tracker (the People filter): not in the catalogue, so no
      * timer, pin or TODO from here; its ways out are read by its id there.
@@ -92,8 +99,9 @@ export function BoardCard(
     foreign?: { remoteId: string };
   } & (Movable | ReadOnly),
 ) {
-  const { issue, badge, menuItems, assignee, foreign } = props;
+  const { issue, badge, menuItems, assignee, ties = [], foreign } = props;
   const movable = props.readOnly ? null : props;
+  const viewOnly = props.readOnly === true && props.viewOnly === true;
   const due = issue.dueDate ? parseDayKey(issue.dueDate.slice(0, 10)) : null;
   // The menu (keyboard, and a long press on touch) lists only where its tracker can take it.
   const [menu, setMenu] = useState(false);
@@ -188,7 +196,7 @@ export function BoardCard(
               {t("views.issues.row.openBeside")}
               <DropdownMenuShortcut>{t("ui.keys.shiftClick")}</DropdownMenuShortcut>
             </DropdownMenuItem>
-            {!foreign && (
+            {!foreign && !viewOnly && (
               <>
                 <PinMenuItems
                   issueKey={issue.key}
@@ -254,18 +262,24 @@ export function BoardCard(
           />
         )}
       </p>
+      {ties.length > 0 && (
+        <p className="mt-1 flex items-start gap-1 text-caption text-muted-foreground">
+          <Link2 className="icon-first-line h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{ties.join(" · ")}</span>
+        </p>
+      )}
       {(due || issue.relevantAt) && (
         <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-muted-foreground">
           {issue.relevantAt && (
             <span
               className="flex items-center gap-1"
-              title={t("views.board.card.lastActivityAt", {
+              title={t(viewOnly ? "views.board.card.lastUpdateAt" : "views.board.card.lastActivityAt", {
                 date: full().format(issue.relevantAt),
               })}
             >
               <Clock3 className="h-3.5 w-3.5" aria-hidden />
               <span className="sr-only">
-                {t("views.board.card.lastActivity")}
+                {t(viewOnly ? "views.board.card.lastUpdate" : "views.board.card.lastActivity")}
               </span>
               {relevanceText(issue.relevantAt)}
             </span>
@@ -279,7 +293,8 @@ export function BoardCard(
           )}
         </p>
       )}
-      {assignee && (
+      {assignee === "unknown" && <p className="mt-1.5 text-caption text-muted-foreground">{t("views.board.card.assigneeUnknown")}</p>}
+      {assignee && assignee !== "unknown" && (
         <p className="mt-1.5 flex min-w-0 items-center gap-1.5 text-caption text-muted-foreground">
           <PersonFace name={assignee.name} nobody={assignee.nobody} className="size-5" />
           <span className="truncate">{assignee.nobody ? t("pages.board.people.nobody") : t("pages.board.people.assignedTo", { name: assignee.name })}</span>
@@ -301,7 +316,7 @@ export function BoardCard(
               {priorityLabel(issue.priority)}
             </Chip>
           )}
-          <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />
+          {!viewOnly && <StartIssueButton issueKey={issue.key} connectionId={issue.connectionId ?? undefined} controlId="board.card.start" className="relative z-10 -my-1 size-6" />}
         </span>
       </div>
     </div>

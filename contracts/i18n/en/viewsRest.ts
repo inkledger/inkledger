@@ -40,6 +40,9 @@ export const viewsRest = {
       favorite: "Favourite",
       lastActivityAt: "Last activity: {date}",
       lastActivity: "Last activity:",
+      lastUpdateAt: "Last update: {date}",
+      lastUpdate: "Last update:",
+      assigneeUnknown: "Assignee not available",
       due: "Due:",
     },
     pinboard: {
@@ -237,7 +240,16 @@ export const viewsRest = {
       assignee: "Assigned to {name}",
       more: "The latest {count} are shown here.",
       openAll: "See them all on {provider}",
+      openBoard: "Open as a board",
     },
+  },
+  issueBoard: {
+    name: "Issue board",
+    description: { one: "{key} · 1 linked issue by status", other: "{key} · {count} linked issues by status" },
+    emptyTitle: "No linked issues",
+    emptyMessage: "{key} has no child issues, sub-tasks or links that can be read here.",
+    partial: "Who has some of these issues, and when they last changed, couldn't be read from {provider}.",
+    cut: "Only the latest {count} child issues are shown here.",
   },
   reports: {
     period: { preset: "Preset period", from: "From", to: "To" },

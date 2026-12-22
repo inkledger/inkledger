@@ -2,6 +2,13 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## Unreleased
+
+### Added
+- Issues: "Open as a board" in Linked issues shows an issue's child issues, sub-tasks and linked issues as a
+  board to look at: a column per status, and on each card who has it, when it last changed and how it is
+  linked. On Jira, the only tracker whose links are read.
+
 ## 0.3.4 — 2026-12-21
 
 Fixes from the review's smaller findings, a page per feature and a keyboard shortcuts page on the site,

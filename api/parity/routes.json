@@ -56,6 +56,10 @@
     "guard": "RequireAuth"
   },
   {
+    "path": "/issues/:connectionId/:remoteId/board",
+    "guard": "RequireAuth"
+  },
+  {
     "path": "/issues/:key",
     "guard": "RequireAuth"
   },

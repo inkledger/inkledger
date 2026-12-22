@@ -25,6 +25,7 @@ const load = {
   invite: () => withEnglish(import("@/pages/Invite")),
   changePassword: () => withEnglish(import("@/pages/ChangePassword")),
   dashboard: () => import("@/pages/Dashboard"),
+  issueBoard: () => withEnglish(import("@/pages/IssueBoard")),
   issues: () => withEnglish(import("@/pages/Issues")),
   desk: () => withEnglish(import("@/pages/DeskPage")),
   timesheet: () => withEnglish(import("@/pages/Timesheet")),
@@ -54,6 +55,7 @@ const FIRST: [RegExp, keyof typeof load][] = [
   [/^\/invite\//, "invite"],
   [/^\/issues\/?$/, "issues"],
   [/^\/issues\/desk\/?$/, "desk"],
+  [/^\/issues\/[^/]+\/[^/]+\/board\/?$/, "issueBoard"],
   [/^\/issues\/.+/, "issue"],
   [/^\/timesheet/, "timesheet"],
   [/^\/board/, "board"],
@@ -114,6 +116,7 @@ const IssueByRef = page(() => load.issue().then(m => m.IssueByRef));
 const Invite = page(() => load.invite().then(m => m.default));
 const ChangePassword = page(() => load.changePassword().then(m => m.default));
 const Dashboard = page(() => load.dashboard().then(m => m.default));
+const IssueBoard = page(() => load.issueBoard().then(m => m.default));
 const Issues = page(() => load.issues().then(m => m.default));
 const DeskPage = page(() => load.desk().then(m => m.default));
 const Timesheet = page(() => load.timesheet().then(m => m.default));
@@ -136,6 +139,7 @@ const Widget = page(() => load.widget().then(m => m.default));
 const PAGES: Record<keyof typeof load, { load: () => Promise<unknown> }[]> = {
   login: [Login],
   issue: [IssueByKey, IssueByRef],
+  issueBoard: [IssueBoard],
   invite: [Invite],
   changePassword: [ChangePassword],
   dashboard: [Dashboard],
@@ -255,6 +259,7 @@ export default function App() {
               <Route path="/issues" element={<ObservedPage surfaceId="issues"><Issues /></ObservedPage>} />
               <Route path="/issues/desk" element={<ObservedPage surfaceId="desk"><DeskPage /></ObservedPage>} />
               <Route path="/issues/:connectionId/:remoteId" element={<IssueByRef />} />
+              <Route path="/issues/:connectionId/:remoteId/board" element={<IssueBoard />} />
               <Route path="/issues/:key" element={<IssueByKey />} />
               <Route path="/timesheet" element={<ObservedPage surfaceId="timesheet"><Timesheet /></ObservedPage>} />
               <Route path="/board" element={<ObservedPage surfaceId="board"><Board /></ObservedPage>} />

@@ -54,7 +54,7 @@ export function IssueTextSections({
         </PanelSection>
         {/* What it groups or is tied to (an epic's issues, its links) reads with its words. */}
         <LazySection lazy={lazy}>
-          <LinkedIssues issueKey={i.key} connectionId={i.connectionId} trackerUrl={i.url} />
+          <LinkedIssues issueKey={i.key} connectionId={i.connectionId} remoteId={i.remoteId} trackerUrl={i.url} />
         </LazySection>
         {/* The conversation first, then the user's own parts. */}
         <LazySection lazy={lazy}>

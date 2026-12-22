@@ -377,6 +377,101 @@ describe("jira: what an issue is tied to", () => {
     expect(calls.filter((c) => c === "/rest/api/2/field")).toHaveLength(1);
   });
 
+  for (const deployment of ["cloud", "server"] as const) {
+    describe(`with details, ${deployment}`, () => {
+      /** An epic with two issues and a link, an issue with two sub-tasks and a link each way; every call's path and query kept. */
+      async function tied() {
+        const { forgetEpicFields } = await import("../../jira/client");
+        forgetEpicFields();
+        const server = deployment === "server";
+        const sim = server ? jiraSimulator("https://jira.acme-sim.it", "acc-me", { deployment: "server" }) : simulated().sim;
+        sim.addUser("acc-other", "Giulia Bianchi");
+        for (const [key, who] of [["DET-1", "acc-other"], ["DET-2", "acc-other"], ["DET-3", null], ["DET-4", "acc-other"], ["DET-5", null], ["DET-6", "acc-other"], ["DET-7", "acc-other"], ["DET-8", null]] as const) sim.add(key, `Issue ${key}`, undefined, who);
+        sim.relate.epic("DET-1");
+        sim.relate.child("DET-2", "DET-1");
+        sim.relate.child("DET-3", "DET-1");
+        sim.relate.link("DET-1", "DET-7", BLOCKS);
+        sim.relate.child("DET-5", "DET-4", -1);
+        sim.relate.child("DET-6", "DET-4", -1);
+        sim.relate.link("DET-4", "DET-7", BLOCKS);
+        sim.relate.link("DET-8", "DET-4", RELATES);
+        sim.relate.link("DET-2", "DET-8", BLOCKS);
+        const jqls: string[] = [];
+        const calls: string[] = [];
+        let fail: number | null = null;
+        vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input));
+          calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
+          const jql = url.searchParams.get("jql");
+          if (jql !== null) jqls.push(jql);
+          if (fail !== null && jql?.startsWith("(")) return Promise.resolve(new Response(JSON.stringify({ errorMessages: ["refused"] }), { status: fail, headers: { "Content-Type": "application/json" } }));
+          return sim.fetch(input, init);
+        });
+        const conn = server ? { ...simulatedConn(sim), options: { deployment: "server", authType: "basic", username: "acc-me" } } : simulatedConn(sim);
+        const b = bindTracker(jiraProvider, conn);
+        const read = (key: string, details = true) => b.relations!(meta(), { remoteId: sim.issues.get(key)!.id, key }, 50, { details });
+        return { sim, read, jqls, calls, failWith: (status: number) => void (fail = status) };
+      }
+      const said = (i: { key: string; assignee?: { name: string } | null; updatedAt?: number | null }) => [i.key, i.assignee === undefined ? "not said" : (i.assignee?.name ?? "nobody"), typeof i.updatedAt];
+
+      it("sub-tasks and links: who has them and when they changed, by one search", async () => {
+        const { sim, read, jqls } = await tied();
+        const r = await read("DET-4");
+        expect(r.subtasks.map(said).sort()).toEqual([["DET-5", "nobody", "number"], ["DET-6", "Giulia Bianchi", "number"]]);
+        expect(r.links.map((l) => said(l.issue))).toEqual([["DET-7", "Giulia Bianchi", "number"], ["DET-8", "nobody", "number"]]);
+        expect(r.subtasks.find((s) => s.key === "DET-6")?.updatedAt).toBe(Date.parse(sim.issues.get("DET-6")!.updated));
+        expect(r.detailsComplete).toBe(true);
+        expect(jqls).toEqual(["(parent = DET-4 OR issue in linkedIssues(DET-4))"]);
+      });
+
+      it("an epic: its issues are read once, the search asks only for the linked one", async () => {
+        const { read, jqls } = await tied();
+        const r = await read("DET-1");
+        expect(r.children.items.map(said)).toEqual([["DET-3", "nobody", "number"], ["DET-2", "Giulia Bianchi", "number"]]);
+        expect(r.links.map((l) => said(l.issue))).toEqual([["DET-7", "Giulia Bianchi", "number"]]);
+        expect(r.detailsComplete).toBe(true);
+        expect(jqls).toEqual(
+          deployment === "server"
+            ? ["cf[10008] = DET-1 ORDER BY created DESC", "(issue in linkedIssues(DET-1)) AND (cf[10008] is EMPTY OR cf[10008] != DET-1)"]
+            : ["parent = DET-1 ORDER BY created DESC", "(issue in linkedIssues(DET-1))"],
+        );
+      });
+
+      it("an issue of an epic: the epic, which Server lists among its links, never takes a linked issue's place", async () => {
+        const { read, jqls } = await tied();
+        const r = await read("DET-2");
+        expect(r.links.map((l) => said(l.issue))).toEqual([["DET-8", "nobody", "number"]]);
+        expect(r.detailsComplete).toBe(true);
+        expect(jqls).toEqual(["(issue in linkedIssues(DET-2))"]);
+      });
+
+      it("without details: no search, and the assignee is not said rather than nobody", async () => {
+        const { read, jqls } = await tied();
+        const r = await read("DET-4", false);
+        expect(jqls).toEqual([]);
+        expect(r.subtasks.map((s) => said(s)[1])).toEqual(["not said", "not said"]);
+      });
+
+      it("a refused search keeps what Jira embeds, said incomplete; a refused sign-in or a rate limit is an error; never a write", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const { read, failWith, calls } = await tied();
+        failWith(400);
+        const r = await read("DET-4");
+        expect(r.subtasks.map((s) => s.key).sort()).toEqual(["DET-5", "DET-6"]);
+        expect(r.links.map((l) => said(l.issue)[1])).toEqual(["not said", "not said"]);
+        expect(r.detailsComplete).toBe(false);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("DET-4"));
+        warn.mockRestore();
+        failWith(429);
+        await expect(read("DET-4")).rejects.toMatchObject({ kind: "rateLimit" });
+        failWith(401);
+        // Its identity call still answers: this call's refusal, not the connection's (bind.ts confirmRefused).
+        await expect(read("DET-4")).rejects.toMatchObject({ kind: "forbidden", status: 401 });
+        expect(calls.filter((c) => !c.startsWith("GET "))).toEqual([]);
+      });
+    });
+  }
+
   it("an issue Jira can't find is notFound", async () => {
     const { conn } = simulated();
     const b = bindTracker(jiraProvider, conn);

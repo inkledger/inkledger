@@ -8,10 +8,14 @@ export type NavFrom = { path: string; label: string };
 const KEY = "ikl-nav-from";
 const MAX = 200;
 
+/** An issue's board (/issues/:connectionId/:remoteId/board): its issue's own path. */
+const issueOfBoard = (pathname: string) => /^(\/issues\/[^/]+\/[^/]+)\/board$/.exec(pathname)?.[1] ?? null;
+
 /** The name of the page at `path`, as a back button says it. */
 export function pageLabel(pathname: string): string {
   const issue = /^\/issues\/([^/]+)$/.exec(pathname);
   if (issue) return decodeOr(issue[1]);
+  if (issueOfBoard(pathname)) return navEntryFor("/board")?.label ?? t("ui.nav.back");
   if (pathname === "/notifications") return t("ui.layout.notifications");
   return navEntryFor(pathname)?.label ?? t("ui.nav.back");
 }
@@ -48,9 +52,11 @@ export const navHistory = {
   snapshot: () => froms,
 };
 
-/** The page a detail page belongs to when opened directly (no history). */
-export function parentOf(pathname: string): NavFrom | null {
+/** The page a detail page belongs to when opened directly (no history): an issue's board, to its issue (its key in `search`). */
+export function parentOf(pathname: string, search = ""): NavFrom | null {
   const entry = navEntryFor(pathname);
+  const issue = issueOfBoard(pathname);
+  if (issue) return { path: issue + search, label: new URLSearchParams(search).get("k") ?? entry?.label ?? t("ui.nav.back") };
   if (!entry || entry.to === pathname) return null;
   return { path: entry.to, label: entry.label };
 }

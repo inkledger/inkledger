@@ -101,7 +101,7 @@ describe("parseIssuePath", () => {
   });
 
   it("is null for anything else: the list, the desk, other pages, broken escapes", () => {
-    for (const path of ["/issues", "/issues/", "/issues/desk", "/board", "/issues/0/1", "/issues/a/b/c", "/issues/%E0%A4%A", "https://jira.example.com/browse/APP-1"]) expect(parseIssuePath(path)).toBeNull();
+    for (const path of ["/issues", "/issues/", "/issues/desk", "/board", "/issues/0/1", "/issues/3/10001/board?k=APP-1", "/issues/a/b/c", "/issues/%E0%A4%A", "https://jira.example.com/browse/APP-1"]) expect(parseIssuePath(path)).toBeNull();
   });
 });
 

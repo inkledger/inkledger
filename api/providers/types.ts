@@ -951,11 +951,14 @@ export interface TrackerProvider<
    * Present when capabilities.relations: the issues this one is tied to, read live (never stored):
    * its parent, the issues it groups (at most `limit`, complete false when cut short), its sub-tasks
    * and its links. A bounded number of calls, whatever the size of the group. Reads only.
+   * `details`: who has each issue and when it last changed too, where the service's own answer leaves
+   * them out (one more search at most); what can't be read is said by `detailsComplete`, never an error.
    */
   relations?(
     x: CallContext<T, O>,
     ref: IssueRef,
-    limit: number
+    limit: number,
+    options?: { details?: boolean }
   ): Promise<IssueRelations>;
 }
 
@@ -969,8 +972,10 @@ export type RelatedIssue = {
   status: { name: string; category: StatusCategory };
   /** Its type's name (Story, Bug…), when the read says it */
   type?: string | null;
-  /** Its assignee, when the read says it without another call */
+  /** Its assignee, when the read says it: null is nobody, undefined is not said */
   assignee?: RemotePerson | null;
+  /** Its last change, when the read says it */
+  updatedAt?: Instant | null;
 };
 
 /**
@@ -1007,6 +1012,8 @@ export type IssueRelations = {
   /** Its sub-tasks, where the tracker keeps them apart from other children */
   subtasks: RelatedIssue[];
   links: IssueLink[];
+  /** Asked with `details`: false when who has some of them, or when they changed, couldn't be read */
+  detailsComplete?: boolean;
 };
 
 /** One item of a service's own inbox, about one issue. */

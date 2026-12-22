@@ -42,6 +42,11 @@ export function issueAppPath(issue: { key: string; connectionId?: number | null;
   return `/issues/${encodeURIComponent(issue.key)}${on}`;
 }
 
+/** The app's path to an issue's board (the issues tied to it, by status): its identity, and its key as issueAppPath carries it. */
+export function issueBoardPath(issue: { key: string; connectionId: number; remoteId: string }): string {
+  return `/issues/${issue.connectionId}/${encodeURIComponent(issue.remoteId)}/board?k=${encodeURIComponent(issue.key)}`;
+}
+
 /** Only these open from Jira text; anything else (javascript:, data:) stays text. */
 export function safeExternalUrl(raw: string): URL | null {
   try {

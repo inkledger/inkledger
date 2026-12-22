@@ -3,6 +3,7 @@ import { surface } from "@/components/app/surface";
 import { trpc } from "@/lib/trpc";
 import { issuePath } from "@/lib/issues";
 import { useConnections } from "@/hooks/useConnections";
+import { useIssueByRef } from "@/hooks/useIssueByRef";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/app/PageHeader";
 import { t } from "@/i18n";
@@ -22,20 +23,11 @@ function Loading() {
 
 /** /issues/:connectionId/:remoteId: the issue by its identity, whatever its key is now. */
 export function IssueByRef() {
-  const { connectionId = "", remoteId = "" } = useParams();
-  const conn = Number(connectionId);
-  // Not in the catalogue (a tracker search hit): the key the link carries, live from its tracker.
-  const [params] = useSearchParams();
-  const key = params.get("k");
-  const enabled = conn > 0 && remoteId !== "";
-  const found = trpc.issues.locate.useQuery({ connectionId: conn, remoteId }, { enabled });
-  // A link that names no connection is never looked up: a disabled query stays pending for good.
-  if (enabled && found.isPending) return <Loading />;
-  if (!found.data && key && conn > 0) return <IssueDetail issueKey={key} connectionId={conn} />;
-  // A failed lookup is not a missing issue; a failed refetch keeps the issue found before.
-  if (found.isError && !found.data) return <ErrorState message={errorText(found.error)} onRetry={() => void found.refetch()} />;
-  if (!found.data || "ambiguous" in found.data) return <NotFound />;
-  return <IssueDetail issueKey={found.data.key} connectionId={found.data.connectionId} />;
+  const ref = useIssueByRef();
+  if (ref.state === "loading") return <Loading />;
+  if (ref.state === "error") return <ErrorState message={errorText(ref.error)} onRetry={ref.retry} />;
+  if (ref.state === "missing") return <NotFound />;
+  return <IssueDetail issueKey={ref.key} connectionId={ref.connectionId} />;
 }
 
 /** The same key on more than one connection: which one. */
