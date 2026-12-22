@@ -48,3 +48,4 @@ Technical:
 | `vitest run` timerCuts, timerSplit, timers-cuts, authz-idor, timerHoles, demo/overlay | the test files written or changed | 762 passed |
 | `node --test e2e/timer-cuts.test.mjs` | every look, desktop and phone | 5 passed |
 | `check-migrations`, `check-design`, `check-test-waits` | all | clean |
+| the debug app over MCP, a real server, the cards answered in the page (Italian) | edit_worklog, delete_worklog, holes, Switch from between two holes | ok; writes to a tracker not exercised (read-only server) |

@@ -3,7 +3,11 @@
 // own choice in Settings › Cluster; someone without the permission gets neither the page nor its data.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { answered, withApp } from "./harness.mjs";
+
+/** The newest migration this build ships, as the page names it. */
+const newest = JSON.parse(readFileSync(new URL("../drizzle/meta/_journal.json", import.meta.url), "utf8")).entries.at(-1).tag.replace(/^\d{4}_/, "").replace(/_/g, " ");
 
 test("an admin: one process running the jobs, no canary, and the page in the menu on request", () =>
   withApp({}, async ({ page, base, db }) => {
@@ -18,7 +22,7 @@ test("an admin: one process running the jobs, no canary, and the page in the men
     // The schema: up to date, its newest migration applied last.
     const figures = page.getByRole("region", { name: "Cluster figures" });
     await figures.getByText("up to date").waitFor();
-    await page.getByRole("list", { name: "Latest migrations" }).getByText("server processes").waitFor();
+    await page.getByRole("list", { name: "Latest migrations" }).getByText(newest, { exact: true }).waitFor();
     // No canary on this database: said, and no switch to turn.
     await page.getByText(/^No canary runs on this database/).waitFor();
     assert.equal(await page.getByRole("switch", { name: "Serve the app on the canary" }).count(), 0);
