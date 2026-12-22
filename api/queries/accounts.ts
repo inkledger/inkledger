@@ -373,10 +373,10 @@ export async function assertOwnerStays(tx: Tx, owners: { id: number }[], targetI
   }
 }
 
-/** Owners who keep password sign-in while single sign-on is enforced (on, local, a password set, break-glass). */
 /** Password sign-in while single sign-on is enforced: a local owner marked break-glass (a mark on anyone else counts for nothing). */
 export const breakGlassOwner = (u: Pick<User, "authSource" | "breakGlass" | "role">): boolean => u.authSource === "local" && u.breakGlass === 1 && u.role === "admin";
 
+/** Owners who keep password sign-in while single sign-on is enforced (on, local, a password set, break-glass). */
 export async function breakGlassOwners(db: Pick<Db, "select"> = getDb()): Promise<number[]> {
   const rows = await db
     .select({ id: users.id })
