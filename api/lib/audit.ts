@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { and, asc, desc, eq, gt, gte, like, lt, lte, max, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, like, lt, lte, min, or, sql, type SQL } from "drizzle-orm";
 import { auditEvents, type AuditEvent, type User } from "@db/schema";
 import {
   AUDIT_ACTIONS,
@@ -539,10 +539,14 @@ export async function purgeAudit(now = Date.now()): Promise<number> {
   const gone = await getDb().transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
     await tx.execute(sql`SELECT set_config('inkledger.audit_purge', 'on', true)`);
-    // Always the oldest stretch of the chain: up to the newest row older than the cutoff, whatever the times between.
-    const [edge] = await tx.select({ id: max(auditEvents.id) }).from(auditEvents).where(lt(auditEvents.at, before));
-    if (edge?.id === null || edge?.id === undefined) return [];
-    return tx.delete(auditEvents).where(lte(auditEvents.id, edge.id)).returning({ id: auditEvents.id, hash: auditEvents.hash });
+    // Always the oldest stretch of the chain, up to the first row still in its time: one written later
+    // with an older time (the clock set back) waits for it, and never takes the rows before it along.
+    const [kept] = await tx.select({ id: min(auditEvents.id) }).from(auditEvents).where(gte(auditEvents.at, before));
+    const expired = lt(auditEvents.at, before);
+    return tx
+      .delete(auditEvents)
+      .where(kept?.id ? and(expired, lt(auditEvents.id, kept.id)) : expired)
+      .returning({ id: auditEvents.id, hash: auditEvents.hash });
   });
   if (gone.length > 0) {
     const last = gone.reduce((a, b) => (b.id > a.id ? b : a));
