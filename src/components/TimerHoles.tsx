@@ -43,7 +43,7 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
     setDraft(next);
   };
   const add = () => {
-    const range = holeRange(timer, Date.now());
+    const range = holeRange(timer);
     const first = defaultHole(range) ?? { from: range.from, to: range.to };
     edit({ index: null, from: hhmm(new Date(first.from)), to: hhmm(new Date(first.to)) });
   };
@@ -58,7 +58,7 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
     });
   const submit = () => {
     if (!draft || pending) return;
-    const range = holeRange(timer, Date.now());
+    const range = holeRange(timer);
     const from = momentIn(draft.from, range);
     const to = from === null ? null : momentIn(draft.to, range, from);
     if (from === null || to === null || to <= from) {

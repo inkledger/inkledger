@@ -413,7 +413,7 @@ export async function claimTimerSeconds(
           await unsettleCuts(tx, ref, settled);
           if (t && settled.was.length > 0) {
             const cuts = await recut(tx, row, [...parseCuts(t.cuts), ...settled.was], new Date());
-            [row] = await tx.update(timers).set({ cuts: storedCuts(cuts) }).where(eq(timers.id, row.id)).returning();
+            await tx.update(timers).set({ cuts: storedCuts(cuts) }).where(eq(timers.id, row.id));
           }
           for (const o of othersCeded) asked.push(...(await giveBack(tx, userId, o)));
         } else asked.push(...(await askedAgain(tx, row)));

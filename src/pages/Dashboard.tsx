@@ -613,7 +613,7 @@ function DashboardContent() {
   };
   // A running timer's block opens its panel; pressed again, it closes.
   const openLiveTimer = (entry: TimelineEntry, el: HTMLElement) => setLive(at => (at?.timer === issueId(entry) ? null : { timer: issueId(entry), el }));
-  const closeLive = useCallback(() => setLive(null), []);
+  const closeLive = () => setLive(null);
   // A stopped timer on the timeline asks to be logged again, as at its stop.
   const logPending = (entry: TimelineEntry) => {
     // Its pieces are "pending:<id>#<n>": a key may hold a "#" itself (acme/web#1).

@@ -11,7 +11,7 @@ const floorMinute = (ms: number) => Math.floor(ms / MINUTE) * MINUTE;
 const ceilMinute = (ms: number) => Math.ceil(ms / MINUTE) * MINUTE;
 
 /** Where a timer's holes may go. */
-export function holeRange(t: { ranFrom: Date | string; pausedAt: Date | string | null }, now: number): HoleRange {
+export function holeRange(t: { ranFrom: Date | string; pausedAt: Date | string | null }, now = Date.now()): HoleRange {
   const stop = t.pausedAt ? ceilMinute(new Date(t.pausedAt).getTime()) : Infinity;
   return { from: new Date(t.ranFrom).getTime(), to: Math.min(stop, floorMinute(now)) };
 }

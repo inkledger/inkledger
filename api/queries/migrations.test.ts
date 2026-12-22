@@ -324,6 +324,7 @@ describe("legacy Jira connections (0047)", () => {
     await query('DROP FUNCTION "inkledger_runs_follow_issue_key"()'); // 0085
     for (const i of ["ideas_source_item", "ideas_promoted_item", "issue_notes_item", "mail_links_item", "markdown_notes_item", "notifications_item", "outbox_item", "pinboard_notes_item", "planned_entries_item", "timers_item", "todos_item"]) await query(`DROP INDEX "idx_${i}"`); // 0085
     await query('DROP TABLE "server_processes"'); // 0084
+    await query('ALTER TABLE "timers" DROP COLUMN "cuts"'); // 0089
     await query('ALTER TABLE "settings" DROP COLUMN "cluster_in_menu"'); // 0084
     await query('DROP TABLE "job_leases"'); // 0082
     for (const t of ["device_login_flows", "sso_test_results", "rate_limits"]) await query(`DROP TABLE "${t}"`); // 0082
@@ -380,6 +381,7 @@ describe("migrations over a draft of 0010", () => {
     await query('DROP FUNCTION "inkledger_runs_follow_issue_key"()'); // 0085
     for (const i of ["ideas_source_item", "ideas_promoted_item", "issue_notes_item", "mail_links_item", "markdown_notes_item", "notifications_item", "outbox_item", "pinboard_notes_item", "planned_entries_item", "timers_item", "todos_item"]) await query(`DROP INDEX "idx_${i}"`); // 0085
     await query('DROP TABLE "server_processes"'); // 0084
+    await query('ALTER TABLE "timers" DROP COLUMN "cuts"'); // 0089
     await query('ALTER TABLE "settings" DROP COLUMN "cluster_in_menu"'); // 0084
     await query('DROP TABLE "job_leases"'); // 0082
     for (const t of ["device_login_flows", "sso_test_results", "rate_limits"]) await query(`DROP TABLE "${t}"`); // 0082
