@@ -5,7 +5,7 @@ import {
   occupiedId,
   overlapping,
   placeBlock,
-  timerBlock,
+  timerBlocks,
   type Block,
   type Occupied,
   type Placement,
@@ -55,13 +55,7 @@ export function useBlockPlacement(
     }));
     for (const t of timers) {
       if (issueId(t) === opts.excludeTimer || sharedKey.includes(` ${issueId(t)} `)) continue;
-      const block = timerBlock(t);
-      if (!block) continue;
-      out.push({
-        ...block,
-        label: `timer ${t.issueKey}`,
-        timer: issueId(t),
-      });
+      for (const block of timerBlocks(t)) out.push({ ...block, label: `timer ${t.issueKey}`, timer: issueId(t) });
     }
     return out;
   }, [logs.data, timers, opts.excludeTimer, opts.excludeWorklog, sharedKey]);

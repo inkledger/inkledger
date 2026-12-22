@@ -26,7 +26,7 @@ import { timerOnDay } from "@/lib/timerDay";
 import { issueId } from "@/lib/issues";
 import { useTimers } from "@/hooks/useTimers";
 import { useBlockPlacement } from "@/hooks/useBlockPlacement";
-import { partsInput, placeBlock, type Occupied } from "@contracts/placement";
+import { partsInput, placeBlock, type Block, type Occupied } from "@contracts/placement";
 import { useInvalidateWorklogs } from "@/hooks/useInvalidateWorklogs";
 import {
   SheetDescription,
@@ -233,9 +233,13 @@ export function DayReviewBody({ onDirty }: { onDirty?: (dirty: boolean) => void 
         (timer.unbroken ||
           (timer.state === "running" && !!timer.runningSince && tracked !== undefined &&
             Math.abs((at.getTime() - new Date(timer.runningSince).getTime()) / 1000 - tracked) < 60));
+      // Holes cut in it and its time left as it is: logged as its own log would, one worklog per piece.
+      const cut = !d.touched && !!timer?.pieces?.length;
       const placed =
         dayKey(endAt) === dayKey(today)
-          ? placeBlock({
+          ? cut
+            ? ({ ok: true, start: today, parts: undefined } as const)
+            : placeBlock({
               day: today,
               seconds: d.seconds,
               occupied,
@@ -263,19 +267,26 @@ export function DayReviewBody({ onDirty }: { onDirty?: (dirty: boolean) => void 
           await utils.client.timers.pause.mutate({ issueKey: d.issueKey, connectionId: timer.connectionId });
           paused = issueId(d);
         }
+        // Read once it is still: its pieces as they are now.
+        const still = cut ? (await utils.timers.list.fetch(undefined, { staleTime: 0 })).find(x => issueId(x) === issueId(d)) : undefined;
+        const pieces = still?.pieces?.map(p => ({ start: new Date(p.start), seconds: p.seconds })) ?? [];
+        const blocks: Block[] = pieces.length > 0 ? pieces : (placed.parts ?? [{ start: placed.start, seconds: d.seconds }]);
+        if (cut && pieces.length === 0) throw new Error(t("server.worklogs.timerLogged", { key: d.issueKey }));
+        const seconds = pieces.length > 0 ? pieces.reduce((s, p) => s + p.seconds, 0) : d.seconds;
         await create.mutateAsync({
           issueKey: d.issueKey,
           connectionId: timer?.connectionId,
-          seconds: d.seconds,
-          started: placed.start.toISOString(),
+          seconds,
+          started: blocks[0].start.toISOString(),
           comment: d.comment.trim(),
           fromTimer: true,
-          parts: placed.parts && partsInput(placed.parts, d.seconds),
+          parts: blocks.length > 1 ? partsInput(blocks, seconds) : undefined,
+          ...(still && pieces.length > 0 ? { timerEpoch: still.epoch } : {}),
           // Run beside others: its default shares of the time together (what is left by those logged).
           ...(timer && timer.overlapSeconds > 0 ? { split: { until: at.toISOString(), shares: [] } } : {}),
         });
         ok++;
-        for (const p of placed.parts ?? [{ start: placed.start, seconds: d.seconds }]) occupied.push({ ...p, label: d.issueKey });
+        for (const p of blocks) occupied.push({ ...p, label: d.issueKey });
         setStatus(s => ({ ...s, [issueId(d)]: "done" }));
       } catch (e) {
         // Not logged: the timer we paused keeps running as before. Logged with the answer lost,

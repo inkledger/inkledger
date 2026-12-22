@@ -132,6 +132,21 @@ describe("demo changes", () => {
     expect(() => demoMutation("worklogs.create", { issueKey: "WEB-512", connectionId: 1, seconds: 60, started: at(10).toISOString(), fromTimer: true }, sameDay)).toThrow(DemoRefusal);
   });
 
+  it("a timer with a hole cut in it: its pieces to log, and nothing left after", () => {
+    vi.setSystemTime(at(14));
+    demoMutation("timers.start", { issueKey: "APP-214", connectionId: 1 }, sameDay);
+    vi.setSystemTime(at(16));
+    const hole = [{ from: at(14, 30).toISOString(), to: at(15).toISOString() }];
+    expect(() => demoMutation("timers.setCuts", { issueKey: "APP-214", connectionId: 1, epoch: 1, cuts: [{ from: at(14).toISOString(), to: at(16).toISOString() }] }, sameDay)).toThrow(DemoRefusal);
+    expect(demoMutation("timers.setCuts", { issueKey: "APP-214", connectionId: 1, epoch: 1, cuts: hole }, sameDay)?.output).toMatchObject({ elapsedSeconds: 90 * 60 });
+    const list = answerFor("timers.list", undefined)?.output as { pieces: unknown; elapsedSeconds: number }[] | undefined;
+    if (list) expect(list[0].pieces).toEqual([{ start: at(14), seconds: 1800 }, { start: at(15), seconds: 3600 }]);
+    expect(demoMutation("timers.stop", { issueKey: "APP-214", connectionId: 1 }, sameDay)?.output).toMatchObject({ seconds: 90 * 60 });
+    const parts = [{ started: at(14).toISOString(), seconds: 1800 }, { started: at(15).toISOString(), seconds: 3600 }];
+    demoMutation("worklogs.create", { issueKey: "APP-214", connectionId: 1, seconds: 5400, started: parts[0].started, parts, comment: "Pages", fromTimer: true }, sameDay);
+    expect(demoMutation("timers.stop", { issueKey: "APP-214", connectionId: 1 }, sameDay)?.output).toMatchObject({ found: false });
+  });
+
   it("refuses a worklog overlapping another, as the server does", () => {
     expect(() => demoMutation("worklogs.create", { issueKey: "APP-214", seconds: 1800, started: at(9, 30).toISOString() }, sameDay)).toThrow(DemoRefusal);
     expect(dayIds()).toEqual([7]);

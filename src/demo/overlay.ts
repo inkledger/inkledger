@@ -3,6 +3,7 @@
 // time agrees (the day, the timesheet, the issue's totals, the dashboard). Everything here is in
 // the visitor's time: it is applied to answers already moved to this week.
 import { addDays, dayKey, startOfDay, startOfWeek } from "@contracts/time";
+import { cutSeconds, intervalsOf, piecesOf, without, type Interval, type TimerCut } from "@contracts/timerCuts";
 
 /** A worklog row as worklogs.list returns it (the fields the overlay reads). */
 export interface DemoWorklog {
@@ -28,6 +29,10 @@ export interface DemoTimer {
   accumulatedSeconds: number;
   pausedAt: number | null;
   epoch: number;
+  /** When it ran before this run, once known (else right before it, in one stretch). */
+  runs?: Interval[];
+  /** Holes cut in it. */
+  cuts?: TimerCut[];
 }
 
 /** A question every page shows until one answers it (decisions.list): here, a stopped timer's time to log. */
@@ -97,8 +102,24 @@ export function setDemoQuestions(questions: DemoQuestion[]): void {
   save();
 }
 
-/** Seconds a timer has counted at `now`. */
-export const timerSeconds = (t: DemoTimer, now: number): number =>
+/** When a timer ran, up to `now`. */
+export function ranOf(t: DemoTimer, now: number): Interval[] {
+  const edge = t.state === "running" ? (t.startedAt ?? now) : (t.pausedAt ?? now);
+  const before = t.runs ?? (t.accumulatedSeconds > 0 ? [{ start: edge - t.accumulatedSeconds * 1000, end: edge }] : []);
+  return t.state === "running" ? [...before, { start: edge, end: now }] : before;
+}
+
+/** Seconds a timer has to log at `now`: counted, without its holes. */
+export const timerSeconds = (t: DemoTimer, now: number): number => Math.max(0, countedSeconds(t, now) - cutSeconds(t.cuts ?? []));
+
+/** Its time without its holes. */
+export const cutRuns = (t: DemoTimer, now: number): Interval[] => without(ranOf(t, now), intervalsOf(t.cuts ?? []));
+
+/** A recorded timer as the page reads it: recorded before timers had holes. */
+const uncut = (t: unknown): unknown => (isObject(t) ? { cuts: [], pieces: null, ranFrom: t.trackedFrom, ...t } : t);
+
+/** Seconds a timer has counted at `now`, its holes too. */
+export const countedSeconds = (t: DemoTimer, now: number): number =>
   t.accumulatedSeconds + (t.state === "running" && t.startedAt !== null ? Math.max(0, Math.floor((now - t.startedAt) / 1000)) : 0);
 
 /** A timer as timers.list answers it. */
@@ -116,6 +137,9 @@ function listed(t: DemoTimer, now: number) {
     epoch: t.epoch,
     runningSince: t.state === "running" ? new Date(t.startedAt ?? now) : null,
     trackedFrom: new Date(edge - t.accumulatedSeconds * 1000),
+    cuts: (t.cuts ?? []).map((c) => ({ from: new Date(c.from), to: new Date(c.to) })),
+    pieces: t.cuts?.length ? piecesOf(cutRuns(t, now), []).map((p) => ({ start: new Date(p.start), seconds: p.seconds })) : null,
+    ranFrom: new Date(Math.min(edge - t.accumulatedSeconds * 1000, ...ranOf(t, now).map((x) => x.start))),
     unbroken: false,
     ownerLabel: "",
     ownedHere: true,
@@ -205,7 +229,7 @@ const overlays: Record<string, (output: unknown, input: unknown) => unknown> = {
     return [...mine, ...recorded];
   },
   "timers.list": (output) => {
-    if (state.timers === null) return output;
+    if (state.timers === null) return Array.isArray(output) ? output.map(uncut) : output;
     const now = Date.now();
     return state.timers.map((t) => listed(t, now));
   },
