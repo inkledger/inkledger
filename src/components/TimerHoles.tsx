@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Pencil, Scissors, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +35,24 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
   const [wrongOrder, setWrongOrder] = useState(false);
   const [said, setSaid] = useState("");
   const cutButton = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLDivElement>(null);
+  const typing = draft !== null;
+  // Escape closes the typing only, not the panel or dialog around it: those listen on the document
+  // as the key goes down to its target, so this one is heard before them, on the window.
+  useEffect(() => {
+    if (!typing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !(e.target instanceof Node) || !form.current?.contains(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearError();
+      setWrongOrder(false);
+      setDraft(null);
+      cutButton.current?.focus();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [typing, clearError]);
   const holes = timer.cuts.map(c => ({ from: new Date(c.from).getTime(), to: new Date(c.to).getTime() }));
 
   const edit = (next: Draft | null) => {
@@ -85,7 +103,7 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
           {holes.map((h, i) => {
             const clock = { from: timeOfDay(h.from), to: timeOfDay(h.to) };
             return (
-              <li key={h.from} className="flex min-h-target items-center gap-1 text-body-sm coarse:min-h-touch">
+              <li key={h.from} className="flex min-h-target items-center gap-1 text-body-sm coarse:min-h-touch coarse:gap-3">
                 <span className="min-w-0 flex-1 truncate tabular">
                   {clock.from}–{clock.to}
                   <span className="text-muted-foreground"> · {formatDurationLong((h.to - h.from) / 1000)}</span>
@@ -115,6 +133,7 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
       {draft && (
         // Not a form of its own: it also stands inside Log time's.
         <div
+          ref={form}
           role="group"
           aria-label={draft.index === null ? t("ui.timer.holes.cut") : t("ui.timer.holes.change")}
           {...surface("card")}
@@ -123,16 +142,11 @@ export function TimerHoles({ timer, hint = true }: { timer: CuttableTimer; /** W
             if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
               e.preventDefault();
               submit();
-            } else if (e.key === "Escape") {
-              // Closes the typing only, not what it stands in.
-              e.preventDefault();
-              e.stopPropagation();
-              edit(null);
-              cutButton.current?.focus();
             }
           }}
         >
-          <div className="grid grid-cols-2 gap-2">
+          {/* Side by side only where a 12-hour time ("03:44 PM") is whole at the phone's text size. */}
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(9rem,100%),1fr))] gap-2">
             {(["from", "to"] as const).map(side => (
               <div key={side} className="grid min-w-0 gap-1.5">
                 <Label htmlFor={`${id}-${side}`}>{t(`ui.timer.holes.${side}`)}</Label>

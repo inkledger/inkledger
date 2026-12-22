@@ -226,7 +226,9 @@ export function DayTimeline({
     return { left, width: Math.max(0, Math.min(100, pos(endOf(s).getTime())) - left) };
   };
   const breaks = schedule ? breakSpans(day, schedule).map(b => ({ ...b, ...spanOf(b) })) : [];
-  const holes = missing.map(g => ({ ...g, ...spanOf(g) }));
+  // A hole ending where a timer's stripes begin keeps its size: widened, it would show through them (and they take the press there).
+  const stripesFrom = sorted.filter(e => e.live || e.pending).map(e => e.start.getTime());
+  const holes = missing.map(g => ({ ...g, ...spanOf(g), wide: !stripesFrom.some(at => Math.abs(at - endOf(g).getTime()) < 60_000) }));
   const offHours = work
     ? [
         { id: "before", left: 0, width: Math.max(0, pos(work.start.getTime())) },
@@ -244,6 +246,11 @@ export function DayTimeline({
   const logged = counted.reduce((a, e) => a + e.seconds, 0);
   const clock_ = realSeconds(counted);
   const pendingEntries = sorted.filter(e => e.pending);
+  // A timer in several pieces (holes cut in it, a break): only its last one is widened to a 24 px tap, into the
+  // time after it. The others keep their size, or they would cover the hole beside them; they open the same thing.
+  const lastPiece = new Map<string, string>();
+  for (const e of sorted.filter(x => x.live || x.pending)) lastPiece.set(issueId(e), e.id);
+  const widened = (e: TimelineEntry) => lastPiece.get(issueId(e)) === e.id;
   // One row per running timer, whatever the pieces its holes make: its first start, its time in all.
   const liveRows = new Map<string, TimelineEntry>();
   for (const e of sorted.filter(x => x.live)) {
@@ -336,7 +343,10 @@ export function DayTimeline({
             {...flowControlProps("dashboard.timeline.gap")}
             title={t("views.dashboard.timeline.holeTitle", { from: timeOfDay(g.start), to: timeOfDay(endOf(g)), duration: formatDurationLong(g.seconds) })}
             aria-label={t("views.dashboard.timeline.holeLabel", { from: timeOfDay(g.start), to: timeOfDay(endOf(g)), duration: formatDurationLong(g.seconds) })}
-            className="absolute bottom-6 top-3 z-10 flex min-w-target items-start justify-center overflow-hidden rounded-md border-2 border-dashed border-primary-strong/35 bg-primary-soft/50 outline-clear transition-colors hover:border-primary-strong/70 hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
+            className={cn(
+              "absolute bottom-6 top-3 z-10 flex items-start justify-center overflow-hidden rounded-md border-2 border-dashed border-primary-strong/35 bg-primary-soft/50 outline-clear transition-colors hover:border-primary-strong/70 hover:bg-primary-soft focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
+              g.wide && "min-w-target"
+            )}
             // A short hole still takes a 24 px tap (min-w-target: WCAG 2.2 target size).
             style={{ left: `${g.left}%`, width: `${g.width}%` }}
           >
@@ -457,7 +467,7 @@ export function DayTimeline({
                 className={cn(
                   "stripes-pending stripes-live group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
                   b.tone === 1 && "stripes-flip",
-                  b.whole && "min-w-target"
+                  b.whole && widened(b) && "min-w-target"
                 )}
                 style={style}
               >
@@ -495,7 +505,7 @@ export function DayTimeline({
                   "stripes-pending group absolute bottom-6 top-3 z-10 flex rounded-md text-left outline-clear transition-[filter] hover:brightness-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none",
                   // A short one still takes a 24 px tap, unless it shares the band: a wider box would cover the parts
                   // beside it (on a phone the rows under the timeline are its tap).
-                  b.whole && "min-w-target"
+                  b.whole && widened(b) && "min-w-target"
                 )}
                 style={style}
               >
