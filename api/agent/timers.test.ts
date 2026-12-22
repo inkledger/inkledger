@@ -1,7 +1,7 @@
 // A coding agent's timers through the agent API (docs/work/agent-tracking.md): starting and stopping
 // confirmed by the user on a card (Switch/Parallel chosen there), the user's own actions on them,
 // quiet sessions and auto-stop.
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { jiraSignIn } from "../testing/signIn";
 
 process.env.DATABASE_URL = ":memory:";
@@ -553,17 +553,186 @@ describe("an agent's timer starts and stops only once the user approves it on it
     expect((await approveStart(cid.caller, d.id, { from: after })).result).toMatchObject({ status: "started", from: after });
   });
 
-  it("with another timer running it starts now: Switch pauses the other, a from is not taken", async () => {
-    await reset();
-    await cid.caller.timers.start({ issueKey: "PRJ-43" });
-    await q("UPDATE timers SET started_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", Date.now() - 600_000, cid.userId);
-    const r = await track({ issueKey: "PRJ-44", session: A, from: new Date(Date.now() - 30 * 60_000).toISOString() });
-    const d = await decisionOf(cid.caller, r.requestId ?? "");
-    const s = await approveStart(cid.caller, d.id, { from: String(d.payload.from), mode: "switch" });
-    expect(s.result?.status).toBe("started");
-    expect(Math.abs(new Date(String(s.result?.from)).getTime() - Date.now())).toBeLessThan(60_000);
-    expect((await timer("PRJ-43"))?.state).toBe("paused");
-    expect((await timer("PRJ-44"))?.state).toBe("running");
+  /** An instant of today (it is midday). */
+  const at = (h: number, m: number, s = 0) => new Date(2026, 5, 15, h, m, s).getTime();
+  /** The user's own timer on k, running since `since` (its open run too). */
+  const runsSince = async (k: string, since: number, mode: "switch" | "alongside" = "alongside") => {
+    await cid.caller.timers.start({ issueKey: k, mode });
+    await backdate(k, since);
+  };
+  const backdate = async (k: string, since: number) => {
+    await q("UPDATE timers SET started_at = ? WHERE user_id = ? AND issue_key = ?", since, cid.userId, k);
+    await q("UPDATE timer_runs SET started_at = ? WHERE user_id = ? AND issue_key = ? AND ended_at IS NULL", since, cid.userId, k);
+  };
+  const logged = (k: string, from: number, to: number) =>
+    q("INSERT INTO worklogs (user_id, connection_id, issue_key, jira_worklog_id, started, time_spent_seconds, comment, synced_at) VALUES (?, ?, ?, ?, ?, ?, '', 1)", cid.userId, cid.conn, k, `local-${k}-${from}`, from, (to - from) / 1000);
+  /** The card asked for PRJ-44 from `from`, answered with `mode`. */
+  const asksFrom = async (from: number) => decisionOf(cid.caller, (await track({ issueKey: "PRJ-44", session: A, from: new Date(from).toISOString() })).requestId ?? "");
+  const answered = (id: string, from: number, mode: "switch" | "alongside" = "switch") => approveStart(cid.caller, id, { from: new Date(from).toISOString(), mode });
+  /** The runs of a timer not logged yet, oldest first, in minutes of the day. */
+  const runs = async (k: string) =>
+    (await q<{ started_at: number; ended_at: number | null }>("SELECT started_at, ended_at FROM timer_runs WHERE user_id = ? AND issue_key = ? AND logged_at IS NULL ORDER BY started_at", cid.userId, k)).map((r) => [Number(r.started_at), r.ended_at === null ? null : Number(r.ended_at)]);
+  const toLog = async (k: string) =>
+    (await q<{ payload: string }>("SELECT payload FROM decisions WHERE user_id = ? AND kind = 'timer-log' AND state = 'open'", cid.userId)).map((d) => JSON.parse(d.payload) as { issueKey: string; end: string; seconds: number }).find((p) => p.issueKey === k);
+  /** Everything a start writes, to compare before and after a refusal. */
+  const written = async () => ({
+    timers: await q("SELECT * FROM timers WHERE user_id = ? ORDER BY id", cid.userId),
+    runs: await q("SELECT * FROM timer_runs WHERE user_id = ? ORDER BY id", cid.userId),
+    following: await q("SELECT * FROM agent_tracking WHERE user_id = ? ORDER BY issue_key", cid.userId),
+    toLog: await q("SELECT id, payload FROM decisions WHERE user_id = ? AND kind = 'timer-log' ORDER BY id", cid.userId),
+  });
+  /** Refused with `says`, nothing written, the card still open; then answered from now, it starts. */
+  const refused = async (id: string, from: number, says: RegExp, code: "CONFLICT" | "BAD_REQUEST" = "CONFLICT") => {
+    const before = await written();
+    await expect(answered(id, from)).rejects.toMatchObject({ code, message: expect.stringMatching(says) });
+    expect(await written()).toEqual(before);
+    expect((await statusOf(id)).status).toBe("pending");
+    expect((await approveStart(cid.caller, id, { mode: "switch" })).result).toMatchObject({ status: "started" });
+  };
+
+  describe("with another timer running, Switch hands over at the start proposed", () => {
+    beforeEach(async () => {
+      await reset();
+      await q("DELETE FROM timer_runs WHERE user_id = ?", cid.userId);
+      await q("DELETE FROM worklogs WHERE user_id = ?", cid.userId);
+      await q("DELETE FROM todo_sessions WHERE user_id = ?", cid.userId);
+    });
+
+    it("the other ends there and the new one starts there, time logged earlier in its stretch or not", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await logged("PRJ-46", at(10, 34), at(10, 53));
+      const d = await asksFrom(at(11, 18));
+      const s = await answered(d.id, at(11, 18));
+      const from = new Date(at(11, 18)).toISOString();
+      expect(s).toMatchObject({ status: "done", edited: false, result: { status: "started", from } });
+      expect((await timer("PRJ-44"))?.runningSince?.toISOString()).toBe(from);
+      expect(await timer("PRJ-43")).toMatchObject({ state: "paused", elapsedSeconds: 138 * 60, pausedAt: new Date(from) });
+      expect(await runs("PRJ-43")).toEqual([[at(9, 0), at(11, 18)]]);
+      expect(await toLog("PRJ-43")).toMatchObject({ end: from, seconds: 138 * 60 });
+      // The lease is counted from the answer, never from the start.
+      expect((await timer("PRJ-44"))?.byAgent?.live).toBe(true);
+    });
+
+    it("a resumed timer keeps what it counted before; from before it was resumed is refused", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await cid.caller.timers.pause({ issueKey: "PRJ-43" });
+      await q("UPDATE timers SET accumulated_seconds = 1800, paused_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", at(9, 30), cid.userId);
+      await q("UPDATE timer_runs SET ended_at = ? WHERE user_id = ? AND issue_key = 'PRJ-43'", at(9, 30), cid.userId);
+      await runsSince("PRJ-43", at(11, 0));
+      const d = await asksFrom(at(10, 0));
+      await refused(d.id, at(10, 0), /11:00/);
+      await cid.caller.timers.discard({ issueKey: "PRJ-44" });
+      await q("DELETE FROM decisions WHERE user_id = ?", cid.userId);
+      await runsSince("PRJ-43", at(11, 0));
+      await q("UPDATE timers SET accumulated_seconds = 1800 WHERE user_id = ? AND issue_key = 'PRJ-43'", cid.userId);
+      await answered((await asksFrom(at(11, 20))).id, at(11, 20));
+      expect((await timer("PRJ-43"))?.elapsedSeconds).toBe(50 * 60);
+      expect((await runs("PRJ-43")).at(-1)).toEqual([at(11, 0), at(11, 20)]);
+    });
+
+    it("after a trim the stretch began at the trim: before it is refused, after it hands over", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await cid.caller.timers.trim({ issueKey: "PRJ-43", seconds: 3600 });
+      // Trimmed at 11:30, for the hour before.
+      await backdate("PRJ-43", at(11, 30));
+      await q("UPDATE timers SET accumulated_seconds = 5400 WHERE user_id = ? AND issue_key = 'PRJ-43'", cid.userId);
+      const d = await asksFrom(at(11, 0));
+      const before = await written();
+      await expect(answered(d.id, at(11, 0))).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await written()).toEqual(before);
+      await answered(d.id, at(11, 40));
+      expect((await timer("PRJ-43"))?.elapsedSeconds).toBe(5400 + 600);
+    });
+
+    it("after a partial log the stretch began at the log: before it is refused, after it hands over", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      const { claimTimerSeconds } = await import("../routers/timers");
+      await claimTimerSeconds(cid.userId, "PRJ-43", 2 * 3600, cid.conn, new Date(at(11, 0)));
+      const d = await asksFrom(at(10, 30));
+      const before = await written();
+      await expect(answered(d.id, at(10, 30))).rejects.toMatchObject({ code: "CONFLICT" });
+      expect(await written()).toEqual(before);
+      await answered(d.id, at(11, 18));
+      expect((await timer("PRJ-43"))?.elapsedSeconds).toBe(18 * 60);
+      expect(await runs("PRJ-43")).toEqual([[at(11, 0), at(11, 18)]]);
+    });
+
+    it("two timers side by side end together; from before the later one's start is refused", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await runsSince("PRJ-45", at(10, 30));
+      const d = await asksFrom(at(10, 0));
+      const before = await written();
+      await expect(answered(d.id, at(10, 0))).rejects.toMatchObject({ code: "CONFLICT", message: expect.stringMatching(/10:30/) });
+      expect(await written()).toEqual(before);
+      expect((await statusOf(d.id)).status).toBe("pending");
+      await answered(d.id, at(11, 18));
+      expect((await timer("PRJ-43"))?.elapsedSeconds).toBe(138 * 60);
+      expect((await timer("PRJ-45"))?.elapsedSeconds).toBe(48 * 60);
+      expect((await cid.caller.timers.list()).filter((t) => t.state === "running").map((t) => t.issueKey)).toEqual(["PRJ-44"]);
+    });
+
+    it("Parallel starts now, whatever was proposed, and the other runs on", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      const s = await answered((await asksFrom(at(11, 18))).id, at(11, 18), "alongside");
+      expect(Math.abs(new Date(String(s.result?.from)).getTime() - Date.now())).toBeLessThan(60_000);
+      expect(await timer("PRJ-43")).toMatchObject({ state: "running", runningSince: new Date(at(9, 0)) });
+    });
+
+    it("a TODO opened on the other timer after the start closes with no length; one opened before ends there", async () => {
+      const todo = await cid.caller.todos.add({ text: "check the totals", issueKey: "PRJ-43", connectionId: cid.conn });
+      for (const [opened, ends] of [[at(11, 30), at(11, 30)], [at(10, 0), at(11, 18)]]) {
+        await reset();
+        await q("DELETE FROM todo_sessions WHERE user_id = ?", cid.userId);
+        await runsSince("PRJ-43", at(9, 0));
+        await cid.caller.todos.startWork({ id: todo.id });
+        await q("UPDATE todo_sessions SET started_at = ? WHERE user_id = ?", opened, cid.userId);
+        await answered((await asksFrom(at(11, 18))).id, at(11, 18));
+        const [s] = await q<{ started_at: number; ended_at: number }>("SELECT started_at, ended_at FROM todo_sessions WHERE user_id = ?", cid.userId);
+        expect([Number(s.started_at), Number(s.ended_at)]).toEqual([opened, ends]);
+      }
+    });
+
+    it("what was measured on the other timer is cut at the start", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      const measured = (seq: number, from: number, to: number) =>
+        q("INSERT INTO agent_activity (user_id, connection_id, issue_key, session_hash, instance, seq, part, started_at, ended_at, bucket, created_at) VALUES (?, ?, 'PRJ-43', 'h', 'i', ?, 0, ?, ?, 'following', 1)", cid.userId, cid.conn, seq, from, to);
+      await measured(1, at(11, 0), at(11, 30));
+      await measured(2, at(11, 40), at(11, 50));
+      await answered((await asksFrom(at(11, 18))).id, at(11, 18));
+      const kept = await q<{ started_at: number; ended_at: number }>("SELECT started_at, ended_at FROM agent_activity WHERE user_id = ? AND issue_key = 'PRJ-43'", cid.userId);
+      expect(kept.map((r) => [Number(r.started_at), Number(r.ended_at)])).toEqual([[at(11, 0), at(11, 18)]]);
+    });
+
+    it("refused: it would leave nothing of a timer that ran for over a minute (which would then be deleted)", async () => {
+      await runsSince("PRJ-43", at(11, 18));
+      await refused((await asksFrom(at(11, 18, 10))).id, at(11, 18, 10), /PRJ-43/);
+    });
+
+    it("refused: over time logged since", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await logged("PRJ-46", at(11, 30), at(11, 40));
+      await refused((await asksFrom(at(11, 18))).id, at(11, 18), /PRJ-46/);
+    });
+
+    it("refused: in the future (a clock some seconds ahead is now)", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      const d = await asksFrom(at(11, 18));
+      await refused(d.id, Date.now() + 10 * 60_000, /future/, "BAD_REQUEST");
+      await reset();
+      await runsSince("PRJ-43", at(9, 0));
+      expect((await answered((await asksFrom(at(11, 18))).id, Date.now() + 5000)).result).toMatchObject({ status: "started" });
+    });
+
+    it("refused: on another day", async () => {
+      await runsSince("PRJ-43", at(9, 0) - 86_400_000);
+      await refused((await asksFrom(at(11, 18))).id, at(23, 0) - 86_400_000, /today/, "BAD_REQUEST");
+    });
+
+    it("the user's own Play from an earlier moment is still refused while another runs", async () => {
+      await runsSince("PRJ-43", at(9, 0));
+      await expect(cid.caller.timers.start({ issueKey: "PRJ-44", from: new Date(at(11, 18)).toISOString() })).rejects.toMatchObject({ code: "CONFLICT" });
+      expect((await timer("PRJ-43"))?.state).toBe("running");
+    });
   });
 
   it("rejected, nothing starts and the agent reads rejected", async () => {

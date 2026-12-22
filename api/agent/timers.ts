@@ -155,24 +155,31 @@ export async function track(who: AuditRequest & { user: User }, keyId: number, i
   return out;
 }
 
+/** How far ahead of the server another computer's clock may be, for its now to still be now. */
+const CLOCK_SKEW_MS = 60_000;
+
 /**
  * The start the user approved on its card (api/agent/writeRequests.ts approveAgentWrite), as they chose
  * it and on what the card showed (`seenEpoch`: a timer started or stopped since, they choose again).
- * From an earlier moment only with nothing else running (else that time would count twice), never in
- * the future, on another day or over time already logged. A timer on the issue meanwhile: followed; a
+ * With other timers running, Switch ends them where this one starts (startTimerIn endOthersAtFrom) and
+ * Parallel starts now (else that time would count twice). An earlier moment is never in the future, on
+ * another day or over time already logged since. A timer on the issue meanwhile: followed; a
  * paused one is never resumed. A refusal throws: the request stays open.
  */
 export async function startApproved(userId: number, p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string, now = new Date()) {
   const w = whoAgent(userId, agentDevice(p.agentKeyId, p.session), labelOf(p.project));
   const settings = await getSettings(userId);
   const running = await getDb()
-    .select({ id: timers.id })
+    .select({ connectionId: timers.connectionId, issueKey: timers.issueKey })
     .from(timers)
-    .where(and(eq(timers.userId, userId), eq(timers.state, "running")))
-    .limit(1);
-  // A clock a few seconds ahead of the server's (the agent's computer) is now, not the future.
-  const from = running.length > 0 || !edit.from ? null : new Date(Math.min(new Date(edit.from).getTime(), now.getTime()));
+    .where(and(eq(timers.userId, userId), eq(timers.state, "running")));
   const mode = edit.mode ?? "alongside";
+  const onIssue = running.some((t) => t.connectionId === p.connectionId && t.issueKey === p.issueKey);
+  const switches = running.length > 0 && mode === "switch";
+  const asked = edit.from && !onIssue && (running.length === 0 || switches) ? new Date(edit.from) : null;
+  // A clock a few seconds ahead of the server's (the agent's computer) is now, not the future.
+  const ahead = asked ? asked.getTime() - now.getTime() : 0;
+  const from = ahead > 0 && (!switches || ahead < CLOCK_SKEW_MS) ? now : asked;
   return startChecked(userId, from, now, () =>
     act(userId, opId, async (tx, decided) => {
       const epoch = await epochOf(tx, userId);
@@ -184,7 +191,7 @@ export async function startApproved(userId: number, p: AgentTimerStartAsk & { ag
         return { status: "following" as const, epoch, from: null };
       }
       const parallelOff = mode === "alongside" && settings.overlapPolicy === "block";
-      const r = await startTimerIn(tx, w, userId, p.connectionId, p.issueKey, { force: true, from, mode, parallelOff, keepTodo: true }, now, decided);
+      const r = await startTimerIn(tx, w, userId, p.connectionId, p.issueKey, { force: true, from, mode, parallelOff, keepTodo: true, endOthersAtFrom: true }, now, decided);
       await follow(tx, userId, p.connectionId, p.issueKey, p.session, p.agentKeyId, p.project, now);
       if (p.note) await tx.update(timers).set({ note: p.note }).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey), eq(timers.note, "")));
       const t = await rowOf(tx, userId, p.connectionId, p.issueKey);

@@ -605,6 +605,8 @@ export const server: Shape<typeof en> = {
     fromToday: "Un timer può partire prima solo nella giornata di oggi.",
     fromWhileRunning: "C'è un altro timer in corso: fermalo prima di contare dall'inizio del buco.",
     fromBeforePause: "Un timer in pausa conta già quel tempo: parti da dopo.",
+    switchBefore: "Un timer è partito alle {time}: cambia da quell'ora in poi.",
+    switchEmpties: "{key} resterebbe senza tempo: cambia da un momento successivo.",
     alongsideFrom: "Un timer avviato accanto a quelli in corso conta da adesso: per partire dal buco nessun timer deve essere in corso.",
     parallelBlocked: "Il tempo sovrapposto è disattivato (Impostazioni, Tempo in parallelo): cambia timer invece di farli andare insieme.",
     held: "Il timer di {key} è in corso su {device}: prendine il controllo per agire da qui.",

@@ -15,7 +15,7 @@ import type { Decision } from "@db/schema";
 import { TimerConflictError } from "../lib/timerConflict";
 import { TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { deviceLabel } from "@contracts/device";
-import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
+import { dayKey, hhmm, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
 import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
@@ -23,6 +23,7 @@ import { cedeRuns, closeRun, consumeRuns, uncedeRuns, discardRuns, dropRuns, ope
 import { clipStretches, FULL_BP, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
 import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
+import { leftWithNothing, switchEarliest } from "@contracts/timerSwitch";
 import { t as tr } from "@contracts/i18n";
 
 /** The issue's connection, when a key lives on two. */
@@ -432,16 +433,17 @@ async function giveBack(tx: Tx, userId: number, o: OtherCeded): Promise<Decision
 /**
  * Pauses a running timer: its owner lets go, everyone's view moves on. The
  * TODO worked on with it (a linked stretch) stops there too, and its run ends.
+ * `at`: where its time ends, when not now (never before its stretch began).
  */
-export async function pauseTimer(db: Db | Tx, t: Timer, now: Date): Promise<number> {
+export async function pauseTimer(db: Db | Tx, t: Timer, now: Date, at: Date = now): Promise<number> {
   const epoch = t.epoch + 1;
   if (t.state === "running") {
-    await endLinkedSessionOf(db, t.userId, now, t);
-    await closeRun(db, refOf(t), now);
+    await endLinkedSessionOf(db, t.userId, at, t);
+    await closeRun(db, refOf(t), at);
   }
   await db
     .update(timers)
-    .set({ state: "paused", accumulatedSeconds: elapsedSeconds(t, now), pausedAt: now, updatedAt: now, epoch, ...released })
+    .set({ state: "paused", accumulatedSeconds: elapsedSeconds(t, at), pausedAt: at, updatedAt: now, epoch, ...released })
     .where(eq(timers.id, t.id));
   return epoch;
 }
@@ -526,8 +528,8 @@ export type StartMode = "switch" | "alongside";
 export type SwitchedFrom = { issueKey: string; connectionId: number; seconds: number; note: string; stoppedAt: Date };
 
 /** What a timer being paused by a switch leaves behind for the client: its time on whole minutes (minuteSpan), maybe none. */
-const switchedOf = (o: Timer, now: Date): SwitchedFrom => {
-  const span = minuteSpan(now, elapsedSeconds(o, now));
+const switchedOf = (o: Timer, at: Date): SwitchedFrom => {
+  const span = minuteSpan(at, elapsedSeconds(o, at));
   return { issueKey: o.issueKey, connectionId: o.connectionId, seconds: span.seconds, note: o.note, stoppedAt: span.end };
 };
 
@@ -536,11 +538,12 @@ const switchedOf = (o: Timer, now: Date): SwitchedFrom => {
  * asked to be logged on every page. With nothing on whole minutes (a passing
  * click, its moments rounded to the same minute), it goes as a discard does.
  * `gone`: the epoch the removed row reached, for the next one to start above.
+ * `at`: where its time ends (what was measured on it after that goes too).
  */
-async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided): Promise<{ switched: SwitchedFrom | null; gone: number }> {
-  const switched = switchedOf(o, now);
+async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided, at: Date): Promise<{ switched: SwitchedFrom | null; gone: number }> {
+  const switched = switchedOf(o, at);
   if (switched.seconds === 0) {
-    await endLinkedSessionOf(tx, o.userId, now, o);
+    await endLinkedSessionOf(tx, o.userId, at, o);
     await tx.delete(timers).where(eq(timers.id, o.id));
     await keepEpochFloor(tx, o.userId, o.epoch + 1);
     await forgetTracking(tx, refOf(o));
@@ -548,18 +551,25 @@ async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided)
     await pruneRuns(tx, o.userId, now);
     return { switched: null, gone: o.epoch + 1 };
   }
-  await pauseTimer(tx, o, now);
+  const cut = at.getTime() < now.getTime();
+  const ranBefore = cut ? await runsBefore(tx, refOf(o), now) : [];
+  await pauseTimer(tx, o, now, at);
+  if (cut) await trimActivity(tx, refOf(o), ranBefore, now);
   const [paused] = await tx.select().from(timers).where(eq(timers.id, o.id));
   decided(await openTimerLogIn(tx, paused, { end: switched.stoppedAt, seconds: switched.seconds }, { client: w.client, label: w.label }));
   return { switched, gone: 0 };
 }
 
-/** Every timer of `running` switched away from, in turn: what each leaves to log, whether one was another device's, and the epoch the gone ones reached. */
-export async function switchAll(tx: Tx, running: Timer[], now: Date, w: Who, decided: Decided) {
+/**
+ * Every timer of `running` switched away from, in turn: what each leaves to log, whether one was another
+ * device's, and the epoch the gone ones reached. `at`: where their time ends, now unless said (`now`: the
+ * moment it is done, for the leases, `updatedAt` and what is cleaned up).
+ */
+export async function switchAll(tx: Tx, running: Timer[], now: Date, w: Who, decided: Decided, at: Date = now) {
   const switchedFromAll: SwitchedFrom[] = [];
   let gone = 0;
   for (const o of running) {
-    const away = await switchAway(tx, o, now, w, decided);
+    const away = await switchAway(tx, o, now, w, decided, at);
     if (away.switched) switchedFromAll.push(away.switched);
     gone = Math.max(gone, away.gone);
   }
@@ -594,14 +604,30 @@ async function joinedStart(tx: Tx, userId: number, now: Date): Promise<Date> {
   return end < now.getTime() && now.getTime() - hole < JOIN_MS ? new Date(end) : now;
 }
 
+/**
+ * A Switch from an earlier moment, checked on the timers it ends there (read under the lock): all of them
+ * running since before it (that time would count twice), and each left with something to log.
+ */
+function assertSwitchFrom(others: Timer[], from: Date, now: Date) {
+  const ran = others.map((o) => ({ issueKey: o.issueKey, runningSince: o.startedAt, trackedFrom: new Date(o.startedAt.getTime() - o.accumulatedSeconds * 1000) }));
+  const since = switchEarliest(ran);
+  if (from.getTime() < since) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.switchBefore", { time: hhmm(new Date(since)) }) });
+  const emptied = ran.find((o) => leftWithNothing(o, from, now));
+  if (emptied) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.switchEmpties", { key: emptied.issueKey }) });
+}
+
 export async function startTimerIn(
   tx: Tx,
   w: Who,
   userId: number,
   connectionId: number,
   issueKey: string,
-  /** keepTodo: a coding agent's start leaves the TODO the user works on alone (the user's focus is theirs). */
-  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean; keepTodo?: boolean },
+  /**
+   * keepTodo: a coding agent's start leaves the TODO the user works on alone (the user's focus is theirs).
+   * endOthersAtFrom: a switch with `from` ends the other running timers there, not now (the agent's card
+   * only: without it a `from` is refused while anything runs).
+   */
+  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean; keepTodo?: boolean; endOthersAtFrom?: boolean },
   now: Date,
   decided: Decided = () => undefined,
 ) {
@@ -620,8 +646,10 @@ export async function startTimerIn(
   for (const r of running) if ((mode === "switch" || isTarget(r)) && heldElsewhere(r, w, now) && !opts.force) refuse("held", r);
   if (from) {
     // Another timer's time covers it: one running (it would be paused now, its time
-    // counted twice), or one paused after it.
-    if (running.length > 0) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.fromWhileRunning") });
+    // counted twice, unless the switch ends it there), or one paused after it.
+    const handsOver = opts.endOthersAtFrom && mode === "switch" && running.length > 0 && !running.some(isTarget);
+    if (handsOver) assertSwitchFrom(running, from, now);
+    else if (running.length > 0) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.fromWhileRunning") });
     const paused = await tx
       .select({ pausedAt: timers.pausedAt })
       .from(timers)
@@ -639,7 +667,7 @@ export async function startTimerIn(
   // A switch pauses every other running timer; alongside they run on.
   const others = mode === "switch" ? running.filter((o) => !isTarget(o)) : [];
   // `gone`: the epoch a timer gone in the switch reached; what comes next starts above it.
-  const { switchedFromAll, switchedFrom, gone, ...switched } = await switchAll(tx, others, now, w, decided);
+  const { switchedFromAll, switchedFrom, gone, ...switched } = await switchAll(tx, others, now, w, decided, from ?? now);
   let tookOver = switched.tookOver;
   const existing = await rowOf(tx, userId, connectionId, issueKey);
   if (existing?.state === "running" && heldByAgent(existing, now) && !isAgentDevice(w.device)) {

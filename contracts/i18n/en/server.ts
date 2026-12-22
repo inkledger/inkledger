@@ -577,6 +577,8 @@ export const server = {
     fromToday: "A timer can only start earlier today.",
     fromWhileRunning: "Another timer is running: stop it before counting from the start of the gap.",
     fromBeforePause: "A paused timer already counts that time: start from after it.",
+    switchBefore: "A timer started running at {time}: switch from then or later.",
+    switchEmpties: "{key} would be left with no time: switch from a later moment.",
     alongsideFrom: "A timer started beside the running ones counts from now: start it from the gap with no timer running.",
     parallelBlocked: "Overlapping time is off (Settings, Time in parallel): switch timers instead of running both.",
     held: "The timer of {key} runs on {device}: take it over to act here.",
