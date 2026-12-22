@@ -107,11 +107,14 @@ describe("splitOf", () => {
   });
 
   it("too many pieces: placed the usual way", () => {
-    // 21 pieces of A: B runs ten minutes every half hour, none of it A's.
+    // B runs ten minutes every half hour, none of it A's: n + 1 pieces of A.
     const beside = (n: number) => [run(A, at(8), at(8, 30 * n + 20)), ...Array.from({ length: n }, (_, i) => run(B, at(8, 20 + 30 * i), at(8, 30 + 30 * i)))];
-    const piecesOf = (n: number) => splitOf(A, stretchesOf(A, beside(n), []), { [B]: 0 }, (30 * n + 20) * 60).pieces;
-    expect(piecesOf(19)).toHaveLength(20);
-    expect(piecesOf(20)).toBeNull();
+    const piecesOf = (n: number, max?: number) => splitOf(A, stretchesOf(A, beside(n), []), { [B]: 0 }, (30 * n + 20) * 60, max).pieces;
+    expect(piecesOf(4)).toHaveLength(5);
+    expect(piecesOf(5)).toBeNull();
+    // With holes cut in it: as many as its log takes.
+    expect(piecesOf(19, 20)).toHaveLength(20);
+    expect(piecesOf(20, 20)).toBeNull();
   });
 
   it("rounds what to log to the minute, as a stop does", () => {

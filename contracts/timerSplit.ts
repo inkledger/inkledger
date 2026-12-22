@@ -1,6 +1,5 @@
 import { issueIdentity } from "./links";
 import { roundToMinute } from "./time";
-import { MAX_PIECES } from "./timerCuts";
 
 /**
  * Timers run side by side: the time two (or more) of them ran together is
@@ -133,12 +132,16 @@ export type Split = {
   pieces: { start: number; seconds: number }[] | null;
 };
 
+/** The most pieces a timer's part is placed in beside others; past them it is one block, placed the usual way. */
+const PLACED_PIECES = 5;
+
 /**
  * The target's log with the shares `bpByGroup` gives (a group not given: its
  * default). `trackedSeconds`: the timer's own count, whose part no run shows
- * (a timer older than the runs) is time alone.
+ * (a timer older than the runs) is time alone. `maxPieces`: more of them for a
+ * timer with holes cut in it, which its log must leave out (contracts/timerCuts.ts).
  */
-export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, number>, trackedSeconds: number): Split {
+export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, number>, trackedSeconds: number, maxPieces = PLACED_PIECES): Split {
   const byKey = new Map<string, SplitGroup>();
   for (const x of s.stretches) {
     const key = groupKey(x.others);
@@ -167,7 +170,7 @@ export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, 
     groups,
     toLogSeconds: roundToMinute(aloneSeconds + shared),
     overBp,
-    pieces: shortfall >= 60 ? null : piecesOf(target, s, byKey),
+    pieces: shortfall >= 60 ? null : piecesOf(target, s, byKey, maxPieces),
   };
 }
 
@@ -188,7 +191,7 @@ function foldSlivers(pieces: { start: number; seconds: number }[]): { start: num
 }
 
 /** The target's alone time and, in each stretch, its slice after the slices of the timers that started before it. */
-function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>): Split["pieces"] {
+function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>, maxPieces: number): Split["pieces"] {
   const parts: { start: number; end: number }[] = s.alone.map((x) => ({ ...x }));
   for (const x of s.stretches) {
     const mine = byKey.get(groupKey(x.others))!.bp;
@@ -213,5 +216,5 @@ function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>):
     else merged.push({ ...p });
   }
   const pieces = foldSlivers(merged.map((p) => ({ start: Math.round(p.start), seconds: Math.round(sec(p.end - p.start)) })).filter((p) => p.seconds > 0));
-  return pieces.length === 0 || pieces.length > MAX_PIECES ? null : pieces;
+  return pieces.length === 0 || pieces.length > maxPieces ? null : pieces;
 }

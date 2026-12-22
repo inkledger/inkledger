@@ -40,7 +40,7 @@ import { TimerHoles } from "@/components/TimerHoles";
 import { useTimers } from "@/hooks/useTimers";
 import { timerOf } from "@/lib/timerLog";
 import { timerConflictOf } from "@/lib/timerConflict";
-import { endedAt, piecesOf, piecesSeconds } from "@contracts/timerCuts";
+import { endedAt, MAX_PIECES, piecesOf, piecesSeconds } from "@contracts/timerCuts";
 import { occupiedId, partsInput, partsLabel, type Placement } from "@contracts/placement";
 import { clipStretches, FULL_BP, ownSeconds, splitOf, stretchesOf, type SplitWindow } from "@contracts/timerSplit";
 import { durationInput, secondsToEnd, type TimeAs } from "@/lib/timeAs";
@@ -201,7 +201,7 @@ function LogTimeForm({
     const n = Number(typed.replace(",", "."));
     if (typed.trim() !== "" && Number.isFinite(n) && n >= 0 && n <= 100) given[key] = (n * FULL_BP) / 100;
   }
-  const split = stretches && read ? splitOf(read.target, stretches, given, read.trackedSeconds) : null;
+  const split = stretches && read ? splitOf(read.target, stretches, given, read.trackedSeconds, hasCuts ? MAX_PIECES : undefined) : null;
   // The whole timer's split: it ran beside others.
   const sharedTimer = split && split.groups.length > 0 ? split : null;
   // Holes cut in a timer that ran alone: what is left, one worklog per piece.
@@ -318,7 +318,7 @@ function LogTimeForm({
           ? { from: startMs, to: until }
           : null;
   const inWindow = window && stretches ? clipStretches(stretches, window) : null;
-  const windowSplit = inWindow && read ? splitOf(read.target, inWindow, {}, ownSeconds(inWindow)) : null;
+  const windowSplit = inWindow && read ? splitOf(read.target, inWindow, {}, ownSeconds(inWindow), hasCuts ? MAX_PIECES : undefined) : null;
   // What the dialog shows and logs of the shared time: the interval's, or all of it.
   const sharing = windowSplit ?? sharedTimer;
   // An interval with none of the timer's time in it: nothing to log.
