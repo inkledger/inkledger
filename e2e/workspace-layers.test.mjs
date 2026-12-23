@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { AXE, until, withApp } from "./harness.mjs";
+import { AXE, painted, until, withApp } from "./harness.mjs";
 
 const DAY = 86_400_000;
 const SCOPE = { surfaceId: "dashboard", deviceClass: "desktop" };
@@ -338,4 +338,31 @@ test("Every layer, the panel and the sheets pass axe in light and dark, with no 
       await page.setViewportSize({ width: 1280, height: 1000 });
       for (const name of ["Use", "Paths", "Friction"]) await chip(page, name).click();
     }
+  }));
+
+// Every change of the page drew the arrows' frame again: all blocks measured, a new watch on each.
+test("Paths measure the blocks once, not again on a change that moves none of them", { timeout: 120_000 }, () =>
+  withApp({ viewport: { width: 1280, height: 1000 }, seed: flowOn }, async ({ page, base, db }) => {
+    await seedPeriod(db, await presentedDescriptor(db, page, base));
+    // Each block the overlay starts watching for size, counted.
+    await page.addInitScript(() => {
+      const observe = ResizeObserver.prototype.observe;
+      window.__blocksWatched = 0;
+      ResizeObserver.prototype.observe = function (target, options) {
+        if (target instanceof Element && target.matches("[data-layout-canvas] [data-anchor]")) window.__blocksWatched += 1;
+        return observe.call(this, target, options);
+      };
+    });
+    await page.goto(`${base}/settings/workspace`);
+    await chip(page, "Paths").click();
+    await page.locator('[data-paths] [data-path-from="dashboard.tasks"][data-path-to="dashboard.timeline"]').waitFor({ state: "attached" });
+    await painted(page);
+    const watched = await page.evaluate(() => window.__blocksWatched);
+    assert.ok(watched > 0, "the blocks are watched once drawn");
+    // Selecting a block changes the page around the drawing, not where any block is.
+    const tasks = page.locator('[data-anchor="dashboard.tasks"]');
+    await tasks.getByRole("button", { name: "Details for My issues", exact: true }).click();
+    await page.locator('[data-anchor="dashboard.tasks"][data-selected="true"]').waitFor();
+    await painted(page);
+    assert.equal(await page.evaluate(() => window.__blocksWatched), watched, "no block watched again");
   }));

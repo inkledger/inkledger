@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { REPORT_MAX_DAYS } from "@contracts/types";
 import { TRPCError } from "@trpc/server";
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq, gte, lt, sql, type SQL } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { clientContainers, clients, connections, containers, issues, worklogs } from "@db/schema";
@@ -28,7 +28,25 @@ export { issueOfWorklog };
 export const issueIdentity = sql<string>`coalesce(${issues.id}::text, 'k:' || ${worklogs.connectionId} || ':' || ${worklogs.issueKey})`;
 
 /** A worklog's project: its issue's container, else the issue-key prefix. */
-export const projectGroup = sql<string>`coalesce(${containers.id}::text, 'k:' || ${keyProject})`;
+const projectGroup = sql<string>`coalesce(${containers.id}::text, 'k:' || ${keyProject})`;
+
+/** Hours per project of the worklogs `where` picks, the most first (`limit`: only the top ones). */
+export function projectHours(where: SQL | undefined, limit?: number) {
+  const rows = getDb()
+    .select({
+      key: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
+      name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
+      seconds: sql<number>`sum(${worklogs.timeSpentSeconds})`,
+      entries: sql<number>`count(*)`,
+    })
+    .from(worklogs)
+    .leftJoin(issues, issueOfWorklog)
+    .leftJoin(containers, eq(containers.id, issues.containerId))
+    .where(where)
+    .groupBy(projectGroup)
+    .orderBy(sql`3 desc`);
+  return limit === undefined ? rows : rows.limit(limit);
+}
 
 /** Longest report span: a leap year. */
 export { REPORT_MAX_DAYS };
@@ -95,7 +113,120 @@ function hoursOf(logs: { started: Date; seconds: number }[]): { totalSeconds: nu
 
 const bySecondsDesc = (a: Row, b: Row) => b.seconds - a.seconds || a.key.localeCompare(b.key);
 
+/** Hours by type, the busiest first, and per day the hours worked (parallel work once) with each type's logged time. */
+function byType(logs: { started: Date; seconds: number; issueType: string }[]) {
+  const totals = new Map<string, { seconds: number; entries: number }>();
+  const days = new Map<string, Map<string, number>>();
+  for (const w of logs) {
+    const type = w.issueType.trim();
+    const total = totals.get(type) ?? { seconds: 0, entries: 0 };
+    totals.set(type, { seconds: total.seconds + w.seconds, entries: total.entries + 1 });
+    const day = dayKey(w.started);
+    const parts = days.get(day) ?? new Map<string, number>();
+    days.set(day, parts.set(type, (parts.get(type) ?? 0) + w.seconds));
+  }
+  const worked = realSecondsByDay(logs.map((w) => ({ start: w.started, seconds: w.seconds })));
+  return {
+    types: [...totals.entries()]
+      .map(([type, v]) => ({ type, ...v }))
+      .sort((a, b) => b.seconds - a.seconds || a.type.localeCompare(b.type)),
+    days: [...days.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([day, parts]) => ({
+        day,
+        seconds: worked.get(day) ?? 0,
+        parts: [...parts.entries()].map(([type, seconds]) => ({ type, seconds })),
+      })),
+  };
+}
+
+/** A row per day, in order: the hours worked that day (parallel work once) and its entries. */
+function byDay(logs: { started: Date; seconds: number }[]) {
+  const worked = realSecondsByDay(logs.map((w) => ({ start: w.started, seconds: w.seconds })));
+  const entries = new Map<string, number>();
+  for (const w of logs) entries.set(dayKey(w.started), (entries.get(dayKey(w.started)) ?? 0) + 1);
+  return [...entries.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, n]) => ({ key, label: key, seconds: worked.get(key) ?? 0, entries: n }));
+}
+
+/** The later of two names (as max() in the database), null when neither is there. */
+const later = (a: string | null, b: string | null) => (a === null || (b !== null && b > a) ? b : a);
+
+const titled = (key: string, name: string | null) => (name ? `${key} — ${name}` : key);
+
 export const reportsRouter = createRouter({
+  /**
+   * A range by day, by issue, by project and by issue type, all from one read of its worklogs:
+   * what the Reports page shows (each as `generate` and `types` tell it alone).
+   */
+  period: protectedProcedure.input(rangeInput).query(async ({ ctx, input }) => {
+    const { from, to } = rangeOf(input);
+    const scoped = await worklogScope(ctx.user.id, ctx.deviceId, input);
+    const [logs, names] = await Promise.all([
+      getDb()
+        .select({
+          started: worklogs.started,
+          seconds: worklogs.timeSpentSeconds,
+          connectionId: worklogs.connectionId,
+          issue: issueIdentity,
+          key: sql<string>`coalesce(${issues.key}, ${worklogs.issueKey})`,
+          summary: issues.summary,
+          remoteId: issues.remoteId,
+          issueType: sql<string>`coalesce(${issues.issueType}, '')`,
+          project: projectGroup,
+          projectKey: worklogProjectKey,
+          projectName: issues.projectName,
+          containerKey: containers.key,
+          containerName: containers.name,
+        })
+        .from(worklogs)
+        .leftJoin(issues, issueOfWorklog)
+        .leftJoin(containers, eq(containers.id, issues.containerId))
+        .where(and(eq(worklogs.userId, ctx.user.id), gte(worklogs.started, from), lt(worklogs.started, to), ...scoped.where)),
+      trackerNames(ctx.user.id),
+    ]);
+    const byIssue = new Map<string, Row>();
+    const byProject = new Map<string, { key: string | null; ownKey: string; name: string | null; ownName: string | null; seconds: number; entries: number }>();
+    for (const w of logs) {
+      const row = byIssue.get(w.issue) ?? {
+        key: w.key,
+        label: titled(w.key, w.summary),
+        seconds: 0,
+        entries: 0,
+        id: w.issue,
+        connectionId: w.connectionId,
+        remoteId: w.remoteId,
+        tracker: names.get(w.connectionId) ?? "",
+        container: w.containerKey ?? w.projectKey,
+        issueType: w.issueType,
+      };
+      row.seconds += w.seconds;
+      row.entries += 1;
+      byIssue.set(w.issue, row);
+      const p = byProject.get(w.project) ?? { key: null, ownKey: w.projectKey, name: null, ownName: null, seconds: 0, entries: 0 };
+      byProject.set(w.project, {
+        key: later(p.key, w.containerKey),
+        ownKey: later(p.ownKey, w.projectKey) ?? w.projectKey,
+        name: later(p.name, w.containerName),
+        ownName: later(p.ownName, w.projectName),
+        seconds: p.seconds + w.seconds,
+        entries: p.entries + 1,
+      });
+    }
+    return {
+      query: { unsupported: scoped.unsupported },
+      ...hoursOf(logs),
+      totalEntries: logs.length,
+      day: byDay(logs),
+      issue: [...byIssue.values()].sort(bySecondsDesc),
+      project: [...byProject.values()]
+        .map((p) => ({ key: p.key ?? p.ownKey, label: titled(p.key ?? p.ownKey, p.name ?? p.ownName), seconds: p.seconds, entries: p.entries }))
+        .sort(bySecondsDesc),
+      ...byType(logs),
+    };
+  }),
+
   /**
    * Worklog report for a date range, grouped by day, issue or project.
    * Includes per-group totals and a grand total.
@@ -120,25 +251,7 @@ export const reportsRouter = createRouter({
       const hours = hoursOf(logs);
 
       if (input.groupBy === "day") {
-        // A day's hours are the hours worked that day (parallel work once).
-        const worked = realSecondsByDay(logs.map((w) => ({ start: w.started, seconds: w.seconds })));
-        const byDay = new Map<string, { seconds: number; entries: number }>();
-        for (const w of logs) {
-          const key = dayKey(w.started);
-          const acc = byDay.get(key) ?? { seconds: worked.get(key) ?? 0, entries: 0 };
-          acc.entries += 1;
-          byDay.set(key, acc);
-        }
-        const rows = [...byDay.entries()]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, v]) => ({ key, label: key, ...v }));
-        return {
-          groupBy: input.groupBy,
-        query,
-          rows,
-          ...hours,
-          totalEntries: rows.reduce((a, r) => a + r.entries, 0),
-        };
+        return { groupBy: input.groupBy, query, rows: byDay(logs), ...hours, totalEntries: logs.length };
       }
 
       if (input.groupBy === "issue") {
@@ -208,25 +321,13 @@ export const reportsRouter = createRouter({
       }
 
       // groupBy project
-      const rows = await db
-        .select({
-          group: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
-          name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
-          seconds: sql<number>`sum(${worklogs.timeSpentSeconds})`,
-          entries: sql<number>`count(*)`,
-        })
-        .from(worklogs)
-        .leftJoin(issues, issueOfWorklog)
-        .leftJoin(containers, eq(containers.id, issues.containerId))
-        .where(and(...baseConds))
-        .groupBy(projectGroup)
-        .orderBy(sql`3 desc`);
+      const rows = await projectHours(and(...baseConds));
       return {
         groupBy: input.groupBy,
         query,
         rows: rows.map((r) => ({
-          key: r.group,
-          label: r.name ? `${r.group} — ${r.name}` : r.group,
+          key: r.key,
+          label: r.name ? `${r.key} — ${r.name}` : r.key,
           seconds: r.seconds,
           entries: r.entries,
         })),
@@ -326,28 +427,6 @@ export const reportsRouter = createRouter({
       .from(worklogs)
       .leftJoin(issues, issueOfWorklog)
       .where(and(eq(worklogs.userId, ctx.user.id), gte(worklogs.started, from), lt(worklogs.started, to), ...scoped.where));
-    const totals = new Map<string, { seconds: number; entries: number }>();
-    const days = new Map<string, Map<string, number>>();
-    for (const w of logs) {
-      const type = w.issueType.trim();
-      const total = totals.get(type) ?? { seconds: 0, entries: 0 };
-      totals.set(type, { seconds: total.seconds + w.seconds, entries: total.entries + 1 });
-      const day = dayKey(w.started);
-      const parts = days.get(day) ?? new Map<string, number>();
-      days.set(day, parts.set(type, (parts.get(type) ?? 0) + w.seconds));
-    }
-    const worked = realSecondsByDay(logs.map((w) => ({ start: w.started, seconds: w.seconds })));
-    return {
-      types: [...totals.entries()]
-        .map(([type, v]) => ({ type, ...v }))
-        .sort((a, b) => b.seconds - a.seconds || a.type.localeCompare(b.type)),
-      days: [...days.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([day, parts]) => ({
-          day,
-          seconds: worked.get(day) ?? 0,
-          parts: [...parts.entries()].map(([type, seconds]) => ({ type, seconds })),
-        })),
-    };
+    return byType(logs);
   }),
 });

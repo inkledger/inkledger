@@ -2,8 +2,8 @@
 // adapter needs them: every call through the shared safe fetch (read-only
 // servers, redirects re-checked), the personal token in PRIVATE-TOKEN, errors
 // in the layer's words, pages by the Link header.
-import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { safeFetch, discardBody, onApiOrigin, trimTrailingSlash } from "../core/http";
+import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
+import { discardBody, GONE, jsonCall, networkFor, onApiOrigin, safeFetch, trimTrailingSlash } from "../core/http";
 import { collectPages, nextLink } from "../core/paging";
 
 export type GitLabCreds = {
@@ -50,6 +50,9 @@ export type GitLabIssue = {
   confidential?: boolean;
 };
 
+/** An issue's project, by its path. */
+export const projectPathOf = (i: GitLabIssue) => i.references.full.slice(0, i.references.full.lastIndexOf("#"));
+
 export type GitLabNote = { id: number; body: string; author: GitLabUser; created_at: string; updated_at: string; system: boolean };
 export type GitLabLabelEvent = { id: number; user?: GitLabUser | null; created_at: string; label: { id: number; name: string } | null; action: "add" | "remove" };
 export type GitLabStateEvent = { id: number; user?: GitLabUser | null; created_at: string; state: string };
@@ -69,12 +72,7 @@ async function refused(res: Response): Promise<ProviderError> {
     if (typeof body.error === "string") return `${body.error}${typeof body.error_description === "string" ? ` (${body.error_description})` : ""}`;
     return undefined;
   });
-  if (res.status === 429) {
-    const reset = Number(res.headers.get("ratelimit-reset"));
-    const waitMs = retryAfterMs(res.headers, 60_000, { reset: "ratelimit-reset" });
-    return new ProviderError("rateLimit", message, { status: 429, rateLimit: { retryAfterMs: waitMs, remaining: 0, resetAt: reset > 0 ? reset * 1000 : undefined } });
-  }
-  return new ProviderError(kindOfStatus(res.status), message, { status: res.status, ...(fields ? { fields } : {}) });
+  return rateLimitedRefusal(res, message, { reset: "ratelimit-reset" }) ?? new ProviderError(kindOfStatus(res.status), message, { status: res.status, ...(fields ? { fields } : {}) });
 }
 
 type Call = RequestInit & {
@@ -85,11 +83,8 @@ type Call = RequestInit & {
   intent?: "read" | "write";
 };
 
-/** GitLab.com is on the internet and never reaches private addresses; a self-hosted server may be on the user's own network. */
-const networkOf = (base: string) => {
-  const h = new URL(base).hostname.toLowerCase();
-  return ["gitlab.com"].includes(h) ? ("public" as const) : ("private" as const);
-};
+/** GitLab's own cloud; any other server is self-hosted. */
+const CLOUD = ["gitlab.com"];
 
 /** One call. */
 export async function gl<T>(c: GitLabCreds, path: string, init: Call = {}): Promise<{ data: T; next: string | null; headers: Headers } | null> {
@@ -97,30 +92,22 @@ export async function gl<T>(c: GitLabCreds, path: string, init: Call = {}): Prom
   // A full address is a next page from a Link header (data from the network): followed with the token only on the API's own origin.
   const url = path.startsWith("http") ? onApiOrigin(path, c.apiBase, "/api/v4") : `${trimTrailingSlash(c.apiBase)}${path}`;
   if (!url) throw new ProviderError("incompatible", "GitLab: a next page on another server");
-  const res = await safeFetch({
+  const res = await jsonCall({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url,
-    init: {
-      ...rest,
-      headers: {
-        Accept: "application/json",
-        "PRIVATE-TOKEN": c.token,
-        ...(rest.body ? { "Content-Type": "application/json" } : {}),
-        ...(rest.headers as Record<string, string> | undefined),
-      },
-    },
-    ...(intent ? { intent } : {}),
+    init: rest,
+    headers: { "PRIVATE-TOKEN": c.token },
+    intent,
+    missing: missingIsNull ? GONE : [],
+    passed: accept,
+    refused,
   });
-  if ((res.status === 404 || res.status === 410) && missingIsNull) {
-    await discardBody(res);
-    return null;
-  }
+  if (!res) return null;
   if (accept?.includes(res.status)) {
     await discardBody(res);
     return { data: undefined as T, next: null, headers: res.headers };
   }
-  if (!res.ok) throw await refused(res);
   const data = (res.status === 204 ? undefined : await res.json()) as T;
   return { data, next: nextLink(res.headers.get("link")), headers: res.headers };
 }
@@ -145,14 +132,17 @@ export function glPages<T>(c: GitLabCreds, path: string, maxPages = 50, overflow
 export async function gql<T>(c: GitLabCreds, operationName: string, query: string, variables: Record<string, unknown>, intent: "read" | "write" = "read"): Promise<T> {
   const res = await safeFetch({
     site: c.apiBase,
-    network: networkOf(c.apiBase),
+    network: networkFor(c.apiBase, CLOUD),
     url: graphqlUrl(c.apiBase),
     init: { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json", "PRIVATE-TOKEN": c.token }, body: JSON.stringify({ operationName, query, variables }) },
     intent,
   });
   if (!res.ok) throw await refused(res);
   const body = (await res.json()) as { data?: T | null; errors?: { message?: string }[] };
-  if (body.errors?.length && !body.data) throw new ProviderError("invalid", `GitLab: ${body.errors.map((e) => e.message ?? "error").join("; ")}`);
+  const said = (errors: { message?: string }[]) => new ProviderError("invalid", `GitLab: ${errors.map((e) => e.message ?? "error").join("; ")}`);
+  if (body.errors?.length && !body.data) throw said(body.errors);
+  // A mutation refused gives a null field and its reason beside it: said, never taken for done.
+  if (intent === "write" && body.data && body.errors?.length && Object.values(body.data).every((v) => v === null)) throw said(body.errors);
   if (!body.data) throw new ProviderError("incompatible", "GitLab: GraphQL answered neither data nor errors");
   return body.data;
 }

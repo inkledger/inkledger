@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { toast } from "sonner";
 import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
+import { hostOf } from "@contracts/hostOf";
 import type { AiDataSourceView } from "@contracts/aiData";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
-import { dateFormat, t } from "@/i18n";
+import { t } from "@/i18n";
+import { dayMonthTime } from "@/lib/dates";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { FormError } from "@/components/auth/AuthShell";
 import { ActionRow } from "@/components/app/ActionRow";
@@ -40,13 +42,7 @@ const projectId = (p: Project) => `${p.trackerType}\n${p.trackerBase}\n${p.proje
 const sameTracker = (a: Project, b: Project) => a.trackerType === b.trackerType && a.trackerBase === b.trackerBase;
 
 /** A tracker's address as people read it: its host. */
-const hostOf = (base: string) => {
-  try {
-    return new URL(base).host;
-  } catch {
-    return base;
-  }
-};
+const trackerHost = (base: string) => hostOf(base) ?? base;
 
 /** A project in words: its key and name, and the tracker's host. */
 const projectLabel = (p: Project, candidates: readonly AiScopeCandidate[]) => {
@@ -54,7 +50,6 @@ const projectLabel = (p: Project, candidates: readonly AiScopeCandidate[]) => {
   return name ? t("settings.ai.scopes.project", { key: p.projectKey, name }) : p.projectKey;
 };
 
-const when = (ms: number) => dateFormat({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(ms);
 
 /** Where issue planning runs (manageServer): one tracker project each, edited whole, removed with a question first. */
 export function PlanningScopes() {
@@ -98,7 +93,7 @@ export function PlanningScopes() {
           {list.data.map(s => {
             const name = projectLabel(s, candidates.data);
             const meta = [
-              hostOf(s.trackerBase),
+              trackerHost(s.trackerBase),
               t("settings.ai.scopes.globs", { count: s.denyGlobs.length }),
               s.linkedProjects.length ? t("settings.ai.scopes.linkedList", { keys: s.linkedProjects.join(", ") }) : null,
               s.repositoryIds.length ? t("settings.ai.scopes.repoCount", { count: s.repositoryIds.length }) : null,
@@ -228,7 +223,7 @@ function ScopeEditor({
             {scope ? (
               <p className="text-body-sm [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">{t("settings.ai.scopes.projectLabel")}: </span>
-                {projectLabel(scope, allCandidates)} · {hostOf(scope.trackerBase)}
+                {projectLabel(scope, allCandidates)} · {trackerHost(scope.trackerBase)}
               </p>
             ) : (
               <div className="grid gap-1.5">
@@ -247,7 +242,7 @@ function ScopeEditor({
                   <SelectContent>
                     {candidates.map(c => (
                       <SelectItem key={projectId(c)} value={projectId(c)}>
-                        {t("settings.ai.scopes.candidate", { key: c.projectKey, name: c.projectName, host: hostOf(c.trackerBase) })}
+                        {t("settings.ai.scopes.candidate", { key: c.projectKey, name: c.projectName, host: trackerHost(c.trackerBase) })}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -460,7 +455,7 @@ function RunRow({ run, busy, onCancel, onRetry }: { run: AiRunView; busy: boolea
   const meta = [
     t("settings.ai.runs.paidWith", { mode: t(`pages.aiPlanning.payMode.${run.payMode}`) }),
     run.trigger === "chat" ? t("pages.aiPlanning.askedInChat", { name: run.askedBy ?? t("pages.aiPlanning.someoneGone"), host: run.requestedBy ?? t("pages.aiPlanning.someoneGone") }) : (run.requestedBy ?? t("pages.aiPlanning.someoneGone")),
-    when(run.createdAt),
+    dayMonthTime(run.createdAt),
     ended || (active && run.errorCode !== null) ? t(problemKey(run)) : null,
   ].filter(Boolean);
   return (

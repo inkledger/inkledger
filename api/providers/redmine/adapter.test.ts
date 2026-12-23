@@ -511,6 +511,41 @@ describe("redmine, time", () => {
     expect(await errorOf(b.worklogs!.delete!(meta(), ref(sim.issues[0]), String(theirs.id), {}))).toMatchObject({ kind: "forbidden" });
   });
 
+  it("an issue with more entries than a list reads is refused, never cut short", async () => {
+    const { b, sim } = simulated();
+    for (let n = 0; n < 5100; n++) sim.entry(sim.issues[0], { hours: 0.25, spentOn: "2026-10-14" });
+    expect(await errorOf(b.worklogs!.list(meta(), ref(sim.issues[0])))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
+  });
+
+  it("an entry whose day or hours can't be read is left out, never dated 1970", async () => {
+    const { b, sim } = simulated();
+    const good = sim.entry(sim.issues[0], { hours: 1, spentOn: "2026-10-14" });
+    const noDay = sim.entry(sim.issues[0], { hours: 1, spentOn: "x" });
+    const noHours = sim.entry(sim.issues[0], { hours: null as unknown as number, spentOn: "2026-10-15" });
+    expect((await b.worklogs!.list(meta(), ref(sim.issues[0]))).map((w) => w.remoteId)).toEqual([String(good.id)]);
+    expect((await feed(b)).items.map((w) => w.remoteId)).toEqual([String(good.id)]);
+    for (const e of [noDay, noHours]) expect(await b.worklogs!.get!(meta(), ref(sim.issues[0]), String(e.id))).toBeNull();
+  });
+
+  it("an entry made for the wrong person that can't be taken back is named, never said to be gone", async () => {
+    const { b, sim } = simulated();
+    vi.stubGlobal("fetch", async (u: string | URL | Request, init?: RequestInit) => (init?.method === "DELETE" ? new Response("", { status: 503 }) : sim.fetch(u, init)));
+    const err = await errorOf(b.worklogs!.create!(meta(), ref(sim.issues[0]), { ...input(3600), onBehalfOfRemoteId: "78" }, { idempotencyKey: "k" }));
+    expect(sim.entries).toHaveLength(1);
+    expect(err).toMatchObject({ kind: "forbidden", message: expect.stringContaining(`entry ${sim.entries[0].id}`) });
+    expect(err!.message).not.toContain("not kept");
+  });
+
+  it("an entry moved to someone else without the permission is refused: Redmine keeps its author without a word", async () => {
+    const { b, sim } = simulated();
+    const r = ref(sim.issues[0]);
+    const made = await b.worklogs!.create!(meta(), r, input(3600), { idempotencyKey: "k" });
+    const forAnna = { ...input(3600), onBehalfOfRemoteId: "78" };
+    expect(await errorOf(b.worklogs!.update!(meta(), r, made.remoteId, forAnna, {}))).toMatchObject({ kind: "forbidden" });
+    sim.state.canLogForOthers = true;
+    expect(await b.worklogs!.update!(meta(), r, made.remoteId, forAnna, {})).toMatchObject({ authorRemoteId: "78" });
+  });
+
   it("spent time is left out of the issue when the account may not see time entries", async () => {
     const { b, sim } = simulated();
     sim.entry(sim.issues[0], { hours: 2, spentOn: "2026-10-14" });

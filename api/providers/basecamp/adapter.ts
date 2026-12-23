@@ -13,15 +13,16 @@ import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, type HtmlList } from "../core/richtext/toHtml";
-import { addLocalDays, wholeMinutes } from "../core/time";
+import { COMPLETED, completedAfter, OPEN } from "../core/statusSteps";
+import { addLocalDays, localDateOrNull, wholeMinutes } from "../core/time";
 import { sha256Hex } from "../../lib/hash";
 import { z } from "zod";
 import { LruCache } from "../../lib/lruCache";
 import { STATUS_CATEGORIES, type StatusCategory, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, localDateOf, type LocalDate, type TimeZone } from "@contracts/values";
+import { instant, instantFrom, localDate, localDateOf, type TimeZone } from "@contracts/values";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
-import { trimTrailingSlash, FAN_OUT } from "../core/http";
+import { trimTrailingSlash, FAN_OUT, withQuery } from "../core/http";
 import {
   type ActiveWorkflowSource,
   type CallContext,
@@ -45,7 +46,6 @@ import {
   bcOk,
   bcPages,
   type Answer,
-  joined,
   LAUNCHPAD,
   webHostOf,
   type BcAccount,
@@ -152,8 +152,8 @@ type X = CallContext<"basecamp", BasecampOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-/** The first read goes through the user's assignments; the later ones through the account's recordings, newest change first. */
-type IssuePage = { phase: "assigned"; at: number; offset: number } | { phase: "feed"; at: number; i: number; next: string | null };
+/** The first read goes through the user's assignments, by id (one completed meanwhile shifts none of the others); the later ones through the account's recordings, newest change first. */
+type IssuePage = { phase: "assigned"; at: number; after: number } | { phase: "feed"; at: number; i: number; next: string | null };
 type EntriesAt = { next: string | null; from: string; to: string; at: number };
 
 /** Overlap read again at each pass: a change may land after the clock that stamps it. */
@@ -227,9 +227,6 @@ function placeOf(h: { remoteId?: string; key?: string; container?: { remoteId: s
 
 // ---------- Statuses ----------
 
-const OPEN: RemoteStatus = { id: "open", name: "Open", category: "todo", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-const COMPLETED: RemoteStatus = { id: "completed", name: "Completed", category: "done", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-
 /** The three columns every card table has, with a meaning of their own. */
 const NATIVE_COLUMNS: Record<string, StatusCategory> = { "Kanban::Triage": "triage", "Kanban::NotNowColumn": "backlog", "Kanban::DoneColumn": "done" };
 
@@ -275,8 +272,7 @@ export function replayStatus(r: Pick<BcRecording, "type">, events: readonly BcEv
   const steps: RemoteStatusStep[] = [];
   for (const e of [...events].sort((a, b) => a.created_at.localeCompare(b.created_at))) {
     if (e.action !== "completed" && e.action !== "uncompleted") continue;
-    const on = e.action === "completed";
-    if (completed === on) throw new ProviderError("incompatible", `Basecamp: ${e.action} on a to-do already so`);
+    const on = completedAfter(completed, e.action === "completed", `Basecamp: ${e.action} on a to-do`);
     steps.push({ at: instantFrom(e.created_at) ?? instant(0), from: brief(completed), to: brief(on) });
     completed = on;
   }
@@ -288,8 +284,6 @@ export function replayStatus(r: Pick<BcRecording, "type">, events: readonly BcEv
 function person(p: BcPerson): RemotePerson {
   return { remoteId: String(p.id), name: p.name || p.email_address || String(p.id), avatarUrl: p.avatar_url ?? null };
 }
-
-const day = (v: string | null | undefined): LocalDate | null => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? localDate(v) : null);
 
 export function toRemoteIssue(s: Shape, r: BcRecording): RemoteIssue {
   const card = r.type === CARD;
@@ -307,7 +301,7 @@ export function toRemoteIssue(s: Shape, r: BcRecording): RemoteIssue {
     labels: [],
     assignees: (r.assignees ?? []).map(person),
     reporter: r.creator ? person(r.creator) : null,
-    due: day(r.due_on),
+    due: localDateOrNull(r.due_on),
     createdAt: instantFrom(r.created_at),
     updatedAt: instantFrom(r.updated_at),
     statusChangedAt: instantFrom(r.completion?.created_at ?? null),
@@ -365,21 +359,23 @@ async function search(x: X, text: string, limit: number): Promise<Limited<Remote
   const c = await credsOf(x);
   const s = shapeOf(x);
   const items: RemoteIssue[] = [];
-  let at: string | null = joined("/search.json", { q: text });
+  let at: string | null = withQuery("/search.json", { q: text });
   let looked = 0;
   let cut = false;
   // The search finds everything of the account, other people's to-dos too, and gives a bare record: each one is read, and kept when it is the user's.
   for (let page = 0; at && !cut && page < 10; page++) {
     const r: Answer<Hit[]> | null = await bc<Hit[]>(c, at);
-    for (const hit of r?.data ?? []) {
-      if (!isIssueType(hit.type)) continue;
+    const hits = (r?.data ?? []).filter((hit) => isIssueType(hit.type));
+    // A few at a time: enough of them found, the others are not read.
+    for (let i = 0; i < hits.length; i += FAN_OUT) {
       if (looked >= SEARCH_LOOKED_AT || items.length > limit) {
         cut = true;
         break;
       }
-      looked++;
-      const rec = await locate(c, { bucket: String(hit.bucket.id), id: String(hit.id) }, hit.type);
-      if (rec && mine(s, rec)) items.push(toRemoteIssue(s, rec));
+      const some = hits.slice(i, i + FAN_OUT);
+      looked += some.length;
+      const recs = await mapInPool(some, FAN_OUT, (hit) => locate(c, { bucket: String(hit.bucket.id), id: String(hit.id) }, hit.type));
+      for (const rec of recs) if (rec && mine(s, rec)) items.push(toRemoteIssue(s, rec));
     }
     at = r?.next ?? null;
   }
@@ -612,23 +608,23 @@ export const basecampProvider: TrackerProvider<"basecamp", BasecampOptions> = {
     const s = shapeOf(x);
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     // The pass starts now: its checkpoint (on the last page) is this moment, less the overlap.
-    const pass = decodePageToken<IssuePage>(x.conn, "issues", V, q.since, q.page) ?? (since === null ? { phase: "assigned" as const, at: Date.now(), offset: 0 } : { phase: "feed" as const, at: Date.now(), i: 0, next: null });
+    const pass = decodePageToken<IssuePage>(x.conn, "issues", V, q.since, q.page) ?? (since === null ? { phase: "assigned" as const, at: Date.now(), after: 0 } : { phase: "feed" as const, at: Date.now(), i: 0, next: null });
     const done = (items: RemoteIssue[], gone: { remoteId: string; reason: "deleted" }[]) => ({ last: true as const, items, gone, checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: pass.at - OVERLAP_MS } satisfies Since) });
 
     if (pass.phase === "assigned") {
       // A first read: what is assigned to the user and open (the assignments list has no change time, no completed ones), each read in full.
       const a = await bcOk<BcAssignments>(c, "/my/assignments.json");
       const all = [...new Map([...(a.priorities ?? []), ...(a.non_priorities ?? [])].filter((x2) => isIssueType(x2.type)).map((x2) => [x2.id, x2])).values()].sort((p, r) => p.id - r.id);
-      const slice = all.slice(pass.offset, pass.offset + PER_PAGE);
+      const left = all.filter((as) => as.id > (pass.after ?? 0));
+      const slice = left.slice(0, PER_PAGE);
       const found = await mapInPool(slice, FAN_OUT, (as) => locate(c, { bucket: String(as.bucket.id), id: String(as.id) }, as.type));
       const items = found.flatMap((r) => (r && mine(s, r) ? [toRemoteIssue(s, r)] : []));
-      const offset = pass.offset + PER_PAGE;
-      return offset < all.length ? { last: false, items, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { ...pass, offset } satisfies IssuePage) } : done(items, []);
+      return left.length > slice.length ? { last: false, items, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, { ...pass, after: slice[slice.length - 1].id } satisfies IssuePage) } : done(items, []);
     }
 
     // A later read: recordings changed since the checkpoint, newest first, until one older than it.
     const feed = FEEDS[pass.i];
-    const r = await bc<BcRecording[]>(c, pass.next ?? joined("/projects/recordings.json", { type: feed.type, status: feed.status, sort: "updated_at", direction: "desc" }));
+    const r = await bc<BcRecording[]>(c, pass.next ?? withQuery("/projects/recordings.json", { type: feed.type, status: feed.status, sort: "updated_at", direction: "desc" }));
     const rows = r?.data ?? [];
     const cut = since ?? 0;
     const fresh = rows.filter((row) => (instantFrom(row.updated_at) ?? 0) >= cut);
@@ -734,7 +730,7 @@ export const basecampProvider: TrackerProvider<"basecamp", BasecampOptions> = {
       const at =
         decodePageToken<EntriesAt>(x.conn, "worklogs", V, q.since, q.page) ??
         ({ next: null, from: addLocalDays(today, -WINDOW_DAYS), to: addLocalDays(today, 1), at: now } satisfies EntriesAt);
-      const r = await bc<BcEntry[]>(c, at.next ?? joined("/reports/timesheet.json", { from: at.from, to: at.to, person_id: x.conn.remoteAccountId }));
+      const r = await bc<BcEntry[]>(c, at.next ?? withQuery("/reports/timesheet.json", { from: at.from, to: at.to, person_id: x.conn.remoteAccountId }));
       // Time logged on a project itself (no to-do or card) has nowhere to go here.
       const items = (r?.data ?? []).map((e) => toRemoteWorklog(e, x.conn.remoteAccountId)).filter((w) => w.issue !== null);
       if (!r?.next) return { last: true, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "worklogs", V, { at: at.at } satisfies Since) };

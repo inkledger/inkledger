@@ -6,20 +6,22 @@
 // process of the same session, adds nothing). Informative only: nothing here touches logged time.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { and, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentActivity, agentActivityApps, agentTracking, timerRuns, timers } from "@db/schema";
 import { ACTIVITY_LIMITS, AGENT_BUCKETS, clipTo, uncovered, unionSeconds, type AgentBucket, type AgentSpan, type BucketSeconds } from "@contracts/agentActivity";
-import { getDb } from "../queries/connection";
+import { intervalsOf, parseCuts, without } from "@contracts/timerCuts";
+import { getDb, type Tx } from "../queries/connection";
 import { publish } from "../lib/userEvents";
 import { getSettings } from "../routers/settings";
+import { withTimerLock } from "../routers/timers";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A session as its rows keep it: hashed as its timer's device is (api/agent/timers.ts agentDevice). */
 export const sessionHash = (session: string) => createHash("sha256").update(session).digest("hex").slice(0, 12);
 
-const sessionId = z.string().regex(/^[\w-]{8,64}$/);
+/** A session id as the hooks and the MCP server give it. */
+export const sessionInput = z.string().regex(/^[\w-]{8,64}$/);
 
 export const activitySegment = z
   .object({
@@ -32,7 +34,7 @@ export const activitySegment = z
 
 /** What a heartbeat may carry about the sessions' activity (additive: an older app sends none). */
 export const activityInput = z
-  .array(z.object({ session: sessionId, instance: z.string().regex(/^[0-9a-f]{8,32}$/), segments: z.array(activitySegment).max(ACTIVITY_LIMITS.segments) }))
+  .array(z.object({ session: sessionInput, instance: z.string().regex(/^[0-9a-f]{8,32}$/), segments: z.array(activitySegment).max(ACTIVITY_LIMITS.segments) }))
   .max(ACTIVITY_LIMITS.sessions)
   .refine((a) => a.reduce((n, s) => n + s.segments.length, 0) <= ACTIVITY_LIMITS.segments, "at most 500 segments per heartbeat");
 export type ActivityInput = z.output<typeof activityInput>;
@@ -45,12 +47,7 @@ export type AppsInput = z.output<typeof appsInput>;
 export type ActivityAnswer = { activityOn: boolean; testingApps: string[]; acked: { session: string; instance: string; upTo: number }[] };
 
 /** One at a time per user, under the timer lock: runs (trim, move, a log) don't change while stretches are cut to them. */
-function locked<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return getDb().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${userId})`);
-    return fn(tx);
-  });
-}
+const locked = withTimerLock;
 
 /** Whether the user measures their split, and the apps they count as testing. */
 export async function activitySettingsOf(userId: number): Promise<{ on: boolean; testingApps: string[] }> {
@@ -203,21 +200,36 @@ export async function trimActivity(tx: Tx, ref: { userId: number; connectionId: 
 export type LiveSplit = { buckets: BucketSeconds; noSession: number };
 
 /** The live split of each of the user's timers that has stretches (by "connectionId|issueKey"). */
-export async function liveSplits(userId: number, timersOf: readonly { connectionId: number; issueKey: string }[], now = new Date()): Promise<Map<string, LiveSplit>> {
+export async function liveSplits(userId: number, timersOf: readonly { connectionId: number; issueKey: string; cuts?: string }[], now = new Date()): Promise<Map<string, LiveSplit>> {
   const out = new Map<string, LiveSplit>();
   if (timersOf.length === 0) return out;
   const db = getDb();
-  const runs = await db.select().from(timerRuns).where(and(eq(timerRuns.userId, userId), isNull(timerRuns.loggedAt)));
+  // Only the timers' own issues, and only within their runs: never the user's whole activity since the oldest run.
+  const runs = await db
+    .select()
+    .from(timerRuns)
+    .where(and(eq(timerRuns.userId, userId), isNull(timerRuns.loggedAt), or(...timersOf.map((t) => and(eq(timerRuns.connectionId, t.connectionId), eq(timerRuns.issueKey, t.issueKey))))));
   if (runs.length === 0) return out;
   const since = Math.min(...runs.map((r) => r.startedAt.getTime()));
+  const until = Math.max(...runs.map((r) => (r.endedAt ?? now).getTime()));
+  const ran = [...new Map(runs.map((r) => [`${r.connectionId}|${r.issueKey}`, r])).values()];
   const acts = await db
     .select()
     .from(agentActivity)
-    .where(and(eq(agentActivity.userId, userId), gt(agentActivity.endedAt, new Date(since))));
+    .where(
+      and(
+        eq(agentActivity.userId, userId),
+        or(...ran.map((r) => and(eq(agentActivity.connectionId, r.connectionId), eq(agentActivity.issueKey, r.issueKey)))),
+        lt(agentActivity.startedAt, new Date(until)),
+        gt(agentActivity.endedAt, new Date(since)),
+      ),
+    );
   if (acts.length === 0) return out;
   for (const t of timersOf) {
     const id = `${t.connectionId}|${t.issueKey}`;
-    const windows = runs.filter((r) => r.connectionId === t.connectionId && r.issueKey === t.issueKey).map((r) => ({ from: r.startedAt.getTime(), to: (r.endedAt ?? now).getTime() }));
+    const ranThen = runs.filter((r) => r.connectionId === t.connectionId && r.issueKey === t.issueKey).map((r) => ({ start: r.startedAt.getTime(), end: (r.endedAt ?? now).getTime() }));
+    // A hole cut in the timer is no time of it: neither mine nor Claude's.
+    const windows = without(ranThen, intervalsOf(parseCuts(t.cuts))).map((r) => ({ from: r.start, to: r.end }));
     const mine = acts.filter((a) => a.connectionId === t.connectionId && a.issueKey === t.issueKey);
     if (windows.length === 0 || mine.length === 0) continue;
     const spans: AgentSpan[] = mine.flatMap((a) => clipTo(a.startedAt.getTime(), a.endedAt.getTime(), windows).map((p) => ({ ...p, bucket: a.bucket as AgentBucket })));

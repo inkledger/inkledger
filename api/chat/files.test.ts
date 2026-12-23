@@ -13,11 +13,15 @@ const uploads: { key: string; names: string[]; sizes: number[] }[] = [];
 vi.mock("../jira/client", async (original) => ({
   ...(await original<typeof import("../jira/client")>()),
   uploadAttachments: vi.fn(async (_creds: unknown, key: string, files: File[]) => {
+    if (fail.upload) {
+      fail.upload = false;
+      throw new Error("tracker down");
+    }
     uploads.push({ key, names: files.map((f) => f.name), sizes: files.map((f) => f.size) });
     return files.map((f, i) => ({ id: String(i), filename: f.name }));
   }),
 }));
-const fail = { next: false };
+const fail = { next: false, upload: false };
 vi.mock("../routers/issues", async (original) => ({
   ...(await original<typeof import("../routers/issues")>()),
   addIssueComment: vi.fn(async (_user: unknown, key: string, text: string, connectionId?: number) => {
@@ -196,6 +200,24 @@ describe("files and publishing, between members", () => {
     // A message without files has nothing to attach; someone outside the thread reaches nothing.
     const plain = await (await as(bob)).chat.send({ threadId: thread, body: "no files", clientNonce: "nonce-files-2" });
     expect(await (await as(bob)).chat.publishFiles({ messageId: plain.id }).catch((e: { code: string }) => e.code)).toBe("BAD_REQUEST");
+  });
+
+  it("attaches a message's files once, however often it is asked; a failed upload may be tried again", async () => {
+    const f = (await (await upload(bob, thread, "once.csv", Buffer.from("1\n"))).json()) as { id: number };
+    const m = await (await as(bob)).chat.send({ threadId: thread, body: "once", fileIds: [f.id], clientNonce: "nonce-files-once" });
+    const lines = async () => (await (await as(bob)).chat.messages({ threadId: thread })).messages.filter((x) => x.system?.kind === "published" && x.system.messageId === m.id).length;
+    const before = uploads.length;
+    fail.upload = true;
+    await expect((await as(bob)).chat.publishFiles({ messageId: m.id })).rejects.toThrow(/tracker down/);
+    expect(await lines()).toBe(0);
+    // Its words published as a comment: the files are still to attach.
+    await (await as(bob)).chat.publish({ messageId: m.id });
+    const [a, b] = [await as(bob), await as(bob)];
+    const asked = await Promise.allSettled([a.chat.publishFiles({ messageId: m.id }), b.chat.publishFiles({ messageId: m.id })]);
+    expect(asked.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    await expect((await as(ann)).chat.publishFiles({ messageId: m.id })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(uploads.length - before).toBe(1);
+    expect(await lines()).toBe(2);
   });
 
   it("says in the list how many files a line of files alone carried", async () => {

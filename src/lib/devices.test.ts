@@ -15,8 +15,11 @@ describe("devices", () => {
     expect(installUrl([], "http://localhost:3000")).toBe("http://localhost:3000/install");
   });
 
-  it("formats sizes", () => {
-    expect(formatBytes(512)).toBe("1 KB");
+  it("formats sizes as every screen does (B, KB, MB, one decimal)", async () => {
+    const { formatBytes: attachmentBytes } = await import("./initials");
+    for (const n of [512, 1536, 13_000_000]) expect(formatBytes(n), String(n)).toBe(attachmentBytes(n));
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(13_000_000)).toBe("12.4 MB");
   });
 });

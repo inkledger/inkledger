@@ -81,6 +81,17 @@ describe("alerts", () => {
     expect(JSON.parse(posts[0].body)).toEqual({ text: expect.stringContaining("Work GitLab") as unknown });
   });
 
+  it("a connection's label reads as it was typed in every format, never as the chat's own markup", async () => {
+    const { webhookBody } = await import("./alerts");
+    const at = 1_800_000_000_000;
+    const named = (name: string) => ({ key: "connection:1", kind: "unreachable" as const, name });
+    const slack = JSON.parse(webhookBody(named("R&D <https://x.example|docs> <!here>"), "slack", at)) as { text: string };
+    expect(slack.text).toContain("R&amp;D &lt;https://x.example|docs&gt; &lt;!here&gt;");
+    const teams = JSON.parse(webhookBody(named("a_b [docs](https://x.example) *c*"), "teams", at)) as { attachments: { content: { body: { text: string }[] } }[] };
+    expect(teams.attachments[0].content.body[1].text).toContain("a\\_b \\[docs\\](https://x.example) \\*c\\*");
+    expect(JSON.parse(webhookBody(named("R&D <x>"), "json", at))).toMatchObject({ name: "R&D <x>", text: expect.stringContaining("R&D <x>") as unknown });
+  });
+
   it("the same subject within the cooldown is told once; past it, again", async () => {
     const { raiseAlert, resolveAlert } = await import("./alerts");
     const alert = { key: "backup", kind: "backup" as const, name: "backup" };

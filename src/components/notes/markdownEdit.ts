@@ -24,7 +24,8 @@ function lines(
   value: string,
   selection: MarkdownSelection
 ): { start: number; end: number; text: string } {
-  const start = value.lastIndexOf("\n", Math.max(0, selection.start - 1)) + 1;
+  // The line holding the caret starts after the newline before it (none before the first line).
+  const start = selection.start === 0 ? 0 : value.lastIndexOf("\n", selection.start - 1) + 1;
   const next = value.indexOf("\n", selection.end);
   const end = next < 0 ? value.length : next;
   return { start, end, text: value.slice(start, end) };

@@ -7,19 +7,11 @@ import { DATA_ERRORS, DATA_FINDINGS, type AiDataError, type AiDataFinding, type 
 import { aiAnalyses, aiDataSources, aiScopeDataSources, type AiDataSource } from "@db/schema";
 import { getDb } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
+import { parseStringList } from "../../lib/json";
 import { finish, SERVER_PAY_MODES } from "../planning/store";
 import type { ShownLists } from "./roleCheck";
 
 export const dataScope = (id: number) => `ai:db:${id}`;
-
-const strings = (raw: string): string[] => {
-  try {
-    const v: unknown = JSON.parse(raw);
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-};
 
 const statusOf = (s: string): AiDataStatus => (s === "ok" || s === "unsafe" || s === "failed" ? s : "new");
 const sslOf = (s: string): AiSslMode => (s === "require" || s === "disable" ? s : "verify-full");
@@ -45,7 +37,7 @@ export function reportOf(raw: string | null): { findings: AiDataFinding[]; serve
 }
 
 /** A source's lists, read. */
-export const listsOf = (r: AiDataSource): ShownLists => ({ allowTables: strings(r.allowTables), denyTables: strings(r.denyTables), maskedColumns: strings(r.maskedColumns) });
+export const listsOf = (r: AiDataSource): ShownLists => ({ allowTables: parseStringList(r.allowTables), denyTables: parseStringList(r.denyTables), maskedColumns: parseStringList(r.maskedColumns) });
 
 export function dataView(r: AiDataSource, scopeIds: number[]): AiDataSourceView {
   const report = reportOf(r.checkReport);

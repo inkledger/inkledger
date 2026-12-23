@@ -68,6 +68,20 @@ export function startJobs(): Stop {
   };
 }
 
+const RENEWED_KEY = "store.renewedAt";
+
+/**
+ * At start, the licence renewal when its cadence is due: a restart inside the cadence doesn't ask the
+ * store again (the interval keeps its own beat). A failed read is said, never left unhandled.
+ */
+export function renewWhenDue(renew: () => void): Promise<void> {
+  return getServerSetting<number>(RENEWED_KEY, 0)
+    .then((at) => {
+      if (Date.now() - at >= ACTIVATION_DEFAULTS.renewEveryMs) renew();
+    })
+    .catch((e: unknown) => console.warn(`[modules] renewal check: ${String(e)}`));
+}
+
 /** Production only: the purges, licence renewals, backups and drills. */
 function startHousekeeping(): Stop {
   const purge = () =>
@@ -79,7 +93,6 @@ function startHousekeeping(): Stop {
   // The shared rate limits keep a row per key and window: emptied often, so the table stays small.
   const limitsPurge = setInterval(() => void purgeRateLimits().catch((e: unknown) => console.warn(`[purge] rate limits: ${String(e)}`)), 5 * 60_000);
   limitsPurge.unref();
-  const RENEWED_KEY = "store.renewedAt";
   const renew = () =>
     void validLicenses()
       .then((l) => renewActivations(l))
@@ -93,10 +106,7 @@ function startHousekeeping(): Stop {
   purge();
   // Module licences active on this server: renewed before they end (WP-19).
   if (ACTIVATION_KEYS.length === 0) console.warn("[modules] no activation key in this build: licences are not tied to a server");
-  // A restart inside the cadence doesn't ask the store again (the interval keeps its own beat).
-  void getServerSetting<number>(RENEWED_KEY, 0).then((at) => {
-    if (Date.now() - at >= ACTIVATION_DEFAULTS.renewEveryMs) renew();
-  });
+  void renewWhenDue(renew);
   return () => {
     // Nor a purge, a licence renewal or a scheduled backup against a database about to close.
     clearInterval(purging);
@@ -117,7 +127,19 @@ export type BackgroundOptions = {
   now?: () => number;
   /** After each look at the lease, whether this process runs the jobs now (tests wait on it) */
   onLook?: (running: boolean) => void;
+  /** How the lease is taken or renewed (tests pass their own) */
+  take?: (name: string, holder: string) => Promise<boolean>;
 };
+
+/** A lease call that hasn't answered within a beat counts as failed: the jobs never outlive an unrenewed lease. */
+function withinBeat<T>(call: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer within a beat")), BEAT_MS);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * Starts the background jobs as the role says: "all" at once (no lease: alone by definition),
@@ -131,6 +153,7 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
   if (role === "all") return jobs();
   const holder = o.holder ?? HOLDER;
   const now = o.now ?? (() => performance.now());
+  const take = o.take ?? takeLease;
   let running: Stop | null = null;
   /** When this process last renewed its lease, on its own clock */
   let renewedAt = 0;
@@ -139,14 +162,16 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
   let waitingSaid = false;
   const look = async () => {
     let held: boolean;
+    // Taken before the call: the database counts the lease from its own statement time, never earlier.
+    const asked = now();
     try {
-      held = await takeLease(BACKGROUND_LEASE, holder);
+      held = await withinBeat(take(BACKGROUND_LEASE, holder));
     } catch (e) {
       // The database unreachable: what runs goes on (its own calls fail and retry); looked at again next beat.
       console.warn(`[background] lease: ${e instanceof Error ? e.message : String(e)}`);
       // Unrenewed for nearly a whole lease: another worker may take it soon, so the jobs stop here
       // first (one beat early), and never run on two workers at once.
-      if (running && !stopped && now() - renewedAt > LEASE_MS - BEAT_MS) {
+      if (running && !stopped && now() - renewedAt >= LEASE_MS - BEAT_MS) {
         console.warn("[background] lease not renewed in time: stopping the background jobs here");
         const stop = running;
         running = null;
@@ -155,7 +180,7 @@ export function startBackground(o: BackgroundOptions = {}): Stop {
       o.onLook?.(running !== null);
       return;
     }
-    if (held) renewedAt = now();
+    if (held) renewedAt = asked;
     if (stopped) return;
     try {
       await settle(held);

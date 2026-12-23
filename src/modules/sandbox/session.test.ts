@@ -3,6 +3,7 @@ import type { HostApiV1 } from "../types";
 import type { HostApiV2 } from "../hostV2";
 import { bootFrame, settle } from "./bootFrame.testkit";
 import { frameMethods, type Cas } from "./methods";
+import { RPC_VERSION } from "./rpc";
 import { createSessionStore, SESSION_KEYS_MAX, type SessionBackend } from "./session";
 
 function memory(): SessionBackend & { rows: Map<string, string> } {
@@ -61,6 +62,20 @@ describe("a framed module's session store", () => {
     } finally {
       delete g.sessionStorage;
     }
+  });
+
+  it("a cleanup that answers nothing still saves: its write reaches the host before the frame says it is done", async () => {
+    const order: string[] = [];
+    const store = { ...createSessionStore(() => memory()), set: (_id: string, k: string) => void order.push(k) };
+    let told = () => {};
+    const unmounted = new Promise<void>(r => (told = r));
+    const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": (_el: unknown, host: HostApiV2) => () => void host.session?.set("last", "1") } };
+    const { methods } = frameMethods({ storage: {} } as unknown as HostApiV1, {} as Cas, null, undefined, { moduleId: "m", store });
+    const f = bootFrame({ capabilities: [], mod, methods, onUnmounted: () => (order.push("unmounted"), told()) });
+    await settle();
+    f.peer.send({ v: RPC_VERSION, t: "unmount" });
+    await unmounted;
+    expect(order).toEqual(["last", "unmounted"]);
   });
 
   it("reaches the frame as host.session, with no capability", async () => {

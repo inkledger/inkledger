@@ -63,6 +63,14 @@ describe("listing issue work", () => {
     expect(new Set(seen.map((s) => s.id)).size).toBe(TOTAL + 5);
   });
 
+  it("says the authors with the first page only", async () => {
+    const first = await me.c.work.list({});
+    expect(first.authors.map((a) => a.id).sort()).toEqual([me.id, mate.id].sort());
+    const next = await me.c.work.list({ cursor: first.nextCursor ?? "" });
+    expect(next.items.length).toBeGreaterThan(0);
+    expect(next.authors).toEqual([]);
+  });
+
   it("filters by status, tag, author and team, within what the caller sees", async () => {
     const ids = async (f: Parameters<Who["c"]["work"]["list"]>[0]) => (await me.c.work.list(f)).items.map((i) => [i.authorId, i.status, i.tags]);
     expect(await ids({ status: "pending" })).toEqual(Array(3).fill([mate.id, "pending", ["perf"]]));

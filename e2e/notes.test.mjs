@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { apiIdle, painted, start, trpcProcs, waitFor } from "./harness.mjs";
+import { apiIdle, painted, start, trpcProcs, until, waitFor } from "./harness.mjs";
 
 async function withApp(options, body) {
   const app = await start(options);
@@ -233,6 +233,82 @@ test("two tabs preserve conflicting versions and save the local one as a copy", 
       "Server version"
     );
     await other.close();
+  }));
+
+
+// After "Save mine as a copy" the original kept a draft of the text now in the copy: opening it again
+// raised the conflict again, or offered to recover that text over the server's.
+test("a conflict saved as a copy leaves no draft of the original behind", () =>
+  withApp({}, async ({ page, base, db, context }) => {
+    await page.route("**/api/events", route => route.abort());
+    const created = await createNote(page, base, db, "Shared note", "Initial");
+    const other = await context.newPage();
+    await other.route("**/api/events", route => route.abort());
+    await other.goto(`${base}/notes/${created.id}`);
+    await other.getByRole("article", { name: "Preview" }).getByText("Initial", { exact: true }).waitFor();
+    await other.getByRole("button", { name: "Edit" }).click();
+    await other.getByLabel("Markdown source").fill("Server version");
+    await waitFor(async () => (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0]?.body === "Server version", "second tab save");
+    await other.close();
+
+    await page.getByLabel("Markdown source").fill("My local version");
+    await page.getByText("This note changed elsewhere").waitFor();
+    await page.getByRole("button", { name: "Save mine as a copy" }).click();
+    await page.waitForURL(url => /\/notes\/[0-9a-f-]{36}$/.test(url.pathname) && !url.pathname.includes(created.id));
+    await page.getByLabel("Markdown source").or(page.getByRole("article", { name: "Preview" })).first().waitFor();
+    const drafts = () => page.evaluate(id => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:") && key.includes(`:${id}:`)), created.id);
+    assert.deepEqual(await drafts(), [], "no draft of the original");
+
+    // The original opens as the server keeps it, with nothing to recover.
+    await page.goto(`${base}/notes/${created.id}`);
+    await page.getByRole("article", { name: "Preview" }).getByText("Server version", { exact: true }).waitFor();
+    assert.equal(await page.getByText("This note changed elsewhere").count(), 0);
+    assert.deepEqual(await drafts(), []);
+  }));
+
+// The editor stays open while the copy is on its way: what is typed meanwhile is not in the copy.
+test("text typed while a copy saves stays in the note, with its draft and the conflict", () =>
+  withApp({}, async ({ page, base, db, context }) => {
+    await page.route("**/api/events", route => route.abort());
+    const created = await createNote(page, base, db, "Shared note", "Initial");
+    const other = await context.newPage();
+    await other.route("**/api/events", route => route.abort());
+    await other.goto(`${base}/notes/${created.id}?view=edit`);
+    await other.getByLabel("Markdown source").fill("Server version");
+    await waitFor(async () => (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0]?.body === "Server version", "second tab save");
+    await other.close();
+
+    const body = page.getByLabel("Markdown source");
+    await body.fill("My local version");
+    await page.getByText("This note changed elsewhere").waitFor();
+
+    // The copy is made, its answer held until more is typed.
+    const made = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(url => trpcProcs(url.toString()).includes("notes.create"), async route => {
+      const response = await route.fetch();
+      made.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    const copy = page.getByRole("button", { name: "Save mine as a copy" });
+    await copy.click();
+    await made.promise;
+    await body.fill("My local version, and more");
+    release.resolve();
+    const banner = () => copy.evaluateAll(([button]) => (!button ? "gone" : button.disabled ? "copying" : "kept"));
+    assert.equal(await until(banner, state => state !== "copying"), "kept", "the conflict stays");
+
+    assert.equal(await body.inputValue(), "My local version, and more");
+    assert.ok(page.url().includes(created.id), "still on the note");
+    const drafts = await page.evaluate(id => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:") && key.includes(`:${id}:`)), created.id);
+    assert.equal(drafts.length, 1, "its draft is kept");
+    assert.equal((await db.q("SELECT count(*)::int AS n FROM markdown_notes WHERE body = 'My local version'"))[0].n, 1, "the copy exists");
+
+    // Opened again, the note still has what was typed.
+    await page.reload();
+    await page.getByText("This note changed elsewhere").waitFor();
+    assert.equal(await body.inputValue(), "My local version, and more");
   }));
 
 test("hierarchy, issue links, history, move and trash restore stay consistent", () =>

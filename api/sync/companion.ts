@@ -14,15 +14,11 @@ import { goneIsDone, ProviderError } from "../providers/core/errors";
 import { certainRefusal } from "../providers/trpc";
 import { boundSink, holdLandedSinkDeletes, pushOne, sinksSoon, trackerOfSink } from "./extraSinks";
 import { ADOPT_WINDOW_MS } from "./timeWrites";
+import { reread } from "./worklogs";
 import { callMeta } from "../lib/callMeta";
 
 const meta = () => callMeta("companion");
 const transient = (e: unknown) => e instanceof ProviderError && e.transient;
-
-async function reread(id: number): Promise<Worklog> {
-  const [row] = await getDb().select().from(worklogs).where(eq(worklogs.id, id));
-  return row;
-}
 
 function bound(sink: Connection) {
   const b = boundSink(sink);

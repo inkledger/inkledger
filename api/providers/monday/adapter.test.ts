@@ -176,6 +176,32 @@ describe("monday, items", () => {
     expect(next.items.map((i) => i.key)).not.toContain(keyOf(login));
   });
 
+  it("a board archived while a pass runs doesn't hide the next one; the boards are listed once a pass", async () => {
+    const { b, sim, ops, login, csv } = simulated();
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected another page");
+    sim.outside.archiveBoard(ops.id);
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    expect(second.items.map((i) => i.key)).toEqual([keyOf(login), keyOf(csv)]);
+    expect(sim.calls.filter((c) => c.operationName === "Boards")).toHaveLength(1);
+  });
+
+  it("a deletion behind thousands of later log rows is still reported, the log read on over several pages", async () => {
+    const { b, sim, ops, csv } = simulated();
+    const gone = sim.add(ops.id, "To delete");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    sim.advance(10 * 60_000);
+    vi.setSystemTime(sim.now() + 1000);
+    const first = await pass(b);
+    sim.advance(10 * 60_000);
+    const away = sim.item(csv.id);
+    sim.outside.moveToBoard(away.id, ops.id);
+    sim.outside.delete(gone.id);
+    for (let n = 0; n < 2100; n++) sim.outside.rename(away.id, `Name ${n}`);
+    vi.setSystemTime(sim.now() + 1000);
+    expect((await pass(b, first.checkpoint)).gone).toEqual([{ remoteId: gone.id, reason: "deleted" }]);
+  });
+
   it("reports deleted and archived items as deleted when they left a board; a first read says nothing; by id a deleted one is none and an archived one is readable", async () => {
     const { b, sim, ops } = simulated();
     const gone = sim.add(ops.id, "To delete");
@@ -318,7 +344,7 @@ describe("monday, items", () => {
   it("writes Markdown as the HTML an update keeps, and says what it could not keep", () => {
     const r = toMondayHtml("# Title\n\nSome *emphasis*, **strong**, `code` & [a link](https://example.com/a?b=1&c=2) and [bad](javascript:alert(1))\n\n1. one\n2. two\n\n> quoted\n\n| a | b |\n|---|---|");
     expect(r.html).toBe(
-      '<p>Title</p><p>Some <em>emphasis</em>, <strong>strong</strong>, code &amp; <a href="https://example.com/a?b=1&amp;c=2">a link</a> and bad)</p><ol><li>one</li><li>two</li></ol><p>quoted</p><p>| a | b |</p><p>|---|---|</p>',
+      '<p>Title</p><p>Some <em>emphasis</em>, <strong>strong</strong>, code &amp; <a href="https://example.com/a?b=1&amp;c=2">a link</a> and [bad](javascript:alert(1))</p><ol><li>one</li><li>two</li></ol><p>quoted</p><p>| a | b |</p><p>|---|---|</p>',
     );
     expect(r.warnings.map((w) => w.feature).sort()).toEqual(["code", "heading", "quote", "table"]);
     expect(toMondayHtml("<script>x</script>").html).toBe("<p>&lt;script&gt;x&lt;/script&gt;</p>");

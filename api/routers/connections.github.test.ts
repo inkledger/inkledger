@@ -549,6 +549,22 @@ describe("Settings → Connections: GitHub by its own login", () => {
     });
   });
 
+  it("two options changed at once keep each other's change", async () => {
+    const conn = (await caller.connections.list()).find(c => c.label === "Side projects")!;
+    const { q } = await import("../queries/connection");
+    const options = async () => JSON.parse((await q<{ options: string }>("SELECT options FROM connections WHERE id = ?", conn.id))[0].options) as Record<string, unknown>;
+    await Promise.all([
+      caller.connections.setExcluded({ id: conn.id, keys: ["acme/empty"] }),
+      caller.connections.setOption({ id: conn.id, key: "mine", value: "assigned" }),
+    ]);
+    expect(await options()).toMatchObject({ excludeRepos: ["acme/empty"], mine: "assigned" });
+    await Promise.all([
+      caller.connections.setOption({ id: conn.id, key: "mine", value: "followed" }),
+      caller.connections.setExcluded({ id: conn.id, keys: [] }),
+    ]);
+    expect(await options()).toMatchObject({ excludeRepos: [], mine: "followed" });
+  });
+
   it("searches each tracker in its own words: operators become GitHub qualifiers, what it can't say is named", async () => {
     const conn = (await caller.connections.list()).find(
       c => c.label === "Side projects"

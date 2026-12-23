@@ -158,6 +158,19 @@ describe("a coding agent reading the user's time", () => {
     expect(out.days[0].timers.map((x) => [x.issueKey, x.state])).toEqual([["PRJ-2", "running"]]);
   });
 
+  it("a timer across midnight counts on each day only for its part of that day", async () => {
+    const { worklogDays } = await import("./worklogs");
+    const now = new Date("2026-11-10T01:00:00");
+    const timer = { issueKey: "PRJ-1", connectionId: ann.conn, state: "running", trackedFrom: new Date("2026-11-09T23:00:00").toISOString(), pausedAt: null, serverNow: now.toISOString(), elapsedSeconds: 7200, byAgent: null };
+    const caller = { worklogs: { list: async () => [] }, timers: { list: async () => [timer] } } as unknown as Parameters<typeof worklogDays>[0];
+    const out = await worklogDays(caller, ann.userId, { from: "2026-11-09", to: "2026-11-10" }, now);
+    if ("error" in out) throw new Error(out.error);
+    expect(out.days.map((d) => [d.day, d.timersSeconds, d.timers.map((x) => [x.start, x.seconds])])).toEqual([
+      ["2026-11-09", 3600, [["23:00", 3600]]],
+      ["2026-11-10", 3600, [["00:00", 3600]]],
+    ]);
+  });
+
   it("refuses a range backwards or too long, and a key that doesn't open", async () => {
     expect((await get(`/worklogs?from=${MONDAY}&to=2026-11-01`, readKey)).status).toBe(400);
     expect((await get("/worklogs?from=2026-01-01&to=2026-03-01", readKey)).status).toBe(400);

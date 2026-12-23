@@ -9,11 +9,11 @@ import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { getDb } from "../queries/connection";
 import { mailAddinKeys, mails, settings, users, type User } from "@db/schema";
 import { z } from "zod";
-import { CopyError, copyMode, keepCopy } from "./copies";
+import { CopyError, copyMode, copyUploadMaxBytes, keepCopy } from "./copies";
 import { appRouter } from "../router";
 import { addinKeyHash } from "../routers/mails";
 import { withLocale } from "../lib/i18n";
@@ -141,6 +141,9 @@ ${overrides("1.5", true)}
 `;
 }
 
+/** How stale a key's "last used" may get before a call notes it again. */
+const KEY_USE_NOTED_MS = 5 * 60_000;
+
 /** The key's owner, if the key is valid (its use noted). */
 async function keyUser(c: Context): Promise<User | null> {
   const key = c.req.header("authorization")?.match(/^Bearer (ikl_ol_[\w-]{20,})$/)?.[1];
@@ -152,7 +155,12 @@ async function keyUser(c: Context): Promise<User | null> {
     .innerJoin(users, eq(users.id, mailAddinKeys.userId))
     .where(and(eq(mailAddinKeys.keyHash, addinKeyHash(key)), isNull(users.disabledAt)));
   if (!row || row.user.mustChangePassword) return null;
-  await db.update(mailAddinKeys).set({ lastUsedAt: new Date() }).where(eq(mailAddinKeys.id, row.id));
+  // Noted to the minute or so: a pane calls several routes per mail, and each needn't write.
+  const now = Date.now();
+  await db
+    .update(mailAddinKeys)
+    .set({ lastUsedAt: new Date(now) })
+    .where(and(eq(mailAddinKeys.id, row.id), or(isNull(mailAddinKeys.lastUsedAt), lt(mailAddinKeys.lastUsedAt, new Date(now - KEY_USE_NOTED_MS)))));
   return row.user;
 }
 
@@ -176,8 +184,8 @@ async function asKeyOwner(
   }
 }
 
-/** What the pane sends with a copy: the mail's headers (as for a pin) and the whole message, base64. */
-const copyInput = z.object({ mail: z.record(z.string(), z.unknown()), eml: z.string().min(1).max(Math.ceil(64 * 1024 * 1024 * 1.37)) });
+/** What the pane sends with a copy: the mail's headers (as for a pin) and the whole message, base64 (within the server's limit as set now). */
+const copyInput = () => z.object({ mail: z.record(z.string(), z.unknown()), eml: z.string().min(1).max(copyUploadMaxBytes()) });
 
 export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.get(`${BASE}/manifest.xml`, c =>
@@ -234,7 +242,7 @@ export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     // The key first: the body is a whole mail, parsed and decoded only for its owner.
     const owner = await keyUser(c);
     if (!owner) return c.json({ error: t("server.mails.badKey") }, 401);
-    const body = copyInput.safeParse(await c.req.json().catch(() => null));
+    const body = copyInput().safeParse(await c.req.json().catch(() => null));
     if (!body.success) return c.json({ error: t("server.mails.copy.badEml") }, 400);
     const raw = Buffer.from(body.data.eml, "base64");
     return asKeyOwner(c, async (caller, user) => {
@@ -244,8 +252,9 @@ export function registerOutlookRoutes(app: Hono<{ Bindings: HttpBindings }>) {
         return { mailId: mail.id, ...(await keepCopy(user.id, mail.id, raw, "addin")) };
       } catch (e) {
         if (!(e instanceof CopyError)) throw e;
-        if (e.kind !== "off") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, mail.id));
-        throw new TRPCError({ code: e.kind === "off" ? "FORBIDDEN" : e.kind === "tooLarge" ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST", message: e.message });
+        if (e.kind !== "off" && e.kind !== "other") await getDb().update(mails).set({ copyError: e.message }).where(eq(mails.id, mail.id));
+        const code = ({ off: "FORBIDDEN", tooLarge: "PAYLOAD_TOO_LARGE", badEml: "BAD_REQUEST", other: "CONFLICT" } as const)[e.kind];
+        throw new TRPCError({ code, message: e.message });
       }
     }, owner);
   });

@@ -5,7 +5,7 @@
 import { and, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { bucketSources, issues, worklogs } from "@db/schema";
 import { parseQuery } from "@contracts/query";
-import { activeBucket, bucketQuery, coversIssue } from "./buckets";
+import { activeBucket, bucketCondition } from "./buckets";
 import { compileIssueQuery, escapeLike } from "./issueQuery";
 import { myRemoteIds } from "../providers/connections";
 
@@ -26,10 +26,9 @@ export async function worklogScope(userId: number, deviceId: string | undefined,
   const bucket = input.scope === "bucket" ? await activeBucket(userId, deviceId) : null;
   if (bucket !== null) {
     // Its issue in the bucket (and its search); one not in the catalogue counts when the bucket takes its whole tracker and has no search.
-    const narrowed = await bucketQuery(userId, bucket);
-    const covered = narrowed ? and(coversIssue(bucket), narrowed) : coversIssue(bucket);
+    const { where: covered, searched } = await bucketCondition(userId, bucket);
     where.push(
-      narrowed
+      searched
         ? sql`EXISTS (SELECT 1 FROM ${issues} WHERE ${issueOfWorklog} AND ${covered})`
         : sql`(EXISTS (SELECT 1 FROM ${issues} WHERE ${issueOfWorklog} AND ${covered}) OR (NOT EXISTS (SELECT 1 FROM ${issues} WHERE ${issueOfWorklog}) AND EXISTS (SELECT 1 FROM ${bucketSources} s WHERE s.bucket_id = ${bucket} AND s.connection_id = ${worklogs.connectionId} AND s.container_id IS NULL)))`,
     );

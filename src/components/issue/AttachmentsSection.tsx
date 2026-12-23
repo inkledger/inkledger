@@ -23,6 +23,7 @@ import { Meter } from "@/components/app/Meter";
 import { AttachmentViewer } from "@/components/issue/AttachmentViewer";
 import { useProviderName } from "@/hooks/useConnections";
 import { t } from "@/i18n";
+import { leftElement } from "@/lib/dom";
 
 function iconFor(mime: string) {
   if (mime.includes("pdf") || mime.startsWith("text/")) return FileText;
@@ -72,7 +73,9 @@ export function AttachmentsSection({ issueKey, connectionId }: { issueKey: strin
           e.preventDefault();
           setDragging(true);
         }}
-        onDragLeave={() => setDragging(false)}
+        onDragLeave={e => {
+          if (leftElement(e)) setDragging(false);
+        }}
         onDrop={e => {
           e.preventDefault();
           setDragging(false);

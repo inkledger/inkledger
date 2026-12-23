@@ -90,7 +90,7 @@ import { useProviderName } from "@/hooks/useConnections";
 import { surface } from "@/components/app/surface";
 import { t } from "@/i18n";
 import { issuePath } from "@/lib/issues";
-import { isTyping, prefersReducedMotion } from "@/lib/dom";
+import { isTyping, leftElement, prefersReducedMotion } from "@/lib/dom";
 import { PinSearch } from "@/components/board/PinSearch";
 import { FollowTagDialog } from "@/components/board/FollowTagDialog";
 
@@ -813,7 +813,9 @@ export function Pinboard({
                 e.dataTransfer.dropEffect = "copy";
                 setOver(true);
               }}
-              onDragLeave={() => setOver(false)}
+              onDragLeave={e => {
+                if (leftElement(e)) setOver(false);
+              }}
               onDrop={e => {
                 setOver(false);
                 // A board card: its key on its connection (any tracker's shape of key).

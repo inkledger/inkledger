@@ -17,8 +17,15 @@
 import pg from "pg";
 
 const BATCH = 500;
-/** Bookkeeping that never moves: the target has its own. */
-const SKIP = new Set(["__drizzle_migrations"]);
+/** Bookkeeping that never moves: the target has its own (its migrations, and the registry its start writes of them). */
+const SKIP = new Set(["__drizzle_migrations", "migration_compat"]);
+/**
+ * What a new server holds before anything moves in: its first start's admin and settings, and the rows
+ * its migrations seed (the system roles, their AI policies). The source's take their place when it has
+ * the table; children first.
+ */
+const REPLACED = ["server_settings", "settings", "sessions", "users", "ai_user_policies", "roles"];
+const MAY_HOLD = new Set(["users", "settings", "server_settings", "roles", "ai_user_policies"]);
 
 const q = (client, text, params = []) => client.query(text, params).then(r => r.rows);
 
@@ -142,14 +149,16 @@ export async function importDatabase(sourceUrl, targetUrl, { dryRun = false, log
     for (const t of order) {
       if (!src.has(t)) continue;
       const [{ n }] = await q(target, `SELECT count(*)::int AS n FROM ${ident(t)}`);
-      // The new server's first start makes its admin and settings: those go, the source's come.
-      if (n > 0 && t !== "users" && t !== "settings" && t !== "server_settings") throw new Error(`${t} is not empty in the target`);
+      // The new server's first start makes its admin and settings, its migrations the system roles: those go, the source's come.
+      if (n > 0 && !MAY_HOLD.has(t)) throw new Error(`${t} is not empty in the target`);
     }
     await source.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await target.query("BEGIN");
     // The new server's own accounts (its admin) stay, after the source's: kept aside, back with new ids.
     const own = dst.has("users") ? await q(target, "SELECT * FROM users ORDER BY id") : [];
-    for (const t of ["server_settings", "settings", "sessions", "users"]) if (dst.has(t) && src.has(t)) await target.query(`DELETE FROM ${ident(t)}`);
+    // Their roles by key: the source's roles may come with other ids.
+    const ownRoles = new Map(dst.has("roles") ? (await q(target, "SELECT id, key FROM roles")).map(r => [r.id, r.key]) : []);
+    for (const t of REPLACED) if (dst.has(t) && src.has(t)) await target.query(`DELETE FROM ${ident(t)}`);
     const tables = [];
     let connectionOfUser = new Map();
     for (const t of order) {
@@ -167,13 +176,22 @@ export async function importDatabase(sourceUrl, targetUrl, { dryRun = false, log
     if (own.length) {
       const [{ top }] = await q(target, "SELECT coalesce(max(id), 0)::int AS top FROM users");
       const cols = [...dst.get("users").keys()].filter(c => c !== "id");
-      for (const [n, u] of own.entries()) {
+      // A name the source's accounts already use stays the source's (its admin over the new server's).
+      const taken = new Set(src.get("users")?.has("username") ? (await q(source, "SELECT lower(username) AS u FROM users WHERE username IS NOT NULL")).map(r => r.u) : []);
+      const kept = own.filter(u => !(u.username && taken.has(u.username.toLowerCase())));
+      const roleId = async id => {
+        const key = ownRoles.get(id);
+        if (id == null || key === undefined) return id ?? null;
+        return (await q(target, "SELECT id FROM roles WHERE key = $1", [key]))[0]?.id ?? null;
+      };
+      for (const [n, u] of kept.entries()) {
+        const row = { ...u, ...(cols.includes("role_id") ? { role_id: await roleId(u.role_id) } : {}) };
         await target.query(
           `INSERT INTO users (id, ${cols.map(ident).join(", ")}) VALUES (${[top + n + 1, ...cols].map((_, k) => `$${k + 1}`).join(", ")})`,
-          [top + n + 1, ...cols.map(c => u[c])],
+          [top + n + 1, ...cols.map(c => row[c])],
         );
       }
-      tables.push({ table: "users (the new server's own)", source: 0, copied: own.length, note: "kept, new ids" });
+      tables.push({ table: "users (the new server's own)", source: 0, copied: kept.length, note: kept.length < own.length ? `kept, new ids; ${own.length - kept.length} left out: the source has their name` : "kept, new ids" });
     }
     await resyncSequences(target);
     const [before, after] = [await timeOf(source), await timeOf(target)];

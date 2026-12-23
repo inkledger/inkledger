@@ -90,7 +90,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   timers: { kind: "user", export: csv },
   timer_runs: { kind: "user", export: csv },
   timer_shares: { kind: "user", export: all },
-  timer_ops: { kind: "user", export: skip("idempotency keys of timer actions, kept briefly") },
+  timer_ops: { kind: "user", export: skip("idempotency keys of timer actions, kept briefly, and the last timer revision") },
   planned_entries: { kind: "user", export: csv },
   week_locks: { kind: "user", export: all },
   work_schedules: { kind: "user", export: all },

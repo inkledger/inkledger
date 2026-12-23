@@ -3,22 +3,27 @@
 // keeps; never stored in the database, so a stolen dump bucket opens with nothing
 // the server holds). BACKUP_KEY_OLD still opens copies made before a rotation.
 //
-// Format: "IKLB" | 0x01 | key id (8) | salt (16) | nonce prefix (7), then records of
-// up to CHUNK bytes, each sealed with its own nonce (prefix | counter | last flag) and
-// the header as AAD. A file cut short, records reordered or another file's header
+// Format: "IKLB" | 0x02 | key id (8) | salt (16) | nonce prefix (7) | name length (1) |
+// the file's name, then records of up to CHUNK bytes, each sealed with its own nonce
+// (prefix | counter | last flag) and the header as AAD: a copy says which backup it is.
+// Version 1 (copies made before) had no name: it still opens. A file cut short, records reordered or another file's header
 // all fail to open: the last record says it is the last.
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { Transform, type TransformCallback, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { t } from "@contracts/i18n";
+import { privateFile } from "./lib/runTool";
 
 const MAGIC = Buffer.from("IKLB", "ascii");
-const VERSION = 1;
+const VERSION = 2;
+/** The versions read: the first had no name in its header. */
+const VERSION_UNNAMED = 1;
 const KEY_ID_BYTES = 8;
 const SALT_BYTES = 16;
 const PREFIX_BYTES = 7;
 const TAG_BYTES = 16;
+/** The header up to its name (length byte and name follow, from version 2). */
 export const HEADER_BYTES = MAGIC.length + 1 + KEY_ID_BYTES + SALT_BYTES + PREFIX_BYTES;
 /** Plain bytes per record (the last one may hold fewer, or none). */
 export const CHUNK = 64 * 1024;
@@ -43,7 +48,7 @@ export const currentBackupKey = (e: Record<string, string | undefined> = process
 
 /** Which key a copy was made with, without saying anything about the key. */
 const keyId = (master: Buffer) => Buffer.from(hkdfSync("sha256", master, Buffer.alloc(0), "inkledger-backup-id", KEY_ID_BYTES));
-const fileKey = (master: Buffer, salt: Buffer) => Buffer.from(hkdfSync("sha256", master, salt, "inkledger-backup-v1", 32));
+const fileKey = (master: Buffer, salt: Buffer, version: number) => Buffer.from(hkdfSync("sha256", master, salt, `inkledger-backup-v${version}`, 32));
 
 function nonce(prefix: Buffer, counter: number, last: boolean): Buffer {
   const n = Buffer.alloc(12);
@@ -53,13 +58,14 @@ function nonce(prefix: Buffer, counter: number, last: boolean): Buffer {
   return n;
 }
 
-/** Encrypts what flows through it with BACKUP_KEY (throws BackupKeyError without one). */
-export function encryptStream(master: Buffer | undefined = currentBackupKey()): Transform {
+/** Encrypts what flows through it with BACKUP_KEY (throws BackupKeyError without one), as the copy of the file `name`. */
+export function encryptStream(master: Buffer | undefined = currentBackupKey(), name = ""): Transform {
   if (!master) throw new BackupKeyError(t("server.backup.noBackupKey"));
   const salt = randomBytes(SALT_BYTES);
   const prefix = randomBytes(PREFIX_BYTES);
-  const header = Buffer.concat([MAGIC, Buffer.from([VERSION]), keyId(master), salt, prefix]);
-  const key = fileKey(master, salt);
+  const named = Buffer.from(name, "utf8");
+  const header = Buffer.concat([MAGIC, Buffer.from([VERSION]), keyId(master), salt, prefix, Buffer.from([named.length]), named]);
+  const key = fileKey(master, salt, VERSION);
   let counter = 0;
   let pending: Buffer = Buffer.alloc(0);
   const seal = (plain: Buffer, last: boolean) => {
@@ -99,8 +105,11 @@ export function encryptStream(master: Buffer | undefined = currentBackupKey()): 
   });
 }
 
-/** Opens what encryptStream made, with BACKUP_KEY or BACKUP_KEY_OLD; fails on anything altered or cut short. */
-export function decryptStream(keys: Buffer[] = backupKeys()): Transform {
+/**
+ * Opens what encryptStream made, with BACKUP_KEY or BACKUP_KEY_OLD; fails on anything altered
+ * or cut short, and on a copy of another file than `name` (when given, and when the copy says).
+ */
+export function decryptStream(keys: Buffer[] = backupKeys(), name?: string): Transform {
   let header: Buffer | null = null;
   let key: Buffer | null = null;
   let prefix: Buffer = Buffer.alloc(0);
@@ -125,15 +134,19 @@ export function decryptStream(keys: Buffer[] = backupKeys()): Transform {
         pending = Buffer.concat([pending, chunk]);
         if (!header) {
           if (pending.length < HEADER_BYTES) return done();
-          header = pending.subarray(0, HEADER_BYTES);
-          pending = pending.subarray(HEADER_BYTES);
-          if (!header.subarray(0, MAGIC.length).equals(MAGIC) || header[MAGIC.length] !== VERSION) throw new Error(t("server.backup.copyNotOurs"));
+          const version = pending[MAGIC.length];
+          if (!pending.subarray(0, MAGIC.length).equals(MAGIC) || (version !== VERSION && version !== VERSION_UNNAMED)) throw new Error(t("server.backup.copyNotOurs"));
+          if (version === VERSION && (pending.length === HEADER_BYTES || pending.length < HEADER_BYTES + 1 + pending[HEADER_BYTES])) return done();
+          const size = version === VERSION ? HEADER_BYTES + 1 + pending[HEADER_BYTES] : HEADER_BYTES;
+          header = pending.subarray(0, size);
+          pending = pending.subarray(size);
           const id = header.subarray(MAGIC.length + 1, MAGIC.length + 1 + KEY_ID_BYTES);
           const salt = header.subarray(MAGIC.length + 1 + KEY_ID_BYTES, MAGIC.length + 1 + KEY_ID_BYTES + SALT_BYTES);
-          prefix = header.subarray(HEADER_BYTES - PREFIX_BYTES);
+          prefix = header.subarray(HEADER_BYTES - PREFIX_BYTES, HEADER_BYTES);
           const master = keys.find((k) => keyId(k).equals(id));
           if (!master) throw new BackupKeyError(t("server.backup.copyWrongKey"));
-          key = fileKey(master, salt);
+          if (version === VERSION && name !== undefined && header.subarray(HEADER_BYTES + 1).toString("utf8") !== name) throw new Error(t("server.backup.copyOther"));
+          key = fileKey(master, salt, version);
         }
         // Strictly more than a record: the last one is opened as the last, in flush.
         while (pending.length > RECORD) {
@@ -182,24 +195,25 @@ function digestTap(): { tap: Transform; digest: () => Digest } {
   };
 }
 
-/** `src` encrypted into `dst` (readable by this server's user only), with the digest of what was written. */
-export async function encryptFile(src: string, dst: string, master: Buffer | undefined = currentBackupKey()): Promise<Digest> {
-  const cipher = encryptStream(master);
+/** `src` encrypted into `dst` (readable by this server's user only) as the copy of `name`, with the digest of what was written. */
+export async function encryptFile(src: string, dst: string, name: string, master: Buffer | undefined = currentBackupKey()): Promise<Digest> {
+  const cipher = encryptStream(master, name);
   const { tap, digest } = digestTap();
-  fs.closeSync(fs.openSync(dst, "w", 0o600));
+  privateFile(dst);
   await pipeline(fs.createReadStream(src), cipher, tap, fs.createWriteStream(dst, { mode: 0o600 }));
   return digest();
 }
 
 /**
  * A copy opened into `dst`: written beside it first and renamed only once the last
- * record has verified, so nothing half-checked is ever there to be restored.
+ * record has verified, so nothing half-checked is ever there to be restored. `name`:
+ * the file it must be the copy of.
  */
-export async function decryptToFile(src: Readable, dst: string, keys: Buffer[] = backupKeys()): Promise<void> {
+export async function decryptToFile(src: Readable, dst: string, name?: string, keys: Buffer[] = backupKeys()): Promise<void> {
   const tmp = `${dst}.partial`;
   try {
-    fs.closeSync(fs.openSync(tmp, "w", 0o600));
-    await pipeline(src, decryptStream(keys), fs.createWriteStream(tmp, { mode: 0o600 }));
+    privateFile(tmp);
+    await pipeline(src, decryptStream(keys, name), fs.createWriteStream(tmp, { mode: 0o600 }));
     fs.renameSync(tmp, dst);
   } catch (e) {
     fs.rmSync(tmp, { force: true });

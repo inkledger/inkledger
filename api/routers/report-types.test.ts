@@ -57,4 +57,26 @@ describe("a range's time by issue type", () => {
     const daily = await caller.reports.daily(range);
     expect(daily.issues.find((r) => r.key === "APP-2")?.issueType).toBe("Attività");
   });
+
+  it("a period's groupings and types come from one read of its worklogs, as each is told alone", async () => {
+    const { countQueries } = await import("../testing/countQueries");
+    const counter = countQueries();
+    const period = await caller.reports.period(range);
+    const asked = counter.n;
+    counter.stop();
+    expect(asked).toBeLessThanOrEqual(2);
+    for (const groupBy of ["day", "issue", "project"] as const) {
+      const { rows, totalSeconds, loggedSeconds, totalEntries, query } = await caller.reports.generate({ ...range, groupBy });
+      expect({ rows: [...period[groupBy]].sort((a, b) => a.key.localeCompare(b.key)), totalSeconds: period.totalSeconds, loggedSeconds: period.loggedSeconds, totalEntries: period.totalEntries, query: period.query }).toEqual({
+        rows: [...rows].sort((a, b) => a.key.localeCompare(b.key)),
+        totalSeconds,
+        loggedSeconds,
+        totalEntries,
+        query,
+      });
+    }
+    // The busiest first; as busy, by key.
+    expect(period.issue.map((r) => r.key)).toEqual(["APP-1", "APP-2", "APP-3", "OLD-9"]);
+    expect({ types: period.types, days: period.days }).toEqual(await caller.reports.types(range));
+  });
 });

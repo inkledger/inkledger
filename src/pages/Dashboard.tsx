@@ -101,6 +101,8 @@ import { ModuleSlot } from "@/modules/ModuleHost";
 import { isClosed, isWaiting } from "@contracts/categories";
 import { gapNeighbours } from "@/lib/gapCuts";
 import { placePendingTimers } from "@/lib/pendingTimers";
+import { LiveTimerPanel, type LiveTarget } from "@/components/dashboard/LiveTimerPanel";
+import { endOfBlock } from "@contracts/placement";
 import { useAskTimerLog } from "@/hooks/useAskTimerLog";
 import { topIssueTotals } from "@/lib/issueTotals";
 import { runningTimers, userFocusTimer } from "@/lib/timerFocus";
@@ -491,16 +493,22 @@ function DashboardContent() {
   );
   if (range.kind === "day" && range.isCurrent) {
     for (const tm of runningNow) {
-      // Approximation: a running timer is drawn as ending now.
-      timelineEntries.push({
-        id: tm === running ? "live" : `live:${issueId(tm)}`,
-        issueKey: tm.issueKey,
-        connectionId: tm.connectionId,
-        summary: issueByKey.get(issueId(tm))?.summary,
-        start: new Date(tm.trackedFrom),
-        seconds: tm.elapsedSeconds,
-        live: true,
-      });
+      const id = tm === running ? "live" : `live:${issueId(tm)}`;
+      // Approximation: a running timer is drawn as ending now. With holes cut in it: where its pieces are.
+      const pieces = tm.pieces?.filter(p => endOfBlock(p) > range.from.getTime()) ?? [];
+      const blocks = pieces.length > 0 ? pieces : [{ start: tm.trackedFrom, seconds: tm.elapsedSeconds }];
+      blocks.forEach((b, i) =>
+        timelineEntries.push({
+          // Its last piece is the one running: its Pause / Stop sit there.
+          id: i === blocks.length - 1 ? id : `${id}#${i}`,
+          issueKey: tm.issueKey,
+          connectionId: tm.connectionId,
+          summary: issueByKey.get(issueId(tm))?.summary,
+          start: new Date(b.start),
+          seconds: b.seconds,
+          live: true,
+        })
+      );
     }
   }
 
@@ -545,6 +553,7 @@ function DashboardContent() {
   // The hole reaching now: a timer can start from its start (Play on it). None while one runs.
   const openHole = running ? null : openGap(missing, holesUntil);
   const [gap, setGap] = useState<TimeSpan | null>(null);
+  const [live, setLive] = useState<LiveTarget | null>(null);
   const { start: startDraft } = hoursEdit;
   const startHoursEdit = useCallback(() => {
     setGap(null);
@@ -602,6 +611,9 @@ function DashboardContent() {
     setEditingPlanned(entry);
     setPlanOpen(true);
   };
+  // A running timer's block opens its panel; pressed again, it closes.
+  const openLiveTimer = (entry: TimelineEntry, el: HTMLElement) => setLive(at => (at?.timer === issueId(entry) ? null : { timer: issueId(entry), el }));
+  const closeLive = () => setLive(null);
   // A stopped timer on the timeline asks to be logged again, as at its stop.
   const logPending = (entry: TimelineEntry) => {
     // Its pieces are "pending:<id>#<n>": a key may hold a "#" itself (acme/web#1).
@@ -831,6 +843,8 @@ function DashboardContent() {
                   liveControlsFor="live"
                   liveRow={range.isCurrent}
                   onPending={logPending}
+                  onLive={openLiveTimer}
+                  openLive={live?.timer ?? null}
                   plannedEntries={plannedEntries}
                   onEditPlanned={editPlanned}
                   hoursEdit={
@@ -839,6 +853,7 @@ function DashboardContent() {
                       : undefined
                   }
                 />
+                {live && <LiveTimerPanel at={live} summary={issueByKey.get(live.timer)?.summary} remoteId={issueByKey.get(live.timer)?.remoteId} onClose={closeLive} />}
                 {breakMove && <BreakSuggestion day={range.from} move={breakMove} className="mt-2" />}
                 {/* Mounted only while used: nothing extra renders with every tick of a running timer. */}
                 {hoursSheet && <DayHoursSheet day={range.from} edit={hoursEdit} open onOpenChange={setHoursSheet} />}

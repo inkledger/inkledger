@@ -2,9 +2,9 @@
 // decided here too (a member of the thread, nobody else: anyone else's thread reads as missing),
 // and every change is told live to the thread's members (api/lib/userEvents.ts).
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, users, type ChatThread, type Connection, type User } from "@db/schema";
+import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, connections, issues, users, type ChatThread, type Connection, type User } from "@db/schema";
 import { CHAT_MEMBERS_MAX, CHAT_PAGE, CHAT_SEARCH_MAX, CHAT_THREADS_PAGE, chatPreview, isChatReaction } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
 import type {
@@ -23,7 +23,7 @@ import type {
   ChatThreadView,
 } from "@contracts/chat";
 import { t } from "@contracts/i18n";
-import { getDb, type Db } from "../queries/connection";
+import { getDb, type Db, type Tx } from "../queries/connection";
 import { holds, userById, withAccess } from "../queries/accounts";
 import { xactLock } from "../queries/locks";
 import { contextFor, ownConnection } from "../providers/connections";
@@ -34,8 +34,6 @@ import { fromMarkdown } from "../providers/core/richtext";
 import { escapeLike } from "../queries/issueQuery";
 import { openChatFile } from "./sealing";
 import { candidates as candidatesFor, connectionsTo, findIssueByKey, lookIssue, ownIssueRow, teammates, type Reach, type TrackerOf } from "./access";
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.chat.notFound") });
 const refused = (message: string) => new TRPCError({ code: "PRECONDITION_FAILED", message });
@@ -260,22 +258,24 @@ export async function addMembers(userId: number, threadId: number, userIds: numb
 export async function leave(userId: number, threadId: number, origin?: string): Promise<void> {
   const { thread } = await memberOf(userId, threadId);
   const before = await activeMemberIds(threadId);
-  // The last one out: the AI's turns for the thread end with it.
-  if (thread.aiSince && before.length <= 1) await (await import("./ai")).endTurns(threadId);
   const gone = await getDb().transaction(async (tx) => {
+    // One leave at a time per thread: two last members leaving together see each other go, and the last one takes it away.
+    await xactLock(tx, `chat-leave:${threadId}`);
     const now = new Date();
     await tx.update(chatMembers).set({ leftAt: now }).where(and(eq(chatMembers.threadId, threadId), eq(chatMembers.userId, userId)));
     const [left] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(chatMembers)
       .where(and(eq(chatMembers.threadId, threadId), isNull(chatMembers.leftAt)));
-    if (Number(left.n) === 0) {
-      await tx.delete(chatThreads).where(eq(chatThreads.id, threadId));
-      return true;
-    }
+    if (Number(left.n) === 0) return true;
     await systemLine(tx, threadId, userId, { kind: "left" }, now);
     return false;
   });
+  if (gone) {
+    // The last one out (decided under the lock): the AI's turns for the thread end, then the thread (and its files) goes.
+    if (thread.aiSince) await (await import("./ai")).endTurns(threadId);
+    await getDb().delete(chatThreads).where(eq(chatThreads.id, threadId));
+  }
   // The one who left is told too (their other tabs drop it); the rest see the line.
   await tell(threadId, gone ? "gone" : "members", userId, { origin, to: before });
   // The AI's code host left: the AI leaves with them (it works with their code and settings only).
@@ -588,6 +588,25 @@ async function refreshSnapshot(userId: number, th: ChatThread): Promise<{ thread
   const row = await ownIssueRow(userId, conn.id, th.issueRemoteId, th.issueKey);
   if (!row || row.remoteId !== th.issueRemoteId) return { thread: th, conn };
   if (row.key === th.issueKey && row.summary === th.issueTitle && row.status === th.issueStatus && row.category === th.issueCategory) return { thread: th, conn };
+  // The members' catalogues sync at different times: a copy older than another member's never overwrites the snapshot.
+  const others = (await activeMemberIds(th.id)).filter((id) => id !== userId);
+  const [newer] = others.length
+    ? await getDb()
+        .select({ id: issues.id })
+        .from(issues)
+        .innerJoin(connections, eq(connections.id, issues.connectionId))
+        .where(
+          and(
+            inArray(issues.userId, others),
+            eq(issues.remoteId, th.issueRemoteId),
+            eq(connections.type, th.trackerType),
+            eq(connections.baseUrl, th.trackerBase),
+            row.remoteUpdatedAt === null ? isNotNull(issues.remoteUpdatedAt) : gt(issues.remoteUpdatedAt, row.remoteUpdatedAt),
+          ),
+        )
+        .limit(1)
+    : [];
+  if (newer) return { thread: th, conn };
   const fresh = { issueKey: row.key, issueTitle: row.summary, issueStatus: row.status, issueCategory: row.category };
   await getDb().update(chatThreads).set(fresh).where(eq(chatThreads.id, th.id));
   return { thread: { ...th, ...fresh }, conn };
@@ -833,7 +852,10 @@ export async function unreadCount(userId: number): Promise<{ threads: number; me
 /** Messages with this text in the user's threads, newest first. */
 export async function search(userId: number, text: string): Promise<{ threadId: number; issueKey: string; message: ChatMessageView }[]> {
   const like = `%${escapeLike(text.trim())}%`;
-  const found = await getDb()
+  // The AI's words are found only by those who read them: left out before the limit for the others, so they never
+  // crowd out the rest (asked again without them only when some were found and the reader doesn't read them).
+  const find = (withAi: boolean) =>
+    getDb()
     .select({ message: chatMessages, issueKey: chatThreads.issueKey })
     .from(chatMessages)
     .innerJoin(chatThreads, eq(chatThreads.id, chatMessages.threadId))
@@ -844,13 +866,13 @@ export async function search(userId: number, text: string): Promise<{ threadId: 
         isNull(chatMessages.deletedAt),
         sql`${chatMessages.body} ILIKE ${like} ESCAPE '\\'`,
         ne(chatMessages.body, ""),
+        ...(withAi ? [] : [ne(chatMessages.authorKind, "ai")]),
       ),
     )
     .orderBy(desc(chatMessages.id))
     .limit(CHAT_SEARCH_MAX);
-  // The AI's words are found only by those who read them (asked only when some were found).
-  const reader = found.some((r) => r.message.authorKind === "ai") ? await readsAi(userId) : false;
-  const rows = reader ? found : found.filter((r) => r.message.authorKind !== "ai");
+  const found = await find(true);
+  const rows = found.some((r) => r.message.authorKind === "ai") && !(await readsAi(userId)) ? await find(false) : found;
   const vs = await views(userId, rows.map((r) => r.message));
   return rows.map((r, i) => ({ threadId: r.message.threadId, issueKey: r.issueKey, message: vs[i] }));
 }
@@ -901,7 +923,8 @@ export async function publish(user: User, messageId: number, origin?: string): P
 
 /**
  * A message's files attached to the issue on its tracker, by the caller (their account, their
- * connection). Jira only, as the issue page's own uploads; the thread says it was done.
+ * connection). Jira only, as the issue page's own uploads. Once per message: the thread's line that
+ * says it was done is written first, and taken back when the upload fails.
  */
 export async function publishFiles(user: User, messageId: number, origin?: string): Promise<{ issueKey: string; connectionId: number; count: number }> {
   const m = await messageIn(user.id, messageId);
@@ -916,15 +939,29 @@ export async function publishFiles(user: User, messageId: number, origin?: strin
   const row = await ownIssueRow(user.id, conn.id, th.issueRemoteId, th.issueKey);
   const key = row?.key ?? th.issueKey;
   const { creds } = contextFor(user, conn);
-  await uploadAttachments(
-    creds,
-    key,
-    files.map((f) => new File([new Uint8Array(openChatFile(f))], f.name, { type: f.contentType })),
-  );
-  await getDb().transaction(async (tx) => {
-    await systemLine(tx, th.id, user.id, { kind: "published", messageId });
-    await tx.update(chatThreads).set({ lastMessageAt: new Date() }).where(eq(chatThreads.id, th.id));
+  const event: ChatSystemEvent = { kind: "published", messageId, files: true };
+  const line = await getDb().transaction(async (tx) => {
+    // The message's row held: two asks at once take turns, the second finds the first's line.
+    await tx.select({ id: chatMessages.id }).from(chatMessages).where(eq(chatMessages.id, messageId)).for("update");
+    const [done] = await tx
+      .select({ id: chatMessages.id })
+      .from(chatMessages)
+      .where(and(eq(chatMessages.threadId, th.id), eq(chatMessages.kind, "system"), eq(chatMessages.system, JSON.stringify(event))))
+      .limit(1);
+    if (done) throw new TRPCError({ code: "CONFLICT", message: t("server.chat.published") });
+    return systemLine(tx, th.id, user.id, event);
   });
+  try {
+    await uploadAttachments(
+      creds,
+      key,
+      files.map((f) => new File([new Uint8Array(openChatFile(f))], f.name, { type: f.contentType })),
+    );
+  } catch (e) {
+    await getDb().delete(chatMessages).where(eq(chatMessages.id, line));
+    throw e;
+  }
+  await getDb().update(chatThreads).set({ lastMessageAt: new Date() }).where(eq(chatThreads.id, th.id));
   await tell(th.id, "members", user.id, { origin });
   return { issueKey: key, connectionId: conn.id, count: files.length };
 }

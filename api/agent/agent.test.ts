@@ -18,6 +18,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   // The tracker writes (issueWrite.ts), on TRK-* issues only.
   if (url.includes("/issue/NOPE-")) return new Response(JSON.stringify({ errorMessages: ["Issue does not exist"] }), { status: 404 });
   if (url.includes("/issue/TRK-500/comment") && (init?.method ?? "GET").toUpperCase() === "POST") return new Response("upstream down", { status: 502 });
+  if (url.includes("/issue/TRK-429/comment") && (init?.method ?? "GET").toUpperCase() === "POST") return new Response(JSON.stringify({ errorMessages: ["Rate limit exceeded"] }), { status: 429 });
   if (url.includes("/issue/TRK-")) {
     const method = (init?.method ?? "GET").toUpperCase();
     if (url.includes("/transitions") && method === "GET")
@@ -459,6 +460,42 @@ describe("writing on the tracker through the agent API", () => {
     expect((await statusOf(asked.requestId)).status).toBe("pending");
   });
 
+  it("the same write asked twice at the same moment is one request: the second gets the first's", async () => {
+    const asked = await ask("/issue/comment", { key: "TRK-1", text: "Asked twice at once" });
+    const d = await open(asked.requestId);
+    const conn = await import("../queries/connection");
+    const { openAgentWrite } = await import("./writeRequests");
+    const real = conn.getDb();
+    type Tx = Parameters<Parameters<typeof real.transaction>[0]>[0];
+    // The other call's row, not yet seen by this one's first read (both read before either wrote).
+    let unseen = true;
+    const inTx = (tx: Tx): Tx =>
+      new Proxy(tx, {
+        get(target, prop, recv) {
+          if (prop === "select" && unseen) {
+            unseen = false;
+            return () => ({ from: () => ({ where: async () => [] }) });
+          }
+          return Reflect.get(target, prop, recv) as unknown;
+        },
+      });
+    const spy = vi.spyOn(conn, "getDb").mockImplementation(
+      () =>
+        new Proxy(real, {
+          get(target, prop, recv) {
+            if (prop !== "transaction") return Reflect.get(target, prop, recv) as unknown;
+            return <T,>(fn: (tx: Tx) => Promise<T>) => target.transaction((tx) => fn(inTx(tx)));
+          },
+        }),
+    );
+    try {
+      const again = await openAgentWrite(fay.userId, Number(d.payload.agentKeyId), { write: "comment", issueKey: "TRK-1", text: "Asked twice at once" }, "On the tracker");
+      expect(again).toMatchObject({ fresh: false, d: { id: asked.requestId } });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("approved once, it is written as the user: a second approval is refused, the audit names the key, never the text", async () => {
     const asked = await ask("/issue/comment", { key: "TRK-1", text: "Testo dell'agente" });
     const d = await open(asked.requestId);
@@ -508,6 +545,13 @@ describe("writing on the tracker through the agent API", () => {
     expect(now?.state ?? "gone").not.toBe("open");
     await expect(fay.caller.decisions.approveAgentWrite({ id: d.id, revision: now?.revision ?? d.revision })).rejects.toMatchObject({ code: "CONFLICT" });
     expect(tries()).toBe(after);
+  });
+
+  it("a write the tracker refused for too many requests ends as failed, not unknown", async () => {
+    await issue(fay.userId, fay.conn, "TRK-429", { summary: "Busy tracker" });
+    const asked = await ask("/issue/comment", { key: "TRK-429", text: "Too many at once" });
+    const d = await open(asked.requestId);
+    expect(await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "failed" });
   });
 
   it("advance: no rule says why; a rule picks the transition, asked once with its comment, done as move then comment", async () => {

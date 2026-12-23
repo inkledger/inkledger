@@ -238,6 +238,7 @@ const controls: ControlDefinition[] = [
   control("dashboard.timer.logStopped", "dashboard.headerTimer", "pages.dashboard.toLog", { kind: "mutation", outcome: true }),
   control("dashboard.timeline.gap", "dashboard.timeline", "views.dashboard.gap.title", { kind: "disclosure" }),
   control("dashboard.timeline.pendingLog", "dashboard.timeline", "pages.dashboard.toLog", { kind: "mutation", outcome: true }),
+  control("dashboard.timeline.timerOpen", "dashboard.timeline", "ui.timer.active", { kind: "disclosure" }),
   control("dashboard.timeline.plannedEdit", "dashboard.timeline", "ui.planned.plan", { kind: "disclosure" }),
   control("dashboard.timeline.issueOpen", "dashboard.timeline", "common.open", { kind: "navigation", role: "link", keyboard: "navigation" }),
   control("dashboard.tasks.openBoard", "dashboard.tasks", "pages.dashboard.openBoard", { kind: "navigation", role: "link", keyboard: "navigation" }),

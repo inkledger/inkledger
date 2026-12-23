@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { SURFACES } from "@/components/app/surface";
 import { z } from "zod";
@@ -9,11 +10,14 @@ import { createModuleCache, type CacheBackend } from "./cache";
 import { sheetOpen } from "./sheet";
 import { ownReports } from "./gesture";
 import type { ImportancePage } from "./importance";
-import { frameMethods, type Cas, type ViewBox } from "./methods";
+import { createSessionStore } from "./session";
+import { frameMethods, MASK_MAX_SIDE, type Cas, type ViewBox } from "./methods";
+import { BEAT_MS } from "./watchdog";
+import { BOOTSTRAP } from "../../../api/modules/frame";
 import type { HostApiV1 } from "../types";
 import { bootFrame, settle } from "./bootFrame.testkit";
 import type { HostApiV2, LayoutState } from "../hostV2";
-import { PICTURE_MAX_BYTES, type ModuleCapability } from "@contracts/modules";
+import { FRAME_LIMITS, PICTURE_MAX_BYTES, type ModuleCapability } from "@contracts/modules";
 
 const lightDoc = () => {
   const props = new Map<string, string>();
@@ -70,6 +74,23 @@ function withModule(
   const mod = { id: "m", hostApi: 2, mount: { "dashboard-widget": (el: unknown, host: HostApiV2) => (mount(el, host), () => {}) } };
   return { ...bootFrame({ capabilities, mod, methods: caps.methods }), props, caps };
 }
+
+describe("the limits both sides hold", () => {
+  it("the frame paces itself to the very rates, sizes and times the host holds it to", () => {
+    const view = { el: { dataset: {} } as unknown as HTMLElement, slot: "dashboard-overlay", activate() {} };
+    const { methods } = frameMethods({} as HostApiV1, {} as Cas, view);
+    const { methods: caps } = withModule([], () => {}).caps;
+    const rate = (m: string) => (methods[m] ?? caps[m])?.rate;
+    for (const m of ["storage.get", "storage.read", "session.get"]) expect(rate(m), m).toEqual(FRAME_LIMITS.read);
+    for (const m of ["storage.set", "storage.delete", "storage.setIf", "session.set", "session.delete"]) expect(rate(m), m).toEqual(FRAME_LIMITS.write);
+    expect(rate("files.get")).toEqual(FRAME_LIMITS.files);
+    expect(rate("hit.set")).toEqual(FRAME_LIMITS.hit);
+    expect(rate("surfaces.light")).toEqual(FRAME_LIMITS.light);
+    expect(MASK_MAX_SIDE).toBe(FRAME_LIMITS.maskSide);
+    expect(BEAT_MS).toBe(FRAME_LIMITS.beatMs);
+    expect(BOOTSTRAP).toContain(`const LIMITS = ${JSON.stringify(FRAME_LIMITS)};`);
+  });
+});
 
 describe("the frame's host API (bootstrap)", () => {
   it("tells the host the person's real gestures in the frame, over a port the module never gets", async () => {
@@ -708,6 +729,95 @@ describe("the frame's host API (bootstrap)", () => {
   });
 });
 
+describe("a module's worker", () => {
+  const OLD = "http://app.test/modules/run/old/m/h/index.js";
+  /** The code a frame's worker runs, its imports answered by `load`; `over` once its module got a message or it failed. */
+  const workers = (load: (url: string) => Promise<void>) => {
+    let code = "";
+    const delivered: unknown[] = [];
+    const failed: unknown[] = [];
+    let end = () => {};
+    const over = new Promise<void>(r => (end = r));
+    class Native extends EventTarget {
+      hear: ((e: { data: unknown; ports: unknown[] }) => void) | null = null;
+      constructor() {
+        super();
+        vm.runInNewContext(code.replaceAll("import(", "load("), {
+          load,
+          TypeError,
+          MessageEvent,
+          addEventListener: (_t: string, fn: Native["hear"]) => (this.hear = fn),
+          removeEventListener: () => (this.hear = null),
+          dispatchEvent: (e: MessageEvent) => (delivered.push(e.data), end()),
+          postMessage: (data: unknown) => queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data }))),
+          setTimeout(fn: () => void) {
+            try {
+              fn();
+            } catch (e) {
+              failed.push(e);
+              end();
+            }
+          },
+        });
+      }
+      postMessage(data: unknown) {
+        queueMicrotask(() => this.hear?.({ data, ports: [] }));
+      }
+    }
+    const window = { Worker: Native as unknown as typeof Worker };
+    const globals = {
+      window,
+      URL: class extends URL {
+        static override createObjectURL = () => "blob:worker";
+      },
+      Blob: class {
+        constructor(parts: string[]) {
+          code = parts[0] ?? "";
+        }
+      },
+    };
+    return { window, globals, delivered, failed, over };
+  };
+  const start = async (load: (url: string) => Promise<void>, token: string | null) => {
+    const w = workers(load);
+    const heard: unknown[] = [];
+    let asked = 0;
+    const { methods } = frameMethods({} as HostApiV1, {} as Cas, null, undefined, null, undefined, async () => (asked++, token));
+    const mount = () => {
+      const made = new w.window.Worker(OLD, { type: "module" });
+      made.addEventListener("message", e => heard.push(e.data));
+      made.postMessage("job");
+      return () => {};
+    };
+    bootFrame({ capabilities: [], mod: { id: "m", hostApi: 2, mount: { "dashboard-widget": mount } }, methods, globals: w.globals });
+    await w.over;
+    return { ...w, heard, asked };
+  };
+
+  it("made long after its frame, its code's address lapsed: it starts from a fresh one, what was posted meanwhile kept", async () => {
+    const tried: string[] = [];
+    const w = await start(async url => {
+      tried.push(url);
+      if (url === OLD) throw new TypeError("Failed to fetch dynamically imported module");
+    }, "fresh");
+    expect(tried).toEqual([OLD, "http://app.test/modules/run/fresh/m/h/index.js"]);
+    expect(w.failed).toEqual([]);
+    expect(w.delivered).toEqual(["job"]);
+    // The module hears nothing of it.
+    expect(w.heard).toEqual([]);
+  });
+
+  it("with no fresh address, or on an error of its own code, it fails with that error", async () => {
+    const lost = new TypeError("Failed to fetch dynamically imported module");
+    const none = await start(() => Promise.reject(lost), null);
+    expect(none.failed).toEqual([lost]);
+    const own = new Error("the module's own");
+    const broken = await start(() => Promise.reject(own), "fresh");
+    expect(broken.failed).toEqual([own]);
+    expect(broken.asked).toBe(0);
+  });
+});
+
 describe("storage writes from a frame", () => {
   // The host's own methods (its rates), over a store that counts the writes reaching it.
   function store() {
@@ -817,6 +927,22 @@ describe("storage writes from a frame", () => {
       ),
     );
     expect(errors).toEqual(Array.from({ length: 36 }, () => "kept"));
+  });
+
+  it.each([
+    ["storage.get", 40, (host: HostApiV2, i: number) => host.storage.get("k" + i)],
+    ["session.get", 40, (host: HostApiV2, i: number) => host.session?.get("k" + i)],
+    ["session.set", 20, (host: HostApiV2, i: number) => host.session?.set("k" + i, "1")],
+    ["files.get", 20, (host: HostApiV2, i: number) => host.files?.get("k" + i)],
+  ] as const)("a burst of %s keeps the host's pace: more than it takes at once, none refused", async (_what, n, ask) => {
+    const api = { storage: { get: async () => null }, files: { get: async () => null } } as unknown as HostApiV1;
+    const { methods } = frameMethods(api, {} as Cas, null, undefined, { moduleId: "m", store: createSessionStore(() => null) });
+    const errors: string[] = [];
+    // Every caller's answer, however long the pace makes it.
+    await new Promise(done =>
+      run(methods, host => done(Promise.all(Array.from({ length: n }, (_, i) => Promise.resolve(ask(host, i)).catch((e: Error) => errors.push(e.message)))))),
+    );
+    expect(errors).toEqual([]);
   });
 
   it("writes to many keys wait their turn at the host's pace instead of being refused", async () => {

@@ -3,9 +3,9 @@
 // off); Groups are teams that came from it (teams.external_id). Accounts made here any other
 // way are invisible to SCIM: provisioning can't take over a local account.
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
-import { getDb, uniqueViolation } from "../queries/connection";
+import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { assertOwnerStays, lockOwners, OwnerLockError, signOutEverywhere } from "../queries/accounts";
 import { accessFor, managedTeams, pendingSubject, usernameFrom, writeAccess } from "../sso/accounts";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "../sso/store";
@@ -65,6 +65,9 @@ const listOf = (resources: Json[], total: number, startIndex: number) => ({ sche
 
 const scimUser = eq(users.scimManaged, 1);
 
+/** An account this provider provisioned (its sign-in link is with it): another provider's token doesn't reach it. */
+const ofProvider = (providerId: number) => sql`EXISTS (SELECT 1 FROM ${userIdentities} i WHERE i.user_id = ${users.id} AND i.provider_id = ${providerId})`;
+
 async function teamsOfUser(id: number): Promise<{ value: string; display: string }[]> {
   const rows = await getDb()
     .select({ id: teams.id, name: teams.name })
@@ -90,18 +93,17 @@ export async function userResource(u: User): Promise<Json> {
   };
 }
 
-export async function scimUserById(rawId: string): Promise<User> {
+export async function scimUserById(actor: ScimActor, rawId: string): Promise<User> {
   const id = Number(rawId);
-  const [u] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(users).where(and(eq(users.id, id), scimUser)).limit(1) : [];
+  const [u] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(users).where(and(eq(users.id, id), scimUser, ofProvider(actor.provider.id))).limit(1) : [];
   if (!u) throw new ScimError(404, `User ${rawId} not found`);
   return u;
 }
 
-export async function listUsers(q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
+export async function listUsers(actor: ScimActor, q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
   const f = parseFilter(q.filter, ["userName", "externalId"]);
-  const where = f
-    ? and(scimUser, f.attr === "userName" ? sql`lower(${users.scimUserName}) = ${f.value.toLowerCase()}` : eq(users.externalId, f.value))
-    : scimUser;
+  const mine = and(scimUser, ofProvider(actor.provider.id));
+  const where = f ? and(mine, f.attr === "userName" ? sql`lower(${users.scimUserName}) = ${f.value.toLowerCase()}` : eq(users.externalId, f.value)) : mine;
   const { offset, limit, startIndex } = page(q);
   const [{ n }] = await getDb().select({ n: sql<number>`count(*)::int` }).from(users).where(where);
   const rows = limit ? await getDb().select().from(users).where(where).orderBy(asc(users.id)).offset(offset).limit(limit) : [];
@@ -175,13 +177,13 @@ async function assertFreeUserName(userName: string, exceptId?: number) {
   if (holder && holder.id !== exceptId) throw takenName();
 }
 
-/** The externalId is not yet the sign-in subject of any account of this provider (the link is unique per provider). */
-async function assertFreeExternalId(providerId: number, externalId: string | null | undefined) {
+/** The externalId is not yet the sign-in subject of any (other) account of this provider (the link is unique per provider). */
+async function assertFreeExternalId(providerId: number, externalId: string | null | undefined, exceptUser?: number) {
   if (!externalId) return;
   const [link] = await getDb()
     .select({ id: userIdentities.id })
     .from(userIdentities)
-    .where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.subject, externalId)))
+    .where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.subject, externalId), exceptUser === undefined ? undefined : ne(userIdentities.userId, exceptUser)))
     .limit(1);
   if (link) throw new ScimError(409, "externalId already linked", "uniqueness");
 }
@@ -228,59 +230,77 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
   throw new ScimError(409, "No free username", "uniqueness");
 }
 
+/** An owner-lock refusal as SCIM says it. */
+const ownerRefusal = (e: unknown): unknown =>
+  e instanceof OwnerLockError ? new ScimError(400, e.kind === "lastOwner" ? "The last owner can't be deactivated" : "The last break-glass owner can't be deactivated while single sign-on is enforced", "mutability") : e;
+
+/** Inside a transaction: the account turned off through the owner lock (never the last owner). */
+async function turnOff(tx: Tx, id: number): Promise<User> {
+  const owners = await lockOwners(tx);
+  // Read under the owners' lock, which enforcing takes too: one waits for the other.
+  await assertOwnerStays(tx, owners, id, true, await ssoEnforced(tx));
+  const [now] = await tx.update(users).set({ disabledAt: new Date() }).where(eq(users.id, id)).returning();
+  return now;
+}
+
 /** Turns the account off: through the owner lock (never the last owner), then signed out everywhere. */
 export async function deactivate(u: User): Promise<User> {
-  const enforced = await ssoEnforced();
   let out: User;
   try {
-    out = await getDb().transaction(async (tx) => {
-      const owners = await lockOwners(tx);
-      await assertOwnerStays(tx, owners, u.id, true, enforced);
-      const [now] = await tx.update(users).set({ disabledAt: new Date() }).where(eq(users.id, u.id)).returning();
-      return now;
-    });
+    out = await getDb().transaction((tx) => turnOff(tx, u.id));
   } catch (e) {
-    if (e instanceof OwnerLockError) throw new ScimError(400, e.kind === "lastOwner" ? "The last owner can't be deactivated" : "The last break-glass owner can't be deactivated while single sign-on is enforced", "mutability");
-    throw e;
+    throw ownerRefusal(e);
   }
   await signOutEverywhere(u.id);
   return out;
 }
 
-/** Applies what a PUT or PATCH sets (active last: turning off goes through the lock). */
-export async function updateUser(u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
+/**
+ * Applies what a PUT or PATCH sets, all of it or nothing: the fields, this provider's sign-in link
+ * (it follows a new externalId, and a pending one a new userName), and active (turning off goes
+ * through the owner lock).
+ */
+export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
+  const relink = f.externalId && f.externalId !== u.externalId ? f.externalId : null;
+  if (relink) await assertFreeExternalId(actor.provider.id, relink, u.id);
   const values: Partial<typeof users.$inferInsert> = {};
   if (f.userName) values.scimUserName = f.userName;
   if (f.displayName) values.displayName = f.displayName;
   if (f.email !== undefined) values.email = f.email;
   if (f.externalId !== undefined) values.externalId = f.externalId;
-  let user = u;
-  if (Object.keys(values).length) {
-    try {
-      [user] = await getDb().update(users).set(values).where(eq(users.id, u.id)).returning();
-    } catch (e) {
-      if (uniqueViolation(e)) throw takenName();
-      throw e;
-    }
+  const turnsOff = f.active === false && !u.disabledAt;
+  let out: { user: User; deactivated: boolean; reactivated: boolean };
+  try {
+    out = await getDb().transaction(async (tx) => {
+      // The owners before the account's own row, the order every other change takes them in.
+      if (turnsOff) await lockOwners(tx);
+      let user = u;
+      if (Object.keys(values).length) [user] = await tx.update(users).set(values).where(eq(users.id, u.id)).returning();
+      const link = and(eq(userIdentities.userId, u.id), eq(userIdentities.providerId, actor.provider.id));
+      // A renamed account still waiting for its first sign-in waits under its new userName.
+      if (values.scimUserName && u.scimUserName) {
+        await tx.update(userIdentities).set({ subject: pendingSubject(values.scimUserName) }).where(and(link, eq(userIdentities.subject, pendingSubject(u.scimUserName))));
+      }
+      // Signed in by its externalId, or not signed in yet: a new one moves the link with it. A link
+      // under another subject (the claim the provider signs in with is not the externalId) stays.
+      if (relink) {
+        const held = [u.externalId, ...[u.scimUserName, values.scimUserName].map((n) => (n ? pendingSubject(n) : null))].filter((s) => s !== null && s !== undefined);
+        if (held.length) await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held)));
+      }
+      if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
+      if (f.active === true && user.disabledAt) {
+        [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
+        return { user, deactivated: false, reactivated: true };
+      }
+      return { user, deactivated: false, reactivated: false };
+    });
+  } catch (e) {
+    if (uniqueViolation(e)) throw relink ? new ScimError(409, "externalId already linked", "uniqueness") : takenName();
+    throw ownerRefusal(e);
   }
-  // A renamed account still waiting for its first sign-in waits under its new userName.
-  if (values.scimUserName && u.scimUserName) {
-    await getDb()
-      .update(userIdentities)
-      .set({ subject: pendingSubject(values.scimUserName) })
-      .where(and(eq(userIdentities.userId, u.id), eq(userIdentities.subject, pendingSubject(u.scimUserName))));
-  }
-  let deactivated = false;
-  let reactivated = false;
-  if (f.active === false && !user.disabledAt) {
-    user = await deactivate(user);
-    deactivated = true;
-  } else if (f.active === true && user.disabledAt) {
-    [user] = await getDb().update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
-    reactivated = true;
-  }
-  return { user, deactivated, reactivated };
+  if (out.deactivated) await signOutEverywhere(u.id);
+  return out;
 }
 
 // ---------------------------------------------------------------------------

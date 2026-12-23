@@ -28,6 +28,7 @@
 // data steps), read only. docker-update.mjs --cluster asks the new image this before a swap.
 import "./lib/tz";
 import fs from "node:fs";
+import path from "node:path";
 import { eq } from "drizzle-orm";
 import { users } from "@db/schema";
 import pg from "pg";
@@ -47,6 +48,9 @@ import { hashPassword, temporaryPassword } from "./lib/password";
 import { keysStatus, resealAll } from "./queries/sealedValues";
 import { decryptToFile } from "./backupCrypto";
 import { seedDemo } from "./demo/seed";
+import { ssoEnforced } from "./sso/store";
+import { recordSystem } from "./lib/audit";
+import type { AuditAction } from "@contracts/audit";
 
 /**
  * This build's migrations with their verdicts (compatible with the version before, or breaking),
@@ -83,10 +87,15 @@ async function migrationsCompat(args: string[]) {
 async function decryptBackup([from, to]: string[]) {
   if (!from || !to) throw new Error("usage: decrypt-backup <copy.enc> <out>");
   if (fs.existsSync(to)) throw new Error(`${to} exists: give a new file name`);
-  await decryptToFile(fs.createReadStream(from), to);
+  // Under the name it was downloaded with, it must be that backup's copy; renamed, any.
+  const name = path.basename(from, ".enc");
+  await decryptToFile(fs.createReadStream(from), to, /^inkledger-\d{8}-\d{6}\.(dump|data\.tar\.gz)$/.test(name) ? name : undefined);
   console.log(`Decrypted into ${to}`);
 }
-import { ssoEnforced } from "./sso/store";
+
+/** One event by the command line, about an account (or the server). */
+const recordCli = (action: AuditAction, after: Record<string, unknown>, userId?: number) =>
+  recordSystem({ kind: "cli", label: "cli" }, action, { target: userId === undefined ? { type: "server" } : { type: "user", id: userId, ownerUserId: userId }, after });
 
 async function resetPassword(username: string | undefined) {
   if (!username) throw new Error("usage: reset-password <username>");
@@ -102,6 +111,9 @@ async function resetPassword(username: string | undefined) {
     .where(eq(users.id, user.id));
   await signOutEverywhere(user.id);
   await revokeAgentKeysOf(user.id);
+  await recordCli("users.resetPassword", { username: user.username }, user.id);
+  if (sso) await recordCli("users.setBreakGlass", { username: user.username, breakGlass: true }, user.id);
+  if (user.disabledAt) await recordCli("users.setDisabled", { username: user.username, disabled: false }, user.id);
   console.log(`Temporary password for "${user.username}": ${password}\nIt must be changed at the next sign-in.`);
   if (sso) console.log("Single sign-on: the account now keeps password sign-in as break-glass (Settings › Users to change it).");
   if (user.disabledAt) console.log("The account was turned off: it is on again (turn it off in Settings › Users if that is not what you meant).");
@@ -121,6 +133,7 @@ async function closuresFrom(rest: string[]) {
   const from = new Date(`${day}T00:00:00`).getTime();
   if (!Number.isFinite(from)) throw new Error(usage);
   const r = await releaseClosuresFrom(user, String(moduleId), from, { already, apply });
+  if (r.applied) await recordCli("modules.releaseClosures", { id: moduleId, from: day, deliver: r.deliver, skipped: r.skipped.length }, user.id);
   console.log(`${moduleId}, closures assigned to ${username} from ${day} not told yet: delivers ${r.deliver} (${r.golden} golden), skips ${r.skipped.length} counted live${r.skipped.length ? `: ${r.skipped.map((c) => c.issueKey).join(", ")}` : ""}.`);
   if (r.skipped.length < already) console.log(`Only ${r.skipped.length} plain closure(s) to skip, ${already} asked.`);
   console.log(r.applied ? "Applied: the module hears them the next time it runs." : "Dry run: nothing written (add --apply).");
@@ -147,6 +160,7 @@ async function printKeysStatus() {
 async function reseal(rest: string[]) {
   const apply = rest.includes("--apply");
   const r = await resealAll(getDb(), { apply });
+  if (r.applied) await recordCli("credentials.reseal", { resealed: r.columns.reduce((n, c) => n + c.resealed, 0), unreadable: r.columns.reduce((n, c) => n + c.unreadable.length, 0) });
   console.log(`Current key: ${r.sealingKey}`);
   for (const c of r.columns) {
     const verb = r.applied ? "sealed again" : "to seal again";

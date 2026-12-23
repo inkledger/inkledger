@@ -3,19 +3,20 @@
 // S3-compatible bucket, encrypted here with BACKUP_KEY first, or to a restic
 // repository (restic encrypts with RESTIC_PASSWORD). Opt-in: nothing leaves the
 // server until an admin picks a kind. Old copies are thinned daily/weekly/monthly.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { env } from "./lib/env";
-import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
+import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { openFor, sealFor } from "./lib/crypto";
 import { assertSafeUrl } from "./lib/security";
-import { backupDir, isRestoring, BACKUP_FILE } from "./backup";
+import { backupDir, isRestoring, BACKUP_FILE, BACKUP_STEM } from "./backup";
 import { currentBackupKey, backupKeySet, decryptToFile, encryptFile, BackupKeyError } from "./backupCrypto";
 import { s3Client, type S3Client, type S3Transport } from "./backupS3";
 import { raiseAlert, resolveAlert } from "./ops/alerts";
 import { t } from "@contracts/i18n";
+import { isoWeek, isoWeekYear } from "@contracts/time";
+import { privateFile, runTool } from "./lib/runTool";
 
 export const OFFSITE_KINDS = ["none", "s3", "restic"] as const;
 export const LOCK_MODES = ["GOVERNANCE", "COMPLIANCE"] as const;
@@ -110,10 +111,17 @@ export async function getOffsiteState(): Promise<OffsiteState> {
   return { ...EMPTY_STATE, ...(await getServerSetting<Partial<OffsiteState>>(STATE_KEY, {})) };
 }
 
+/** A copy's outcome merged into the state in one step (never over a change made meanwhile). */
+async function recordOffsite(patch: Partial<OffsiteState>): Promise<OffsiteState> {
+  const next = await updateServerSetting<Partial<OffsiteState>>(STATE_KEY, {}, (s) => ({ ...s, ...patch }));
+  return { ...EMPTY_STATE, ...next };
+}
+
 /**
  * Saves the off-site settings. The secret is sealed for "backup:offsite"; left out, the
  * saved one stays (an empty string removes it). An S3 endpoint is checked like every
- * outbound address: http(s), no credentials in it, never loopback or link-local.
+ * outbound address: http(s), no credentials in it, never loopback or link-local; a new one
+ * on a private network only when REMOTE_ALLOWED_HOSTS lists its host.
  */
 export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: string }): Promise<OffsiteView> {
   const { secret, ...rest } = patch;
@@ -121,7 +129,15 @@ export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: st
   const next: Stored = { ...current, ...offsiteSettingsSchema.partial().parse(rest), secret: secret === undefined ? current.secret : secret ? sealFor(secret, OFFSITE_SCOPE) : "" };
   if (next.kind === "s3") {
     if (!next.endpoint || !next.bucket || !next.accessKeyId || !next.secret) throw new OffsiteError("invalid", t("server.backup.offsiteIncomplete"));
-    await assertSafeUrl(next.endpoint, { network: "private", ...(offsiteDeps.resolve ? { resolve: offsiteDeps.resolve } : {}) });
+    const resolve = offsiteDeps.resolve ? { resolve: offsiteDeps.resolve } : {};
+    await assertSafeUrl(next.endpoint, { network: "private", ...resolve });
+    const { hostname } = new URL(next.endpoint);
+    const listed = env.remoteAllowedHosts.includes(hostname.replace(/^\[|\]$/g, "").toLowerCase());
+    if (!listed && (current.kind !== "s3" || current.endpoint !== next.endpoint)) {
+      await assertSafeUrl(next.endpoint, { network: "public", ...resolve }).catch(() => {
+        throw new OffsiteError("invalid", t("server.backup.offsitePrivate", { host: hostname }));
+      });
+    }
   }
   await updateServerSetting<unknown>(SETTINGS_KEY, {}, () => next);
   return view(next);
@@ -129,21 +145,20 @@ export async function setOffsite(patch: Partial<OffsiteSettings> & { secret?: st
 
 // ── Names and retention ────────────────────────────────────────────────────
 
-const STEM = /^inkledger-(\d{4})(\d{2})(\d{2})-\d{6}$/;
+const STEM = new RegExp(`^${BACKUP_STEM}$`);
+/** An off-site dump's object name, and either object of a backup (dump or data archive) with its stem. */
+const DUMP_OBJECT = new RegExp(`^${BACKUP_STEM}\\.dump\\.enc$`);
+const BACKUP_OBJECT = new RegExp(`^(${BACKUP_STEM})\\.(?:dump|data\\.tar\\.gz)\\.enc$`);
 const stemOf = (name: string) => name.replace(/\.dump$/, "");
 const dumpObject = (prefix: string, name: string) => `${prefix}${name}.enc`;
 const dataObject = (prefix: string, name: string) => `${prefix}${stemOf(name)}.data.tar.gz.enc`;
 /** The data archive's name beside a dump ("inkledger-20261124-020000.data.tar.gz"). */
 export const dataArchiveName = (name: string) => `${stemOf(name)}.data.tar.gz`;
 
-/** ISO week of a local date, as "YYYY-Www". */
-function isoWeek(y: number, m: number, d: number): string {
-  const date = new Date(Date.UTC(y, m - 1, d));
-  const day = date.getUTCDay() || 7;
-  date.setUTCDate(date.getUTCDate() + 4 - day);
-  const start = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-  const week = Math.ceil(((date.getTime() - start.getTime()) / 86_400_000 + 1) / 7);
-  return `${date.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+/** ISO week of a backup's date, as "YYYY-Www". */
+function isoWeekOf(y: number, m: number, d: number): string {
+  const date = new Date(y, m - 1, d);
+  return `${isoWeekYear(date)}-W${String(isoWeek(date)).padStart(2, "0")}`;
 }
 
 /**
@@ -166,7 +181,7 @@ export function toKeep(names: string[], keep: Pick<OffsiteSettings, "keepDaily" 
     }
   };
   pick((y, m, d) => `${y}-${m}-${d}`, keep.keepDaily);
-  pick(isoWeek, keep.keepWeekly);
+  pick(isoWeekOf, keep.keepWeekly);
   pick((y, m) => `${y}-${m}`, keep.keepMonthly);
   return kept;
 }
@@ -178,26 +193,6 @@ export function dataRoot(): string {
   return process.env.DATA_DIR || path.dirname(env.instanceKeyPath);
 }
 
-function run(bin: string, args: string[], opts: { cwd?: string; stdout?: string; okCodes?: number[] } = {}): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const out = opts.stdout ? fs.openSync(opts.stdout, "w", 0o600) : null;
-    const p = spawn(bin, args, { stdio: ["ignore", out ?? "pipe", "pipe"], env: process.env, ...(opts.cwd ? { cwd: opts.cwd } : {}) });
-    let text = "";
-    let err = "";
-    p.stdout?.on("data", (d) => (text += String(d)));
-    p.stderr?.on("data", (d) => (err += String(d)));
-    p.on("error", (e) => {
-      if (out !== null) fs.closeSync(out);
-      reject(e);
-    });
-    p.on("close", (code) => {
-      if (out !== null) fs.closeSync(out);
-      if (code !== null && (opts.okCodes ?? [0]).includes(code)) resolve(text);
-      else reject(new Error((err.trim() || `${path.basename(bin)} exited with ${code ?? "?"}`).slice(0, 500)));
-    });
-  });
-}
-
 /** The data folder as a .tar.gz at `file` (the backups folder left out when it lies inside); null when there is none. */
 export async function archiveData(file: string): Promise<string | null> {
   const root = dataRoot();
@@ -205,10 +200,10 @@ export async function archiveData(file: string): Promise<string | null> {
   const args = ["-czf", file, "-C", root];
   const rel = path.relative(root, backupDir());
   if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) args.push(`--exclude=./${rel}`, `--exclude=${rel}`);
-  fs.closeSync(fs.openSync(file, "w", 0o600));
+  privateFile(file);
   // GNU tar exits 1 when a file changed while it was read (the audit file copy is appended to
   // as the server runs): the archive is whole all the same, only that file is as it was then.
-  await run(process.env.TAR_BIN ?? "tar", [...args, "."], { okCodes: [0, 1] });
+  await runTool(process.env.TAR_BIN ?? "tar", [...args, "."], { okCodes: [0, 1] });
   fs.chmodSync(file, 0o600);
   return file;
 }
@@ -235,7 +230,7 @@ async function uploadS3(s: Stored, name: string, dump: string, archive: () => Pr
   const send = async (src: string, object: string) => {
     const tmp = path.join(backupDir(), `.${path.basename(object)}.partial`);
     try {
-      const digest = await encryptFile(src, tmp, key);
+      const digest = await encryptFile(src, tmp, path.basename(object, ".enc"), key);
       await client.putFile(object, tmp, digest, lock);
       bytes += digest.size;
     } finally {
@@ -249,11 +244,11 @@ async function uploadS3(s: Stored, name: string, dump: string, archive: () => Pr
   // Thinned after the new copy is in: a failed upload never costs an old one.
   const objects = await client.list(s.prefix);
   const rel = (k: string) => k.slice(s.prefix.length);
-  const dumps = objects.map((o) => rel(o.key)).filter((k) => /^inkledger-\d{8}-\d{6}\.dump\.enc$/.test(k)).map((k) => k.replace(/\.enc$/, ""));
+  const dumps = objects.map((o) => rel(o.key)).filter((k) => DUMP_OBJECT.test(k)).map((k) => k.replace(/\.enc$/, ""));
   const kept = toKeep(dumps, s);
   for (const o of objects) {
     const k = rel(o.key);
-    const m = /^(inkledger-\d{8}-\d{6})\.(dump|data\.tar\.gz)\.enc$/.exec(k);
+    const m = BACKUP_OBJECT.exec(k);
     if (!m || kept.has(`${m[1]}.dump`)) continue;
     // Under Object Lock a delete only hides the copy until its retention ends: never an error.
     await client.remove(o.key).catch((e: unknown) => console.warn(`[backup] off-site ${k} not removed: ${String(e)}`));
@@ -286,9 +281,9 @@ async function uploadRestic(s: Stored, name: string, dump: string, archive: () =
     };
     put(dump, name);
     if (data) put(data, dataArchiveName(name));
-    await run(resticBin(), ["backup", "--host", RESTIC_HOST, "--tag", "inkledger", "--tag", stemOf(name), stage]);
+    await runTool(resticBin(), ["backup", "--host", RESTIC_HOST, "--tag", "inkledger", "--tag", stemOf(name), stage]);
     const bytes = fs.statSync(dump).size + (data ? fs.statSync(data).size : 0);
-    await run(resticBin(), [
+    await runTool(resticBin(), [
       "forget",
       "--host",
       RESTIC_HOST,
@@ -315,7 +310,7 @@ async function uploadRestic(s: Stored, name: string, dump: string, archive: () =
 type Snapshot = { id: string; time: string; tags?: string[]; paths?: string[] };
 
 async function resticSnapshots(): Promise<Snapshot[]> {
-  const out = await run(resticBin(), ["snapshots", "--json", "--host", RESTIC_HOST, "--tag", "inkledger"]);
+  const out = await runTool(resticBin(), ["snapshots", "--json", "--host", RESTIC_HOST, "--tag", "inkledger"]);
   const parsed: unknown = JSON.parse(out || "[]");
   return Array.isArray(parsed) ? (parsed as Snapshot[]).filter((s) => typeof s?.id === "string") : [];
 }
@@ -351,15 +346,13 @@ export async function uploadOffsite(name: string): Promise<OffsiteState | null> 
     if (!BACKUP_FILE.test(name) || !fs.existsSync(dump)) throw new OffsiteError("notFound", t("server.backup.notFound"));
     const archive = () => archiveData(data);
     const bytes = s.kind === "s3" ? await uploadS3(s, name, dump, archive) : await uploadRestic(s, name, dump, archive);
-    const state: OffsiteState = { ...(await getOffsiteState()), lastOkAt: Date.now(), lastName: name, lastBytes: bytes };
-    await setServerSetting(STATE_KEY, state);
+    const state = await recordOffsite({ lastOkAt: Date.now(), lastName: name, lastBytes: bytes });
     await resolveAlert("offsite").catch(() => undefined);
     return state;
   } catch (e) {
     const msg = (e instanceof Error ? e.message : String(e)).slice(0, 500);
     console.warn(`[backup] off-site copy of ${name} failed: ${msg}`);
-    const state: OffsiteState = { ...(await getOffsiteState()), lastError: msg, lastErrorAt: Date.now() };
-    await setServerSetting(STATE_KEY, state);
+    const state = await recordOffsite({ lastError: msg, lastErrorAt: Date.now() });
     await raiseAlert({ key: "offsite", kind: "offsite", name: s.kind });
     return state;
   } finally {
@@ -378,7 +371,7 @@ export async function listOffsite(): Promise<OffsiteCopy[]> {
     const objects = await clientOf(s).list(s.prefix);
     return objects
       .map((o) => ({ o, k: o.key.slice(s.prefix.length) }))
-      .filter(({ k }) => /^inkledger-\d{8}-\d{6}\.dump\.enc$/.test(k))
+      .filter(({ k }) => DUMP_OBJECT.test(k))
       .map(({ o, k }) => ({ name: k.replace(/\.enc$/, ""), at: o.lastModified, size: o.size }))
       .sort((a, b) => b.name.localeCompare(a.name));
   }
@@ -407,10 +400,10 @@ export async function fetchOffsite(name: string): Promise<{ name: string; data: 
   const dataTarget = path.join(dir, dataArchiveName(name));
   if (s.kind === "s3") {
     const client = clientOf(s);
-    if (!fs.existsSync(target)) await decryptToFile(await client.get(dumpObject(s.prefix, name)), target);
+    if (!fs.existsSync(target)) await decryptToFile(await client.get(dumpObject(s.prefix, name)), target, name);
     let data: string | null = null;
     try {
-      if (!fs.existsSync(dataTarget)) await decryptToFile(await client.get(dataObject(s.prefix, name)), dataTarget);
+      if (!fs.existsSync(dataTarget)) await decryptToFile(await client.get(dataObject(s.prefix, name)), dataTarget, path.basename(dataTarget));
       data = path.basename(dataTarget);
     } catch (e) {
       console.warn(`[backup] no data archive for ${name}: ${String(e)}`);
@@ -425,7 +418,7 @@ export async function fetchOffsite(name: string): Promise<{ name: string; data: 
     const pull = async (file: string, to: string) => {
       const tmp = `${to}.partial`;
       try {
-        await run(resticBin(), ["dump", snap.id, `${from}/${file}`], { stdout: tmp });
+        await runTool(resticBin(), ["dump", snap.id, `${from}/${file}`], { stdout: tmp });
         fs.renameSync(tmp, to);
       } finally {
         fs.rmSync(tmp, { force: true });

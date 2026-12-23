@@ -2,7 +2,7 @@
 // (the same Intl options in the same locales): both languages, midnight, invalid input.
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocaleSource, type Locale } from "@contracts/i18n";
-import { dayAndTime, mediumDate, timeOfDay } from "./dates";
+import { dayAndTime, dayMonthTime, mediumDate, timeOfDay } from "./dates";
 
 const inLocale = (l: Locale) => setLocaleSource(() => l);
 const at = new Date(2026, 9, 22, 9, 5); // Thu 22 Oct 2026, 09:05 local
@@ -57,6 +57,18 @@ describe("civil-time formats", () => {
           expect(timeOfDay(t)).toBe(hand(t));
         }
       }
+    }
+  });
+});
+
+describe("a moment with its day and month", () => {
+  afterEach(() => setLocaleSource(() => undefined));
+  // One format for the AI runs and the workspace history, written once.
+  it("reads as each settings page wrote it by hand", () => {
+    for (const l of ["en", "it"] as const) {
+      inLocale(l);
+      const byHand = new Intl.DateTimeFormat(l === "it" ? "it-IT" : "en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(at);
+      expect(dayMonthTime(at)).toBe(byHand);
     }
   });
 });

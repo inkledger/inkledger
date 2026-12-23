@@ -2039,10 +2039,13 @@ test("update gate: an app too old for the updater, under the minimum, gets only 
     await block.waitFor();
     await page.getByText(/download the installer of 0\.3\.1/).waitFor();
     assert.equal(await page.getByRole("navigation").count(), 0, "only the update, not the app");
-    await page.getByRole("button", { name: "Download" }).click();
+    // A 0.3.0 app doesn't say which Mac it runs on: a button per Mac build, and how to tell.
+    await page.getByText(/Not sure which Mac this is\?/).waitFor();
+    await page.getByRole("button", { name: "Download for Intel" }).waitFor();
+    await page.getByRole("button", { name: "Download for Apple silicon" }).click();
     const calls = await until(() => page.evaluate(() => window.__nativeCalls), c => c.some(([n]) => n === "plugin:opener|open_url"));
     assert.deepEqual(calls.find(([n]) => n === "plugin:opener|open_url")[1], {
-      url: "https://github.com/inkledger/inkledger/releases/download/v0.3.1/inkledger_0.3.1_universal.dmg",
+      url: "https://github.com/inkledger/inkledger/releases/download/v0.3.1/inkledger_0.3.1_apple-silicon.dmg",
     });
     assert.ok(!calls.some(([n]) => n === "update_check"), "a 0.3.0 app has no update command");
     // The block is this server's: another profile is a click away.

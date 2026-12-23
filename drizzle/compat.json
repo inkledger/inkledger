@@ -8,6 +8,14 @@
     "0086_issues_connection_remote_index": {
       "allow": "index-on-existing-table",
       "reason": "One index on issues (connection_id, jira_id): viewersOf, holdsAnchor and chat access look an issue up by tracker id on every progress tick and thread list; a short write lock."
+    },
+    "0087_issues_user_connection_key_index": {
+      "allow": "index-on-existing-table",
+      "reason": "One index on issues (user_id, connection_id, key): the item-link trigger on every linked insert, issueAt and a worklog's issue look an issue up by its key; a short write lock."
+    },
+    "0088_mail_id_indexes": {
+      "allow": "index-on-existing-table",
+      "reason": "Three partial indexes on mail_id (todos, pinboard_notes, ideas): a mail's delete and the mail copies' orphan purge scan whole tables without them; small tables, a short write lock."
     }
   }
 }

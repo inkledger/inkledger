@@ -47,4 +47,10 @@ describe("applyMarkdown", () => {
     expect(edit.value).toBe("read [this](https://)");
     expect(edit.value.slice(edit.start, edit.end)).toBe("https://");
   });
+
+  // An empty first line under the caret: the line range came out inverted and the heading went on a new line.
+  it("puts a line command on an empty first line, not on a line of its own", () => {
+    expect(applyMarkdown("\nabc", at(0), "heading").value).toBe("### \nabc");
+    expect(applyMarkdown("\nabc", at(0), "quote").value).toBe("> \nabc");
+  });
 });

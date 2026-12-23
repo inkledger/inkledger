@@ -11,7 +11,7 @@ import { WORK_KINDS, WORK_STATUSES } from "@contracts/work";
 import { issueKeyInput } from "../lib/inputs";
 import { answerQuestionInput, classifyInput, moveInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, updateInput } from "../work/schema";
 import { importInput } from "../work/import";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
+import { AGENT_BASE, answer, asOwner, badBody, badInput, bodyOf, callerFor, type C } from "./http";
 import { afterIssueChange } from "./timers";
 
 const WORK = `${AGENT_BASE}/work`;
@@ -41,7 +41,6 @@ const answersQuery = z.object({
   sinceMyLastPlan: z.enum(["0", "1", "true", "false"]).optional(),
 });
 
-const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
 /**
  * A write: the key needs work:write (checked before the body is read); the body, with the path's
@@ -54,7 +53,7 @@ function write<S extends z.ZodType>(c: C, schema: S, run: (caller: ReturnType<ty
     if (!body) return badBody(c);
     const path = { ...(o.id ? { id: c.req.param("id") ?? "" } : {}), ...(o.questionId ? { questionId: c.req.param("qid") ?? "" } : {}) };
     const p = schema.safeParse({ ...body, ...path });
-    if (!p.success) return bad(c, p.error);
+    if (!p.success) return badInput(c, p.error);
     return answer(c, await run(callerFor(c, user, keyId), p.data, user.id));
   });
 }
@@ -65,7 +64,7 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
   app.get(WORK, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = issueQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       return answer(c, await callerFor(c, user, keyId).work.issue({ issueKey: p.data.issue, connectionId: p.data.connectionId, ...(p.data.kinds ? { kinds: p.data.kinds } : {}) }));
     }),
   );
@@ -74,7 +73,7 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
   app.get(`${WORK}/list`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = listQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { author, ...rest } = p.data;
       return answer(c, await callerFor(c, user, keyId).work.list({ ...rest, authorId: author }));
     }),
@@ -87,7 +86,7 @@ export function registerAgentWorkRoutes(app: Hono<{ Bindings: HttpBindings }>): 
   app.get(`${WORK}/answers`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = answersQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { key, connection, plan, since, sinceMyLastPlan } = p.data;
       const input = { issueKey: key, connectionId: connection, planId: plan, since, sinceMyLastPlan: sinceMyLastPlan === "1" || sinceMyLastPlan === "true" };
       return answer(c, await callerFor(c, user, keyId).work.answers(input));

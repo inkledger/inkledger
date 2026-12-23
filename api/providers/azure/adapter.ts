@@ -475,9 +475,10 @@ export const azureProvider: TrackerProvider<"azure", AzureOptions> = {
     // back first, and are skipped), always from the window's first rows.
     const page = at?.page ?? 1;
     const from = at?.after !== undefined ? Date.parse(at.after) : since;
-    const found = await wiql(creds, assignedChanged(from, at?.asOf ?? null), top);
-    const asOf = at?.asOf ?? found.asOf ?? Date.now();
     const skipped = (page - 1) * PER_PAGE;
+    // Only this page's ids, and one more to know there is another.
+    const found = await wiql(creds, assignedChanged(from, at?.asOf ?? null), Math.min(top, skipped + PER_PAGE + 1));
+    const asOf = at?.asOf ?? found.asOf ?? Date.now();
     const items = await itemsByIds(creds, found.ids.slice(skipped, skipped + PER_PAGE));
     const issues = await issuesOf(x, creds, unseenRows(at ?? { page }, items, stampOf));
     if (skipped + PER_PAGE < found.ids.length) {

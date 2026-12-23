@@ -384,6 +384,22 @@ describe("host hub: theme", () => {
   });
 });
 
+describe("host hub: a framed module's code token", () => {
+  it("is asked for anew, and only for the package the frame runs", async () => {
+    const { createHub } = await import("./host");
+    let n = 0;
+    const list = { fetch: async () => ({ modules: [{ id: "test", frameUrl: "/modules/frame/test/aa", token: `t${++n}` }] }) };
+    const hub = createHub(new QueryClient(), { ...fakeUtils(() => []), modules: { list } } as never);
+    const { codeToken, dispose } = hub.apiFor("test", "dashboard-widget");
+    expect(await codeToken("/modules/frame/test/aa")).toBe("t1");
+    expect(await codeToken("/modules/frame/test/aa")).toBe("t2");
+    expect(await codeToken("/modules/frame/test/bb")).toBeNull();
+    dispose();
+    expect(await codeToken("/modules/frame/test/aa")).toBeNull();
+    hub.dispose();
+  });
+});
+
 describe("host hub: settings writes are told apart", () => {
   it("a module's settings panel writes as \"settings\" (the server audits them); its other slots, and a sheet borrowing the slot, don't", async () => {
     const { createHub } = await import("./host");

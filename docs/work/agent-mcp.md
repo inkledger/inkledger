@@ -96,6 +96,17 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
   a refusal leaves it open. Approved, worklogs.create runs through the key (opId from the request, so
   it logs once; timeWrites.ts as every log), audited as agentIssues.worklog (never the comment).
 
+- 2026-12-22, corrections (api/agent/worklogChange.ts): MCP `edit_worklog` / `delete_worklog` → POST worklogs/edit
+  and worklogs/delete, held as agent writes "worklog-edit" / "worklog-delete". The user chose to reuse
+  `timer:write` (every write has its card), so linked servers need no new link. The request holds the worklog
+  whole, as it becomes and as it was (`before`): what isn't given keeps its exact value, and the time is checked
+  only when it moves, the worklog itself left out of the overlaps. On approval, what the user can still fix (the
+  card's time, a closed week) is refused before the answer and the card stays open; then, under one write lease,
+  the row is read again and compared with `before`: gone, changed or in conflict on its tracker, the request ends
+  `failed` and nothing is written. A tracker sync takes no lease, so a change pulled in between the comparison and
+  the write can still be overwritten. Written by worklogs.update / worklogs.delete; the result says `sync`.
+  Audited as agentIssues.worklogEdit / worklogDelete (seconds before and after, never the comment).
+
 ## Batches
 - [x] B1 server keys: agent_keys (0072), agentKeys.list/create/revoke, audit, GDPR, reset revokes
 - [x] B2 /api/agent/v1: me, issues (catalogue/live), issue (Markdown), DELETE key; rate limit

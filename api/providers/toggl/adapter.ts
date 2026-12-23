@@ -12,8 +12,9 @@ import { DAY_MS } from "@contracts/time";
 import { instant, instantFrom, type TimeZone } from "@contracts/values";
 import { decodeCheckpoint, encodeCheckpoint } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { withQuery } from "../core/http";
 import type { CallContext, ExternalRef, IssueHandle, Limited, RemoteWorklog, SinkTarget, TimeSinkProvider, WorklogInput } from "../types";
-import { toggl, togglOk, withQuery, type TogglCreds, type TogglEntry, type TogglMe, type TogglPatchResult, type TogglProject, type TogglWorkspace } from "./client";
+import { toggl, togglOk, type TogglCreds, type TogglEntry, type TogglMe, type TogglPatchResult, type TogglProject, type TogglWorkspace } from "./client";
 
 // The catalogue's entry for toggl, here where the adapter keeps to it (the
 // registry holds the two together).

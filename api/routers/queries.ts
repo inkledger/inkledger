@@ -9,6 +9,7 @@ import { formatQuery, parseQuery } from "@contracts/query";
 import { t } from "@contracts/i18n";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
+import { xactLockIn } from "../queries/locks";
 
 const RECENT_MAX = 10;
 const query = z.string().trim().min(1).max(200);
@@ -60,18 +61,21 @@ export const queriesRouter = createRouter({
   /** Saves a search under a name (a name already used is overwritten). */
   save: protectedProcedure.input(z.object({ name: z.string().trim().min(1).max(60), query })).mutation(async ({ ctx, input }) => {
     assertReadable(input.query);
-    const db = getDb();
     const q = canonical(input.query);
-    const [same] = await db
-      .select({ id: savedQueries.id })
-      .from(savedQueries)
-      .where(and(eq(savedQueries.userId, ctx.user.id), sql`lower(${savedQueries.name}) = lower(${input.name})`));
-    if (same) {
-      await db.update(savedQueries).set({ query: q }).where(eq(savedQueries.id, same.id));
-      return { id: same.id, query: q };
-    }
-    const [row] = await db.insert(savedQueries).values({ userId: ctx.user.id, name: input.name, query: q }).returning({ id: savedQueries.id });
-    return { id: row.id, query: q };
+    return getDb().transaction(async (tx) => {
+      // One save at a time per user: the same name twice at once (a double click) is one search.
+      await xactLockIn(tx, "saved-queries", ctx.user.id);
+      const [same] = await tx
+        .select({ id: savedQueries.id })
+        .from(savedQueries)
+        .where(and(eq(savedQueries.userId, ctx.user.id), sql`lower(${savedQueries.name}) = lower(${input.name})`));
+      if (same) {
+        await tx.update(savedQueries).set({ query: q }).where(eq(savedQueries.id, same.id));
+        return { id: same.id, query: q };
+      }
+      const [row] = await tx.insert(savedQueries).values({ userId: ctx.user.id, name: input.name, query: q }).returning({ id: savedQueries.id });
+      return { id: row.id, query: q };
+    });
   }),
 
   delete: protectedProcedure.input(z.object({ id: z.number().int().positive() })).mutation(async ({ ctx, input }) => {

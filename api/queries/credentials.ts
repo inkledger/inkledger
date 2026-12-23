@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { connections } from "@db/schema";
 import { openSecret, sealSecret } from "../lib/crypto";
 import type { Db } from "./connection";
@@ -18,7 +18,7 @@ export async function resealCredentials(db: Db): Promise<number> {
     if (row.webhookSecret) {
       try {
         const hook = openSecret(row.webhookSecret, row.id);
-        if (!hook.fresh) await db.update(connections).set({ webhookSecret: sealSecret(hook.plain, row.id) }).where(eq(connections.id, row.id));
+        if (!hook.fresh) await db.update(connections).set({ webhookSecret: sealSecret(hook.plain, row.id) }).where(and(eq(connections.id, row.id), eq(connections.webhookSecret, row.webhookSecret)));
       } catch {
         // unreadable: left as is, the user can turn webhooks off and on
       }
@@ -32,12 +32,14 @@ export async function resealCredentials(db: Db): Promise<number> {
     }
     // Unreadable only because no key opened it: it opens now. A refused login stays refused.
     const readable = row.status === "unreadable" ? { status: "ok" as const } : {};
+    // Written only over the value read: a sign-in refreshed meanwhile (another replica) is kept.
+    const unchanged = and(eq(connections.id, row.id), eq(connections.encryptedSecret, row.encryptedSecret));
     if (opened.fresh) {
-      if (row.status === "unreadable") await db.update(connections).set(readable).where(eq(connections.id, row.id));
+      if (row.status === "unreadable") await db.update(connections).set(readable).where(unchanged);
       continue;
     }
-    await db.update(connections).set({ encryptedSecret: sealSecret(opened.plain, row.id), ...readable }).where(eq(connections.id, row.id));
-    n++;
+    const done = await db.update(connections).set({ encryptedSecret: sealSecret(opened.plain, row.id), ...readable }).where(unchanged).returning({ id: connections.id });
+    n += done.length;
   }
   return n;
 }

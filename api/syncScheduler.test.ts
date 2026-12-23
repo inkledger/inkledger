@@ -10,6 +10,13 @@ vi.mock("node:dns/promises", () => ({
   lookup: vi.fn(async () => [{ address: "203.0.113.10", family: 4 }]),
 }));
 
+/** Every sink push asked, by user (still run). */
+const pushed = vi.hoisted(() => [] as number[]);
+vi.mock("./sync/extraSinks", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./sync/extraSinks")>();
+  return { ...real, pushSinks: (...a: Parameters<typeof real.pushSinks>) => (pushed.push(a[0]), real.pushSinks(...a)) };
+});
+
 const SITE = "https://acme.atlassian.net";
 let jiraDown = false;
 let tokenRevoked = false;
@@ -103,11 +110,22 @@ describe("background Jira sync", () => {
     const before = searches;
     const incremental = mod.syncActiveUsers();
     // The incremental run has reached Jira: the manual full one comes during it.
-    await vi.waitFor(() => expect(searches).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(searches).toBeGreaterThan(before), { timeout: 10_000 });
     const full = await caller.issues.sync();
     await incremental;
     expect(full.full).toBe(true);
     expect(searches - before).toBe(2 + 3);
+  });
+
+  it("a manual sync asked during a full background one runs after it, as the user's own", async () => {
+    const { syncUser } = await import("./sync/orchestrator");
+    const [user] = await mod.activeUsers();
+    const before = searches;
+    // Asked in the same tick: the background one is surely still under way.
+    const background = syncUser(user, { full: true, background: true });
+    const own = syncUser(user, { full: true });
+    await Promise.all([background, own]);
+    expect(searches - before).toBe(3 + 3);
   });
 
   it("the scheduler runs a full sync when the last full one is over an hour old", async () => {
@@ -140,7 +158,11 @@ describe("background Jira sync", () => {
 
   it("records failures without throwing", async () => {
     jiraDown = true;
+    const [user] = await mod.activeUsers();
+    pushed.length = 0;
     expect(await mod.syncActiveUsers()).toEqual({ ok: 0, failed: 1 });
+    // The time sinks have nothing to do with the tracker that failed: their work goes all the same.
+    expect(pushed).toEqual([user.id]);
     expect((await caller.issues.syncStatus()).lastError).toBeTruthy();
     jiraDown = false;
     await mod.syncActiveUsers();

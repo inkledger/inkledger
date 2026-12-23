@@ -116,6 +116,20 @@ export const MODULES_RUN_PATH = "/modules/run";
 export const MODULES_FRAME_PATH = "/modules/frame";
 /** How long a code token lasts (modules.list hands out a fresh one). */
 export const RUN_TOKEN_MS = 3600_000;
+/**
+ * What the host holds a framed module to and its bootstrap keeps to by itself: rates (calls a second,
+ * burst), the longest side of an overlay's mask, how often a frame beats, how long a cleanup may take.
+ */
+export const FRAME_LIMITS = {
+  read: [10, 30],
+  write: [4, 16],
+  files: [4, 16],
+  hit: [10, 10],
+  light: [30, 30],
+  maskSide: 512,
+  beatMs: 500,
+  cleanupMs: 1000,
+} as const;
 export const STORAGE_MAX_BYTES = 16 * 1024;
 export const STORAGE_MAX_KEYS = 64;
 

@@ -1,4 +1,4 @@
-import { addDays, dayKey, hhmm, onMinute, startOfDay } from "./time";
+import { addDays, dayKey, freeIntervals, hhmm, onMinute, startOfDay } from "./time";
 import { breakSpans, workBounds, type WorkSchedule } from "./workSchedule";
 import { t } from "./i18n";
 
@@ -63,6 +63,16 @@ export function timerBlock(t: { trackedFrom: Date | string; pausedAt: Date | str
   return end > start ? { start: new Date(start), seconds: (end - start) / 1000 } : null;
 }
 
+/** When a block ends (ms). */
+export const endOfBlock = (b: { start: Date | string; seconds: number }): number => new Date(b.start).getTime() + b.seconds * 1000;
+
+/** The time a timer took on the day, in order: its pieces when holes are cut in it, else its block (none when it took no time). */
+export function timerBlocks(t: Parameters<typeof timerBlock>[0] & { pieces?: readonly { start: Date | string; seconds: number }[] | null }): Block[] {
+  if (t.pieces) return t.pieces.map((p) => ({ start: new Date(p.start), seconds: p.seconds }));
+  const block = timerBlock(t);
+  return block ? [block] : [];
+}
+
 /** The occupied items `block` would cover (beyond the tolerance). */
 export function overlapping(block: Block, occupied: Occupied[], exceptId?: string): Occupied[] {
   const a = block.start.getTime();
@@ -75,21 +85,8 @@ export function overlapping(block: Block, occupied: Occupied[], exceptId?: strin
 }
 
 /** Free stretches of [from, until] not covered by `occupied`, in order. */
-function freeIntervals(occupied: Occupied[], from: number, until: number): [number, number][] {
-  const sorted = [...occupied].sort((x, y) => x.start.getTime() - y.start.getTime());
-  const out: [number, number][] = [];
-  let cursor = from;
-  for (const o of sorted) {
-    const a = o.start.getTime();
-    const b = endMs(o);
-    if (b <= cursor) continue;
-    if (a >= until) break;
-    if (a > cursor) out.push([cursor, a]);
-    cursor = Math.max(cursor, b);
-  }
-  if (cursor < until) out.push([cursor, until]);
-  return out;
-}
+const freeOf = (occupied: Occupied[], from: number, until: number): [number, number][] =>
+  freeIntervals(occupied.map((o) => ({ start: o.start.getTime(), end: endMs(o) })), from, until);
 
 /** Latest minute-aligned start in [lo, hi] for `seconds`, or null. */
 function fitAtEnd(lo: number, hi: number, seconds: number): number | null {
@@ -191,11 +188,15 @@ export const partsLabel = (parts: Block[]) => parts.map((p) => `${hhmm(p.start)}
 
 /**
  * The pieces as `worklogs.create` takes them: whole seconds adding up to
- * `seconds` exactly (the last one takes the rounding).
+ * `seconds` exactly (the last one takes the rounding, the longest one when
+ * that would leave it under a minute, a worklog's least).
  */
 export function partsInput(parts: Block[], seconds: number): { started: string; seconds: number }[] {
   const out = parts.map((p) => ({ started: p.start.toISOString(), seconds: Math.round(p.seconds) }));
-  out[out.length - 1].seconds += seconds - out.reduce((a, p) => a + p.seconds, 0);
+  const rounding = seconds - out.reduce((a, p) => a + p.seconds, 0);
+  const last = out[out.length - 1];
+  const takes = last.seconds + rounding >= 60 ? last : out.reduce((a, p) => (p.seconds > a.seconds ? p : a), last);
+  takes.seconds += rounding;
   return out;
 }
 
@@ -280,7 +281,7 @@ export function placeBlock(opts: {
     // split around it below. A typed duration, one typed over a timer's, or a copied
     // day keeps out of the night (below).
     const tracked = !!opts.endAt && opts.tracked !== undefined && seconds <= opts.tracked + 60;
-    const [own] = tracked ? freeIntervals(occupied, dayStart, limit).slice(-1) : [];
+    const [own] = tracked ? freeOf(occupied, dayStart, limit).slice(-1) : [];
     if (own && own[1] === limit) {
       const start = fitAtEnd(own[0], own[1], seconds);
       if (start !== null && (opts.unbroken || !overBreak(start, start + seconds * 1000, breaks))) {
@@ -292,7 +293,7 @@ export function placeBlock(opts: {
     // fits (split across them), else in one piece over a break.
     const workStart = workBounds(day, schedule)?.start.getTime() ?? dayStart;
     const floor = limit > workStart ? workStart : dayStart;
-    const free = freeIntervals(occupied, floor, limit);
+    const free = freeOf(occupied, floor, limit);
     const around = fillBack(workPieces(free, breaks), seconds);
     if (around) return placed(around);
     for (let i = free.length - 1; i >= 0; i--) {

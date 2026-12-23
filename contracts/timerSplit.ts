@@ -1,3 +1,4 @@
+import { issueIdentity } from "./links";
 import { roundToMinute } from "./time";
 
 /**
@@ -34,8 +35,10 @@ export type Stretches = {
 
 export const FULL_BP = 10000;
 
+const sec = (ms: number) => ms / 1000;
+
 /** A timer's id in a split: its issue on its connection. */
-export const timerId = (connectionId: number, issueKey: string) => `${connectionId}:${issueKey}`;
+export const timerId = (connectionId: number, issueKey: string) => issueIdentity(connectionId, issueKey);
 
 /** The row a stretch's others make in the dialog ("With VEND-2352"). */
 export const groupKey = (others: string[]) => [...others].sort().join("|");
@@ -79,6 +82,44 @@ export function stretchesOf(target: string, runs: SplitRun[], shares: SplitShare
   return { alone, stretches, order };
 }
 
+/** An interval the user picked for a log of the timer (ms): the rest of its time is not in that log. */
+export type SplitWindow = { from: number; to: number };
+
+/**
+ * The target's time inside `w` only: its alone time and its stretches cut
+ * to the window, the order of the timers and the shares the others' logs
+ * took as they were (cutting the runs instead would move where a timer
+ * first ran, and so whose slice of a stretch comes first). Shared out by
+ * `splitOf` with `ownSeconds` of the result as its tracked seconds: what
+ * no run shows is outside any window.
+ */
+export function clipStretches(s: Stretches, w: SplitWindow): Stretches {
+  const cut = <T extends { start: number; end: number }>(xs: T[]) =>
+    xs.map((x) => ({ ...x, start: Math.max(x.start, w.from), end: Math.min(x.end, w.to) })).filter((x) => x.end > x.start);
+  return { alone: cut(s.alone), stretches: cut(s.stretches), order: s.order };
+}
+
+/**
+ * An interval the user picked is the target's whole: the other timers' time
+ * beside it there (`within`: its stretches in the interval), not logged
+ * yet, is no longer theirs; they keep what they ran outside it, and where
+ * the target did not run. Seconds each other timer gives up, by timer.
+ */
+export function cededOf(target: string, runs: SplitRun[], within: { start: number; end: number }[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const r of runs) {
+    if (r.timer === target || r.logged) continue;
+    for (const w of within) {
+      const inside = Math.min(r.end, w.end) - Math.max(r.start, w.start);
+      if (inside > 0) out[r.timer] = (out[r.timer] ?? 0) + sec(inside);
+    }
+  }
+  return out;
+}
+
+/** Seconds the target ran in its alone time and stretches (all of each, before any share). */
+export const ownSeconds = (s: Stretches) => [...s.alone, ...s.stretches].reduce((a, x) => a + sec(x.end - x.start), 0);
+
 export type SplitGroup = { key: string; others: string[]; seconds: number; defaultBp: number; bp: number; shareSeconds: number };
 export type Split = {
   aloneSeconds: number;
@@ -91,15 +132,16 @@ export type Split = {
   pieces: { start: number; seconds: number }[] | null;
 };
 
-const MAX_PIECES = 5;
-const sec = (ms: number) => ms / 1000;
+/** The most pieces a timer's part is placed in beside others; past them it is one block, placed the usual way. */
+const PLACED_PIECES = 5;
 
 /**
  * The target's log with the shares `bpByGroup` gives (a group not given: its
  * default). `trackedSeconds`: the timer's own count, whose part no run shows
- * (a timer older than the runs) is time alone.
+ * (a timer older than the runs) is time alone. `maxPieces`: more of them for a
+ * timer with holes cut in it, which its log must leave out (contracts/timerCuts.ts).
  */
-export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, number>, trackedSeconds: number): Split {
+export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, number>, trackedSeconds: number, maxPieces = PLACED_PIECES): Split {
   const byKey = new Map<string, SplitGroup>();
   for (const x of s.stretches) {
     const key = groupKey(x.others);
@@ -128,12 +170,28 @@ export function splitOf(target: string, s: Stretches, bpByGroup: Record<string, 
     groups,
     toLogSeconds: roundToMinute(aloneSeconds + shared),
     overBp,
-    pieces: shortfall >= 60 ? null : piecesOf(target, s, byKey),
+    pieces: shortfall >= 60 ? null : piecesOf(target, s, byKey, maxPieces),
   };
 }
 
+/** No piece under a minute (a worklog's least): a sliver goes on the piece before it, else on the next one, which starts that much earlier. */
+function foldSlivers(pieces: { start: number; seconds: number }[]): { start: number; seconds: number }[] {
+  const out: { start: number; seconds: number }[] = [];
+  let early = 0;
+  for (const p of pieces) {
+    const last = out.at(-1);
+    if (p.seconds >= 60) {
+      out.push({ start: p.start - early * 1000, seconds: p.seconds + early });
+      early = 0;
+    } else if (last) last.seconds += p.seconds;
+    else early += p.seconds;
+  }
+  // Slivers only: one piece where they begin.
+  return out.length === 0 && early > 0 ? [{ start: pieces[0].start, seconds: early }] : out;
+}
+
 /** The target's alone time and, in each stretch, its slice after the slices of the timers that started before it. */
-function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>): Split["pieces"] {
+function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>, maxPieces: number): Split["pieces"] {
   const parts: { start: number; end: number }[] = s.alone.map((x) => ({ ...x }));
   for (const x of s.stretches) {
     const mine = byKey.get(groupKey(x.others))!.bp;
@@ -157,6 +215,6 @@ function piecesOf(target: string, s: Stretches, byKey: Map<string, SplitGroup>):
     if (last && p.start - last.end < 60_000) last.end = Math.max(last.end, p.end);
     else merged.push({ ...p });
   }
-  const pieces = merged.map((p) => ({ start: Math.round(p.start), seconds: Math.round(sec(p.end - p.start)) })).filter((p) => p.seconds > 0);
-  return pieces.length === 0 || pieces.length > MAX_PIECES ? null : pieces;
+  const pieces = foldSlivers(merged.map((p) => ({ start: Math.round(p.start), seconds: Math.round(sec(p.end - p.start)) })).filter((p) => p.seconds > 0));
+  return pieces.length === 0 || pieces.length > maxPieces ? null : pieces;
 }

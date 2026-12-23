@@ -4,17 +4,10 @@ import { createRouter, permProcedure } from "../middleware";
 import { alertSummary, readWebhook, saveWebhook, testWebhook, WEBHOOK_FORMATS } from "../ops/alerts";
 import { UnsafeUrlError } from "../lib/security";
 import { opsConfig } from "../ops/config";
+import { hostOf } from "@contracts/hostOf";
 
 /** What the settings show of a webhook: where it posts (the host only: the URL itself is a secret) and how. */
 const shown = (hook: Awaited<ReturnType<typeof readWebhook>>) => (hook ? { host: new URL(hook.url).host, format: hook.format } : null);
-
-const hostOf = (url: string): string | null => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return null;
-  }
-};
 
 /** Settings → Network: alerts firing now, and the outbound webhook alerts go to. */
 export const alertsRouter = createRouter({

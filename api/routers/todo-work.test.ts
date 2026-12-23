@@ -108,4 +108,29 @@ describe("working on a TODO", () => {
     await me.todos.remove({ id: x.id });
     expect((await sessions()).every((s) => s.todo_id === null && s.label === "spent")).toBe(true);
   });
+
+  it("a TODO of an account since disconnected starts no timer", async () => {
+    const todo = await me.todos.add({ text: "old account", issueKey: "APP-2", connectionId: jira });
+    await q("UPDATE connections SET archived_at = 1 WHERE id = ?", jira);
+    try {
+      await expect(me.todos.startWork({ id: todo.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(await q("SELECT count(*)::int AS n FROM timers WHERE issue_key = 'APP-2'")).toEqual([{ n: 0 }]);
+    } finally {
+      await q("UPDATE connections SET archived_at = NULL WHERE id = ?", jira);
+    }
+  });
+
+  it("taking over another device's timer for a TODO without an issue says so, as a timer's start does", async () => {
+    const { appRouter } = await import("../router");
+    const { getDb } = await import("../queries/connection");
+    const { users } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [user] = await getDb().select().from(users).where(eq(users.id, userId));
+    const phone = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null, deviceId: "dev-2" });
+    await phone.timers.start({ issueKey: "APP-2", force: true });
+    const todo = await me.todos.add({ text: "write the notes" });
+    await expect(me.todos.startWork({ id: todo.id })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await me.todos.startWork({ id: todo.id, force: true })).toMatchObject({ linked: false, tookOver: true });
+    await me.todos.stopWork();
+  });
 });

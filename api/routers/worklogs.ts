@@ -7,7 +7,7 @@ import { worklogScope } from "../queries/worklogScope";
 import type { RemoteSnapshot } from "../sync/worklogs";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, like, lt, not, notInArray, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, like, lt, not, notInArray, type SQL } from "drizzle-orm";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { randomUUID } from "node:crypto";
@@ -24,6 +24,7 @@ import {
 import {
   MAX_WORKLOG_SECONDS,
   parseDurationToSeconds,
+  parseDayKey,
 } from "@contracts/time";
 import { assertWeekOpen } from "./weeks";
 import { claimTimerSeconds } from "./timers";
@@ -34,10 +35,11 @@ import { TRASH_DAYS, withDeleteReason } from "../queries/trash";
 import { buriedOn, syncWorklogs } from "../worklogSync";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { t } from "@contracts/i18n";
+import { MAX_PIECES } from "@contracts/timerCuts";
 import { isPendingId, PENDING_PREFIX } from "@contracts/types";
 import { contextFor, issueConnection } from "../providers/connections";
 import { trackerAdapter } from "../providers/registry";
-import { buryLostCreate, CLAIM_TTL_MS, contractTime, createThrough, creationInFlight, deleteThrough, updateThrough } from "../sync/timeWrites";
+import { buryLostCreate, contractTime, createThrough, creationInFlight, deleteThrough, unclaimed, updateThrough } from "../sync/timeWrites";
 import { withWriteLease } from "../queries/writeLease";
 import { deleteThere } from "../sync/worklogs";
 import { callMeta } from "../lib/callMeta";
@@ -102,7 +104,7 @@ function keepsTimeLocally(conn: Pick<Connection, "type">): boolean {
  * database (a claim past its lease is a dead process's).
  */
 function stillQueued(userId: number, outboxId: number) {
-  return and(eq(outbox.id, outboxId), eq(outbox.userId, userId), eq(outbox.kind, "create"), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, Date.now() - CLAIM_TTL_MS)));
+  return and(eq(outbox.id, outboxId), eq(outbox.userId, userId), eq(outbox.kind, "create"), unclaimed(outbox.claimedAt, Date.now()));
 }
 
 function pendingOutboxId(remoteId: string): number {
@@ -253,7 +255,7 @@ const parseJson = <T>(raw: string | null | undefined): T | null => {
 };
 
 /** Locked on its service (approved, invoiced, period closed…): changed there only (D13). */
-async function assertUnlocked(where: SQL | undefined) {
+export async function assertUnlocked(where: SQL | undefined) {
   const [row] = await getDb()
     .select({ locked: worklogSinks.locked })
     .from(worklogs)
@@ -497,14 +499,14 @@ export const worklogsRouter = createRouter({
           /** With fromTimer: the timer's epoch the page saw. Changed since (another device logged it), the log is refused. */
           timerEpoch: z.number().int().nonnegative().optional(),
           /**
-           * The same time split around the day's breaks (contracts/placement.ts):
-           * one worklog per part, in order, adding up to `seconds`. The timer's
+           * The same time split around the day's breaks (contracts/placement.ts)
+           * or the holes cut in its timer (contracts/timerCuts.ts): one worklog per part, in order, adding up to `seconds`. The timer's
            * time is taken once for all of them.
            */
           parts: z
             .array(z.object({ started: z.iso.datetime({ offset: true }), seconds: z.number().int().min(60).max(MAX_WORKLOG_SECONDS) }))
             .min(2)
-            .max(5)
+            .max(MAX_PIECES)
             .optional(),
           /**
            * A timer that ran beside others (contracts/timerSplit.ts): the time it
@@ -515,6 +517,18 @@ export const worklogsRouter = createRouter({
             .object({
               until: z.iso.datetime({ offset: true }),
               shares: z.array(z.object({ with: z.array(z.string().min(1).max(120)).min(1).max(8), bp: z.number().int().min(0).max(10000) })).max(20),
+              /**
+               * The interval the user picked (a start, an end or a duration
+               * typed): the log takes only the time the timer ran in it, all of
+               * it (its share there is 100 %, whatever `shares` says; the other
+               * timers' time beside it there is no longer theirs); the rest is
+               * dropped or kept with `keepRest`. Without it, all of the time up
+               * to `until`.
+               */
+              window: z
+                .object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) })
+                .refine((w) => new Date(w.from).getTime() < new Date(w.to).getTime(), "from before to")
+                .optional(),
             })
             .optional(),
         })
@@ -542,9 +556,15 @@ export const worklogsRouter = createRouter({
         // timer is cleared; one restarted meanwhile keeps running minus this
         // time. A shorter log drops the rest of a stopped one unless asked to
         // keep it. If the worklog then fails, the time goes back to the timer.
-        const split = input.split ? { until: new Date(input.split.until), shares: input.split.shares } : undefined;
+        const split = input.split
+          ? {
+              until: new Date(input.split.until),
+              shares: input.split.shares,
+              ...(input.split.window ? { window: { from: new Date(input.split.window.from), to: new Date(input.split.window.to) } } : {}),
+            }
+          : undefined;
         const claim = input.fromTimer
-          ? await claimTimerSeconds(ctx.user.id, input.issueKey, seconds, input.connectionId, new Date(), { split, keepRest: input.keepRest, epoch: input.timerEpoch })
+          ? await claimTimerSeconds(ctx.user.id, input.issueKey, seconds, input.connectionId, new Date(), { split, keepRest: input.keepRest, epoch: input.timerEpoch, parts })
           : null;
         if (input.fromTimer && !claim) {
           throw new TRPCError({ code: "CONFLICT", message: t("server.worklogs.timerLogged", { key: input.issueKey }) });
@@ -554,7 +574,7 @@ export const worklogsRouter = createRouter({
         let left = seconds;
         for (const p of parts) {
           const one = await createWorklog(ctx.user, input, p.seconds, p.started).catch(async (e: unknown) => {
-            await claim?.undo(left);
+            await claim?.undo(left, p.started);
             throw e;
           });
           left -= p.seconds;
@@ -621,8 +641,10 @@ export const worklogsRouter = createRouter({
             getDb().transaction(async (tx) => {
               const [taken] = await tx.select({ id: outbox.id }).from(outbox).where(stillQueued(ctx.user.id, oid)).for("update");
               if (!taken) throw new TRPCError({ code: "CONFLICT", message: t("server.worklogs.justSynced") });
-              const [saved] = await tx.update(worklogs).set(fields).where(worklogWhere(ctx.user.id, input.issueKey, input.remoteId, conn.id)).returning();
-              return saved;
+              const changed = await tx.update(worklogs).set(fields).where(worklogWhere(ctx.user.id, input.issueKey, input.remoteId, conn.id)).returning();
+              // Named by an issue it isn't on: nothing was changed.
+              if (changed.length === 0) throw new TRPCError({ code: "NOT_FOUND", message: t("server.worklogs.notFound") });
+              return changed[0];
             }),
           );
         }
@@ -763,12 +785,13 @@ export const worklogsRouter = createRouter({
               ? await through.b.worklogs.get(callMeta("time"), through.ref, input.remoteId)
               : (await through.b.worklogs?.list(callMeta("time"), through.ref))?.find((w) => w.remoteId === input.remoteId);
             if (!there) return deleted();
-            // Someone else's entry (listed by team): never deleted from here, whatever the tracker allows.
-            if (there.authorRemoteId && there.authorRemoteId !== conn.remoteAccountId) {
+            // Someone else's entry (listed by team), or one that names no author: never deleted from here, whatever the tracker allows.
+            if (!there.authorRemoteId || there.authorRemoteId !== conn.remoteAccountId) {
               throw new TRPCError({ code: "FORBIDDEN", message: t("server.worklogs.notYours") });
             }
             checked = true;
-            if (there.span.kind === "session") await assertWeekOpen(ctx.user.id, new Date(there.span.start));
+            const day = there.span.kind === "session" ? new Date(there.span.start) : parseDayKey(there.span.date);
+            if (day) await assertWeekOpen(ctx.user.id, day);
             await deleteThere(through.b, callMeta("time"), through.ref, input.remoteId);
           } catch (e) {
             // Gone there meanwhile (read, then deleted elsewhere): done, as for an entry read back.

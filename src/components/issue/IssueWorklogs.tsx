@@ -4,7 +4,7 @@ import { Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { formatDate, formatDuration, parseDayKey } from "@contracts/time";
 import { isPendingId } from "@contracts/types";
 import { errorText } from "@/lib/errorText";
-import type { IssueLogRow } from "@/lib/issueWorklogs";
+import { pressedPerson, type IssueLogRow } from "@/lib/issueWorklogs";
 import { cn } from "@/lib/utils";
 import { PanelSection } from "@/components/app/Panel";
 import { Chip } from "@/components/app/Chip";
@@ -56,7 +56,8 @@ export function IssueWorklogs({
   const personOf = (row: (typeof logRows)[number]) => (row.kind === "mine" ? "" : row.entry.authorName || t("pages.issueDetail.someoneElse"));
   const secondsOf = (row: (typeof logRows)[number]) => (row.kind === "mine" ? row.log.timeSpentSeconds : row.entry.seconds);
   const people = [...logRows.reduce((map, row) => map.set(personOf(row), (map.get(personOf(row)) ?? 0) + secondsOf(row)), new Map<string, number>())].sort((a, b) => b[1] - a[1]);
-  const narrowed = person === null ? logRows : logRows.filter(row => personOf(row) === person);
+  const pressed = pressedPerson(person, people);
+  const narrowed = pressed === null ? logRows : logRows.filter(row => personOf(row) === pressed);
   const visibleRows = allRows ? narrowed : narrowed.slice(0, WORKLOGS_FIRST);
   return (
     <>
@@ -114,7 +115,7 @@ export function IssueWorklogs({
           {withOthers && people.length > 1 && (
             <div role="group" aria-label={t("pages.issueDetail.byPerson")} className="mb-2 flex flex-wrap gap-1.5">
               {people.map(([who, seconds]) => (
-                <ToggleChip key={who || "me"} size="sm" pressed={person === who} onClick={() => setPerson(p => (p === who ? null : who))}>
+                <ToggleChip key={who || "me"} size="sm" pressed={pressed === who} onClick={() => setPerson(pressed === who ? null : who)}>
                   {who || t("views.issue.comments.you")}
                   <span className="tabular opacity-70">{formatDuration(seconds)}</span>
                 </ToggleChip>

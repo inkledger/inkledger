@@ -10,12 +10,13 @@ import { toGitHubQuery } from "./translate";
 import { z } from "zod";
 import type { TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { instant, instantFrom } from "@contracts/values";
-import { decodeCheckpoint, decodeFeedCheckpoint, decodeFeedPageToken, decodePageToken, encodeCheckpoint, encodeFeedCheckpoint, encodeFeedPageToken, encodePageToken } from "../core/checkpoint";
-import { keptOnFirstRead } from "../core/results";
+import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { phasedFeed } from "../core/feed";
 import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
+import { collectPages } from "../core/paging";
 import { assigneePage, assigneeToken } from "../core/people";
+import { ownerRepoKey } from "../core/repoKey";
 import { randomUUID } from "node:crypto";
-import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
 import { ProviderError } from "../core/errors";
 import type { CallContext, RemoteComment, RemoteIssue, RemoteStatus, TrackerProvider } from "../types";
 import { gh, ghOk, webBaseOf, type GitHubComment, type GitHubCreds, type GitHubIssue, type GitHubUser } from "./client";
@@ -93,12 +94,6 @@ type Since = { at: number };
  */
 type PageAt = ({ phase: "feed"; at: number } & Keyset) | ({ phase: "watched"; repos: string[]; repo: number; at: number } & Keyset);
 
-/**
- * Where a followed repository's pass is: a first read takes its open issues, then those closed lately
- * ("open", "closed"); later passes everything changed since ("changed"). `at`: when the pass began.
- */
-type FeedAt = { phase: "open" | "closed" | "changed"; at: number } & Keyset;
-
 /** Overlap read again at each pass: GitHub's `since` is to the second, updates may land late. */
 const OVERLAP_MS = 60_000;
 /** An issue's place in the list sorted by change (core/keyset.ts). */
@@ -122,13 +117,8 @@ const REASONS: Record<string, "mention" | "comment" | "review" | "change" | "ass
 };
 
 /** owner/repo#12, as GitHub writes it. */
-export const REPO_KEY = /^([A-Za-z0-9][\w.-]{0,99})\/([\w.-]{1,100})#(\d{1,9})$/;
-const normalizeKey = (raw: string) => (REPO_KEY.test(raw.trim()) ? raw.trim() : null);
-const parts = (key: string) => {
-  const m = REPO_KEY.exec(key);
-  if (!m) throw new ProviderError("invalid", `Not a GitHub issue key: ${key}`);
-  return { owner: m[1], repo: m[2], number: Number(m[3]) };
-};
+const { normalizeKey, parts, issuePath } = ownerRepoKey("GitHub");
+export { issuePath };
 
 /** The three statuses GitHub has, with their categories. */
 const STATUSES: RemoteStatus[] = [
@@ -175,11 +165,6 @@ const toRemoteComment = (c: GitHubComment): RemoteComment => ({
   updatedAt: instantFrom(c.updated_at),
 });
 
-export const issuePath = (key: string) => {
-  const p = parts(key);
-  return `/repos/${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/issues/${p.number}`;
-};
-
 /** An issue by its key (GitHub answers 301 for one moved: followed, the new key comes back). */
 async function issueByKey(creds: GitHubCreds, key: string): Promise<GitHubIssue | null> {
   const r = await gh<GitHubIssue>(creds, issuePath(key), { missingIsNull: true });
@@ -205,16 +190,16 @@ const repoContainer = (r: Pick<GitHubRepo, "full_name" | "name" | "owner">) => (
   group: r.full_name.split("/")[0],
 });
 
-/** Every page of a list (bounded: 50 pages). */
-async function allPages<T>(creds: GitHubCreds, path: string): Promise<T[]> {
-  const out: T[] = [];
-  let next: string | null = path;
-  for (let n = 0; next && n < 50; n++) {
-    const r: { data: T[]; next: string | null } | null = await gh<T[]>(creds, next);
-    out.push(...(r?.data ?? []));
-    next = r?.next ?? null;
-  }
-  return out;
+/** Every page of a list, following the Link header (bounded). */
+function allPages<T>(creds: GitHubCreds, path: string, maxPages = 50): Promise<T[]> {
+  return collectPages<T, string>(
+    path,
+    async (at) => {
+      const r = await gh<T[]>(creds, at);
+      return { rows: r?.data ?? [], next: r?.next || null };
+    },
+    maxPages,
+  );
 }
 
 /** Watched repositories the `filter=all` feed doesn't cover (not owned, collaborated on or org-member), with issues on. */
@@ -402,24 +387,21 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
 
   async containerFeed(x, container, q) {
     const creds = await tokenCreds(x);
-    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
-    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
-    const p = new URLSearchParams({ state: at.phase === "open" ? "open" : at.phase === "closed" ? "closed" : "all", sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(at.page) });
-    // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase.
-    if (at.after !== undefined) p.set("since", at.after);
-    else if (at.phase === "closed") p.set("since", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
-    else if (at.phase === "changed" && since !== null) p.set("since", new Date(since).toISOString());
     const { owner, repo } = parts(`${container.key}#1`);
-    const r = await gh<GitHubIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${p.toString()}`);
-    // Pull requests come in the same list; `since` is the last change, the exact cut the closing.
-    const items = unseenRows(at, r?.data ?? [], stampOf)
-      .filter((i) => !i.pull_request)
-      .map(toRemoteIssue)
-      .filter((i) => i.container.remoteId === container.remoteId && (at.phase !== "closed" || keptOnFirstRead(i, at.at)));
-    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
-    if (r?.next) return next({ ...at, ...nextKeyset(at, r.data, stampOf) });
-    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
-    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
+    return phasedFeed(x.conn, container, q, {
+      version: V,
+      overlapMs: OVERLAP_MS,
+      async read(at, since) {
+        const p = new URLSearchParams({ state: at.phase === "changed" ? "all" : at.phase, sort: "updated", direction: "asc", per_page: String(PER_PAGE), page: String(at.page) });
+        // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase.
+        const from = at.after ?? (since === null ? null : new Date(since).toISOString());
+        if (from !== null) p.set("since", from);
+        const r = await gh<GitHubIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${p.toString()}`);
+        // Pull requests come in the same list.
+        const items = unseenRows(at, r?.data ?? [], stampOf).filter((i) => !i.pull_request).map(toRemoteIssue).filter((i) => i.container.remoteId === container.remoteId);
+        return { items, next: r?.next ? nextKeyset(at, r.data, stampOf) : null };
+      },
+    });
   },
 
   async inbox(x, cursor) {
@@ -563,15 +545,7 @@ export const githubProvider: TrackerProvider<"github", GitHubOptions> = {
 
   comments: {
     async list(x, ref) {
-      const creds = await tokenCreds(x);
-      const out: RemoteComment[] = [];
-      let next: string | null = `${issuePath(ref.key)}/comments?per_page=100`;
-      for (let n = 0; next && n < 20; n++) {
-        const r: { data: GitHubComment[]; next: string | null } | null = await gh<GitHubComment[]>(creds, next);
-        out.push(...(r?.data ?? []).map(toRemoteComment));
-        next = r?.next ?? null;
-      }
-      return out;
+      return (await allPages<GitHubComment>(await tokenCreds(x), `${issuePath(ref.key)}/comments?per_page=100`, 20)).map(toRemoteComment);
     },
     async add(x, ref, body) {
       // GFM takes CommonMark as is: nothing to approximate.

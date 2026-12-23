@@ -23,6 +23,7 @@ import {
   NOTE_COLORS,
 } from "@contracts/pinboard";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { mailCopyColumns } from "../mail/copies";
 import { xactLockIn } from "../queries/locks";
 
@@ -147,28 +148,60 @@ async function pinTarget(userId: number, deviceId: string | undefined, boardId?:
 /** What a pin answers: the post-it, whether it was there already, and its board. */
 const pinned = (board: Pinboard, id: number, existed: boolean) => ({ id, existed, boardId: board.id, boardName: boardDisplayName(board.name) });
 
-/** A TODO or a mail hung on a board once: there already, it comes to the front; else in the first free slot, while the board has room. */
-async function pinOnce(userId: number, board: Pinboard, item: { todoId: number } | { mailId: number }, color: NoteColor) {
-  const db = getDb();
-  const [column, itemId] = "todoId" in item ? [pinboardNotes.todoId, item.todoId] : [pinboardNotes.mailId, item.mailId];
-  const mine = await db.select({ id: pinboardNotes.id, itemId: column, x: pinboardNotes.x, y: pinboardNotes.y }).from(pinboardNotes).where(eq(pinboardNotes.boardId, board.id));
-  const already = mine.find((m) => m.itemId === itemId);
-  if (already) {
-    await db.update(pinboardNotes).set({ z: await nextZ(board.id), updatedAt: new Date() }).where(eq(pinboardNotes.id, already.id));
-    return pinned(board, already.id, true);
+/** What a post-it is about: an issue, a private note of one, a TODO, a mail; nothing for a free one. */
+type BoardItem = Pick<PinboardNote, "issueKey" | "connectionId" | "issueNoteId" | "todoId" | "mailId">;
+const FREE_ITEM: BoardItem = { issueKey: null, connectionId: null, issueNoteId: null, todoId: null, mailId: null };
+
+/** The same thing hung twice: an issue's own post-it is not one of its private notes'; free ones never are. */
+const isTwin = (item: BoardItem) => (m: BoardItem) =>
+  item.todoId !== null
+    ? m.todoId === item.todoId
+    : item.mailId !== null
+      ? m.mailId === item.mailId
+      : item.issueNoteId !== null
+        ? m.issueNoteId === item.issueNoteId
+        : item.issueKey !== null && m.issueKey === item.issueKey && m.connectionId === item.connectionId && m.issueNoteId === null;
+
+type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+
+const itemsOn = (tx: Tx, boardId: number) =>
+  tx
+    .select({ id: pinboardNotes.id, issueKey: pinboardNotes.issueKey, connectionId: pinboardNotes.connectionId, issueNoteId: pinboardNotes.issueNoteId, todoId: pinboardNotes.todoId, mailId: pinboardNotes.mailId, x: pinboardNotes.x, y: pinboardNotes.y })
+    .from(pinboardNotes)
+    .where(eq(pinboardNotes.boardId, boardId));
+type OnBoard = Awaited<ReturnType<typeof itemsOn>>;
+
+/**
+ * Hangs something on a board, once: there already, it comes to the front (`moveTwin`: to that
+ * place too); else it is made at `slot` (the first free one), while the board has room. One
+ * request at a time per board, so two at once never hang it twice nor pass the maximum.
+ */
+async function hangOnBoard(
+  tx: Tx,
+  board: Pinboard,
+  item: BoardItem,
+  o: { z: number; color: string; note?: string; rotation?: number; slot?: (there: OnBoard) => { x: number; y: number }; moveTwin?: { x: number; y: number }; full?: () => string },
+): Promise<{ id: number; existed: boolean }> {
+  await xactLockIn(tx, "pinboard-place", board.id);
+  const there = await itemsOn(tx, board.id);
+  const twin = there.find(isTwin(item));
+  if (twin) {
+    await tx.update(pinboardNotes).set({ ...o.moveTwin, z: o.z, updatedAt: new Date() }).where(eq(pinboardNotes.id, twin.id));
+    return { id: twin.id, existed: true };
   }
-  if (mine.length >= MAX_NOTES) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.pinboard.boardFullNotes", { count: MAX_NOTES }) });
-  const [row] = await db
+  if (there.length >= MAX_NOTES) throw new TRPCError({ code: "PRECONDITION_FAILED", message: o.full?.() ?? t("server.pinboard.boardFullNotes", { count: MAX_NOTES }) });
+  const [row] = await tx
     .insert(pinboardNotes)
-    .values({ userId, boardId: board.id, ...item, note: "", color, ...firstFreeSlot(mine), rotation: randomTilt(), z: await nextZ(board.id) })
-    .onConflictDoNothing()
+    .values({ userId: board.userId, boardId: board.id, ...item, note: o.note ?? "", color: o.color, ...(o.slot ?? firstFreeSlot)(there), rotation: o.rotation ?? randomTilt(), z: o.z })
     .returning({ id: pinboardNotes.id });
-  if (row) return pinned(board, row.id, false);
-  // Hung by another request meanwhile: that one.
-  const [there] = await db.select({ id: pinboardNotes.id }).from(pinboardNotes).where(and(eq(pinboardNotes.boardId, board.id), eq(column, itemId)));
-  // ...and taken off again before this read: hung here after all.
-  if (!there) return pinOnce(userId, board, item, color);
-  return pinned(board, there.id, true);
+  return { id: row.id, existed: false };
+}
+
+/** A TODO or a mail hung on a board once. */
+async function pinOnce(board: Pinboard, item: { todoId: number } | { mailId: number }, color: NoteColor) {
+  const z = await nextZ(board.id);
+  const done = await getDb().transaction((tx) => hangOnBoard(tx, board, { ...FREE_ITEM, ...item }, { z, color }));
+  return pinned(board, done.id, done.existed);
 }
 
 /** A TODO hung on a board, as it is now (its text, day, done, its issue). */
@@ -205,13 +238,13 @@ async function followedNotes(userId: number, deviceId: string | undefined, board
     .select()
     .from(pinboardNotes)
     .where(and(eq(pinboardNotes.userId, userId), eq(pinboardNotes.boardId, board.id), isNull(pinboardNotes.issueNoteId), isNull(pinboardNotes.todoId), isNull(pinboardNotes.mailId)));
-  const placedBy = new Map(stored.map((s) => [`${s.connectionId}:${s.issueKey}`, s]));
+  const placedBy = new Map(stored.map((s) => [issueIdentity(s.connectionId, s.issueKey ?? ""), s]));
   const placed: { x: number; y: number }[] = rows.flatMap((r) => {
-    const s = placedBy.get(`${r.connectionId}:${r.key}`);
+    const s = placedBy.get(issueIdentity(r.connectionId, r.key));
     return s ? [{ x: s.x, y: s.y }] : [];
   });
   return rows.map((r, i) => {
-    const s = placedBy.get(`${r.connectionId}:${r.key}`);
+    const s = placedBy.get(issueIdentity(r.connectionId, r.key));
     const at = s ? { x: s.x, y: s.y } : firstFreeSlot(placed);
     if (!s) placed.push(at);
     const when = new Date(r.updatedAt ?? r.syncedAt);
@@ -518,56 +551,12 @@ export const pinboardRouter = createRouter({
       }),
     )
     .mutation(async ({ ctx, input }) => {
-      const db = getDb();
       const board = await pinTarget(ctx.user.id, ctx.deviceId, input.boardId);
       const connectionId = input.issueKey ? (await issueConnection(ctx.user.id, input.issueKey, input.connectionId)).id : undefined;
       const z = await nextZ(board.id);
-      // One request at a time per board: two pins of one issue never hang it twice, nor pass the cap.
-      const done = await db.transaction(async (tx) => {
-        await xactLockIn(tx, "pinboard-place", board.id);
-        const mine = await tx
-          .select({ id: pinboardNotes.id, issueKey: pinboardNotes.issueKey, connectionId: pinboardNotes.connectionId, issueNoteId: pinboardNotes.issueNoteId, x: pinboardNotes.x, y: pinboardNotes.y })
-          .from(pinboardNotes)
-          .where(eq(pinboardNotes.boardId, board.id));
-        // The issue's own post-it (not one of its private notes hung beside it).
-        const existing = input.issueKey ? mine.find((m) => m.issueKey === input.issueKey && m.connectionId === connectionId && m.issueNoteId === null) : undefined;
-        if (existing) {
-          const pos =
-            input.x !== undefined && input.y !== undefined
-              ? clampToCanvas(input.x, input.y)
-              : { x: existing.x, y: existing.y };
-          await tx
-            .update(pinboardNotes)
-            .set({ ...pos, z, updatedAt: new Date() })
-            .where(eq(pinboardNotes.id, existing.id));
-          return { id: existing.id, existed: true };
-        }
-        if (mine.length >= MAX_NOTES) {
-          throw new TRPCError({
-            code: "PRECONDITION_FAILED",
-            message: t("server.pinboard.boardFullNotes", { count: MAX_NOTES }),
-          });
-        }
-        const pos =
-          input.x !== undefined && input.y !== undefined
-            ? clampToCanvas(input.x, input.y)
-            : firstFreeSlot(mine);
-        const [row] = await tx
-          .insert(pinboardNotes)
-          .values({
-            userId: ctx.user.id,
-            boardId: board.id,
-            issueKey: input.issueKey ?? null,
-            connectionId: connectionId ?? null,
-            note: input.note,
-            color: input.color,
-            ...pos,
-            rotation: randomTilt(),
-            z,
-          })
-          .returning({ id: pinboardNotes.id });
-        return { id: row.id, existed: false };
-      });
+      const at = input.x !== undefined && input.y !== undefined ? clampToCanvas(input.x, input.y) : undefined;
+      const item = { ...FREE_ITEM, issueKey: input.issueKey ?? null, connectionId: connectionId ?? null };
+      const done = await getDb().transaction((tx) => hangOnBoard(tx, board, item, { z, color: input.color, note: input.note, ...(at ? { slot: () => at, moveTwin: at } : {}) }));
       return pinned(board, done.id, done.existed);
     }),
 
@@ -578,53 +567,25 @@ export const pinboardRouter = createRouter({
   pinNote: protectedProcedure
     .input(z.object({ noteId: z.number().int().positive(), boardId: boardIdInput.optional() }))
     .mutation(async ({ ctx, input }) => {
-      const db = getDb();
       const n = await ownIssueNote(ctx.user.id, input.noteId);
       const board = await pinTarget(ctx.user.id, ctx.deviceId, input.boardId);
       // Read before the lock: the two post-its go on top, the note above its issue.
       const z = await nextZ(board.id);
-      // One request at a time per board: two hangs of one note (or of two notes of one issue) never
-      // meet on the unique index, nor pin the issue twice.
-      const done = await db.transaction(async (tx) => {
+      const issue = { ...FREE_ITEM, issueKey: n.issueKey, connectionId: n.connectionId };
+      const item = { ...issue, issueNoteId: n.id };
+      const done = await getDb().transaction(async (tx) => {
         await xactLockIn(tx, "pinboard-place", board.id);
-        const mine = await tx
-          .select({ id: pinboardNotes.id, issueKey: pinboardNotes.issueKey, connectionId: pinboardNotes.connectionId, issueNoteId: pinboardNotes.issueNoteId, x: pinboardNotes.x, y: pinboardNotes.y })
-          .from(pinboardNotes)
-          .where(eq(pinboardNotes.boardId, board.id));
-        const already = mine.find((m) => m.issueNoteId === n.id);
-        if (already) {
-          await tx.update(pinboardNotes).set({ z, updatedAt: new Date() }).where(eq(pinboardNotes.id, already.id));
-          return { id: already.id, existed: true };
-        }
-        let issue = mine.find((m) => m.issueKey === n.issueKey && m.connectionId === n.connectionId && m.issueNoteId === null);
-        if (mine.length + (issue ? 1 : 2) > MAX_NOTES) {
-          throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.pinboard.boardFullNotes", { count: MAX_NOTES }) });
-        }
-        if (!issue) {
-          const pos = firstFreeSlot(mine);
-          const [row] = await tx
-            .insert(pinboardNotes)
-            .values({ userId: ctx.user.id, boardId: board.id, issueKey: n.issueKey, connectionId: n.connectionId, note: "", color: "yellow", ...pos, rotation: randomTilt(), z })
-            .returning({ id: pinboardNotes.id });
-          issue = { id: row.id, issueKey: n.issueKey, connectionId: n.connectionId, issueNoteId: null, ...pos };
-          mine.push(issue);
-        }
-        const [row] = await tx
-          .insert(pinboardNotes)
-          .values({
-            userId: ctx.user.id,
-            boardId: board.id,
-            issueKey: n.issueKey,
-            connectionId: n.connectionId,
-            issueNoteId: n.id,
-            note: "",
-            color: "pink",
-            ...freeSlotNear(issue, mine.filter((m) => m.id !== issue.id)),
-            rotation: randomTilt(),
-            z: z + 1,
-          })
-          .returning({ id: pinboardNotes.id });
-        return { id: row.id, existed: false };
+        const there = await itemsOn(tx, board.id);
+        // Its issue's post-it goes up with it (no room for the two: neither does).
+        if (!there.some(isTwin(item)) && !there.some(isTwin(issue))) await hangOnBoard(tx, board, issue, { z, color: "yellow" });
+        return hangOnBoard(tx, board, item, {
+          z: z + 1,
+          color: "pink",
+          slot: (mine) => {
+            const beside = mine.find(isTwin(issue));
+            return beside ? freeSlotNear(beside, mine.filter((m) => m.id !== beside.id)) : firstFreeSlot(mine);
+          },
+        });
       });
       return pinned(board, done.id, done.existed);
     }),
@@ -638,7 +599,7 @@ export const pinboardRouter = createRouter({
     .input(z.object({ todoId: z.number().int().positive(), boardId: boardIdInput.optional() }))
     .mutation(async ({ ctx, input }) => {
       const todo = await ownTodo(ctx.user.id, input.todoId);
-      return pinOnce(ctx.user.id, await pinTarget(ctx.user.id, ctx.deviceId, input.boardId), { todoId: todo.id }, "green");
+      return pinOnce(await pinTarget(ctx.user.id, ctx.deviceId, input.boardId), { todoId: todo.id }, "green");
     }),
 
   /** Hangs a pinned mail on a board (once per board: again brings it to the front). */
@@ -646,7 +607,7 @@ export const pinboardRouter = createRouter({
     .input(z.object({ mailId: z.number().int().positive(), boardId: boardIdInput.optional() }))
     .mutation(async ({ ctx, input }) => {
       const mail = await ownMail(ctx.user.id, input.mailId);
-      return pinOnce(ctx.user.id, await pinTarget(ctx.user.id, ctx.deviceId, input.boardId), { mailId: mail.id }, "blue");
+      return pinOnce(await pinTarget(ctx.user.id, ctx.deviceId, input.boardId), { mailId: mail.id }, "blue");
     }),
 
   /**
@@ -814,47 +775,10 @@ export const pinboardRouter = createRouter({
       if (target.id === row.boardId) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.pinboard.sameBoard") });
       const z = await nextZ(target.id);
       return getDb().transaction(async (tx) => {
-        await xactLockIn(tx, "pinboard-place", target.id);
-        const there = await tx
-          .select({ id: pinboardNotes.id, issueKey: pinboardNotes.issueKey, connectionId: pinboardNotes.connectionId, issueNoteId: pinboardNotes.issueNoteId, todoId: pinboardNotes.todoId, mailId: pinboardNotes.mailId, x: pinboardNotes.x, y: pinboardNotes.y })
-          .from(pinboardNotes)
-          .where(eq(pinboardNotes.boardId, target.id));
-        const twin = there.find((m) =>
-          row.todoId !== null
-            ? m.todoId === row.todoId
-            : row.mailId !== null
-              ? m.mailId === row.mailId
-            : row.issueNoteId !== null
-              ? m.issueNoteId === row.issueNoteId
-              : row.issueKey !== null && m.issueKey === row.issueKey && m.connectionId === row.connectionId && m.issueNoteId === null,
-        );
-        let id: number;
-        if (twin) {
-          await tx.update(pinboardNotes).set({ z, updatedAt: new Date() }).where(eq(pinboardNotes.id, twin.id));
-          id = twin.id;
-        } else {
-          if (there.length >= MAX_NOTES) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.pinboard.boardFullNotes", { count: MAX_NOTES }) });
-          const [made] = await tx
-            .insert(pinboardNotes)
-            .values({
-              userId: ctx.user.id,
-              boardId: target.id,
-              issueKey: row.issueKey,
-              connectionId: row.connectionId,
-              issueNoteId: row.issueNoteId,
-              todoId: row.todoId,
-              mailId: row.mailId,
-              note: row.note,
-              color: row.color,
-              ...firstFreeSlot(there),
-              rotation: randomTilt(),
-              z,
-            })
-            .returning({ id: pinboardNotes.id });
-          id = made.id;
-        }
+        const item = { issueKey: row.issueKey, connectionId: row.connectionId, issueNoteId: row.issueNoteId, todoId: row.todoId, mailId: row.mailId };
+        const { id, existed } = await hangOnBoard(tx, target, item, { z, color: row.color, note: row.note });
         if (input.move) await tx.delete(pinboardNotes).where(eq(pinboardNotes.id, row.id));
-        return { id, existed: !!twin, boardId: target.id, boardName: boardDisplayName(target.name), removed: input.move ? row : null };
+        return { id, existed, boardId: target.id, boardName: boardDisplayName(target.name), removed: input.move ? row : null };
       });
     }),
 
@@ -896,35 +820,11 @@ export const pinboardRouter = createRouter({
       const [mail] = input.mailId ? await getDb().select({ id: mails.id }).from(mails).where(and(eq(mails.id, input.mailId), eq(mails.userId, ctx.user.id))) : [];
       const connectionId = input.issueKey ? (await issueConnection(ctx.user.id, input.issueKey, input.connectionId)).id : null;
       const z = await nextZ(board.id);
-      // Counted and hung under the board's lock: two at once can't pass the cap.
-      await getDb().transaction(async (tx) => {
-        await xactLockIn(tx, "pinboard-place", board.id);
-        const [c] = await tx
-          .select({ n: sql<number>`count(*)` })
-          .from(pinboardNotes)
-          .where(eq(pinboardNotes.boardId, board.id));
-        if ((c?.n ?? 0) >= MAX_NOTES) {
-          throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.pinboard.boardFull") });
-        }
-        await tx
-          .insert(pinboardNotes)
-          .values({
-            userId: ctx.user.id,
-            boardId: board.id,
-            issueKey: input.issueKey,
-            connectionId,
-            issueNoteId: input.issueNoteId ?? null,
-            todoId: todo?.id ?? null,
-            mailId: mail?.id ?? null,
-            note: input.note,
-            color: input.color,
-            ...clampToCanvas(input.x, input.y),
-            rotation: input.rotation,
-            z,
-          })
-          // Its TODO, mail or note hung on the board again meanwhile: it is there already.
-          .onConflictDoNothing();
-      });
+      const item = { issueKey: input.issueKey, connectionId, issueNoteId: input.issueNoteId ?? null, todoId: todo?.id ?? null, mailId: mail?.id ?? null };
+      // Hung on the board again meanwhile: it is there already.
+      await getDb().transaction((tx) =>
+        hangOnBoard(tx, board, item, { z, color: input.color, note: input.note, rotation: input.rotation, slot: () => clampToCanvas(input.x, input.y), full: () => t("server.pinboard.boardFull") }),
+      );
       return { ok: true };
     }),
 

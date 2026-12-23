@@ -76,6 +76,16 @@ describe("going back", () => {
     expect(resolveAdvance({ rules: allowed, situation: "started", projectKey: null, current: atTest, offered }).kind).toBe("move");
   });
 
+  it("two teams with the same target but a different leave to go back: the stricter one decides, in any order", () => {
+    const others = team.filter((r) => r.situation !== "started");
+    const x = rule({ teamId: 1, situation: "started", targetStatusId: "3", targetStatusName: "In Lavorazione", allowBackward: true });
+    const y = rule({ teamId: 2, situation: "started", targetStatusId: "3", targetStatusName: "In Lavorazione", allowBackward: false });
+    const offered = [tr("11", "In Lavorazione", "3")];
+    for (const pair of [[x, y], [y, x]]) {
+      expect(resolveAdvance({ rules: [...others, ...pair], situation: "started", projectKey: null, current: atTest, offered }).kind).toBe("backward");
+    }
+  });
+
   it("reopened always needs the rule's leave; wontFix never counts as back", () => {
     const done = { statusId: "6", name: "Fatto", category: "done" };
     expect(resolveAdvance({ rules: team, situation: "reopened", projectKey: null, current: done, offered: [tr("41", "Aperta", "1")] }).kind).toBe("backward");

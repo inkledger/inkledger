@@ -13,8 +13,8 @@
 // - errors are HAL `Error` objects; a validation failure (422) lists the
 //   attributes at fault in `_embedded.errors`.
 import { ProviderError, kindOfStatus, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall } from "../core/http";
-import type { Network } from "../../lib/security";
+import { GONE, jsonCall, networkFor, withQuery } from "../core/http";
+import { collectPages } from "../core/paging";
 
 export type OpenProjectCreds = {
   /** The service root with or without /api/v3: https://op.example.com, https://host/openproject */
@@ -32,13 +32,7 @@ export const apiRootOf = (base: string) => {
 export const webBaseOf = (base: string) => apiRootOf(base).replace(/\/api\/v3$/, "");
 
 /** OpenProject's own cloud is on the internet; any other server is the user's, maybe on their network. */
-export function networkOf(base: string): Network {
-  try {
-    return /(^|\.)openproject\.com$/i.test(new URL(base).hostname) ? "public" : "private";
-  } catch {
-    return "public";
-  }
-}
+export const networkOf = (base: string) => networkFor(base, ["openproject.com", "*.openproject.com"]);
 
 export type Link = { href: string | null; title?: string; method?: string; templated?: boolean };
 export type Formatted = { format?: string; raw?: string | null; html?: string | null };
@@ -170,11 +164,9 @@ export async function opOk<T>(c: OpenProjectCreds, path: string, init: Call = {}
 export type Collection<T> = { total: number; count: number; pageSize: number; offset: number; elements: T[] };
 type RawCollection<T> = { total?: number; count?: number; pageSize?: number; offset?: number; _embedded?: { elements?: T[] } };
 
-const withQuery = (path: string, query: string) => `${path}${path.includes("?") ? "&" : "?"}${query}`;
-
 /** One page of a collection; `page` counts from 1. */
 export async function pageOf<T>(c: OpenProjectCreds, path: string, page: number, pageSize: number, opts: { missingIsNull?: boolean } = {}): Promise<Collection<T> | null> {
-  const raw = await op<RawCollection<T>>(c, withQuery(path, `pageSize=${pageSize}&offset=${page}`), opts);
+  const raw = await op<RawCollection<T>>(c, withQuery(path, { pageSize, offset: page }), opts);
   if (raw === null) return null;
   const elements = raw._embedded?.elements ?? [];
   // The size the server used (it may cap what was asked) is what the next offset is counted in.
@@ -184,16 +176,20 @@ export async function pageOf<T>(c: OpenProjectCreds, path: string, page: number,
 /** True when the page just read was the last one. */
 export const lastPage = (p: Collection<unknown>, page: number) => p.count === 0 || (page - 1) * p.pageSize + p.count >= p.total;
 
-/** Every page of a list, until `total` is read; bounded. */
-export async function allPages<T>(c: OpenProjectCreds, path: string, opts: { pageSize?: number; maxPages?: number; missingIsNull?: boolean } = {}): Promise<T[] | null> {
-  const out: T[] = [];
-  for (let page = 1; page <= (opts.maxPages ?? 50); page++) {
-    const p = await pageOf<T>(c, path, page, opts.pageSize ?? 100, { missingIsNull: opts.missingIsNull });
-    if (p === null) return null;
-    out.push(...p.elements);
-    if (lastPage(p, page)) return out;
-  }
-  return out;
+/** Every page of a list, until `total` is read; past the bound `overflow` is thrown (none: the rows so far). */
+export async function allPages<T>(c: OpenProjectCreds, path: string, opts: { pageSize?: number; maxPages?: number; missingIsNull?: boolean; overflow?: () => Error } = {}): Promise<T[] | null> {
+  let missing = false;
+  const all = await collectPages<T, number>(
+    1,
+    async (page) => {
+      const p = await pageOf<T>(c, path, page, opts.pageSize ?? 100, { missingIsNull: opts.missingIsNull });
+      missing ||= p === null;
+      return { rows: p?.elements ?? [], next: p === null || lastPage(p, page) ? null : page + 1 };
+    },
+    opts.maxPages ?? 50,
+    opts.overflow,
+  );
+  return missing ? null : all;
 }
 
 export type Filter = Record<string, { operator: string; values: string[] | null }>;

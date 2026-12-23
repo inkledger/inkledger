@@ -16,6 +16,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const remote = [
   { id: "wl-1", started: "2026-10-20T08:00:00.000+0200", timeSpentSeconds: 3600, created: "2026-10-20T09:00:00.000+0200", author: { accountId: "acc-1", displayName: "Mario" } },
   { id: "wl-2", started: "2026-10-21T08:00:00.000+0200", timeSpentSeconds: 5400, created: "2026-10-21T09:30:00.000+0200", author: { accountId: "acc-2", displayName: "Anna" } },
+  { id: "wl-3", started: "2026-10-22T08:00:00.000+0200", timeSpentSeconds: 1800, created: "2026-10-22T09:30:00.000+0200" },
 ];
 const deletes: string[] = [];
 /** Jira unreachable for reads of TEAM-1's entries. */
@@ -59,6 +60,11 @@ describe("deleting a worklog by its id on the tracker", () => {
     await expect(caller.worklogs.delete({ issueKey: "TEAM-1", remoteId: "wl-2" })).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect(deletes).toEqual([]);
     expect(await q("SELECT id FROM outbox")).toEqual([]);
+  });
+
+  it("refuses an entry that says no author, as one that isn't the user's", async () => {
+    await expect(caller.worklogs.delete({ issueKey: "TEAM-1", remoteId: "wl-3" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(deletes).toEqual([]);
   });
 
   it("an entry whose author can't be read (Jira unreachable) isn't queued to go later", async () => {

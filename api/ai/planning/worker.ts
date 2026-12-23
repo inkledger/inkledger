@@ -5,11 +5,10 @@
 // Started by the boot only: tests drain it (drainPlanning) with their own clock.
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
-import { aiAnalyses, aiProjectScopes, connections, type AiAnalysis } from "@db/schema";
-import { isLocale } from "@contracts/i18n";
+import { aiAnalyses, aiProjectScopes, type AiAnalysis } from "@db/schema";
 import { getDb } from "../../queries/connection";
 import { holds, userById, withAccess, type Account } from "../../queries/accounts";
-import { inMaintenance } from "../../lib/maintenance";
+import { inMaintenance, whenMaintenanceEnds } from "../../lib/maintenance";
 import { parseStringList } from "../../lib/json";
 import { agentCopy } from "../../issues/agentCopy";
 import { aiEnabled } from "../settings";
@@ -20,7 +19,10 @@ import { planningMessages, type ChatTurnInput } from "./prompt";
 import { featureOf, resultSchemaFor } from "./schema";
 import { chatTurnInput } from "./chatTurn";
 import { releaseReservation, runOnRunner } from "./serverRun";
-import { finish, issueRowOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { finish, runLocaleOf, SERVER_PAY_MODES, tellViewers } from "./store";
+import { claimSet, droppedUnchanged, MAX_ATTEMPTS, ownedIssue, requeuePaidAs, waitAgainOrFail } from "./lifecycle";
+
+export { MAX_ATTEMPTS };
 import { runningHere, setWorkerHere, stopRunning } from "./inflight";
 import { env } from "../../lib/env";
 import { listen, notify, onReconnect } from "../../lib/pgListen";
@@ -29,13 +31,9 @@ import { listen, notify, onReconnect } from "../../lib/pgListen";
 const LEASE_MS = 15 * 60_000;
 /** Longest a model may take for one plan. */
 const RUN_TIMEOUT_MS = 10 * 60_000;
-/** Tries before a run that keeps failing for a passing reason (unreachable, slow) fails. */
-export const MAX_ATTEMPTS = 3;
-const backoffMs = (attempts: number) => 60_000 * 2 ** Math.max(0, attempts - 1);
+const asDate = (epochMs: number | null) => (epochMs === null ? null : new Date(epochMs));
 
 type Clock = () => number;
-
-const asDate = (epochMs: number | null) => (epochMs === null ? null : new Date(epochMs));
 
 /** The next queued run this server runs, claimed: its status running, its generation bumped. */
 export async function claimNext(now: number): Promise<AiAnalysis | null> {
@@ -50,17 +48,7 @@ export async function claimNext(now: number): Promise<AiAnalysis | null> {
     if (!pick) return null;
     const [run] = await tx
       .update(aiAnalyses)
-      .set({
-        status: "running",
-        attempts: sql`${aiAnalyses.attempts} + 1`,
-        generation: sql`${aiAnalyses.generation} + 1`,
-        startedAt: new Date(now),
-        leaseUntil: new Date(now + LEASE_MS),
-        nextAttemptAt: null,
-        // A new claim starts from nothing: an earlier claim's steps are not this one's.
-        progress: null,
-        progressAt: null,
-      })
+      .set(claimSet(now, LEASE_MS))
       .where(eq(aiAnalyses.id, pick.id))
       .returning();
     return run;
@@ -77,15 +65,7 @@ const onRunner = (payMode: string) => payMode === "org" || payMode === "personal
 
 /** A passing failure: tried again later (backoff), or failed once out of tries. */
 async function retryOrFail(run: AiAnalysis, code: string, now: number): Promise<void> {
-  if (run.attempts >= MAX_ATTEMPTS) {
-    await finish(run, "failed", code, { generation: run.generation, now });
-    return;
-  }
-  const [back] = await getDb()
-    .update(aiAnalyses)
-    .set({ status: "queued", errorCode: code, leaseUntil: null, nextAttemptAt: new Date(now + backoffMs(run.attempts)) })
-    .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
-    .returning();
+  const back = await waitAgainOrFail(run, code, now);
   if (back) await tellViewers(back);
 }
 
@@ -112,15 +92,6 @@ async function requesterOf(run: AiAnalysis): Promise<Account | null> {
   return found && !found.disabledAt ? withAccess(found) : null;
 }
 
-const localeOf = (run: AiAnalysis) => {
-  try {
-    const p: unknown = JSON.parse(run.provenance ?? "{}");
-    const locale = p && typeof p === "object" && "locale" in p ? p.locale : undefined;
-    return isLocale(locale) ? locale : "en";
-  } catch {
-    return "en";
-  }
-};
 
 /**
  * A claimed run, to its end: the requester still allowed and paying the same way, the issue
@@ -133,21 +104,13 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
   if (!user || !holds(user, "useAi")) return void (await finish(run, "failed", "requesterGone", { ...gen, now: o.now() }));
   const r = await resolutionFor(user, featureOf(run));
   if (!r.ok) return void (await finish(run, "failed", r.refusal, { ...gen, now: o.now() }));
-  if (r.payMode !== run.payMode) {
-    // The requester's policy changed: the run waits again, paid the new way (a desktop's, maybe).
-    const [moved] = await getDb()
-      .update(aiAnalyses)
-      .set({ status: "queued", payMode: r.payMode, provider: r.provider, leaseUntil: null })
-      .where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running")))
-      .returning();
-    if (moved) await tellViewers(moved);
-    return;
-  }
+  // The requester's policy changed: the run waits again, paid the new way (a desktop's, maybe).
+  if (r.payMode !== run.payMode) return void (await requeuePaidAs(run, r));
   const provider = providerFor(run.payMode);
   if (!provider && !onRunner(run.payMode)) return void (await finish(run, "failed", "noProvider", { ...gen, now: o.now() }));
-  const [conn] = run.connectionId === null ? [] : await getDb().select().from(connections).where(and(eq(connections.id, run.connectionId), eq(connections.userId, user.id), isNull(connections.archivedAt))).limit(1);
-  const row = conn ? await issueRowOf(user.id, conn.id, run.issueKey) : null;
-  if (!conn || !row || row.remoteId !== run.issueRemoteId) return void (await finish(run, "failed", "noAccess", { ...gen, now: o.now() }));
+  const owned = await ownedIssue(user, run);
+  if (!owned) return void (await finish(run, "failed", "noAccess", { ...gen, now: o.now() }));
+  const { conn, row } = owned;
   let copy;
   try {
     copy = await agentCopy(user, run.issueKey, { connectionId: conn.id, attachments: "names" });
@@ -155,18 +118,7 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     if (e instanceof TRPCError && e.code === "NOT_FOUND") return void (await finish(run, "failed", "noAccess", { ...gen, now: o.now() }));
     return retryOrFail(run, "unreachable", o.now());
   }
-  if (run.trigger === "assigned" && run.parentId !== null) {
-    const [parent] = await getDb().select().from(aiAnalyses).where(eq(aiAnalyses.id, run.parentId)).limit(1);
-    if (parent?.status === "done" && parent.sourceHash === copy.fingerprint) {
-      // Assigned again, words unchanged: the plan in place stays, this run never was.
-      const [dropped] = await getDb().delete(aiAnalyses).where(and(eq(aiAnalyses.id, run.id), eq(aiAnalyses.generation, run.generation), eq(aiAnalyses.status, "running"))).returning();
-      if (dropped) {
-        const [kept] = await getDb().update(aiAnalyses).set({ sourceUpdatedAt: asDate(row.remoteUpdatedAt) }).where(eq(aiAnalyses.id, parent.id)).returning();
-        await tellViewers(kept ?? parent);
-      }
-      return;
-    }
-  }
+  if (await droppedUnchanged(run, row.remoteUpdatedAt, copy.fingerprint)) return;
   const [scope] = run.scopeId === null ? [] : await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, run.scopeId)).limit(1);
   // A chat turn reads its thread now; gone, or the AI out of it, the turn has nothing to answer.
   let chat: ChatTurnInput | undefined;
@@ -175,14 +127,14 @@ export async function runClaimed(run: AiAnalysis, o: { now: Clock; signal?: Abor
     if (!input) return void (await finish(run, "cancelled", "chatGone", { ...gen, now: o.now() }));
     chat = input;
   }
-  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: localeOf(run), chat, now: o.now, signal: o.signal, retryOrFail });
+  if (!provider) return runOnRunner({ run, user, copy, row, scope, locale: runLocaleOf(run), chat, now: o.now, signal: o.signal, retryOrFail });
   const messages = planningMessages({
     issue: copy.markdown,
     deny: parseStringList(run.denyGlobs),
     addendum: scope?.addendum ?? "",
     linkedProjects: scope ? parseStringList(scope.linkedProjects) : [],
     roots: [],
-    locale: localeOf(run),
+    locale: runLocaleOf(run),
     chat,
   });
   const timeout = AbortSignal.timeout(RUN_TIMEOUT_MS);
@@ -263,7 +215,7 @@ export async function requeueInterrupted(now = Date.now(), o: { held?: ReadonlyM
   return stuck.length;
 }
 
-type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock; held: Map<number, number> };
+type Worker = { stop: AbortController; busy: Promise<void> | null; again: boolean; timer: ReturnType<typeof setTimeout> | null; now: Clock; held: Map<number, number>; unwatch: () => void };
 let worker: Worker | null = null;
 
 /**
@@ -295,15 +247,19 @@ async function wakeForRetries(w: Worker): Promise<void> {
 }
 
 async function loop(w: Worker): Promise<void> {
-  do {
-    w.again = false;
-    // Paused while the server is in maintenance or AI is switched off: the runs wait.
-    if (inMaintenance() || !(await aiEnabled())) return;
-    // Claims run out under a worker that died: waiting again before anything is claimed.
-    await requeueInterrupted(w.now());
-    await drainPlanning({ now: w.now, signal: w.stop.signal, held: w.held });
-  } while (w.again && !w.stop.signal.aborted);
-  await wakeForRetries(w);
+  // A kick while the retry timer is armed (again set after the drain) looks once more: never lost.
+  for (;;) {
+    do {
+      w.again = false;
+      // Paused while the server is in maintenance (its end kicks again) or AI is switched off: the runs wait.
+      if (inMaintenance() || !(await aiEnabled())) return;
+      // Claims run out under a worker that died: waiting again before anything is claimed.
+      await requeueInterrupted(w.now());
+      await drainPlanning({ now: w.now, signal: w.stop.signal, held: w.held });
+    } while (w.again && !w.stop.signal.aborted);
+    await wakeForRetries(w);
+    if (!w.again || w.stop.signal.aborted) return;
+  }
 }
 
 const KICK = "ikl_ai_kick";
@@ -336,7 +292,7 @@ function kickHere(): void {
 /** Starts the worker (the boot): runs left running are taken back, then whatever waits runs. */
 export async function startPlanningWorker(o: { now?: Clock } = {}): Promise<void> {
   if (worker) return;
-  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map() };
+  worker = { stop: new AbortController(), busy: null, again: false, timer: null, now: o.now ?? Date.now, held: new Map(), unwatch: whenMaintenanceEnds(kickHere) };
   setWorkerHere(true);
   // Alone (role "all"), every run left running was this process's before it restarted: all taken
   // back at once, as always. In a cluster only those whose claim ran out (another worker may hold the rest).
@@ -350,6 +306,7 @@ export async function stopPlanningWorker(waitMs = 5_000): Promise<void> {
   if (!w) return;
   worker = null;
   setWorkerHere(false);
+  w.unwatch();
   w.stop.abort();
   if (w.timer) clearTimeout(w.timer);
   if (w.busy) {

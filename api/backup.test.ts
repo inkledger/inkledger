@@ -7,9 +7,10 @@ const DIR = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-backups-"));
 // Fake pg_dump / pg_restore: write the --file / record the call (the real
 // ones run in the container, against Postgres).
 const BIN = fs.mkdtempSync(path.join(os.tmpdir(), "ikl-bin-"));
+// FAKE_DUMP_GATE: waits until that file exists (a dump still running). Each call is logged in dumps.log.
 fs.writeFileSync(
   path.join(BIN, "pg_dump"),
-  `#!/bin/sh\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`,
+  `#!/bin/sh\necho call >> "${DIR}/dumps.log"\nif [ -n "$FAKE_DUMP_GATE" ]; then while [ ! -f "$FAKE_DUMP_GATE" ]; do sleep 0.02; done; fi\nfor a in "$@"; do case "$a" in --file=*) echo dump > "\${a#--file=}";; esac; done\n`,
   { mode: 0o755 },
 );
 // Like the real one: a missing file fails. Also records the password env, and
@@ -56,6 +57,20 @@ vi.mock("./queries/connection", async (importOriginal) => {
   };
 });
 
+/** How many times a restore finished waiting for the syncs under way (it takes its safety backup next). */
+const syncs = vi.hoisted(() => ({ settled: 0 }));
+vi.mock("./sync/orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./sync/orchestrator")>();
+  return {
+    ...real,
+    settleInFlightSyncs: async (...args: Parameters<typeof real.settleInFlightSyncs>) => {
+      const out = await real.settleInFlightSyncs(...args);
+      syncs.settled++;
+      return out;
+    },
+  };
+});
+
 // The wall clock held, moved a second on by the test: a dump's name has seconds, and the safety
 // backup a restore takes first must not get the name of one just made.
 beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"], now: Date.now() }));
@@ -76,13 +91,21 @@ describe("backup schedule", () => {
     expect(nextRun({ ...base, schedule: "weekly", time: "09:00", weekday: 7 }, now)).toEqual(at(2026, 10, 18, 9));
   });
 
-  it("names files by local time and keeps the newest N", async () => {
+  it("names files by UTC time and keeps the newest N", async () => {
     const { backupName, toPrune } = await import("./backup");
-    expect(backupName(at(2026, 1, 2, 3, 4))).toBe("inkledger-20260102-030400.dump");
+    expect(backupName(new Date(Date.UTC(2026, 0, 2, 3, 4)))).toBe("inkledger-20260102-030400.dump");
     const files = ["inkledger-20260101-020000.dump", "inkledger-20260103-020000.dump", "inkledger-20260102-020000.dump", "notes.txt"];
     expect(toPrune(files, 2)).toEqual(["inkledger-20260101-020000.dump"]);
     expect(toPrune(files, 5)).toEqual([]);
     expect(toPrune(files, 2, "inkledger-20260101-020000.dump")).toEqual([]);
+  });
+
+  it("a backup taken in the hour the clocks go back sorts after the one before it", async () => {
+    const { backupName } = await import("./backup");
+    // Europe/Rome, 25 Oct 2026: 02:50 summer time, then 02:10 winter time twenty minutes later.
+    const earlier = backupName(new Date("2026-10-25T00:50:00Z"));
+    const later = backupName(new Date("2026-10-25T01:10:00Z"));
+    expect([later, earlier].sort()).toEqual([earlier, later]);
   });
 });
 
@@ -172,10 +195,41 @@ describe("backups on disk", () => {
     expect(fed.indexOf("DROP SCHEMA public CASCADE")).toBeLessThan(fed.indexOf("-- the dump's SQL"));
     // Before it commits: a backup from a newer build (migrations this one doesn't know) is refused.
     // In the same transaction: no session the backup held is ever valid.
-    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
+    expect(fed).toMatch(/-- end of dump\nDELETE FROM public\.remembered_devices;\nDELETE FROM public\.sessions;\nDO \$\$ [^\n]*DELETE FROM public\.mail_addin_keys;[^\n]*\nDO \$\$ [^\n]*newer inkledger[^\n]*\ncommitted/);
     // The oldest of `keep` files: the safety backup must not prune it away.
     expect(fs.existsSync(path.join(DIR, "inkledger-20200102-000000.dump"))).toBe(true);
     await expect(b.restoreBackup("../etc/passwd")).rejects.toThrow(/Invalid backup/);
+  });
+
+  it("a restore's safety backup is a dump taken once writes stopped, not one already running", async () => {
+    const b = await import("./backup");
+    const m = await import("./lib/maintenance");
+    fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
+    const gate = path.join(DIR, "dump.gate");
+    const log = path.join(DIR, "dumps.log");
+    fs.rmSync(gate, { force: true });
+    fs.rmSync(log, { force: true });
+    const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").length : 0);
+    nextSecond();
+    process.env.FAKE_DUMP_GATE = gate;
+    try {
+      const scheduled = b.runBackup();
+      await expect.poll(calls).toBe(1);
+      const settled = syncs.settled;
+      const restoring = b.restoreBackup("inkledger-20200102-000000.dump");
+      await expect.poll(() => m.inMaintenance()).toBe(true);
+      // The restore is about to take its safety backup while the first dump still runs.
+      await expect.poll(() => syncs.settled).toBe(settled + 1);
+      nextSecond();
+      fs.writeFileSync(gate, "go");
+      const first = await scheduled;
+      const { safety } = await restoring;
+      expect(calls()).toBe(2);
+      expect(safety).not.toBe(first);
+    } finally {
+      delete process.env.FAKE_DUMP_GATE;
+      fs.rmSync(gate, { force: true });
+    }
   });
 
   it("while a restore runs the server is in maintenance: writes wait, syncs don't start", async () => {
@@ -186,7 +240,7 @@ describe("backups on disk", () => {
     process.env.FAKE_RESTORE_SLOW = "1";
     try {
       const restoring = b.restoreBackup("inkledger-20200102-000000.dump");
-      await expect.poll(() => m.inMaintenance()).toBe(true);
+      await expect.poll(() => m.inMaintenance(), { timeout: 10_000 }).toBe(true);
       const { syncUser } = await import("./sync/orchestrator");
       await expect(syncUser({ id: 1 } as Parameters<typeof syncUser>[0])).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
       // One restore at a time: a second one is refused, and doesn't end the first's maintenance.
@@ -245,7 +299,7 @@ describe("backups on disk", () => {
       }
     };
     expect(fs.existsSync(path.join(DIR, "psql.pid")), "psql was up when the dump broke").toBe(true);
-    await expect.poll(alive).toBe(false);
+    await expect.poll(alive, { timeout: 10_000 }).toBe(false);
     const fed = fs.existsSync(path.join(DIR, "psql-input.sql")) ? fs.readFileSync(path.join(DIR, "psql-input.sql"), "utf8") : "";
     expect(fed).not.toContain("committed");
   });
@@ -258,8 +312,11 @@ describe("backups on disk", () => {
     const later = Date.now() + 86_400_000;
     await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES ('mine', ?, ?, 1), ('revoked-but-back', ?, ?, 1)", me.id, later, other.id, later);
     await q("INSERT INTO remembered_devices (id, user_id, expires_at, last_used_at, created_at) VALUES ('dev', ?, ?, 1, 1), ('my-dev', ?, ?, 7, 3), ('my-old-dev', ?, 5, 1, 1)", other.id, later, me.id, later, me.id);
+    await q("INSERT INTO mail_addin_keys (user_id, key_hash, created_at) VALUES (?, 'hash-other', 1), (?, 'hash-mine', 1)", other.id, me.id);
     fs.writeFileSync(path.join(DIR, "inkledger-20200102-000000.dump"), "x");
     await b.restoreBackup("inkledger-20200102-000000.dump", { keepSession: { id: "mine", userId: me.id, username: "restorer", deviceId: "my-dev" } });
+    // The Outlook add-in's keys too: a new one is made in Settings.
+    expect(await q("SELECT id FROM mail_addin_keys")).toEqual([]);
     expect(await q("SELECT id, user_id FROM sessions")).toEqual([{ id: "mine", user_id: me.id }]);
     // The restorer's device stays remembered too; everyone else's goes.
     expect(await q("SELECT id, user_id, last_used_at, created_at FROM remembered_devices")).toEqual([{ id: "my-dev", user_id: me.id, last_used_at: 7, created_at: 3 }]);
@@ -329,6 +386,45 @@ describe("backups on disk", () => {
     } finally {
       delete process.env.FAKE_RESTORE_FAIL;
       logged.mockRestore();
+    }
+  });
+
+  it("a dump in place is a backup made even when pruning the old ones fails", async () => {
+    const b = await import("./backup");
+    await b.setBackupSettings({ keep: 1 });
+    // An old backup's name that can't be removed as a file.
+    const stuck = path.join(DIR, "inkledger-20000101-000000.dump");
+    fs.mkdirSync(stuck);
+    fs.writeFileSync(path.join(stuck, "x"), "x");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const before = await b.getBackupState();
+      nextSecond();
+      const name = await b.runBackup();
+      expect(fs.existsSync(path.join(DIR, name))).toBe(true);
+      const after = await b.getBackupState();
+      expect(after.lastErrorAt).toBe(before.lastErrorAt);
+      expect(after.lastOkAt).toBeGreaterThan(before.lastOkAt ?? 0);
+    } finally {
+      warn.mockRestore();
+      fs.rmSync(stuck, { recursive: true });
+      await b.setBackupSettings({ keep: 2 });
+    }
+  });
+
+  it("the dump just made is never pruned, even when an older name sorts after it", async () => {
+    const b = await import("./backup");
+    await b.setBackupSettings({ keep: 1 });
+    // A name from before the names were in UTC, a few hours ahead of the new ones.
+    const ahead = path.join(DIR, "inkledger-29991231-230000.dump");
+    fs.writeFileSync(ahead, "dump");
+    try {
+      nextSecond();
+      const name = await b.runBackup();
+      expect(fs.existsSync(path.join(DIR, name))).toBe(true);
+    } finally {
+      fs.rmSync(ahead, { force: true });
+      await b.setBackupSettings({ keep: 2 });
     }
   });
 

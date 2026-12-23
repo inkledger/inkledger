@@ -11,6 +11,7 @@ import { providerName } from "@contracts/providerNames";
 import { t } from "@contracts/i18n";
 import { createRouter, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
+import { listedContainers } from "../queries/containers";
 import { newFollowedCount } from "../queries/follows";
 import { ownConnection } from "../providers/connections";
 import { boundTracker } from "../sync/engine";
@@ -38,22 +39,14 @@ type Followable = { remoteId: string; key: string; name: string };
 
 /**
  * What a connection's user can follow: whether its tracker has a container feed, and its containers as the
- * tracker lists them now; a tracker that can't list them, or doesn't answer, gives those the catalogue knows
+ * tracker lists them (at most ten minutes ago; `fresh`: now); a tracker that can't list them, or doesn't answer, gives those the catalogue knows
  * by their real id. Read only.
  */
-async function followable(conn: Connection): Promise<{ available: boolean; containers: Followable[] }> {
+async function followable(conn: Connection, o: { fresh?: boolean } = {}): Promise<{ available: boolean; containers: Followable[] }> {
   const b = boundTracker(conn);
   const available = !!b?.capabilities.containerFeed;
-  let listed: Followable[] | null = null;
-  if (b?.containers) {
-    try {
-      listed = (await b.containers(callMeta("follows"))).map((c) => ({ remoteId: c.remoteId, key: c.key, name: c.name }));
-    } catch (e) {
-      console.warn(`[follows] containers of connection ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-  const list =
-    listed ??
+  const list: Followable[] =
+    (await listedContainers(conn.id, b, "follows", o))?.map((c) => ({ remoteId: c.remoteId, key: c.key, name: c.name })) ??
     (await getDb()
       .select({ remoteId: containers.remoteId, key: containers.key, name: containers.name })
       .from(containers)
@@ -144,7 +137,9 @@ export const followsRouter = createRouter({
       const current = await db.select().from(followedProjects).where(and(eq(followedProjects.userId, ctx.user.id), eq(followedProjects.connectionId, conn.id)));
       const adding = wanted.filter((r) => !current.some((c) => c.containerRemoteId === r));
       if (adding.length > 0) {
-        const { available, containers: list } = await followable(conn);
+        const known = await followable(conn);
+        // One not among those kept may have been made since: the tracker is asked again.
+        const { available, containers: list } = adding.every((r) => known.containers.some((c) => c.remoteId === r)) ? known : await followable(conn, { fresh: true });
         if (!available) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.follows.notAvailable", { provider: providerName(conn.type) }) });
         const rows = adding.map((remoteId) => {
           const c = list.find((x) => x.remoteId === remoteId);

@@ -25,11 +25,11 @@ function counted() {
 }
 
 /** A worker whose looks at the lease can be waited on, one after the other. */
-async function worker(holder: string, jobs: () => () => Promise<void>, now: () => number = Date.now) {
+async function worker(holder: string, jobs: () => () => Promise<void>, now: () => number = Date.now, take?: (name: string, holder: string) => Promise<boolean>) {
   const { startBackground } = await import("./roles");
   const looks: boolean[] = [];
   let waiting: ((held: boolean) => void) | null = null;
-  const stop = startBackground({ role: "worker", holder, jobs, now, onLook: (held) => (waiting ? (waiting(held), (waiting = null)) : looks.push(held)) });
+  const stop = startBackground({ role: "worker", holder, jobs, now, ...(take ? { take } : {}), onLook: (held) => (waiting ? (waiting(held), (waiting = null)) : looks.push(held)) });
   const look = () => (looks.length > 0 ? Promise.resolve(looks.shift()!) : new Promise<boolean>((resolve) => (waiting = resolve)));
   return { stop, look };
 }
@@ -112,7 +112,7 @@ describe("background jobs by role", () => {
       expect(await w.look()).toBe(true);
       expect(a.c.live).toBe(1);
       // Past it: stopped here, before another worker may take the lease (at LEASE_MS).
-      t += LEASE_MS - 2 * BEAT_MS + 1;
+      t += LEASE_MS - 2 * BEAT_MS;
       vi.advanceTimersByTime(BEAT_MS);
       expect(await w.look()).toBe(false);
       expect(a.c).toEqual({ starts: 1, stops: 1, live: 0 });
@@ -120,6 +120,52 @@ describe("background jobs by role", () => {
     } finally {
       warn.mockRestore();
       await resetDbForTests();
+    }
+  });
+});
+
+describe("a lease call that never answers", () => {
+  it("counts as unrenewed: the jobs stop before the lease runs out", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
+    const { BEAT_MS } = await import("./roles");
+    let t = 1_000;
+    let answers = true;
+    const take = () => (answers ? Promise.resolve(true) : new Promise<boolean>(() => undefined));
+    const a = counted();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const w = await worker("hung", a.jobs, () => t, take);
+      expect(await w.look()).toBe(true);
+      answers = false;
+      t += BEAT_MS;
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      t += BEAT_MS;
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      expect(await w.look()).toBe(false);
+      expect(a.c).toEqual({ starts: 1, stops: 1, live: 0 });
+      const stopping = w.stop();
+      await vi.advanceTimersByTimeAsync(BEAT_MS);
+      await stopping;
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("the licence renewal at start", () => {
+  it("a failed read of when it last ran is said, never left unhandled", async () => {
+    const settings = await import("./lib/serverSettings");
+    const { renewWhenDue } = await import("./roles");
+    const read = vi.spyOn(settings, "getServerSetting").mockRejectedValueOnce(new Error("connection reset"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const renew = vi.fn();
+    try {
+      await expect(renewWhenDue(renew)).resolves.toBeUndefined();
+      expect(renew).not.toHaveBeenCalled();
+      expect(warn.mock.calls.flat().join(" ")).toContain("connection reset");
+    } finally {
+      read.mockRestore();
+      warn.mockRestore();
     }
   });
 });

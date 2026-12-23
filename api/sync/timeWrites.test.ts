@@ -8,6 +8,8 @@ type TestTracker = {
   /** Its name doesn't resolve from the server: no request ever leaves. */
   unresolved?: boolean;
   unresolvedOnly?: string;
+  /** Its entries say a day, not a time (Asana, OpenProject...). */
+  dateOnly?: boolean;
   /** Runs once while its feed is read (something the user does meanwhile). */
   whileReading?: () => Promise<void>;
   /** When each entry was made there, by id (the tracker's creation time). */
@@ -19,7 +21,14 @@ const tracker: TestTracker = vi.hoisted(() => ({ adapter: null, offline: false, 
 
 vi.mock("../providers/registry", async (importOriginal) => {
   const real = await importOriginal<typeof import("../providers/registry")>();
-  return { ...real, trackerAdapter: (type: Parameters<typeof real.trackerAdapter>[0]) => (type === "gitlab" ? (tracker.recreating ? tracker.recreator : tracker.adapter) : real.trackerAdapter(type)) };
+  /** The tracker as one that keeps days would be bound. */
+  const byDay = (adapter: unknown) => {
+    const a = adapter as { capabilities: { time: { entries: object } } };
+    const capabilities = { ...a.capabilities, time: { ...a.capabilities.time, entries: { ...a.capabilities.time.entries, shape: "date" } } };
+    return Object.assign(Object.create(Object.getPrototypeOf(a) as object) as object, a, { capabilities });
+  };
+  const fake = () => (tracker.dateOnly ? byDay(tracker.adapter) : tracker.recreating ? tracker.recreator : tracker.adapter);
+  return { ...real, trackerAdapter: (type: Parameters<typeof real.trackerAdapter>[0]) => (type === "gitlab" ? fake() : real.trackerAdapter(type)) };
 });
 
 describe("time on a tracker that keeps entries, through the contract (write-through, queue, replay)", () => {
@@ -51,7 +60,11 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
             const id = (out as { remoteId: string }).remoteId;
             if (!tracker.made.has(id)) tracker.made.set(id, Date.now());
           }
-          const dated = (w: { remoteId: string }) => (tracker.made.has(w.remoteId) ? { ...w, createdAt: tracker.made.get(w.remoteId) } : w);
+          const dated = (w: { remoteId: string; span?: { kind: string; start?: number; seconds: number } }) => ({
+            ...w,
+            ...(tracker.made.has(w.remoteId) ? { createdAt: tracker.made.get(w.remoteId) } : {}),
+            ...(tracker.dateOnly && w.span?.kind === "session" ? { span: { kind: "date", date: new Date(w.span.start ?? 0).toISOString().slice(0, 10), seconds: w.span.seconds } } : {}),
+          });
           if (name === "list") return (out as { remoteId: string }[]).map(dated);
           if (name === "changed" && tracker.whileReading) {
             const meanwhile = tracker.whileReading;
@@ -1199,6 +1212,44 @@ describe("time on a tracker that keeps entries, through the contract (write-thro
     expect(mine).toMatchObject({ timeSpentSeconds: 1200, comment: "mine" });
     expect(await sinkOf(made.id)).toMatchObject({ state: "synced" });
     await caller.worklogs.delete({ id: made.id });
+  });
+
+  it("a queued worklog named by an issue it isn't on: not found, nothing answered as saved", async () => {
+    tracker.offline = true;
+    const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 600, started: "2026-08-05T09:00:00+02:00", comment: "queued" });
+    tracker.offline = false;
+    await expect(caller.worklogs.update({ issueKey: "FAKE-2", connectionId: connId, remoteId: made.remoteId, seconds: 900, started: "2026-08-05T09:00:00+02:00", comment: "other" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await q("SELECT time_spent_seconds AS s, comment FROM worklogs WHERE id = ?", made.id)).toEqual([{ s: 600, comment: "queued" }]);
+    await caller.worklogs.delete({ id: made.id });
+  });
+
+  it("an entry only the tracker has, kept there by day: in a closed week it stays, as one with its time does", async () => {
+    const { boundTracker } = await import("./engine");
+    const { getDb } = await import("../queries/connection");
+    const { connections } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const { instant } = await import("@contracts/values");
+    const [conn] = await getDb().select().from(connections).where(eq(connections.id, connId));
+    const meta = { signal: new AbortController().signal, correlationId: "t" };
+    const ref = { remoteId: "r-1", key: "FAKE-1" };
+    const there = await boundTracker(conn)!.worklogs!.create!(meta, ref, { time: { kind: "session", start: instant(Date.parse("2026-07-15T09:00:00+02:00")), seconds: 1800 }, comment: "by day" }, { idempotencyKey: "by-day" });
+    await caller.weeks.close({ week: "2026-07-15" });
+    tracker.dateOnly = true;
+    try {
+      await expect(caller.worklogs.delete({ issueKey: "FAKE-1", connectionId: connId, remoteId: there.remoteId })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    } finally {
+      tracker.dateOnly = undefined;
+    }
+    expect((await boundTracker(conn)!.worklogs!.list(meta, ref)).some((w) => w.remoteId === there.remoteId)).toBe(true);
+  });
+
+  it("a queued worklog discarded is in the trash as deleted by its user, not as gone from the tracker", async () => {
+    tracker.offline = true;
+    const made = await caller.worklogs.create({ issueKey: "FAKE-1", seconds: 600, started: "2026-08-06T09:00:00+02:00", comment: "given up" });
+    tracker.offline = false;
+    const [queued] = await q<{ id: number }>("SELECT id FROM outbox WHERE worklog_id = ?", made.id);
+    await caller.outbox.discard({ id: queued.id });
+    expect((await caller.worklogs.trash()).filter((w) => w.comment === "given up").map((w) => w.reason)).toEqual(["user"]);
   });
 });
 

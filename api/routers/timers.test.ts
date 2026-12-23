@@ -113,6 +113,29 @@ describe("timers: note and trim", () => {
     expect(r.stoppedAt && r.stoppedAt.getTime() % 60_000).toBe(0);
     await caller.timers.discard({ issueKey: "SW-3" });
   });
+
+  it("a timer started again after a discard, a log or a passing switch is above every view of the one gone", async () => {
+    const epochOf = async (key: string) => (await caller.timers.list()).find((t) => t.issueKey === key)?.epoch ?? 0;
+    for (const t of await caller.timers.list()) await caller.timers.discard({ issueKey: t.issueKey, force: true });
+    await caller.timers.start({ issueKey: "PRJ-9" });
+    const gone = await caller.timers.discard({ issueKey: "PRJ-9" });
+    await caller.timers.start({ issueKey: "PRJ-9" });
+    const again = await epochOf("PRJ-9");
+    expect(again).toBeGreaterThan(gone.epoch);
+    // Logged: the paused timer goes with its worklog.
+    await setAccumulated("PRJ-9", 600, "running");
+    await caller.timers.stop({ issueKey: "PRJ-9" });
+    const stopped = await epochOf("PRJ-9");
+    const { claimTimerSeconds, purgeTimerOps } = await import("./timers");
+    const [{ user_id: userId }] = await (await import("../queries/connection")).q<{ user_id: number }>("SELECT user_id FROM timers WHERE issue_key = 'PRJ-9'");
+    await claimTimerSeconds(userId, "PRJ-9", 600);
+    expect(await caller.timers.list()).toEqual([]);
+    // The day's clean-up of answered actions keeps it.
+    await purgeTimerOps(Date.now() + 2 * 86_400_000);
+    await caller.timers.start({ issueKey: "PRJ-9" });
+    expect(await epochOf("PRJ-9")).toBeGreaterThan(stopped);
+    await caller.timers.discard({ issueKey: "PRJ-9" });
+  });
 });
 
 describe("timers across devices: one owner, take-over on purpose, never counted twice", () => {

@@ -1,6 +1,7 @@
 import type { ProductDefault, ProductMigration } from "./model";
 import type { CatalogDiff, CatalogManifest, ControlInteraction, ScopeDefaults, SurfaceDefinition } from "./catalogTypes";
 import { compareWorkspaceVersions, isWorkspaceVersion } from "./versions";
+import { sortByStableId } from "./canonical";
 
 function duplicates(values: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -12,26 +13,15 @@ function duplicates(values: readonly string[]): string[] {
   return [...duplicates];
 }
 
-function sortedIds<T>(items: readonly T[], idOf: (item: T) => string): T[] {
-  const ids = items.map(idOf);
-  const duplicate = duplicates(ids)[0];
-  if (duplicate) throw new Error(`workspace catalog: duplicate id ${duplicate}`);
-  return items.map((item, index) => ({ item, index })).sort((a, b) => {
-    const left = idOf(a.item);
-    const right = idOf(b.item);
-    return left < right ? -1 : left > right ? 1 : a.index - b.index;
-  }).map(({ item }) => item);
-}
-
 export function assertCatalogManifest(manifest: CatalogManifest): void {
   if (manifest.schemaVersion !== 1) throw new Error("workspace catalog: unsupported schema");
   if (!isWorkspaceVersion(manifest.catalogVersion)) throw new Error("workspace catalog: invalid catalog version");
-  sortedIds(manifest.surfaces, surface => surface.id);
-  sortedIds(manifest.areas, area => area.id);
-  sortedIds(manifest.anchors, anchor => anchor.id);
-  sortedIds(manifest.controls, control => control.id);
-  sortedIds(manifest.rendererBindings, binding => binding.anchorId);
-  sortedIds(manifest.tombstones, tombstone => tombstone.anchorId);
+  sortByStableId(manifest.surfaces, surface => surface.id);
+  sortByStableId(manifest.areas, area => area.id);
+  sortByStableId(manifest.anchors, anchor => anchor.id);
+  sortByStableId(manifest.controls, control => control.id);
+  sortByStableId(manifest.rendererBindings, binding => binding.anchorId);
+  sortByStableId(manifest.tombstones, tombstone => tombstone.anchorId);
 
   const surfaces = new Set(manifest.surfaces.map(surface => surface.id));
   const anchors = new Map(manifest.anchors.map(anchor => [anchor.id, anchor] as const));
@@ -95,15 +85,15 @@ export function buildCatalogManifest(input: CatalogManifest): CatalogManifest {
 export function orderCatalogManifest(input: CatalogManifest): CatalogManifest {
   return {
     ...input,
-    surfaces: sortedIds(input.surfaces, surface => surface.id),
-    areas: sortedIds(input.areas, area => area.id).map(area => ({ ...area, allowedAnchorIds: sortedIds(area.allowedAnchorIds, id => id) })),
-    anchors: sortedIds(input.anchors, anchor => anchor.id),
-    controls: sortedIds(input.controls, control => control.id).map(control => ({
+    surfaces: sortByStableId(input.surfaces, surface => surface.id),
+    areas: sortByStableId(input.areas, area => area.id).map(area => ({ ...area, allowedAnchorIds: sortByStableId(area.allowedAnchorIds, id => id) })),
+    anchors: sortByStableId(input.anchors, anchor => anchor.id),
+    controls: sortByStableId(input.controls, control => control.id).map(control => ({
       ...control,
-      interactions: sortedIds(control.interactions, interaction => interaction.eventId),
+      interactions: sortByStableId(control.interactions, interaction => interaction.eventId),
     })),
-    rendererBindings: sortedIds(input.rendererBindings, binding => binding.anchorId),
-    tombstones: sortedIds(input.tombstones, tombstone => tombstone.anchorId),
+    rendererBindings: sortByStableId(input.rendererBindings, binding => binding.anchorId),
+    tombstones: sortByStableId(input.tombstones, tombstone => tombstone.anchorId),
   };
 }
 

@@ -16,7 +16,7 @@ import { policyOf } from "./policy";
 import { claudeProviderFor } from "./providers/claude";
 import { ollamaProviderFor, ollamaRefusal } from "./providers/ollama";
 import { simulatorProvider } from "./providers/simulator";
-import { featureGranted, resolveAi, type AiPerson, type AiState, type Resolution } from "./resolve";
+import { featureGranted, resolveAi, servedLocally, type AiPerson, type AiState, type Resolution } from "./resolve";
 import { AiOffCause } from "./off";
 import { aiEnabled, effectiveClaude, effectiveOllama, storedProviders, type OllamaConfig } from "./settings";
 import { AiError, type AiProvider, type AiUsage } from "./types";
@@ -30,12 +30,13 @@ export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { 
 export type LoadedAi = { state: AiState; ollama: OllamaConfig; claude: ClaudeSettings };
 
 /** The server's state now. A runner set up (AI_RUNNER_URL and its token) lets issue planning be paid with a key; one that is down only delays those runs. */
-export async function loadAiState(): Promise<LoadedAi> {
+export async function loadAiState(o: { localModel?: boolean } = {}): Promise<LoadedAi> {
   const [enabled, stored] = await Promise.all([aiEnabled(), storedProviders()]);
   const ollama = effectiveOllama(stored);
   const claude = effectiveClaude(stored);
   const simulator = env.ollamaSimulator !== null;
-  const refusal = simulator ? null : await ollamaRefusal({ url: ollama.url, allowPublic: ollama.allowPublic, simulator: env.ollamaSimulator });
+  // The local model's address is looked up only when it may serve what is asked (`localModel: false`: it never does).
+  const refusal = simulator || o.localModel === false ? null : await ollamaRefusal({ url: ollama.url, allowPublic: ollama.allowPublic, simulator: env.ollamaSimulator });
   return { state: { enabled, ollama: { enabled: ollama.enabled, refusal }, claude: { enabled: claude.enabled }, runner: currentRunner() !== null, simulator }, ollama, claude };
 }
 
@@ -128,10 +129,10 @@ async function chosen(feature: AiFeature, person: AiPerson, loaded: LoadedAi, us
 }
 
 /** How `feature` would run for this person now (pay mode and who serves it), or why not: issue planning asks this. */
-export async function resolutionFor(who: User | Account | number, feature: AiFeature): Promise<Resolution> {
+export async function resolutionFor(who: User | Account | number, feature: AiFeature, loadedAi?: LoadedAi): Promise<Resolution> {
   const user = await accountOf(who);
   if (!user) return { ok: false, refusal: "forbidden" };
-  const [person, loaded] = await Promise.all([personOf(user), loadAiState()]);
+  const [person, loaded] = await Promise.all([personOf(user), loadedAi ?? loadAiState({ localModel: servedLocally(feature) })]);
   return resolveAi(feature, person, loaded.state);
 }
 

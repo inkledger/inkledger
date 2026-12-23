@@ -36,6 +36,8 @@ async function openGapNow(utils: Utils): Promise<TimeSpan | null> {
   // A paused timer's time is tracked, not a hole (as on the Dashboard), on whole minutes as its log will be.
   const paused: TimeSpan[] = timers.flatMap(tm => {
     if (!tm.pausedAt || tm.elapsedSeconds <= 0) return [];
+    // With holes cut in it, its pieces: a hole is time to log.
+    if (tm.pieces) return tm.pieces.map(p => ({ start: new Date(p.start), seconds: p.seconds }));
     const span = minuteSpan(new Date(tm.pausedAt), tm.elapsedSeconds);
     return span.seconds > 0 ? [{ start: span.start, seconds: span.seconds }] : [];
   });

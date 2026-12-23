@@ -96,6 +96,61 @@ describe("SCIM users", () => {
   });
 });
 
+describe("SCIM user updates", () => {
+  it("a changed externalId moves this provider's sign-in link with it; one linked elsewhere is refused", async () => {
+    const made = await sim.okta.create({ userName: "eve@example.com", externalId: "nick-eve" });
+    const id = String(made.body?.id);
+    const patch = (value: string) => sim.send("PATCH", `/Users/${id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+    expect((await patch("oid-eve")).status).toBe(200);
+    expect(await q("SELECT subject FROM user_identities WHERE user_id = ? AND provider_id = ?", Number(id), providerId)).toEqual([{ subject: "oid-eve" }]);
+    await sim.okta.create({ userName: "fay@example.com", externalId: "oid-fay" });
+    const clash = await patch("oid-fay");
+    expect(clash.status).toBe(409);
+    expect(await q("SELECT external_id FROM users WHERE id = ?", Number(id))).toEqual([{ external_id: "oid-eve" }]);
+  });
+
+  it("an account signed in under another subject keeps its link when an externalId comes, equal to it or not", async () => {
+    const patch = (id: string, value: string) => sim.send("PATCH", `/Users/${id}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+    for (const [name, subject] of [["hal", "sub-hal"], ["ivy", "oid-ivy"]] as const) {
+      const made = await sim.okta.create({ userName: `${name}@example.com` });
+      const id = String(made.body?.id);
+      // Its first sign-in took the pending link over.
+      await q("UPDATE user_identities SET subject = ? WHERE user_id = ? AND provider_id = ?", subject, Number(id), providerId);
+      expect((await patch(id, `oid-${name}`)).status).toBe(200);
+      expect(await q("SELECT subject FROM user_identities WHERE user_id = ? AND provider_id = ?", Number(id), providerId)).toEqual([{ subject }]);
+      expect(await q("SELECT external_id FROM users WHERE id = ?", Number(id))).toEqual([{ external_id: `oid-${name}` }]);
+    }
+  });
+
+  it("a full update that also turns off the last owner changes nothing", async () => {
+    const made = await sim.okta.create({ userName: "solo@example.com" });
+    const id = Number(made.body?.id);
+    await q("UPDATE users SET disabled_at = 1 WHERE role = 'admin' AND id <> ?", id);
+    await q("UPDATE users SET role = 'admin', disabled_at = NULL WHERE id = ?", id);
+    const out = await sim.okta.replace(String(id), { userName: "renamed@example.com", displayName: "Renamed", active: false });
+    expect(out.status).toBe(400);
+    expect(await q("SELECT scim_user_name, display_name, disabled_at IS NULL AS on FROM users WHERE id = ?", id)).toEqual([{ scim_user_name: "solo@example.com", display_name: "solo@example.com", on: true }]);
+  });
+
+  it("a token of one provider reaches only the accounts that provider provisioned", async () => {
+    const made = await sim.okta.create({ userName: "gil@example.com", externalId: "oid-gil" });
+    const id = String(made.body?.id);
+    const [{ id: other }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, issuer, created_at) VALUES ('oidc', 'Pilot', 'https://pilot.example/v2.0', 1) RETURNING id");
+    const { sha256Hex } = await import("../lib/hash");
+    const OTHER = "ikl_scim_other-token-0123456789abcdef";
+    await q("INSERT INTO scim_tokens (provider_id, token_hash, label, created_at) VALUES (?, ?, 'Pilot', 1)", other, sha256Hex(OTHER));
+    const { scimSimulator } = await import("../sso/simulators/scim");
+    const pilot = scimSimulator(call, OTHER);
+    expect((await pilot.send("GET", `/Users/${id}`)).status).toBe(404);
+    expect((await pilot.okta.deactivate(id)).status).toBe(404);
+    expect((await pilot.remove(id)).status).toBe(404);
+    const listed = await pilot.send("GET", `/Users?filter=${encodeURIComponent('userName eq "gil@example.com"')}`);
+    expect(listed.body?.totalResults).toBe(0);
+    expect(await q("SELECT disabled_at IS NULL AS on FROM users WHERE id = ?", Number(id))).toEqual([{ on: true }]);
+    expect((await sim.send("GET", `/Users/${id}`)).status).toBe(200);
+  });
+});
+
 describe("SCIM groups", () => {
   it("a group becomes a team; members follow Entra's add and remove", async () => {
     const g = await sim.entra.createGroup("Platform", "grp-platform");

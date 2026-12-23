@@ -394,6 +394,11 @@ const ORDERED = /^( {0,3})(\d{1,9})([.)])(?:[ \t]+|$)/;
 
 const isBlank = (l: string): boolean => l.trim() === "";
 const indentOf = (l: string): number => l.length - l.trimStart().length;
+/** True when line l closes a fence opened by the run `opener` (same char, at least as long). */
+const closesFence = (l: string, opener: string): boolean => {
+  const t = l.trim();
+  return indentOf(l) < 4 && t.length >= opener.length && [...t].every((ch) => ch === opener[0]);
+};
 const isFence = (l: string): boolean => {
   const m = FENCE.exec(l);
   return !!m && !(m[2][0] === "`" && m[3].includes("`"));
@@ -465,8 +470,7 @@ function blocks(lines: string[], cx: Cx, depth = 0): Block[] {
       const body: string[] = [];
       i++;
       while (i < n) {
-        const t = lines[i].trim();
-        if (indentOf(lines[i]) < 4 && t.length >= fm[2].length && [...t].every((ch) => ch === fm[2][0])) {
+        if (closesFence(lines[i], fm[2])) {
           i++;
           break;
         }
@@ -608,11 +612,11 @@ function collectRefs(lines: string[]): { lines: string[]; refs: Map<string, stri
   const kept = lines.map((l) => {
     const fm = FENCE.exec(l);
     if (fence === null && fm && !(fm[2][0] === "`" && fm[3].includes("`"))) {
-      fence = fm[2][0];
+      fence = fm[2];
       return l;
     }
     if (fence !== null) {
-      if (fm && fm[2][0] === fence && fm[3].trim() === "") fence = null;
+      if (closesFence(l, fence)) fence = null;
       return l;
     }
     const d = REFDEF.exec(l);

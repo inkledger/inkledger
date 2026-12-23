@@ -3,6 +3,7 @@
 // (a report on activities or meetings). Shared: the page draws the days, the
 // server writes them for the model.
 import { escapeMd } from "./richtext";
+import { languageInEnglish } from "./i18n/core";
 import { addDays, dayKey, formatDurationLong, hhmm, parseDayKey } from "./time";
 
 export type DiaryMode = "summary" | "timeline";
@@ -97,7 +98,6 @@ export function diaryMarkdown(days: DiaryDay[], o: { noteChars?: number } = {}):
   return out.join("\n").trim();
 }
 
-const LANGUAGE: Record<string, string> = { en: "English", it: "Italian" };
 
 /** What the model is asked to write from the days (the same text for Ollama and for "Copy for model"). */
 export function diaryInstructions(mode: DiaryMode, locale: string, fromDay: string, toDay: string): string {
@@ -110,6 +110,6 @@ export function diaryInstructions(mode: DiaryMode, locale: string, fromDay: stri
     "You write documentation from a person's work diary: their notes, the time they logged per issue, their planned work and the mails they pinned.",
     task,
     "Use only facts present in the diary: never invent names, numbers, dates or outcomes. Keep issue keys (like APP-12) exactly as written.",
-    `Write in ${LANGUAGE[locale] ?? "English"}.`,
+    `Write in ${languageInEnglish(locale)}.`,
   ].join(" ");
 }

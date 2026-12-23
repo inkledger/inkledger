@@ -3,13 +3,13 @@
 // splits (contracts/timerSplit.ts). Written inside the timer lock's
 // transaction by the timer actions; a run is kept while it shares time with a
 // run not logged yet, then pruned.
-import { and, asc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { timerRuns, timerShares } from "@db/schema";
-import { timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
-import type { getDb } from "./connection";
+import { and, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { timerRuns, timers as timerRows, timerShares } from "@db/schema";
+import { cededOf, timerId, type SplitRun, type SplitShare } from "@contracts/timerSplit";
+import { intervalsOf, parseCuts, without, type Interval } from "@contracts/timerCuts";
+import type { getDb, Tx } from "./connection";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A timer by its issue: what its runs are kept by. */
 export type TimerRef = { userId: number; connectionId: number; issueKey: string };
@@ -68,18 +68,35 @@ export async function discardRuns(db: Db | Tx, t: TimerRef) {
 }
 
 /** What a log consumed, to put back when its worklog then fails. */
-export type Consumed = { restore: { id: number; endedAt: Date | null; loggedAt: Date | null }[]; added: number[]; shares: number[] };
+export type Consumed = {
+  restore: { id: number; startedAt: Date; endedAt: Date | null; loggedAt: Date | null }[];
+  added: number[];
+  shares: number[];
+  /** Runs left out of a log and dropped with its timer (`dropRuns`): put back as they were. */
+  dropped: (TimerRef & { startedAt: Date; endedAt: Date | null })[];
+};
 
 /**
  * A log takes the timer's runs up to `until` (the stop, or when the dialog of
  * a running timer opened): marked logged, a run crossing `until` cut there,
- * its rest still to be logged.
+ * its rest still to be logged. With `from` (a log of an interval the user
+ * picked), only from there: a run crossing it is cut there too, its part
+ * before still to be logged.
  */
-export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Date): Promise<Consumed> {
-  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, until)));
-  const consumed: Consumed = { restore: [], added: [], shares: [] };
+export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Date, from?: Date): Promise<Consumed> {
+  const after = from ? or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)) : undefined;
+  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, until), after));
+  const consumed: Consumed = { restore: [], added: [], shares: [], dropped: [] };
   for (const r of runs) {
-    consumed.restore.push({ id: r.id, endedAt: r.endedAt, loggedAt: r.loggedAt });
+    consumed.restore.push({ id: r.id, startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt });
+    if (from && r.startedAt.getTime() < from.getTime()) {
+      await db.update(timerRuns).set({ startedAt: from }).where(eq(timerRuns.id, r.id));
+      const [before] = await db
+        .insert(timerRuns)
+        .values({ ...t, startedAt: r.startedAt, endedAt: from })
+        .returning({ id: timerRuns.id });
+      consumed.added.push(before.id);
+    }
     if (r.endedAt && r.endedAt.getTime() <= until.getTime()) {
       await db.update(timerRuns).set({ loggedAt: now }).where(eq(timerRuns.id, r.id));
       continue;
@@ -94,11 +111,117 @@ export async function consumeRuns(db: Db | Tx, t: TimerRef, until: Date, now: Da
   return consumed;
 }
 
-/** Puts back what `consumeRuns` (and the shares written with it) changed. */
+/**
+ * A timer logged for part of its time and gone (its rest dropped): the runs
+ * left out go, as a discarded timer's do (the time beside them is then the
+ * others' own), noted in `c` to be put back if the log fails.
+ */
+export async function dropRuns(db: Db | Tx, t: TimerRef, c: Consumed) {
+  const left = await db.select().from(timerRuns).where(and(runsOf(t), unlogged));
+  for (const r of left) if (!c.added.includes(r.id)) c.dropped.push({ ...t, startedAt: r.startedAt, endedAt: r.endedAt });
+  // Pieces the log itself cut off are already undone by deleting them.
+  await discardRuns(db, t);
+  c.added = c.added.filter((id) => !left.some((r) => r.id === id));
+}
+
+/** When the timer ran, not logged yet (an open run up to `now`), its holes not taken out. */
+export async function ranOf(db: Db | Tx, t: TimerRef, now: Date): Promise<Interval[]> {
+  const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged)).orderBy(timerRuns.startedAt);
+  return runs.map((r) => ({ start: r.startedAt.getTime(), end: (r.endedAt ?? now).getTime() })).filter((r) => r.end > r.start);
+}
+
+/**
+ * The timer's holes settled by its log: their time out of its runs not
+ * logged yet for good, so what the log marks is only what it logs. What went,
+ * to give back with `uncedeRuns`.
+ */
+export async function punchRuns(db: Db | Tx, t: TimerRef, holes: readonly Interval[]): Promise<Interval[]> {
+  const gone: Interval[] = [];
+  for (const h of holes) {
+    const from = new Date(h.start);
+    const to = new Date(h.end);
+    const runs = await db.select().from(timerRuns).where(and(runsOf(t), unlogged, lt(timerRuns.startedAt, to), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from))));
+    for (const r of runs) {
+      const before = r.startedAt.getTime() < h.start;
+      const after = r.endedAt === null || r.endedAt.getTime() > h.end;
+      gone.push({ start: Math.max(r.startedAt.getTime(), h.start), end: r.endedAt ? Math.min(r.endedAt.getTime(), h.end) : h.end });
+      if (before) {
+        await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
+        if (after) await db.insert(timerRuns).values({ ...t, startedAt: to, endedAt: r.endedAt });
+      } else if (after) await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+      else await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+    }
+  }
+  return gone;
+}
+
+/** What the other timers gave up to an interval picked: seconds and the pieces of their runs, by timer. */
+export type Ceded = Record<string, { ref: TimerRef; seconds: number; pieces: { start: number; end: number }[] }>;
+
+/**
+ * An interval the user picked is its timer's whole: the other timers' runs
+ * not logged yet are cut out of `within` (its stretches beside them in the
+ * interval; they keep the rest). What each one gave up, to give back with
+ * `uncedeRuns` if the log fails.
+ */
+export async function cedeRuns(db: Db | Tx, t: TimerRef, within: { start: number; end: number }[]): Promise<Ceded> {
+  const others = sql`NOT (${timerRuns.connectionId} = ${t.connectionId} AND ${timerRuns.issueKey} = ${t.issueKey})`;
+  const overlapping = (from: Date, to: Date) =>
+    db.select().from(timerRuns).where(and(eq(timerRuns.userId, t.userId), unlogged, lt(timerRuns.startedAt, to), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, from)), others));
+  const ceded: Ceded = {};
+  for (const w of within) {
+    const from = new Date(w.start);
+    const to = new Date(w.end);
+    const runs = await overlapping(from, to);
+    const part = cededOf(
+      timerId(t.connectionId, t.issueKey),
+      runs.map((r) => ({ timer: timerId(r.connectionId, r.issueKey), start: r.startedAt.getTime(), end: (r.endedAt ?? to).getTime(), logged: false })),
+      [w],
+    );
+    for (const r of runs) {
+      const ref = { userId: r.userId, connectionId: r.connectionId, issueKey: r.issueKey };
+      const key = timerId(r.connectionId, r.issueKey);
+      const entry = (ceded[key] ??= { ref, seconds: 0, pieces: [] });
+      entry.pieces.push({ start: Math.max(r.startedAt.getTime(), w.start), end: Math.min((r.endedAt ?? to).getTime(), w.end) });
+      const before = r.startedAt.getTime() < from.getTime();
+      const after = r.endedAt === null || r.endedAt.getTime() > to.getTime();
+      if (!before && !after) await db.delete(timerRuns).where(eq(timerRuns.id, r.id));
+      else if (before) {
+        await db.update(timerRuns).set({ endedAt: from }).where(eq(timerRuns.id, r.id));
+        if (after) await db.insert(timerRuns).values({ ...ref, startedAt: to, endedAt: r.endedAt });
+      } else await db.update(timerRuns).set({ startedAt: to }).where(eq(timerRuns.id, r.id));
+    }
+    for (const [k, s] of Object.entries(part)) ceded[k].seconds += s;
+  }
+  return ceded;
+}
+
+/**
+ * Gives a timer back the pieces of its runs `cedeRuns` took, as runs not
+ * logged yet, closed (never reopening a run), joined to a run not logged
+ * yet that ends or starts where a piece does.
+ */
+export async function uncedeRuns(db: Db | Tx, ref: TimerRef, pieces: { start: number; end: number }[]) {
+  for (const p of pieces) {
+    const start = new Date(p.start);
+    const end = new Date(p.end);
+    const [before] = await db.select().from(timerRuns).where(and(runsOf(ref), unlogged, eq(timerRuns.endedAt, start))).limit(1);
+    const [after] = await db.select().from(timerRuns).where(and(runsOf(ref), unlogged, eq(timerRuns.startedAt, end))).limit(1);
+    if (before && after) {
+      await db.delete(timerRuns).where(eq(timerRuns.id, after.id));
+      await db.update(timerRuns).set({ endedAt: after.endedAt }).where(eq(timerRuns.id, before.id));
+    } else if (before) await db.update(timerRuns).set({ endedAt: end }).where(eq(timerRuns.id, before.id));
+    else if (after) await db.update(timerRuns).set({ startedAt: start }).where(eq(timerRuns.id, after.id));
+    else await db.insert(timerRuns).values({ ...ref, startedAt: start, endedAt: end });
+  }
+}
+
+/** Puts back what `consumeRuns` (and the shares written with it, the runs dropped with it) changed. */
 export async function unconsumeRuns(db: Db | Tx, c: Consumed) {
   if (c.added.length) await db.delete(timerRuns).where(inArray(timerRuns.id, c.added));
   if (c.shares.length) await db.delete(timerShares).where(inArray(timerShares.id, c.shares));
-  for (const r of c.restore) await db.update(timerRuns).set({ endedAt: r.endedAt, loggedAt: r.loggedAt }).where(eq(timerRuns.id, r.id));
+  for (const r of c.restore) await db.update(timerRuns).set({ startedAt: r.startedAt, endedAt: r.endedAt, loggedAt: r.loggedAt }).where(eq(timerRuns.id, r.id));
+  if (c.dropped.length) await db.insert(timerRuns).values(c.dropped);
 }
 
 /** The shares a log took, one per stretch (bp: basis points). */
@@ -116,34 +239,24 @@ export async function recordShares(db: Db | Tx, t: TimerRef, shares: { start: nu
  * and share of the user over their span (runs still open end at `now`).
  */
 export async function splitInputs(db: Db | Tx, t: TimerRef, now: Date): Promise<{ runs: SplitRun[]; shares: SplitShare[] }> {
-  const own = await db.select().from(timerRuns).where(and(runsOf(t), unlogged)).orderBy(asc(timerRuns.startedAt));
-  if (own.length === 0) return { runs: [], shares: [] };
-  const from = Math.min(...own.map((r) => r.startedAt.getTime()));
-  const to = Math.max(...own.map((r) => (r.endedAt ?? now).getTime()));
-  const [runs, shares] = await Promise.all([
-    db
-      .select()
-      .from(timerRuns)
-      .where(and(eq(timerRuns.userId, t.userId), lt(timerRuns.startedAt, new Date(to)), or(isNull(timerRuns.endedAt), gt(timerRuns.endedAt, new Date(from))))),
-    db
-      .select()
-      .from(timerShares)
-      .where(and(eq(timerShares.userId, t.userId), lt(timerShares.startedAt, new Date(to)), gt(timerShares.endedAt, new Date(from)))),
-  ]);
-  return splitRows(runs, shares, now);
+  return (await splitInputsOf(db, t.userId, [t], now)).get(timerId(t.connectionId, t.issueKey)) ?? { runs: [], shares: [] };
 }
 
 type RunRow = typeof timerRuns.$inferSelect;
 type ShareRow = typeof timerShares.$inferSelect;
 type SplitRead = { runs: SplitRun[]; shares: SplitShare[] };
 
-const splitRows = (runs: RunRow[], shares: ShareRow[], now: Date): SplitRead => ({
-  runs: runs.map((r) => ({
-    timer: timerId(r.connectionId, r.issueKey),
-    start: r.startedAt.getTime(),
-    end: Math.max(r.startedAt.getTime(), (r.endedAt ?? now).getTime()),
-    logged: r.loggedAt !== null,
-  })),
+/** The holes cut in each of the user's timers, by timer: time it did not run, for its own log and for the ones beside it. */
+type Holes = Map<string, Interval[]>;
+
+const splitRows = (runs: RunRow[], shares: ShareRow[], now: Date, holes: Holes): SplitRead => ({
+  runs: runs.flatMap((r) => {
+    const timer = timerId(r.connectionId, r.issueKey);
+    const run = { timer, start: r.startedAt.getTime(), end: Math.max(r.startedAt.getTime(), (r.endedAt ?? now).getTime()), logged: r.loggedAt !== null };
+    // A run logged has its holes out of it already (punchRuns).
+    const cut = run.logged ? undefined : holes.get(timer);
+    return cut ? without([run], cut).map((x) => ({ ...run, start: x.start, end: x.end })) : [run];
+  }),
   shares: shares.map((s) => ({ timer: timerId(s.connectionId, s.issueKey), start: s.startedAt.getTime(), end: s.endedAt.getTime(), bp: s.shareBp })),
 });
 
@@ -172,7 +285,8 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
   if (windows.size === 0) return out;
   const from = Math.min(...[...windows.values()].map((w) => w.from));
   const to = Math.max(...[...windows.values()].map((w) => w.to));
-  const [runs, shares] = await Promise.all([
+  const [cut, runs, shares] = await Promise.all([
+    db.select({ connectionId: timerRows.connectionId, issueKey: timerRows.issueKey, cuts: timerRows.cuts }).from(timerRows).where(and(eq(timerRows.userId, userId), ne(timerRows.cuts, "[]"))),
     db
       .select()
       .from(timerRuns)
@@ -182,6 +296,7 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
       .from(timerShares)
       .where(and(eq(timerShares.userId, userId), lt(timerShares.startedAt, new Date(to)), gt(timerShares.endedAt, new Date(from)))),
   ]);
+  const holes: Holes = new Map(cut.map((r) => [keyOf(r), intervalsOf(parseCuts(r.cuts))]));
   for (const [key, w] of windows) {
     out.set(
       key,
@@ -189,6 +304,7 @@ export async function splitInputsOf(db: Db | Tx, userId: number, timers: Omit<Ti
         runs.filter((r) => r.startedAt.getTime() < w.to && (r.endedAt === null || r.endedAt.getTime() > w.from)),
         shares.filter((x) => x.startedAt.getTime() < w.to && x.endedAt.getTime() > w.from),
         now,
+        holes,
       ),
     );
   }

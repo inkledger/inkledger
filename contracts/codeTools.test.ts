@@ -1,7 +1,7 @@
 // The code tools of the Desk's chat (docs/work/desk.md, batch 4d): paths confined to a
 // repository, globs, the arguments a model sends, and what each result reads like.
 import { describe, expect, it } from "vitest";
-import { TOOL_RESULT_CHARS, formatToolResult, globMatch, isPrivateName, parseToolArgs, repoPathParts } from "./codeTools";
+import { TOOL_RESULT_CHARS, formatToolResult, globMatch, isPrivateName, parseToolArgs, pathDenied, repoPathParts } from "./codeTools";
 
 describe("isPrivateName", () => {
   it("secrets and version-control folders are private; examples and ordinary files are not", () => {
@@ -52,6 +52,33 @@ describe("globMatch", () => {
     expect(globMatch("a+b.(x)", "a+b.(x)")).toBe(true);
     expect(globMatch("a+b.(x)", "aab.(x)")).toBe(false);
   });
+
+  it("answers at once however many alternatives match the same name", () => {
+    const start = performance.now();
+    expect(globMatch("{*,*}".repeat(15) + "#", "aaaa")).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(globMatch("{*,*}".repeat(39) + "#", "a".repeat(400))).toBe(false);
+  });
+
+  it("reads case, empty alternatives and odd braces as before", () => {
+    expect(globMatch("*.TS", "src/a.ts")).toBe(true);
+    expect(globMatch("a{,.b}", "a")).toBe(true);
+    expect(globMatch("a{,.b}", "a.b")).toBe(true);
+    expect(globMatch("{*a,b}c", "xbc")).toBe(false);
+    expect(globMatch("a},b", "a},b")).toBe(true);
+    expect(globMatch("{a,b", "a")).toBe(false);
+    expect(globMatch("**", "a.ts")).toBe(true);
+    expect(globMatch("a/**", "a/b/c")).toBe(true);
+    expect(globMatch("**/b", "ab")).toBe(false);
+    expect(globMatch("", "a")).toBe(false);
+  });
+
+  it("answers at once for a path that doesn't fit, however many wildcards follow each other", () => {
+    const start = performance.now();
+    expect(globMatch("**?".repeat(8) + "/#", "a".repeat(26))).toBe(false);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(globMatch("**?".repeat(40) + "/#", "a".repeat(400))).toBe(false);
+  });
 });
 
 describe("parseToolArgs", () => {
@@ -95,5 +122,14 @@ describe("formatToolResult", () => {
     const long = formatToolResult("git_show", { text: "x".repeat(TOOL_RESULT_CHARS * 2), truncated: false });
     expect(long.length).toBeLessThanOrEqual(TOOL_RESULT_CHARS);
     expect(long).toMatch(/cut here/);
+  });
+});
+
+describe("pathDenied", () => {
+  it("a private name anywhere, a rooted glob over the whole path, a bare glob over any segment", () => {
+    const deny = ["docs/internal/**", "*.sql"];
+    const kept = (path: string) => pathDenied(path.split("/"), deny);
+    expect(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"].filter(kept)).toEqual(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"]);
+    expect(["src/app.ts", "docs/public/internal/x.md", ".env.example"].filter(kept)).toEqual([]);
   });
 });

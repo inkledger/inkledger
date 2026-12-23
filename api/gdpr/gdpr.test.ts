@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, vi } from "vitest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { HttpBindings } from "@hono/node-server";
 import { getTableName } from "drizzle-orm";
@@ -549,5 +549,35 @@ describe("the audit rows of a person", () => {
     await root.users.erase({ id: github, confirmUsername: "github" });
     expect(await Promise.all(others.map(auditRow))).toEqual(kept);
     expect(kept.every((r) => r.pseudonymised_at === null)).toBe(true);
+  });
+});
+
+describe("what an export reads", () => {
+  it("never reads the columns an export leaves out (file bytes)", async () => {
+    const { getDb } = await import("../queries/connection");
+    const { rowsOf } = await import("./exportData");
+    const select = vi.spyOn(getDb(), "select");
+    try {
+      await rowsOf("idea_files", bobId);
+      const fields = select.mock.calls.map((c) => c[0]).filter((f) => f !== undefined);
+      expect(fields).toHaveLength(1);
+      expect(Object.keys(fields[0] ?? {})).not.toContain("data");
+      expect(Object.keys(fields[0] ?? {})).toContain("userId");
+    } finally {
+      select.mockRestore();
+    }
+  });
+});
+
+describe("erasing a renamed person", () => {
+  it("leaves none of their former names in the audit log", async () => {
+    const cid = await account("cidold", "Cid Old Name", "member");
+    await (await callerOf(cid)).auth.rename({ username: "cidnew", displayName: "Cid New" });
+    const { flushAudit } = await import("../lib/audit");
+    await flushAudit();
+    expect(JSON.stringify(await q("SELECT before, after FROM audit_events"))).toContain("cidold");
+    await (await callerOf(rootId)).users.erase({ id: cid, confirmUsername: "cidnew" });
+    await flushAudit();
+    expect(JSON.stringify(await q("SELECT actor_label, before, after FROM audit_events"))).not.toMatch(/cidold|Cid Old Name/i);
   });
 });

@@ -12,8 +12,8 @@
 import { and, asc, eq, inArray, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { connections, issues, outbox, sinkMappings, worklogs, worklogSinks, type Connection, type Worklog } from "@db/schema";
 import { TIME_SINK_TYPES, type TimeSinkType, type TrackerType } from "@contracts/providers";
-import { instant, instantAtLocal, localDate, localDateOf, type TimeZone } from "@contracts/values";
-import { getDb } from "../queries/connection";
+import { instant, instantAtLocal, localDate, localDateOf, type LocalDate, type TimeZone } from "@contracts/values";
+import { getDb, type Tx } from "../queries/connection";
 import { liveConnections } from "../queries/liveConnections";
 import { issueAt } from "../queries/issueAt";
 import { bindSink, type BoundSink } from "../providers/core/bind";
@@ -21,12 +21,11 @@ import { goneIsDone, neverSent, ProviderError } from "../providers/core/errors";
 import { connectionOptions, connOf } from "../providers/connections";
 import { sinkAdapter, sinkStatus } from "../providers/registry";
 import type { ExternalRef, RemoteWorklog, SinkTarget, WorklogInput } from "../providers/types";
-import { withDeleteReason } from "../queries/trash";
-import { linkSink, roundingSlack, timeInput } from "./worklogs";
+import { landed as entryLanded, linkSink, roundingSlack, timeInput } from "./worklogs";
 import { COMPANIONS } from "./companions";
 import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
 import { backoffMs } from "./state";
-import { ADOPT_WINDOW_MS, buriedBy, CLAIM_TTL_MS, CLOCK_SKEW_MS, holds, isLostCreate, sameWords, unbury } from "./timeWrites";
+import { ADOPT_WINDOW_MS, buriedBy, CLOCK_SKEW_MS, holds, isLostCreate, sameWords, unbury, unclaimed } from "./timeWrites";
 import { inMaintenance } from "../lib/maintenance";
 import { callMeta } from "../lib/callMeta";
 
@@ -139,8 +138,6 @@ export async function holdSinkDeletes(w: Worklog): Promise<void> {
   });
 }
 
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
-
 /**
  * In the transaction deleting a worklog's row, just before it: a create on a sink that landed
  * after its sink deletes were held (holdSinkDeletes runs before the tracker's delete, a network
@@ -221,16 +218,8 @@ const fail = async (worklogId: number, sinkId: number, why: string) =>
  */
 async function adoptTrackerId(w: Worklog, trackerId: string) {
   if (w.connectionId === null) return;
-  const connectionId = w.connectionId;
-  if (w.remoteId !== trackerId) {
-    await withDeleteReason("merged", async (tx) => {
-      await tx
-        .delete(worklogs)
-        .where(and(eq(worklogs.userId, w.userId), eq(worklogs.connectionId, connectionId), eq(worklogs.issueKey, w.issueKey), eq(worklogs.remoteId, trackerId), ne(worklogs.id, w.id)));
-      await tx.update(worklogs).set({ remoteId: trackerId }).where(eq(worklogs.id, w.id));
-    });
-  }
-  await linkSink(w.id, connectionId, trackerId, null);
+  if (w.remoteId === trackerId) await linkSink(w.id, w.connectionId, trackerId, null);
+  else await entryLanded(w, { id: w.connectionId }, { remoteId: trackerId });
 }
 
 /** How far off what was sent an entry read back may be: the service's rounding, and half a minute where it keeps minutes. */
@@ -315,6 +304,16 @@ async function buriedEntries(b: BoundSink, sink: Connection, g: typeof outbox.$i
   return found;
 }
 
+type Times = { started: Date; seconds: number }[];
+/** An issue's worklogs, as a day's total counts them: on its tracker only, or by the key alone when the tracker isn't known. */
+const issueTimes = (w: { userId: number; issueKey: string; connectionId: number | null }): Promise<Times> =>
+  getDb()
+    .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
+    .from(worklogs)
+    .where(and(eq(worklogs.userId, w.userId), eq(worklogs.issueKey, w.issueKey), ...(w.connectionId === null ? [] : [eq(worklogs.connectionId, w.connectionId)])));
+/** Their seconds on that day, all together. */
+const dayTotal = (times: Times, day: LocalDate, zone: TimeZone) => times.filter((x) => localDateOf(instant(x.started.getTime()), zone) === day).reduce((a, x) => a + x.seconds, 0);
+
 /** One worklog onto one sink: created, changed, or its day's total set. */
 export async function pushOne(b: BoundSink, sink: Connection, w: Worklog, remoteId: string | null) {
   const c = b.capabilities;
@@ -332,17 +331,13 @@ export async function pushOne(b: BoundSink, sink: Connection, w: Worklog, remote
     // The issue's total that day, all its worklogs together.
     const on = localDateOf(instant(w.started.getTime()), zone);
     day = on;
-    const same = await getDb()
-      .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
-      .from(worklogs)
-      .where(and(eq(worklogs.userId, w.userId), eq(worklogs.connectionId, w.connectionId ?? -1), eq(worklogs.issueKey, w.issueKey)));
-    const totalOn = (d: string) => same.filter((x) => localDateOf(instant(x.started.getTime()), zone) === d).reduce((a, x) => a + x.seconds, 0);
-    const total = totalOn(on);
+    const times = await issueTimes(w);
+    const total = dayTotal(times, on, zone);
     landed = await b.entries.setDayTotal!(meta(), ref, target, on, total, { idempotencyKey: `${w.uuid}:${on}:${total}` });
     // Moved from another day: that day's total is set again too, without it.
     const before = link?.pushedDay ? localDate(link.pushedDay) : null;
     if (before && before !== on) {
-      const left = totalOn(before);
+      const left = dayTotal(times, before, zone);
       await b.entries.setDayTotal!(meta(), ref, target, before, left, { idempotencyKey: `${w.uuid}:${before}:${left}` });
     }
   } else {
@@ -390,7 +385,9 @@ async function dropOrphan(b: BoundSink, sink: Connection, w: Worklog, entryId: s
   }
 }
 
-const running = new Set<number>();
+type Pushed = { sent: number; failed: number };
+/** The push under way for each user, one at a time per process. */
+const running = new Map<number, Promise<Pushed>>();
 
 /**
  * The user's pending sink work, each sink in turn: entries to send, then
@@ -404,165 +401,163 @@ const SINK_BATCH = 100;
 /** The wait before a failed delete's next try: a minute after the first failure, doubling after each (the sync's backoff), at most an hour. */
 export const deleteRetryDelayMs = (attempts: number) => backoffMs(attempts + 1);
 
-export async function pushSinks(userId: number, now: () => number = Date.now, o: { force?: boolean } = {}): Promise<{ sent: number; failed: number }> {
+/** A push during another of the same user is left to it; the user's own "Send now" (`force`) waits for it, then runs. */
+export async function pushSinks(userId: number, now: () => number = Date.now, o: { force?: boolean } = {}): Promise<Pushed> {
+  for (let under = running.get(userId); under; under = running.get(userId)) {
+    if (!o.force) return { sent: 0, failed: 0 };
+    await under.catch(() => undefined);
+  }
   // A restore replacing the database: the next pass sends it.
-  if (running.has(userId) || inMaintenance()) return { sent: 0, failed: 0 };
-  running.add(userId);
+  if (inMaintenance()) return { sent: 0, failed: 0 };
+  const run = pushPass(userId, now, o).finally(() => running.delete(userId));
+  running.set(userId, run);
+  return run;
+}
+
+async function pushPass(userId: number, now: () => number, o: { force?: boolean }): Promise<Pushed> {
   let sent = 0;
   let failed = 0;
-  try {
-    const db = getDb();
-    const [beside, companions] = await Promise.all([sinkConnections(userId), companionConnections(userId)]);
-    for (const sink of [...beside, ...companions]) {
-      const b = boundSink(sink);
-      if (!b || !mayWrite(sink)) continue;
-      const leaseOver = () => or(isNull(worklogSinks.claimedAt), lt(worklogSinks.claimedAt, now() - CLAIM_TTL_MS));
-      const due = await db
-        .select({ w: worklogs, remoteId: worklogSinks.remoteId, linkId: worklogSinks.id })
-        .from(worklogSinks)
-        .innerJoin(worklogs, eq(worklogs.id, worklogSinks.worklogId))
-        .where(and(eq(worklogSinks.sinkConnectionId, sink.id), eq(worklogSinks.state, "pending"), leaseOver()))
-        .orderBy(asc(worklogs.id))
-        .limit(SINK_BATCH);
-      // Claimed first, all at once: another server process on this database skips them
-      // (two passes would send an entry twice, or race a day's total).
-      const mine = due.length
-        ? new Set(
-            (
-              await db
-                .update(worklogSinks)
-                .set({ claimedAt: now() })
-                .where(and(inArray(worklogSinks.id, due.map((d) => d.linkId)), leaseOver()))
-                .returning({ id: worklogSinks.id })
-            ).map((r) => r.id),
-          )
-        : new Set<number>();
-      try {
-        for (const { w, remoteId, linkId } of due) {
-          if (!mine.has(linkId)) continue;
-          try {
-            await pushOne(b, sink, w, remoteId);
-            sent++;
-          } catch (e) {
-            if (e instanceof ProviderError && e.transient) break;
-            failed++;
-            await fail(w.id, sink.id, e instanceof Error ? e.message : String(e));
-          }
-        }
-      } finally {
-        if (mine.size) await db.update(worklogSinks).set({ claimedAt: null }).where(inArray(worklogSinks.id, [...mine]));
-      }
-      // Deletes still to try (under the attempts cap, their wait over), oldest first;
-      // the user's own "Send now" tries them all, waiting or stuck.
-      const gone = await db
-        .select()
-        .from(outbox)
-        .where(
-          and(
-            eq(outbox.connectionId, sink.id),
-            eq(outbox.kind, "delete"),
-            // Held while its worklog is still here (heldSinkDelete).
-            isNull(outbox.worklogId),
-            // A lost create's delete given up stays given up: its entry may be read back as a worklog since.
-            ...(o.force
-              ? [or(lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS), ne(outbox.remoteId, ""), isNull(outbox.landedAfter))]
-              : [lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS), or(isNull(outbox.nextAttemptAt), lte(outbox.nextAttemptAt, now()))]),
-          ),
-        )
-        .orderBy(asc(outbox.createdAt), asc(outbox.id))
-        .limit(SINK_BATCH);
-      // Claimed first, all at once, as the trackers' queue is (timeWrites): another server
-      // process on the same database skips them. Sent ones go in one delete at the end (a
-      // crash before it: they are tried again once their claim runs out, and each send is
-      // idempotent: its key, and a delete already done counts as done).
-      const at = now();
-      const claimedRows = gone.length === 0
-        ? []
-        : await db
-            .update(outbox)
-            .set({ claimedAt: at })
-            .where(and(inArray(outbox.id, gone.map((g) => g.id)), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, at - CLAIM_TTL_MS))))
-            .returning();
-      const order = new Map(gone.map((g, i) => [g.id, i]));
-      const claimed = claimedRows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-      // What a day's total is made of, read once per issue for the pass: its tracker, its ref, its worklogs.
-      const trackers = new Map<number, number | null>();
-      const refs = new Map<string, Awaited<ReturnType<typeof refOf>>>();
-      const left = new Map<string, { started: Date; seconds: number }[]>();
-      const done: number[] = [];
-      try {
-        for (let i = 0; i < claimed.length; i++) {
-          const g = claimed[i];
-          try {
-            if (isLostCreate(g)) {
-              // No id there: the entry its create may have left, looked for and deleted (only one could be it).
-              const found = await buriedEntries(b, sink, g);
-              if (found.length === 1) {
-                if (b.entries.delete) await goneIsDone(b.entries.delete(meta(), found[0].remoteId, {}));
-              } else {
-                // None, or twins it can't tell apart: it ends undone, and what reads kept out comes back.
-                await db.transaction(async (tx) => {
-                  await tx.delete(outbox).where(eq(outbox.id, g.id));
-                  await unbury(g, tx);
-                });
-              }
-            } else if (b.capabilities.entries.model === "dayTotals") {
-              // A day's total without the deleted worklog (0 removes the day): its own
-              // tracker's time only, as its issue (item_id) says; a delete from before that
-              // was kept goes by the key, as then.
-              let tracker: number | null = null;
-              if (g.itemId !== null) {
-                if (!trackers.has(g.itemId)) {
-                  const [item] = await db.select({ connectionId: issues.connectionId }).from(issues).where(eq(issues.id, g.itemId));
-                  trackers.set(g.itemId, item?.connectionId ?? null);
-                }
-                tracker = trackers.get(g.itemId) ?? null;
-              }
-              const group = `${g.userId}:${tracker ?? ""}:${g.issueKey}`;
-              if (!refs.has(group)) refs.set(group, await refOf({ connectionId: tracker, userId: g.userId, issueKey: g.issueKey }));
-              if (!left.has(group)) {
-                left.set(
-                  group,
-                  await db
-                    .select({ started: worklogs.started, seconds: worklogs.timeSpentSeconds })
-                    .from(worklogs)
-                    .where(and(eq(worklogs.userId, g.userId), eq(worklogs.issueKey, g.issueKey), ...(tracker === null ? [] : [eq(worklogs.connectionId, tracker)]))),
-                );
-              }
-              const { ref } = refs.get(group)!;
-              const zone = connOf(sink).timeZone;
-              const day = localDateOf(instant((g.started ?? new Date()).getTime()), zone);
-              const total = left.get(group)!.filter((x) => localDateOf(instant(x.started.getTime()), zone) === day).reduce((a, x) => a + x.seconds, 0);
-              await b.entries.setDayTotal!(meta(), ref, null, day, total, { idempotencyKey: `del:${g.id}` });
-            } else if (b.entries.delete) {
-              await goneIsDone(b.entries.delete(meta(), g.remoteId, {}));
-            }
-            done.push(g.id);
-            sent++;
-          } catch (e) {
-            // Out of reach: no attempt counted, this one and the rest wait for the next pass.
-            if (e instanceof ProviderError && e.transient) {
-              await db.update(outbox).set({ claimedAt: null }).where(inArray(outbox.id, claimed.slice(i).map((c) => c.id)));
-              break;
-            }
-            failed++;
-            const attempts = g.attempts + 1;
-            // Its last try: a lost create's entry is no longer kept out of the tracker's reads.
-            if (attempts === MAX_OUTBOX_ATTEMPTS) await unbury(g);
+  const db = getDb();
+  const [beside, companions] = await Promise.all([sinkConnections(userId), companionConnections(userId)]);
+  for (const sink of [...beside, ...companions]) {
+    const b = boundSink(sink);
+    if (!b || !mayWrite(sink)) continue;
+    const leaseOver = () => unclaimed(worklogSinks.claimedAt, now());
+    const due = await db
+      .select({ w: worklogs, remoteId: worklogSinks.remoteId, linkId: worklogSinks.id })
+      .from(worklogSinks)
+      .innerJoin(worklogs, eq(worklogs.id, worklogSinks.worklogId))
+      .where(and(eq(worklogSinks.sinkConnectionId, sink.id), eq(worklogSinks.state, "pending"), leaseOver()))
+      .orderBy(asc(worklogs.id))
+      .limit(SINK_BATCH);
+    // Claimed first, all at once: another server process on this database skips them
+    // (two passes would send an entry twice, or race a day's total).
+    const mine = due.length
+      ? new Set(
+          (
             await db
-              .update(outbox)
-              .set({ attempts, nextAttemptAt: now() + deleteRetryDelayMs(attempts), claimedAt: null, lastError: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
-              .where(eq(outbox.id, g.id));
-          }
+              .update(worklogSinks)
+              .set({ claimedAt: now() })
+              .where(and(inArray(worklogSinks.id, due.map((d) => d.linkId)), leaseOver()))
+              .returning({ id: worklogSinks.id })
+          ).map((r) => r.id),
+        )
+      : new Set<number>();
+    try {
+      for (const { w, remoteId, linkId } of due) {
+        if (!mine.has(linkId)) continue;
+        try {
+          await pushOne(b, sink, w, remoteId);
+          sent++;
+        } catch (e) {
+          if (e instanceof ProviderError && e.transient) break;
+          failed++;
+          await fail(w.id, sink.id, e instanceof Error ? e.message : String(e));
         }
-      } finally {
-        if (done.length > 0) await db.delete(outbox).where(inArray(outbox.id, done));
       }
+    } finally {
+      if (mine.size) await db.update(worklogSinks).set({ claimedAt: null }).where(inArray(worklogSinks.id, [...mine]));
     }
-    return { sent, failed };
-  } finally {
-    running.delete(userId);
+    // Deletes still to try (under the attempts cap, their wait over), oldest first;
+    // the user's own "Send now" tries them all, waiting or stuck.
+    const gone = await db
+      .select()
+      .from(outbox)
+      .where(
+        and(
+          eq(outbox.connectionId, sink.id),
+          eq(outbox.kind, "delete"),
+          // Held while its worklog is still here (heldSinkDelete).
+          isNull(outbox.worklogId),
+          // A lost create's delete given up stays given up: its entry may be read back as a worklog since.
+          ...(o.force
+            ? [or(lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS), ne(outbox.remoteId, ""), isNull(outbox.landedAfter))]
+            : [lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS), or(isNull(outbox.nextAttemptAt), lte(outbox.nextAttemptAt, now()))]),
+        ),
+      )
+      .orderBy(asc(outbox.createdAt), asc(outbox.id))
+      .limit(SINK_BATCH);
+    // Claimed first, all at once, as the trackers' queue is (timeWrites): another server
+    // process on the same database skips them. Sent ones go in one delete at the end (a
+    // crash before it: they are tried again once their claim runs out, and each send is
+    // idempotent: its key, and a delete already done counts as done).
+    const at = now();
+    const claimedRows = gone.length === 0
+      ? []
+      : await db
+          .update(outbox)
+          .set({ claimedAt: at })
+          .where(and(inArray(outbox.id, gone.map((g) => g.id)), unclaimed(outbox.claimedAt, at)))
+          .returning();
+    const order = new Map(gone.map((g, i) => [g.id, i]));
+    const claimed = claimedRows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    // What a day's total is made of, read once per issue for the pass: its tracker, its ref, its worklogs.
+    const trackers = new Map<number, number | null>();
+    const refs = new Map<string, Awaited<ReturnType<typeof refOf>>>();
+    const left = new Map<string, Times>();
+    const done: number[] = [];
+    try {
+      for (let i = 0; i < claimed.length; i++) {
+        const g = claimed[i];
+        try {
+          if (isLostCreate(g)) {
+            // No id there: the entry its create may have left, looked for and deleted (only one could be it).
+            const found = await buriedEntries(b, sink, g);
+            if (found.length === 1) {
+              if (b.entries.delete) await goneIsDone(b.entries.delete(meta(), found[0].remoteId, {}));
+            } else {
+              // None, or twins it can't tell apart: it ends undone, and what reads kept out comes back.
+              await db.transaction(async (tx) => {
+                await tx.delete(outbox).where(eq(outbox.id, g.id));
+                await unbury(g, tx);
+              });
+            }
+          } else if (b.capabilities.entries.model === "dayTotals") {
+            // A day's total without the deleted worklog (0 removes the day): its own
+            // tracker's time only, as its issue (item_id) says; a delete from before that
+            // was kept goes by the key, as then.
+            let tracker: number | null = null;
+            if (g.itemId !== null) {
+              if (!trackers.has(g.itemId)) {
+                const [item] = await db.select({ connectionId: issues.connectionId }).from(issues).where(eq(issues.id, g.itemId));
+                trackers.set(g.itemId, item?.connectionId ?? null);
+              }
+              tracker = trackers.get(g.itemId) ?? null;
+            }
+            const group = `${g.userId}:${tracker ?? ""}:${g.issueKey}`;
+            if (!refs.has(group)) refs.set(group, await refOf({ connectionId: tracker, userId: g.userId, issueKey: g.issueKey }));
+            if (!left.has(group)) left.set(group, await issueTimes({ userId: g.userId, issueKey: g.issueKey, connectionId: tracker }));
+            const { ref } = refs.get(group)!;
+            const zone = connOf(sink).timeZone;
+            const day = localDateOf(instant((g.started ?? new Date()).getTime()), zone);
+            const total = dayTotal(left.get(group)!, day, zone);
+            await b.entries.setDayTotal!(meta(), ref, null, day, total, { idempotencyKey: `del:${g.id}` });
+          } else if (b.entries.delete) {
+            await goneIsDone(b.entries.delete(meta(), g.remoteId, {}));
+          }
+          done.push(g.id);
+          sent++;
+        } catch (e) {
+          // Out of reach: no attempt counted, this one and the rest wait for the next pass.
+          if (e instanceof ProviderError && e.transient) {
+            await db.update(outbox).set({ claimedAt: null }).where(inArray(outbox.id, claimed.slice(i).map((c) => c.id)));
+            break;
+          }
+          failed++;
+          const attempts = g.attempts + 1;
+          // Its last try: a lost create's entry is no longer kept out of the tracker's reads.
+          if (attempts === MAX_OUTBOX_ATTEMPTS) await unbury(g);
+          await db
+            .update(outbox)
+            .set({ attempts, nextAttemptAt: now() + deleteRetryDelayMs(attempts), claimedAt: null, lastError: (e instanceof Error ? e.message : String(e)).slice(0, 500) })
+            .where(eq(outbox.id, g.id));
+        }
+      }
+    } finally {
+      if (done.length > 0) await db.delete(outbox).where(inArray(outbox.id, done));
+    }
   }
+  return { sent, failed };
 }
 
 /** After a worklog was logged, changed or deleted: the sinks hear of it soon, without holding up the answer. */

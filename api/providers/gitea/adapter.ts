@@ -14,10 +14,10 @@ import { instant, instantFrom } from "@contracts/values";
 import { secretOf } from "../core/context";
 import { optionsParser } from "../core/options";
 import { pathUnderSite } from "../core/http";
-import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
-import { keptOnFirstRead } from "../core/results";
-import { assigneePage, assigneeToken } from "../core/people";
-import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
+import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { phasedFeed } from "../core/feed";
+import { assigneePage, assigneeToken, walkAt, walkContainers, WALK_START, type WalkAt } from "../core/people";
+import { ownerRepoKey } from "../core/repoKey";
 import { ProviderError } from "../core/errors";
 import type { CallContext, ChangeValue, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, RemoteWorklog, TrackerProvider } from "../types";
 import { allPages, apiRootOf, gt, gtOk, webBaseOf, type GiteaComment, type GiteaCreds, type GiteaIssue, type GiteaTimelineEntry, type GiteaTrackedTime, type GiteaUser } from "./client";
@@ -103,22 +103,15 @@ type X = CallContext<"gitea", GiteaOptions>;
 const V = 1;
 type Since = { at: number };
 type PageAt = { page: number; at: number };
-/** Where a followed repository's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
-type FeedAt = { phase: "open" | "closed" | "changed"; page: number; at: number };
-/**
- * Where a person's walk is: the login their id is (resolved once; "" for nobody), the page of the user's repositories,
- * the repository in it, the page of its issues.
- */
-type PeopleAt = { login: string; rp: number; ri: number; ip: number };
-/** The most calls one page of someone's issues makes while looking for a repository that has some. */
-const PEOPLE_READS = 20;
+/** Where a person's walk is, with the login their id is (resolved once; "" for nobody). */
+type PeopleAt = WalkAt & { login: string };
 
 function peopleAt(raw: string | null): PeopleAt | null {
   if (raw === null) return null;
   try {
     const t = JSON.parse(raw) as Partial<PeopleAt>;
-    const ok = (n: unknown, min: number): n is number => typeof n === "number" && Number.isInteger(n) && n >= min && n < 1_000_000;
-    if (typeof t.login === "string" && ok(t.rp, 1) && ok(t.ri, 0) && ok(t.ip, 1)) return { login: t.login, rp: t.rp, ri: t.ri, ip: t.ip };
+    const at = walkAt(t);
+    if (at && typeof t.login === "string") return { ...at, login: t.login };
   } catch {
     // refused below
   }
@@ -141,13 +134,7 @@ async function credsOf(x: X): Promise<GiteaCreds> {
 }
 
 /** owner/repo#12, as the service writes it in references. */
-export const REPO_KEY = /^([A-Za-z0-9][\w.-]{0,99})\/([\w.-]{1,100})#(\d{1,9})$/;
-const normalizeKey = (raw: string) => (REPO_KEY.test(raw.trim()) ? raw.trim() : null);
-const parts = (key: string) => {
-  const m = REPO_KEY.exec(key);
-  if (!m) throw new ProviderError("invalid", `Not a Gitea issue key: ${key}`);
-  return { owner: m[1], repo: m[2], index: Number(m[3]) };
-};
+const { normalizeKey, issuePath } = ownerRepoKey("Gitea");
 
 /** open/closed with the categories Gitea's two states sit in. */
 const STATUSES: RemoteStatus[] = [
@@ -196,11 +183,6 @@ const toRemoteComment = (c: GiteaComment): RemoteComment => ({
   createdAt: instantFrom(c.created_at),
   updatedAt: instantFrom(c.updated_at),
 });
-
-const issuePath = (key: string) => {
-  const p = parts(key);
-  return `/repos/${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/issues/${p.index}`;
-};
 
 /** An issue by its key (a renamed repository answers with a redirect: followed, the new key comes back). Pull requests are not issues here. */
 async function issueByKey(creds: GiteaCreds, key: string): Promise<GiteaIssue | null> {
@@ -290,7 +272,7 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
   // Deliveries signed with the secret (X-Gitea-Signature / X-Forgejo-Signature): core/webhooks via gitea/webhook.ts.
   webhook: {
     verify: (req, secret) => giteaWebhook.verify(secret, req.body, new Headers(req.headers)),
-    deliveryId: (req) => giteaWebhook.deliveryId(new Headers(req.headers)),
+    deliveryId: (req) => giteaWebhook.deliveryId(req.body),
   },
   role: "tracker",
   type: "gitea",
@@ -326,15 +308,7 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
   async containers(x) {
     const creds = await credsOf(x);
     const excluded = new Set(x.conn.options.excludeRepos.map((full) => full.toLowerCase()));
-    const out: GiteaRepo[] = [];
-    let next: string | null = `/user/repos?limit=${PER_PAGE}`;
-    // Pages by the Link header, bounded.
-    for (let n = 0; next && n < 20; n++) {
-      const r: Awaited<ReturnType<typeof gt<GiteaRepo[]>>> = await gt<GiteaRepo[]>(creds, next);
-      out.push(...(r?.data ?? []));
-      next = r?.next ?? null;
-    }
-    return out
+    return (await allPages<GiteaRepo>(creds, `/user/repos?limit=${PER_PAGE}`, 20))
       .filter((r) => r.has_issues !== false && !excluded.has(r.full_name.toLowerCase()))
       .map((r) => ({ remoteId: String(r.id), key: r.full_name, name: r.name, kind: "repository" as const, avatarUrl: r.owner?.avatar_url ?? null, group: r.full_name.split("/")[0] }));
   },
@@ -363,67 +337,49 @@ export const giteaProvider: TrackerProvider<"gitea", GiteaOptions> = {
           if (!user) throw new ProviderError("notFound", `Gitea: no user ${who.remoteId}`);
           login = user.login;
         }
-        at = { login, rp: 1, ri: 0, ip: 1 };
+        at = { ...WALK_START, login };
       }
-      const mark = (n: PeopleAt) => assigneeToken(who, JSON.stringify(n));
-      // The repositories the user can see, a page at a time (the Link header says whether there is another).
-      let repos = null as { page: number; rows: GiteaRepo[]; more: boolean } | null;
-      for (let reads = 0; reads < PEOPLE_READS; reads++) {
-        if (repos?.page !== at.rp) {
-          const r: Awaited<ReturnType<typeof gt<GiteaRepo[]>>> = await gt<GiteaRepo[]>(creds, `/user/repos?limit=${PER_PAGE}&page=${at.rp}`);
-          repos = { page: at.rp, rows: r?.data ?? [], more: !!r?.next };
-        }
-        const repo = repos.rows[at.ri];
-        if (!repo) {
-          if (!repos.more) return { items: [], next: null, total: null };
-          at = { ...at, rp: at.rp + 1, ri: 0, ip: 1 };
-          continue;
-        }
-        const skip = repo.has_issues === false || excluded.has(repo.full_name.toLowerCase());
-        let rows: GiteaIssue[] = [];
-        let more = false;
-        if (!skip) {
+      const { login } = at;
+      return walkContainers<GiteaRepo>(at, {
+        // The repositories the user can see, a page at a time (the Link header says whether there is another).
+        async containers(page) {
+          const r = await gt<GiteaRepo[]>(creds, `/user/repos?limit=${PER_PAGE}&page=${page}`);
+          return { rows: r?.data ?? [], more: !!r?.next };
+        },
+        async issues(repo, page) {
+          if (repo.has_issues === false || excluded.has(repo.full_name.toLowerCase())) return { items: [], more: false };
           // type=issues leaves pull requests out. assigned_by names the person; nobody has no filter: the issues are read and kept when unassigned.
-          const p = new URLSearchParams({ type: "issues", state: "all", limit: String(PER_PAGE), page: String(at.ip) });
-          if (who.kind === "person") p.set("assigned_by", at.login);
+          const p = new URLSearchParams({ type: "issues", state: "all", limit: String(PER_PAGE), page: String(page) });
+          if (who.kind === "person") p.set("assigned_by", login);
           const [owner, name] = repo.full_name.split("/");
-          const r: Awaited<ReturnType<typeof gt<GiteaIssue[]>>> = await gt<GiteaIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name ?? "")}/issues?${p.toString()}`, { missingIsNull: true });
-          rows = r?.data ?? [];
-          more = !!r?.next;
-        }
-        // Kept only when really theirs, whatever the server's filter did.
-        const items = rows
-          .filter((i) => !i.pull_request)
-          .map(toRemoteIssue)
-          .filter((i) => (who.kind === "nobody" ? i.assignees.length === 0 : i.assignees.some((a) => a.remoteId === who.remoteId)));
-        const after: PeopleAt = more ? { ...at, ip: at.ip + 1 } : { ...at, ri: at.ri + 1, ip: 1 };
-        const finished = !more && at.ri + 1 >= repos.rows.length && !repos.more;
-        if (items.length > 0 || finished) return { items, next: finished ? null : mark(after), total: null };
-        at = after;
-      }
-      // A long run of repositories with nothing of theirs: an empty page, the walk goes on from here.
-      return { items: [], next: mark(at), total: null };
+          const r = await gt<GiteaIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name ?? "")}/issues?${p.toString()}`, { missingIsNull: true });
+          // Kept only when really theirs, whatever the server's filter did.
+          const items = (r?.data ?? [])
+            .filter((i) => !i.pull_request)
+            .map(toRemoteIssue)
+            .filter((i) => (who.kind === "nobody" ? i.assignees.length === 0 : i.assignees.some((a) => a.remoteId === who.remoteId)));
+          return { items, more: !!r?.next };
+        },
+        token: ({ rp, ri, ip }) => assigneeToken(who, JSON.stringify({ login, rp, ri, ip } satisfies PeopleAt)),
+      });
     },
   },
 
   async containerFeed(x, container, q) {
     const creds = await credsOf(x);
-    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
-    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
-    // type=issues leaves pull requests out; `since` is the last change, the exact cut the closing.
-    const p = new URLSearchParams({ type: "issues", state: at.phase === "open" ? "open" : at.phase === "closed" ? "closed" : "all", limit: String(PER_PAGE), page: String(at.page) });
-    if (at.phase === "closed") p.set("since", rfc3339(at.at - FEED_FIRST_READ_CLOSED_DAYS * DAY_MS));
-    if (at.phase === "changed" && since !== null) p.set("since", rfc3339(since));
     const [owner, repo] = container.key.split("/");
-    const r = await gt<GiteaIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/issues?${p.toString()}`);
-    const items = (r?.data ?? [])
-      .filter((i) => !i.pull_request)
-      .map(toRemoteIssue)
-      .filter((i) => i.container.remoteId === container.remoteId && (at.phase !== "closed" || keptOnFirstRead(i, at.at)));
-    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
-    if (r?.next) return next({ ...at, page: at.page + 1 });
-    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
-    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
+    return phasedFeed(x.conn, container, q, {
+      version: V,
+      overlapMs: OVERLAP_MS,
+      async read(at, since) {
+        // type=issues leaves pull requests out.
+        const p = new URLSearchParams({ type: "issues", state: at.phase === "changed" ? "all" : at.phase, limit: String(PER_PAGE), page: String(at.page) });
+        if (since !== null) p.set("since", rfc3339(since));
+        const r = await gt<GiteaIssue[]>(creds, `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? "")}/issues?${p.toString()}`);
+        const items = (r?.data ?? []).filter((i) => !i.pull_request).map(toRemoteIssue).filter((i) => i.container.remoteId === container.remoteId);
+        return { items, next: r?.next ? { page: at.page + 1 } : null };
+      },
+    });
   },
 
   async listChanged(x, q) {

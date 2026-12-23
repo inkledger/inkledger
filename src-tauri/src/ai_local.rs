@@ -12,14 +12,14 @@ pub mod stream;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, State, Webview};
+use tauri::{AppHandle, Emitter, Manager, State, Url, Webview};
 use tauri_plugin_store::StoreExt;
 
 use crate::code;
@@ -135,31 +135,18 @@ fn missing_flags(help: &str) -> Vec<String> {
 fn probe(path: &Path) -> Program {
     let ask = |arg: &str| -> String {
         let mut cmd = Command::new(path);
-        cmd.arg(arg).stdin(Stdio::null()).stderr(Stdio::null());
+        cmd.arg(arg).stdin(Stdio::null());
         clean_env(&mut cmd, path);
         no_window(&mut cmd);
-        run_bounded(cmd, Duration::from_secs(20)).unwrap_or_default()
+        code::bounded_output(cmd, Duration::from_secs(20), 1024 * 1024)
+            .ok()
+            .filter(|ran| ran.status.is_some_and(|s| s.success()))
+            .map(|ran| String::from_utf8_lossy(&ran.out).into_owned())
+            .unwrap_or_default()
     };
     let version = parse_version(&ask("--version"));
     let missing = if version.is_some() { missing_flags(&ask("--help")) } else { vec!["--version".into()] };
     Program { path: path.to_string_lossy().into_owned(), version, missing }
-}
-
-/// A short command's output, or None if it fails or takes longer than `limit`.
-fn run_bounded(mut cmd: Command, limit: Duration) -> Option<String> {
-    let mut child = cmd.stdout(Stdio::piped()).spawn().ok()?;
-    let mut out = child.stdout.take()?;
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut out).take(1024 * 1024).read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    let got = rx.recv_timeout(limit).ok();
-    let _ = child.kill();
-    let status = child.wait().ok()?;
-    status.success().then_some(())?;
-    got.map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 #[cfg(windows)]
@@ -259,11 +246,22 @@ fn consent_of(app: &AppHandle, origin: &str) -> Option<Consent> {
     consents(app).remove(origin).filter(|c| runnable(Path::new(&c.program)))
 }
 
-/// A server's profile is removed or signed out: its consent goes with it.
+/// A server's profile is removed or signed out, or its consent taken back: its consent goes, and its run stops.
 pub fn forget(app: &AppHandle, origin: &str) {
-    let mut all = consents(app);
-    if all.remove(origin).is_some() {
-        let _ = save_consents(app, &all);
+    forget_in(&app.state::<AiLocalState>(), origin, || {
+        let mut all = consents(app);
+        if all.remove(origin).is_some() {
+            let _ = save_consents(app, &all);
+        }
+    });
+}
+
+fn forget_in(state: &AiLocalState, origin: &str, drop_consent: impl FnOnce()) {
+    drop_consent();
+    if let Ok(running) = state.running.lock() {
+        if let Some(r) = running.as_ref().filter(|r| r.origin == origin) {
+            let _ = r.cancel.send(Msg::Cancel);
+        }
     }
 }
 
@@ -324,15 +322,6 @@ fn check_job(job: &Job) -> Result<(), String> {
     Ok(())
 }
 
-/// The globs never read in any folder, whatever the scope says (code.rs `is_private`).
-fn private_globs() -> Vec<String> {
-    let mut out: Vec<String> = code::PRIVATE_DIRS.iter().map(|d| format!("**/{d}/**")).collect();
-    out.extend(code::PRIVATE_FILES.iter().map(|f| format!("**/{f}")));
-    out.extend(code::PRIVATE_EXTENSIONS.iter().map(|e| format!("**/*{e}")));
-    out.extend(["**/.env".to_string(), "**/.env.*".to_string()]);
-    out
-}
-
 /// Expands `{a,b}` alternatives (not nested): Claude Code's rules may not read them.
 fn expand_braces(glob: &str) -> Vec<String> {
     let (Some(open), Some(close)) = (glob.find('{'), glob.find('}')) else { return vec![glob.to_string()] };
@@ -358,7 +347,7 @@ fn rule_root(root: &Path) -> Option<String> {
 /// The deny rules of a run: every tool that reads, every folder, every glob (the scope's
 /// and the private names); a glob without a slash is a name anywhere.
 fn deny_rules(roots: &[PathBuf], globs: &[String]) -> Vec<String> {
-    let mut all: Vec<String> = private_globs();
+    let mut all: Vec<String> = code::private_globs();
     all.extend(globs.iter().flat_map(|g| expand_braces(g.trim())));
     let mut rules = Vec::new();
     for root in roots.iter().filter_map(|r| rule_root(r)) {
@@ -486,10 +475,56 @@ enum Msg {
     Cancel,
 }
 
+/// A run's program, held where whoever stops the run can end it at once.
+#[derive(Default)]
+struct RunChild(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    child: Option<Child>,
+    stopped: bool,
+}
+
+impl RunChild {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn hold(&self, child: Child) {
+        let mut held = self.held();
+        held.child = Some(child);
+        if held.stopped {
+            held.end();
+        }
+    }
+
+    fn end(&self) -> bool {
+        self.held().end()
+    }
+
+    /// The run is stopped: its program is ended now, or as soon as it starts.
+    fn stop(&self) {
+        let mut held = self.held();
+        held.stopped = true;
+        held.end();
+    }
+}
+
+impl Held {
+    /// Ends the program (if it still runs) and waits for it: whether it had ended well by itself.
+    fn end(&mut self) -> bool {
+        self.child.as_mut().is_some_and(|c| {
+            let _ = c.kill();
+            c.wait().is_ok_and(|s| s.success())
+        })
+    }
+}
+
 struct Running {
     origin: String,
     run_id: i64,
     cancel: Sender<Msg>,
+    program: Arc<RunChild>,
 }
 
 /// The runs of this app: at most one at a time (a run uses the user's own Claude allowance).
@@ -497,19 +532,52 @@ struct Running {
 pub struct AiLocalState {
     running: Mutex<Option<Running>>,
     done: Mutex<Vec<(String, Outcome)>>,
+    probed: Mutex<HashMap<PathBuf, (FileSeen, Program)>>,
+}
+
+/// A program's file as it was when asked: the installer's link points to another one after an update.
+#[derive(PartialEq)]
+struct FileSeen {
+    real: PathBuf,
+    modified: SystemTime,
+    len: u64,
+}
+
+impl FileSeen {
+    fn of(path: &Path) -> Option<FileSeen> {
+        let real = std::fs::canonicalize(path).ok()?;
+        let meta = std::fs::metadata(&real).ok()?;
+        Some(FileSeen { real, modified: meta.modified().ok()?, len: meta.len() })
+    }
 }
 
 impl AiLocalState {
+    /// `probe`, asked again only when the program's file is another one (an update).
+    fn probe(&self, path: &Path) -> Program {
+        let seen = FileSeen::of(path);
+        if let (Some(seen), Ok(known)) = (&seen, self.probed.lock()) {
+            if let Some((_, program)) = known.get(path).filter(|(at, _)| at == seen) {
+                return program.clone();
+            }
+        }
+        let program = probe(path);
+        if let (Some(seen), true, Ok(mut known)) = (seen, program.version.is_some(), self.probed.lock()) {
+            known.insert(path.to_path_buf(), (seen, program.clone()));
+        }
+        program
+    }
+
     /// A run is under way (an update asks before restarting over it).
     pub fn is_running(&self) -> bool {
         self.running.lock().map(|r| r.is_some()).unwrap_or(false)
     }
 
-    /// The app quits: the run is stopped (its child with it).
+    /// The app quits or restarts: the run is stopped, its program ended when this returns.
     pub fn stop_all(&self) {
         if let Ok(r) = self.running.lock() {
             if let Some(r) = r.as_ref() {
                 let _ = r.cancel.send(Msg::Cancel);
+                r.program.stop();
             }
         }
     }
@@ -573,7 +641,7 @@ fn execute(
     job: &Job,
     roots: Vec<(Root, PathBuf)>,
     run_dir: &RunDir,
-    (lines, events): (Sender<Msg>, Receiver<Msg>),
+    (lines, events, held): (Sender<Msg>, Receiver<Msg>, &RunChild),
     limit: Duration,
     on_call: impl Fn(usize, Option<&Observed>),
 ) -> (Observer, Option<Stop>, bool, bool) {
@@ -620,6 +688,7 @@ fn execute(
             let _ = lines.send(Msg::End);
         }
     }
+    held.hold(child);
     let deadline = std::time::Instant::now() + limit;
     let (mut stopped, mut cancelled) = (None, false);
     let mut calls = 0usize;
@@ -647,8 +716,7 @@ fn execute(
             }
         }
     }
-    let _ = child.kill();
-    let exit_ok = child.wait().is_ok_and(|s| s.success());
+    let exit_ok = held.end();
     (obs, stopped, cancelled, exit_ok)
 }
 
@@ -657,27 +725,10 @@ fn repo_state(label: &str, root: &Path) -> RepoState {
     let ask = |args: &[&str]| code::git_line(root, args);
     RepoState {
         label: label.to_string(),
-        remote: ask(&["remote", "get-url", "origin"]).map(|u| without_credentials(&u)),
+        remote: ask(&["remote", "get-url", "origin"]).and_then(|u| crate::agent::remote_without_credentials(&u)),
         branch: ask(&["rev-parse", "--abbrev-ref", "HEAD"]),
         head: ask(&["rev-parse", "HEAD"]),
-        dirty: code::git_output(root, &["status", "--porcelain", "--untracked-files=no"]).map(|s| !s.trim().is_empty()),
-    }
-}
-
-/// A remote URL without a user or a token in it (https://user:token@host/x → https://host/x).
-fn without_credentials(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (auth, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-            let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
-            if path.is_empty() {
-                format!("{scheme}://{host}")
-            } else {
-                format!("{scheme}://{host}/{path}")
-            }
-        }
-        // scp-like git@host:path: the user is not a secret.
-        None => url.to_string(),
+        dirty: code::dirty(root),
     }
 }
 
@@ -702,10 +753,12 @@ pub async fn ai_local_detect(app: AppHandle, webview: Webview, state: State<'_, 
     let origin = code::origin_of(&webview)?;
     let consent = consent_of(&app, &origin);
     let chosen = consent.as_ref().map(|c| PathBuf::from(&c.program));
-    let program =
-        tauri::async_runtime::spawn_blocking(move || chosen.or_else(|| find_program(code::home_dir().as_deref())).map(|p| probe(&p)))
-            .await
-            .map_err(fault)?;
+    let program = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || chosen.or_else(|| find_program(code::home_dir().as_deref())).map(|p| app.state::<AiLocalState>().probe(&p))
+    })
+    .await
+    .map_err(fault)?;
     let running = state.running.lock().map_err(fault)?.as_ref().map(|r| (r.origin == origin, r.run_id));
     Ok(LocalStatus {
         program,
@@ -740,13 +793,9 @@ pub async fn ai_local_consent(app: AppHandle, webview: Webview, auto: bool) -> R
 
 /// This server may no longer run Claude Code here (its run, if any, is stopped).
 #[tauri::command]
-pub fn ai_local_revoke(app: AppHandle, webview: Webview, state: State<'_, AiLocalState>) -> Result<(), String> {
+pub fn ai_local_revoke(app: AppHandle, webview: Webview) -> Result<(), String> {
     crate::ensure_trusted(&app, &webview)?;
-    let origin = code::origin_of(&webview)?;
-    forget(&app, &origin);
-    if let Some(r) = state.running.lock().map_err(fault)?.as_ref().filter(|r| r.origin == origin) {
-        let _ = r.cancel.send(Msg::Cancel);
-    }
+    forget(&app, &code::origin_of(&webview)?);
     Ok(())
 }
 
@@ -790,6 +839,18 @@ struct Progress {
     last: Option<Observed>,
 }
 
+/// The page is that server's: a run's events are its own server's only.
+fn page_of(page: &Url, origin: &str) -> bool {
+    page.origin().ascii_serialization() == origin
+}
+
+/// Tells the main window, while it shows the run's server (its page takes the outcome when it is back).
+fn tell(app: &AppHandle, event: &str, progress: Progress) {
+    if app.get_webview_window("main").and_then(|w| w.url().ok()).is_some_and(|page| page_of(&page, &progress.origin)) {
+        let _ = app.emit_to("main", event, progress);
+    }
+}
+
 /// Starts a run (returns at once); `ai-local-progress` tells each new tool call, `ai-local-done` the end.
 #[tauri::command]
 pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiLocalState>, job: Job) -> Result<i64, String> {
@@ -830,8 +891,8 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
         return finish(&app, &state, &origin, failed(&job, "rootsUnavailable", skipped));
     }
     let probed = tauri::async_runtime::spawn_blocking({
-        let program = program.clone();
-        move || probe(&program)
+        let (app, program) = (app.clone(), program.clone());
+        move || app.state::<AiLocalState>().probe(&program)
     })
     .await
     .map_err(fault)?;
@@ -847,21 +908,22 @@ pub async fn ai_local_run(app: AppHandle, webview: Webview, state: State<'_, AiL
     std::fs::write(run_dir.0.join("settings.json"), serde_json::to_vec_pretty(&settings).map_err(fault)?).map_err(fault)?;
     std::fs::write(run_dir.0.join("playbook.md"), job.playbook.as_bytes()).map_err(fault)?;
     let (tx, rx) = channel();
+    let held = Arc::new(RunChild::default());
     {
         let mut running = state.running.lock().map_err(fault)?;
         if running.is_some() {
             return Err(tr("ai.busy").into());
         }
-        *running = Some(Running { origin: origin.clone(), run_id: job.run_id, cancel: tx.clone() });
+        *running = Some(Running { origin: origin.clone(), run_id: job.run_id, cancel: tx.clone(), program: held.clone() });
     }
     let run_id = job.run_id;
     let handle = app.clone();
     std::thread::spawn(move || {
         let labels: Vec<(String, PathBuf)> = roots.iter().map(|(r, p)| (r.label.clone(), p.clone())).collect();
         let progress = |calls, last: Option<&Observed>| {
-            let _ = handle.emit_to("main", "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
+            tell(&handle, "ai-local-progress", Progress { origin: origin.clone(), run_id, calls, last: last.cloned() });
         };
-        let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx), RUN_LIMIT, progress);
+        let (obs, stopped, cancelled, exit_ok) = execute(&program, &job, roots, &run_dir, (tx, rx, &held), RUN_LIMIT, progress);
         drop(run_dir);
         let repos = labels.iter().filter(|(_, p)| p.join(".git").exists()).map(|(l, p)| repo_state(l, p)).collect();
         let outcome = conclude(&job, obs, stopped, cancelled, exit_ok, skipped, repos);
@@ -885,7 +947,7 @@ fn finish(app: &AppHandle, state: &AiLocalState, origin: &str, outcome: Outcome)
         done.remove(0);
     }
     drop(done);
-    let _ = app.emit_to("main", "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0, last: None });
+    tell(app, "ai-local-done", Progress { origin: origin.to_string(), run_id: id, calls: 0, last: None });
     Ok(id)
 }
 
@@ -911,6 +973,21 @@ pub fn ai_local_take(app: AppHandle, webview: Webview, state: State<'_, AiLocalS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_told_to_its_own_server_s_page_only() {
+        let page = |u: &str| page_of(&Url::parse(u).unwrap(), "https://mac.tail1.ts.net");
+        assert!(page("https://mac.tail1.ts.net/issues/APP-1?x=1"));
+        for other in [
+            "https://other.tail1.ts.net/",
+            "https://mac.tail1.ts.net:8443/",
+            "http://localhost:3000/",
+            "tauri://localhost/index.html",
+            "about:blank",
+        ] {
+            assert!(!page(other), "{other}");
+        }
+    }
 
     fn job() -> Job {
         Job {
@@ -1059,16 +1136,28 @@ mod tests {
     }
 
     #[test]
-    fn versions_flags_and_remotes() {
+    fn versions_flags_and_braces() {
         assert_eq!(parse_version("2.1.336 (Claude Code)\n").as_deref(), Some("2.1.336"));
         assert_eq!(parse_version("claude: command not found"), None);
         assert_eq!(parse_version(""), None);
         assert!(missing_flags(&REQUIRED_FLAGS.join(" ")).is_empty());
         assert_eq!(missing_flags("--print --output-format"), REQUIRED_FLAGS[2..].iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(without_credentials("https://bob:ghp_secret@github.com/org/repo.git"), "https://github.com/org/repo.git");
-        assert_eq!(without_credentials("https://github.com/org/repo"), "https://github.com/org/repo");
-        assert_eq!(without_credentials("git@github.com:org/repo.git"), "git@github.com:org/repo.git");
         assert_eq!(expand_braces("a/{b,c}/{d,e}"), vec!["a/b/d", "a/b/e", "a/c/d", "a/c/e"]);
+    }
+
+    #[test]
+    fn a_repository_names_its_remote_as_a_plan_does() {
+        let dir = std::env::temp_dir().join(format!("ikl-ai-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| Command::new("git").arg("-C").arg(&dir).args(args).output().is_ok_and(|o| o.status.success());
+        if git(&["init", "-q"]) {
+            assert!(git(&["remote", "add", "origin", "git@github.com:org/repo.git"]));
+            assert_eq!(repo_state("app", &dir).remote.as_deref(), Some("github.com:org/repo.git"));
+            assert!(git(&["remote", "set-url", "origin", "https://bob@github.com/org/repo.git"]));
+            assert_eq!(repo_state("app", &dir).remote.as_deref(), Some("https://github.com/org/repo.git"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stand-in for Claude Code: a shell script (the run itself never uses a shell), with files beside it.
@@ -1116,7 +1205,7 @@ mod tests {
             tx.send(Msg::Cancel).unwrap();
         }
         let (obs, stopped, cancelled, exit_ok) =
-            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx), limit, |_, _| {});
+            execute(&fake.bin(), &j, vec![(root, PathBuf::from("/work/repo"))], &run_dir, (tx, rx, &RunChild::default()), limit, |_, _| {});
         conclude(&j, obs, stopped, cancelled, exit_ok, vec![], vec![])
     }
 
@@ -1146,7 +1235,10 @@ mod tests {
             &j,
             vec![(root, PathBuf::from("/work/repo"))],
             &run_dir,
-            channel(),
+            {
+                let (tx, rx) = channel();
+                (tx, rx, &RunChild::default())
+            },
             Duration::from_secs(30),
             |calls, last| {
                 told.borrow_mut().push((calls, last.cloned()));
@@ -1180,6 +1272,67 @@ mod tests {
         assert_eq!(out.error_code.as_deref(), Some("timeout"));
         let out = run_fake(&fake, Duration::from_secs(60), true);
         assert_eq!(out.error_code.as_deref(), Some("cancelled"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_every_run_ends_the_program_before_it_returns() {
+        let hang = || Command::new("tail").args(["-f", "/dev/null"]).spawn().unwrap();
+        let ended = |p: &RunChild| p.held().child.as_mut().is_none_or(|c| c.try_wait().unwrap().is_some());
+        let state = AiLocalState::default();
+        let running = Arc::new(RunChild::default());
+        running.hold(hang());
+        let (cancel, _events) = channel();
+        *state.running.lock().unwrap() = Some(Running { origin: "https://a".into(), run_id: 1, cancel, program: running.clone() });
+        state.stop_all();
+        let first = ended(&running);
+        // Stopped while its program was starting: ended as soon as it is there.
+        let starting = RunChild::default();
+        starting.stop();
+        starting.hold(hang());
+        let second = ended(&starting);
+        running.end();
+        starting.end();
+        assert_eq!((first, second), (true, true));
+    }
+
+    #[test]
+    fn a_server_forgotten_has_its_run_cancelled_not_anothers() {
+        let state = AiLocalState::default();
+        let (cancel, events) = channel();
+        *state.running.lock().unwrap() =
+            Some(Running { origin: "https://a".into(), run_id: 1, cancel, program: Arc::new(RunChild::default()) });
+        forget_in(&state, "https://b", || {});
+        assert!(events.try_recv().is_err());
+        let mut dropped = false;
+        forget_in(&state, "https://a", || dropped = true);
+        assert!(dropped && matches!(events.try_recv(), Ok(Msg::Cancel)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_is_asked_again_only_when_its_file_changes() {
+        let fake = Fake::new("probe");
+        let calls = fake.0.join("calls.txt");
+        let answer = |version: &str| {
+            fake.script(&format!(
+                "echo x >> '{}'\n[ \"$1\" = --version ] && echo '{version}' || echo '{}'",
+                calls.display(),
+                REQUIRED_FLAGS.join(" ")
+            ))
+        };
+        let asked = || std::fs::read_to_string(&calls).map_or(0, |s| s.lines().count());
+        let state = AiLocalState::default();
+        answer("2.1.336 (Claude Code)");
+        let first = state.probe(&fake.bin());
+        assert_eq!((first.version.as_deref(), first.missing.len()), (Some("2.1.336"), 0));
+        assert_eq!((state.probe(&fake.bin()) == first, asked()), (true, 2));
+        answer("2.10.0 (Claude Code)");
+        assert_eq!((state.probe(&fake.bin()).version.as_deref(), asked()), (Some("2.10.0"), 4));
+        // One that didn't answer is asked again: it may only have been slow.
+        answer("not now, sorry");
+        assert_eq!((state.probe(&fake.bin()).version, asked()), (None, 5));
+        assert_eq!((state.probe(&fake.bin()).version, asked()), (None, 6));
     }
 
     #[cfg(unix)]

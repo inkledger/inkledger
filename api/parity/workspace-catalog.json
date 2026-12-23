@@ -2470,6 +2470,28 @@
         ]
       },
       {
+        "id": "dashboard.timeline.timerOpen",
+        "anchorId": "dashboard.timeline",
+        "kind": "disclosure",
+        "critical": false,
+        "sensitive": false,
+        "introducedIn": "1.0.0",
+        "semanticRevision": 1,
+        "accessibility": {
+          "role": "button",
+          "labelKey": "ui.timer.active",
+          "keyboard": "activation",
+          "minTouchTargetPx": 24
+        },
+        "interactions": [
+          {
+            "eventId": "dashboard.timeline.timerOpen.activate",
+            "kind": "activate",
+            "telemetry": "allowed"
+          }
+        ]
+      },
+      {
         "id": "dashboard.timer.logStopped",
         "anchorId": "dashboard.headerTimer",
         "kind": "mutation",

@@ -114,4 +114,11 @@ describe("pinned mails", () => {
     await me.mails.save({ subject: "Invoice 42 (updated)", exchangeId: "EX-2", source: "graph" });
     expect((await q<{ subject: string }>("SELECT subject FROM mails WHERE id = ?", kept.id))[0].subject).toBe("Invoice 42 (updated)");
   });
+
+  it("a TODO about a mail takes a real day only", async () => {
+    const pin = me.mails.pinTo({ mail: { subject: "By when", source: "eml" }, to: { todo: { dueOn: "2026-02-30" } } });
+    await expect(pin).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // Refused as asked: no mail kept by a call that failed.
+    expect((await me.mails.recent({ query: "By when" })).map((m) => m.subject)).toEqual([]);
+  });
 });

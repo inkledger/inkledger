@@ -14,7 +14,8 @@ import type { AiRefusal, PayMode } from "@contracts/ai";
 import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { holds, userById, withAccess, type Account } from "../queries/accounts";
-import { aiAccessOf, refusalError, resolutionFor } from "../ai/registry";
+import { aiAccessOf, loadAiState, refusalError, resolutionFor, type LoadedAi } from "../ai/registry";
+import { servedLocally } from "../ai/resolve";
 import { aiEnabled } from "../ai/settings";
 import { enqueue, finish, issueRowOf, latestDone, QUEUE_CAP, replyOf, resultOf, SERVER_PAY_MODES, type IssueRow } from "../ai/planning/store";
 import { scopeFor } from "../ai/planning/scopes";
@@ -57,7 +58,7 @@ type HostState = Ready | { ok: false; problem: HostProblem };
  * to run it, holds the issue in their own catalogue on a live connection, and its project is set
  * up for issue planning.
  */
-export async function hostState(hostId: number, thread: ChatThread): Promise<HostState> {
+export async function hostState(hostId: number, thread: ChatThread, loaded?: LoadedAi): Promise<HostState> {
   const [member] = await getDb()
     .select({ userId: chatMembers.userId })
     .from(chatMembers)
@@ -67,7 +68,7 @@ export async function hostState(hostId: number, thread: ChatThread): Promise<Hos
   if (!found || found.disabledAt) return { ok: false, problem: "notMember" };
   const host = await withAccess(found);
   if (!holds(host, "useAi")) return { ok: false, problem: "forbidden" };
-  const r = await resolutionFor(host, "chatAgent");
+  const r = await resolutionFor(host, "chatAgent", loaded);
   if (!r.ok) return { ok: false, problem: r.refusal };
   const conn = (await connectionsTo([hostId], thread, thread.issueRemoteId)).get(hostId);
   const own = conn ? await ownIssueRow(hostId, conn.id, thread.issueRemoteId, thread.issueKey) : null;
@@ -82,8 +83,8 @@ export async function hostState(hostId: number, thread: ChatThread): Promise<Hos
  * own choice (the organisation's key has its caps; a desktop runs someone else's question only with
  * its standing consent).
  */
-async function hostChosenBy(hostId: number, thread: ChatThread, by: number): Promise<HostState> {
-  const s = await hostState(hostId, thread);
+async function hostChosenBy(hostId: number, thread: ChatThread, by: number, loaded?: LoadedAi): Promise<HostState> {
+  const s = await hostState(hostId, thread, loaded);
   return s.ok && s.payMode === "personal" && hostId !== by ? { ok: false, problem: "ownKey" } : s;
 }
 
@@ -106,12 +107,14 @@ export async function hostsOf(user: Account, threadId: number): Promise<ChatAiHo
   const ids = await activeMemberIds(threadId);
   if (ids.length === 0) return [];
   const names = new Map((await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, ids))).map((u) => [u.id, u.name || u.username || ""]));
-  const out: ChatAiHost[] = [];
-  for (const id of ids) {
-    const s = await hostChosenBy(id, thread, user.id);
-    out.push({ userId: id, name: names.get(id) ?? "", ready: s.ok, problem: s.ok ? null : s.problem });
-  }
-  return out;
+  // The server's side read once for every member.
+  const loaded = await loadAiState({ localModel: servedLocally("chatAgent") });
+  return Promise.all(
+    ids.map(async (id) => {
+      const s = await hostChosenBy(id, thread, user.id, loaded);
+      return { userId: id, name: names.get(id) ?? "", ready: s.ok, problem: s.ok ? null : s.problem };
+    }),
+  );
 }
 
 /** A line the AI's presence writes (an event: a system line, by whoever did it), or its words (a text line, no author). */

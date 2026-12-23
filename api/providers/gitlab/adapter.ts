@@ -17,11 +17,10 @@ import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { utcDayOf } from "../core/time";
 import { pathUnderSite, FAN_OUT } from "../core/http";
-import { decodeFeedCheckpoint, decodeFeedPageToken, encodeFeedCheckpoint, encodeFeedPageToken, decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
-import { keptOnFirstRead } from "../core/results";
-import { nextKeyset, unseenRows, type Keyset } from "../core/keyset";
-import { assigneePage, assigneeToken } from "../core/people";
-import { FEED_FIRST_READ_CLOSED_DAYS } from "../types";
+import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
+import { phasedFeed } from "../core/feed";
+import { nextKeyset, unseenRows } from "../core/keyset";
+import { assigneePage, assigneeToken, walkAt, walkContainers, WALK_START, type WalkAt } from "../core/people";
 import { ProviderError } from "../core/errors";
 import {
   type ActiveWorkflowSource,
@@ -44,6 +43,7 @@ import {
   glPages,
   gql,
   idOfGid,
+  projectPathOf,
   ISSUE_BY_ID,
   ISSUE_TIMELOGS,
   USER_TIMELOGS,
@@ -160,22 +160,16 @@ type Since = { at: number };
 type IssuePage = { page: number; at: number; after?: string; seen?: string[]; per?: number; end?: number; back?: number };
 type TimelogPageAt = { after: string | null; from: string; to: string; username: string; at: number };
 
-/** Where a followed project's pass is: a first read takes its open issues, then those closed lately; later passes what changed since. */
-type FeedAt = { phase: "open" | "closed" | "changed"; at: number } & Keyset;
 /** An issue's place in the list sorted by change (core/keyset.ts). */
 const stampOf = (i: GitLabIssue) => ({ id: String(i.id), stamp: i.updated_at });
-/** Where a person's walk is: the page of the user's projects, the project in it, the page of its issues. */
-type PeopleAt = { rp: number; ri: number; ip: number };
-/** Projects asked for at a time, and the most calls one page of someone's issues makes while looking for one that has some. */
+/** Projects asked for at a time. */
 const PEOPLE_PROJECTS = 50;
-const PEOPLE_READS = 20;
 
-function peopleAt(raw: string | null): PeopleAt | null {
-  if (raw === null) return null;
+function peopleAt(raw: string | null): WalkAt {
+  if (raw === null) return WALK_START;
   try {
-    const t = JSON.parse(raw) as Partial<PeopleAt>;
-    const ok = (n: unknown, min: number): n is number => typeof n === "number" && Number.isInteger(n) && n >= min && n < 1_000_000;
-    if (ok(t.rp, 1) && ok(t.ri, 0) && ok(t.ip, 1)) return { rp: t.rp, ri: t.ri, ip: t.ip };
+    const at = walkAt(JSON.parse(raw) as Partial<WalkAt>);
+    if (at) return at;
   } catch {
     // refused below
   }
@@ -335,8 +329,6 @@ function person(web: string, u: GitLabUser): RemotePerson {
   return { remoteId: String(u.id), name: u.name || u.username, avatarUrl: absolute(web, u.avatar_url), handle: u.username };
 }
 
-const projectPathOf = (i: GitLabIssue) => i.references.full.slice(0, i.references.full.lastIndexOf("#"));
-
 export function toRemoteIssue(s: Shape, i: GitLabIssue): RemoteIssue {
   const path = projectPathOf(i);
   const task = i.issue_type === "task";
@@ -452,6 +444,24 @@ async function modern<T>(c: GitLabCreds, call: () => Promise<T>): Promise<T> {
     throw e;
   }
 }
+
+/** An issue's timelogs, everyone's; none when the issue isn't there (or isn't visible). */
+async function timelogsOf(c: GitLabCreds, ref: { remoteId: string }): Promise<RemoteWorklog[]> {
+  const out: RemoteWorklog[] = [];
+  let after: string | null = null;
+  for (let n = 0; n < 50; n++) {
+    const r: { issue: { timelogs: TimelogPage } | null } = await modern(c, () => gql(c, "IssueTimelogs", ISSUE_TIMELOGS, { id: gidOf("Issue", ref.remoteId), after }));
+    if (!r.issue) return out;
+    out.push(...r.issue.timelogs.nodes.map(toRemoteWorklog));
+    // More with no cursor to ask from: the list ends here (asking with none would read the first page again).
+    if (!r.issue.timelogs.pageInfo.hasNextPage || !r.issue.timelogs.pageInfo.endCursor) break;
+    after = r.issue.timelogs.pageInfo.endCursor;
+  }
+  return out;
+}
+
+/** GitLab's words for an entry that isn't there; a field its schema lacks ("doesn't exist on type") is another matter. */
+const notThere = (said: string) => /not found|doesn't exist|does not exist/i.test(said) && !/exist on type/.test(said);
 
 // ---------- Quick actions ----------
 
@@ -585,53 +595,42 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
       // of are read one after the other, the position in them carried by the token.
       if (who.kind === "person" && !/^\d{1,12}$/.test(who.remoteId)) throw new ProviderError("invalid", `GitLab: not a user id: ${who.remoteId}`);
       const assignee = who.kind === "nobody" ? "None" : who.remoteId;
-      let at = peopleAt(assigneePage(who, token)) ?? { rp: 1, ri: 0, ip: 1 };
-      let projects = null as { page: number; rows: GitLabProject[]; more: boolean } | null;
-      for (let reads = 0; reads < PEOPLE_READS; reads++) {
-        if (projects?.page !== at.rp) {
-          const r: Awaited<ReturnType<typeof gl<GitLabProject[]>>> = await gl<GitLabProject[]>(c, `/projects?${new URLSearchParams({ membership: "true", simple: "true", archived: "false", order_by: "id", sort: "asc", per_page: String(PEOPLE_PROJECTS), page: String(at.rp) }).toString()}`);
-          projects = { page: at.rp, rows: r?.data ?? [], more: !!r?.next };
-        }
-        const project = projects.rows[at.ri];
-        if (!project) {
-          if (!projects.more) return { items: [], next: null, total: null };
-          at = { rp: at.rp + 1, ri: 0, ip: 1 };
-          continue;
-        }
-        const params = new URLSearchParams({ assignee_id: assignee, state: "all", order_by: "updated_at", sort: "desc", per_page: "100", page: String(at.ip) });
-        // Issues switched off in a project answer 403: nothing to list there.
-        const r: Awaited<ReturnType<typeof gl<GitLabIssue[]>>> = await gl<GitLabIssue[]>(c, `/projects/${project.id}/issues?${params.toString()}`, { missingIsNull: true }).catch((e: unknown) => {
-          if (e instanceof ProviderError && e.kind === "forbidden") return null;
-          throw e;
-        });
-        const items = (r?.data ?? []).map((i) => toRemoteIssue(shape, i));
-        const after: PeopleAt = r?.next ? { ...at, ip: at.ip + 1 } : { rp: at.rp, ri: at.ri + 1, ip: 1 };
-        const finished = !r?.next && at.ri + 1 >= projects.rows.length && !projects.more;
-        if (items.length > 0 || finished) return { items, next: finished ? null : assigneeToken(who, JSON.stringify(after)), total: null };
-        at = after;
-      }
-      // A long run of projects with nothing of theirs: an empty page, the walk goes on from here.
-      return { items: [], next: assigneeToken(who, JSON.stringify(at)), total: null };
+      return walkContainers<GitLabProject>(peopleAt(assigneePage(who, token)), {
+        async containers(page) {
+          const r = await gl<GitLabProject[]>(c, `/projects?${new URLSearchParams({ membership: "true", simple: "true", archived: "false", order_by: "id", sort: "asc", per_page: String(PEOPLE_PROJECTS), page: String(page) }).toString()}`);
+          return { rows: r?.data ?? [], more: !!r?.next };
+        },
+        async issues(project, page) {
+          const params = new URLSearchParams({ assignee_id: assignee, state: "all", order_by: "updated_at", sort: "desc", per_page: "100", page: String(page) });
+          // Issues switched off in a project answer 403: nothing to list there.
+          const r = await gl<GitLabIssue[]>(c, `/projects/${project.id}/issues?${params.toString()}`, { missingIsNull: true }).catch((e: unknown) => {
+            if (e instanceof ProviderError && e.kind === "forbidden") return null;
+            throw e;
+          });
+          return { items: (r?.data ?? []).map((i) => toRemoteIssue(shape, i)), more: !!r?.next };
+        },
+        token: (at) => assigneeToken(who, JSON.stringify(at)),
+      });
     },
   },
 
   async containerFeed(x, container, q) {
     const c = await credsOf(x);
     const shape = shapeOf(x);
-    const since = decodeFeedCheckpoint<Since>(x.conn, container, V, q.since)?.at ?? null;
-    const at: FeedAt = decodeFeedPageToken<FeedAt>(x.conn, container, V, q.since, q.page) ?? { phase: since === null ? "open" : "changed", page: 1, at: Date.now() };
-    const p = new URLSearchParams({ state: at.phase === "open" ? "opened" : at.phase === "closed" ? "closed" : "all", order_by: "updated_at", sort: "asc", per_page: "100", page: String(at.page) });
-    // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase (inclusive: its rows come back, skipped).
-    if (at.after !== undefined) p.set("updated_after", at.after);
-    else if (at.phase === "closed") p.set("updated_after", new Date(at.at - FEED_FIRST_READ_CLOSED_DAYS * 86_400_000).toISOString());
-    else if (at.phase === "changed" && since !== null) p.set("updated_after", new Date(since).toISOString());
-    // The project by its id: the hint's path may be stale, the id never.
-    const r = await gl<GitLabIssue[]>(c, `/projects/${encodeURIComponent(container.remoteId)}/issues?${p.toString()}`);
-    const items = unseenRows(at, r?.data ?? [], stampOf).map((i) => toRemoteIssue(shape, i)).filter((i) => at.phase !== "closed" || keptOnFirstRead(i, at.at));
-    const next = (n: FeedAt) => ({ last: false as const, items, gone: [], next: encodeFeedPageToken(x.conn, container, V, q.since, n) });
-    if (r?.next) return next({ ...at, ...nextKeyset(at, r.data, stampOf) });
-    if (at.phase === "open") return next({ phase: "closed", page: 1, at: at.at });
-    return { last: true as const, items, gone: [], checkpoint: encodeFeedCheckpoint(x.conn, container, V, { at: at.at - OVERLAP_MS } satisfies Since) };
+    return phasedFeed(x.conn, container, q, {
+      version: V,
+      overlapMs: OVERLAP_MS,
+      async read(at, since) {
+        const p = new URLSearchParams({ state: at.phase === "open" ? "opened" : at.phase === "closed" ? "closed" : "all", order_by: "updated_at", sort: "asc", per_page: "100", page: String(at.page) });
+        // Keyset paging (core/keyset.ts): `after`, once set, is the bound of every phase (inclusive: its rows come back, skipped).
+        const from = at.after ?? (since === null ? null : new Date(since).toISOString());
+        if (from !== null) p.set("updated_after", from);
+        // The project by its id: the hint's path may be stale, the id never.
+        const r = await gl<GitLabIssue[]>(c, `/projects/${encodeURIComponent(container.remoteId)}/issues?${p.toString()}`);
+        const items = unseenRows(at, r?.data ?? [], stampOf).map((i) => toRemoteIssue(shape, i));
+        return { items, next: r?.next ? nextKeyset(at, r.data, stampOf) : null };
+      },
+    });
   },
 
   async listChanged(x, q) {
@@ -747,17 +746,7 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
         const i = await locate(c, ref);
         return i ? listByNotes(c, i) : [];
       }
-      const out: RemoteWorklog[] = [];
-      let after: string | null = null;
-      for (let n = 0; n < 50; n++) {
-        const r: { issue: { timelogs: TimelogPage } | null } = await modern(c, () => gql(c, "IssueTimelogs", ISSUE_TIMELOGS, { id: gidOf("Issue", ref.remoteId), after }));
-        if (!r.issue) return out;
-        out.push(...r.issue.timelogs.nodes.map(toRemoteWorklog));
-        // More with no cursor to ask from: the list ends here (asking with none would read the first page again).
-        if (!r.issue.timelogs.pageInfo.hasNextPage || !r.issue.timelogs.pageInfo.endCursor) break;
-        after = r.issue.timelogs.pageInfo.endCursor;
-      }
-      return out;
+      return timelogsOf(c, ref);
     },
     async changed(x, q) {
       const c = await credsOf(x);
@@ -812,10 +801,17 @@ export const gitlabProvider: TrackerProvider<"gitlab", GitLabOptions> = {
         if (i) await deleteByNote(c, i, id);
         return;
       }
-      const r = await modern(c, () => gql<{ timelogDelete: { errors: string[] } | null }>(c, "TimelogDelete", TIMELOG_DELETE, { input: { id: gidOf("Timelog", id) } }, "write"));
-      const errors = r.timelogDelete?.errors ?? [];
-      // Already gone is what was asked.
-      if (errors.length && !errors.some((e) => /not found|doesn't exist|does not exist/i.test(e))) throw new ProviderError("invalid", `GitLab: ${errors.join("; ")}`);
+      const said = await modern(c, () => gql<{ timelogDelete: { errors: string[] } | null }>(c, "TimelogDelete", TIMELOG_DELETE, { input: { id: gidOf("Timelog", id) } }, "write")).then(
+        (r) => (r.timelogDelete?.errors ?? []).join("; "),
+        (e: unknown) => {
+          if (e instanceof ProviderError && e.kind === "invalid" && notThere(e.message)) return e.message.replace(/^GitLab: /, "");
+          throw e;
+        },
+      );
+      if (said === "") return;
+      if (!notThere(said)) throw new ProviderError("invalid", `GitLab: ${said}`);
+      // The same words for an entry already gone (what was asked) and one the user may not delete: the issue's entries say which.
+      if ((await timelogsOf(c, ref)).some((w) => w.remoteId === id)) throw new ProviderError("forbidden", `GitLab: ${said}`);
     },
   },
 

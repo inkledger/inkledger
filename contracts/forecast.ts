@@ -113,7 +113,8 @@ export type Insufficient = { insufficient: true; have: number; need: 8 };
 const MIN_WEEKS_WITH_DATA = 8;
 const MIN_SPAN_WEEKS = 12;
 
-const median = (xs: readonly number[]) => {
+/** The middle value (the mean of the two middle ones for an even count); the input stays as it was. */
+export const median = (xs: readonly number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;

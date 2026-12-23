@@ -23,6 +23,7 @@ import { t, type MessageKey } from "@/i18n";
 import { AreaBlocks, PageSketch } from "./PageSketch";
 import { HeatOverlay, UseBadge } from "./HeatOverlay";
 import { frictionText } from "@/lib/workspace/labels";
+import { isChanged } from "@/lib/workspace/draft";
 
 const key = (name: string) => `settings.categories.workspace.${name}` as MessageKey;
 
@@ -98,7 +99,7 @@ export function LayoutCanvas({ sketch, placements, applied, areas, anchors, rule
       onAnnounce(check.allowed ? where : `${where} ${check.reason}`);
     }
   };
-  const { drag, onPointerDown, onKeyDown } = useBlockDrag({
+  const { drag, onPointerDown, onKeyDown, onHandleBlur } = useBlockDrag({
     root,
     areas: editable.map(area => ({ areaId: area.areaId, axis: area.axis })),
     countIn: (areaId, anchorId) => others(areaId, anchorId).length,
@@ -193,6 +194,7 @@ export function LayoutCanvas({ sketch, placements, applied, areas, anchors, rule
             dragging={moving}
             onHandlePointerDown={event => onPointerDown(event, placement.anchorId, area.areaId)}
             onHandleKeyDown={event => onKeyDown(event, placement.anchorId, area.areaId)}
+            onHandleBlur={event => onHandleBlur(event, placement.anchorId)}
           />
         </Fragment>
       );
@@ -232,12 +234,7 @@ export function LayoutCanvas({ sketch, placements, applied, areas, anchors, rule
   );
 }
 
-function isChanged(placement: ResolvedPlacement, applied: readonly ResolvedPlacement[]): boolean {
-  const before = applied.find(item => item.anchorId === placement.anchorId);
-  return !before || before.areaId !== placement.areaId || before.order !== placement.order || before.visible !== placement.visible || before.variant !== placement.variant || before.pinned !== placement.pinned;
-}
-
-function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor, rules, changed, usage, edit, friction, isNew, selected, onSelect, busy, areas, actions, reorder, canReorderTo, dragging, onHandlePointerDown, onHandleKeyDown }: {
+function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor, rules, changed, usage, edit, friction, isNew, selected, onSelect, busy, areas, actions, reorder, canReorderTo, dragging, onHandlePointerDown, onHandleKeyDown, onHandleBlur }: {
   placement: ResolvedPlacement;
   areaId: string;
   axis: SketchAxis;
@@ -267,6 +264,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
   dragging: boolean;
   onHandlePointerDown: (event: React.PointerEvent<HTMLElement>) => void;
   onHandleKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void;
+  onHandleBlur: (event: React.FocusEvent<HTMLElement>) => void;
 }) {
   const safeId = placement.anchorId.replace(/[^A-Za-z0-9_-]/g, "-");
   const labelId = `workspace-anchor-${safeId}`;
@@ -291,6 +289,7 @@ function Block({ placement, areaId, axis, name: block, overlay, stacked, anchor,
       disabled={busy}
       onPointerDown={movable ? onHandlePointerDown : undefined}
       onKeyDown={movable ? onHandleKeyDown : undefined}
+      onBlur={movable ? onHandleBlur : undefined}
       title={rules.locked ?? undefined}
       className={cn(
         "flex size-target shrink-0 items-center justify-center rounded-nested text-muted-foreground outline-clear focus-visible:ring-2 focus-visible:ring-ring coarse:size-touch",

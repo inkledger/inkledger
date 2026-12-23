@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { and, asc, desc, eq, gt, gte, like, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, like, lt, lte, min, or, sql, type SQL } from "drizzle-orm";
 import { auditEvents, type AuditEvent, type User } from "@db/schema";
 import {
   AUDIT_ACTIONS,
@@ -21,7 +21,7 @@ import {
   type AuditOutcome,
   type AuditVerifyResult,
 } from "@contracts/audit";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { clientIp } from "./session";
 import { env } from "./env";
 import { getServerSetting } from "./serverSettings";
@@ -363,12 +363,17 @@ export async function* auditPages(f: AuditFilters, pageSize = 500): AsyncGenerat
  * before. The oldest row left after a purge points at a removed one: it anchors the walk.
  */
 export async function verifyAudit(pageSize = 1000): Promise<AuditVerifyResult> {
+  // One snapshot for every page: a purge meanwhile never shows as a gap in the middle.
+  return getDb().transaction((tx) => walkChain(tx, pageSize), { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function walkChain(tx: Pick<ReturnType<typeof getDb>, "select">, pageSize: number): Promise<AuditVerifyResult> {
   let checked = 0;
   let prev: string | null = null;
   let anchored = false;
   let after = 0;
   for (;;) {
-    const rows = await getDb().select().from(auditEvents).where(gt(auditEvents.id, after)).orderBy(asc(auditEvents.id)).limit(pageSize);
+    const rows = await tx.select().from(auditEvents).where(gt(auditEvents.id, after)).orderBy(asc(auditEvents.id)).limit(pageSize);
     for (const r of rows) {
       if (prev === null) anchored = r.prevHash !== AUDIT_GENESIS;
       else if (r.prevHash !== prev) return { ok: false, checked, badId: r.id, reason: "link" };
@@ -429,7 +434,47 @@ export function auditAbout(userId: number, handles: readonly string[]): SQL {
   return or(eq(auditEvents.actorUserId, userId), eq(auditEvents.targetOwnerUserId, userId), and(eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))), ...byHandle) ?? sql`false`;
 }
 
-type AuditTx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+type AuditTx = Tx;
+
+/**
+ * The names an account went by before, read from the rows about it (renames, SCIM updates):
+ * usernames and SCIM userNames as handles, display names and addresses as names. An erasure
+ * replaces them too, not only the names it has now.
+ */
+export async function formerNamesOf(tx: AuditTx, userId: number): Promise<{ handles: string[]; names: string[] }> {
+  const handles = new Set<string>();
+  const names = new Set<string>();
+  const collect = (json: string | null) => {
+    if (!json) return;
+    let v: unknown;
+    try {
+      v = JSON.parse(json);
+    } catch {
+      return;
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) return;
+    for (const [k, x] of Object.entries(v)) {
+      if (typeof x !== "string" || !x.trim()) continue;
+      if (isHandleKey(k)) handles.add(x);
+      else if (k === "displayName" || k === "email") names.add(x);
+    }
+  };
+  let after = 0;
+  for (;;) {
+    const rows = await tx
+      .select({ id: auditEvents.id, before: auditEvents.before, after: auditEvents.after })
+      .from(auditEvents)
+      .where(and(gt(auditEvents.id, after), eq(auditEvents.targetType, "user"), eq(auditEvents.targetId, String(userId))))
+      .orderBy(asc(auditEvents.id))
+      .limit(500);
+    for (const r of rows) {
+      after = r.id;
+      collect(r.before);
+      collect(r.after);
+    }
+    if (rows.length < 500) return { handles: [...handles], names: [...names] };
+  }
+}
 
 /**
  * An erased account's rows in the log pseudonymised, inside the erasure's transaction: the
@@ -494,7 +539,14 @@ export async function purgeAudit(now = Date.now()): Promise<number> {
   const gone = await getDb().transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
     await tx.execute(sql`SELECT set_config('inkledger.audit_purge', 'on', true)`);
-    return tx.delete(auditEvents).where(lt(auditEvents.at, before)).returning({ id: auditEvents.id, hash: auditEvents.hash });
+    // Always the oldest stretch of the chain, up to the first row still in its time: one written later
+    // with an older time (the clock set back) waits for it, and never takes the rows before it along.
+    const [kept] = await tx.select({ id: min(auditEvents.id) }).from(auditEvents).where(gte(auditEvents.at, before));
+    const expired = lt(auditEvents.at, before);
+    return tx
+      .delete(auditEvents)
+      .where(kept?.id ? and(expired, lt(auditEvents.id, kept.id)) : expired)
+      .returning({ id: auditEvents.id, hash: auditEvents.hash });
   });
   if (gone.length > 0) {
     const last = gone.reduce((a, b) => (b.id > a.id ? b : a));

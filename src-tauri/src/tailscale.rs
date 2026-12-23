@@ -2,9 +2,8 @@
 //! it installed and connected, what is the Mac's name, is `serve` publishing
 //! the server — and turning `serve` on without a terminal.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -125,33 +124,12 @@ pub async fn tailscale_serve(app: tauri::AppHandle, webview: tauri::Webview, por
     }
 }
 
-/// Output of a command; killed after `limit` (Serve may wait for approval).
+/// What a command printed, its errors too; stopped after `limit` (Serve may wait for approval).
 fn run_with_timeout(bin: &str, args: &[&str], limit: Duration) -> Result<String, String> {
-    let mut child = Command::new(bin).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(fault)?;
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(o) = stdout.as_mut() {
-            let _ = o.read_to_string(&mut s);
-        }
-        if let Some(e) = stderr.as_mut() {
-            let _ = e.read_to_string(&mut s);
-        }
-        s
-    });
-    let start = Instant::now();
-    loop {
-        if child.try_wait().map_err(fault)?.is_some() {
-            break;
-        }
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    Ok(reader.join().unwrap_or_default())
+    let mut cmd = Command::new(bin);
+    cmd.args(args);
+    let ran = crate::code::bounded_output(cmd, limit, 64 * 1024).map_err(fault)?;
+    Ok(format!("{}{}", String::from_utf8_lossy(&ran.out), String::from_utf8_lossy(&ran.err)))
 }
 
 #[cfg(test)]

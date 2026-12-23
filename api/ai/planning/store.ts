@@ -7,7 +7,7 @@ import { z } from "zod";
 import { aiAnalyses, aiUsageDaily, connections, issues, users, type AiAnalysis, type Connection } from "@db/schema";
 import { ACTIVE_STATUSES, type AiAnalysisView, type AiRunView, type AnalysisStatus, type PlanningResult, type PlanningTriggerKind } from "@contracts/aiPlanning";
 import type { PayMode } from "@contracts/ai";
-import { currentLocale } from "@contracts/i18n";
+import { currentLocale, isLocale, type Locale } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { getDb } from "../../queries/connection";
 import { holdsAnchor } from "../../queries/catalogue";
@@ -191,14 +191,26 @@ export function resultOf(run: Pick<AiAnalysis, "result">): PlanningResult | null
 /** A chat turn's reply, read back (null: none). */
 export const replyOf = (run: Pick<AiAnalysis, "result">): string | null => storedOf(run)?.reply ?? null;
 
-/** Who asked a turn (its provenance). */
-export function askedByOf(run: Pick<AiAnalysis, "provenance">): number | null {
+/** What a run was given, kept as JSON with it: an object, or empty when it isn't one. */
+export function provenanceOf(run: Pick<AiAnalysis, "provenance">): Record<string, unknown> {
   try {
     const p: unknown = JSON.parse(run.provenance ?? "{}");
-    return p && typeof p === "object" && "askedBy" in p && typeof p.askedBy === "number" ? p.askedBy : null;
+    return p && typeof p === "object" && !Array.isArray(p) ? (p as Record<string, unknown>) : {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+/** The language a run answers in (its provenance), English when none fits. */
+export function runLocaleOf(run: Pick<AiAnalysis, "provenance">): Locale {
+  const { locale } = provenanceOf(run);
+  return isLocale(locale) ? locale : "en";
+}
+
+/** Who asked a turn (its provenance). */
+export function askedByOf(run: Pick<AiAnalysis, "provenance">): number | null {
+  const { askedBy } = provenanceOf(run);
+  return typeof askedBy === "number" ? askedBy : null;
 }
 
 /** The names of the people who asked for these runs (and, for a chat turn, who asked in the chat), and of those who published them (null: gone). */

@@ -3,15 +3,13 @@
 // on it wait), its connections archived, then each table's rows of the person go, children
 // before the tables they point at, then the connections (their own rows cascade), then the
 // audit rows naming the person are pseudonymised, and the account goes last.
-import { and, count, eq, getTableName, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, count, eq, getTableName, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getTableConfig, type PgTable } from "drizzle-orm/pg-core";
 import { aiAnalyses, connections, issueWork, users } from "@db/schema";
-import type { getDb } from "../queries/connection";
-import { pseudonymiseAudit } from "../lib/audit";
+import type { Tx } from "../queries/connection";
+import { formerNamesOf, pseudonymiseAudit } from "../lib/audit";
 import { USER_DATA, columnOf, tableOf } from "./policy";
 import { forgetPerson, parseQuestions } from "../work/questions";
-
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 
 /** A foreign key that holds a delete back (no cascade, no set null). */
 const blocks = (onDelete: string | undefined) => onDelete === undefined || onDelete === "no action" || onDelete === "restrict";
@@ -85,7 +83,19 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
     if (n > 0) rows[name] = n;
   }
   const gone = await deleteRows(tx, connections, "user_id", userId);
-  const auditPseudonymised = await pseudonymiseAudit(tx, userId, { handles: [user.username ?? "", user.scimUserName ?? ""], names: [user.displayName, user.email] }, now.getTime());
+  // Its former names too (a rename, a SCIM update): the rows about it keep them in before/after.
+  // A former handle someone else holds now is theirs: left out.
+  const found = await formerNamesOf(tx, userId);
+  const lowered = found.handles.map((h) => h.toLowerCase());
+  const holders = lowered.length
+    ? await tx
+        .select({ u: users.username, s: users.scimUserName })
+        .from(users)
+        .where(and(ne(users.id, userId), or(inArray(sql`lower(${users.username})`, lowered), inArray(sql`lower(${users.scimUserName})`, lowered))))
+    : [];
+  const heldNow = new Set(holders.flatMap((r) => [r.u, r.s]).flatMap((h) => (h ? [h.toLowerCase()] : [])));
+  const former = { handles: found.handles.filter((h) => !heldNow.has(h.toLowerCase())), names: found.names };
+  const auditPseudonymised = await pseudonymiseAudit(tx, userId, { handles: [user.username ?? "", user.scimUserName ?? "", ...former.handles], names: [user.displayName, user.email, ...former.names] }, now.getTime());
   await tx.delete(users).where(eq(users.id, userId));
   return { rows, connections: gone, auditPseudonymised, stoppedRuns: stopped.map((r) => r.id) };
 }

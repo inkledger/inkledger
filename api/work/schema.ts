@@ -6,11 +6,12 @@ import { SITUATIONS } from "@contracts/statusPolicies";
 import { issueKeyInput } from "../lib/inputs";
 
 const workId = z.uuid();
-const short = z.string().max(500);
-const line = z.string().max(WORK_LINE_MAX);
+export const short = z.string().max(500);
+export const line = z.string().max(WORK_LINE_MAX);
 /** A long text: past the limit, an explicit error (store.ts assertText says the same). */
-const longText = z.string().max(WORK_TEXT_MAX, { error: () => t("server.work.tooLong", { max: WORK_TEXT_MAX }) });
+export const longText = z.string().max(WORK_TEXT_MAX, { error: () => t("server.work.tooLong", { max: WORK_TEXT_MAX }) });
 const tag = z.string().min(1).max(WORK_TAG_MAX).regex(WORK_TAG_RE, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) });
+export const tagsSchema = z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) });
 
 /** The author's Claude Code session; repo: the checkout's git remote (stored as repoIdentity, contracts/repo.ts, never as given). */
 const sessionSchema = z.strictObject({ id: short.optional(), title: short.optional(), project: short.optional(), repo: short.optional() });
@@ -55,7 +56,7 @@ export const saveAssessmentInput = z.strictObject({
   batch: batchInput,
   sections: assessmentSectionsSchema,
   topic: line.optional(),
-  tags: z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) }).optional(),
+  tags: tagsSchema.optional(),
   session: sessionSchema.optional(),
 });
 
@@ -72,7 +73,7 @@ export const classifyInput = z.union([z.strictObject({ id: workId, relation: z.l
 export const updateInput = z.strictObject({
   id: workId,
   topic: line.optional(),
-  tags: z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) }).optional(),
+  tags: tagsSchema.optional(),
   summary: line.optional(),
   revisionReason: line.optional(),
   sections: sectionsSchema.optional(),

@@ -6,7 +6,7 @@
 // writes through here (sync/timeWrites.ts); Jira's feed is still read by
 // its own sync (worklogSync.ts).
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
 import { outbox, worklogs, worklogSinks, type Connection } from "@db/schema";
 import type { EntryCapabilities } from "@contracts/providers";
 import { instant, instantAtLocal, localDateOf, type TimeZone } from "@contracts/values";
@@ -21,8 +21,7 @@ import type { Budget } from "./budget";
 import { rounds } from "../lib/rounds";
 import { t } from "@contracts/i18n";
 import { providerName } from "@contracts/providerNames";
-import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
-import { buriedBy } from "./timeWrites";
+import { buriedBy, liveTomb } from "./timeWrites";
 
 type Local = typeof worklogs.$inferSelect;
 type Sink = typeof worklogSinks.$inferSelect;
@@ -42,6 +41,12 @@ export function timeInput(shape: "session" | "date", w: Pick<Local, "started" | 
   return shape === "session" ? { kind: "session", start, seconds: w.timeSpentSeconds } : { kind: "date", date: localDateOf(start, zone), seconds: w.timeSpentSeconds };
 }
 
+/** The worklog as it is now. */
+export async function reread(id: number): Promise<Local> {
+  const [row] = await getDb().select().from(worklogs).where(eq(worklogs.id, id));
+  return row;
+}
+
 async function sinkOf(worklogId: number, connectionId: number): Promise<Sink | undefined> {
   const [row] = await getDb()
     .select()
@@ -52,7 +57,7 @@ async function sinkOf(worklogId: number, connectionId: number): Promise<Sink | u
 }
 
 /** The registry follows what the service now has: its id (the primary sink's id on the worklog too) and revision. */
-export async function landed(local: Local, conn: Pick<Connection, "id">, remote: RemoteWorklog) {
+export async function landed(local: Local, conn: Pick<Connection, "id">, remote: Pick<RemoteWorklog, "remoteId" | "version">) {
   if (local.connectionId === conn.id) {
     // A copy of it a sync read back meanwhile is the same worklog: it goes, without a trace.
     await withDeleteReason("merged", async (tx) => {
@@ -282,7 +287,7 @@ async function applyPage(
       : await db
           .select()
           .from(outbox)
-          .where(and(eq(outbox.userId, conn.userId), eq(outbox.connectionId, conn.id), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS), inArray(outbox.issueKey, newKeys)));
+          .where(and(liveTomb(conn.userId), eq(outbox.connectionId, conn.id), inArray(outbox.issueKey, newKeys)));
 
   type Read = { w: RemoteWorklog; key: string; values: { timeSpentSeconds: number; started: Date; comment: string; syncedAt: Date }; locked: string | null };
   const reads: (Read & { k?: { worklogId: number; state: string }; local?: Local; differs: boolean })[] = entries.map((w) => {

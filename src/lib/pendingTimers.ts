@@ -1,4 +1,5 @@
-import { placeBlock, type Block, type Occupied } from "@contracts/placement";
+import { endOfBlock, placeBlock, type Block, type Occupied } from "@contracts/placement";
+import { addDays } from "@contracts/time";
 import type { WorkSchedule } from "@contracts/workSchedule";
 import { timerOnDay } from "./timerDay";
 
@@ -13,6 +14,8 @@ type PausedTimer = {
   /** Stopped after a single run: one piece, over a break too */
   unbroken?: boolean;
   note?: string;
+  /** With holes cut in it: where its time is, one worklog each */
+  pieces?: readonly { start: Date | string; seconds: number }[] | null;
 };
 
 /** No working hours: placement may use the whole day. */
@@ -24,8 +27,9 @@ export type PendingBlock<T extends PausedTimer = PausedTimer> = { timer: T; star
 /**
  * Where the stopped, not yet logged timers of `day` sit on its timeline: each
  * where logging it would put it (the shared `placeBlock` rule, ending at its
- * stop), never over a worklog, the running timer or another of them. Real run
- * segments are not stored; when nothing fits it is the stretch before its stop.
+ * stop), never over a worklog, the running timer or another of them; when
+ * nothing fits it is the stretch before its stop. One with holes cut in it is
+ * logged where it ran: its pieces of the day.
  */
 export function placePendingTimers<T extends PausedTimer>(opts: {
   day: Date;
@@ -41,6 +45,14 @@ export function placePendingTimers<T extends PausedTimer>(opts: {
   const occupied = [...opts.occupied];
   const out: PendingBlock<T>[] = [];
   for (const timer of paused) {
+    const own = (timer.pieces ?? [])
+      .map(p => ({ start: new Date(p.start), seconds: p.seconds }))
+      .filter(p => endOfBlock(p) > opts.day.getTime() && p.start < addDays(opts.day, 1));
+    if (own.length > 0) {
+      out.push({ timer, start: own[0].start, seconds: own.reduce((s, p) => s + p.seconds, 0), parts: own });
+      for (const p of own) occupied.push({ ...p, label: `timer ${timer.issueKey}` });
+      continue;
+    }
     const end = new Date(timer.pausedAt ?? 0);
     const seconds = timer.defaultSeconds ?? timer.elapsedSeconds;
     const place = (schedule: WorkSchedule) =>

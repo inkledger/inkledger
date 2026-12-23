@@ -54,6 +54,22 @@ describe("the Outlook add-in's routes", () => {
     }
   });
 
+  it("a copy as large as the server's own limit allows is read, not refused as not a mail", async () => {
+    const { env } = await import("../lib/env");
+    const before = env.mailCopyMaxMb;
+    env.mailCopyMaxMb = 100;
+    try {
+      // About 70 MB of mail in base64: above a fixed 64 MB, within the 100 MB set.
+      const eml = "A".repeat(93_000_000);
+      const mail = { subject: "Large", fromAddress: "big@example.com", receivedAt: Date.parse("2026-10-27T09:00:00Z"), internetMessageId: "large@example.com", source: "addin" };
+      const res = await app.request("http://localhost/api/outlook/copy", as(key, { method: "POST", headers: { origin: ORIGIN, "content-type": "application/json" }, body: JSON.stringify({ mail, eml }) }));
+      // This user keeps no copies: the answer says so, past the body's checks.
+      expect(res.status).toBe(403);
+    } finally {
+      env.mailCopyMaxMb = before;
+    }
+  });
+
   it("opens only with a valid key", async () => {
     expect((await app.request("http://localhost/api/outlook/me", as("ikl_ol_notavalidkeyatallreally"))).status).toBe(401);
     expect((await app.request("http://localhost/api/outlook/me")).status).toBe(401);
@@ -61,6 +77,18 @@ describe("the Outlook add-in's routes", () => {
     // The key opens the add-in's routes, not the app's API.
     expect((await app.request("http://localhost/api/trpc/mails.recent?input=%7B%7D", as(key))).status).toBe(401);
     expect((await q<{ last_used_at: number | null }>("SELECT last_used_at FROM mail_addin_keys"))[0].last_used_at).not.toBeNull();
+  });
+
+  it("notes a key's use at most every few minutes, not on every call", async () => {
+    const used = async () => (await q<{ last_used_at: number }>("SELECT last_used_at FROM mail_addin_keys"))[0].last_used_at;
+    const minuteAgo = Date.now() - 60_000;
+    await q("UPDATE mail_addin_keys SET last_used_at = ?", minuteAgo);
+    expect((await app.request("http://localhost/api/outlook/me", as(key))).status).toBe(200);
+    expect(await used()).toBe(minuteAgo);
+    const longAgo = Date.now() - 10 * 60_000;
+    await q("UPDATE mail_addin_keys SET last_used_at = ?", longAgo);
+    expect((await app.request("http://localhost/api/outlook/me", as(key))).status).toBe(200);
+    expect(await used()).toBeGreaterThan(longAgo);
   });
 
   it("finds issues and pins the open mail to one, to a new TODO, to the board", async () => {
@@ -81,7 +109,7 @@ describe("the Outlook add-in's routes", () => {
     expect((await post({ issueKey: "APP-1", connectionId: issues[0].connectionId })).status).toBe(200);
     expect((await post({ todo: {} })).status).toBe(200);
     expect((await post({ board: {} })).status).toBe(200);
-    expect(await q("SELECT count(*)::int AS n FROM mails")).toEqual([{ n: 1 }]);
+    expect(await q("SELECT count(*)::int AS n FROM mails WHERE subject = 'Budget 2027'")).toEqual([{ n: 1 }]);
     expect(await q("SELECT issue_key FROM mail_links")).toEqual([{ issue_key: "APP-1" }]);
     expect(await q("SELECT text FROM todos")).toEqual([{ text: "Budget 2027" }]);
     expect((await post("junk")).status).toBe(400);

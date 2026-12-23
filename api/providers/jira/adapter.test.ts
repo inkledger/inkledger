@@ -140,6 +140,22 @@ describe("jira: following a project", () => {
     expect(pass.checkpoint).not.toBeNull();
   });
 
+  it("a project past the limit on a site whose clock is minutes ahead: the issues just past the cut are read too", async () => {
+    const { FEED_LIMIT } = await import("./adapter");
+    const { sim, conn } = simulated();
+    sim.siteClock.ahead = 3 * 60_000;
+    const cut = Date.now() + sim.siteClock.ahead - 10 * 60_000;
+    // The two of the project already there are the oldest; the next ones fill the page up to the cut, ten come within two minutes of it.
+    for (let n = 0; n < FEED_LIMIT - 2; n++) sim.add(`APP-${n + 10}`, "One of many", undefined, "acc-other").updated = new Date(cut - (FEED_LIMIT - n) * 1000).toISOString();
+    const late = Array.from({ length: 10 }, (_, n) => `APP-${n + 5000}`);
+    late.forEach((key, n) => void (sim.add(key, "Just past the cut", undefined, "acc-other").updated = new Date(cut + 60_000 + n * 5000).toISOString()));
+    const b = bindTracker(jiraProvider, conn);
+    const pass = await readPass((q) => b.containerFeed!(meta(), { remoteId: "APP", key: "APP" }, q), null);
+    const keys = new Set(pass.items.map((i) => i.key));
+    expect(late.filter((k) => !keys.has(k))).toEqual([]);
+    expect(keys.size).toBe(FEED_LIMIT + 10);
+  });
+
   it("reads anyone's issues of the project, then only what changed since, by JQL", async () => {
     const { sim, conn } = simulated();
     const b = bindTracker(jiraProvider, conn);

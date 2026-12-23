@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { env } from "./lib/env";
-import { getServerSetting, setServerSetting, updateServerSetting } from "./lib/serverSettings";
+import { getServerSetting, updateServerSetting } from "./lib/serverSettings";
 import { and, eq, gt, isNull, sql } from "drizzle-orm";
-import { decisions, rememberedDevices, sessions, settings, users } from "@db/schema";
+import { decisions, mailAddinKeys, rememberedDevices, sessions, settings, users } from "@db/schema";
 import { resetServerHostsCache } from "./lib/serverHosts";
 import { getDb, migrateDb, migrationsFolder } from "./queries/connection";
 import { baselineWhen, readMigrations, type MigrationFile } from "./queries/migrationCompat";
@@ -13,6 +13,7 @@ import { enterMaintenance, leaveMaintenance } from "./lib/maintenance";
 import { lastAuditHash, recordRestoreFile, recordSystem } from "./lib/audit";
 import { t } from "@contracts/i18n";
 import { backupFailed, backupSucceeded } from "./ops/alerts";
+import { privateFile, runTool } from "./lib/runTool";
 
 /**
  * Database backups (pg_dump, custom format) into a folder outside the
@@ -34,16 +35,22 @@ export type BackupState = { lastOkAt: number | null; lastError: string | null; l
 const SETTINGS_KEY = "backup";
 const STATE_KEY = "backup.state";
 
-export const BACKUP_FILE = /^inkledger-\d{8}-\d{6}\.dump$/;
+/** A backup's name without its extension, "inkledger-20261016-000000", its date captured (year, month, day). */
+export const BACKUP_STEM = String.raw`inkledger-(\d{4})(\d{2})(\d{2})-\d{6}`;
+export const BACKUP_FILE = new RegExp(`^${BACKUP_STEM}\\.dump$`);
 
 export function backupDir(): string {
   return process.env.BACKUP_DIR ?? (env.isProduction ? "/backups" : path.join(process.cwd(), "data/backups"));
 }
 
-/** "inkledger-20261016-020000.dump" (local time: matches what the user sees). */
+/**
+ * "inkledger-20261016-000000.dump", in UTC: names sort in time order (pruning, the newest
+ * for drills, off-site thinning), which local time breaks in the hour the clocks go back.
+ * Settings shows each backup's time in the user's own zone.
+ */
 export function backupName(at: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `inkledger-${at.getFullYear()}${p(at.getMonth() + 1)}${p(at.getDate())}-${p(at.getHours())}${p(at.getMinutes())}${p(at.getSeconds())}.dump`;
+  return `inkledger-${at.getUTCFullYear()}${p(at.getUTCMonth() + 1)}${p(at.getUTCDate())}-${p(at.getUTCHours())}${p(at.getUTCMinutes())}${p(at.getUTCSeconds())}.dump`;
 }
 
 /** Next scheduled run strictly after `now`, or null when off. */
@@ -100,8 +107,15 @@ export async function setBackupSettings(patch: Partial<BackupSettings>): Promise
   return next as BackupSettings;
 }
 
+const NO_STATE: BackupState = { lastOkAt: null, lastError: null, lastErrorAt: null };
+
 export async function getBackupState(): Promise<BackupState> {
-  return getServerSetting<BackupState>(STATE_KEY, { lastOkAt: null, lastError: null, lastErrorAt: null });
+  return getServerSetting<BackupState>(STATE_KEY, NO_STATE);
+}
+
+/** The outcome merged into the state in one step: a drill or another run recording at once keeps its part. */
+async function recordState(patch: Partial<BackupState>): Promise<void> {
+  await updateServerSetting<BackupState>(STATE_KEY, NO_STATE, (s) => ({ ...s, ...patch }));
 }
 
 export function listBackups(dir = backupDir()): { name: string; size: number; at: number }[] {
@@ -143,16 +157,6 @@ export function pgTarget(): { url: string; env: NodeJS.ProcessEnv } {
   } catch {
     return { url: env.databaseUrl, env: process.env };
   }
-}
-
-function run(bin: string, args: string[], childEnv: NodeJS.ProcessEnv = process.env): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env: childEnv });
-    let err = "";
-    p.stderr.on("data", (d) => (err += String(d)));
-    p.on("error", reject);
-    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || t("server.backup.exitedWith", { bin, code: code ?? "?" })))));
-  });
 }
 
 /**
@@ -205,6 +209,15 @@ export function newerBackupRefused(migrations: readonly MigrationFile[]): string
   );
 }
 
+/**
+ * What a backup must not let in again: its sessions, remembered devices and Outlook add-in
+ * keys, whoever was signed out (or revoked one) since. The add-in keys came with a later
+ * version: an older backup has no such table yet.
+ */
+const END_ACCESS =
+  "DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n" +
+  "DO $$ BEGIN IF to_regclass('public.mail_addin_keys') IS NOT NULL THEN DELETE FROM public.mail_addin_keys; END IF; END $$;\n";
+
 export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, file: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const restoreBin = process.env.PG_RESTORE_BIN ?? "pg_restore";
@@ -233,10 +246,9 @@ export function restoreInto(target: { url: string; env: NodeJS.ProcessEnv }, fil
     dump.on("close", (code) => {
       // Last, before the commit: a backup from a newer build (migrations this one doesn't
       // know) is refused, or the server would be left on a schema it can't start on.
-      // Ended in the same transaction too: the backup's sessions and remembered devices,
-      // so none of them ever lets in whoever was signed out since. (Schema-qualified: the
-      // dump's SQL empties the search path.)
-      if (code === 0) psql.stdin.end(`DELETE FROM public.remembered_devices;\nDELETE FROM public.sessions;\n${newerBackupRefused(readMigrations(migrationsFolder()))}`);
+      // In the same transaction too: the backup's sessions, devices and add-in keys end.
+      // (Schema-qualified: the dump's SQL empties the search path.)
+      if (code === 0) psql.stdin.end(`${END_ACCESS}${newerBackupRefused(readMigrations(migrationsFolder()))}`);
       else fail(new Error(err.trim() || t("server.backup.exitedWith", { bin: restoreBin, code: code ?? "?" })));
     });
     psql.on("close", (code) => {
@@ -260,28 +272,35 @@ export function runBackup(): Promise<string> {
       const target = pgTarget();
       // Readable by this server's user only, from the first byte: a dump holds password hashes
       // and sealed credentials (pg_dump writes into the file made here, keeping its mode).
-      fs.closeSync(fs.openSync(tmp, "w", 0o600));
-      fs.chmodSync(tmp, 0o600);
-      await run(process.env.PG_DUMP_BIN ?? "pg_dump", ["--format=custom", `--file=${tmp}`, target.url], target.env);
+      privateFile(tmp);
+      await runTool(process.env.PG_DUMP_BIN ?? "pg_dump", ["--format=custom", `--file=${tmp}`, target.url], { env: target.env });
       fs.chmodSync(tmp, 0o600);
       fs.renameSync(tmp, path.join(dir, name));
-      const { keep } = await getBackupSettings();
-      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) fs.rmSync(path.join(dir, old), { force: true });
-      const state = await getBackupState();
-      await setServerSetting(STATE_KEY, { ...state, lastOkAt: Date.now() });
-      await backupSucceeded();
-      // Off-site after it, on its own: a slow upload never holds the next backup, and a
-      // failed one never fails this. Not the safety copy a restore takes first.
-      if (!restoring) void import("./backupOffsite").then((m) => m.queueOffsite(name)).catch((e: unknown) => console.warn(`[backup] off-site: ${String(e)}`));
-      return name;
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       const msg = e instanceof Error ? e.message : String(e);
-      const state = await getBackupState();
-      await setServerSetting(STATE_KEY, { ...state, lastError: msg.slice(0, 500), lastErrorAt: Date.now() });
+      await recordState({ lastError: msg.slice(0, 500), lastErrorAt: Date.now() });
       await backupFailed();
       throw e;
     }
+    // The dump is in place: what follows is housekeeping, and its failing never makes this a failed backup.
+    try {
+      const { keep } = await getBackupSettings();
+      // Never the dump just made: a name from before the UTC names may sort after it for a few hours.
+      for (const old of toPrune(fs.readdirSync(dir), keep, restoring)) if (old !== name) fs.rmSync(path.join(dir, old), { force: true });
+    } catch (e) {
+      console.warn(`[backup] old backups not pruned: ${String(e)}`);
+    }
+    try {
+      await recordState({ lastOkAt: Date.now() });
+      await backupSucceeded();
+    } catch (e) {
+      console.warn(`[backup] outcome not recorded: ${String(e)}`);
+    }
+    // Off-site after it, on its own: a slow upload never holds the next backup, and a
+    // failed one never fails this. Not the safety copy a restore takes first.
+    if (!restoring) void import("./backupOffsite").then((m) => m.queueOffsite(name)).catch((e: unknown) => console.warn(`[backup] off-site: ${String(e)}`));
+    return name;
   })().finally(() => {
     running = null;
   });
@@ -328,6 +347,8 @@ export async function restoreBackup(
     try {
       const { settleInFlightSyncs } = await import("./sync/orchestrator");
       await settleInFlightSyncs(30_000);
+      // A backup already under way began before writes stopped: it ends first, then a fresh one is taken.
+      while (running) await running.catch(() => undefined);
       const safety = await runBackup();
       // The log as it stood: the file keeps it, whatever the backup's log says after.
       const preRestoreLastHash = await lastAuditHash();
@@ -373,9 +394,9 @@ export async function restoreBackup(
 }
 
 /**
- * The sessions and remembered devices the backup held would let in again whoever
- * was signed out since (a reset, an account turned off): everyone signs in again,
- * but whoever restored (only as themselves: an id may be someone else's in the backup).
+ * The sessions, remembered devices and add-in keys the backup held would let in again
+ * whoever was signed out since (a reset, an account turned off): everyone signs in again
+ * (and makes a new key for Outlook), but whoever restored (only as themselves: an id may be someone else's in the backup).
  */
 type Keep = { id: string; userId: number; username: string; deviceId?: string };
 
@@ -383,6 +404,7 @@ async function signOutAfterRestore(keep?: Keep, device?: { expiresAt: Date; last
   const db = getDb();
   await db.delete(rememberedDevices);
   await db.delete(sessions);
+  await db.delete(mailAddinKeys);
   // Share links signed before (revoked since the backup or not) stop: above any generation used,
   // for every account (one whose settings came after the backup too).
   await db.execute(

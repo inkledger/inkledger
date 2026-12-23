@@ -26,8 +26,8 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use crate::agent::{
-    activity_dir, current_project, load_links, pick, send, status_query, this_folder, valid_session, with_folder, without_repo,
-    DEFAULT_TIMEOUT,
+    activity_dir, current_project, load_links, pick, save_with_folder, send, status_query, this_folder, valid_session, with_folder,
+    AnswersQuery, DEFAULT_TIMEOUT,
 };
 
 /// How long save-plan waits for the server unless told (it runs in a hook: quick or not at all).
@@ -173,17 +173,14 @@ fn iso_time(s: &str) -> bool {
 
 /// The query of GET work/answers.
 pub fn answers_query(a: &Answers) -> Vec<(&'static str, String)> {
-    let mut q = vec![("key", a.key.clone())];
-    if let Some(c) = a.connection {
-        q.push(("connection", c.to_string()));
+    AnswersQuery {
+        key: Some(a.key.clone()),
+        plan: None,
+        connection: a.connection,
+        since: a.since.clone(),
+        since_my_last_plan: a.since_my_last_plan,
     }
-    if let Some(s) = &a.since {
-        q.push(("since", s.clone()));
-    }
-    if a.since_my_last_plan {
-        q.push(("sinceMyLastPlan", "1".into()));
-    }
-    q
+    .pairs()
 }
 
 /// answers' line: the answered questions of the server's plans, flat, and how many.
@@ -284,14 +281,7 @@ async fn save_plan(p: SavePlan) -> Result<String, String> {
     // The folder it was written in, where the command line names none (a hook runs in the session's folder).
     let (name, remote) = this_folder();
     let body = with_folder(plan_body(&p, text), name, remote);
-    let answer = match send(link, reqwest::Method::POST, "work/plan", &[], Some(&body), p.timeout).await {
-        // A server from before plans recorded their repository refuses the field: the same save without it.
-        Err(e) if body.pointer("/session/repo").is_some() && e.contains("repo") => {
-            send(link, reqwest::Method::POST, "work/plan", &[], Some(&without_repo(body)), p.timeout).await?
-        }
-        out => out?,
-    };
-    plan_line(&answer)
+    plan_line(&save_with_folder(link, "work/plan", body, p.timeout).await?)
 }
 
 async fn answers(a: Answers) -> Result<String, String> {

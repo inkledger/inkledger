@@ -477,7 +477,8 @@ export function useNoteDocument(options: Options) {
     setRecovery(null);
   }, [recovery]);
 
-  const useServer = useCallback(() => {
+  /** The server's copy in place of what is typed here, and no draft of it left behind. */
+  const takeServer = useCallback(() => {
     const note = conflictRef.current;
     if (!note) return;
     const local = findDraft(
@@ -495,17 +496,29 @@ export function useNoteDocument(options: Options) {
     setConflict(null);
     setStatus("saved");
   }, [setConfirmedNote, userId]);
+  const useServer = takeServer;
 
-  const saveCopy = useCallback(async () => {
+  /** The copy made of this text; null when the editor stays on this note (more was typed meanwhile). */
+  const saveCopy = useCallback(async (): Promise<NoteDocument | null> => {
+    const copied = { ...latest.current };
+    const conflictId = conflictRef.current?.id;
     const note = await utils.client.notes.create.mutate({
-      ...latest.current,
+      ...copied,
       parentId: optionsRef.current.parentId,
       issue: optionsRef.current.issue,
       notedOn: optionsRef.current.notedOn ?? dayKey(new Date()),
     });
+    // The whole text lives on in the copy: this note is the server's again, with nothing to save or recover.
+    // Typed while the copy was on its way, it is in no copy: the text, its draft and the conflict stay.
+    const inCopy =
+      !!conflictId &&
+      conflictRef.current?.id === conflictId &&
+      latest.current.title === copied.title &&
+      latest.current.body === copied.body;
+    if (inCopy) takeServer();
     await utils.notes.tree.invalidate();
-    return note;
-  }, [utils]);
+    return inCopy ? note : null;
+  }, [takeServer, utils]);
 
   const overwrite = useCallback(async () => {
     const current = conflictRef.current;

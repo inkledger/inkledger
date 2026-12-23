@@ -1,3 +1,4 @@
+import { FRAME_LIMITS } from "@contracts/modules";
 import type { BudgetLevel } from "../hostV2";
 
 /**
@@ -5,7 +6,7 @@ import type { BudgetLevel } from "../hostV2";
  * process (Chrome puts every sandboxed frame of the app's site in one), so
  * process-wide signals can't tell them apart: each frame beats twice a second
  * with its own long tasks since the last beat, the host times the beats, reads
- * long tasks it can attribute to a frame, and watches its own frame gaps. A
+ * long tasks it can attribute to a frame, and watches how late it runs itself. A
  * module that keeps failing steps down a ladder, one step per bad second:
  * warn, "reduce", "still", paused (hidden, which throttles its drawing), then
  * stopped for the session. Ten clean seconds step it back up one.
@@ -16,7 +17,7 @@ export const STEPS = ["normal", "warn", "reduce", "still", "paused", "killed"] a
 export type Step = (typeof STEPS)[number];
 
 /** How often a frame beats. */
-export const BEAT_MS = 500;
+export const BEAT_MS = FRAME_LIMITS.beatMs;
 /** How often the ladder is judged. */
 export const TICK_MS = 1000;
 /** A beat this overdue is late (an offscreen frame's timers fire about once a second). */
@@ -232,8 +233,7 @@ const longTasks = () => typeof PerformanceObserver === "function" && Performance
 const theLadder = () => (ladder ??= createLadder({ now: () => performance.now(), onStep, judgeLag: !longTasks() }));
 let timer: ReturnType<typeof setInterval> | null = null;
 let raf = 0;
-let lastRaf = 0;
-let worstRaf = 0;
+let gap = 0;
 let lastTick = 0;
 let seen: IntersectionObserver | null = null;
 let tasks: PerformanceObserver | null = null;
@@ -256,10 +256,19 @@ function onStep(moduleId: string, step: Step) {
   if (step === "killed") killers.get(moduleId)?.("it slowed the page");
 }
 
-const frameTick = (t: number) => {
-  if (lastRaf) worstRaf = Math.max(worstRaf, t - lastRaf);
-  lastRaf = t;
-  raf = requestAnimationFrame(frameTick);
+// How far apart two of the page's frames come: one look a tick, never a loop (which would keep an idle page drawing).
+const sampleGap = () => {
+  raf = requestAnimationFrame(a => {
+    raf = requestAnimationFrame(b => {
+      raf = 0;
+      gap = b - a;
+    });
+  });
+};
+const dropGap = () => {
+  cancelAnimationFrame(raf);
+  raf = 0;
+  gap = 0;
 };
 
 const onVisibility = () => {
@@ -271,20 +280,22 @@ const onVisibility = () => {
     apply(w);
   }
   // No frames are drawn while hidden: the gap says nothing.
-  lastRaf = 0;
+  dropGap();
   lastTick = performance.now();
 };
 
 function start() {
   lastTick = performance.now();
+  // Where long tasks are reported the timer's own lateness is enough; elsewhere the page's lag is judged, frames too.
+  const sampled = !longTasks();
   timer = setInterval(() => {
     const t = performance.now();
-    const lag = Math.max(t - lastTick - TICK_MS, worstRaf);
+    const lag = Math.max(t - lastTick - TICK_MS, gap);
     lastTick = t;
-    worstRaf = 0;
+    gap = 0;
     theLadder().tick(document.hidden ? 0 : lag);
+    if (sampled && !raf && !document.hidden) sampleGap();
   }, TICK_MS);
-  raf = requestAnimationFrame(frameTick);
   document.addEventListener("visibilitychange", onVisibility);
   if (typeof IntersectionObserver === "function") {
     seen = new IntersectionObserver(
@@ -318,10 +329,7 @@ function start() {
 function stop() {
   if (timer !== null) clearInterval(timer);
   timer = null;
-  cancelAnimationFrame(raf);
-  raf = 0;
-  lastRaf = 0;
-  worstRaf = 0;
+  dropGap();
   document.removeEventListener("visibilitychange", onVisibility);
   seen?.disconnect();
   seen = null;

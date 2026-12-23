@@ -16,8 +16,9 @@ import { instant, instantFrom, type TimeZone } from "@contracts/values";
 import { tokenCreds } from "../core/context";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { withQuery } from "../core/http";
 import type { CallContext, CatalogItem, ExternalRef, Limited, Page, RemoteWorklog, ReportedEntryGone, TimeSinkProvider, WorklogInput } from "../types";
-import { instantOfWall, PER_PAGE, tp, tpOk, tpPages, wallOf, withQuery, type TempoApproval, type TempoCreds, type TempoList, type TempoWorkAttribute, type TempoWorklog } from "./client";
+import { instantOfWall, PER_PAGE, tp, tpOk, tpPages, wallOf, type TempoApproval, type TempoCreds, type TempoList, type TempoWorkAttribute, type TempoWorklog } from "./client";
 
 // The catalogue's entry for tempo, here where the adapter keeps to it (the
 // registry holds the two together).

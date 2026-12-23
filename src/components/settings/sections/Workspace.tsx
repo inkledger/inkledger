@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { WorkspaceScopeProvider } from "@/lib/workspace/provider";
 import { useWorkspace } from "@/lib/workspace/context";
 import { staleDraftOf, useWorkspaceActions } from "@/lib/workspace/actions";
-import { draftFromWorkspace, movePatch, pinPatch, reorderPatch, variantPatch, visibilityPatch } from "@/lib/workspace/draft";
+import { draftFromWorkspace, isChanged, movePatch, pinPatch, reorderPatch, variantPatch, visibilityPatch } from "@/lib/workspace/draft";
 import { assessWorkspaceDrop } from "@/lib/workspace/drag";
 import { areaLabel, anchorLabel, controlLabel, inPageOrder, periodLabel } from "@/lib/workspace/labels";
 import { applyLocally, blocksIn, heatLayerOf, reorderIndexOf, SKETCHES, sketchFor, type LocalChange } from "@/lib/workspace/sketch";
@@ -83,11 +83,6 @@ const DESKTOP = "(min-width: 1024px)";
 type Pending = { draft: Draft; workspace: ResolvedWorkspace | null };
 /** A period the data layers can show: this week so far, a stored one, or one imported (kept apart). */
 type Period = { id: string; label: string; evidence: EvidenceSet; shown: Exclude<ShownPeriod, null>; imported: boolean };
-
-const isChanged = (placement: ResolvedPlacement, applied: readonly ResolvedPlacement[]) => {
-  const before = applied.find(item => item.anchorId === placement.anchorId);
-  return !before || before.areaId !== placement.areaId || before.order !== placement.order || before.visible !== placement.visible || before.variant !== placement.variant || before.pinned !== placement.pinned;
-};
 
 export function WorkspaceSection() {
   const [scopeKey, setScopeKey] = useState<ScopeKey>("dashboard:desktop");

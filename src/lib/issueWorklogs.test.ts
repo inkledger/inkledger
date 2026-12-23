@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mergeIssueWorklogs, type TeamEntry } from "./issueWorklogs";
+import { mergeIssueWorklogs, pressedPerson, type TeamEntry } from "./issueWorklogs";
 
 const other = (remoteId: string, start: number | null, o: Partial<TeamEntry> = {}): TeamEntry => ({
   remoteId,
@@ -33,5 +33,20 @@ describe("mergeIssueWorklogs", () => {
 
   it("without the tracker's list, only mine", () => {
     expect(mergeIssueWorklogs([{ remoteId: "1", started: new Date(0) }], null)).toHaveLength(1);
+  });
+});
+
+describe("the worklogs' person filter", () => {
+  const two: [string, number][] = [["", 3600], ["Anna", 1800]];
+  it("narrows to the person pressed while the chips are there", () => {
+    expect(pressedPerson("", two)).toBe("");
+    expect(pressedPerson("Anna", two)).toBe("Anna");
+    expect(pressedPerson(null, two)).toBeNull();
+  });
+
+  // My only worklog deleted with "You" pressed: the chips went, the list stayed narrowed to nobody.
+  it("lets go of a person no longer among them, or once the chips are gone", () => {
+    expect(pressedPerson("", [["Anna", 1800]])).toBeNull();
+    expect(pressedPerson("Luca", two)).toBeNull();
   });
 });

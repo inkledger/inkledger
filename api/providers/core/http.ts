@@ -166,8 +166,31 @@ export async function safeFetch({ site, url, init, intent, allowCrossOrigin = fa
   }
 }
 
+/**
+ * The network a connection's calls may reach: "public" for the service's own cloud (it never answers from a private
+ * address), "private" for a self-hosted server (it may be on the user's own network). `cloud`: the service's hosts,
+ * "*.x" for those under x. An address that can't be read is public: the stricter one.
+ */
+export function networkFor(base: string, cloud: readonly string[]): Network {
+  if (!URL.canParse(base)) return "public";
+  const host = new URL(base).hostname.toLowerCase();
+  return cloud.some((c) => (c.startsWith("*.") ? host.endsWith(c.slice(1)) : host === c)) ? "public" : "private";
+}
+
 /** A site address without the slashes that end it. */
 export const trimTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
+
+/** A path with its query, added to the one it already has: undefined and null left out, a list written `name[]=a&name[]=b`. */
+export function withQuery(path: string, params: Record<string, string | number | boolean | readonly string[] | null | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "object") for (const item of v) q.append(`${k}[]`, item);
+    else q.append(k, String(v));
+  }
+  const text = q.toString();
+  return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
+}
 
 /** The path of a link on a site, after the site's own sub-path ("/…"): null when the text is no link, or one elsewhere. */
 export function pathUnderSite(text: string, webBase: string): string | null {
@@ -196,12 +219,14 @@ type JsonCall = {
   network?: Network;
   /** Statuses that mean "not there": answered null, the body released. */
   missing?: readonly number[];
+  /** Statuses answered as they are though not ok (a 304 for what is known, for what is so already). */
+  passed?: readonly number[];
   /** The provider's error for an answer that is not ok. */
   refused: (res: Response) => Promise<Error>;
 };
 
-/** One call to a JSON API: the answer when ok, null for a `missing` status, the refusal thrown otherwise. */
-export async function jsonCall({ site, url, init = {}, headers, intent, network, missing, refused }: JsonCall): Promise<Response | null> {
+/** One call to a JSON API: the answer when ok or `passed`, null for a `missing` status, the refusal thrown otherwise. */
+export async function jsonCall({ site, url, init = {}, headers, intent, network, missing, passed, refused }: JsonCall): Promise<Response | null> {
   const res = await safeFetch({
     site,
     url,
@@ -221,6 +246,6 @@ export async function jsonCall({ site, url, init = {}, headers, intent, network,
     await discardBody(res);
     return null;
   }
-  if (!res.ok) throw await refused(res);
+  if (!res.ok && !passed?.includes(res.status)) throw await refused(res);
   return res;
 }

@@ -11,20 +11,17 @@ import { z } from "zod";
 import { and, eq } from "drizzle-orm";
 import { issueWork, issueWorkIssues, issueWorkRemoved, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { t } from "@contracts/i18n";
-import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_RELATIONS, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX, type WorkKind, type WorkOutcome } from "@contracts/work";
-import { getDb, uniqueViolation } from "../queries/connection";
+import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_KINDS, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_RELATIONS, WORK_STATUSES, WORK_UPDATES_MAX, type WorkKind, type WorkOutcome } from "@contracts/work";
+import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
+import { anchorIs } from "./anchor";
 import { hashOf, normalize, NUMBER_ATTEMPTS, type WorkAnchor } from "./store";
-import { answerText, commitSchema, questionText, sectionsSchema, updateEntrySchema } from "./schema";
+import { answerText, commitSchema, line, longText, questionText, sectionsSchema, short, tagsSchema, updateEntrySchema } from "./schema";
 import { mergeImported, parseQuestions } from "./questions";
 
 /** Plans and resolutions in one import (one issue). */
 export const WORK_IMPORT_MAX = 200;
 
-const short = z.string().max(500);
-const line = z.string().max(WORK_LINE_MAX);
-const longText = z.string().max(WORK_TEXT_MAX, { error: () => t("server.work.tooLong", { max: WORK_TEXT_MAX }) });
-const tag = z.string().min(1).max(WORK_TAG_MAX).regex(WORK_TAG_RE, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) });
 const original = z.number().int().positive().max(1_000_000);
 
 export const importItemSchema = z.strictObject({
@@ -39,7 +36,7 @@ export const importItemSchema = z.strictObject({
   /** The original number of the plan this one implements (a resolution). */
   planOriginal: original.optional(),
   topic: line.default(""),
-  tags: z.array(tag).max(WORK_TAGS_MAX, { error: () => t("server.work.badTags", { max: WORK_TAGS_MAX }) }).default([]),
+  tags: tagsSchema.default([]),
   summary: line.default(""),
   revisionReason: line.default(""),
   planText: longText.default(""),
@@ -164,12 +161,9 @@ function issuePatch(had: IssueWorkIssue | undefined, given: NonNullable<ImportIn
   return { changed, set };
 }
 
-type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
-
 async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pick<ImportInput, "issue" | "items">, now: Date): Promise<ImportResult> {
-  const onIssue = and(eq(issueWork.trackerType, anchor.trackerType), eq(issueWork.trackerBase, anchor.trackerBase), eq(issueWork.remoteId, anchor.remoteId));
   // Held (FOR UPDATE) to the end: a teammate's answer to a question can't land between this read and the merge.
-  const rows = await tx.select().from(issueWork).where(onIssue).for("update");
+  const rows = await tx.select().from(issueWork).where(anchorIs(anchor)).for("update");
   const mine = new Map(rows.filter((r) => r.authorId === userId && r.originalNumber !== null).map((r) => [slot(r.kind, r.originalNumber!), r]));
   // What the caller removed here once stays removed: those items are skipped (a link to one reads as none).
   const removed = await tx

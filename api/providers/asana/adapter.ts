@@ -12,7 +12,8 @@ import { mapInPool } from "../../lib/pool";
 import { listTooLong } from "../core/paging";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { approximations, escapeHtml, inlineHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
+import { approximations, escapeHtml, inlineHtml, linesToHtml } from "../core/richtext/toHtml";
+import { COMPLETED, completedAfter, OPEN } from "../core/statusSteps";
 import { wholeMinutes } from "../core/time";
 import { z } from "zod";
 import { STATUS_CATEGORIES, type StatusCategory, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
@@ -177,9 +178,6 @@ const gidOfHandle = (h: { remoteId?: string; key?: string }) => h.remoteId ?? (h
 
 // ---------- Statuses ----------
 
-const OPEN: RemoteStatus = { id: "open", name: "Open", category: "todo", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-const COMPLETED: RemoteStatus = { id: "completed", name: "Completed", category: "done", categoryOrigin: { by: "native" }, source: { kind: "boolean" } };
-
 function columnStatus(s: Shape, project: string, section: AsanaRef, category: StatusCategory): RemoteStatus {
   return { id: section.gid, name: section.name ?? "", category, categoryOrigin: connectionMapping(s.connId), source: { kind: "column", boardRemoteId: project } };
 }
@@ -217,9 +215,7 @@ export function replayStatus(s: Shape, task: Pick<AsanaTask, "memberships">, sto
   relevant.forEach((st, n) => {
     const at = instantFrom(st.created_at) ?? instant(0);
     if (st.resource_subtype === "marked_complete" || st.resource_subtype === "marked_incomplete") {
-      const on = st.resource_subtype === "marked_complete";
-      if (completed === on) throw new ProviderError("incompatible", `Asana: ${st.resource_subtype} on a task already so`);
-      completed = on;
+      completed = completedAfter(completed, st.resource_subtype === "marked_complete", `Asana: ${st.resource_subtype} on a task`);
     } else {
       if ((st.old_section?.gid ?? null) !== (section?.gid ?? null)) throw new ProviderError("incompatible", "Asana: a move from a section the task wasn't in");
       section = st.new_section ?? null;
@@ -420,35 +416,7 @@ const inline = (text: string) => inlineHtml(text, { strong: "strong", em: "em", 
  */
 export function toAsanaHtml(md: string): { html: string; warnings: ConversionWarning[] } {
   const { approximate, warnings } = approximations("Asana as plain text");
-  const out: string[] = [];
-  let list: HtmlList | null = null;
-  let fenced = false;
-  const flush = () => {
-    if (list) out.push(listHtml(list));
-    list = null;
-  };
-  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      approximate("codeBlock");
-      continue;
-    }
-    if (fenced) {
-      flush();
-      out.push(escapeHtml(line));
-      continue;
-    }
-    const item = listItemOf(line);
-    if (item) {
-      if (list && list.tag !== item.tag) flush();
-      list ??= { tag: item.tag, items: [] };
-      list.items.push(inline(item.text));
-      continue;
-    }
-    flush();
-    out.push(inline(withoutBlockMarks(line, approximate)));
-  }
-  flush();
+  const out = linesToHtml(md, { inline, block: (html) => html, approximate });
   return { html: `<body>${out.join("\n").replace(/(<\/[uo]l>)\n/g, "$1").replace(/\n(<[uo]l>)/g, "$1")}</body>`, warnings: warnings() };
 }
 

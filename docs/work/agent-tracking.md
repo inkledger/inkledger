@@ -34,8 +34,8 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 while the timer still runs, user decision 20 Dec 2026). No card where no time starts: following, the agent's own timer taken back (this session's or
   orphaned, beside what runs), paused.
 - The start card proposes `from`: when the work on the topic began (the plugin's hooks print each user message's time and the
-  session's start); with another timer running it starts now (Switch or Parallel on the card), else from `from` checked as
-  timers.start does (startChecked: today, not future, free time). The stop ends when it was asked unless changed: the wait
+  session's start); with another timer running, Switch or Parallel on the card (since 2026-12-22, below, Switch starts from
+  `from` too), else from `from` checked as timers.start does (startChecked: today, not future, free time). The stop ends when it was asked unless changed: the wait
   never counts. A stop is approvable with the key revoked since (stopping is the user's).
 - An older app (no `confirm`) is told to update. The session's heartbeat is registered when the start is pending, so a late
   approval is live at once; what the app measures meanwhile is not kept (no row followed yet: agent-activity, informative).
@@ -44,6 +44,14 @@ while the timer still runs, user decision 20 Dec 2026). No card where no time st
   and on stop_tracking, the user gets the stop card too (Stop, or Let it go: it runs on, unfollowed); a paused timer asks
   nothing. track answers noteSaved (the note became the timer's, or the timer had one). Plan:
   ~/.claude/plans/followed-timer-stop-card.md.
+- 2026-12-22 (user): Switch starts from the card's time. The timers running end there (their time, run, measured activity
+  and linked TODO), the new one starts there; Parallel always starts now. An option of startTimerIn (`endOthersAtFrom`) only
+  the card uses: the user's Play and a TODO's start still switch now. Refused with nothing written, the card staying open:
+  before the latest `startedAt` of the running timers (read under the lock: after a resume, a trim or a partial log the
+  stretch is a new one), where a timer that ran for over a minute would keep none, in the future, on another day, or over
+  time logged between then and now. Time logged before then, inside the old timer's stretch, doesn't stop it (Log time flags
+  it, as always). The card reads the same rule (contracts/timerSwitch.ts): a proposal it can't take leaves the field empty,
+  saying why, and starts now.
 
 ## Batches
 - [x] 1 Server: agent-owned timers (heldElsewhere/startTimerIn/list.byAgent), agent_tracking table, scope timer:write,

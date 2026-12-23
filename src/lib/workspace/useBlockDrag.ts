@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { insertionIndex, type SketchAxis } from "./sketch";
 import { listenPointerSession } from "@/lib/pointerSession";
 
@@ -58,7 +58,13 @@ export function useBlockDrag({ root, areas, countIn, indexOf, onDrop, announce }
   };
 
   const onPointerDown = (event: PointerEvent<HTMLElement>, anchorId: string, sourceAreaId: string) => {
-    if (event.button !== 0 || current.current) return;
+    if (event.button !== 0) return;
+    const held = current.current;
+    // A block picked up with the keyboard goes back: the pointer takes over.
+    if (held?.mode === "keyboard") {
+      update(null);
+      announce(held, "cancelled");
+    } else if (held) return;
     const handle = event.currentTarget;
     const tile = handle.closest<HTMLElement>("[data-tile]");
     if (!tile) return;
@@ -183,5 +189,13 @@ export function useBlockDrag({ root, areas, countIn, indexOf, onDrop, announce }
     }
   };
 
-  return { drag, onPointerDown, onKeyDown };
+  /** Focus leaving the handle of a block picked up with the keyboard puts it back. */
+  const onHandleBlur = (_event: FocusEvent<HTMLElement>, anchorId: string) => {
+    const now = current.current;
+    if (now?.mode !== "keyboard" || now.anchorId !== anchorId) return;
+    update(null);
+    announce(now, "cancelled");
+  };
+
+  return { drag, onPointerDown, onKeyDown, onHandleBlur };
 }

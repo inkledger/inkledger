@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { request } from "node:http";
 import { freePort } from "./freePort.mjs";
+import { firstLoad } from "./lib/first-load.mjs";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
@@ -107,10 +108,8 @@ try {
   // page in the build, outlook.html, their shared code is a chunk of its own), at most 5% over
   // its size after Wave 3 (880.8 KiB, 280.9 KiB gzip; docs/dev/measuring.md). Raising the
   // limit is a deliberate, explained edit.
-  const indexHtml = readFileSync("dist/public/index.html", "utf8");
-  const entry = /<script[^>]*type="module"[^>]*src="\/assets\/([^"]+)"/.exec(indexHtml)?.[1];
-  const preloaded = [...indexHtml.matchAll(/<link rel="modulepreload"[^>]*href="\/assets\/([^"]+)"/g)].map((m) => m[1]);
-  const entryBytes = entry ? Buffer.concat([entry, ...preloaded].map((f) => readFileSync(join("dist/public/assets", f)))) : Buffer.alloc(0);
+  const { entry, files: firstFiles } = firstLoad("dist/public", { css: false });
+  const entryBytes = Buffer.concat(firstFiles.map((f) => readFileSync(join("dist/public/assets", f))));
   const kib = (n) => (n / 1024).toFixed(1);
   check(
     !!entry && entryBytes.length <= 925 * 1024 && gzipSync(entryBytes, { level: 9 }).length <= 295 * 1024,

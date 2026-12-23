@@ -13,6 +13,8 @@ import { tokenCreds } from "../core/context";
 import { optionsParser } from "../core/options";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { approximations } from "../core/richtext/toHtml";
+import { withQuery } from "../core/http";
 import { hmacHex, sameSecret } from "../core/webhooks";
 import type {
   ActiveWorkflowSource,
@@ -34,7 +36,6 @@ import {
   clickup,
   clickupOk,
   webBaseOf,
-  withQuery,
   type ClickUpBlock,
   type ClickUpComment,
   type ClickUpCreds,
@@ -129,7 +130,8 @@ type X = CallContext<"clickup", ClickUpOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-type IssuePage = { ws: string[]; step: number; page: number; at: number };
+/** `seen`: the ids of the page read last, looked at again before the next one. */
+type IssuePage = { ws: string[]; step: number; page: number; seen?: string[]; at: number };
 type EntryPage = { ws: string[]; i: number; at: number };
 
 /** Overlap read again at each pass: updates may land after the clock that stamps them. */
@@ -436,8 +438,7 @@ function toRemoteComment(c: ClickUpComment): RemoteComment {
  * marker), and each feature the page loses is said.
  */
 export function toClickUpText(md: string): { text: string; warnings: ConversionWarning[] } {
-  const warnings = new Map<string, ConversionWarning>();
-  const approximate = (feature: NonNullable<ConversionWarning["feature"]>) => warnings.set(feature, { code: "approximated", feature, serverDetail: `markdown ${feature} sent to ClickUp as plain text` });
+  const { approximate, warnings } = approximations("ClickUp as plain text");
   let fenced = false;
   const out: string[] = [];
   for (const raw of md.replace(/\r\n?/g, "\n").split("\n")) {
@@ -481,7 +482,7 @@ export function toClickUpText(md: string): { text: string; warnings: ConversionW
       });
     out.push(line);
   }
-  return { text: out.join("\n").trim(), warnings: [...warnings.values()] };
+  return { text: out.join("\n").trim(), warnings: warnings() };
 }
 
 // ---------- Webhooks ----------
@@ -592,25 +593,32 @@ export const clickupProvider: TrackerProvider<"clickup", ClickUpOptions> = {
     const phase = phases[pass.step % phases.length];
     let items: RemoteIssue[] = [];
     let last = true;
+    let seen: string[] = [];
     if (ws !== undefined) {
-      const path = withQuery(`/team/${enc(ws)}/task`, {
+      const path = (page: number) => withQuery(`/team/${enc(ws)}/task`, {
         assignees: [x.conn.remoteAccountId],
         subtasks: true,
-        // Created never changes: a page number stays good while tasks are edited.
+        // Created never changes: an edit moves no task to another page.
         order_by: "created",
-        page: pass.page,
+        page,
         include_markdown_description: false,
         ...(phase === "open" ? {} : { include_closed: true }),
         ...(phase === "closed" ? { date_updated_gt: String(pass.at - CLOSED_WINDOW_DAYS * DAY_MS) } : {}),
         ...(phase === "since" ? { date_updated_gt: String(since ?? 0) } : {}),
       });
-      const r = await clickupOk<{ tasks: ClickUpTask[]; last_page?: boolean }>(c, path);
+      const read = (page: number) => clickupOk<{ tasks: ClickUpTask[]; last_page?: boolean }>(c, path(page));
+      const r = await read(pass.page);
+      // A task that left the list meanwhile (closed, handed over) moves the later ones back a page: the one before is read again for those it now holds.
+      const before = pass.page > 0 ? (await read(pass.page - 1)).tasks : [];
+      const known = new Set(pass.seen);
+      const fresh = [...new Map([...before, ...r.tasks].filter((t) => !known.has(t.id)).map((t) => [t.id, t])).values()];
+      seen = r.tasks.map((t) => t.id);
       // The closed step also returns open tasks changed lately: those came with the first step.
-      const tasks = phase === "closed" ? r.tasks.filter(isClosedType) : r.tasks;
+      const tasks = phase === "closed" ? fresh.filter(isClosedType) : fresh;
       items = tasks.map((t) => toRemoteIssue(x.conn.timeZone, t));
       last = r.last_page ?? r.tasks.length < TASKS_PER_PAGE;
     }
-    const more: IssuePage | null = !last ? { ...pass, page: pass.page + 1 } : pass.step + 1 < pass.ws.length * phases.length ? { ...pass, step: pass.step + 1, page: 0 } : null;
+    const more: IssuePage | null = !last ? { ...pass, page: pass.page + 1, seen } : pass.step + 1 < pass.ws.length * phases.length ? { ...pass, step: pass.step + 1, page: 0, seen: undefined } : null;
     if (more) return { last: false, items, gone: [], next: encodePageToken(x.conn, "issues", V, q.since, more) };
     return { last: true, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: pass.at - OVERLAP_MS } satisfies Since) };
   },

@@ -108,7 +108,12 @@ pub(crate) async fn reachable(server: &Url) -> Result<(), String> {
     // The probe only reads /api/health; on the LAN the certificate is the
     // local CA's, which the webview (not this client) has been told to trust.
     let lan = on_lan(server.host_str().unwrap_or_default());
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(6)).danger_accept_invalid_certs(lan).build().map_err(fault)?;
+    let builder = reqwest::Client::builder().timeout(Duration::from_secs(6)).tls_danger_accept_invalid_certs(lan);
+    // The system's own check needs a JVM set up for it on Android: Mozilla's roots instead.
+    #[cfg(mobile)]
+    let builder =
+        builder.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+    let client = builder.build().map_err(fault)?;
     let health = server.join("api/health").map_err(fault)?;
     let res = client.get(health).send().await.map_err(|e| {
         if e.is_timeout() {
@@ -216,6 +221,12 @@ fn is_dev_page(dev_url: Option<&Url>, url: &Url) -> bool {
     dev_url.is_some_and(|d| d.origin() == url.origin())
 }
 
+/// One of the app's own pages, not a server's.
+#[cfg(desktop)]
+fn own_page(url: &Url, local: &Url, dev: Option<&Url>) -> bool {
+    is_dev_page(dev, url) || url.origin() == local.origin() || matches!(url.scheme(), "tauri" | "asset")
+}
+
 /// Where the floating widget belongs, from the main window's page: a saved server's origin,
 /// none (the app's own pages), or unchanged (a sign-in page or redirect on the way).
 #[cfg(desktop)]
@@ -228,7 +239,7 @@ pub(crate) fn widget_target(app: &AppHandle) -> widget::Target {
 #[cfg(desktop)]
 fn target_of(url: &Url, saved: &[String], local: &Url, dev: Option<&Url>) -> widget::Target {
     let origin = url.origin().ascii_serialization();
-    if is_dev_page(dev, url) || url.origin() == local.origin() || matches!(url.scheme(), "tauri" | "asset") {
+    if own_page(url, local, dev) {
         return widget::Target::NoServer;
     }
     if matches!(url.scheme(), "http" | "https") && saved.iter().any(|s| s == &origin) {
@@ -419,8 +430,29 @@ fn rename_profile(app: AppHandle, url: String, name: String) -> Result<(), Strin
     Ok(())
 }
 
+/// A page may remove this server's profile without a question: the app's own, or that server's.
+/// (Elsewhere than macOS and Windows no consent or link can be given, so there is none to lose.)
+#[cfg(any(target_os = "macos", windows))]
+fn removes_unasked(page: &Url, local: &Url, dev: Option<&Url>, server: &str) -> bool {
+    own_page(page, local, dev) || page.origin().ascii_serialization() == server
+}
+
+/// Removes a profile. Asked by another server's page, the user confirms it (kept if they don't).
 #[tauri::command]
-fn remove_profile(app: AppHandle, url: String) -> Result<(), String> {
+async fn remove_profile(app: AppHandle, webview: tauri::Webview, url: String) -> Result<(), String> {
+    ensure_trusted(&app, &webview)?;
+    #[cfg(any(target_os = "macos", windows))]
+    if let Ok(server) = parse_server(&url) {
+        let page = webview.url().map_err(fault)?;
+        let dev = if tauri::is_dev() { app.config().build.dev_url.clone() } else { None };
+        let server = server.origin().ascii_serialization();
+        if !removes_unasked(&page, &local_page(&app, ""), dev.as_ref(), &server) {
+            let message = trf("profile.remove_body", &[("page", &page.origin().ascii_serialization()), ("server", &server)]);
+            if !code::confirm(&app, tr("profile.remove_title").to_string(), message).await? {
+                return Ok(());
+            }
+        }
+    }
     let mut p = profiles::load(&app);
     p.remove(&url);
     // Its consent to run Claude Code goes with it, and its agent link (the key revokes itself).
@@ -702,6 +734,9 @@ struct NativeInfo {
     version: String,
     /// "macos", "windows", "linux", "ios", "android".
     platform: &'static str,
+    /// The architecture this binary runs as ("aarch64", "x86_64"): which Mac build a download link
+    /// names (contracts/version.ts bootstrapDownloads), as the updater picks darwin-<arch>.
+    arch: &'static str,
     desktop: bool,
     autostart: Option<bool>,
     shortcuts: Vec<ShortcutInfo>,
@@ -718,6 +753,7 @@ fn native_info(app: AppHandle) -> NativeInfo {
         NativeInfo {
             version: app.package_info().version.to_string(),
             platform: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
             desktop: true,
             autostart: app.autolaunch().is_enabled().ok(),
             shortcuts: shortcuts::ALL
@@ -730,6 +766,7 @@ fn native_info(app: AppHandle) -> NativeInfo {
     NativeInfo {
         version: app.package_info().version.to_string(),
         platform: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
         desktop: false,
         autostart: None,
         shortcuts: vec![],
@@ -1034,6 +1071,36 @@ mod tests {
         assert_eq!(strings(&remote["windows"]), ["main"]);
     }
 
+    /// Of the opener, the server's page gets the opening of a web or mail address alone.
+    #[test]
+    fn the_remote_capability_opens_addresses_and_nothing_else() {
+        let remote = capability(include_str!("../capabilities/remote.json"));
+        let opener: Vec<String> = strings(&remote["permissions"]).into_iter().filter(|p| p.starts_with("opener:")).collect();
+        assert_eq!(opener, ["opener:allow-open-url", "opener:allow-default-urls"]);
+    }
+
+    /// The app's own page and the server's own remove a profile at once; another server's page asks the user.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_server_s_page_removes_only_its_own_profile_unasked() {
+        let local = super::local_origin(None).join("index.html").unwrap();
+        let dev = Url::parse("http://127.0.0.1:1430/").unwrap();
+        let alone =
+            |page: &str, dev: Option<&Url>| super::removes_unasked(&Url::parse(page).unwrap(), &local, dev, "http://localhost:3000");
+        assert!(alone("http://localhost:3000/settings/servers", None));
+        assert!(alone(local.as_str(), None));
+        assert!(alone("http://127.0.0.1:1430/index.html", Some(&dev)));
+        for other in [
+            "https://my-mac.tail1.ts.net/settings/servers",
+            "http://localhost:47823/",
+            "https://localhost:3000/",
+            "http://127.0.0.1:1430/",
+            "about:blank",
+        ] {
+            assert!(!alone(other, None), "{other}");
+        }
+    }
+
     /// The floating widget's window gets its own commands, on the same pages as the main window,
     /// and nothing else of the app: no file, code, agent, profile or notification command.
     #[test]
@@ -1182,6 +1249,19 @@ mod tests {
         assert!(parse_server("ftp://x").is_err());
         assert!(parse_server("https://u:p@x.ts.net").is_err());
         assert!(parse_server("").is_err());
+    }
+
+    /// One HTTP client and one crypto library (aws-lc-rs, with its post-quantum key exchange) in the binary.
+    #[test]
+    fn the_app_links_one_http_client_and_one_crypto_library() {
+        let lock = include_str!("../Cargo.lock");
+        let count = |name: &str| lock.lines().filter(|l| *l == format!("name = \"{name}\"")).count();
+        assert_eq!((count("reqwest"), count("aws-lc-rs")), (1, 1));
+        // Others list ring as an option nobody turns on: rustls lists it only when it is its crypto.
+        for name in ["inkledger", "rcgen", "rustls"] {
+            let package = lock.split("[[package]]").find(|p| p.starts_with(&format!("\nname = \"{name}\"\n"))).unwrap();
+            assert!(package.contains("\"aws-lc-rs\"") && !package.contains("\"ring\""), "{package}");
+        }
     }
 
     /// One-shot HTTP server answering `body` on 127.0.0.1.

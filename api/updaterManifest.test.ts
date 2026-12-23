@@ -3,13 +3,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { bootstrapUrl, releaseAssets, releaseDownloadBase } from "@contracts/version";
-import { collect, release } from "../scripts/updater-manifest.mjs";
-import { PUBKEY_PLACEHOLDER, isMinisignPubkey, jobNeeds, orderProblems, releaseProblems } from "../scripts/check-release.mjs";
+import { bootstrapDownloads, releaseAssets, releaseDownloadBase } from "@contracts/version";
+import { collect, macArchOf, release } from "../scripts/updater-manifest.mjs";
+import { PUBKEY_PLACEHOLDER, desktopProblems, isMinisignPubkey, jobNeeds, orderProblems, releaseProblems } from "../scripts/check-release.mjs";
 
 /** A public key shaped as `tauri signer generate` prints it (not a real one). */
 const PUBKEY = Buffer.from(`untrusted comment: minisign public key: 0101010101010101\n${Buffer.concat([Buffer.from("Ed"), Buffer.alloc(40, 1)]).toString("base64")}\n`).toString("base64");
-const ORDERED = "jobs:\n  desktop:\n    runs-on: x\n  android:\n    runs-on: x\n  release:\n    needs: [e2e, desktop, android]\n  image:\n    needs: [docker, release]\n  deploy:\n    needs: [release, image]\n";
+const DESKTOP =
+  "  desktop:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n" +
+  '          - { name: macos-arm, os: macos-latest, args: "--target aarch64-apple-darwin --bundles app,dmg" }\n' +
+  '          - { name: macos-intel, os: macos-15-intel, args: "--target x86_64-apple-darwin --bundles app,dmg" }\n' +
+  '          - { name: windows, os: windows-latest, args: "--bundles nsis" }\n';
+const ORDERED = "jobs:\n" + DESKTOP + "  android:\n    runs-on: x\n  release:\n    needs: [e2e, desktop, android]\n  image:\n    needs: [docker, release]\n  deploy:\n    needs: [release, image]\n";
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -21,7 +26,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
 });
 
-/** What the CI jobs upload, under the paths Tauri and Gradle write them to. */
+/** What the CI jobs upload (one artifact per build, app-<matrix name>), under the paths Tauri and Gradle write them to. */
 function built(files: Record<string, string>): string {
   const dir = tmp();
   for (const [name, body] of Object.entries(files)) {
@@ -32,12 +37,15 @@ function built(files: Record<string, string>): string {
 }
 
 const ALL = {
-  "dmg/inkledger_0.3.1_universal.dmg": "dmg",
-  "macos/inkledger.app.tar.gz": "mac-archive",
-  "macos/inkledger.app.tar.gz.sig": "MAC-SIG\n",
-  "nsis/inkledger_0.3.1_x64-setup.exe": "exe",
-  "nsis/inkledger_0.3.1_x64-setup.exe.sig": "WIN-SIG",
-  "apk/app-universal-release.apk": "apk",
+  "app-macos-arm/dmg/inkledger_0.3.1_aarch64.dmg": "arm-dmg",
+  "app-macos-arm/macos/inkledger.app.tar.gz": "arm-archive",
+  "app-macos-arm/macos/inkledger.app.tar.gz.sig": "ARM-SIG\n",
+  "app-macos-intel/dmg/inkledger_0.3.1_x64.dmg": "intel-dmg",
+  "app-macos-intel/macos/inkledger.app.tar.gz": "intel-archive",
+  "app-macos-intel/macos/inkledger.app.tar.gz.sig": "INTEL-SIG\n",
+  "app-windows/nsis/inkledger_0.3.1_x64-setup.exe": "exe",
+  "app-windows/nsis/inkledger_0.3.1_x64-setup.exe.sig": "WIN-SIG",
+  "app-android/apk/app-universal-release.apk": "apk",
 };
 
 const without = (name: string): Record<string, string> => Object.fromEntries(Object.entries(ALL).filter(([n]) => n !== name));
@@ -49,10 +57,22 @@ describe("the release's files", () => {
     const names = releaseAssets("0.3.1");
     const listed = fs.readdirSync(out).sort();
     expect(listed).toEqual(
-      [names.macDmg, names.macUpdate, `${names.macUpdate}.sig`, names.windowsSetup, `${names.windowsSetup}.sig`, names.android, names.manifest, names.sums].sort(),
+      [
+        names.macArmDmg,
+        names.macArmUpdate,
+        `${names.macArmUpdate}.sig`,
+        names.macIntelDmg,
+        names.macIntelUpdate,
+        `${names.macIntelUpdate}.sig`,
+        names.windowsSetup, `${names.windowsSetup}.sig`, names.android, names.manifest, names.sums].sort(),
     );
     // The gate's links name files that are there.
-    for (const p of ["macos", "windows", "android"]) expect(listed).toContain(path.basename(bootstrapUrl(p, "0.3.1") ?? ""));
+    for (const p of ["macos", "windows", "android"]) for (const d of bootstrapDownloads(p, "0.3.1")) expect(listed).toContain(path.basename(d.url));
+    // Each Mac's files are its own build's.
+    expect(fs.readFileSync(path.join(out, names.macArmDmg), "utf8")).toBe("arm-dmg");
+    expect(fs.readFileSync(path.join(out, names.macIntelDmg), "utf8")).toBe("intel-dmg");
+    expect(fs.readFileSync(path.join(out, names.macArmUpdate), "utf8")).toBe("arm-archive");
+    expect(fs.readFileSync(path.join(out, names.macIntelUpdate), "utf8")).toBe("intel-archive");
     const latest = JSON.parse(fs.readFileSync(path.join(out, "latest.json"), "utf8"));
     const base = releaseDownloadBase("0.3.1");
     expect(latest).toEqual({
@@ -60,8 +80,8 @@ describe("the release's files", () => {
       notes: "inkledger 0.3.1",
       pub_date: "2026-12-16T00:00:00.000Z",
       platforms: {
-        "darwin-aarch64": { signature: "MAC-SIG", url: base + names.macUpdate },
-        "darwin-x86_64": { signature: "MAC-SIG", url: base + names.macUpdate },
+        "darwin-aarch64": { signature: "ARM-SIG", url: base + names.macArmUpdate },
+        "darwin-x86_64": { signature: "INTEL-SIG", url: base + names.macIntelUpdate },
         "windows-x86_64": { signature: "WIN-SIG", url: base + names.windowsSetup },
       },
     });
@@ -71,18 +91,46 @@ describe("the release's files", () => {
   });
 
   it("an updater archive without its signature fails the release", () => {
-    const unsigned = without("nsis/inkledger_0.3.1_x64-setup.exe.sig");
+    const unsigned = without("app-windows/nsis/inkledger_0.3.1_x64-setup.exe.sig");
     expect(() => release({ builtDir: built(unsigned), outDir: tmp(), version: "0.3.1" })).toThrow(/no \.sig/);
-    expect(() => collect(["/x/a.app.tar.gz"], { partial: true })).toThrow(/no \.sig/);
+    expect(() => release({ builtDir: built(without("app-macos-intel/macos/inkledger.app.tar.gz.sig")), outDir: tmp(), version: "0.3.1" })).toThrow(/no \.sig/);
+    expect(() => collect(["/x/app-macos-arm/a.app.tar.gz"], { partial: true })).toThrow(/no \.sig/);
+  });
+
+  it("a Mac build is told by its artifact or cargo target directory, never guessed", () => {
+    expect(macArchOf("/b/app-macos-arm/macos/inkledger.app.tar.gz")).toBe("aarch64");
+    expect(macArchOf("/b/app-macos-intel/dmg/inkledger_0.3.1_x64.dmg")).toBe("x86_64");
+    expect(macArchOf("src-tauri/target/aarch64-apple-darwin/debug/bundle/macos/inkledger.app.tar.gz")).toBe("aarch64");
+    expect(macArchOf("src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/inkledger_0.3.1_x64.dmg")).toBe("x86_64");
+    // A plain bundle (no target) or one naming both: refused rather than served to the wrong Mac.
+    expect(macArchOf("src-tauri/target/release/bundle/macos/inkledger.app.tar.gz")).toBeNull();
+    expect(macArchOf("/b/app-macos-arm/x86_64-apple-darwin/inkledger.app.tar.gz")).toBeNull();
+    expect(() => collect(["/b/macos/inkledger.app.tar.gz", "/b/macos/inkledger.app.tar.gz.sig"], { partial: true })).toThrow(/which Mac/);
+    expect(() => collect(["/b/dmg/inkledger_0.3.1_universal.dmg"], { partial: true })).toThrow(/which Mac/);
+    // Two builds for the same Mac: which one would ship is unclear.
+    expect(() => collect(["/b/app-macos-arm/a.dmg", "/b/app-macos-arm/b.dmg"], { partial: true })).toThrow(/Several/);
   });
 
   it("a CI release needs every platform; a local simulator may leave some out", () => {
-    const noAndroid = without("apk/app-universal-release.apk");
+    const noAndroid = without("app-android/apk/app-universal-release.apk");
     expect(() => release({ builtDir: built(noAndroid), outDir: tmp(), version: "0.3.1" })).toThrow(/android/);
+    // The release waits for both Macs: either build missing fails it.
+    const noIntel = Object.fromEntries(Object.entries(ALL).filter(([n]) => !n.startsWith("app-macos-intel/")));
+    expect(() => release({ builtDir: built(noIntel), outDir: tmp(), version: "0.3.1" })).toThrow(/macIntelDmg, macIntelUpdate/);
+    const noArm = Object.fromEntries(Object.entries(ALL).filter(([n]) => !n.startsWith("app-macos-arm/")));
+    expect(() => release({ builtDir: built(noArm), outDir: tmp(), version: "0.3.1" })).toThrow(/macArmDmg, macArmUpdate/);
     const out = tmp();
     release({ builtDir: built(noAndroid), outDir: out, version: "0.3.1", base: "https://127.0.0.1:8443/v0.3.1/", partial: true });
     const latest = JSON.parse(fs.readFileSync(path.join(out, "latest.json"), "utf8"));
-    expect(latest.platforms["darwin-aarch64"].url).toBe("https://127.0.0.1:8443/v0.3.1/inkledger_0.3.1_universal.app.tar.gz");
+    expect(latest.platforms["darwin-aarch64"].url).toBe("https://127.0.0.1:8443/v0.3.1/inkledger_0.3.1_apple-silicon.app.tar.gz");
+    // The simulator with one Mac's build only (a local --target build): that Mac alone is announced.
+    const armOnly = tmp();
+    const local = built({
+      "aarch64-apple-darwin/debug/bundle/macos/inkledger.app.tar.gz": "a",
+      "aarch64-apple-darwin/debug/bundle/macos/inkledger.app.tar.gz.sig": "S",
+    });
+    release({ builtDir: local, outDir: armOnly, version: "0.3.1", base: "http://127.0.0.1:8765/v0.3.1/", partial: true });
+    expect(Object.keys(JSON.parse(fs.readFileSync(path.join(armOnly, "latest.json"), "utf8")).platforms)).toEqual(["darwin-aarch64"]);
   });
 
   it("refuses a version that isn't a release's", () => {
@@ -119,6 +167,17 @@ describe("the release check", () => {
       expect(isMinisignPubkey(bad), bad).toBe(false);
       expect(releaseProblems(repo({ pubkey: bad }), "v0.3.1").join()).toMatch(/minisign/);
     }
+  });
+
+  it("the desktop job builds each Mac apart, under the artifact names the release reads", () => {
+    expect(desktopProblems(ORDERED)).toEqual([]);
+    const universal = ORDERED.replace(/ {10}- \{ name: macos-arm.*\n {10}- \{ name: macos-intel.*\n/, '          - { name: macos, os: macos-15-intel, args: "--target universal-apple-darwin --bundles app,dmg" }\n');
+    expect(desktopProblems(universal)).toEqual(["desktop must build macos-arm (--target aarch64-apple-darwin)", "desktop must build macos-intel (--target x86_64-apple-darwin)"]);
+    const swapped = ORDERED.replace("--target aarch64-apple-darwin", "--target x86_64-apple-darwin");
+    expect(desktopProblems(swapped)).toEqual(["desktop must build macos-arm (--target aarch64-apple-darwin)"]);
+    expect(releaseProblems(repo({ workflow: universal }), "v0.3.1").join()).toMatch(/ci\.yml: desktop must build macos-arm/);
+    // This repository's workflow.
+    expect(desktopProblems(fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"))).toEqual([]);
   });
 
   it("the image that says it is released waits for the release, the release for every app", () => {

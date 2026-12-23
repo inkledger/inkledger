@@ -9,11 +9,11 @@ import { issueAt } from "../queries/issueAt";
 import { CLOSED } from "../queries/issueQuery";
 import { issues, notifications } from "@db/schema";
 import {
-  CRITICAL_PRIORITIES,
   NOTIFICATION_KINDS,
   isNotificationKind,
   type NotificationKind,
 } from "@contracts/notifications";
+import { priorityLevel } from "@contracts/query";
 import { addDays, dayKey } from "@contracts/time";
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
@@ -54,11 +54,14 @@ export type IssueSnapshotRow = {
 
 export type IssueSnapshot = Map<string, IssueSnapshotRow>;
 
-/** Current state of one connection's catalog, by issue key. */
-export async function snapshotIssues(userId: number, connectionId: number): Promise<IssueSnapshot> {
-  const rows = await getDb()
+/** One connection's catalog as a pass is compared by: the snapshot's fields and the activity's (sync/observe.ts). */
+export const issueRows = (userId: number, connectionId: number) =>
+  getDb()
       .select({
+        id: issues.id,
         key: issues.key,
+        summary: issues.summary,
+        assigneeName: issues.assigneeName,
         status: issues.status,
         assigneeId: issues.assigneeId,
         priority: issues.priority,
@@ -70,8 +73,12 @@ export async function snapshotIssues(userId: number, connectionId: number): Prom
       })
       .from(issues)
       .where(and(eq(issues.userId, userId), eq(issues.connectionId, connectionId)));
-  return new Map(rows.map(({ key, ...row }) => [key, row]));
-}
+
+/** The rows by issue key. */
+export const snapshotOf = (rows: Awaited<ReturnType<typeof issueRows>>): IssueSnapshot => new Map(rows.map((r) => [r.key, r]));
+
+/** Current state of one connection's catalog, by issue key. */
+export const snapshotIssues = async (userId: number, connectionId: number): Promise<IssueSnapshot> => snapshotOf(await issueRows(userId, connectionId));
 
 type NewNotification = {
   connectionId: number;
@@ -81,10 +88,8 @@ type NewNotification = {
   dedupe: string;
 };
 
-const CRITICAL = new Set(CRITICAL_PRIORITIES);
-
-/** The top priority: rank 0 when the tracker's order is known, else a critical name (Highest, Blocker…). */
-const critical = (r: Pick<IssueSnapshotRow, "priority" | "priorityRank">) => (r.priorityRank !== null ? r.priorityRank === 0 : CRITICAL.has(r.priority));
+/** The top priority: the level the Board's filter reads (the tracker's rank, else the name, any case or language). */
+const critical = (r: Pick<IssueSnapshotRow, "priority" | "priorityRank">) => priorityLevel(r.priorityRank, r.priority) === 0;
 
 /** Days ahead (today included) a due date raises a "due" notification. */
 const DUE_DAYS_AHEAD = 2;
@@ -390,7 +395,7 @@ export const notificationsRouter = createRouter({
       const now = Date.now();
       const detail =
         input.kind === "priority"
-          ? CRITICAL_PRIORITIES[0]
+          ? "Critica"
           : input.kind === "due"
             ? dayKey(new Date(now))
             : "";

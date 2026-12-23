@@ -10,14 +10,15 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { headerOf, type DeliveryHeaders } from "../core/webhooks";
 import { z } from "zod";
 import { STATUS_CATEGORIES, type TrackerCapabilities, type TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, localDateOf, type Instant, type JsonValue, type LocalDate, type TimeZone } from "@contracts/values";
+import { instant, instantFrom, localDateOf, type Instant, type JsonValue, type LocalDate, type TimeZone } from "@contracts/values";
 import { secretOf } from "../core/context";
 import { connectionMapping } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { utcDayOf } from "../core/time";
-import { approximations, escapeHtml, listHtml, listItemOf, withoutBlockMarks, type HtmlList } from "../core/richtext/toHtml";
+import { localDateOrNull, utcDayOf } from "../core/time";
+import { approximations, inlineHtml, linesToHtml } from "../core/richtext/toHtml";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
 import type { ActiveWorkflowSource, CallContext, ChangeValue, ConversionWarning, IssueHandle, IssueRef, RemoteChange, RemoteComment, RemoteIssue, RemotePerson, RemoteStatus, TrackerProvider, Transition } from "../types";
 import {
   ITEM_FIELDS,
@@ -96,15 +97,19 @@ type X = CallContext<"monday", MondayOptions>;
 /** Format of this adapter's checkpoints (core/checkpoint.ts). */
 const V = 1;
 type Since = { at: number };
-/** Where a pass is: a board (page of the boards list, and place in it), its items by cursor, then, on an incremental pass, what left it. */
-type PageAt = { page: number; b: number; phase: "items" | "gone"; cursor: string | null; at: number };
+/** Where a pass is: the boards left to read, listed as it began (each with its people column; the first is being read), its items by cursor, then, on an incremental pass, what left it (the activity log, by page). */
+type PageAt = { boards: [id: string, people: string][]; phase: "items" | "gone"; cursor: string | null; log?: number; at: number };
 
 /** Overlap read again at each pass: updates may land while a pass runs. */
 const OVERLAP_MS = 60_000;
 /** monday allows 500 items a page; each item carries its board's columns, which weighs on the complexity budget. */
 const PER_PAGE = 50;
 const BOARDS_PER_PAGE = 25;
+/** The boards a pass reads, at most (5,000 of them): past it, it is refused rather than cut short. */
+const MAX_BOARD_PAGES = 200;
 const LOG_PAGE = 100;
+/** Log pages read in one call of a pass: a longer log goes on in the next. */
+const LOG_PAGES_A_CALL = 20;
 /** Boards asked for in one search query. */
 const SEARCH_BOARDS = 5;
 
@@ -224,26 +229,11 @@ function personIds(item: MondayItem): string[] {
 
 /** A date column's cell: a day, and a time of day that, when set, is UTC (never the user's zone). */
 function dayOf(zone: TimeZone, v: Record<string, unknown>): LocalDate | null {
-  const date = str(v.date);
-  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  try {
-    const time = str(v.time);
-    if (!time) return localDate(date);
-    const ms = Date.parse(`${date}T${time}Z`);
-    return Number.isFinite(ms) ? localDateOf(instant(ms), zone) : localDate(date);
-  } catch {
-    return null;
-  }
+  const date = localDateOrNull(v.date);
+  const time = str(v.time);
+  const ms = date && time ? Date.parse(`${date}T${time}Z`) : NaN;
+  return Number.isFinite(ms) && ms >= 0 ? localDateOf(instant(ms), zone) : date;
 }
-const plainDay = (v: unknown): LocalDate | null => {
-  const s = str(v);
-  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
-  try {
-    return localDate(s);
-  } catch {
-    return null;
-  }
-};
 
 /** The time tracking column's total, seconds. A running timer counts up to now; `running` comes as a string. */
 export function trackedSeconds(value: string | null | undefined, now: number): number | null {
@@ -278,8 +268,8 @@ export function toRemoteIssue(sh: Shape, item: MondayItem): RemoteIssue {
   const timeline = board.columns.find((c) => c.type === "timeline");
   const dateCell = dateCol ? rec(parseJson(cell(dateCol.id)?.value)) : {};
   const line = timeline ? rec(parseJson(cell(timeline.id)?.value)) : {};
-  const due = dayOf(sh.zone, dateCell) ?? plainDay(line.to);
-  const start = plainDay(line.from);
+  const due = dayOf(sh.zone, dateCell) ?? localDateOrNull(line.to);
+  const start = localDateOrNull(line.from);
 
   const tags = board.columns.filter((c) => c.type === "tags").flatMap((c) => (cell(c.id)?.text ?? "").split(",").map((t) => t.trim()).filter((t) => t !== ""));
   const track = board.columns.find(isTracking);
@@ -404,29 +394,6 @@ const activityPage = async (c: MondayCreds, board: string, page: number, o: { fr
 
 // ---------- Markdown to monday's HTML ----------
 
-const SAFE_URL = /^(https?:\/\/|mailto:)/i;
-
-/** Inline Markdown as the HTML an update keeps: strong, emphasis, links; code is written as text. */
-function inline(text: string, note: (f: NonNullable<ConversionWarning["feature"]>) => void): string {
-  const parts = text.split(/(\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\s][^*\n]*\*|\b_[^_\n]+_\b|\[[^\]\n]+\]\([^)\s]+\)|`[^`\n]+`)/);
-  return parts
-    .map((p, n) => {
-      if (n % 2 === 0) return escapeHtml(p);
-      if (p.startsWith("**") || p.startsWith("__")) return `<strong>${escapeHtml(p.slice(2, -2))}</strong>`;
-      if (p.startsWith("`")) {
-        note("code");
-        return escapeHtml(p.slice(1, -1));
-      }
-      if (p.startsWith("[")) {
-        const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(p);
-        if (m && SAFE_URL.test(m[2])) return `<a href="${escapeHtml(m[2]).replace(/"/g, "&quot;")}">${escapeHtml(m[1])}</a>`;
-        return escapeHtml(m ? m[1] : p);
-      }
-      return `<em>${escapeHtml(p.slice(1, -1))}</em>`;
-    })
-    .join("");
-}
-
 /**
  * Markdown as the HTML of a monday update: paragraphs, strong, emphasis,
  * links and lists. What it can't keep (headings, quotes, code, tables,
@@ -434,36 +401,9 @@ function inline(text: string, note: (f: NonNullable<ConversionWarning["feature"]
  */
 export function toMondayHtml(md: string): { html: string; warnings: ConversionWarning[] } {
   const { approximate, warnings } = approximations("monday as plain text");
-  const out: string[] = [];
-  let list: HtmlList | null = null;
-  let fenced = false;
-  const flush = () => {
-    if (list) out.push(listHtml(list));
-    list = null;
-  };
-  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      approximate("codeBlock");
-      continue;
-    }
-    if (fenced) {
-      flush();
-      out.push(`<p>${escapeHtml(line)}</p>`);
-      continue;
-    }
-    const item = listItemOf(line);
-    if (item) {
-      if (list && list.tag !== item.tag) flush();
-      list ??= { tag: item.tag, items: [] };
-      list.items.push(inline(item.text, approximate));
-      continue;
-    }
-    flush();
-    if (line.trim() === "") continue;
-    out.push(`<p>${inline(withoutBlockMarks(line, approximate), approximate)}</p>`);
-  }
-  flush();
+  // Code is written as text, strike as typed: an update keeps neither.
+  const inline = (text: string) => inlineHtml(text, { strong: "strong", em: "em" }, approximate);
+  const out = linesToHtml(md, { inline, block: (html) => `<p>${html}</p>`, approximate, skipBlank: true });
   return { html: out.join(""), warnings: warnings() };
 }
 
@@ -533,25 +473,21 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
     const c = await credsOf(x);
     const since = decodeCheckpoint<Since>(x.conn, "issues", V, q.since)?.at ?? null;
     // The pass starts now: its checkpoint (on the last page) is this moment, less the overlap.
-    let at: PageAt = decodePageToken<PageAt>(x.conn, "issues", V, q.since, q.page) ?? { page: 1, b: 0, phase: "items", cursor: null, at: Date.now() };
+    const held = decodePageToken<Partial<PageAt> & { at: number }>(x.conn, "issues", V, q.since, q.page);
+    const { at: startedAt } = held ?? { at: Date.now() };
+    // Listed once: page numbers would shift under the pass when a board is archived or made meanwhile. (A token of an earlier build has no list: from the first board again.)
+    let at: PageAt = held?.boards
+      ? { boards: held.boards, phase: held.phase ?? "items", cursor: held.cursor ?? null, log: held.log, at: startedAt }
+      : { boards: (await allPages(BOARDS_PER_PAGE, (p) => boardsPage(c, p), MAX_BOARD_PAGES, listTooLong("monday boards"))).filter(usable).map((b) => [b.id, peopleColumn(b.columns)!.id]), phase: "items", cursor: null, at: startedAt };
     const last = { last: true as const, items: [] as RemoteIssue[], gone: [] as { remoteId: string; reason: "deleted" }[], checkpoint: encodeCheckpoint(x.conn, "issues", V, { at: at.at - OVERLAP_MS } satisfies Since) };
     const next = (p: PageAt, items: RemoteIssue[], gone: { remoteId: string; reason: "deleted" }[]) => ({ last: false as const, items, gone, next: encodePageToken(x.conn, "issues", V, q.since, p) });
-    const nextBoard = (p: PageAt): PageAt => ({ ...p, b: p.b + 1, phase: "items", cursor: null });
+    const nextBoard = (p: PageAt): PageAt => ({ ...p, boards: p.boards.slice(1), phase: "items", cursor: null, log: undefined });
+    // A board the user lost sight of meanwhile.
+    const outOfSight = (e: unknown) => e instanceof ProviderError && (e.kind === "notFound" || e.kind === "forbidden");
 
-    let boards = await boardsPage(c, at.page);
     for (;;) {
-      const board = boards[at.b];
-      if (!board) {
-        // A short page was the last one.
-        if (boards.length < BOARDS_PER_PAGE) return last;
-        at = { ...at, page: at.page + 1, b: 0, phase: "items", cursor: null };
-        boards = await boardsPage(c, at.page);
-        continue;
-      }
-      if (!usable(board)) {
-        at = nextBoard(at);
-        continue;
-      }
+      if (!at.boards.length) return last;
+      const [board, people] = at.boards[0];
 
       if (at.phase === "items") {
         type Items = { cursor: string | null; items: MondayItem[] };
@@ -559,14 +495,13 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
         try {
           if (at.cursor) got = (await gql<{ next_items_page: Items }>(c, "NextItems", NEXT_ITEMS, { cursor: at.cursor, limit: PER_PAGE })).next_items_page;
           else {
-            const rules: unknown[] = [{ column_id: peopleColumn(board.columns)!.id, compare_value: [`person-${x.conn.remoteAccountId}`], operator: "any_of" }];
+            const rules: unknown[] = [{ column_id: people, compare_value: [`person-${x.conn.remoteAccountId}`], operator: "any_of" }];
             // The last-updated filter takes a day, not a moment, and counts days in its own zone: a day early, then the exact cut here.
             if (since !== null) rules.push({ column_id: "__last_updated__", compare_value: ["EXACT", utcDayOf(since - 86_400_000)], operator: "greater_than_or_equals" });
-            got = (await gql<{ boards: { items_page: Items }[] }>(c, "BoardItems", FIRST_ITEMS, { board: board.id, limit: PER_PAGE, rules })).boards[0]?.items_page ?? { cursor: null, items: [] };
+            got = (await gql<{ boards: { items_page: Items }[] }>(c, "BoardItems", FIRST_ITEMS, { board, limit: PER_PAGE, rules })).boards[0]?.items_page ?? { cursor: null, items: [] };
           }
         } catch (e) {
-          // A board the user lost sight of meanwhile.
-          if (e instanceof ProviderError && (e.kind === "notFound" || e.kind === "forbidden") && !at.cursor) {
+          if (outOfSight(e) && !at.cursor) {
             at = nextBoard(at);
             continue;
           }
@@ -579,13 +514,26 @@ export const mondayProvider: TrackerProvider<"monday", MondayOptions> = {
       }
 
       // What left this board since the last pass: the activity log says deleted and archived items.
-      const logs = await allPages(LOG_PAGE, (p) => activityPage(c, board.id, p, { from: since ?? undefined, to: at.at }), 20);
+      const logs: MondayActivity[] = [];
+      const from = at.log ?? 1;
+      let more = true;
+      try {
+        for (let n = 0; more && n < LOG_PAGES_A_CALL; n++) {
+          const rows = await activityPage(c, board, from + n, { from: since ?? undefined, to: startedAt });
+          logs.push(...rows);
+          more = rows.length === LOG_PAGE;
+        }
+      } catch (e) {
+        if (!outOfSight(e)) throw e;
+        at = nextBoard(at);
+        continue;
+      }
       const ids = new Set<string>();
       for (const l of logs) if (l.event === "delete_pulse" || l.event === "archive_pulse") {
         const id = idStr(rec(parseJson(l.data)).pulse_id);
         if (id) ids.add(id);
       }
-      return next(nextBoard(at), [], [...ids].map((remoteId) => ({ remoteId, reason: "deleted" as const })));
+      return next(more ? { ...at, log: from + LOG_PAGES_A_CALL } : nextBoard(at), [], [...ids].map((remoteId) => ({ remoteId, reason: "deleted" as const })));
     }
   },
 

@@ -237,7 +237,7 @@ export default function Board() {
   };
   const statuses = trpc.buckets.statuses.useQuery(undefined, { staleTime: 5 * 60_000 }).data ?? [];
 
-  const [asking, setAsking] = useState<{ key: string; connectionId: number; target: TransitionTarget } | null>(null);
+  const [asking, setAsking] = useState<{ key: string; connectionId: number; remoteId?: string; target: TransitionTarget } | null>(null);
   const [choosing, setChoosing] = useState<{ card: Row; statuses: string[] } | null>(null);
   const transition = trpc.issues.transition.useMutation({
     onMutate: async ({ key, connectionId, toStatus }) => {
@@ -277,7 +277,8 @@ export default function Board() {
         utils.issues.all.setData(BUCKET_SCOPE, old => old?.map(i => (i.key === v.key && i.connectionId === v.connectionId ? { ...i, ...before } : i)));
       // The way there asks for fields: its form, instead of an error.
       const fields = (e.data as { fields?: Record<string, string> } | null | undefined)?.fields;
-      if (fields && v.toStatus && v.connectionId) setAsking({ key: v.key, connectionId: v.connectionId, target: { toStatus: v.toStatus } });
+      // Someone else's card keeps its remote id: the form reads and moves the same issue.
+      if (fields && v.toStatus && v.connectionId) setAsking({ key: v.key, connectionId: v.connectionId, ...(v.remoteId ? { remoteId: v.remoteId } : {}), target: { toStatus: v.toStatus } });
       else toastError(e);
     },
     onSettled: (_r, _e, v) => {
@@ -749,6 +750,7 @@ export default function Board() {
       <TransitionDialog
         issueKey={asking?.key ?? ""}
         connectionId={asking?.connectionId}
+        remoteId={asking?.remoteId}
         target={asking?.target ?? null}
         onClose={() => setAsking(null)}
         onMoved={r => {

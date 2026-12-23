@@ -1,3 +1,4 @@
+import { issueIdentity } from "./links";
 import type { NotificationKind } from "./notifications";
 
 /**
@@ -50,7 +51,7 @@ export type InboxGroup<T extends InboxItem> = {
 };
 
 /** A group's key: the issue on its connection (the same text as `issueId`). */
-export const groupKey = (n: Pick<InboxItem, "connectionId" | "issueKey">): string => `${n.connectionId}:${n.issueKey}`;
+export const groupKey = (n: Pick<InboxItem, "connectionId" | "issueKey">): string => issueIdentity(n.connectionId, n.issueKey);
 
 /**
  * What the state shows, a whole issue at a time (a group looks the same selected or not, and done takes

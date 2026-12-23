@@ -52,6 +52,7 @@ import { buildNoteTree, descendantsOf, folderTarget, freeName, type NoteNode } f
 import { newNotePath } from "./paths";
 import { MoveDialog } from "./NoteActions";
 import { useMoveNote } from "./useMoveNote";
+import { leftElement } from "@/lib/dom";
 
 const untitled = (title: string) => title || t("pages.notes.untitled");
 /** Wide enough for the tree and the open folder's view side by side (lg). */
@@ -361,7 +362,7 @@ export function NoteTree({
                 } else if (zone !== "into" && opening.current?.id === node.id) stopOpening();
               }}
               onDragLeave={event => {
-                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                if (!leftElement(event)) return;
                 if (drop?.id === node.id) setDrop(null);
                 if (opening.current?.id === node.id) stopOpening();
               }}

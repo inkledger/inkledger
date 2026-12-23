@@ -71,4 +71,12 @@ describe("licence proofs", () => {
     expect(await proofFile("LIC-1")).toEqual({ filename: "LIC-1.ots", base64: OTS.toString("base64") });
     expect(await proofFile("LIC-3")).toBeNull();
   });
+
+  it("two proofs fetched at once are both kept", async () => {
+    const { proofOf } = await import("./proof");
+    const { getServerSetting, setServerSetting } = await import("../lib/serverSettings");
+    await setServerSetting("licence-proofs", {});
+    await Promise.all([proofOf("LIC-1", TEXT), proofOf("LIC-2", TEXT)]);
+    expect(Object.keys(await getServerSetting<Record<string, unknown>>("licence-proofs", {})).sort()).toEqual(["LIC-1", "LIC-2"]);
+  });
 });

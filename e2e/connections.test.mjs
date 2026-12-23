@@ -82,3 +82,22 @@ test("webhooks are off until turned on; on, the address and secret to register a
     await toggle.click();
     await url.waitFor({ state: "detached" });
   }));
+
+// A rename cancelled came back in the field the next time, ready to be saved over the real name.
+test("the rename dialog opens on the connection's name, not on a rename cancelled before", () =>
+  withApp({ seed: secondJira }, async ({ page, base }) => {
+    await page.goto(base + "/settings/connections");
+    const rename = async () => {
+      await page.getByRole("button", { name: "Actions for Client B" }).click();
+      await page.getByRole("menuitem", { name: "Rename" }).click();
+      const dialog = page.getByRole("dialog", { name: "Rename" });
+      await dialog.waitFor();
+      return dialog.getByLabel("Name in inkledger");
+    };
+    const field = await rename();
+    assert.equal(await field.inputValue(), "Client B");
+    await field.fill("Something else");
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Rename" }).waitFor({ state: "detached" });
+    assert.equal(await (await rename()).inputValue(), "Client B");
+  }));

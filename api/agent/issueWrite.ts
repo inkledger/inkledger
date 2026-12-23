@@ -10,10 +10,9 @@ import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
 import { issueKeyInput } from "../lib/inputs";
-import type { User } from "@db/schema";
 import { askAgentWrite, agentWriteStatus } from "./writeRequests";
 import { t } from "@contracts/i18n";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor, type C } from "./http";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 const connectionId = z.coerce.number().int().positive().optional();
 const transitionsQuery = z.object({ key: issueKeyInput, connectionId });
@@ -33,22 +32,14 @@ const versionBody = z.object({ key: issueKeyInput, connectionId, name: z.string(
 /** A version's name as it is compared: trimmed, any case. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
-/** Who made the request, as the audit log keeps it (the key's id among it). */
-const who = (c: C, user: User, keyId: number) => ({
-  req: c.req.raw,
-  remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
-  user,
-  agentKeyId: keyId,
-});
 
 export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
   /** The transitions the issue offers from its status now, with the fields each asks for. */
   app.get(`${AGENT_BASE}/issue/transitions`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = transitionsQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       return answer(c, { key: p.data.key, transitions: await callerFor(c, user, keyId).issues.transitions({ key: p.data.key, connectionId: p.data.connectionId }) });
     }),
   );
@@ -62,10 +53,10 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = commentBody.safeParse(raw);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { key, text, connectionId: conn } = p.data;
       const issue = await callerFor(c, user, keyId).issues.get({ key, connectionId: conn });
-      return answer(c, await askAgentWrite(who(c, user, keyId), { write: "comment", issueKey: key, ...(conn ? { connectionId: conn } : {}), text }, titleOf(issue)));
+      return answer(c, await askAgentWrite(agentWho(c, user, keyId), { write: "comment", issueKey: key, ...(conn ? { connectionId: conn } : {}), text }, issueTitle(issue)));
     }),
   );
 
@@ -78,7 +69,7 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = transitionBody.safeParse(raw);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { key, toStatus, transitionId, fields, connectionId: conn } = p.data;
       const caller = callerFor(c, user, keyId);
       const issue = await caller.issues.get({ key, connectionId: conn });
@@ -93,9 +84,9 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       return answer(
         c,
         await askAgentWrite(
-          who(c, user, keyId),
+          agentWho(c, user, keyId),
           { write: "transition", issueKey: key, ...(conn ? { connectionId: conn } : {}), transitionId: target.id, transitionName: target.name, toStatus: target.toStatus, ...(fields ? { fields, fieldNames: Object.fromEntries(target.requirements.filter((r) => r.id in fields).map((r) => [r.id, r.name])) } : {}) },
-          titleOf(issue),
+          issueTitle(issue),
         ),
       );
     }),
@@ -105,7 +96,7 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
   app.get(`${AGENT_BASE}/issue/versions`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = versionsQuery.safeParse(c.req.query());
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const v = await callerFor(c, user, keyId).issues.versions({ key: p.data.key, connectionId: p.data.connectionId });
       return answer(c, { key: p.data.key, ...v });
     }),
@@ -121,7 +112,7 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = versionBody.safeParse(raw);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       const { key, name, connectionId: conn } = p.data;
       const caller = callerFor(c, user, keyId);
       const issue = await caller.issues.get({ key, connectionId: conn });
@@ -130,7 +121,7 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       if (set) return answer(c, { requestId: "", status: "done", issueKey: key, write: "version", result: { alreadySet: true, versionId: set.id, version: set.name, created: false } });
       if (!v.editable) return answer(c, { error: t("server.issues.versionNotEditable", { key }) }, 400);
       if (v.archived.some((n) => sameName(n, name))) return answer(c, { error: t("server.issues.versionArchived", { name, key }) }, 400);
-      return answer(c, await askAgentWrite(who(c, user, keyId), { write: "version", issueKey: key, ...(conn ? { connectionId: conn } : {}), name }, titleOf(issue)));
+      return answer(c, await askAgentWrite(agentWho(c, user, keyId), { write: "version", issueKey: key, ...(conn ? { connectionId: conn } : {}), name }, issueTitle(issue)));
     }),
   );
 
@@ -143,11 +134,4 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       return s ? answer(c, s) : c.json({ error: t("server.agentWrites.notFound") }, 404, { "cache-control": "no-store" });
     }),
   );
-}
-
-/** The issue's title, from what issues.get answers (a catalogue row or a live one). */
-function titleOf(issue: unknown): string {
-  const o = issue && typeof issue === "object" ? (issue as Record<string, unknown>) : {};
-  const s = o.summary ?? o.title;
-  return typeof s === "string" ? s.slice(0, 300) : "";
 }

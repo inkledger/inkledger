@@ -2,7 +2,7 @@
 // worklogs day by day with the issue each went to, and per day the hours expected (work schedule,
 // day overrides, vacation), what is logged, the timers' time not logged yet, and the gaps: working
 // time no worklog or timer covers yet, as the Dashboard's day draws them (contracts/workSchedule.ts
-// missingSpans, contracts/placement.ts timerBlock). Read only. Days and clock times are the
+// missingSpans, contracts/placement.ts timerBlocks: one per piece of a timer with holes cut in it). Read only. Days and clock times are the
 // server's local ones, as Reports and the team report count them.
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
@@ -12,20 +12,20 @@ import { and, eq, gte, inArray, lt } from "drizzle-orm";
 import { decisions, issues, worklogs, type User } from "@db/schema";
 import { MAX_WORKLOG_SECONDS, addDays, dayKey, hhmm, onMinute, parseDayKey, parseDurationToSeconds, roundToMinute, startOfDay } from "@contracts/time";
 import { effectiveTargetSeconds, expectedSeconds, missingSpans, scheduleFor, weekdayIndex } from "@contracts/workSchedule";
-import { occupiedId, overlapping, timerBlock, type Block } from "@contracts/placement";
+import { occupiedId, overlapping, timerBlocks, type Block } from "@contracts/placement";
 import { t } from "@contracts/i18n";
 import { getDb } from "../queries/connection";
 import { dayOverridesOf, scheduleVersionsOf, vacationsOf } from "../queries/teamTime";
 import { assertNoOverlap } from "../queries/overlap";
 import { assertWeekOpen } from "../routers/weeks";
-import { issueKeyInput } from "../lib/inputs";
-import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type WorklogEdit } from "./writeRequests";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, callerFor } from "./http";
+import { dayKeyInput, issueKeyInput } from "../lib/inputs";
+import { AGENT_WRITE, askAgentWrite, type AgentWorklogAsk, type AgentWorklogDeleteAsk, type AgentWorklogEditAsk, type AgentWritePayload, type WorklogEdit } from "./writeRequests";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 /** The longest range one call reads. */
 export const WORKLOG_DAYS_MAX = 31;
 
-const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "a day as YYYY-MM-DD");
+const dayInput = dayKeyInput(() => "a day as YYYY-MM-DD");
 export const worklogsQuery = z.object({
   from: dayInput.optional(),
   to: dayInput.optional(),
@@ -68,8 +68,10 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
   const planned = away.get(userId) ?? [];
   // A timer just started took no time yet: listed all the same (on today), as running.
   const blocks = timers.flatMap((x) => {
-    const b = timerBlock(x) ?? (x.state === "running" ? { start: now, seconds: 0 } : null);
-    return b ? [{ x, b }] : [];
+    const took = timerBlocks(x);
+    const all = took.length === 0 && x.state === "running" ? [{ start: now, seconds: 0 }] : took;
+    // Only its last piece is the one running.
+    return all.map((b, i) => ({ x, b, open: x.state === "running" && i === all.length - 1 }));
   });
   const today = dayKey(now);
   const days = [];
@@ -79,7 +81,14 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
     const schedule = scheduleFor(d, versions.get(userId) ?? [], overrides.get(userId));
     const hours = schedule[weekdayIndex(d)];
     const mine = logs.filter((w) => dayKey(new Date(w.started)) === key).sort((a, b) => new Date(a.started).getTime() - new Date(b.started).getTime());
-    const running = blocks.filter(({ b }) => b.start < next && (b.seconds > 0 ? endOf(b) > d : key === today));
+    // A timer across midnight counts on each day only for its part of that day.
+    const running = blocks
+      .filter(({ b }) => b.start < next && (b.seconds > 0 ? endOf(b) > d : key === today))
+      .map(({ x, b, open }) => {
+        const start = Math.max(b.start.getTime(), d.getTime());
+        const stop = Math.min(endOf(b).getTime(), next.getTime());
+        return { x, open, b: { start: new Date(start), seconds: Math.max(0, (stop - start) / 1000) } };
+      });
     const occupied = [...mine.map((w) => ({ start: new Date(w.started), seconds: w.timeSpentSeconds })), ...running.map(({ b }) => b)];
     const gaps = key <= today ? missingSpans(d, schedule, occupied, now, planned) : [];
     const target = effectiveTargetSeconds(d, schedule, planned);
@@ -108,13 +117,13 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
           sync: w.sink.state ?? "local",
         };
       }),
-      timers: running.filter(({ x }) => wanted(x)).map(({ x, b }) => ({
+      timers: running.filter(({ x }) => wanted(x)).map(({ x, b, open }) => ({
         issueKey: x.issueKey,
         connectionId: x.connectionId,
         summary: summaryOf(x.issueKey, x.connectionId),
         state: x.state,
         start: hhmm(b.start),
-        end: x.state === "running" ? null : hhmm(endOf(b)),
+        end: open ? null : hhmm(endOf(b)),
         seconds: b.seconds,
         byAgent: x.byAgent !== null,
       })),
@@ -166,19 +175,20 @@ const refuse = (message: string): never => {
 /**
  * Time to log, checked as Log time will check it, so a refusal comes before anything waits: 1 minute
  * to 24 hours, over already, its week open, no overlap the user's overlap policy refuses. Answers
- * the worklogs it overlaps all the same (the card flags them).
+ * the worklogs it overlaps all the same (the card flags them). `exceptId` (occupiedId): the worklog
+ * being changed, which never overlaps itself.
  */
-export async function checkWorklogTime(userId: number, started: Date, seconds: number, now = new Date()): Promise<AgentWorklogAsk["overlaps"]> {
+export async function checkWorklogTime(userId: number, started: Date, seconds: number, now = new Date(), exceptId?: string): Promise<AgentWorklogAsk["overlaps"]> {
   if (!Number.isFinite(started.getTime())) refuse(t("server.agentWrites.worklogBadStart"));
   if (seconds < 60 || seconds > MAX_WORKLOG_SECONDS) refuse(t("server.agentWrites.worklogLength"));
   if (started.getTime() + seconds * 1000 > now.getTime() + 60_000) refuse(t("server.agentWrites.worklogFuture"));
   await assertWeekOpen(userId, started);
-  await assertNoOverlap(userId, { start: started, seconds });
+  await assertNoOverlap(userId, { start: started, seconds }, exceptId);
   const near = await getDb()
     .select({ connectionId: worklogs.connectionId, remoteId: worklogs.remoteId, issueKey: worklogs.issueKey, started: worklogs.started, seconds: worklogs.timeSpentSeconds })
     .from(worklogs)
     .where(and(eq(worklogs.userId, userId), gte(worklogs.started, new Date(started.getTime() - MAX_WORKLOG_SECONDS * 1000)), lt(worklogs.started, new Date(started.getTime() + seconds * 1000))));
-  return overlapping({ start: started, seconds }, near.map((w) => ({ start: w.started, seconds: w.seconds, id: occupiedId(w), label: w.issueKey })))
+  return overlapping({ start: started, seconds }, near.map((w) => ({ start: w.started, seconds: w.seconds, id: occupiedId(w), label: w.issueKey })), exceptId)
     .map((o) => ({ issueKey: o.label ?? "", started: o.start.toISOString(), seconds: o.seconds }));
 }
 
@@ -212,7 +222,13 @@ export async function worklogEditOf(user: User, id: string, change: WorklogEdit 
     if (change) throw new TRPCError({ code: "NOT_FOUND", message: t("server.agentWrites.notFound") });
     return undefined;
   }
-  const p = JSON.parse(d.payload) as Partial<AgentWorklogAsk> | null;
+  const held = JSON.parse(d.payload) as Partial<AgentWritePayload> | null;
+  // A logged worklog to correct or delete: its own checks.
+  if (held?.write === "worklog-edit" || held?.write === "worklog-delete") {
+    const { checkedChange } = await import("./worklogChange");
+    return checkedChange(user.id, held as AgentWorklogEditAsk | AgentWorklogDeleteAsk, change);
+  }
+  const p = held as Partial<AgentWorklogAsk> | null;
   if (p?.write !== "worklog") {
     if (change) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.agentWrites.notOne") });
     return undefined;
@@ -228,7 +244,7 @@ export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>
   app.get(`${AGENT_BASE}/worklogs`, (c) =>
     asOwner(c, async (user, keyId) => {
       const p = worklogsQuery.safeParse(c.req.query());
-      if (!p.success) return answer(c, { error: p.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+      if (!p.success) return badInput(c, p.error);
       const out = await worklogDays(callerFor(c, user, keyId), user.id, p.data);
       return "error" in out ? answer(c, out, 400) : answer(c, out);
     }),
@@ -244,13 +260,13 @@ export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>
       const raw = await bodyOf(c);
       if (!raw) return badBody(c);
       const p = logBody.safeParse(raw);
-      if (!p.success) return answer(c, { error: p.error.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+      if (!p.success) return badInput(c, p.error);
       const { issueKey, connectionId, comment } = p.data;
       const { started, seconds } = worklogAsk(p.data);
       const issue = await callerFor(c, user, keyId).issues.get({ key: issueKey, connectionId });
       const overlaps = await checkWorklogTime(user.id, started, seconds);
-      const who = { req: c.req.raw, remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress, user, agentKeyId: keyId };
-      const title = issue && typeof issue === "object" && "summary" in issue && typeof issue.summary === "string" ? issue.summary.slice(0, 300) : "";
+      const who = agentWho(c, user, keyId);
+      const title = issueTitle(issue);
       const status = await askAgentWrite(who, { write: "worklog", issueKey, ...(connectionId ? { connectionId } : {}), started: started.toISOString(), seconds, comment, overlaps }, title);
       // What it overlaps, for the agent to tell the user too (the dialog flags it).
       return answer(c, { ...status, started: started.toISOString(), seconds, overlaps });

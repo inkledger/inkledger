@@ -16,15 +16,12 @@ import {
 } from "@contracts/workSchedule";
 import { normalizeWorkSchedule, workDaySchema, workScheduleSchema, type WorkDay } from "@contracts/workScheduleSchema";
 import { getSettings } from "./settings";
+import { dayKeyInput } from "../lib/inputs";
 import { withWriteLease } from "../queries/writeLease";
 import { publish } from "../lib/userEvents";
 import { t } from "@contracts/i18n";
 
-const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
-const dayKeyInput = z
-  .string()
-  .regex(DAY_KEY, { error: () => t("server.workSchedule.invalidDate") })
-  .refine((k) => parseDayKey(k) !== null, { error: () => t("server.workSchedule.invalidDate") });
+const dayInput = dayKeyInput(() => t("server.workSchedule.invalidDate"));
 
 /**
  * The user's versions, oldest first. The first one (from EPOCH_DAY) is
@@ -128,7 +125,7 @@ export const workScheduleRouter = createRouter({
   save: protectedProcedure
     .input(
       z.object({
-        validFrom: dayKeyInput,
+        validFrom: dayInput,
         schedule: workScheduleSchema,
         overrides: z.enum(["keep", "drop"]).default("keep"),
       }),
@@ -158,7 +155,7 @@ export const workScheduleRouter = createRouter({
 
   /** Drop a version: its days fall back to the previous one. */
   remove: protectedProcedure
-    .input(z.object({ validFrom: dayKeyInput }))
+    .input(z.object({ validFrom: dayInput }))
     .mutation(async ({ ctx, input }) => {
       if (input.validFrom === EPOCH_DAY) {
         throw new TRPCError({ code: "BAD_REQUEST", message: t("server.workSchedule.firstCannotDelete") });
@@ -183,7 +180,7 @@ export const workScheduleRouter = createRouter({
    * The same as the weekly hours of that day: it simply follows them again.
    */
   saveDay: protectedProcedure
-    .input(z.object({ day: dayKeyInput, workDay: workDaySchema }))
+    .input(z.object({ day: dayInput, workDay: workDaySchema }))
     .mutation(({ ctx, input }) =>
       withWriteLease(ctx.user.id, async () => {
         const date = parseDayKey(input.day)!;
@@ -209,7 +206,7 @@ export const workScheduleRouter = createRouter({
 
   /** `day` follows the weekly hours again. */
   removeDay: protectedProcedure
-    .input(z.object({ day: dayKeyInput }))
+    .input(z.object({ day: dayInput }))
     .mutation(({ ctx, input }) =>
       withWriteLease(ctx.user.id, async () => {
         await assertRangeOpen(ctx.user.id, input.day, dayAfter(input.day));

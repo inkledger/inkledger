@@ -12,8 +12,14 @@ const key = () => createHmac("sha256", env.sessionSecret).update("inkledger-modu
 const mac = (userId: number, id: string, hash: string, exp: number) =>
   createHmac("sha256", key()).update(`${userId}\n${id}\n${hash}\n${exp}`).digest("base64url");
 
+/**
+ * Ends are kept to these marks of the clock, never past RUN_TOKEN_MS: the frames opened
+ * between two marks ask for one URL, so the browser's copy of the code serves them all.
+ */
+const RUN_TOKEN_STEP_MS = 10 * 60_000;
+
 export function runToken(userId: number, id: string, hash: string, now = Date.now()): string {
-  const exp = Math.ceil((now + RUN_TOKEN_MS) / 1000);
+  const exp = (Math.floor((now + RUN_TOKEN_MS) / RUN_TOKEN_STEP_MS) * RUN_TOKEN_STEP_MS) / 1000;
   return `${userId}.${exp}.${mac(userId, id, hash, exp)}`;
 }
 

@@ -34,9 +34,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
+import { roleLabel } from "@/components/settings/roleLabel";
 
 type Provider = inferRouterOutputs<AppRouter>["sso"]["list"]["providers"][number];
-type Role = { id: number; name: string; scope: string };
+type Role = inferRouterOutputs<AppRouter>["roles"]["list"][number];
 
 /** The form's state: the provider as typed (the secret only when typed anew). */
 type Draft = {
@@ -135,7 +136,7 @@ function RoleSelect({ id, value, roles, onChange, label }: { id?: string; value:
         <SelectItem value="none">{t("settings.sso.noRole")}</SelectItem>
         {roles.map(r => (
           <SelectItem key={r.id} value={String(r.id)}>
-            {r.name}
+            {roleLabel(r)}
           </SelectItem>
         ))}
       </SelectContent>
@@ -287,8 +288,14 @@ function ProviderDialog({ provider, roles, onClose }: { provider: Provider | nul
   );
 }
 
+/** A role by its name (a system one in the user's language); one not in the list by its id. */
+const roleName = (id: number, roles: Role[]) => {
+  const role = roles.find(r => r.id === id);
+  return role ? roleLabel(role) : `#${id}`;
+};
+
 /** The admin's last test sign-in, after the provider sent the browser back here. */
-function TestResult({ providerId }: { providerId: number }) {
+function TestResult({ providerId, roles }: { providerId: number; roles: Role[] }) {
   const result = trpc.sso.testResult.useQuery();
   const r = result.data;
   if (!r || r.providerId !== providerId) return null;
@@ -299,7 +306,7 @@ function TestResult({ providerId }: { providerId: number }) {
       </p>
     );
   }
-  const access = r.access?.owner ? t("settings.sso.accessOwner") : r.access?.roleId != null || (r.access?.permissions.length ?? 0) > 0 ? [r.access?.roleId != null ? `#${r.access.roleId}` : null, ...(r.access?.permissions ?? [])].filter(Boolean).join(", ") : t("settings.sso.accessNone");
+  const access = r.access?.owner ? t("settings.sso.accessOwner") : r.access?.roleId != null || (r.access?.permissions.length ?? 0) > 0 ? [r.access?.roleId != null ? roleName(r.access.roleId, roles) : null, ...(r.access?.permissions ?? [])].filter(Boolean).join(", ") : t("settings.sso.accessNone");
   return (
     <div role="status" className="grid gap-1 text-body-sm">
       <p className="text-success">{t("settings.sso.testOk", { name: r.identity?.name || r.identity?.username || "", subject: r.identity?.subject ?? "" })}</p>
@@ -323,6 +330,8 @@ export function SsoSection() {
   const [editing, setEditing] = useState<Provider | "new" | null>(null);
   const [removing, setRemoving] = useState<Provider | null>(null);
   const [token, setToken] = useState<{ name: string; value: string } | null>(null);
+  // A token revoked stops the provider's provisioning at once: asked first.
+  const [revoking, setRevoking] = useState<{ id: number; label: string } | null>(null);
   const refresh = () => void utils.sso.list.invalidate();
   const remove = trpc.sso.removeProvider.useMutation({
     onSuccess: () => {
@@ -390,11 +399,18 @@ export function SsoSection() {
                     </p>
                     <p className="truncate text-caption text-muted-foreground">{[p.issuer, t("settings.sso.linked", { count: p.linked })].filter(Boolean).join(" · ")}</p>
                   </div>
-                  <Button variant="outline" size="sm" asChild disabled={p.disabled}>
-                    <a href={`/api/sso/${p.id}/start?test=1`} title={t("settings.sso.testHint")}>
+                  {/* A link can't be disabled: a provider turned off gets a real disabled button. */}
+                  {p.disabled ? (
+                    <Button variant="outline" size="sm" disabled title={t("settings.sso.testHint")}>
                       {t("settings.sso.test")}
-                    </a>
-                  </Button>
+                    </Button>
+                  ) : (
+                    <Button variant="outline" size="sm" asChild>
+                      <a href={`/api/sso/${p.id}/start?test=1`} title={t("settings.sso.testHint")}>
+                        {t("settings.sso.test")}
+                      </a>
+                    </Button>
+                  )}
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" aria-label={p.name}>
@@ -416,7 +432,7 @@ export function SsoSection() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
-                {tested === p.id && <TestResult providerId={p.id} />}
+                {tested === p.id && <TestResult providerId={p.id} roles={roleList} />}
                 {p.urls && (
                   <dl className="grid gap-1 text-caption">
                     {(p.kind === "oidc"
@@ -485,7 +501,7 @@ export function SsoSection() {
                             {tk.label || `#${tk.id}`}
                             <span className="ml-2 text-caption text-muted-foreground">{tk.lastUsedAt ? t("settings.sso.tokenUsed", { when: relativeTime(new Date(tk.lastUsedAt), now) }) : t("settings.sso.tokenNever")}</span>
                           </span>
-                          <Button variant="ghost" size="sm" onClick={() => revoke.mutate({ id: tk.id })}>
+                          <Button variant="ghost" size="sm" disabled={revoke.isPending} onClick={() => setRevoking({ id: tk.id, label: tk.label || `#${tk.id}` })}>
                             {t("settings.sso.revoke")}
                           </Button>
                         </li>
@@ -513,6 +529,19 @@ export function SsoSection() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={revoking !== null} onOpenChange={o => !o && setRevoking(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.sso.revokeTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.sso.revokeHint", { label: revoking?.label ?? "" })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive onClick={() => revoking && revoke.mutate({ id: revoking.id })}>{t("settings.sso.revoke")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={removing !== null} onOpenChange={o => !o && setRemoving(null)}>
         <AlertDialogContent>

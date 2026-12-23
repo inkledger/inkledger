@@ -1,4 +1,4 @@
-import type { Draft, ResolvedWorkspace, SuggestionPatch } from "@contracts/workspace/model";
+import type { Draft, ResolvedPlacement, ResolvedWorkspace, SuggestionPatch } from "@contracts/workspace/model";
 import { randomUUID } from "@/lib/randomId";
 
 export function draftFromWorkspace(workspace: ResolvedWorkspace, patches: readonly SuggestionPatch[], previous?: Draft | null): Draft {
@@ -91,4 +91,18 @@ export function variantPatch(workspace: ResolvedWorkspace, anchorId: string, var
     evidence: [],
     proposedConstraints: [],
   };
+}
+
+/**
+ * The suggestions left after "Add to draft": one added leaves the list (pressed again, it would add the
+ * same change twice); one the draft refused stays, to add again.
+ */
+export function afterAdding<T extends { patch: { patchId: string } }>(suggestions: readonly T[], candidate: T, added: boolean): T[] {
+  return added ? suggestions.filter(item => item.patch.patchId !== candidate.patch.patchId) : [...suggestions];
+}
+
+/** A block placed otherwise than in the layout applied: moved, reordered, shown or hidden, another variant, pinned or not. */
+export function isChanged(placement: ResolvedPlacement, applied: readonly ResolvedPlacement[]): boolean {
+  const before = applied.find(item => item.anchorId === placement.anchorId);
+  return !before || before.areaId !== placement.areaId || before.order !== placement.order || before.visible !== placement.visible || before.variant !== placement.variant || before.pinned !== placement.pinned;
 }

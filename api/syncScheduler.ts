@@ -91,8 +91,6 @@ export async function syncActiveUsers(): Promise<{ ok: number; failed: number }>
     if (heartbeat) heartbeat = { ...heartbeat, at: Date.now() };
     try {
       await syncUser(user, { full: await needsFullSync(user.id), background: true });
-      // Time still waiting for the user's time sinks goes now too.
-      await pushSinks(user.id).catch((e: unknown) => console.warn(`[sinks] user ${user.id}: ${String(e)}`));
       ok++;
     } catch (e) {
       failed++;
@@ -113,6 +111,8 @@ export async function syncActiveUsers(): Promise<{ ok: number; failed: number }>
         }
       }
     }
+    // Time still waiting for the user's time sinks goes now too, whatever their trackers answered.
+    await pushSinks(user.id).catch((e: unknown) => console.warn(`[sinks] user ${user.id}: ${String(e)}`));
   }
   return { ok, failed };
 }

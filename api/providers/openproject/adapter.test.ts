@@ -141,7 +141,7 @@ describe("openproject: sync of assigned work packages", () => {
     expect(got.items.map((i) => i.key)).toEqual(expected);
     expect(got.pages).toBe(Math.ceil(expected.length / 7));
     // Asked for pages of 100, answered 7 at a time: the answer's own size is what counts.
-    const offsets = sim.state.calls.filter((c) => c.startsWith("GET /api/v3/work_packages?")).map((c) => /offset=(\d+)/.exec(c)![1]);
+    const offsets = sim.state.calls.filter((c) => c.startsWith("GET /api/v3/work_packages?") && c.includes("pageSize=100")).map((c) => /offset=(\d+)/.exec(c)![1]);
     expect(offsets).toEqual(["1", "2", "3", "4"]);
   });
 
@@ -502,6 +502,25 @@ describe("openproject: time entries", () => {
     expect((await b.worklogs!.list(meta(), ref)).map((w) => w.authorRemoteId)).toEqual(["6"]);
   });
 
+  it("a work package with more entries than a list reads is refused, never cut short", async () => {
+    const { sim, bound: b } = simulated();
+    const ref = refOf(await first(b, "#1"));
+    for (let n = 0; n < 5100; n++) sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 60 });
+    expect(await errorOf(b.worklogs!.list(meta(), ref))).toMatchObject({ kind: "incompatible", message: expect.stringContaining("time entries") });
+  });
+
+  it("a timer still running, or an entry whose day can't be read, is not an entry yet: left out", async () => {
+    const { sim, bound: b } = simulated();
+    const ref = refOf(await first(b, "#1"));
+    const done = sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 600 });
+    const running = sim.outside.timeEntry(1, { date: "2026-10-12", seconds: 0 });
+    running.ongoing = true;
+    sim.outside.timeEntry(1, { date: "x", seconds: 600 });
+    expect((await b.worklogs!.list(meta(), ref)).map((w) => w.remoteId)).toEqual([String(done.id)]);
+    expect((await readPass((q) => b.worklogs!.changed!(meta(), q), null)).items.map((w) => w.remoteId)).toEqual([String(done.id)]);
+    expect(await b.worklogs!.get!(meta(), ref, String(running.id))).toBeNull();
+  });
+
   it("the feed pages like the work packages, in a stable order", async () => {
     const { sim, bound: b } = simulated();
     sim.state.maxPageSize = 4;
@@ -656,5 +675,18 @@ describe("openproject, paging", () => {
     const second = await b.listChanged(meta(), { since: null, page: first.next });
     const read = new Set([...first.items, ...second.items].map((i) => i.remoteId));
     expect(bulk.slice(1).every((w) => read.has(String(w.id)))).toBe(true);
+  });
+
+  it("none is skipped when others were added meanwhile, the total the same", async () => {
+    const { sim, bound: b } = simulated();
+    const bulk = Array.from({ length: 150 }, (_, n) => sim.add("web", `Bulk ${n}`));
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected two pages");
+    sim.outside.remove(bulk[0].id);
+    sim.add("web", "Come meanwhile");
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    const read = [...first.items, ...second.items].map((i) => i.remoteId);
+    expect(bulk.slice(1).filter((w) => !read.includes(String(w.id))).map((w) => w.id)).toEqual([]);
+    expect(new Set(read).size).toBe(read.length);
   });
 });

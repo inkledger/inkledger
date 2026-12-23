@@ -48,6 +48,8 @@ export const views: Shape<(typeof en)["views"]> = {
       toLog: " (fermato, da registrare)",
       pendingLabel: "{key}, {duration} tracciato e non ancora registrato: registralo",
       pendingList: "Timer fermati da registrare",
+      liveLabel: "{key}, timer in corso dalle {time}, {duration}: aprilo o gestiscilo",
+      liveList: "Timer in corso",
       hours: {
         edit: "Orario del giorno",
         editHint: "Cambia l'orario solo di questo giorno: la pausa, l'inizio e la fine",

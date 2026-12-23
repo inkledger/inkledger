@@ -1,6 +1,6 @@
 // The operations routes and their middleware: GET /api/ready, GET /api/metrics
 // (Bearer METRICS_TOKEN, else 404), request metrics and optional tracing for
-// every request, and the limits for single sign-on and SCIM routes.
+// every request (timeRequests, first of all), and the limits for single sign-on and SCIM routes.
 import type { Context, Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { routePath } from "hono/route";
@@ -17,7 +17,9 @@ import { appRouter } from "../router";
 import { observeHttp, renderMetrics, setGauges } from "./metrics";
 import { readiness } from "./ready";
 import { opsConfig } from "./config";
-import { addressOf, bearerKey, limiters, limitRoute } from "./rateLimits";
+import { agentKeyUser } from "../agent/keys";
+import { tokenProvider } from "../scim/routes";
+import { addressOf, limiters, limitRoute, openBearerKey } from "./rateLimits";
 import { startTracing, traceRequest } from "./otel";
 import { certificateCheck } from "./alerts";
 
@@ -50,9 +52,11 @@ export function metricsAllowed(header: string | undefined, token: string): boole
   return m !== null && sameSecretHashed(m[1].trim(), token);
 }
 
-export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
-  const token = o.token ?? opsConfig.metricsToken;
-  // Every request, timed: its route template and status (and a span, when tracing is on).
+/**
+ * Every request, timed: its route template and status (and a span, when tracing is on). Installed
+ * before any gate, so the answers the gates give (421, 413, 503, 403) are counted too.
+ */
+export function timeRequests(app: App): void {
   app.use(async (c, next) => {
     const start = performance.now();
     const startMs = Date.now();
@@ -61,6 +65,10 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
     observeHttp(c.req.method, route, c.res.status, (performance.now() - start) / 1000);
     traceRequest({ method: c.req.method, route, status: c.res.status, startMs, endMs: Date.now(), traceparent: c.req.header("traceparent") });
   });
+}
+
+export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
+  const token = o.token ?? opsConfig.metricsToken;
 
   app.get("/api/ready", async (c) => {
     const r = await readiness();
@@ -83,8 +91,8 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
 
   // Single sign-on and SCIM: limited before they exist, so they never come unlimited.
   app.use("/api/sso/*", limitRoute(() => limiters().sso, addressOf));
-  app.use("/scim/*", limitRoute(() => limiters().scim, (c) => bearerKey(c) ?? addressOf(c)));
-  app.use("/api/agent/*", limitRoute(() => limiters().agent, (c) => bearerKey(c) ?? addressOf(c)));
+  app.use("/scim/*", limitRoute(() => limiters().scim, openBearerKey(tokenProvider)));
+  app.use("/api/agent/*", limitRoute(() => limiters().agent, openBearerKey(agentKeyUser)));
 
   setGauges({
     pool: poolStats,
@@ -103,7 +111,7 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
     streams: streamCount,
   });
 
-  if (opsConfig.otelEndpoint) void startTracing();
+  if (opsConfig.otelEndpoint) void startTracing().catch((e: unknown) => console.warn(`[otel] tracing stays off: ${e instanceof Error ? e.message : String(e)}`));
   // The certificate's end, said at start (then after sync passes, at most daily): this server's own,
   // or the proxy's (CERT_WATCH_FILE, set where the background jobs run: the worker in a cluster).
   if (env.isProduction && (env.tlsDir || env.certWatchFile)) void certificateCheck().catch(() => undefined);

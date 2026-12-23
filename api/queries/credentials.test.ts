@@ -32,4 +32,31 @@ describe("credentials sealed again at start", () => {
     await resealCredentials(getDb());
     expect(await q("SELECT id, status FROM connections WHERE id IN (4, 5) ORDER BY id")).toEqual([{ id: 4, status: "ok" }, { id: 5, status: "auth_failed" }]);
   });
+
+  it("a secret refreshed between the read and the write is kept, not overwritten with the one read", async () => {
+    const { getDb, q } = await import("./connection");
+    const { encrypt, openSecret, sealSecret } = await import("../lib/crypto");
+    const { resealCredentials } = await import("./credentials");
+    await q("INSERT INTO connections (id, user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES (6, 1, 'jira', 'https://s6.example', 'me', '{}', ?, 0)", encrypt("stale token"));
+    const db = getDb();
+    let refreshed = false;
+    // Another replica refreshes the sign-in right after the reseal has read the connections.
+    const racing = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop !== "select") return Reflect.get(target, prop, receiver) as unknown;
+        return (...s: Parameters<typeof db.select>) => ({
+          from: async (...f: Parameters<ReturnType<typeof db.select>["from"]>) => {
+            const rows = await target.select(...s).from(...f);
+            await q("UPDATE connections SET encrypted_secret = ? WHERE id = 6", sealSecret("fresh token", 6));
+            refreshed = true;
+            return rows;
+          },
+        });
+      },
+    });
+    await resealCredentials(racing);
+    expect(refreshed).toBe(true);
+    const [row] = await q<{ encrypted_secret: string }>("SELECT encrypted_secret FROM connections WHERE id = 6");
+    expect(openSecret(row.encrypted_secret, 6).plain).toBe("fresh token");
+  });
 });

@@ -75,16 +75,26 @@ export const releasePageUrl = (version: string): string => `https://github.com/$
 /** Where a release's files are downloaded from: the desktop updater accepts no other prefix. */
 export const releaseDownloadBase = (version: string): string => `https://github.com/${RELEASE_REPO}/releases/download/${releaseTag(version)}/`;
 
+/** A Mac's architecture as the app names its own (Rust's std::env::consts::ARCH, the updater's darwin-<arch>). */
+export type MacArch = "aarch64" | "x86_64";
+
+const isMacArch = (v: unknown): v is MacArch => v === "aarch64" || v === "x86_64";
+
 /**
  * The files of a release, by the names CI uploads them under (scripts/updater-manifest.mjs).
  * The gate's links to them (an app too old for the updater, Android) depend on these names.
+ * Each Mac has its own build, named for people ("apple-silicon", "intel"), not by its target triple.
  */
 export function releaseAssets(version: string) {
   return {
-    /** macOS, Apple silicon and Intel in one app. */
-    macDmg: `inkledger_${version}_universal.dmg`,
-    /** What the macOS updater downloads (and its .sig). */
-    macUpdate: `inkledger_${version}_universal.app.tar.gz`,
+    /** macOS on Apple silicon (M1 and later). */
+    macArmDmg: `inkledger_${version}_apple-silicon.dmg`,
+    /** macOS on Intel. */
+    macIntelDmg: `inkledger_${version}_intel.dmg`,
+    /** What the updater of an Apple silicon Mac downloads (darwin-aarch64, and its .sig). */
+    macArmUpdate: `inkledger_${version}_apple-silicon.app.tar.gz`,
+    /** What the updater of an Intel Mac downloads (darwin-x86_64, and its .sig). */
+    macIntelUpdate: `inkledger_${version}_intel.app.tar.gz`,
     /** Windows installer, also what its updater downloads (and its .sig). */
     windowsSetup: `inkledger_${version}_x64-setup.exe`,
     android: `inkledger_${version}_arm64.apk`,
@@ -93,11 +103,26 @@ export function releaseAssets(version: string) {
   };
 }
 
-/** The installer a shell too old for the updater downloads by hand; null where there is none. */
-export function bootstrapUrl(platform: string, version: string): string | null {
+/** An installer of a release; `mac` names the Mac it is for (null off macOS). */
+export type Download = { url: string; mac: MacArch | null };
+
+/**
+ * The installers a shell downloads by hand (too old for the updater, or the updater can't check):
+ * none where there is none. A Mac that says its architecture gets its own build; one that doesn't
+ * (apps up to 0.3.4, or an answer this can't read) gets both, Apple silicon first, for the person to pick.
+ */
+export function bootstrapDownloads(platform: string, version: string, arch?: string | null): Download[] {
   const assets = releaseAssets(version);
-  const file = platform === "macos" ? assets.macDmg : platform === "windows" ? assets.windowsSetup : platform === "android" ? assets.android : null;
-  return file ? releaseDownloadBase(version) + file : null;
+  const base = releaseDownloadBase(version);
+  if (platform === "macos") {
+    const mac: Download[] = [
+      { url: base + assets.macArmDmg, mac: "aarch64" },
+      { url: base + assets.macIntelDmg, mac: "x86_64" },
+    ];
+    return isMacArch(arch) ? mac.filter(d => d.mac === arch) : mac;
+  }
+  const file = platform === "windows" ? assets.windowsSetup : platform === "android" ? assets.android : null;
+  return file ? [{ url: base + file, mac: null }] : [];
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;

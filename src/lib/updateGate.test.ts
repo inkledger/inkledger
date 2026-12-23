@@ -25,12 +25,20 @@ describe("the update gate", () => {
   });
 
   it("a shell too old for the updater gets its installer's link; a newer one the updater", () => {
-    expect(wayOf(mac("0.3.0"), info())).toEqual({ kind: "link", url: "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_universal.dmg", android: false });
+    const base = "https://github.com/inkledger/inkledger/releases/download/v0.3.2/";
+    const arm = { url: base + "inkledger_0.3.2_apple-silicon.dmg", mac: "aarch64" };
+    const intel = { url: base + "inkledger_0.3.2_intel.dmg", mac: "x86_64" };
+    // A Mac app that doesn't say its architecture (all up to 0.3.4): both installers, each named.
+    expect(wayOf(mac("0.3.0"), info())).toEqual({ kind: "link", downloads: [arm, intel], android: false });
     // The installer stays at hand for when the app can't check (a sign-in proxy).
     expect(wayOf({ platform: "windows", version: "0.3.1" }, info())).toEqual({
       kind: "updater",
-      fallback: "https://github.com/inkledger/inkledger/releases/download/v0.3.2/inkledger_0.3.2_x64-setup.exe",
+      fallback: [{ url: base + "inkledger_0.3.2_x64-setup.exe", mac: null }],
     });
+    // A Mac app that says its architecture: only its own build.
+    expect(wayOf({ ...mac("0.3.1"), arch: "x86_64" }, info())).toEqual({ kind: "updater", fallback: [intel] });
+    expect(wayOf({ ...mac("0.3.1"), arch: "aarch64" }, info())).toEqual({ kind: "updater", fallback: [arm] });
+    expect(wayOf(mac("0.3.1"), info())).toEqual({ kind: "updater", fallback: [arm, intel] });
     expect(wayOf({ platform: "android", version: "0.3.1" }, info())).toMatchObject({ kind: "link", android: true });
     expect(wayOf({ platform: "linux", version: "0.3.1" }, info())).toEqual({ kind: "none" });
     expect(wayOf(mac("0.3.1"), info({ released: false }))).toEqual({ kind: "none" });

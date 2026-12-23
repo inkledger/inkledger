@@ -25,6 +25,7 @@ describe("a time sink's failed delete, retried", () => {
   let sinkId = 0;
   let calls: string[] = [];
   let refuse = true;
+  let answer: Promise<void> | null = null;
   const T0 = Date.UTC(2026, 9, 21, 10);
 
   beforeAll(async () => {
@@ -33,6 +34,7 @@ describe("a time sink's failed delete, retried", () => {
     const sink = fakeSink();
     sink.entries.delete = async (_x, remoteId) => {
       calls.push(remoteId);
+      await answer;
       if (refuse) throw new ProviderError("invalid", "the sink refuses");
     };
     fakes.sink = sink;
@@ -111,6 +113,23 @@ describe("a time sink's failed delete, retried", () => {
     await pushSinks(userId, () => T0 + 1, { force: true });
     expect(calls.sort()).toEqual(["e-stuck", "e-waiting"]);
     expect(await q<{ n: number }>("SELECT count(*)::int AS n FROM outbox")).toEqual([{ n: 0 }]);
+  });
+
+  it("\"Send now\" during a push under way runs after it, trying the stuck ones too", async () => {
+    refuse = false;
+    const { pushSinks } = await import("./extraSinks");
+    let release = () => {};
+    answer = new Promise((resolve) => (release = resolve));
+    await queue("e-first");
+    await queue("e-stuck", { attempts: MAX_OUTBOX_ATTEMPTS });
+    const under = pass(T0);
+    await vi.waitFor(() => expect(calls).toEqual(["e-first"]), { timeout: 10_000 });
+    const asked = pushSinks(userId, () => T0 + 1, { force: true });
+    release();
+    answer = null;
+    expect(await under).toEqual({ sent: 1, failed: 0 });
+    expect(await asked).toEqual({ sent: 1, failed: 0 });
+    expect(calls).toEqual(["e-first", "e-stuck"]);
   });
 
   it("Retry on the queue page sends a sink's deletes too (a sink has no tracker to replay against)", async () => {

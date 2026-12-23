@@ -98,3 +98,36 @@ describe("read-only trackers (PROVIDERS_READ_ONLY)", () => {
     }
   });
 });
+
+describe("a path with its query", () => {
+  it("leaves out what has no value, repeats a list, and adds to the query already there", async () => {
+    const { withQuery } = await import("./http");
+    expect(withQuery("/x", { a: 1, b: undefined, c: null, d: false, e: "", f: "é &" })).toBe("/x?a=1&d=false&e=&f=%C3%A9+%26");
+    expect(withQuery("/x?y=1", { a: ["1", "2"] })).toBe("/x?y=1&a%5B%5D=1&a%5B%5D=2");
+    expect(withQuery("/x", { a: undefined, b: [] })).toBe("/x");
+  });
+});
+
+describe("the network of a connection", () => {
+  it("is public for the service's own cloud, private for a server of the user's", async () => {
+    const { networkFor } = await import("./http");
+    const cloud = ["gitlab.com", "*.youtrack.cloud"];
+    expect(networkFor("https://GitLab.com/api/v4", cloud)).toBe("public");
+    expect(networkFor("https://acme.youtrack.cloud", cloud)).toBe("public");
+    for (const own of ["https://git.gitlab.com", "https://gitlab.com.corp.example", "https://youtrack.cloud", "https://xyoutrack.cloud", "http://10.0.0.5"]) expect(networkFor(own, cloud)).toBe("private");
+    expect(networkFor("not an address", cloud)).toBe("public");
+  });
+});
+
+describe("a call to a JSON API", () => {
+  it("answers a passed status as it is, null for a missing one, and refuses the rest", async () => {
+    const { jsonCall } = await import("./http");
+    const call = (status: number) => {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status })));
+      return jsonCall({ site: "https://t.example", url: "https://t.example/api/x", headers: {}, missing: [404], passed: [304], refused: async (res) => new Error(`refused ${res.status}`) });
+    };
+    expect((await call(304))?.status).toBe(304);
+    expect(await call(404)).toBeNull();
+    await expect(call(409)).rejects.toThrow("refused 409");
+  });
+});

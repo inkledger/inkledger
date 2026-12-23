@@ -636,6 +636,8 @@ export const issues = pgTable(
     // Who holds an issue by its tracker id (viewersOf, holdsAnchor, chat access): seeks without a user.
     index("idx_issues_connection_remote").on(t.connectionId, t.remoteId),
     index("idx_issues_user_connection_category").on(t.userId, t.connectionId, t.category),
+    // An issue by its key on a connection: every linked write's trigger, issueAt, a worklog's issue.
+    index("idx_issues_user_connection_key").on(t.userId, t.connectionId, t.key),
     // Search: substring matches (ILIKE) on title and key, any language (pg_trgm).
     index("idx_issues_summary_trgm").using("gin", t.summary.op("gin_trgm_ops")),
     index("idx_issues_key_trgm").using("gin", t.key.op("gin_trgm_ops")),
@@ -884,6 +886,8 @@ export const timers = pgTable(
     startedAt: ms("started_at").notNull(),
     /** Seconds accumulated across previous run/pause segments */
     accumulatedSeconds: integer("accumulated_seconds").notNull().default(0),
+    /** Holes cut in it before its log (contracts/timerCuts.ts, JSON): time it counted and will not log, until then given back when removed */
+    cuts: text("cuts").notNull().default("[]"),
     /** When it was last paused / stopped: its worklog ends there */
     pausedAt: ms("paused_at"),
     /** What the user is doing; becomes the worklog comment */
@@ -1690,6 +1694,8 @@ export const pinboardNotes = pgTable(
     uniqueIndex("uq_pinboard_todo").on(t.boardId, t.todoId),
     // A mail too.
     uniqueIndex("uq_pinboard_mail").on(t.boardId, t.mailId),
+    // The notes of a mail, on any board: its delete and the copies' orphan purge.
+    index("idx_pinboard_notes_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
   ],
 );
 
@@ -1748,6 +1754,8 @@ export const todos = pgTable(
     index("idx_todos_item").on(t.itemId).where(sql`${t.itemId} IS NOT NULL`),
     index("idx_todos_user_open").on(t.userId, t.doneAt, t.dueOn),
     index("idx_todos_user_issue").on(t.userId, t.issueKey),
+    // The TODOs of a mail: its delete and the copies' orphan purge look them up by it.
+    index("idx_todos_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
     uniqueIndex("uq_todos_user_source").on(t.userId, t.source).where(sql`${t.source} IS NOT NULL`),
     check("todos_issue_has_connection", sql`${t.issueKey} IS NULL OR ${t.connectionId} IS NOT NULL`),
   ],
@@ -2407,6 +2415,7 @@ export const ideas = pgTable(
     index("idx_ideas_source_item").on(t.sourceItemId).where(sql`${t.sourceItemId} IS NOT NULL`),
     index("idx_ideas_promoted_item").on(t.promotedItemId).where(sql`${t.promotedItemId} IS NOT NULL`),
     index("idx_ideas_user_state").on(t.userId, t.state, t.position),
+    index("idx_ideas_mail").on(t.mailId).where(sql`${t.mailId} IS NOT NULL`),
     uniqueIndex("uq_ideas_open_source")
       .on(t.userId, t.sourceConnectionId, t.sourceIssueKey)
       .where(sql`${t.sourceIssueKey} IS NOT NULL AND ${t.state} NOT IN ('promoted','discarded') AND ${t.deletedAt} IS NULL`),

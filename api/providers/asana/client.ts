@@ -3,7 +3,7 @@
 // token as a Bearer, errors in the layer's words, pages by `next_page.offset`.
 // Asana is a hosted service only, so every call goes to the public internet.
 import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { GONE, jsonCall, trimTrailingSlash } from "../core/http";
+import { GONE, jsonCall, trimTrailingSlash, withQuery } from "../core/http";
 import { collectPages } from "../core/paging";
 
 export type AsanaCreds = {
@@ -158,14 +158,9 @@ export async function asana<T>(c: AsanaCreds, path: string, init: Call = {}): Pr
 /** A call that always answers. */
 export const asanaOk = <T>(c: AsanaCreds, path: string, init: Call = {}): Promise<T> => mustAnswer(asana<T>(c, path, init), "Asana", path);
 
-const joined = (path: string, params: Record<string, string | number | undefined>) => {
-  const q = new URLSearchParams(Object.entries(params).flatMap(([k, v]): [string, string][] => (v === undefined ? [] : [[k, String(v)]])));
-  return `${path}${path.includes("?") ? "&" : "?"}${q.toString()}`;
-};
-
 /** One page of a list: `limit` records from `offset` (null: the first), and the offset of the next page. */
 export function asanaPage<T>(c: AsanaCreds, path: string, o: { limit: number; offset?: string | null; params?: Record<string, string | number | undefined> }): Promise<Answer<T[]> | null> {
-  return asana<T[]>(c, joined(path, { ...o.params, limit: o.limit, offset: o.offset ?? undefined }));
+  return asana<T[]>(c, withQuery(path, { ...o.params, limit: o.limit, offset: o.offset ?? undefined }));
 }
 
 /** Every page of a list (bounded: 50 pages of 100). */

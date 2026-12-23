@@ -84,6 +84,35 @@ describe("retention", () => {
   });
 });
 
+describe("retention with times out of order", () => {
+  it("a purge cuts only the oldest stretch of the chain, never a row still in its time", async () => {
+    const { recordSystem, purgeAudit, flushAudit, verifyAudit } = await import("./audit");
+    const { setServerSetting } = await import("./serverSettings");
+    await purgeAll();
+    const day = 86_400_000;
+    const now = Date.UTC(2026, 10, 24, 12);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await setServerSetting("audit.retentionDays", 90);
+      // The second row written carries a later time than the third (two writers), the last one a time long gone (the clock set back).
+      for (const [name, at] of [["a", now - 91 * day], ["b", now - 89 * day], ["c", now - 91 * day + 1_000], ["d", now - day], ["e", now - 2_000 * day]] as const) {
+        vi.setSystemTime(at);
+        await recordSystem(system, "backup.run", { after: { name } });
+      }
+      await flushAudit();
+      vi.setSystemTime(now);
+      expect(await purgeAudit(now)).toBe(1);
+      await flushAudit();
+      const left = await q<{ after: string }>("SELECT after FROM audit_events WHERE action = 'backup.run' ORDER BY id");
+      expect(left.map((r) => r.after)).toEqual(["b", "c", "d", "e"].map((name) => JSON.stringify({ name })));
+      expect(await verifyAudit()).toMatchObject({ ok: true, anchored: true });
+    } finally {
+      vi.useRealTimers();
+      await setServerSetting("audit.retentionDays", null);
+    }
+  });
+});
+
 describe("the hash chain", () => {
   it("verify passes an untouched chain and finds an edited or removed row", async () => {
     const { recordSystem, verifyAudit, flushAudit } = await import("./audit");

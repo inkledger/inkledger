@@ -108,7 +108,7 @@ describe("the snapshot", () => {
     expect(s.jobs.planning).toEqual({ queued: 0, running: 0 });
     expect(s.jobs.backup.schedule).toBeTypeOf("string");
     // The schema: the newest migration this build ships is the head, nothing pending.
-    expect(s.database.head?.tag).toMatch(/^\d{4}_issues_connection_remote_index$/);
+    expect(s.database.head?.tag).toMatch(/^\d{4}_timer_cuts$/);
     expect(s.database.pending).toEqual([]);
     expect(s.database.recent[0]?.tag).toBe(s.database.head?.tag);
   });

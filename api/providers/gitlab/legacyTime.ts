@@ -10,7 +10,7 @@ import { listTooLong } from "../core/paging";
 import { instant, instantFrom } from "@contracts/values";
 import { ProviderError } from "../core/errors";
 import type { RemoteWorklog } from "../types";
-import { gl, glPages, gql, type GitLabCreds, type GitLabIssue, type GitLabNote } from "./client";
+import { gl, glPages, gql, projectPathOf, type GitLabCreds, type GitLabIssue, type GitLabNote } from "./client";
 
 /** What a server can do with time, read from its GraphQL schema. */
 export type TimeMode = { readTimelogs: boolean; writeTimelogs: boolean };
@@ -87,8 +87,6 @@ function startOn(date: string, noteAt: number, seconds: number): number {
   if (localDay(noteAt) === date) return Math.max(new Date(`${date}T00:00:00`).getTime(), noteAt - seconds * 1000);
   return new Date(`${date}T09:00:00`).getTime();
 }
-
-const projectPathOf = (i: GitLabIssue) => i.references.full.slice(0, i.references.full.lastIndexOf("#"));
 
 /**
  * The entries an issue's notes leave, oldest first: each "added" one, less those

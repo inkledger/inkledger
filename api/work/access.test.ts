@@ -69,6 +69,19 @@ describe("seeing issue work", () => {
     expect(await ids(mateOtherTracker)).toEqual([]);
   });
 
+  it("a teammate whose tracker no longer gives them the issue does not, nor writes on it, until it comes back", async () => {
+    const moved = await person("Moved");
+    await team("Movers", author.id, moved.id);
+    await hold(moved.id, await connect(moved.id), "APP-1");
+    expect(await listed(moved)).toContain(planId);
+    await q("UPDATE issues SET gone_at = 1, gone_reason = 'missing' WHERE user_id = ?", moved.id);
+    expect(await listed(moved)).toEqual([]);
+    await expect(moved.c.work.issue({ issueKey: "APP-1" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(moved.c.work.savePlan({ issueKey: "APP-1", text: "Not mine to write" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await q("UPDATE issues SET gone_at = NULL, gone_reason = NULL WHERE user_id = ?", moved.id);
+    expect(await ids(moved)).toContain(planId);
+  });
+
   it("the author sees their own even after losing the issue from their catalogue", async () => {
     const me = await person("Lone");
     await hold(me.id, await connect(me.id), "APP-4");

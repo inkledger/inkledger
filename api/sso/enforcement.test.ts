@@ -123,10 +123,51 @@ describe("enforced", () => {
     expect(await code(caller.users.setBreakGlass({ id: owner.id, breakGlass: false }))).toBe("ok");
   });
 
+  it("a break-glass mark on an account that is no longer an owner gives no password sign-in", async () => {
+    await account("demoted1", { breakGlass: 1, role: "member" });
+    expect(await code(appRouter.createCaller(anon()).auth.login({ username: "demoted1", password: PASSWORD }))).toBe("FORBIDDEN");
+  });
+
+  it("a session a local account opened before enforcing no longer signs it in; a break-glass owner's does", async () => {
+    const { userFromRequest } = await import("../context");
+    const { hashSessionId } = await import("../lib/security");
+    const { sessionCookie } = await import("../lib/session");
+    const local = await account("earlybird");
+    const signedIn = async (id: number, token: string) => {
+      await q("INSERT INTO sessions (id, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)", hashSessionId(token), id, Date.now() + 3_600_000, Date.now());
+      const cookie = sessionCookie(new Request("http://localhost/"), token, 3600).split(";")[0];
+      return (await userFromRequest(new Request("http://localhost/api/trpc", { headers: { cookie } }))).user?.id ?? null;
+    };
+    expect(await signedIn(local.id, "tok-earlybird-0123456789abcdef0123")).toBeNull();
+    expect(await signedIn(spare.id, "tok-spare-0123456789abcdef0123456789")).toBe(spare.id);
+  });
+
+  it("the last break-glass owner can't be erased while enforced", async () => {
+    const caller = appRouter.createCaller(as(owner));
+    expect(await code(caller.users.erase({ id: spare.id, confirmUsername: "owner2" }))).toBe("BAD_REQUEST");
+    expect(await q("SELECT count(*)::int AS n FROM users WHERE id = ?", spare.id)).toEqual([{ n: 1 }]);
+  });
+
   it("a provider turned off stops enforcing", async () => {
     const { ssoEnforced } = await import("./store");
     expect(await ssoEnforced()).toBe(true);
     await q("UPDATE identity_providers SET disabled_at = 1 WHERE id = ?", providerId);
     expect(await ssoEnforced()).toBe(false);
+  });
+});
+
+describe("enforcing while the last break-glass owner gives it up", () => {
+  it("whichever comes first, an owner keeps password sign-in while enforced", async () => {
+    const { ssoEnforced } = await import("./store");
+    const { breakGlassOwners } = await import("../queries/accounts");
+    const enforce = () => appRouter.createCaller(as(owner)).sso.setEnforced({ id: providerId, enforced: true });
+    const giveUp = () => appRouter.createCaller(as(owner)).users.setBreakGlass({ id: owner.id, breakGlass: false });
+    for (const pair of [[enforce, giveUp], [giveUp, enforce]]) {
+      await q("UPDATE identity_providers SET disabled_at = NULL, enforced = 0 WHERE id = ?", providerId);
+      await q("UPDATE users SET break_glass = CASE WHEN id = ? THEN 1 ELSE 0 END", owner.id);
+      const done = await Promise.allSettled(pair.map((run) => run()));
+      expect(done.filter((d) => d.status === "fulfilled")).toHaveLength(1);
+      if (await ssoEnforced()) expect(await breakGlassOwners()).toEqual([owner.id]);
+    }
   });
 });

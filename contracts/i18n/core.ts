@@ -14,6 +14,9 @@ export const LOCALES = ["en", "it"] as const;
 export type Locale = (typeof LOCALES)[number];
 export const DEFAULT_LOCALE: Locale = "en";
 export const LOCALE_NAMES: Record<Locale, string> = { en: "English", it: "Italiano" };
+const IN_ENGLISH: Record<string, string> = { en: "English", it: "Italian" };
+/** A language's name in English, as a prompt asks for it ("Answer in Italian"); English when unknown. */
+export const languageInEnglish = (locale: string): string => IN_ENGLISH[locale] ?? "English";
 /** Intl tags: British English keeps the 24-hour clock and day-month order. */
 export const INTL_TAG: Record<Locale, string> = { en: "en-GB", it: "it-IT" };
 

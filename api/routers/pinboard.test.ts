@@ -139,6 +139,15 @@ describe("pinboard", () => {
     await me.pinboard.deleteBoard({ id: second });
   });
 
+  it("an issue pinned again before its Undo is there once", async () => {
+    const [first] = await me.pinboard.boards();
+    await me.pinboard.add({ boardId: first.id, issueKey: "TWIN-1" });
+    const removed = await me.pinboard.unpinIssue({ boardId: first.id, issueKey: "TWIN-1" });
+    const again = await me.pinboard.add({ boardId: first.id, issueKey: "TWIN-1" });
+    await me.pinboard.restore({ boardId: first.id, issueKey: "TWIN-1", note: removed.note, color: "yellow", x: removed.x, y: removed.y, rotation: removed.rotation });
+    expect((await me.pinboard.list({ boardId: first.id })).filter((n) => n.issueKey === "TWIN-1").map((n) => n.id)).toEqual([again.id]);
+  });
+
   it("boards are private", async () => {
     const [mine] = await me.pinboard.boards();
     await expect(other.pinboard.list({ boardId: mine.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -208,6 +217,16 @@ describe("a TODO on the pinboard", () => {
     const todo = await me.todos.add({ text: "twice" });
     const both = await Promise.all([me.pinboard.pinTodo({ todoId: todo.id }), me.pinboard.pinTodo({ todoId: todo.id })]);
     expect(new Set(both.map((b) => b.id)).size).toBe(1);
+  });
+
+  it("two TODOs pinned at once never pass the board's maximum", async () => {
+    const board = await me.pinboard.createBoard({ name: "Nearly full" });
+    for (let i = 0; i < MAX_NOTES - 1; i++) await me.pinboard.add({ boardId: board.id, note: `n${i}` });
+    const [one, two] = [await me.todos.add({ text: "one" }), await me.todos.add({ text: "two" })];
+    const done = await Promise.allSettled([one, two].map((todo) => me.pinboard.pinTodo({ todoId: todo.id, boardId: board.id })));
+    expect(done.filter((d) => d.status === "fulfilled")).toHaveLength(1);
+    expect(await me.pinboard.list({ boardId: board.id })).toHaveLength(MAX_NOTES);
+    await me.pinboard.deleteBoard({ id: board.id });
   });
 
   it("two pins of one issue at once: one post-it", async () => {

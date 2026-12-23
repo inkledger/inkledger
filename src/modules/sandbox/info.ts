@@ -63,19 +63,20 @@ export type InfoEl = {
   children(): Iterable<InfoEl>;
 };
 
-const TYPING_TAGS = new Set(["input", "select", "textarea"]);
-const CONTROL_TAGS = new Set(["a", "button", "label", "summary"]);
-const CONTROL_ROLES = new Set(["button", "link", "tab", "checkbox", "switch", "slider", "progressbar", "meter", "textbox", "menuitem", "option", "radio", "combobox"]);
-const MEDIA_TAGS = new Set(["svg", "canvas", "img", "video", "picture"]);
+export const TYPING_TAGS = new Set(["input", "select", "textarea"]);
+export const CONTROL_TAGS = new Set(["a", "button", "label", "summary"]);
+export const CONTROL_ROLES = new Set(["button", "link", "tab", "checkbox", "switch", "slider", "progressbar", "meter", "textbox", "menuitem", "option", "radio", "combobox"]);
+export const MEDIA_TAGS = new Set(["svg", "canvas", "img", "video", "picture"]);
 const SKIP_TAGS = new Set(["script", "style", "template", "noscript", "iframe", "head", "link", "meta"]);
 // Up to a touch target's height and a wide button's width a control counts whole; past it, by what it holds.
-const CONTROL_H = 48;
-const CONTROL_W = 480;
+export const CONTROL_H = 48;
+export const CONTROL_W = 480;
 // Small coloured shapes are data (bars, chips, dots); bigger ones are fills.
-const MARK_MAX_H = 24;
+export const MARK_MAX_H = 24;
 const MIN_SURFACE_W = 24;
 
-const alpha = (c: string) => {
+/** A computed colour's alpha. */
+export const alpha = (c: string) => {
   if (!c || c === "transparent") return 0;
   const n = c.match(/[\d.]+/g)?.map(Number) ?? [];
   return n.length >= 4 ? (n[3] ?? 0) : n.length === 3 ? 1 : 0;
@@ -473,10 +474,12 @@ export function watchBrowserPage(on: { change: () => void; scroll: (key: object,
     const e = n instanceof Element ? n : n.parentElement;
     return !!e?.closest(OVERLAY);
   };
+  // A text as long as it was (a clock ticking in its place) takes the room it had.
+  const ticks = (r: MutationRecord) => r.type === "characterData" && r.oldValue?.length === r.target.nodeValue?.length;
   const mo = new MutationObserver(records => {
-    if (records.some(r => !mine(r.target))) on.change();
+    if (records.some(r => !ticks(r) && !mine(r.target))) on.change();
   });
-  mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  mo.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true, characterDataOldValue: true });
   const onScroll = (ev: Event) => {
     const t = ev.target;
     if (t instanceof Element) on.scroll(t, t.scrollLeft, t.scrollTop);

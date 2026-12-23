@@ -54,7 +54,7 @@ type SimWorkPackage = {
   watchers: Set<number>;
   activities: SimActivityItem[];
 };
-type SimTimeEntry = { id: number; wpId: number | null; projectId: number; userId: number; spentOn: string; seconds: number; comment: string; activityId: number; createdAt: number; updatedAt: number; lockVersion: number };
+type SimTimeEntry = { id: number; wpId: number | null; projectId: number; userId: number; spentOn: string; seconds: number; comment: string; activityId: number; createdAt: number; updatedAt: number; lockVersion: number; ongoing?: boolean };
 
 const DAY = 86_400_000;
 const ISSUE_TYPES: Record<string, number> = { Task: 1, Milestone: 2, Phase: 3, Feature: 4, Epic: 5, "User story": 6, Bug: 7 };
@@ -235,8 +235,9 @@ export function openprojectSimulator(site = "https://op.example.com", me: SimUse
       id: e.id,
       comment: { format: "plain", raw: e.comment, html: `<p>${escapeHtml(e.comment)}</p>` },
       spentOn: e.spentOn,
-      hours: isoDuration(e.seconds),
-      ongoing: false,
+      // A running timer has no hours yet.
+      hours: e.ongoing ? null : isoDuration(e.seconds),
+      ongoing: e.ongoing ?? false,
       createdAt: iso(e.createdAt),
       updatedAt: iso(e.updatedAt),
       ...(state.timeEntryLockVersion ? { lockVersion: e.lockVersion } : {}),

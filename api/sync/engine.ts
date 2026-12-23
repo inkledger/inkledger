@@ -191,7 +191,7 @@ export async function syncConnectionEntries(
     try {
       const budget = await budgetFor(conn, b, signal);
       const meta = { signal, correlationId: `entries-${conn.id}-${Date.now()}` };
-      const tombs = await liveTombs(conn.userId, conn.id);
+      const tombs = (await liveTombs(conn.userId, conn.id)).map((r) => r.t.id);
       const r = await syncEntries(b, conn, { since, meta, budget, zone: connOf(conn).timeZone });
       // One event a pass that changed something (never one per entry, nor per quiet pass).
       if (r.upserted + r.removed > 0) {

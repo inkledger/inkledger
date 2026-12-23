@@ -5,18 +5,11 @@ import { connections, egressHosts } from "@db/schema";
 import { env } from "../lib/env";
 import { flushEgress } from "../lib/egress";
 import { PROVIDER_NAMES } from "@contracts/providerNames";
+import { hostOf } from "@contracts/hostOf";
 import type { ProviderType } from "@contracts/providers";
 
 /** What a host is called for: a tracker (its name), or one of the services the server uses itself. */
 export type EgressPurpose = { kind: "tracker"; name: string } | { kind: "microsoft" | "github" | "weather" | "store" | "other" };
-
-const hostOf = (url: string): string | null => {
-  try {
-    return new URL(url).host.toLowerCase();
-  } catch {
-    return null;
-  }
-};
 
 /** Settings → Network: every host the server has called out to, what for, how often and how it went. */
 export const egressRouter = createRouter({

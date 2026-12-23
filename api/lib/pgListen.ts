@@ -115,13 +115,14 @@ export function createPgBus(o: PgBusOptions): Transport {
         return;
       }
       client = c;
+      // Up after failed tries (the first connection included): whatever was sent meanwhile is lost, as after a drop.
+      const missed = everUp || failures > 0;
       failures = 0;
       // Up before its retry was due (a notify opened it): the retry is not needed any more.
       if (retry) clearTimeout(retry);
       retry = null;
-      const again = everUp;
       everUp = true;
-      if (again) o.onReconnect();
+      if (missed) o.onReconnect();
       void flush();
     })().finally(() => {
       connecting = null;

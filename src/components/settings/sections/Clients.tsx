@@ -14,6 +14,16 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { surface } from "@/components/app/surface";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 
 type Draft = { id?: number; name: string; aliases: string[]; containerIds: number[] };
 
@@ -98,6 +108,8 @@ export function ClientsSection() {
   const [asked, setAsked] = useState(false);
   const suggestions = trpc.clients.suggestions.useQuery(undefined, { enabled: asked, staleTime: 60_000 });
   const [editing, setEditing] = useState<Draft | null>(null);
+  // Its names and project mapping go with it, for good: asked first.
+  const [deleting, setDeleting] = useState<{ id: number; name: string } | null>(null);
   const remove = trpc.clients.delete.useMutation({ onSuccess: () => void utils.invalidate(), onError: e => toastError(e) });
   const clients = list.data?.clients ?? [];
   return (
@@ -157,7 +169,7 @@ export function ClientsSection() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem onSelect={() => setEditing({ id: c.id, name: c.name, aliases: c.aliases, containerIds: c.containerIds })}>{t("settings.clients.edit")}</DropdownMenuItem>
-                  <DropdownMenuItem onSelect={() => remove.mutate({ id: c.id })}>{t("settings.clients.delete")}</DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => setDeleting({ id: c.id, name: c.name })}>{t("settings.clients.delete")}</DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </li>
@@ -173,6 +185,20 @@ export function ClientsSection() {
           {editing && <ClientForm draft={editing} onDone={() => setEditing(null)} />}
         </DialogContent>
       </Dialog>
+      <AlertDialog open={deleting !== null} onOpenChange={o => !o && setDeleting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("settings.clients.deleteTitle", { name: deleting?.name ?? "" })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("settings.clients.deleteHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction destructive disabled={remove.isPending} onClick={() => deleting && remove.mutate({ id: deleting.id })}>
+              {t("settings.clients.delete")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsGroup>
   );
 }

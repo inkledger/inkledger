@@ -71,3 +71,32 @@ describe("purgeExpiredAccess", () => {
     expect(await q("SELECT id FROM invites")).toEqual([{ id: "i-live" }]);
   });
 });
+
+describe("withAccessAll", () => {
+  it("reads every account's access in the same few queries at any count, as withAccess reads each", async () => {
+    const roleIds = (await q<{ id: number }>("SELECT id FROM roles ORDER BY id")).map((r) => r.id);
+    expect(roleIds.length).toBeGreaterThan(0);
+    const [{ id: team }] = await q<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('wa', 1) RETURNING id");
+    for (let i = 0; i < 50; i++) {
+      const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, role_id, created_at) VALUES (?, 'Wa', ?, 1) RETURNING id", `wa${i}`, i % 3 === 0 ? roleIds[i % roleIds.length] : null);
+      if (i % 2 === 0) await q("INSERT INTO role_assignments (user_id, role_id, team_id) VALUES (?, ?, NULL)", id, roleIds[(i + 1) % roleIds.length]);
+      if (i % 5 === 0) await q("INSERT INTO role_assignments (user_id, role_id, team_id) VALUES (?, ?, ?)", id, roleIds[0], team);
+    }
+    const { getDb } = await import("./connection");
+    const { users } = await import("@db/schema");
+    const { asc } = await import("drizzle-orm");
+    const { withAccess, withAccessAll } = await import("./accounts");
+    const list = await getDb().select().from(users).orderBy(asc(users.id));
+    const counter = countQueries();
+    let all: Awaited<ReturnType<typeof withAccessAll>>;
+    try {
+      all = await withAccessAll(list);
+      expect(counter.n).toBeLessThanOrEqual(2);
+    } finally {
+      counter.stop();
+    }
+    const one = await Promise.all(list.map((u) => withAccess(u)));
+    const sorted = (a: (typeof one)[number]) => ({ ...a, access: { ...a.access, extra: [...a.access.extra].sort((x, y) => x.id - y.id), teams: [...a.access.teams].sort((x, y) => x.role.id - y.role.id) } });
+    expect(all.map(sorted)).toEqual(one.map(sorted));
+  });
+});

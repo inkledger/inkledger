@@ -76,8 +76,9 @@ describe("routes", { timeout: 60_000 }, () => {
 
   beforeAll(async () => {
     await (await import("../queries/connection")).initDb();
-    const { registerOpsRoutes } = await import("./routes");
+    const { registerOpsRoutes, timeRequests } = await import("./routes");
     app = new Hono<{ Bindings: HttpBindings }>();
+    timeRequests(app);
     registerOpsRoutes(app, { token: TOKEN });
     app.get("/api/things/:id", (c) => c.json({ id: c.req.param("id") }));
     off = new Hono<{ Bindings: HttpBindings }>();
@@ -127,6 +128,30 @@ describe("routes", { timeout: 60_000 }, () => {
     }
     expect(text).toMatch(/inkledger_http_requests_total\{[^}]*route="\/api\/things\/:id"[^}]*status="200"/);
     expect(text).not.toContain("secret-token-123");
+  });
+
+  it("SCIM and the agent API count a request by its token only when the token opens, by its address otherwise", async () => {
+    const { makeLimiters } = await import("./rateLimits");
+    const { q } = await import("../queries/connection");
+    const { newAgentKey, agentKeyHash } = await import("../agent/keys");
+    const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
+    const kept = g.__iklLimiters;
+    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentWrite: 100, export: 100 });
+    const ask = async (path: string, token: string, remoteAddress: string) => (await app.request(path, { headers: { authorization: `Bearer ${token}` } }, { incoming: { socket: { remoteAddress } } })).status;
+    try {
+      for (const [path, address] of [["/api/agent/v1/none", "198.51.100.21"], ["/scim/v2/none", "198.51.100.22"]]) {
+        const asked = [];
+        for (const token of ["unknown-token-number-1", "unknown-token-number-2", "unknown-token-number-3"]) asked.push(await ask(path, token, address));
+        expect(asked, path).toEqual([404, 404, 429]);
+      }
+      // A key that opens has its own count, whatever its address already used.
+      const [{ id }] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('limits', 'L', 1) RETURNING id");
+      const key = newAgentKey();
+      await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'l', 1)", id, agentKeyHash(key));
+      expect([await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.23")]).toEqual([404, 404, 429]);
+    } finally {
+      g.__iklLimiters = kept;
+    }
   });
 
   it("tRPC calls are labelled by procedure only when the server has it", async () => {
@@ -214,6 +239,16 @@ describe("rate limits", () => {
   });
 });
 
+describe("the server's own gates", { timeout: 60_000 }, () => {
+  it("an answer a gate gives before any route (a request line in absolute form) is counted too", async () => {
+    const app = (await import("../boot")).default;
+    const res = await app.request("http://localhost/api/health", {}, { incoming: { url: "http://elsewhere.example/api/health" } });
+    expect(res.status).toBe(400);
+    const { renderMetrics } = await import("./metrics");
+    expect((await renderMetrics()).body).toMatch(/inkledger_http_requests_total\{[^}]*status="400"/);
+  });
+});
+
 describe("tracing (OTLP)", () => {
   it("refuses an endpoint on this server's neighbours or metadata, accepts a collector on the network", async () => {
     const { startTracing } = await import("./otel");
@@ -246,5 +281,16 @@ describe("tracing (OTLP)", () => {
     expect(body.resourceSpans[0].scopeSpans[0].spans).toHaveLength(1);
     expect(tracesUrl("http://c:4318/")).toBe("http://c:4318/v1/traces");
     expect(parseOtlpHeaders("api-key=abc,x-tenant=t%201")).toEqual({ "api-key": "abc", "x-tenant": "t 1" });
+  });
+
+  it("a header value with a stray % is skipped, tracing still starts", async () => {
+    const { parseOtlpHeaders } = await import("./otel");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expect(parseOtlpHeaders("bad=abc%,good=ok")).toEqual({ good: "ok" });
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

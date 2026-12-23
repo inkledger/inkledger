@@ -3,6 +3,7 @@
 import { and, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
 import { issues, mailLinks, mails, markdownNotes, plannedEntries, worklogs } from "@db/schema";
 import { diaryDays, diaryMarkdown, type DiaryDay } from "@contracts/diary";
+import { issueIdentity } from "@contracts/links";
 import { getDb } from "../queries/connection";
 
 /** About this many characters of diary for a local model (≈ 8k tokens): longer notes are cut first, whole days only when that is not enough. */
@@ -54,10 +55,10 @@ export async function diaryFor(userId: number, range: DiaryRange): Promise<Diary
         .from(issues)
         .where(and(eq(issues.userId, userId), inArray(issues.key, keys)))
     : [];
-  const summaryOf = new Map(named.map(i => [`${i.connectionId}:${i.key}`, i.summary]));
+  const summaryOf = new Map(named.map(i => [issueIdentity(i.connectionId, i.key), i.summary]));
   return diaryDays(range.fromDay, range.toDay, {
     notes,
-    worklogs: logs.map(w => ({ ...w, summary: summaryOf.get(`${w.connectionId}:${w.issueKey}`) })),
+    worklogs: logs.map(w => ({ ...w, summary: summaryOf.get(issueIdentity(w.connectionId, w.issueKey)) })),
     planned,
     mails: pinned,
   });

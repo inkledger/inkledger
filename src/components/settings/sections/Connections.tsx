@@ -647,7 +647,15 @@ function ConnectionCard({ c, onReconnect }: { c: Shown; onReconnect: () => void 
           <DropdownMenuItem disabled={syncNow.isPending} onSelect={() => syncNow.mutate({ id: c.id, reconcile: true })}>
             {t("settings.connections.reconcileNow")}
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => setRenaming(true)}>{t("settings.connections.rename")}</DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              // From the name as it is now: never a rename cancelled before, nor one read before another device changed it.
+              setLabel(c.label);
+              setRenaming(true);
+            }}
+          >
+            {t("settings.connections.rename")}
+          </DropdownMenuItem>
           {c.excludable && <DropdownMenuItem onSelect={() => setChoosing(true)}>{t("settings.connections.repos")}</DropdownMenuItem>}
           {(c.settings.length > 0 || !c.verified || c.role === "timeSink" || (c.role === "tracker" && c.capabilities.sync.webhooks !== null)) && (
             <DropdownMenuItem onSelect={() => setOptions(true)}>{t("settings.connections.options")}</DropdownMenuItem>

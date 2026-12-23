@@ -3,7 +3,8 @@
 // key. Rows are read one at a time (mail copies can be tens of MB) and a write
 // only lands when the value is still the one read (the running server may
 // refresh a mailbox sign-in meanwhile).
-import { and, asc, eq, isNotNull } from "drizzle-orm";
+import { and, asc, eq, isNotNull, type SQL } from "drizzle-orm";
+import type { PgColumn, PgTable, PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { aiDataSources, aiOrgKeys, aiRepositories, aiUserSettings, connections, ideaFiles, mailAccounts, mailCopies, serverSettings } from "@db/schema";
 import {
   keyOfBytes,
@@ -68,85 +69,43 @@ const webhookSecret: Column<string> = {
     ).length > 0,
 };
 
-const mailAccountSecret: Column<string> = {
-  name: "mail_accounts.secret",
-  ids: async (db) => (await db.select({ id: mailAccounts.userId }).from(mailAccounts).orderBy(asc(mailAccounts.userId))).map((r) => r.id),
-  read: async (db, id) => (await db.select({ v: mailAccounts.secret }).from(mailAccounts).where(eq(mailAccounts.userId, id)))[0]?.v ?? null,
-  check: (v, id) => keyOfSealed(v, mailScope(id)),
-  reseal: async (db, id, v) =>
-    (
-      await db
-        .update(mailAccounts)
-        .set({ secret: sealFor(openFor(v, mailScope(id)), mailScope(id)) })
-        .where(and(eq(mailAccounts.userId, id), eq(mailAccounts.secret, v)))
-        .returning({ id: mailAccounts.userId })
-    ).length > 0,
-};
+/**
+ * A text column sealed for a scope of its row's id: the five below differ only in table, columns and scope.
+ * The write is compare-and-set on the value read, like every reseal here.
+ */
+function sealedText<T extends PgTable>(s: { name: string; table: T; id: PgColumn; value: PgColumn; key: keyof T["$inferInsert"] & string; scope: (id: number) => string; only?: SQL }): Column<string> {
+  return {
+    name: s.name,
+    ids: async (db) => (await db.select({ id: s.id }).from(s.table as PgTable).where(s.only).orderBy(asc(s.id))).map((r) => Number(r.id)),
+    read: async (db, id) => {
+      const [row] = await db.select({ v: s.value }).from(s.table as PgTable).where(eq(s.id, id));
+      return typeof row?.v === "string" && row.v !== "" ? row.v : null;
+    },
+    check: (v, id) => keyOfSealed(v, s.scope(id)),
+    reseal: async (db, id, v) =>
+      (
+        await db
+          .update(s.table)
+          .set({ [s.key]: sealFor(openFor(v, s.scope(id)), s.scope(id)) } as PgUpdateSetSource<T>)
+          .where(and(eq(s.id, id), eq(s.value, v)))
+          .returning({ id: s.id })
+      ).length > 0,
+  };
+}
+
+const mailAccountSecret = sealedText({ name: "mail_accounts.secret", table: mailAccounts, id: mailAccounts.userId, value: mailAccounts.secret, key: "secret", scope: mailScope });
 
 /** A Claude API key: a person's own (scope ai:user:<id>, api/ai/keys.ts). */
-const aiUserKey: Column<string> = {
-  name: "ai_user_settings.sealed_key",
-  ids: async (db) =>
-    (await db.select({ id: aiUserSettings.userId }).from(aiUserSettings).where(isNotNull(aiUserSettings.sealedKey)).orderBy(asc(aiUserSettings.userId))).map((r) => r.id),
-  read: async (db, id) => (await db.select({ v: aiUserSettings.sealedKey }).from(aiUserSettings).where(eq(aiUserSettings.userId, id)))[0]?.v || null,
-  check: (v, id) => keyOfSealed(v, `ai:user:${id}`),
-  reseal: async (db, id, v) =>
-    (
-      await db
-        .update(aiUserSettings)
-        .set({ sealedKey: sealFor(openFor(v, `ai:user:${id}`), `ai:user:${id}`) })
-        .where(and(eq(aiUserSettings.userId, id), eq(aiUserSettings.sealedKey, v)))
-        .returning({ id: aiUserSettings.userId })
-    ).length > 0,
-};
+const aiUserKey = sealedText({ name: "ai_user_settings.sealed_key", table: aiUserSettings, id: aiUserSettings.userId, value: aiUserSettings.sealedKey, key: "sealedKey", scope: (id) => `ai:user:${id}`, only: isNotNull(aiUserSettings.sealedKey) });
 
 /** A Claude API key: the organisation's (scope ai:org:<id>). */
-const aiOrgKey: Column<string> = {
-  name: "ai_org_keys.sealed_key",
-  ids: async (db) => (await db.select({ id: aiOrgKeys.id }).from(aiOrgKeys).orderBy(asc(aiOrgKeys.id))).map((r) => r.id),
-  read: async (db, id) => (await db.select({ v: aiOrgKeys.sealedKey }).from(aiOrgKeys).where(eq(aiOrgKeys.id, id)))[0]?.v || null,
-  check: (v, id) => keyOfSealed(v, `ai:org:${id}`),
-  reseal: async (db, id, v) =>
-    (
-      await db
-        .update(aiOrgKeys)
-        .set({ sealedKey: sealFor(openFor(v, `ai:org:${id}`), `ai:org:${id}`) })
-        .where(and(eq(aiOrgKeys.id, id), eq(aiOrgKeys.sealedKey, v)))
-        .returning({ id: aiOrgKeys.id })
-    ).length > 0,
-};
+const aiOrgKey = sealedText({ name: "ai_org_keys.sealed_key", table: aiOrgKeys, id: aiOrgKeys.id, value: aiOrgKeys.sealedKey, key: "sealedKey", scope: (id) => `ai:org:${id}` });
 
 /** A repository's deploy key for issue planning (scope ai:repo:<id>, api/ai/repos/store.ts). */
-const aiRepoKey: Column<string> = {
-  name: "ai_repositories.sealed_private_key",
-  ids: async (db) => (await db.select({ id: aiRepositories.id }).from(aiRepositories).orderBy(asc(aiRepositories.id))).map((r) => r.id),
-  read: async (db, id) => (await db.select({ v: aiRepositories.sealedPrivateKey }).from(aiRepositories).where(eq(aiRepositories.id, id)))[0]?.v || null,
-  check: (v, id) => keyOfSealed(v, `ai:repo:${id}`),
-  reseal: async (db, id, v) =>
-    (
-      await db
-        .update(aiRepositories)
-        .set({ sealedPrivateKey: sealFor(openFor(v, `ai:repo:${id}`), `ai:repo:${id}`) })
-        .where(and(eq(aiRepositories.id, id), eq(aiRepositories.sealedPrivateKey, v)))
-        .returning({ id: aiRepositories.id })
-    ).length > 0,
-};
+const aiRepoKey = sealedText({ name: "ai_repositories.sealed_private_key", table: aiRepositories, id: aiRepositories.id, value: aiRepositories.sealedPrivateKey, key: "sealedPrivateKey", scope: (id) => `ai:repo:${id}` });
 
 /** A data source's role password for issue planning (scope ai:db:<id>, api/ai/data/store.ts). */
-const aiDataPassword: Column<string> = {
-  name: "ai_data_sources.sealed_password",
-  ids: async (db) => (await db.select({ id: aiDataSources.id }).from(aiDataSources).orderBy(asc(aiDataSources.id))).map((r) => r.id),
-  read: async (db, id) => (await db.select({ v: aiDataSources.sealedPassword }).from(aiDataSources).where(eq(aiDataSources.id, id)))[0]?.v || null,
-  check: (v, id) => keyOfSealed(v, `ai:db:${id}`),
-  reseal: async (db, id, v) =>
-    (
-      await db
-        .update(aiDataSources)
-        .set({ sealedPassword: sealFor(openFor(v, `ai:db:${id}`), `ai:db:${id}`) })
-        .where(and(eq(aiDataSources.id, id), eq(aiDataSources.sealedPassword, v)))
-        .returning({ id: aiDataSources.id })
-    ).length > 0,
-};
+const aiDataPassword = sealedText({ name: "ai_data_sources.sealed_password", table: aiDataSources, id: aiDataSources.id, value: aiDataSources.sealedPassword, key: "sealedPassword", scope: (id) => `ai:db:${id}` });
 
 /** Bytes columns: the scope needs the owner, read with the bytes. */
 type Owned = { userId: number; bytes: Buffer };

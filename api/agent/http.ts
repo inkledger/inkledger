@@ -3,6 +3,7 @@
 // procedures called as that owner (appRouter.createCaller, as the Outlook add-in does), and a
 // refusal said with its own HTTP status in the user's words.
 import type { Context } from "hono";
+import type { z } from "zod";
 import type { HttpBindings } from "@hono/node-server";
 import { TRPCError } from "@trpc/server";
 import { getHTTPStatusCodeFromError } from "@trpc/server/http";
@@ -12,6 +13,7 @@ import { appRouter } from "../router";
 import { ProviderError } from "../providers/core/errors";
 import { providerTrpcError } from "../providers/trpc";
 import { limiters } from "../ops/rateLimits";
+import type { AuditRequest } from "../lib/audit";
 import { agentKeyUser, type AgentScope } from "./keys";
 
 export type C = Context<{ Bindings: HttpBindings }>;
@@ -90,3 +92,25 @@ export async function bodyOf(c: C): Promise<Record<string, unknown> | null> {
 }
 
 export const badBody = (c: C) => c.json({ error: t("server.agent.badBody") }, 400, noStore);
+
+/** A body or query that doesn't fit, as a 400 said in a sentence ("items.0.kind: Invalid option"). */
+export const badInput = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
+
+/** Who made the request, as the audit log keeps it (the key's id among it, when one). */
+export function agentWho(c: C, user: User, keyId: number): AuditRequest & { user: User; agentKeyId: number };
+export function agentWho(c: C, user: User, keyId?: number): AuditRequest & { user: User; agentKeyId?: number };
+export function agentWho(c: C, user: User, keyId?: number): AuditRequest & { user: User; agentKeyId?: number } {
+  return {
+    req: c.req.raw,
+    remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
+    user,
+    ...(keyId !== undefined ? { agentKeyId: keyId } : {}),
+  };
+}
+
+/** The issue's title, from what issues.get answers (a catalogue row or a live one). */
+export function issueTitle(issue: unknown): string {
+  const o = issue && typeof issue === "object" ? (issue as Record<string, unknown>) : {};
+  const s = o.summary ?? o.title;
+  return typeof s === "string" ? s.slice(0, 300) : "";
+}

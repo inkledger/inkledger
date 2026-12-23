@@ -5,7 +5,7 @@ import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import * as schema from "@db/schema";
-import { closeRun, consumeRuns, discardRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns } from "./timerRuns";
+import { cedeRuns, closeRun, consumeRuns, discardRuns, dropRuns, openRun, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, uncedeRuns } from "./timerRuns";
 
 const at = (h: number, m = 0) => new Date(Date.UTC(2026, 10, 3, h, m));
 
@@ -70,6 +70,79 @@ describe("timer runs", () => {
     ]);
     await unconsumeRuns(db, consumed);
     expect(await runs()).toEqual(before);
+    await close();
+  });
+
+  it("a log of an interval consumes only it, cutting the runs crossing its ends; the rest dropped; undo puts it all back", async () => {
+    const { db, connectionId, runs, close } = await database();
+    const a = { userId: 1, connectionId, issueKey: "A-1" };
+    await openRun(db, a, at(8));
+    await closeRun(db, a, at(8, 30));
+    await openRun(db, a, at(9));
+    await closeRun(db, a, at(11));
+    const before = await runs();
+    const consumed = await consumeRuns(db, a, at(10), at(11), at(9, 30));
+    expect(await runs()).toEqual([
+      { key: "A-1", start: at(8).getTime(), end: at(8, 30).getTime(), logged: false },
+      { key: "A-1", start: at(9).getTime(), end: at(9, 30).getTime(), logged: false },
+      { key: "A-1", start: at(9, 30).getTime(), end: at(10).getTime(), logged: true },
+      { key: "A-1", start: at(10).getTime(), end: at(11).getTime(), logged: false },
+    ]);
+    await dropRuns(db, a, consumed);
+    expect(await runs()).toEqual([{ key: "A-1", start: at(9, 30).getTime(), end: at(10).getTime(), logged: true }]);
+    await unconsumeRuns(db, consumed);
+    expect(await runs()).toEqual(before);
+    await close();
+  });
+
+  it("an interval picked: the others' unlogged runs are cut out of it, by how much each; given back, they join up again", async () => {
+    const { db, connectionId, runs, close } = await database();
+    const a = { userId: 1, connectionId, issueKey: "A-1" };
+    const b = { userId: 1, connectionId, issueKey: "B-1" };
+    const c = { userId: 1, connectionId, issueKey: "C-1" };
+    await openRun(db, a, at(9));
+    await closeRun(db, a, at(12));
+    // B across the whole interval, C inside it, then C open from 11:30.
+    await openRun(db, b, at(8));
+    await closeRun(db, b, at(13));
+    await openRun(db, c, at(10));
+    await closeRun(db, c, at(10, 30));
+    await openRun(db, c, at(11, 30));
+    const before = await runs();
+    const consumed = await consumeRuns(db, a, at(11), at(12), at(9, 30));
+    // Two stretches of the interval: 9:30-10:15 and 10:20-11:00 (A paused between, say).
+    const within = [
+      { start: at(9, 30).getTime(), end: at(10, 15).getTime() },
+      { start: at(10, 20).getTime(), end: at(11).getTime() },
+    ];
+    const ceded = await cedeRuns(db, a, within);
+    expect(Object.fromEntries(Object.entries(ceded).map(([k, x]) => [k, x.seconds]))).toEqual({ [`${connectionId}:B-1`]: 85 * 60, [`${connectionId}:C-1`]: 25 * 60 });
+    expect((await runs()).filter((r) => r.key !== "A-1")).toEqual([
+      { key: "B-1", start: at(8).getTime(), end: at(9, 30).getTime(), logged: false },
+      { key: "B-1", start: at(10, 15).getTime(), end: at(10, 20).getTime(), logged: false },
+      { key: "B-1", start: at(11).getTime(), end: at(13).getTime(), logged: false },
+      { key: "C-1", start: at(10, 15).getTime(), end: at(10, 20).getTime(), logged: false },
+      { key: "C-1", start: at(11, 30).getTime(), end: null, logged: false },
+    ]);
+    await unconsumeRuns(db, consumed);
+    for (const x of Object.values(ceded)) await uncedeRuns(db, x.ref, x.pieces);
+    expect(await runs()).toEqual(before);
+    await close();
+  });
+
+  it("given back after the other timer paused: closed pieces, its open run never reopened", async () => {
+    const { db, connectionId, runs, close } = await database();
+    const a = { userId: 1, connectionId, issueKey: "A-1" };
+    const b = { userId: 1, connectionId, issueKey: "B-1" };
+    await openRun(db, a, at(9));
+    await closeRun(db, a, at(11));
+    await openRun(db, b, at(10));
+    const ceded = await cedeRuns(db, a, [{ start: at(10).getTime(), end: at(11).getTime() }]);
+    expect(await runs()).toContainEqual({ key: "B-1", start: at(11).getTime(), end: null, logged: false });
+    // B paused from another device at 11:30, before the log failed.
+    await closeRun(db, b, at(11, 30));
+    for (const x of Object.values(ceded)) await uncedeRuns(db, x.ref, x.pieces);
+    expect((await runs()).filter((r) => r.key === "B-1")).toEqual([{ key: "B-1", start: at(10).getTime(), end: at(11, 30).getTime(), logged: false }]);
     await close();
   });
 

@@ -1,12 +1,10 @@
 import { TRPCError } from "@trpc/server";
 import { and, desc, eq, inArray, lt, notInArray, sql } from "drizzle-orm";
 import { decisions, timers, type Decision, type Timer } from "@db/schema";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { publish } from "../lib/userEvents";
+import { netSeconds } from "../queries/timerCuts";
 import { stopSpan } from "@contracts/time";
-
-type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** Who acted: the page (x-client-id) and how its device is named. */
 export type Actor = { client?: string; label: string };
@@ -245,5 +243,17 @@ export async function dismiss(userId: number, ref: { id: string; revision: numbe
  * timeline): the open question if there is one, else a new one on every page.
  */
 export async function askTimerLogIn(tx: Tx, t: Timer, by: Actor): Promise<Decision> {
-  return openTimerLogIn(tx, t, stopSpan(t.pausedAt ?? t.updatedAt, t.accumulatedSeconds), by);
+  return openTimerLogIn(tx, t, toLogOf(t), by);
+}
+
+/** What a stopped timer asks to log: its time without the holes cut in it. */
+const toLogOf = (t: Timer) => stopSpan(t.pausedAt ?? t.updatedAt, netSeconds(t, t.pausedAt ?? t.updatedAt));
+
+/** A stopped timer's time changed (a hole cut in it, part of it logged): the question open on it, if any, asks for what it is now. */
+export async function refreshTimerLogIn(tx: Tx, t: Timer): Promise<Decision | null> {
+  const [live] = await tx
+    .select({ id: decisions.id })
+    .from(decisions)
+    .where(and(eq(decisions.userId, t.userId), eq(decisions.dedupeKey, timerLogKey(t.connectionId, t.issueKey)), inArray(decisions.state, [...LIVE])));
+  return live ? openTimerLogIn(tx, t, toLogOf(t), { label: "" }) : null;
 }

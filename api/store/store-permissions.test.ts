@@ -59,7 +59,7 @@ const item = (id: string) => ({
 });
 
 /** The Worker: each request its own token (and, approved, its own licence); a code per paid order. */
-const worker = { tokens: new Map<string, { product: string; email: string }>(), approved: new Set<string>(), requests: [] as { product: string; email: string }[] };
+const worker = { tokens: new Map<string, { product: string; email: string }>(), approved: new Set<string>(), requests: [] as { product: string; email: string }[], downloads: 0 };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const approveAll = () => worker.tokens.forEach((_, token) => worker.approved.add(token));
 
@@ -128,6 +128,7 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
         const { code } = JSON.parse(String(init?.body)) as { code: string };
         return code.startsWith("PAID-") ? json({ license: license("inkledger.hello", "P-" + code), product: "inkledger.hello" }) : json({ error: "code" }, 404);
       }
+      if (url.pathname.startsWith("/download/")) worker.downloads++;
       if (url.pathname === "/download/inkledger.hello" || url.pathname === "/bundle/inkledger.hello") return new Response(bundle());
       return json({ error: "nope" }, 404);
     });
@@ -281,6 +282,21 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     expect(await grantsOf(ugo)).toEqual(["hello"]);
   });
 
+  it("a module's product comes from its name: no package is checked for it", async () => {
+    const registry = await import("../modules/registry");
+    const { moduleIdOf, productOf, seatsFor } = await import("./seats");
+    const spy = vi.spyOn(registry, "listModules");
+    try {
+      await seatsFor(bob, [], ["hello"]);
+      expect(productOf("hello")).toBe("inkledger.hello");
+      expect(productOf("not-here")).toBeUndefined();
+      expect(moduleIdOf("inkledger.hello")).toBe("hello");
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("grants from before the ledger take a licence each (backfill), so moving one never copies it", async () => {
     const { addLicense } = await import("../modules/registry");
     await addLicense(license("inkledger.hello", "L-legacy"));
@@ -293,5 +309,44 @@ describe("the Store by permission: offers, per-person licences, assignments", ()
     await (await as(manager)).store.reassign({ licence: "L-legacy", userId: fred });
     expect(await grantsOf(eve)).toEqual([]);
     expect(await grantsOf(fred)).toEqual(["hello"]);
+  });
+
+  it("a licence that lands while someone else polls is recorded as its buyer's, with its install", async () => {
+    const m = await as(manager);
+    const dee = await member(["useModules"]);
+    await m.store.assign({ product: "inkledger.hello", kind: "request", people: [{ userId: dee, email: "dee@example.com" }] });
+    const installsBefore = (await events("store.install")).length;
+    approveAll();
+    // Ugo's Store tab polls: the licence lands for Dee, bought by the manager.
+    await (await as(ugo)).store.pending();
+    expect((await events("store.grantAcquired")).filter((e) => e.target_id === String(dee)).map((e) => e.actor_user_id)).toEqual([manager]);
+    const installs = (await events("store.install")).slice(installsBefore);
+    expect(installs.map((e) => [e.actor_user_id, (JSON.parse(e.after ?? "{}") as { product?: string }).product])).toEqual([[manager, "inkledger.hello"]]);
+  });
+
+  it("two pages polling at once ask the store and install once; each is told only of what is its own", async () => {
+    const eve = await member(["acquireModules"]);
+    await (await as(eve)).store.requestLicense({ product: "inkledger.hello", email: "eve@example.com" });
+    approveAll();
+    worker.downloads = 0;
+    const [a, b, others] = await Promise.all([(await as(eve)).store.pending(), (await as(eve)).store.pending(), (await as(whole)).store.pending()]);
+    expect(worker.downloads).toBe(1);
+    expect([a.installed, b.installed, others.installed]).toEqual([["inkledger.hello"], ["inkledger.hello"], []]);
+    expect((await ledger("inkledger.hello")).filter((x) => x.holder_user_id === eve)).toHaveLength(1);
+  });
+
+  it("the last free licence given to two people at once goes to one, the other's access stays as it was", async () => {
+    const { addLicense } = await import("../modules/registry");
+    await addLicense(license("inkledger.hello", "L-last"));
+    const [owner] = await q<{ id: number }>("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('boss2', 'Boss', 'admin', '[]', 1) RETURNING id");
+    const pair = [await member(["useModules"]), await member(["useModules"])];
+    const callers = [await as(owner.id), await as(owner.id)];
+    const done = await Promise.allSettled(pair.map((id, i) => callers[i].users.setAccess({ id, permissions: ["useModules"], modules: ["hello"] })));
+    expect(done.map((d) => d.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(done.find((d) => d.status === "rejected")).toMatchObject({ reason: { code: "PRECONDITION_FAILED" } });
+    const granted = await Promise.all(pair.map(grantsOf));
+    expect(granted.flat()).toEqual(["hello"]);
+    const seated = (await ledger("inkledger.hello")).map((x) => x.holder_user_id);
+    expect(pair.map((id) => seated.includes(id))).toEqual(granted.map((g) => g.length === 1));
   });
 });

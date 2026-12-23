@@ -9,7 +9,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { DeskPane } from "@contracts/desk";
 import { Link } from "react-router";
 import { errorText } from "@/lib/errorText";
-import { issueId } from "@/lib/issues";
+import { issueId, issueTransitionName } from "@/lib/issues";
 import { mergeIssueWorklogs } from "@/lib/issueWorklogs";
 import { useIssueActions } from "@/hooks/useIssueActions";
 import { useHashFlash } from "@/hooks/useHashFlash";
@@ -363,7 +363,7 @@ function Columns({
           // A pane's header already names it (picture, key, status): not again here.
           headless={variant === "pane"}
           // One view transition name per document: the page's alone.
-          transitionName={variant === "page" ? `issue-${i.key}` : undefined}
+          transitionName={variant === "page" ? issueTransitionName(i) : undefined}
         />
         {/* Beside the chat, read for its words: right after the fields (order-1, after them in the DOM). */}
         <IssueTextSections issue={i} className={besideChat ? cn(layout.text, "order-1") : layout.text} lazy={lazy} idScope={idScope} chat={!besideChat} />

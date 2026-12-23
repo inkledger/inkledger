@@ -4,11 +4,11 @@
 // the team report's, routers/team.ts, behind viewTeamTime).
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { connections, roleAssignments, settings, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
-import { seatsFor, syncSeats } from "../store/seats";
+import { NoFreeSeat, seatChanges, seatsFor, syncSeats } from "../store/seats";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
@@ -21,6 +21,7 @@ import {
   lockOwners,
   mayJoin,
   assertOwnerStays,
+  breakGlassOwner,
   breakGlassOwners,
   OwnerLockError,
   type Tx,
@@ -126,7 +127,7 @@ function assertWithin(me: Account, granted: Granted) {
  * permission sets), and, unless `me` is an owner, not one holding a power only an owner
  * hands out (a peer account manager could otherwise take it over first).
  */
-function assertAbove(me: Account, user: Account) {
+export function assertAbove(me: Account, user: Account) {
   assertWithin(me, grantedOf(user));
 }
 
@@ -224,10 +225,11 @@ async function actingNow(me: User): Promise<Account> {
 }
 
 async function writeAccount<T>(me: User, target: Account, takesAway: boolean, write: (db: Tx, me: Account) => Promise<T>): Promise<T> {
-  const enforced = await ssoEnforced();
   try {
     return await getDb().transaction(async (tx) => {
       const owners = await lockOwners(tx);
+      // Read under the owners' lock, which enforcing takes too: one waits for the other.
+      const enforced = await ssoEnforced(tx);
       // Whoever acts, as now, not as signed in: still on, still managing accounts, still
       // above the account as it was checked (turned off or demoted meanwhile, it writes nothing).
       const [found] = await tx.select().from(users).where(eq(users.id, me.id)).for("share");
@@ -235,7 +237,10 @@ async function writeAccount<T>(me: User, target: Account, takesAway: boolean, wr
       assertActing(actor);
       assertAbove(actor, target);
       await assertOwnerStays(tx, owners, target.id, takesAway, enforced);
-      return write(tx, actor);
+      const out = await write(tx, actor);
+      // Break-glass is an owner's: an account no longer one loses the mark.
+      await tx.update(users).set({ breakGlass: 0 }).where(and(eq(users.id, target.id), eq(users.breakGlass, 1), ne(users.role, "admin")));
+      return out;
     });
   } catch (e) {
     if (e instanceof OwnerLockError) throw ownerLockRefusal(e);
@@ -255,7 +260,7 @@ export const ownerLockRefusal = (e: OwnerLockError) =>
 function assertPasswordAllowed(user: User, enforced: boolean) {
   if (user.authSource !== "local") throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
   // While single sign-on is enforced only a break-glass account signs in with a password: one for anyone else could never be used.
-  if (enforced && user.breakGlass !== 1) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
+  if (enforced && !breakGlassOwner(user)) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
 }
 
 const inviteLink = (token: string) => `/invite/${token}`;
@@ -263,7 +268,19 @@ const inviteLink = (token: string) => `/invite/${token}`;
 /** Each module given needs a free licence of it: one licence is one person's (api/store/seats.ts). */
 async function assertSeats(userId: number, before: readonly string[], after: readonly string[]) {
   const r = await seatsFor(userId, before, after);
-  if (!r.ok) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.store.noFreeSeat", { module: r.moduleId }) });
+  if (!r.ok) throw noFreeSeat(r.moduleId);
+}
+
+const noFreeSeat = (module: string) => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.store.noFreeSeat", { module }) });
+
+/** A write that takes seats with it: the last one gone meanwhile is said as assertSeats says it (nothing was written). */
+async function withSeats<T>(write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (e) {
+    if (e instanceof NoFreeSeat) throw noFreeSeat(e.moduleId);
+    throw e;
+  }
 }
 
 export const usersRouter = createRouter({
@@ -297,18 +314,19 @@ export const usersRouter = createRouter({
       const username = input.username.trim().toLowerCase();
       await assertFreeUsername(username);
       // Taken meanwhile (two invites of one name at once): refused as taken.
-      const [made] = await renameWrite(() =>
+      const seats = await seatChanges([], want.owner ? [] : input.modules);
+      const [made] = await withSeats(() => renameWrite(() =>
         getDb().transaction(async (tx) => {
           const out = await tx
             .insert(users)
             .values({ username, displayName: input.displayName, role: want.owner ? "admin" : "member", roleId: want.roleId, permissions: storedPermissions(input.permissions), moduleGrants: storedGrants(input.modules) })
             .returning();
           if (want.teams) await writeTeams(tx, out[0].id, want.teams);
+          await syncSeats(tx, out[0].id, seats);
           return out;
         }),
-      );
+      ));
       const user = await withAccess(made);
-      if (!want.owner) await syncSeats(user.id, [], grantsOf(user));
       const places = await placesOf(user.id);
       const { token, expiresAt } = await createInvite(user.id, me.id);
       ctx.audit.set({ target: userTarget(user), after: accessOf(user, places) });
@@ -337,7 +355,9 @@ export const usersRouter = createRouter({
     const before = await placesOf(user.id);
     const joining = (want.teams ?? []).filter((p) => !before.some((b) => b.teamId === p.teamId)).map((p) => p.teamId);
     if (!(await mayJoin(ctx.user, joining, user.id))) throw notAllowed();
-    const [updated] = await writeAccount(ctx.user, user, !want.owner, async (db, me) => {
+    // Each module given takes a free licence of it, each one taken frees it (one licence, one person).
+    const seats = await seatChanges(grantsOf(user), want.owner ? [] : input.modules);
+    const [updated] = await withSeats(() => writeAccount(ctx.user, user, !want.owner, async (db, me) => {
       assertWithin(me, want.granted);
       const out = await db
         .update(users)
@@ -345,12 +365,11 @@ export const usersRouter = createRouter({
         .where(asChecked(user, me))
         .returning();
       if (out[0] && want.teams) await writeTeams(db, user.id, want.teams);
+      if (out[0]) await syncSeats(db, user.id, seats);
       return out;
-    });
+    }));
     if (!updated) throw notAllowed();
     const now = await withAccess(updated);
-    // Each module given takes a free licence of it, each one taken frees it (one licence, one person).
-    await syncSeats(now.id, grantsOf(user), now.access.owner ? [] : grantsOf(now));
     const places = await placesOf(now.id);
     ctx.audit.set({ target: userTarget(now), before: accessOf(user, before), after: accessOf(now, places) });
     return row(now, places);
@@ -401,19 +420,17 @@ export const usersRouter = createRouter({
       if ((found.username ?? "").toLowerCase() !== input.confirmUsername.toLowerCase()) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.users.eraseConfirm") });
       const erased = await getDb().transaction(async (tx) => {
         // The owners locked first (as writeAccount does): two erasures at once can't leave none.
-        const admins = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
-          .orderBy(asc(users.id))
-          .for("update");
+        const owners = await lockOwners(tx);
         const [me] = await tx.select().from(users).where(eq(users.id, ctx.user.id)).for("share");
         const actor = me ? await withAccess(me, tx) : undefined;
         if (!actor || actor.disabledAt || !actor.access.owner || !can(actor, "eraseUserData")) throw new TRPCError({ code: "FORBIDDEN", message: t("server.users.eraseOwnerOnly") });
         const [now] = await tx.select({ role: users.role, disabledAt: users.disabledAt }).from(users).where(eq(users.id, input.id));
         if (!now) throw new TRPCError({ code: "NOT_FOUND" });
-        if (now.role === "admin" && !now.disabledAt && !admins.some((a) => a.id !== input.id)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.auth.lastAdmin") });
+        // Never the last owner, nor the last break-glass owner while single sign-on is enforced.
+        await assertOwnerStays(tx, owners, input.id, true, await ssoEnforced(tx));
         return eraseUser(tx, input.id);
+      }).catch((e: unknown) => {
+        throw e instanceof OwnerLockError ? ownerLockRefusal(e) : e;
       });
       // Committed: the cancelled runs stop where they run (here, or on the worker) and spend no more.
       stopRunning(erased.stoppedRuns);
@@ -433,9 +450,8 @@ export const usersRouter = createRouter({
     // One's own too: a single owner must be able to keep password sign-in before enforcing.
     const user = input.id === ctx.user.id ? await actingNow(ctx.user) : await target(input.id, ctx.user);
     if (input.breakGlass && user.authSource !== "local") throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.passwordRefused") });
-    const enforced = await ssoEnforced();
     const [updated] = await writeAccount(ctx.user, user, false, async (db, me) => {
-      if (!input.breakGlass && enforced) {
+      if (!input.breakGlass && (await ssoEnforced(db))) {
         const spare = (await breakGlassOwners(db)).filter((id) => id !== user.id);
         if (spare.length === 0 && (await breakGlassOwners(db)).includes(user.id)) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.sso.lastBreakGlass") });
       }

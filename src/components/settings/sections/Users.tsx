@@ -1,4 +1,6 @@
-import { toastError, failureText } from "@/lib/errorText";
+import { toastError, failureText, errorText } from "@/lib/errorText";
+import { ErrorState } from "@/components/app/States";
+import { Skeleton } from "@/components/ui/skeleton";
 import { copyText } from "@/lib/issues";
 import { QrCode } from "@/components/app/QrCode";
 import { lazy, Suspense, useState } from "react";
@@ -298,6 +300,20 @@ export function UsersSection() {
         </Button>
       }
     >
+      {list.isError && list.data && (
+        // A failed refresh keeps the accounts read before: shown, said to be maybe out of date.
+        <p role="alert" className="mb-2 flex flex-wrap items-center gap-2 text-body-sm text-danger">
+          {t("pages.issues.staleError", { reason: errorText(list.error) })}
+          <Button variant="outline" size="sm" onClick={() => void list.refetch()}>
+            {t("common.retry")}
+          </Button>
+        </p>
+      )}
+      {list.isPending ? (
+        <Skeleton className="h-24" />
+      ) : list.isError && !list.data ? (
+        <ErrorState message={errorText(list.error)} onRetry={() => void list.refetch()} />
+      ) : (
       <ul className="hairlines-y">
         {list.data?.map(u => (
           <li key={u.id} className="flex items-center gap-3 py-2">
@@ -392,6 +408,7 @@ export function UsersSection() {
           </li>
         ))}
       </ul>
+      )}
 
       <Dialog open={inviting} onOpenChange={setInviting}>
         <DialogContent>

@@ -2,7 +2,7 @@
 // top of the Jira client (api/jira/client.ts), which keeps every detail of
 // Jira's API. Nothing here changes how inkledger talks to Jira.
 import { verifySha256Header } from "../core/webhooks";
-import { toJql } from "./translate";
+import { jqlString, toJql } from "./translate";
 import { z } from "zod";
 import type { StatusCategory, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import type { JiraCredentials } from "@contracts/types";
@@ -37,6 +37,7 @@ import {
   fetchStatuses,
   fetchIssueHistory,
   fetchRecentlyAssignedIssues,
+  fetchServerTime,
   fetchTransitions,
   fetchUpdatedWorklogIds,
   fetchWorklog,
@@ -159,9 +160,6 @@ const optionsSchema = z.strictObject({
 });
 export type JiraOptions = z.infer<typeof optionsSchema>;
 
-/** A JQL string literal: quoted, its quotes and backslashes escaped (a Cloud accountId holds a colon). */
-const jqlString = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
-
 /** Whose issues, in JQL: the person by their id (Cloud accountId, Server/DC username), or none; every one, newest change first. */
 const assigneeJql = (who: Assignee) => `${who.kind === "nobody" ? "assignee is EMPTY" : `assignee = ${jqlString(who.remoteId)}`} ORDER BY updated DESC`;
 
@@ -245,8 +243,8 @@ export function toRemoteIssue(siteUrl: string, i: JiraSearchedIssue): RemoteIssu
   };
 }
 
-/** A person as a watcher list gives them: Server/DC by username (also their handle), Cloud by accountId. */
-function watcherOf(u: JiraUser, server: boolean) {
+/** A person as Jira lists them (watchers, a search): Server/DC by username (also their handle), Cloud by accountId. */
+function personOf(u: JiraUser, server: boolean) {
   const id = (server ? u.name : u.accountId) ?? "";
   return { remoteId: id, name: u.displayName ?? u.name ?? id, avatarUrl: u.avatarUrls?.["48x48"] ?? null, ...(server && u.name ? { handle: u.name } : {}) };
 }
@@ -448,11 +446,13 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
     const page = decodeFeedPageToken<FeedPage>(x.conn, container, V, q.since, q.page);
     const startedAt = page?.at ?? Date.now();
     // Minutes back from now, a minute of margin: Jira's "updated" has minute precision in JQL.
-    const back = (from: number) => `-${Math.ceil((Date.now() - from) / 60_000) + 1}m`;
-    const project = `project = "${container.key.replace(/["\\]/g, "")}"`;
+    const back = (from: number, now = Date.now()) => `-${Math.ceil((now - from) / 60_000) + 1}m`;
+    // The last change read is on Jira's clock, `since` on ours: each counted back from its own now.
+    const jiraNow = page ? ((await fetchServerTime(creds)) ?? Date.now()) : Date.now();
+    const project = `project = ${jqlString(container.key)}`;
     // First read: open ones and those closed lately (the exact cut on the status change, below); then what changed since.
     const pass = since === null ? `${project} AND (statusCategory != done OR updated >= -${FEED_FIRST_READ_CLOSED_DAYS}d)` : `${project} AND updated >= ${back(since)}`;
-    const jql = `${pass}${page ? ` AND updated >= ${back(page.after)}` : ""} ORDER BY updated ASC`;
+    const jql = `${pass}${page ? ` AND updated >= ${back(page.after, jiraNow)}` : ""} ORDER BY updated ASC`;
     const found = (await searchIssues(creds, jql, FEED_LIMIT)).map((i) => toRemoteIssue(x.conn.baseUrl, i));
     // A stale hint (the project renamed its key) never brings another project's issues.
     const items = found.filter((i) => i.container.remoteId === container.remoteId && (since !== null || keptOnFirstRead(i, startedAt)));
@@ -498,8 +498,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
   },
 
   async searchText(x, text, limit) {
-    const escaped = text.replace(/["\\]/g, "\\$&");
-    const found = await searchIssues(await credsOf(x), `text ~ "${escaped}" ORDER BY updated DESC`, limit + 1);
+    const found = await searchIssues(await credsOf(x), `text ~ ${jqlString(text)} ORDER BY updated DESC`, limit + 1);
     return { items: found.slice(0, limit).map((i) => toRemoteIssue(x.conn.baseUrl, i)), complete: found.length <= limit };
   },
 
@@ -513,7 +512,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
       const found = await searchUsers(await credsOf(x), text, limit + 1);
       const server = x.conn.options.deployment === "server";
       const items = found
-        .map((u) => ({ remoteId: (server ? u.name : u.accountId) ?? "", name: u.displayName ?? u.name ?? "", avatarUrl: u.avatarUrls?.["48x48"] ?? null, ...(server && u.name ? { handle: u.name } : {}) }))
+        .map((u) => personOf(u, server))
         .filter((p) => p.remoteId !== "");
       return { items: items.slice(0, limit), complete: found.length <= limit };
     },
@@ -742,7 +741,7 @@ export const jiraProvider: TrackerProvider<"jira", JiraOptions> = {
 
   watchers: {
     async list(x, ref) {
-      return (await fetchWatchers(await credsOf(x), ref.key)).map((u) => watcherOf(u, x.conn.options.deployment === "server")).filter((p) => p.remoteId !== "");
+      return (await fetchWatchers(await credsOf(x), ref.key)).map((u) => personOf(u, x.conn.options.deployment === "server")).filter((p) => p.remoteId !== "");
     },
     // Someone by their id there: Server/DC's username, Cloud's accountId.
     async add(x, ref, who) {

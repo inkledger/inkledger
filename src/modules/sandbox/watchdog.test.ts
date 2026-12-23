@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { budgetOfStep, createLadder, STEPS, TICK_MS, type Step } from "./watchdog";
 
 function setup(o: { judgeLag?: boolean } = {}) {
@@ -15,6 +15,59 @@ function setup(o: { judgeLag?: boolean } = {}) {
   };
   return { ladder, steps, second, at: () => t };
 }
+
+describe("the page's lag, as watched", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  /** A page whose frames come every `gapMs`, one module frame watched on it. */
+  async function page(o: { longTasks: boolean; gapMs: number }) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"] });
+    let asked = 0;
+    vi.stubGlobal("requestAnimationFrame", (fn: (t: number) => void) => (asked++, setTimeout(() => fn(performance.now()), o.gapMs)));
+    vi.stubGlobal("cancelAnimationFrame", (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+    vi.stubGlobal("document", { hidden: false, addEventListener() {}, removeEventListener() {} });
+    vi.stubGlobal(
+      "PerformanceObserver",
+      class {
+        static supportedEntryTypes = o.longTasks ? ["longtask"] : [];
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.resetModules();
+    const { watchFrame } = await import("./watchdog");
+    const iframe = { style: {}, dataset: {} as Record<string, string>, parentElement: null };
+    const watch = watchFrame("m", iframe as unknown as HTMLIFrameElement, "view", () => {});
+    // The frame itself is well: it beats on time, so only the page's own lag is judged.
+    const beats = setInterval(() => watch.beat(0), TICK_MS / 2);
+    const dispose = () => {
+      clearInterval(beats);
+      watch.dispose();
+    };
+    return { asked: () => asked, step: () => iframe.dataset.watch, dispose };
+  }
+
+  it("asks for no animation frame where long tasks are reported", async () => {
+    const p = await page({ longTasks: true, gapMs: 16 });
+    vi.advanceTimersByTime(5 * TICK_MS);
+    expect(p.asked()).toBe(0);
+    p.dispose();
+  });
+
+  it("elsewhere samples one gap a second, and a page that keeps lagging still asks its modules to reduce", async () => {
+    const smooth = await page({ longTasks: false, gapMs: 16 });
+    vi.advanceTimersByTime(7 * TICK_MS);
+    expect(smooth.asked()).toBeLessThanOrEqual(14);
+    expect(smooth.step()).not.toBe("reduce");
+    smooth.dispose();
+    const slow = await page({ longTasks: false, gapMs: 400 });
+    vi.advanceTimersByTime(7 * TICK_MS);
+    expect(slow.step()).toBe("reduce");
+    slow.dispose();
+  });
+});
 
 describe("the watchdog's ladder", () => {
   it("steps a busy module down one step per bad second, to stopped", () => {

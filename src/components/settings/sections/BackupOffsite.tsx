@@ -36,6 +36,10 @@ const kinds = (): { value: Kind; label: string }[] => [
   { value: "restic", label: t("settings.backup.offsite.restic") },
 ];
 
+/** The settings typed as numbers, with their bounds. */
+type NumberKey = "objectLockDays" | "keepDaily" | "keepWeekly" | "keepMonthly";
+const BOUNDS: Record<NumberKey, readonly [number, number]> = { objectLockDays: [0, 3650], keepDaily: [1, 365], keepWeekly: [0, 520], keepMonthly: [0, 240] };
+
 /** A whole number within bounds, else the fallback (what the field showed before). */
 const whole = (raw: string, min: number, max: number, fallback: number) => {
   const n = Number(raw);
@@ -53,12 +57,34 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
   const saved = info.offsite;
   const [draft, setDraft] = useState<Offsite>(saved);
   const [secret, setSecret] = useState("");
+  // The numbers as typed, counted at once: Save is ready while the field still has the focus (a press
+  // that takes the focus from it saves at the first click).
+  const [typed, setTyped] = useState<Partial<Record<NumberKey, string>>>({});
   const set = <K extends keyof Offsite>(k: K, v: Offsite[K]) => setDraft(d => ({ ...d, [k]: v }));
-  const dirty = secret !== "" || (Object.keys(saved) as (keyof Offsite)[]).some(k => saved[k] !== draft[k]);
+  const numberOf = (k: NumberKey) => {
+    const raw = typed[k];
+    return raw === undefined ? draft[k] : whole(raw, BOUNDS[k][0], BOUNDS[k][1], draft[k]);
+  };
+  const current: Offsite = { ...draft, objectLockDays: numberOf("objectLockDays"), keepDaily: numberOf("keepDaily"), keepWeekly: numberOf("keepWeekly"), keepMonthly: numberOf("keepMonthly") };
+  const numberField = (k: NumberKey) => ({
+    value: typed[k] ?? String(draft[k]),
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setTyped(x => ({ ...x, [k]: e.target.value })),
+    // Leaving the field shows the number it counts as (a value out of bounds goes back).
+    onBlur: () => {
+      set(k, numberOf(k));
+      setTyped(x => {
+        const next = { ...x };
+        delete next[k];
+        return next;
+      });
+    },
+  });
+  const dirty = secret !== "" || (Object.keys(saved) as (keyof Offsite)[]).some(k => saved[k] !== current[k]);
 
   const save = trpc.backup.offsiteUpdate.useMutation({
     onSuccess: next => {
       setDraft(next);
+      setTyped({});
       setSecret("");
       void refresh();
       toast.success(t("settings.backup.offsite.saved"));
@@ -119,6 +145,8 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
         description={t("settings.backup.offsite.description")}
         keywords={t("settings.backup.offsite.keywords")}
       >
+        {/* Where everyone's data goes is the server manager's to choose: to others, how it is set. */}
+        <fieldset disabled={!info.canSetOffsite} className="contents">
         <SettingsRow label={t("settings.backup.offsite.kind")}>
           <SegmentedControl label={t("settings.backup.offsite.kind")} value={draft.kind} onChange={v => set("kind", v)} options={kinds()} />
         </SettingsRow>
@@ -144,16 +172,14 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
             </SettingsRow>
             <SettingsRow label={t("settings.backup.offsite.lockDays")} hint={t("settings.backup.offsite.lockHint")}>
               <Input
-                key={`lock:${draft.objectLockDays}`}
                 className="w-24"
                 type="number"
                 min={0}
                 max={3650}
                 aria-label={t("settings.backup.offsite.lockDays")}
-                defaultValue={draft.objectLockDays}
-                onBlur={e => set("objectLockDays", whole(e.target.value, 0, 3650, draft.objectLockDays))}
+                {...numberField("objectLockDays")}
               />
-              {draft.objectLockDays > 0 && (
+              {current.objectLockDays > 0 && (
                 <Select value={draft.objectLockMode} onValueChange={v => set("objectLockMode", v as LockMode)}>
                   <SelectTrigger className="w-36" aria-label={t("settings.backup.offsite.lockMode")}>
                     <SelectValue />
@@ -178,26 +204,22 @@ export default function BackupOffsite({ info, canRestore }: { info: Info; canRes
             ).map(([k, min, max, label, short]) => (
               <label key={k} className="flex items-center gap-1.5 text-body-sm text-muted-foreground">
                 {short}
-                <Input
-                  key={`${k}:${draft[k]}`}
-                  className="w-20"
-                  type="number"
-                  min={min}
-                  max={max}
-                  aria-label={label}
-                  defaultValue={draft[k]}
-                  onBlur={e => set(k, whole(e.target.value, min, max, draft[k]))}
-                />
+                <Input className="w-20" type="number" min={min} max={max} aria-label={label} {...numberField(k)} />
               </label>
             ))}
           </SettingsRow>
         )}
+        </fieldset>
         {environment && <p className="mt-3 text-caption text-muted-foreground [overflow-wrap:anywhere]">{environment}</p>}
-        <div className="mt-3 flex flex-wrap justify-end gap-2">
-          <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate({ ...draft, ...(secret ? { secret } : {}) })}>
-            {t("settings.backup.offsite.save")}
-          </Button>
-        </div>
+        {info.canSetOffsite ? (
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <Button size="sm" disabled={!dirty || save.isPending} onClick={() => save.mutate({ ...current, ...(secret ? { secret } : {}) })}>
+              {t("settings.backup.offsite.save")}
+            </Button>
+          </div>
+        ) : (
+          <p className="mt-3 text-caption text-muted-foreground">{t("settings.backup.offsite.notYours")}</p>
+        )}
       </SettingsGroup>
 
       {saved.kind !== "none" && (

@@ -14,8 +14,8 @@ export function cutText(s: string, max: number): string {
 
 export const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** A service's tags for the inline marks; no `code`: a code span is written as its text. */
-type InlineTags = { strong: string; em: string; strike: string; code?: string };
+/** A service's tags for the inline marks; no `code`: a code span is written as its text; no `strike`: its marks stay as written. */
+type InlineTags = { strong: string; em: string; strike?: string; code?: string };
 
 const link = (label: string, url: string) => `<a href="${url.replace(/"/g, "&quot;")}">${label || url}</a>`;
 const LINK = /\[([^\]]*)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g;
@@ -51,7 +51,7 @@ export function inlineHtml(text: string, tags: InlineTags, note?: (f: "code" | "
         : html.replace(LINK_OR_IMAGE, (_m, label: string, url: string) => keptLink(label, url));
       return linked
         .replace(/\*\*([^*\n]+)\*\*|__([^_\n]+)__/g, (_m, a: string | undefined, b: string | undefined) => `<${tags.strong}>${a ?? b}</${tags.strong}>`)
-        .replace(/~~([^~\n]+)~~/g, `<${tags.strike}>$1</${tags.strike}>`)
+        .replace(/~~([^~\n]+)~~/g, tags.strike ? `<${tags.strike}>$1</${tags.strike}>` : "$&")
         .replace(/(^|[^*\w])\*([^*\s][^*\n]*)\*(?!\w)|(^|[^_\w])_([^_\s][^_\n]*)_(?!\w)/g, (_m, p1: string | undefined, a: string | undefined, p2: string | undefined, b: string | undefined) => `${p1 ?? p2 ?? ""}<${tags.em}>${a ?? b}</${tags.em}>`)
         .replace(/\uE000(\d+)\uE001/g, (_m, i: string) => kept[Number(i)]);
     })
@@ -83,6 +83,45 @@ export function withoutBlockMarks(line: string, approximate: (f: MarkdownFeature
   if (/^\|.*\|\s*$/.test(text)) approximate("table");
   if (/!\[[^\]]*\]\([^)]+\)/.test(text)) approximate("image");
   return text;
+}
+
+/**
+ * Markdown line by line as the HTML blocks of a service with inline marks and lists only: each line through `inline`
+ * and `block` (its wrapper), without the block marks the service can't keep; fenced lines as plain text, lists as
+ * <ul>/<ol>. What is lost is said to `approximate`. `skipBlank`: a blank line outside a fence is no block.
+ */
+export function linesToHtml(md: string, o: { inline: (text: string) => string; block: (html: string) => string; approximate: (f: MarkdownFeature) => void; skipBlank?: boolean }): string[] {
+  const out: string[] = [];
+  let list: HtmlList | null = null;
+  let fenced = false;
+  const flush = () => {
+    if (list) out.push(listHtml(list));
+    list = null;
+  };
+  for (const line of md.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      o.approximate("codeBlock");
+      continue;
+    }
+    if (fenced) {
+      flush();
+      out.push(o.block(escapeHtml(line)));
+      continue;
+    }
+    const item = listItemOf(line);
+    if (item) {
+      if (list && list.tag !== item.tag) flush();
+      list ??= { tag: item.tag, items: [] };
+      list.items.push(o.inline(item.text));
+      continue;
+    }
+    flush();
+    if (o.skipBlank && line.trim() === "") continue;
+    out.push(o.block(o.inline(withoutBlockMarks(line, o.approximate))));
+  }
+  flush();
+  return out;
 }
 
 /** What a writer approximated, each feature once in the order met; `sentAs` ("Asana as plain text") explains it in the server's log. */

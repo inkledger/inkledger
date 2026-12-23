@@ -1,6 +1,7 @@
 // Time on its way to a service: amounts in its units, changes held to what
 // it accepts (whole seconds, UTC to the second, plain days).
 import { DAY_MS } from "@contracts/time";
+import { localDate, type LocalDate } from "@contracts/values";
 import { ProviderError } from "./errors";
 
 /** Seconds as whole minutes, for services that keep minutes: the nearest, at least one (a short entry is not lost). */
@@ -11,6 +12,16 @@ export const isoSecondsUtc = (ms: number): string => new Date(ms).toISOString().
 
 /** The day an instant falls on in UTC ("2026-10-14"). */
 export const utcDayOf = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+
+/** A plain day a service gave ("2026-10-14"), or null when it is none: missing, with a time, or no day of the calendar. */
+export function localDateOrNull(text: unknown): LocalDate | null {
+  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  try {
+    return localDate(text);
+  } catch {
+    return null;
+  }
+}
 
 /** The day `n` days after a plain day (before it, when negative). */
 export const addLocalDays = (day: string, n: number): string => utcDayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS);

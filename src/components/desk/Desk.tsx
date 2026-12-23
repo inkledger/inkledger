@@ -11,6 +11,7 @@ import { snapTargetAt, type SnapStore } from "@/lib/desk/useSnapDrag";
 import { slotNames } from "@/lib/desk/targetName";
 import { ISSUE_DRAG_TYPE, readIssueDragData } from "@/lib/issues";
 import type { DeskChange } from "@/lib/desk/useDesk";
+import { leftElement } from "@/lib/dom";
 
 /** Sets the sizes of one axis of an arrangement (the one drawn, which may not be the chosen one). */
 const withTracks = (desk: DeskLayout, preset: PresetId, axis: keyof Tracks, shares: number[]): DeskLayout => ({
@@ -107,7 +108,7 @@ export function Desk({
         snap.set({ id: "", key: "", index: -1, target, mode: "pointer", places: desk.panes.length + 1 });
       }}
       onDragLeave={e => {
-        if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) && snap.get()?.index === -1) snap.set(null);
+        if (leftElement(e) && snap.get()?.index === -1) snap.set(null);
       }}
       onDrop={e => {
         const target = snap.get()?.index === -1 ? snap.get()?.target : null;

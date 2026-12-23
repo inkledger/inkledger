@@ -1,11 +1,11 @@
 import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
-import { eq, gt, and, isNull } from "drizzle-orm";
+import { eq, gt, and, isNull, sql } from "drizzle-orm";
 import { getDb } from "./queries/connection";
-import { sessions, users, type User } from "@db/schema";
+import { identityProviders, sessions, users, type User } from "@db/schema";
 import { hashSessionId } from "./lib/security";
 import { readSessionCookie, sessionCookie } from "./lib/session";
 import { env } from "./lib/env";
-import { holds, withAccess, type Account } from "./queries/accounts";
+import { breakGlassOwner, holds, withAccess, type Account } from "./queries/accounts";
 import type { Permission } from "@contracts/accounts";
 import { isAgentDevice } from "@contracts/timerLock";
 
@@ -41,6 +41,9 @@ export function parseCookies(header: string | null): Record<string, string> {
   return out;
 }
 
+/** Single sign-on enforced (api/sso/store.ts ssoEnforced), read with the session in the same query. */
+const ENFORCED = sql<boolean>`EXISTS (SELECT 1 FROM ${identityProviders} p WHERE p.enforced = 1 AND p.disabled_at IS NULL)`;
+
 /** Session user for a raw request (cookie → hashed session id). */
 export async function userFromRequest(
   req: Request,
@@ -50,12 +53,16 @@ export async function userFromRequest(
   const sessionId = cookie ? hashSessionId(cookie) : null;
   if (!sessionId) return { user: null, sessionId: null };
   const rows = await getDb()
-    .select({ user: users, expiresAt: sessions.expiresAt })
+    .select({ user: users, expiresAt: sessions.expiresAt, enforced: ENFORCED })
     .from(sessions)
     .innerJoin(users, eq(sessions.userId, users.id))
     .where(and(eq(sessions.id, sessionId), gt(sessions.expiresAt, new Date()), isNull(users.disabledAt)))
     .limit(1);
-  return { user: rows[0]?.user ?? null, sessionId, expiresAt: rows[0]?.expiresAt, cookie };
+  const row = rows[0];
+  // While single sign-on is enforced a session goes through the provider: one a local account
+  // opened before (and kept renewing) counts no more, unless it is a break-glass owner's.
+  if (!row || (row.enforced && row.user.authSource === "local" && !breakGlassOwner(row.user))) return { user: null, sessionId };
+  return { user: row.user, sessionId, expiresAt: row.expiresAt, cookie };
 }
 
 /**

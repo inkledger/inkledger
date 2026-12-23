@@ -8,15 +8,16 @@
 import { z } from "zod";
 import type { StatusCategory, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
 import { DAY_MS } from "@contracts/time";
-import { instant, instantFrom, localDate, type LocalDate } from "@contracts/values";
+import { instant, instantFrom } from "@contracts/values";
 import { tokenCreds } from "../core/context";
 import { categoryByName } from "../core/categories";
 import { optionsParser } from "../core/options";
-import { utcDayOf } from "../core/time";
+import { localDateOrNull, utcDayOf } from "../core/time";
 import { markdownWarnings } from "../core/richtext/toHtml";
 import { pathUnderSite } from "../core/http";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
 import { IncompatibleResultError } from "../core/results";
 import type {
   CallContext,
@@ -165,14 +166,8 @@ function idOf(ref: { remoteId?: string; key?: string }): number | null {
 
 // ---------- Values ----------
 
-const day = (text: string | null | undefined): LocalDate | null => {
-  if (!text || !/^\d{4}-\d{2}-\d{2}/.test(text)) return null;
-  try {
-    return localDate(text.slice(0, 10));
-  } catch {
-    return null;
-  }
-};
+/** The day of a plain date or of a date-time as Redmine writes it. */
+const day = (text: string | null | undefined) => localDateOrNull(text?.slice(0, 10));
 
 const secondsOf = (hours: number | null | undefined) => (typeof hours === "number" && Number.isFinite(hours) ? Math.round(hours * 3600) : null);
 
@@ -332,13 +327,17 @@ async function search(x: X, text: string, limit: number) {
 
 // ---------- Time entries ----------
 
-export function toRemoteWorklog(e: RmTimeEntry, me: string): RemoteWorklog {
+/** An entry as the layer has it; null when its day or its hours can't be read (never a made-up day or zero time). */
+export function toRemoteWorklog(e: RmTimeEntry, me: string): RemoteWorklog | null {
+  const date = day(e.spent_on);
+  const seconds = secondsOf(e.hours);
+  if (date === null || seconds === null) return null;
   const mine = String(e.user.id) === me;
   return {
     remoteId: String(e.id),
     // Time logged on the project itself has no issue.
     issue: e.issue ? { remoteId: String(e.issue.id), key: keyOfId(e.issue.id) } : null,
-    span: { kind: "date", date: day(e.spent_on) ?? localDate("1970-01-01"), seconds: secondsOf(e.hours) ?? 0 },
+    span: { kind: "date", date, seconds },
     comment: e.comments ?? "",
     authorRemoteId: String(e.user.id),
     authorName: e.user.name ?? null,
@@ -348,6 +347,13 @@ export function toRemoteWorklog(e: RmTimeEntry, me: string): RemoteWorklog {
     // Someone else's entries: Redmine's permissions decide; inkledger only offers the user's own.
     editable: { update: mine, delete: mine },
   };
+}
+
+/** The entry a write answered with. */
+function written(e: RmTimeEntry, me: string): RemoteWorklog {
+  const w = toRemoteWorklog(e, me);
+  if (!w) throw new IncompatibleResultError(`Redmine: time entry ${e.id} has no readable day or hours`);
+  return w;
 }
 
 function entryBody(w: WorklogInput, creating: { issueId: number } | null) {
@@ -582,9 +588,9 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       const c = await tokenCreds(x);
       const id = idOf(ref);
       if (id === null) return [];
-      const rows = (await rdPages<RmTimeEntry>(c, `/time_entries.json?issue_id=${id}`, "time_entries")) ?? [];
+      const rows = (await rdPages<RmTimeEntry>(c, `/time_entries.json?issue_id=${id}`, "time_entries", { overflow: listTooLong("Redmine: time entries") })) ?? [];
       // The issue filter also returns the entries of its subtasks: only this issue's own.
-      return rows.filter((e) => e.issue?.id === id).map((e) => toRemoteWorklog(e, x.conn.remoteAccountId));
+      return rows.filter((e) => e.issue?.id === id).flatMap((e) => toRemoteWorklog(e, x.conn.remoteAccountId) ?? []);
     },
     async get(x, ref, id) {
       const e = await readEntry(await tokenCreds(x), id);
@@ -611,7 +617,7 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       const total = typeof r?.data.total_count === "number" ? r.data.total_count : start + rows.length;
       const seen = new Set(pageAt.tail ?? []);
       // Time logged on a project (no issue) has nowhere to go here.
-      const items = rows.filter((e) => e.issue && !seen.has(e.id)).map((e) => toRemoteWorklog(e, x.conn.remoteAccountId));
+      const items = rows.filter((e) => e.issue && !seen.has(e.id)).flatMap((e) => toRemoteWorklog(e, x.conn.remoteAccountId) ?? []);
       const offset = start + rows.length;
       if (rows.length === 0 || offset >= total) return { last: true, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "worklogs", V, { at: pageAt.at } satisfies Since) };
       if (offset <= pageAt.offset) throw new IncompatibleResultError("Redmine cut pages below the overlap: no progress");
@@ -624,10 +630,10 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       const made = (await rdOk<{ time_entry: RmTimeEntry }>(c, "/time_entries.json", { method: "POST", body: JSON.stringify(entryBody(w, { issueId: id })) })).time_entry;
       // A user_id the account may not log for is ignored without a word: the time is the caller's. Taken back, never left as a wrong entry.
       if (w.onBehalfOfRemoteId && String(made.user.id) !== w.onBehalfOfRemoteId) {
-        await rd(c, entryPath(String(made.id)), { method: "DELETE", missingIsNull: true }).catch(() => undefined);
-        throw new ProviderError("forbidden", "Redmine: not allowed to log time for other users (the entry was not kept)");
+        const left = await rd(c, entryPath(String(made.id)), { method: "DELETE", missingIsNull: true }).then(() => false, () => true);
+        throw new ProviderError("forbidden", `Redmine: not allowed to log time for other users (${left ? `time entry ${made.id} was made as yours and could not be taken back: delete it on Redmine` : "the entry was not kept"})`);
       }
-      return toRemoteWorklog(made, x.conn.remoteAccountId);
+      return written(made, x.conn.remoteAccountId);
     },
     async update(x, _ref, id, w) {
       const c = await tokenCreds(x);
@@ -635,7 +641,9 @@ export const redmineProvider: TrackerProvider<"redmine", RedmineOptions> = {
       await rd(c, entryPath(id), { method: "PUT", body: JSON.stringify(entryBody(w, null)) });
       const e = await readEntry(c, id);
       if (!e) throw new ProviderError("notFound", `Redmine: no time entry ${id}`);
-      return toRemoteWorklog(e, x.conn.remoteAccountId);
+      // As on a create: a user_id the account may not log for is ignored without a word.
+      if (w.onBehalfOfRemoteId && String(e.user.id) !== w.onBehalfOfRemoteId) throw new ProviderError("forbidden", "Redmine: not allowed to log time for other users (the entry kept its author)");
+      return written(e, x.conn.remoteAccountId);
     },
     async delete(x, _ref, id) {
       // Already gone is what was asked for.

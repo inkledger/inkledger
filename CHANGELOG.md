@@ -8,10 +8,35 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 - Issues: "Open as a board" in Linked issues shows an issue's child issues, sub-tasks and linked issues as a
   board to look at: a column per status, and on each card who has it, when it last changed and how it is
   linked. On Jira, the only tracker whose links are read.
+- Timers: forgot to pause for a break? The running timer's strip on the dashboard now opens a panel with its
+  issue, its controls and its holes: cut a break out from a time to a time, change it or put it back. The strip
+  and the time counted leave it out at once, and logging the timer makes one entry per piece, with the same
+  comment. A stopped timer's holes can be cut and changed in its Log time dialog too.
+- Coding agents: an agent can ask to correct time you already logged (its start, end, duration or comment) or
+  to delete it. A card shows the entry as it is now and what it becomes, and nothing changes until you approve;
+  a deleted entry stays in the trash for 30 days. Agents already allowed to track your time can ask this without
+  linking again. Needs the updated server, app and plugin.
+- Self-hosting: `node scripts/prod-init.mjs --name <host name>` prepares a new cluster server: it makes the
+  env files with new secrets, never over existing ones, checks the host and prints the commands of the first
+  start. It starts nothing.
 
 ### Changed
 - Issue page: what is read live from the tracker (description, comments, attachments, linked issues, others'
   time) shows piece by piece, as each answer arrives. Before, the page waited for the slowest one.
+- Coding agents: when an agent asks to start a timer while another one runs, Switch now starts from the time on the
+  card (when the work began, editable) and ends the running timers there, instead of starting now and counting
+  that time on the old issue. A time that can't be used is explained on the card. Parallel still starts now.
+- macOS: the app now comes as two downloads, one for Apple silicon Macs and one for Intel Macs, instead of
+  one app for both. Each Mac updates itself to its own build; where the app offers the installer and can't
+  tell which Mac it runs on, it shows both, with how to check yours.
+
+### Fixed
+- Timers: a stopped timer that ran beside another one can be logged for part of its time again. Its
+  Log time dialog now has the Duration and End time choice and an editable start. The interval you set
+  is logged exactly as given and is all that timer's: the other timers keep only their time outside it
+  (or where that timer wasn't running).
+  The rest of the timer is dropped or kept to log later, as for a timer alone. Switching between
+  Duration and End time alone keeps the time shared out; changing a percentage goes back to sharing it.
 
 ## 0.3.4 — 2026-12-21
 

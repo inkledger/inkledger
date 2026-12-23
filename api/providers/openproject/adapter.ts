@@ -9,14 +9,16 @@
 // SPIKES.md, section OpenProject.
 import { z } from "zod";
 import type { StatusCategory, TrackerCapabilities, TrackerTraits } from "@contracts/providers";
-import { instant, instantFrom, localDate, type Instant, type LocalDate } from "@contracts/values";
+import { instant, instantFrom, type Instant } from "@contracts/values";
 import { tokenCreds } from "../core/context";
 import { categoryByName } from "../core/categories";
 import { optionsParser } from "../core/options";
 import { pathUnderSite } from "../core/http";
-import { isoDuration } from "../core/time";
+import { isoDuration, localDateOrNull } from "../core/time";
 import { decodeCheckpoint, decodePageToken, encodeCheckpoint, encodePageToken } from "../core/checkpoint";
 import { ProviderError } from "../core/errors";
+import { listTooLong } from "../core/paging";
+import { IncompatibleResultError } from "../core/results";
 import type {
   CallContext,
   CatalogItem,
@@ -136,7 +138,7 @@ type X = CallContext<"openproject", OpenProjectOptions>;
 const V = 1;
 type Since = { at: number };
 /** Where a pass is: the page (counted from 1) of the next read, and when the pass began. */
-type PassAt = { page: number; at: number; total?: number; last?: number };
+type PassAt = { page: number; at: number; last?: number };
 
 /** Overlap read again at each pass: the server's clock is not ours, and `updatedAt` may land late. */
 const OVERLAP_MS = 5 * 60_000;
@@ -163,16 +165,6 @@ function wpId(ref: { remoteId: string; key: string }): string {
 // ---------- Values ----------
 
 const at = (text: unknown): Instant | null => (typeof text === "string" ? instantFrom(text) : null);
-
-/** A plain date (no time, no zone): the day it says, in any user's zone. */
-const dayOf = (text: unknown): LocalDate | null => {
-  if (typeof text !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-  try {
-    return localDate(text);
-  } catch {
-    return null;
-  }
-};
 
 const DURATION = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/;
 /** ISO 8601 duration ("PT1H30M") in whole seconds, null when it isn't one. A day is 24 hours. */
@@ -256,7 +248,7 @@ export function toRemoteIssue(web: string, wp: OpWorkPackage): RemoteIssue {
     labels: [],
     assignees: assignee ? [assignee] : [],
     reporter: personOf(web, l.author, e.author),
-    due: dayOf(wp.dueDate),
+    due: localDateOrNull(wp.dueDate),
     estimateSeconds: estimate,
     spentSeconds: spent,
     createdAt: at(wp.createdAt),
@@ -292,14 +284,18 @@ async function workPackage(creds: OpenProjectCreds, ref: { remoteId: string; key
 
 const versionOf = (e: OpTimeEntry): string | null => (e.lockVersion !== undefined ? String(e.lockVersion) : (e.updatedAt ?? null));
 
-export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key: string }): RemoteWorklog {
+/** An entry as the layer has it; null for a timer still running, or when its day or hours can't be read (never a made-up day or zero time). */
+export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key: string }): RemoteWorklog | null {
+  const date = localDateOrNull(e.spentOn);
+  const seconds = secondsOf(e.hours);
+  if (e.ongoing || date === null || seconds === null) return null;
   const l = e._links;
   const wp = idOfHref(l.workPackage?.href);
   const activity = idOfHref(l.activity?.href);
   return {
     remoteId: String(e.id),
     issue: wp ? { remoteId: wp, key: keyOf(wp) } : issue ? { remoteId: issue.remoteId, key: issue.key } : null,
-    span: { kind: "date", date: dayOf(e.spentOn) ?? localDate("1970-01-01"), seconds: secondsOf(e.hours) ?? 0 },
+    span: { kind: "date", date, seconds },
     comment: e.comment?.raw ?? "",
     authorRemoteId: idOfHref(l.user?.href) ?? "",
     createdAt: at(e.createdAt),
@@ -309,6 +305,13 @@ export function toRemoteWorklog(e: OpTimeEntry, issue?: { remoteId: string; key:
     // The links are what the server lets this user do to this entry now (their own, or anyone's with the right).
     editable: { update: !!(l.update?.href || l.updateImmediately?.href), delete: !!l.delete?.href },
   };
+}
+
+/** The entry a write answered with. */
+function written(e: OpTimeEntry, issue: { remoteId: string; key: string }): RemoteWorklog {
+  const w = toRemoteWorklog(e, issue);
+  if (!w) throw new IncompatibleResultError(`OpenProject: time entry ${e.id} has no readable day or hours`);
+  return w;
 }
 
 function entryBody(w: WorklogInput, extra: { workPackage?: string; lockVersion?: number } = {}) {
@@ -328,14 +331,25 @@ function entryBody(w: WorklogInput, extra: { workPackage?: string; lockVersion?:
 
 /**
  * A page of a pass in id order, past the last id read. Rows that left the
- * list since the last page shift the later ones back: when the total went
- * down, the previous page is read again so the row at its edge isn't skipped.
+ * list since the last page shift the later ones back (the total says nothing:
+ * others may have come). The row now before this page tells: past the last id
+ * read, the pages before are read again, back to it.
  */
 async function pageAfter<T extends { id: number }>(creds: OpenProjectCreds, path: string, here: PassAt) {
   const p = (await pageOf<T>(creds, path, here.page, PER_PAGE))!;
-  const before = here.total !== undefined && p.total < here.total && here.page > 1 ? ((await pageOf<T>(creds, path, here.page - 1, PER_PAGE))?.elements ?? []) : [];
-  const elements = [...before, ...p.elements].filter((e) => here.last === undefined || e.id > here.last);
-  const next: PassAt = { page: here.page + 1, at: here.at, total: p.total, last: Math.max(here.last ?? 0, ...p.elements.map((e) => e.id)) };
+  const last = here.last;
+  const before: T[] = [];
+  if (last !== undefined && here.page > 1) {
+    const edge = (await pageOf<T>(creds, path, (here.page - 1) * p.pageSize, 1))?.elements[0];
+    // No row there: the list ends before this page.
+    for (let page = here.page - 1, first = edge ? edge.id : Infinity; page > 0 && first > last; page--) {
+      const rows = (await pageOf<T>(creds, path, page, PER_PAGE))?.elements ?? [];
+      before.unshift(...rows);
+      first = rows[0]?.id ?? Infinity;
+    }
+  }
+  const elements = [...before, ...p.elements].filter((e) => last === undefined || e.id > last);
+  const next: PassAt = { page: here.page + 1, at: here.at, last: Math.max(here.last ?? 0, ...p.elements.map((e) => e.id)) };
   return { p, elements, next };
 }
 
@@ -348,7 +362,7 @@ async function entriesPass(x: X, q: PageQuery) {
   if (since !== null) filters.push({ updatedAt: { operator: "<>d", values: [new Date(since).toISOString(), ""] } });
   const { p, elements, next } = await pageAfter<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`, here);
   // Entries on no work package are project time: not about an issue.
-  const items = elements.filter((e) => e._links.workPackage?.href).map((e) => toRemoteWorklog(e));
+  const items = elements.filter((e) => e._links.workPackage?.href).flatMap((e) => toRemoteWorklog(e) ?? []);
   return lastPage(p, here.page)
     ? { last: true as const, items, gone: [], checkpoint: encodeCheckpoint(x.conn, "worklogs", V, { at: here.at - OVERLAP_MS } satisfies Since) }
     : { last: false as const, items, gone: [], next: encodePageToken(x.conn, "worklogs", V, q.since, next satisfies PassAt) };
@@ -523,8 +537,8 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
     async list(x, ref) {
       const creds = await tokenCreds(x);
       const filters: Filter[] = [{ workPackage: { operator: "=", values: [wpId(ref)] } }];
-      const list = (await allPages<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`)) ?? [];
-      return list.map((e) => toRemoteWorklog(e, ref));
+      const list = (await allPages<OpTimeEntry>(creds, `/time_entries?${filtersQuery(filters)}&${sortQuery([["id", "asc"]])}`, { overflow: listTooLong("OpenProject: time entries") })) ?? [];
+      return list.flatMap((e) => toRemoteWorklog(e, ref) ?? []);
     },
     async get(x, ref, id) {
       const e = await op<OpTimeEntry>(await tokenCreds(x), `/time_entries/${enc(id)}`, { missingIsNull: true });
@@ -533,7 +547,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
     changed: (x, q) => entriesPass(x, q),
     async create(x, ref, w) {
       const made = await opOk<OpTimeEntry>(await tokenCreds(x), "/time_entries", { method: "POST", body: JSON.stringify(entryBody(w, { workPackage: wpId(ref) })) });
-      return toRemoteWorklog(made, ref);
+      return written(made, ref);
     },
     async update(x, ref, id, w, m) {
       const creds = await tokenCreds(x);
@@ -545,7 +559,7 @@ export const openprojectProvider: TrackerProvider<"openproject", OpenProjectOpti
         method: "PATCH",
         body: JSON.stringify(entryBody({ ...w, onBehalfOfRemoteId: undefined }, entry.lockVersion !== undefined ? { lockVersion: entry.lockVersion } : {})),
       });
-      return toRemoteWorklog(made, ref);
+      return written(made, ref);
     },
     async delete(x, _ref, id, m) {
       const creds = await tokenCreds(x);

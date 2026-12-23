@@ -16,7 +16,7 @@ import { checkMail } from "../mail/goneCheck";
 import { findByMessageId, mailAccount, pollMailLogin, searchMailbox, signOutMail, startMailLogin } from "../mail/microsoft";
 import { todosRouter } from "./todos";
 import { pinboardRouter } from "./pinboard";
-import { issueKeyInput } from "../lib/inputs";
+import { dayKeyInput, issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { MAIL_SOURCES, parseOutlookUrl } from "@contracts/mail";
 import { safeExternalUrl } from "@contracts/links";
@@ -112,7 +112,7 @@ const targetWhere = (userId: number, mailId: number, to: { connectionId: number 
     to.noteId !== null ? eq(mailLinks.noteId, to.noteId) : and(eq(mailLinks.connectionId, to.connectionId ?? -1), eq(mailLinks.issueKey, to.issueKey ?? "")),
   );
 
-const dayInput = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const dayInput = dayKeyInput();
 
 /** Where "pin a mail" puts it: an issue, a note, a new TODO about it, a pinboard. */
 const anywhere = z.union([

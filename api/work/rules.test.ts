@@ -128,6 +128,15 @@ describe("saving a plan", () => {
     expect(await row(mine.row.id)).toEqual(before);
   });
 
+  it("is one plan when the same text is saved twice at the same moment", async () => {
+    const me = await person("Twice");
+    const a = anchor("APP-7");
+    const saved = await Promise.all([savePlan(me.id, a, { text: "same plan" }, at(1)), savePlan(me.id, a, { text: "same plan" }, at(1))]);
+    expect(saved.map((s) => s.outcome).sort()).toEqual(["created", "unchanged"]);
+    expect(saved[0].row.id).toBe(saved[1].row.id);
+    expect(await q("SELECT number FROM issue_work WHERE author_id = ?", me.id)).toEqual([{ number: 1 }]);
+  });
+
   it("takes the next number when another save took the one it read (retried in a new transaction)", async () => {
     const me = await person("Race");
     const a = anchor("APP-5");
@@ -251,6 +260,17 @@ describe("classifying, editing, moving, removing", () => {
     const r = await saveResolution(me.id, anchor("APP-21"), { commits: [] }, at(2));
     const far = await savePlan(me.id, anchor("APP-22"), { text: "far" }, at(3));
     for (const revisionOf of [p.row.id, r.row.id, far.row.id]) await expect(classify(me.id, p.row.id, { revisionOf }, at(4))).rejects.toMatchObject({ code: "BAD_REQUEST" });
+  });
+
+  it("refuses a revision that would close a circle, however long, and leaves the plans as they were", async () => {
+    const me = await person("Circle");
+    const a = anchor("APP-23");
+    const [first, second, third] = [await savePlan(me.id, a, { text: "1" }, at(1)), await savePlan(me.id, a, { text: "2" }, at(2)), await savePlan(me.id, a, { text: "3" }, at(3))].map((s) => s.row.id);
+    await classify(me.id, first, { revisionOf: second }, at(4));
+    await classify(me.id, second, { revisionOf: third }, at(5));
+    await expect(classify(me.id, third, { revisionOf: first }, at(6))).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(await row(first)).toMatchObject({ status: "approved", superseded_by: null });
+    expect(await row(third)).toMatchObject({ status: "superseded", revision_of: null });
   });
 
   it("validates tags on an edit and keeps the plan text", async () => {

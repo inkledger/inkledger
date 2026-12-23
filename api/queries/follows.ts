@@ -1,13 +1,19 @@
 // A followed project's issues, as its container feed says them (api/providers/types.ts, containerFeed),
 // kept apart from the issues catalogue (project_issues). The one place feed issues are written: the
 // follow pass calls it; the router only reads and marks.
-import { and, count, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import { connections, followedProjects, projectIssues } from "@db/schema";
 import { FOLLOW_COMPLETED_KEEP_DAYS, FOLLOW_HANDLE_AFTER_DAYS, FOLLOW_LIMITS } from "@contracts/follow";
 import type { RemoteIssue } from "../providers/types";
 import { getDb } from "./connection";
+import { CLOSED } from "./issueQuery";
 
-const CLOSED = ["done", "cancelled"];
+
+/** Feed rows per statement: far under Postgres' parameter cap (19 columns a row). */
+const FEED_CHUNK = 500;
+/** What a feed read refreshes on an issue already stored: never its noticed, handled or hidden marks. */
+const UPDATED = ["key", "title", "url", "statusId", "statusName", "category", "issueType", "priority", "assigneeName", "reporterName", "remoteCreatedAt", "remoteUpdatedAt", "statusChangedAt", "syncedAt"] as const;
+const REFRESHED = Object.fromEntries(UPDATED.map((c) => [c, sql.raw(`excluded."${projectIssues[c].name}"`)])) as Record<(typeof UPDATED)[number], SQL>;
 
 /**
  * Stores what a feed read for one followed project. An issue never seen is new when it was created since
@@ -25,10 +31,12 @@ export async function storeFeedIssues(followId: number, items: readonly RemoteIs
   // One row per issue (a pass may list one twice): the last word counts.
   const byId = new Map(items.map((i) => [i.remoteId, i]));
   let fresh = 0;
-  for (const i of byId.values()) {
+  const rows = [...byId.values()].map((i) => {
     const isNew = o.newSince !== null && !known.has(i.remoteId) && !o.notNew?.has(i.remoteId) && (i.createdAt != null ? i.createdAt >= o.newSince : o.undatedNew !== false);
     if (isNew) fresh++;
-    const fields = {
+    return {
+      followId,
+      remoteId: i.remoteId,
       key: i.key,
       title: i.title,
       url: i.url,
@@ -43,14 +51,18 @@ export async function storeFeedIssues(followId: number, items: readonly RemoteIs
       remoteUpdatedAt: i.updatedAt ?? null,
       statusChangedAt: i.statusChangedAt ?? null,
       syncedAt: now,
+      noticedAt: isNew ? now : null,
     };
+  });
+  // One statement per chunk, not one per issue; a row already there keeps its noticedAt.
+  for (let at = 0; at < rows.length; at += FEED_CHUNK) {
     await db
       .insert(projectIssues)
-      .values({ followId, remoteId: i.remoteId, ...fields, noticedAt: isNew ? now : null })
+      .values(rows.slice(at, at + FEED_CHUNK))
       .onConflictDoUpdate({
         target: [projectIssues.followId, projectIssues.remoteId],
         set: {
-          ...fields,
+          ...REFRESHED,
           // Out of the follow until its status changes: changed, back in (the mark goes, so the old status no longer hides it).
           hiddenStatus: sql`CASE WHEN ${projectIssues.statusId} <> excluded.status_id THEN NULL ELSE ${projectIssues.hiddenStatus} END`,
           hiddenAt: sql`CASE WHEN ${projectIssues.statusId} <> excluded.status_id THEN NULL ELSE ${projectIssues.hiddenAt} END`,

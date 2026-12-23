@@ -120,11 +120,3 @@ export async function toggl<T>(c: TogglCreds, path: string, init: Call = {}): Pr
 
 /** A call that always answers. */
 export const togglOk = <T>(c: TogglCreds, path: string, init: Call = {}): Promise<T> => mustAnswer(toggl<T>(c, path, init), "Toggl", path);
-
-/** A path with a query string (undefined values left out). */
-export function withQuery(path: string, query: Record<string, string | number | boolean | undefined>): string {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(query)) if (v !== undefined) q.set(k, String(v));
-  const text = q.toString();
-  return text ? `${path}?${text}` : path;
-}

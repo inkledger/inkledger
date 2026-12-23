@@ -5,7 +5,7 @@ import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schem
 import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { folderFor, reposReachedBy, sessionFor } from "./access";
-import { parseQuestions, questionPeople } from "./questions";
+import { isRecord, parseQuestions, questionPeople } from "./questions";
 
 /** A JSON text column read back: the fallback when it doesn't parse or isn't the shape asked. */
 function parsed<T>(text: string, ok: (v: unknown) => v is T, fallback: T): T {
@@ -17,7 +17,6 @@ function parsed<T>(text: string, ok: (v: unknown) => v is T, fallback: T): T {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 const isCommit = (v: unknown): v is WorkCommit => isRecord(v) && typeof v.hash === "string" && typeof v.repo === "string" && typeof v.date === "string" && typeof v.subject === "string";
 const isCommits = (v: unknown): v is WorkCommit[] => Array.isArray(v) && v.every(isCommit);

@@ -6,11 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { chatMembers, chatMessages, chatReactions, chatThreads, connections, ideas, issueWork, issueWorkIssues, issueWorkTags, issues, markdownNotes, statusPolicies, statusSnapshots, teamMembers, teams, users, worklogs } from "@db/schema";
 import { hashPassword } from "../lib/password";
-import type { Db } from "../queries/connection";
+import type { Tx } from "../queries/connection";
 import { noteDerived } from "../queries/noteSearch";
 import { sealSecret } from "../lib/crypto";
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 export interface DemoScene {
   tx: Tx;

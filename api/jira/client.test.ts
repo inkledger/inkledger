@@ -11,6 +11,7 @@ import {
   fetchFromSite,
   isAuthor,
   isNetworkError,
+  uploadAttachments,
 } from "./client";
 import { normalizeError } from "../providers/core/errors";
 
@@ -285,6 +286,26 @@ describe("Jira Server / DC 8.x mode", () => {
       expect(isNetworkError(await result)).toBe(true);
     });
 
+    it("an attachment upload has time for its bytes on a slow line, then a deadline scaled to its size", async () => {
+      (fetch as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        (_url: unknown, init: RequestInit) => new Promise((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason instanceof Error ? init.signal.reason : new Error("aborted")))),
+      );
+      let settled = false;
+      const big = new File([new Uint8Array(20 * 1024 * 1024)], "big.bin");
+      const result = uploadAttachments(serverCreds, "SRV-1", [big]).then(
+        () => null,
+        (e: unknown) => {
+          settled = true;
+          return e;
+        },
+      );
+      // 20 MB at about 2 Mbit/s: still going after 90 s.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(((await result) as Error).name).toBe("TimeoutError");
+    });
+
     it("a write keeps its 15 s for the whole answer", async () => {
       slowBody();
       const result = addWorklog(serverCreds, "SRV-1", { timeSpentSeconds: 60, started: "2026-07-20T10:00:00.000+0200", comment: "" }).then(() => null, (e: unknown) => e);
@@ -415,6 +436,15 @@ describe("redirects (SSRF)", () => {
     expect(mock).toHaveBeenCalledTimes(4);
   });
 
+  it("an attachment Jira refuses: its answer's body is let go, not left holding the connection", async () => {
+    const mock = fetch as ReturnType<typeof vi.fn>;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(new Uint8Array([60])), cancel: () => void (cancelled = true) });
+    mock.mockResolvedValueOnce(new Response(body, { status: 404 }));
+    await expect(fetchFromSite(creds, "https://example.atlassian.net/secure/attachment/1/a.png")).rejects.toMatchObject({ status: 404 });
+    expect(cancelled).toBe(true);
+  });
+
   it("attachments: Cloud may hop to its media CDN, without credentials; Server may not", async () => {
     const mock = fetch as ReturnType<typeof vi.fn>;
     mock.mockResolvedValueOnce(redirect("https://api.media.atlassian.com/file/x?token=t"));
@@ -455,6 +485,15 @@ describe("server pagination and single issues", () => {
     mock.mockResolvedValueOnce(jsonResponse({ issues: [], total: 5 }));
     expect(await searchIssues(serverCreds, "x")).toHaveLength(1);
     expect(mock).toHaveBeenCalledTimes(2);
+  });
+
+  it("Server: an answer without a total pages on until a page comes back empty", async () => {
+    const mock = fetch as ReturnType<typeof vi.fn>;
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [mkIssue(1), mkIssue(2)] }));
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [mkIssue(3)] }));
+    mock.mockResolvedValueOnce(jsonResponse({ issues: [] }));
+    expect((await searchIssues(serverCreds, "x")).map((i) => i.key)).toEqual(["SRV-1", "SRV-2", "SRV-3"]);
+    expect(mock.mock.calls.map((c) => new URL(String(c[0])).searchParams.get("startAt"))).toEqual(["0", "2", "3"]);
   });
 
   it("Cloud: a token Jira hands back again, or empty pages that never end, fail the search (never a silent partial list)", async () => {

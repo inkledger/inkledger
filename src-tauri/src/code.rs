@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -101,8 +102,8 @@ pub(crate) fn resolve_root(raw: &str, home: Option<&Path>) -> Result<PathBuf, St
     Ok(real)
 }
 
-pub(crate) const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
-pub(crate) const PRIVATE_FILES: &[&str] = &[
+const PRIVATE_DIRS: &[&str] = &[".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".docker", ".kube"];
+const PRIVATE_FILES: &[&str] = &[
     ".npmrc",
     ".netrc",
     ".pypirc",
@@ -116,8 +117,7 @@ pub(crate) const PRIVATE_FILES: &[&str] = &[
     "id_ecdsa",
     "id_ed25519",
 ];
-pub(crate) const PRIVATE_EXTENSIONS: &[&str] =
-    &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
+const PRIVATE_EXTENSIONS: &[&str] = &[".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
 const ENV_EXAMPLES: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 /// A file or folder the model never sees: version control (the git tools read history)
@@ -132,6 +132,15 @@ pub(crate) fn is_private(name: &str) -> bool {
         return true;
     }
     PRIVATE_EXTENSIONS.iter().any(|ext| n.ends_with(ext))
+}
+
+/// The names `is_private` refuses, as globs from a root (.env examples go too: one pattern).
+pub(crate) fn private_globs() -> Vec<String> {
+    let mut out: Vec<String> = PRIVATE_DIRS.iter().map(|d| format!("**/{d}/**")).collect();
+    out.extend(PRIVATE_FILES.iter().map(|f| format!("**/{f}")));
+    out.extend(PRIVATE_EXTENSIONS.iter().map(|e| format!("**/*{e}")));
+    out.extend(["**/.env".to_string(), "**/.env.*".to_string()]);
+    out
 }
 
 /// A path relative to a repository as its segments, or why it could leave it: absolute,
@@ -183,7 +192,8 @@ fn rel_of(root: &Path, path: &Path) -> String {
 
 /// A glob as a regex: `*` and `?` within a segment, `**` across, `{a,b}`; without a
 /// slash it matches the file name anywhere (globMatch in contracts/codeTools.ts).
-fn glob_regex(glob: &str) -> Option<regex::Regex> {
+/// None when it can't be read as one (a brace left open).
+pub(crate) fn glob_regex(glob: &str) -> Option<regex::Regex> {
     let mut re = String::from("^");
     let chars: Vec<char> = glob.chars().collect();
     let mut depth = 0;
@@ -494,15 +504,9 @@ fn git_command(root: Option<&Path>) -> Command {
     cmd
 }
 
-/// Pathspecs that keep private files out of what git prints (their names and contents in
-/// history), the same names `is_private` refuses (.env examples go too: one pattern).
+/// Pathspecs that keep private files out of what git prints (their names and contents in history).
 fn private_excludes() -> Vec<String> {
-    let ex = |glob: String| format!(":(exclude,glob,icase){glob}");
-    let mut out: Vec<String> = PRIVATE_DIRS.iter().map(|d| ex(format!("**/{d}/**"))).collect();
-    out.extend(PRIVATE_FILES.iter().map(|f| ex(format!("**/{f}"))));
-    out.extend(PRIVATE_EXTENSIONS.iter().map(|e| ex(format!("**/*{e}"))));
-    out.extend([ex("**/.env".into()), ex("**/.env.*".into())]);
-    out
+    private_globs().into_iter().map(|glob| format!(":(exclude,glob,icase){glob}")).collect()
 }
 
 /// The pathspecs after `--`: the path asked for, if any (literal, refused if private), then the exclusions.
@@ -551,43 +555,129 @@ fn git_show_args(commit: &str, path: Option<&str>) -> Result<Vec<String>, String
     Ok(args)
 }
 
+/// What a command printed, and how it ended (None: stopped, at the time or the size allowed).
+pub(crate) struct Ran {
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    pub status: Option<std::process::ExitStatus>,
+}
+
+/// A pipe read on a thread of its own: what came so far, and a channel that closes at its end.
+struct Reading {
+    got: Arc<Mutex<Vec<u8>>>,
+    end: Receiver<()>,
+}
+
+impl Reading {
+    /// Keeps `max` bytes and one more (the sign that there was more); then it stops reading, or goes on
+    /// without keeping (`drain`: the program must never wait on a full pipe).
+    fn of(mut pipe: impl Read + Send + 'static, max: usize, drain: bool) -> Reading {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let (tx, end) = channel();
+        let kept = got.clone();
+        std::thread::spawn(move || {
+            let _open = tx;
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = match pipe.read(&mut chunk) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                let Ok(mut kept) = kept.lock() else { return };
+                let room = (max + 1).saturating_sub(kept.len());
+                kept.extend_from_slice(&chunk[..n.min(room)]);
+                if !drain && kept.len() > max {
+                    return;
+                }
+            }
+        });
+        Reading { got, end }
+    }
+
+    /// Whether it ended within `limit`.
+    fn ended(&self, limit: Duration) -> bool {
+        self.end.recv_timeout(limit) != Err(RecvTimeoutError::Timeout)
+    }
+
+    fn take(self) -> Vec<u8> {
+        self.got.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
+    }
+}
+
+/// Runs a command to its end, at most for `limit` and until it printed more than `max` bytes (then
+/// it is stopped, and what it said so far is kept). Its errors are read beside its output.
+pub(crate) fn bounded_output(mut cmd: Command, limit: Duration, max: usize) -> std::io::Result<Ran> {
+    let until = Instant::now() + limit;
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let out = child.stdout.take().map(|p| Reading::of(p, max, false));
+    let err = child.stderr.take().map(|p| Reading::of(p, max, true));
+    let mut status = None;
+    if out.as_ref().is_some_and(|o| o.ended(limit) && o.got.lock().is_ok_and(|g| g.len() <= max)) {
+        // Its output closed: it is about to end.
+        loop {
+            status = child.try_wait().ok().flatten();
+            if status.is_some() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    // Not waited for long: a program it left behind may hold the pipes open.
+    let rest = |r: Option<Reading>| {
+        r.map_or_else(Vec::new, |r| {
+            r.ended(Duration::from_secs(1));
+            r.take()
+        })
+    };
+    Ok(Ran { out: rest(out), err: rest(err), status })
+}
+
 /// Runs git in `root`; its output up to GIT_OUTPUT_BYTES (and whether there was more),
 /// stopped after GIT_TIMEOUT.
 fn run_git(root: &Path, args: &[String]) -> Result<(String, bool), String> {
     if !git_available() {
         return Err(tr("code.no_git").into());
     }
-    let mut child = git_command(Some(root)).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(fault)?;
-    let mut stdout = child.stdout.take().ok_or_else(|| fault("no output"))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let read = (&mut stdout).take(GIT_OUTPUT_BYTES as u64 + 1).read_to_end(&mut buf);
-        let _ = tx.send(read.map(|_| buf));
-    });
-    let out = rx.recv_timeout(GIT_TIMEOUT);
-    let _ = child.kill();
-    let status = child.wait().map_err(fault)?;
-    let mut buf = match out {
-        Ok(Ok(buf)) => buf,
-        _ => return Err(tr("code.git_slow").into()),
-    };
-    let more = buf.len() > GIT_OUTPUT_BYTES;
-    if !more && !status.success() {
-        let mut err = String::new();
-        if let Some(mut e) = child.stderr.take() {
-            let _ = e.read_to_string(&mut err);
+    let mut cmd = git_command(Some(root));
+    cmd.args(args);
+    let mut ran = bounded_output(cmd, GIT_TIMEOUT, GIT_OUTPUT_BYTES).map_err(fault)?;
+    let more = ran.out.len() > GIT_OUTPUT_BYTES;
+    if !more {
+        let status = ran.status.ok_or_else(|| tr("code.git_slow").to_string())?;
+        if !status.success() {
+            let err = String::from_utf8_lossy(&ran.err);
+            return Err(trf("code.git_failed", &[("err", err.lines().next().unwrap_or("").trim())]));
         }
-        return Err(trf("code.git_failed", &[("err", err.lines().next().unwrap_or("").trim())]));
     }
-    buf.truncate(GIT_OUTPUT_BYTES);
-    Ok((String::from_utf8_lossy(&buf).into_owned(), more))
+    ran.out.truncate(GIT_OUTPUT_BYTES);
+    Ok((String::from_utf8_lossy(&ran.out).into_owned(), more))
 }
 
 /// A git command's whole output in this repository, or None (no git, not a repository, an error).
 pub(crate) fn git_output(root: &Path, args: &[&str]) -> Option<String> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     run_git(root, &args).ok().filter(|(_, more)| !more).map(|(out, _)| out)
+}
+
+/// Whether tracked files changed since the last commit, or None when git can't tell. To compare
+/// a file git runs the filter its attributes name: with filters set by the repository itself
+/// nothing is compared (the user's own, git-lfs say, are fine), nor inside a submodule.
+pub(crate) fn dirty(root: &Path) -> Option<bool> {
+    let settings = git_output(root, &["config", "--list", "--show-scope", "--name-only"])?;
+    if settings.lines().any(own_filter) {
+        return None;
+    }
+    git_output(root, &["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty"]).map(|s| !s.trim().is_empty())
+}
+
+/// A filter's setting that isn't the user's or the system's ("local\tfilter.x.clean").
+fn own_filter(setting: &str) -> bool {
+    setting.split_once('\t').is_none_or(|(scope, key)| key.starts_with("filter.") && !matches!(scope, "global" | "system"))
 }
 
 /// The first line of a git command's output, if it has one.
@@ -1132,6 +1222,87 @@ mod tests {
         assert!(!marker.exists(), "the repository's config ran a program");
     }
 
+    /// A repository with one committed file, and a script of its own that leaves `ran` when it runs.
+    #[cfg(unix)]
+    fn repository_with_a_script(name: &str) -> (Temp, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let t = Temp::new(name);
+        let (marker, script) = (t.0.join("ran"), t.0.join("own.sh"));
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\ncat\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = |args: &[&str]| assert!(git_command(Some(&t.0)).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        t.file("a.txt", b"a\n");
+        git(&["add", "a.txt"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        (t, marker, script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_of_a_repository_runs_none_of_its_programs() {
+        if !git_available() {
+            return;
+        }
+        for (key, file) in
+            [("filter.own.clean", ".gitattributes"), ("filter.own.process", ".gitattributes"), ("filter.o=n.clean", ".git/info/attributes")]
+        {
+            let (t, marker, script) = repository_with_a_script("git-state");
+            let name = key.trim_start_matches("filter.").rsplit_once('.').unwrap().0;
+            t.file(file, format!("* filter={name}\n").as_bytes());
+            assert!(git_command(Some(&t.0)).args(["config", key, script.to_str().unwrap()]).output().unwrap().status.success());
+            // The same size and another time: git has to compare the contents.
+            t.file("a.txt", b"b\n");
+            let state = dirty(&t.0);
+            assert!(!marker.exists(), "{key} ran a program of the repository");
+            assert_eq!(state, None, "{key}: unknown, never guessed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_state_of_a_repository_runs_no_program_of_one_inside_it() {
+        if !git_available() {
+            return;
+        }
+        let (inner, marker, script) = repository_with_a_script("git-inner");
+        let outer = Temp::new("git-outer");
+        let sub = outer.0.join("sub");
+        std::fs::rename(&inner.0, &sub).unwrap();
+        std::fs::create_dir_all(&inner.0).unwrap();
+        let script = sub.join(script.file_name().unwrap());
+        let git = |root: &Path, args: &[&str]| assert!(git_command(Some(root)).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&outer.0, &["init", "-q"]);
+        git(&outer.0, &["add", "sub"]);
+        git(&outer.0, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        git(&sub, &["config", "filter.own.clean", script.to_str().unwrap()]);
+        git(&sub, &["config", "core.fsmonitor", script.to_str().unwrap()]);
+        std::fs::write(sub.join(".gitattributes"), "* filter=own\n").unwrap();
+        std::fs::write(sub.join("a.txt"), "b\n").unwrap();
+        let state = dirty(&outer.0);
+        assert!(!marker.exists(), "a program of the inner repository ran");
+        assert_eq!(state, Some(false));
+    }
+
+    #[test]
+    fn the_state_of_a_repository_tells_a_change() {
+        if !git_available() {
+            return;
+        }
+        let t = Temp::new("git-dirty");
+        let git = |args: &[&str]| git_command(Some(&t.0)).args(args).output().unwrap();
+        git(&["init", "-q"]);
+        t.file("a.txt", b"a\n");
+        git(&["add", "a.txt"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "one"]);
+        assert_eq!(dirty(&t.0), Some(false));
+        // A file git doesn't follow is no change of the repository's.
+        t.file("new.txt", b"new\n");
+        assert_eq!(dirty(&t.0), Some(false));
+        t.file("a.txt", b"other words\n");
+        assert_eq!(dirty(&t.0), Some(true));
+    }
+
     #[cfg(unix)]
     #[test]
     fn grep_never_waits_on_a_named_pipe() {
@@ -1198,6 +1369,28 @@ mod tests {
         let log = git_log(&t.0, None, None, 5).unwrap();
         let _ = git_show(&t.0, &log.commits[0].hash[..10], None);
         assert!(!marker.exists(), "a lazy fetch ran the remote's program");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_read_whole_and_never_waited_for_past_its_limits() {
+        let sh = |script: &str, limit: Duration, max: usize| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", script]).stdin(Stdio::null());
+            bounded_output(cmd, limit, max).unwrap()
+        };
+        let long = Duration::from_secs(20);
+        // More errors than a pipe holds don't block what it prints.
+        let ran = sh("head -c 300000 /dev/zero >&2; printf ok; exit 3", long, 1000);
+        assert_eq!((ran.out.as_slice(), ran.status.and_then(|s| s.code())), (&b"ok"[..], Some(3)));
+        assert_eq!(ran.err.len(), 1001, "the start of the errors, with the sign of more");
+        // Stopped at the time allowed: what it said until then stays.
+        let ran = sh("echo on its way >&2; echo first; exec tail -f /dev/null", Duration::from_secs(1), 1000);
+        assert!(ran.status.is_none());
+        assert_eq!((ran.out.as_slice(), ran.err.as_slice()), (&b"first\n"[..], &b"on its way\n"[..]));
+        // Stopped at the size allowed.
+        let ran = sh("exec cat /dev/zero", long, 1000);
+        assert!(ran.status.is_none() && ran.out.len() == 1001);
     }
 
     #[test]

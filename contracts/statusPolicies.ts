@@ -63,7 +63,8 @@ export function ruleFor(rules: readonly StatusRule[], situation: Situation, proj
   for (const tier of [of("user", true), of("user", false), of("team", true), of("team", false)]) {
     if (tier.length === 0) continue;
     const distinct = tier.filter((r, i) => tier.findIndex((o) => o.targetStatusId === r.targetStatusId) === i);
-    return distinct.length === 1 ? tier[0] : { conflict: distinct };
+    // Same target: the strictest rule decides going back, whatever order the rows came in.
+    return distinct.length === 1 ? (tier.find((r) => !r.allowBackward) ?? tier[0]) : { conflict: distinct };
   }
   return null;
 }

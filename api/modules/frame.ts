@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DOWNLOAD_LARGE_MAX_BYTES, MODULES_RUN_PATH, PICTURE_MAX_BYTES } from "@contracts/modules";
+import { DOWNLOAD_LARGE_MAX_BYTES, FRAME_LIMITS, MODULES_RUN_PATH, PICTURE_MAX_BYTES } from "@contracts/modules";
 
 /**
  * A framed module's document: sandboxed (opaque origin: no cookie, storage or
@@ -46,6 +46,8 @@ const inlineJson = (v: unknown) => JSON.stringify(v).replace(/</g, LT);
  * messages to the parent. Says ready, gets its role, then imports the entry.
  */
 export const BOOTSTRAP = `const V = 1;
+// What the host holds this frame to.
+const LIMITS = ${JSON.stringify(FRAME_LIMITS)};
 const quiet = () => {};
 const abs = (u) => new URL(u, location.href).href;
 const report = (e) => console.error("[module]", e);
@@ -58,16 +60,36 @@ for (const [k, value] of [["open", () => null], ["print", quiet]]) {
   try { Object.defineProperty(window, k, { value, writable: false, configurable: false }); } catch { /* kept */ }
 }
 // A module worker fails in an opaque frame: a classic blob worker imports the
-// code instead, holding what was posted to it until the code is there.
+// code instead, holding what was posted to it until the code is there. The code's address lapses while
+// the frame lives on: a worker made later that can't fetch it asks here (CODE) for one made now, once.
 const NativeWorker = window.Worker;
-const stub = (u) => "const q=[];const h=e=>q.push(e);addEventListener('message',h);import(" + JSON.stringify(u) +
-  ").then(()=>{removeEventListener('message',h);for(const e of q)dispatchEvent(new MessageEvent('message',{data:e.data,ports:[...e.ports]}))},err=>setTimeout(()=>{throw err}));";
+const CODE = "ikl:code";
+const stub = (u) => "const K=" + JSON.stringify(CODE) + ",q=[];let lost=null;const fail=err=>setTimeout(()=>{throw err});" +
+  "const h=e=>{const u=lost&&e.data?e.data[K]:undefined;if(u===undefined)return void q.push(e);const err=lost;lost=null;if(u)go(u,fail);else fail(err)};addEventListener('message',h);" +
+  "const go=(u,no)=>import(u).then(()=>{removeEventListener('message',h);for(const e of q)dispatchEvent(new MessageEvent('message',{data:e.data,ports:[...e.ports]}))},no);" +
+  "go(" + JSON.stringify(u) + ",err=>{if(!(err instanceof TypeError))return fail(err);lost=err;postMessage({[K]:true})});";
+// The same file of this module's code under a token made now; null when there is none.
+const RUN = "${MODULES_RUN_PATH}/";
+const renewed = (href) => {
+  const at = href.indexOf(RUN);
+  if (at < 0) return Promise.resolve(null);
+  const from = at + RUN.length;
+  return call("code.token").then((t) => (t ? href.slice(0, from) + t + href.slice(href.indexOf("/", from)) : null), () => null);
+};
 if (NativeWorker) {
   window.Worker = class Worker extends NativeWorker {
     constructor(url, options) {
       const href = abs(String(url));
-      if (!/^https?:/.test(href)) super(url, options);
-      else super(URL.createObjectURL(new Blob([stub(href)], { type: "text/javascript" })), options && options.name ? { name: options.name } : undefined);
+      if (!/^https?:/.test(href)) return void super(url, options);
+      super(URL.createObjectURL(new Blob([stub(href)], { type: "text/javascript" })), options && options.name ? { name: options.name } : undefined);
+      // Before any listener of the module's: it never hears the question.
+      const asked = (e) => {
+        if (!e.data || e.data[CODE] !== true) return;
+        e.stopImmediatePropagation();
+        this.removeEventListener("message", asked);
+        void renewed(href).then((u) => super.postMessage({ [CODE]: u }));
+      };
+      this.addEventListener("message", asked);
     }
   };
 }
@@ -123,9 +145,9 @@ const call = (m, a, transfer) => new Promise((resolve, reject) => {
   send({ t: "call", id, m, a: a || [], g: told }, transfer);
 });
 const fire = (m, a, transfer) => void call(m, a, transfer).catch(report);
-// A picture's alpha, scaled to at most 512 px a side: the overlay's shape for the host's hit test.
+// A picture's alpha, scaled to the host's longest side: the overlay's shape for the host's hit test.
 const alphaMask = (pic) => {
-  const k = Math.min(1, 512 / Math.max(pic.width, pic.height, 1));
+  const k = Math.min(1, LIMITS.maskSide / Math.max(pic.width, pic.height, 1));
   const w = Math.max(1, Math.round(pic.width * k)), h = Math.max(1, Math.round(pic.height * k));
   const c = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(w, h) : Object.assign(document.createElement("canvas"), { width: w, height: h });
   const g = c.getContext("2d");
@@ -135,31 +157,34 @@ const alphaMask = (pic) => {
   for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
   return { kind: "mask", w, h, alpha };
 };
-// Storage at the host's pace (writes 4 a second, 16 at once; reads 10 and 30; a little under it here,
-// the clocks differ): a burst waits here instead of being refused there.
-const pacer = (rate, burst) => {
+// Storage, session and files at the host's pace (a little under it here, the clocks differ): a burst
+// waits here, first come first served, instead of being refused there. With room it goes at once, in
+// the same turn: what a cleanup asks for leaves before the frame says it is done.
+const pacer = ([perSecond, burst]) => {
+  const rate = perSecond * 0.875;
   // The frame's monotonic clock: a wall clock set back would hold every call for as long.
   let tokens = burst, at = performance.now();
-  return () => new Promise((resolve) => {
-    const go = () => {
-      const now = performance.now();
-      tokens = Math.min(burst, tokens + ((now - at) / 1000) * rate);
-      at = now;
-      if (tokens >= 1) { tokens -= 1; resolve(); }
-      else setTimeout(go, Math.ceil(((1 - tokens) / rate) * 1000));
-    };
-    go();
-  });
+  const waiting = [];
+  const serve = () => {
+    const now = performance.now();
+    tokens = Math.min(burst, tokens + ((now - at) / 1000) * rate);
+    at = now;
+    while (waiting.length && tokens >= 1) { tokens -= 1; waiting.shift()(); }
+    if (waiting.length) setTimeout(serve, Math.ceil(((1 - tokens) / rate) * 1000));
+  };
+  return (run) => { if (waiting.push(run) === 1) serve(); };
 };
-const writePace = pacer(3.5, 16), readPace = pacer(9, 30);
-// Refused for its pace all the same (a message held up on the way): again after a moment.
-const paced = async (pace, m, a) => {
-  for (let i = 0; ; i++) {
-    await pace();
-    try { return await call(m, a); }
-    catch (e) { if (i >= 3 || !e || e.message !== "rate-limited") throw e; await new Promise((r) => setTimeout(r, 300)); }
-  }
-};
+// One for each method the host counts apart (every kind of write takes one turn).
+const writePace = pacer(LIMITS.write), readPace = pacer(LIMITS.read), getPace = pacer(LIMITS.read);
+const sessionPace = pacer(LIMITS.read), sessionWritePace = pacer(LIMITS.write), filePace = pacer(LIMITS.files);
+// Refused all the same (a message held up on the way, too many calls at once): again after a moment.
+const paced = (pace, m, a) => new Promise((resolve, reject) => {
+  const go = (tries) => pace(() => call(m, a).then(resolve, (e) => {
+    if (tries >= 3 || !e || (e.message !== "rate-limited" && e.message !== "busy")) reject(e);
+    else setTimeout(() => go(tries + 1), 300);
+  }));
+  go(0);
+});
 const written = (m, a) => paced(writePace, m, a);
 // One write per key at a time; those waiting their turn merge: a set or delete, the latest wins;
 // an update joins the batch, its change applied in order over one read and one conditional write.
@@ -342,17 +367,17 @@ async function start(init, port) {
     surfaces: { catalog: () => init.catalog },
     openSettings: () => fire("openSettings"),
     files: {
-      get: (k) => call("files.get", [k]),
+      get: (k) => paced(filePace, "files.get", [k]),
       put: (k, b) => call("files.put", [k, b]).then(quiet),
       delete: (k) => call("files.delete", [k]).then(quiet),
     },
     session: {
-      get: (k) => call("session.get", [String(k)]),
-      set: (k, v) => call("session.set", [String(k), String(v)]).then(quiet),
-      delete: (k) => call("session.delete", [String(k)]).then(quiet),
+      get: (k) => paced(sessionPace, "session.get", [String(k)]),
+      set: (k, v) => paced(sessionWritePace, "session.set", [String(k), String(v)]).then(quiet),
+      delete: (k) => paced(sessionWritePace, "session.delete", [String(k)]).then(quiet),
     },
     storage: {
-      get: (k) => call("storage.get", [k]),
+      get: (k) => paced(getPace, "storage.get", [k]),
       set: (k, v) => queueWrite(k, "write", { value: v }),
       delete: (k) => queueWrite(k, "write", { del: true }),
       // Run here over a read and a write that holds only if nobody wrote meanwhile.
@@ -375,7 +400,7 @@ async function start(init, port) {
         const v = vars == null ? null : Object.fromEntries(Object.entries(vars).map(([k, x]) => [k, String(x)]));
         lightNext = off == null ? [v] : [v, Array.from(off, String)];
         lightWaiting.push({ resolve, reject });
-        if (!lightTimer) lightTimer = setTimeout(castLight, Math.max(0, lightAt + 34 - performance.now()));
+        if (!lightTimer) lightTimer = setTimeout(castLight, Math.max(0, lightAt + Math.ceil(1000 / LIMITS.light[0]) - performance.now()));
       });
       // A caller that ignores it (the refusal is reported above) leaves no unhandled rejection.
       p.catch(quiet);
@@ -456,7 +481,7 @@ async function start(init, port) {
       if (init.slot === "mobile-more") host.more = { close: () => fire("more.close") };
       // A card with nothing to show takes itself off the Desk.
       if (init.slot === "dashboard-widget") host.hidden = (on) => fire("box.hidden", [Boolean(on)]);
-      // Ten shapes a second at most, the latest winning: the host refuses faster, and a refused last shape would stay wrong.
+      // At the host's pace, the latest shape winning: the host refuses faster, and a refused last shape would stay wrong.
       let hitAt = -1000, hitTimer = 0, hitNext = null, hitOpts = {};
       const sendHit = () => {
         hitTimer = 0;
@@ -477,7 +502,7 @@ async function start(init, port) {
           if (opts && typeof opts.label === "string") hitOpts.label = opts.label.slice(0, 120);
           if (opts && opts.focusable === true) hitOpts.focusable = true;
           hitNext = shape;
-          if (!hitTimer) hitTimer = setTimeout(sendHit, Math.max(0, hitAt + 100 - performance.now()));
+          if (!hitTimer) hitTimer = setTimeout(sendHit, Math.max(0, hitAt + Math.ceil(1000 / LIMITS.hit[0]) - performance.now()));
         },
       };
       if (has("runtime")) {
@@ -508,13 +533,12 @@ async function start(init, port) {
   }
 }
 
-// A cleanup's promise (saves in flight), waited for at most CLEANUP_MS; null when it returned none.
-const CLEANUP_MS = 1000;
+// A cleanup's promise (saves in flight), waited for at most LIMITS.cleanupMs; null when it returned none.
 const cleanup = (off) => {
   let r;
   try { r = off(); } catch (e) { report(e); }
   if (!r || typeof r.then !== "function") return null;
-  return Promise.race([Promise.resolve(r).catch(report), new Promise((res) => setTimeout(res, CLEANUP_MS))]);
+  return Promise.race([Promise.resolve(r).catch(report), new Promise((res) => setTimeout(res, LIMITS.cleanupMs))]);
 };
 
 // The host's watchdog hears from every frame twice a second, with this frame's
@@ -541,7 +565,7 @@ if (!observed) {
     if (typeof native === "function") globalThis[k] = (fn, ...a) => native.call(globalThis, timed(fn), ...a);
   }
 }
-beatEvery(() => { send({ t: "beat", busy: Math.min(60000, Math.round(busy)) }); busy = 0; }, 500);
+beatEvery(() => { send({ t: "beat", busy: Math.min(60000, Math.round(busy)) }); busy = 0; }, LIMITS.beatMs);
 
 addEventListener("message", (e) => {
   if (e.source !== up) return;

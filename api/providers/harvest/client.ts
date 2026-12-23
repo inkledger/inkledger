@@ -4,7 +4,7 @@
 // refuses calls without one), errors in the layer's words, pages by
 // page/next_page. The budget is 100 requests per 15 seconds, then 429.
 import { ProviderError, kindOfStatus, readRefusal, retryAfterMs } from "../core/errors";
-import { jsonCall, trimTrailingSlash } from "../core/http";
+import { jsonCall, trimTrailingSlash, withQuery } from "../core/http";
 import { collectPages } from "../core/paging";
 
 export type HarvestCreds = {
@@ -117,13 +117,6 @@ export async function hvOk<T>(c: HarvestCreds, path: string, init: Call = {}): P
 }
 
 export const PER_PAGE = 100;
-
-const withQuery = (path: string, params: Record<string, string | number | undefined>) => {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
-  const text = q.toString();
-  return text ? `${path}${path.includes("?") ? "&" : "?"}${text}` : path;
-};
 
 /** One page of a list: `key` names the array in the answer; next is the following page number or null. */
 export async function hvPage<T>(c: HarvestCreds, path: string, key: string, page: number, params: Record<string, string | number | undefined> = {}): Promise<{ items: T[]; next: number | null }> {

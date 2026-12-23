@@ -27,6 +27,12 @@ export function hostAllowed(host: string, allowed: readonly string[]): boolean {
 }
 
 /**
+ * One identity for an issue in maps, sets and keys, server and app alike: a key is unique only per
+ * connection (two trackers can both have APP-1). No connection is written as 0.
+ */
+export const issueIdentity = (connectionId: number | null | undefined, key: string): string => `${connectionId ?? 0}:${key}`;
+
+/**
  * The app's path to an issue: by its identity on its connection when known (it survives a key
  * change), else by its key (the page resolves it, old keys included). The client's issuePath
  * (src/lib/issues.ts) is this; the server uses it for the links it hands out (an agent's new issue).

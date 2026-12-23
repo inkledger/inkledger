@@ -132,6 +132,15 @@ describe("Jira comments and attachments", () => {
     expect(res.headers.get("content-type")).toBe("image/png");
   });
 
+  it("an avatar in a format not shown inline is refused, and Jira's answer let go", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({ pull: (c) => c.enqueue(new Uint8Array([60])), cancel: () => void (cancelled = true) });
+    fetchMock.mockImplementationOnce(async () => new Response(body, { headers: { "content-type": "image/svg+xml" } }));
+    const res = await app.request("/api/me/avatar", { headers: { cookie } });
+    expect(res.status).toBe(415);
+    expect(cancelled).toBe(true);
+  });
+
   it("rejects attachment downloads without a session", async () => {
     const res = await app.request("/api/attachments/77/content");
     expect(res.status).toBe(401);
@@ -221,6 +230,12 @@ describe("Jira comments and attachments", () => {
     const { JiraApiError } = await import("./jira/client");
     const msg = "Jira in sola lettura (JIRA_READ_ONLY): POST bloccato";
     expect(uploadErrorResponse(new JiraApiError(403, msg))).toEqual({ status: 403, message: msg });
+  });
+
+  it("an upload cut off by its deadline says the files may be on the issue, not that Jira is unreachable", async () => {
+    const { uploadErrorResponse } = await import("./attachments");
+    const { t } = await import("@contracts/i18n");
+    expect(uploadErrorResponse(new DOMException("timed out", "TimeoutError"))).toEqual({ status: 504, message: t("server.attachments.uploadUnknown") });
   });
 
   it("rejects uploads with an invalid issue key", async () => {

@@ -409,6 +409,19 @@ describe("add-on modules", () => {
       expect(runTokenUser(fresh, "hello", hash, RUN_TOKEN_MS + 1000)).toBeNull();
     });
 
+    it("frames opened close together ask for the same code URL", async () => {
+      const { runToken, runTokenUser } = await import("./runToken");
+      const { RUN_TOKEN_MS } = await import("@contracts/modules");
+      const hash = "0".repeat(32);
+      const t0 = 3_000_000 * 600_000;
+      const first = runToken(userId, "hello", hash, t0);
+      expect(runToken(userId, "hello", hash, t0 + 599_000)).toBe(first);
+      expect(runToken(userId, "hello", hash, t0 + 600_000)).not.toBe(first);
+      // The last of them still has most of its hour, none has more.
+      expect(runTokenUser(first, "hello", hash, t0 + 599_000 + RUN_TOKEN_MS - 600_000)).toBe(userId);
+      expect(runTokenUser(first, "hello", hash, t0 + RUN_TOKEN_MS)).toBeNull();
+    });
+
     it("a token is bound to its module, package and signature", async () => {
       const { token, hash, url } = await framed();
       const [u, exp, sig] = token.split(".");
@@ -760,6 +773,33 @@ describe("add-on modules", () => {
     expect(t.weekLoggedSeconds).toBeGreaterThanOrEqual(1800);
   });
 
+  it("totals add up in the database: no row per entry comes back, and a second look writes nothing", async () => {
+    await activate();
+    const { getDb } = await import("../queries/connection");
+    const { worklogs, moduleStorage } = await import("@db/schema");
+    const { realSecondsTotal } = await import("@contracts/placement");
+    const { startOfWeek } = await import("@contracts/time");
+    const { PGlite } = await import("@electric-sql/pglite");
+    await caller.modules.totals({ moduleId: "hello" });
+    await getDb().update(moduleStorage).set({ value: "0" }).where(eq(moduleStorage.key, "__since"));
+    // Parallel, touching, contained, across midnight and across the clock change: the same sum as everywhere else.
+    const at = (day: number, h: number, m: number, seconds: number, id: string) => ({ userId, issueKey: "OPS-4", remoteId: id, timeSpentSeconds: seconds, started: new Date(2025, 9, day, h, m) });
+    const spread = Array.from({ length: 60 }, (_, i) => at(1 + (i % 30), 8 + (i % 7), (i * 13) % 60, 600 + i * 311, `t-${i}`));
+    await getDb().insert(worklogs).values([...spread, at(26, 0, 30, 14400, "t-dst"), at(26, 2, 30, 3600, "t-in"), at(27, 23, 30, 7200, "t-late"), at(28, 0, 10, 3600, "t-early"), at(29, 9, 0, 3630, "t-a"), at(29, 10, 0, 1800, "t-b")]);
+    const rows = await getDb().select({ start: worklogs.started, seconds: worklogs.timeSpentSeconds }).from(worklogs).where(eq(worklogs.userId, userId));
+    const monday = startOfWeek(new Date());
+    const spy = vi.spyOn(PGlite.prototype, "query");
+    try {
+      const t = await caller.modules.totals({ moduleId: "hello" });
+      expect(t).toEqual({ lifetimeLoggedSeconds: realSecondsTotal(rows), weekLoggedSeconds: realSecondsTotal(rows.filter((r) => r.start >= monday)), since: 0 });
+      const read = await Promise.all(spy.mock.results.map((r) => r.value as Promise<{ rows: unknown[] }>));
+      expect(Math.max(...read.map((r) => r.rows.length))).toBeLessThan(20);
+      expect(spy.mock.calls.map(([sql]) => sql).filter((sql) => /^\s*(insert|update)/i.test(sql))).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("history: hours per local day, from since, never before the module counts", async () => {
     await activate();
     const { getDb } = await import("../queries/connection");
@@ -807,6 +847,32 @@ describe("add-on modules", () => {
     const after = await caller.modules.storageGet({ moduleId: "hello", key: "state" });
     expect(after.value).toEqual({ n: 2 });
     expect(after.revision).toBeGreaterThan(2);
+  });
+
+  it("storage revisions: a key deleted and written again never comes back to a revision already read, an import included", async () => {
+    await activate();
+    const ref = { moduleId: "hello", key: "state" };
+    await caller.modules.storageSet({ ...ref, value: "v1" });
+    const read = await caller.modules.storageGet(ref);
+    expect(read.revision).toBe(1);
+    const empty = await caller.modules.exportProgress({ id: "hello" });
+    // Another tab resets it and writes anew.
+    await caller.modules.storageDelete(ref);
+    const none = await caller.modules.storageGet(ref);
+    expect(none.value).toBeNull();
+    await caller.modules.storageSet({ ...ref, value: "v2" });
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v3", ifRevision: read.revision })).toMatchObject({ conflict: true, value: "v2" });
+    // Over what it read with no value there: refused too, it was written since.
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v3", ifRevision: none.revision })).toMatchObject({ conflict: true, value: "v2" });
+    // Deleted, then brought back by an import: past what was read before the delete.
+    const held = await caller.modules.storageGet(ref);
+    await caller.modules.storageDelete(ref);
+    // A key with no value is written over what was read of it.
+    const again = await caller.modules.storageGet(ref);
+    expect(await caller.modules.storageSetIf({ ...ref, value: "v4", ifRevision: again.revision })).toEqual({ revision: again.revision + 1 });
+    await caller.modules.storageDelete(ref);
+    await caller.modules.importProgress({ text: JSON.stringify(empty) });
+    expect((await caller.modules.storageGet(ref)).revision).toBeGreaterThan(held.revision + 1);
   });
 
   it("host keys are reserved and don't count toward the limit", async () => {

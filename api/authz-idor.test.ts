@@ -99,7 +99,7 @@ const SKIPS: Record<string, string> = {
   "connections.githubPoll": "a device sign-in lives in memory with the user who started it and needs the provider",
   "mails.signInPoll": "a device sign-in lives in memory with the user who started it and needs the provider",
   "connections.setOption key": "the name of an option, on a connection checked first",
-  "backup.offsiteUpdate accessKeyId": "the off-site bucket's access key id, server-wide (runBackups, the permission tests below)",
+  "backup.offsiteUpdate accessKeyId": "the off-site bucket's access key id, server-wide (manageServer, the permission tests below)",
   "modules.licenceProof": "a licence is the server's, not a user's",
   "modules.licenceProofFile": "a licence is the server's, not a user's",
   "modules.removeLicense": "server-wide, manageStore (the permission tests below)",
@@ -508,6 +508,7 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["timers.setNote", (c, r) => c.timers.setNote({ ...r, note: "mine" })],
   ["timers.trim", (c, r) => c.timers.trim({ ...r, seconds: 60 })],
   ["timers.split", (c, r) => c.timers.split(r)],
+  ["timers.setCuts", (c, r) => c.timers.setCuts({ ...r, epoch: 0, cuts: [] })],
   ["timers.discard", (c, r) => c.timers.discard(r)],
   ["issueNotes.list", (c, r) => c.issueNotes.list(r)],
   ["issueNotes.add", (c, r) => c.issueNotes.add({ ...r, body: "hi" })],
@@ -1164,7 +1165,7 @@ const PERMISSION_OF: Record<string, Permission> = {
   "backup.update": "runBackups",
   "backup.run": "runBackups",
   "backup.restore": "restoreBackups",
-  "backup.offsiteUpdate": "runBackups",
+  "backup.offsiteUpdate": "manageServer",
   "backup.offsiteUpload": "runBackups",
   "backup.offsiteList": "runBackups",
   "backup.offsiteRestore": "restoreBackups",
@@ -1536,5 +1537,22 @@ describe("each system role reaches what its permissions hold", () => {
     // Within its own powers, an IT admin makes and edits roles.
     const ops = await it_.caller.roles.create({ key: "ops", name: "Ops", permissions: ["manageServer"] });
     await expect(it_.caller.roles.update({ id: ops.id, name: "Ops", permissions: ["manageServer", "runBackups"] })).resolves.toMatchObject({ permissions: ["manageServer", "runBackups"] });
+  });
+
+  it("a role held by an account the editor isn't above is an owner's to change or remove", async () => {
+    const root = await roled("owner");
+    const mia = await account("member", ["manageUsers", "viewAudit", "runBackups"]);
+    const pia = await account("member", ["manageUsers"]);
+    const made = await mia.caller.roles.create({ key: "night-shift", name: "Night shift", permissions: ["viewAudit", "runBackups"] });
+    await q("UPDATE users SET role_id = ? WHERE id = ?", made.id, pia.id);
+    const before = await q("SELECT name, permissions FROM roles WHERE id = ?", made.id);
+    await expect(mia.caller.roles.update({ id: made.id, name: "Night shift", permissions: [] })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(mia.caller.roles.remove({ id: made.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await q("SELECT name, permissions FROM roles WHERE id = ?", made.id)).toEqual(before);
+    // Nobody beyond the editor holds it any more: back to the editor's.
+    await q("UPDATE users SET role_id = NULL WHERE id = ?", pia.id);
+    await expect(mia.caller.roles.update({ id: made.id, name: "Night shift", permissions: ["viewAudit"] })).resolves.toMatchObject({ permissions: ["viewAudit"] });
+    await q("UPDATE users SET role_id = ? WHERE id = ?", made.id, pia.id);
+    await expect(root.caller.roles.remove({ id: made.id })).resolves.toEqual({ ok: true });
   });
 });

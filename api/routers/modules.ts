@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, count, eq, gte, not, like } from "drizzle-orm";
+import { and, count, eq, gte, not, like, sql } from "drizzle-orm";
 import { createHmac } from "node:crypto";
 import { sameSecret } from "../lib/secrets";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { can, mayRunModule, withAccess } from "../queries/accounts";
 import type { User } from "@db/schema";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { moduleStorage, worklogs } from "@db/schema";
 import { FILE_MAX_BYTES, FILE_TYPES, PROGRESS_FILE_FORMAT, STORAGE_MAX_BYTES, STORAGE_MAX_KEYS } from "@contracts/modules";
 import { moduleIdSchema } from "@contracts/modulesSchema";
@@ -14,7 +14,7 @@ import { backdropRivals } from "@contracts/backdrop";
 import { deleteModuleFile, getModuleFile, putModuleFile, removeModuleFiles } from "../modules/files";
 import { env } from "../lib/env";
 import { startOfWeek } from "@contracts/time";
-import { realSecondsByDay, realSecondsTotal } from "@contracts/placement";
+import { realSecondsByDay } from "@contracts/placement";
 import { geocode, weatherAt } from "../weather/openMeteo";
 import { t } from "@contracts/i18n";
 import { extraKey } from "../modules/keys";
@@ -36,6 +36,7 @@ import {
   verifyLicense,
 } from "../modules/registry";
 import { xactLockIn } from "../queries/locks";
+import { workedSecondsSince } from "../queries/workedTime";
 import { recordOnceEvery, type AuditRequest } from "../lib/audit";
 import { dropSeat, offeredTo, ownLicences } from "../store/seats";
 
@@ -57,6 +58,8 @@ const use = permProcedure("useModules");
 // Keys starting with "__" belong to the host (e.g. "__since").
 const storageKey = z.string().regex(/^(?!__)[\w.-]{1,64}$/);
 const SINCE = "__since";
+// Its revision is the highest one a deleted key reached: where a key with no value stands (see restingRevision).
+const GONE = "__gone";
 // Present (any value) when this user turned the module off.
 const OFF = "__off";
 const moduleKeys = like(moduleStorage.key, "\\_\\_%");
@@ -85,10 +88,29 @@ async function requireActive(found: User, moduleId: string) {
 
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** One writer at a time per user and module (caps and revisions hold under parallel writes). */
 const lockStorage = (tx: Tx, userId: number, moduleId: string) => xactLockIn(tx, `module-storage:${moduleId}`, userId);
+
+const storageRow = (userId: number, moduleId: string, key: string) => and(eq(moduleStorage.userId, userId), eq(moduleStorage.moduleId, moduleId), eq(moduleStorage.key, key));
+
+/**
+ * The revision of a key with no value: never below one a deleted key had, so a key deleted and
+ * written again never comes back to a revision an open tab still holds. 0 when nothing was deleted.
+ */
+async function restingRevision(db: Pick<Db, "select">, userId: number, moduleId: string): Promise<number> {
+  const [row] = await db.select({ revision: moduleStorage.revision }).from(moduleStorage).where(storageRow(userId, moduleId, GONE)).limit(1);
+  return row?.revision ?? 0;
+}
+
+/** Keeps the resting revision at `revision` or above (under the storage lock). */
+async function rememberGone(tx: Tx, userId: number, moduleId: string, revision: number) {
+  const updatedAt = new Date();
+  await tx
+    .insert(moduleStorage)
+    .values({ userId, moduleId, key: GONE, value: "null", revision, updatedAt })
+    .onConflictDoUpdate({ target: [moduleStorage.userId, moduleStorage.moduleId, moduleStorage.key], set: { revision: sql`greatest(${moduleStorage.revision}, excluded.revision)`, updatedAt } });
+}
 
 /**
  * One write of a module's key: under the user+module lock, within the key cap; with `ifRevision`
@@ -108,7 +130,7 @@ async function writeStorage(userId: number, moduleId: string, key: string, value
       .from(moduleStorage)
       .where(and(mine, eq(moduleStorage.key, key)))
       .limit(1);
-    const current = exists?.revision ?? 0;
+    const current = exists?.revision ?? (await restingRevision(tx, userId, moduleId));
     if (ifRevision !== undefined && ifRevision !== current) {
       return { conflict: true as const, value: exists ? (JSON.parse(exists.value) as unknown) : null, revision: current };
     }
@@ -133,17 +155,16 @@ async function writeStorage(userId: number, moduleId: string, key: string, value
  * this existed got 0 (the whole history) in migration 0004.
  */
 async function sinceOf(db: Db, userId: number, moduleId: string): Promise<number> {
+  const read = async () => (await db.select({ value: moduleStorage.value }).from(moduleStorage).where(storageRow(userId, moduleId, SINCE)).limit(1))[0];
+  // Asked often, set once: written only the first time.
+  const known = await read();
+  if (known) return Number(known.value) || 0;
   const at = Date.now();
   await db
     .insert(moduleStorage)
     .values({ userId, moduleId, key: SINCE, value: String(at), updatedAt: new Date(at) })
     .onConflictDoNothing();
-  const [row] = await db
-    .select({ value: moduleStorage.value })
-    .from(moduleStorage)
-    .where(and(eq(moduleStorage.userId, userId), eq(moduleStorage.moduleId, moduleId), eq(moduleStorage.key, SINCE)))
-    .limit(1);
-  return Number(row?.value ?? at) || 0;
+  return Number((await read())?.value ?? at) || 0;
 }
 
 /** Signs a progress file so only this server's own exports come back in. */
@@ -181,7 +202,9 @@ export const modulesRouter = createRouter({
   }),
 
   /** The licence's proof as an .ots file, to check with any OpenTimestamps tool. */
-  licenceProofFile: protectedProcedure.input(z.object({ id: z.string().min(1).max(64) })).query(async ({ input }) => {
+  licenceProofFile: protectedProcedure.input(z.object({ id: z.string().min(1).max(64) })).query(async ({ input, ctx }) => {
+    const wait = await proofLimiter.hit(String(ctx.user.id));
+    if (wait > 0) throw new TRPCError({ code: "TOO_MANY_REQUESTS", message: t("server.workspace.tooMany", { count: wait }) });
     await heldLicence(input.id);
     const file = await proofFile(input.id);
     if (!file) throw new TRPCError({ code: "NOT_FOUND", message: t("server.modules.proof.none") });
@@ -373,10 +396,12 @@ export const modulesRouter = createRouter({
       const before = new Map(
         (await tx.select({ key: moduleStorage.key, revision: moduleStorage.revision }).from(moduleStorage).where(mine)).map(r => [r.key, r.revision]),
       );
+      const reached = Math.max(0, ...before.values());
       // Everything but the on/off switch, which stays as the user set it.
       await tx.delete(moduleStorage).where(mine);
+      if (reached > 0) await rememberGone(tx, ctx.user.id, module, reached);
       await tx.insert(moduleStorage).values(
-        [[SINCE, String(since)] as const, ...entries].map(([key, value]) => ({ userId: ctx.user.id, moduleId: module, key, value, revision: (before.get(key) ?? 0) + 1, updatedAt: now })),
+        [[SINCE, String(since)] as const, ...entries].map(([key, value]) => ({ userId: ctx.user.id, moduleId: module, key, value, revision: (before.get(key) ?? reached) + 1, updatedAt: now })),
       );
     });
     return { module };
@@ -395,8 +420,8 @@ export const modulesRouter = createRouter({
         ),
       )
       .limit(1);
-    // revision 0: no value (storage.update writes over what it read, or is told what is there now).
-    return { value: row ? (JSON.parse(row.value) as unknown) : null, revision: row?.revision ?? 0 };
+    // No value: the resting revision (storage.update writes over what it read, or is told what is there now).
+    return { value: row ? (JSON.parse(row.value) as unknown) : null, revision: row?.revision ?? (await restingRevision(getDb(), ctx.user.id, input.moduleId)) };
   }),
 
   storageSet: use
@@ -419,15 +444,11 @@ export const modulesRouter = createRouter({
 
   storageDelete: use.input(storageRef).mutation(async ({ ctx, input }) => {
     await requireActive(ctx.user, input.moduleId);
-    await getDb()
-      .delete(moduleStorage)
-      .where(
-        and(
-          eq(moduleStorage.userId, ctx.user.id),
-          eq(moduleStorage.moduleId, input.moduleId),
-          eq(moduleStorage.key, input.key),
-        ),
-      );
+    await getDb().transaction(async (tx) => {
+      await lockStorage(tx, ctx.user.id, input.moduleId);
+      const [gone] = await tx.delete(moduleStorage).where(storageRow(ctx.user.id, input.moduleId, input.key)).returning({ revision: moduleStorage.revision });
+      if (gone) await rememberGone(tx, ctx.user.id, input.moduleId, gone.revision);
+    });
     await recordConfigure(ctx, input);
   }),
 
@@ -477,15 +498,8 @@ export const modulesRouter = createRouter({
     const since = await sinceOf(db, ctx.user.id, input.moduleId);
     // This week, from Monday or from since if later (a module installed mid-week).
     const weekFrom = new Date(Math.max(startOfWeek(new Date()).getTime(), since));
-    const rows = await db
-      .select({ start: worklogs.started, seconds: worklogs.timeSpentSeconds })
-      .from(worklogs)
-      .where(and(eq(worklogs.userId, ctx.user.id), gte(worklogs.started, new Date(since))));
-    return {
-      lifetimeLoggedSeconds: realSecondsTotal(rows),
-      weekLoggedSeconds: realSecondsTotal(rows.filter((r) => r.start >= weekFrom)),
-      since,
-    };
+    const [lifetimeLoggedSeconds, weekLoggedSeconds] = await Promise.all([new Date(since), weekFrom].map((from) => workedSecondsSince(ctx.user.id, from)));
+    return { lifetimeLoggedSeconds, weekLoggedSeconds, since };
   }),
 
   /**

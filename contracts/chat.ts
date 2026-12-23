@@ -85,7 +85,8 @@ export type ChatSystemEvent =
   | { kind: "left" }
   | { kind: "resolved" }
   | { kind: "reopened" }
-  | { kind: "published"; messageId: number };
+  /** files: its attachments (once per message); otherwise its words, as a comment */
+  | { kind: "published"; messageId: number; files?: true };
 
 /**
  * What a line the AI wrote says (docs/work/ai-layer.md §8b). Its events (joined, a new code host,

@@ -174,6 +174,32 @@ describe("planning on assignment", () => {
     expect((await u.c.aiPlanning.get({ issueKey: "PRJ-2" })).changedSince).toBe(true);
   });
 
+  it("closed issues first among the assigned never keep an open one after them from being queued", async () => {
+    const { planOnAssigned } = await import("./trigger");
+    const { QUEUE_CAP } = await import("./store");
+    const u = await signedIn("first-closed@x.it");
+    await plans(u.id, "auto");
+    const closed = Array.from({ length: QUEUE_CAP }, (_, i) => `PRJ-7${i}`);
+    for (const key of closed) await issue(u.id, u.conn, key, { category: "done" });
+    await issue(u.id, u.conn, "PRJ-79");
+    expect(await planOnAssigned(u.id, [...closed.flatMap((k) => assigned(u.conn, k)), ...assigned(u.conn, "PRJ-79")])).toBe(1);
+    expect(await runs("PRJ-79")).toMatchObject([{ status: "queued", trigger: "assigned" }]);
+    await q("UPDATE ai_analyses SET status = 'cancelled' WHERE issue_key = 'PRJ-79'");
+  });
+
+  it("unassigned on one tracker cancels only that tracker's run, never the same key's on another", async () => {
+    const { planOnAssigned, cancelOnUnassigned } = await import("./trigger");
+    const u = await signedIn("two-sites@x.it");
+    await plans(u.id, "auto");
+    await issue(u.id, u.conn, "PRJ-81");
+    expect(await planOnAssigned(u.id, assigned(u.conn, "PRJ-81"))).toBe(1);
+    const elsewhere = u.conn + 1000;
+    expect(await cancelOnUnassigned(u.id, [{ connectionId: elsewhere, kind: "unassigned", issueKey: "PRJ-81" }])).toBe(0);
+    expect(await runs("PRJ-81")).toMatchObject([{ status: "queued" }]);
+    expect(await cancelOnUnassigned(u.id, [{ connectionId: u.conn, kind: "unassigned", issueKey: "PRJ-81" }])).toBe(1);
+    expect(await runs("PRJ-81")).toMatchObject([{ status: "cancelled", error_code: "unassigned" }]);
+  });
+
   it("nothing queued: planning by hand, declined, no scope, an issue hidden or closed, no permission", async () => {
     const { planOnAssigned } = await import("./trigger");
     const u = await signedIn("quiet@x.it");
@@ -332,6 +358,31 @@ describe("runs asked by hand", () => {
     await releaseReservation(id, null, 2);
     expect((await q<{ reserved_units: number }>("SELECT reserved_units FROM ai_analyses WHERE id = ?", id))[0].reserved_units).toBe(0);
     await q("UPDATE ai_analyses SET status = 'cancelled' WHERE id = ?", id);
+  });
+
+  it("a run asked during maintenance runs once it ends, with no other kick", async () => {
+    const { startPlanningWorker, stopPlanningWorker } = await import("./worker");
+    const m = await import("../../lib/maintenance");
+    const { subscribe } = await import("../../lib/userEvents");
+    const u = await signedIn("restore@x.it");
+    await plans(u.id, "manual");
+    await issue(u.id, u.conn, "PRJ-66");
+    await startPlanningWorker();
+    let finished: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => (finished = resolve));
+    const stop = subscribe(u.id, (s) => s.e.type === "analysis" && s.e.status === "done" && finished(), () => undefined);
+    try {
+      m.enterMaintenance("restore");
+      await u.c.aiPlanning.analyse({ issueKey: "PRJ-66" });
+      expect(await runs("PRJ-66")).toMatchObject([{ status: "queued" }]);
+      m.leaveMaintenance();
+      await done;
+      expect(await runs("PRJ-66")).toMatchObject([{ status: "done" }]);
+    } finally {
+      m.leaveMaintenance();
+      stop();
+      await stopPlanningWorker();
+    }
   });
 
   it("a worker stopped with a run under way gives it back at once: the next worker runs it", async () => {

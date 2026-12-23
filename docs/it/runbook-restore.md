@@ -14,7 +14,7 @@ Restoring replaces the whole database with the contents of a backup file: accoun
 1. Settings → Backup → the file → **Restore**, and confirm.
 2. The server finishes syncs under way, then **takes a safety backup of the current data first** (a new file in the same list; its name is shown when the restore ends).
 3. The database is emptied and the backup loaded in a single transaction: if anything fails, nothing changes. If it fails after the data was replaced, the safety backup is put back automatically; the error names it.
-4. The sessions and remembered devices in the backup are removed in the same transaction, so everyone signs in again. The admin who restored stays signed in when their account exists in the backup.
+4. The sessions, remembered devices and Outlook add-in keys in the backup are removed in the same transaction, so everyone signs in again (whoever uses the add-in makes a new key in Settings → Outlook). The admin who restored stays signed in when their account exists in the backup.
 5. The audit log is the backup's. The file copy in `AUDIT_DIR` records the restore before and after, and the first event afterwards, `restore.completed`, carries the hash of the last event before it ([audit.md](audit.md)).
 
 ### A newer backup is refused
@@ -30,12 +30,12 @@ When the backups folder is gone (a lost disk or host) but off-site copies are on
 1. Start a server of the same version or newer, with the same environment file: `CREDENTIALS_KEY` (and `_OLD`) as when the copy was taken, and `BACKUP_KEY` (S3; add `BACKUP_KEY_OLD` if the copy predates a key change) or `RESTIC_REPOSITORY`/`RESTIC_PASSWORD` (restic).
 2. Sign in as an owner (on a new server, the first admin) and set Settings → Backup → Off-site copy back to the same bucket and folder (or kind restic).
 3. Off-site copies → **Show the copies** → the copy → **Restore**, and confirm. Only an owner holding "restore backups" sees the button.
-4. The server downloads the copy into `BACKUP_DIR`, decrypts it and checks every byte before the file appears (a copy altered or cut short is refused, nothing changes), then restores it exactly as above: safety backup first, one transaction, sessions ended, `restore.completed` in the audit log.
+4. The server downloads the copy into `BACKUP_DIR`, decrypts it and checks every byte before the file appears (a copy altered, cut short, or of another backup under this name is refused, nothing changes), then restores it exactly as above: safety backup first, one transaction, sessions ended, `restore.completed` in the audit log.
 5. The data folder archive comes back beside it as `inkledger-<date>-<time>.data.tar.gz` (mode 0600). It holds the installed modules, downloads and the audit file copy, and `instance.key` once the server has one: the key is made the first time the server needs its identity (a module licence activated or checked, feedback forwarded upstream), so a server that never did has none, and its archive holds none. It is in the archive only where `INSTANCE_KEY_PATH` lies in the data folder (the default, `/app/data/instance.key`). On a new host, stop the app, extract it into `/app/data` (`tar -xzf <file> -C /app/data`, as the container's user), start the app, then delete the archive. When the archive held `instance.key`, restoring it keeps module licences activated for this server; without one, the server makes a new key when it first needs it.
 
 ### Without the app (off-site)
 
-- **S3:** download `<prefix>inkledger-<date>-<time>.dump.enc` and `.data.tar.gz.enc` with any S3 client, then decrypt each with `BACKUP_KEY` set: `docker run --rm -e BACKUP_KEY -v "$PWD:/w" <image> node dist/cli.js decrypt-backup /w/<file>.enc /w/<file>`. The command writes the output only once every byte has verified. Restore the dump with `pg_restore` as below.
+- **S3:** download `<prefix>inkledger-<date>-<time>.dump.enc` and `.data.tar.gz.enc` with any S3 client, then decrypt each with `BACKUP_KEY` set: `docker run --rm -e BACKUP_KEY -v "$PWD:/w" <image> node dist/cli.js decrypt-backup /w/<file>.enc /w/<file>`. The command writes the output only once every byte has verified; keep the file's name, it is checked against the backup the copy was made of. Restore the dump with `pg_restore` as below.
 - **restic:** `restic snapshots --host inkledger --tag inkledger`, then `restic dump <id> <path>/inkledger-<date>-<time>.dump > inkledger.dump` (the path is the one the snapshot lists).
 
 ## Restore drill

@@ -37,7 +37,12 @@ export function parseOtlpHeaders(raw: string): Record<string, string> {
     const i = part.indexOf("=");
     if (i <= 0) continue;
     const key = part.slice(0, i).trim();
-    if (/^[\w-]+$/.test(key)) out[key] = decodeURIComponent(part.slice(i + 1).trim());
+    if (!/^[\w-]+$/.test(key)) continue;
+    try {
+      out[key] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch {
+      console.warn(`[otel] OTEL_EXPORTER_OTLP_HEADERS: the value of "${key}" is not percent-encoded right, header skipped`);
+    }
   }
   return out;
 }

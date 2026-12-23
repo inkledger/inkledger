@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { FILE_MAX_BYTES } from "@contracts/modules";
+import { FILE_MAX_BYTES, FRAME_LIMITS } from "@contracts/modules";
 import { hitAreas, type HitTest } from "../hit";
 import type { BudgetLevel, HitActivation, HitDrag, HitRegion } from "../hostV2";
 import type { HostApiV1, HostEventName } from "../types";
@@ -45,7 +45,7 @@ const region = z.discriminatedUnion("kind", [
 ]);
 
 /** An overlay's shape as an alpha mask over its box (the frame scales its picture down to this). */
-export const MASK_MAX_SIDE = 512;
+export const MASK_MAX_SIDE = FRAME_LIMITS.maskSide;
 const side = z.number().int().min(1).max(MASK_MAX_SIDE);
 const mask = z
   .object({ kind: z.literal("mask"), w: side, h: side, alpha: z.instanceof(Uint8Array) })
@@ -112,6 +112,8 @@ export function frameMethods(
   session: { moduleId: string; store: SessionStore } | null = null,
   /** Whether the person's latest gesture was in this frame's own view (never, for a runtime). */
   gesture: () => boolean = () => false,
+  /** A token made now for the frame's own code (the one it came with lapses); null when there is none. */
+  codeToken: () => Promise<string | null> = async () => null,
 ): { methods: Record<string, Method>; dispose(): void } {
   const subs = new Map<number, () => void>();
   const subscribe = (id: number, ctx: MethodContext, off: () => void) => {
@@ -148,6 +150,8 @@ export function frameMethods(
         subs.delete(id);
       },
     }),
+    // A worker the frame makes long after it opened.
+    "code.token": method({ args: z.tuple([]), rate: [1, 3], run: () => codeToken() }),
     totals: method({ args: z.tuple([]), rate: [2, 5], shared: true, run: () => api.totals() }),
     "history.daily": method({
       args: z.union([z.tuple([]), z.tuple([num])]),
@@ -171,27 +175,27 @@ export function frameMethods(
         api.openSettings?.();
       },
     }),
-    "files.get": method({ args: z.tuple([key]), rate: [4, 16], shared: true, run: ([k]) => api.files?.get(k) ?? null }),
+    "files.get": method({ args: z.tuple([key]), rate: FRAME_LIMITS.files, shared: true, run: ([k]) => api.files?.get(k) ?? null }),
     "files.put": method({
       args: z.tuple([key, z.instanceof(Blob).refine(b => b.size <= FILE_MAX_BYTES)]),
       rate: [1, 4],
       run: ([k, b]) => api.files?.put(k, b),
     }),
     "files.delete": method({ args: z.tuple([key]), rate: [2, 8], run: ([k]) => api.files?.delete(k) }),
-    "storage.get": method({ args: z.tuple([key]), rate: [10, 30], run: ([k]) => api.storage.get(k) }),
-    "storage.set": method({ args: z.tuple([key, z.unknown()]), rate: [4, 16], run: ([k, v]) => api.storage.set(k, v) }),
-    "storage.delete": method({ args: z.tuple([key]), rate: [4, 16], run: ([k]) => api.storage.delete(k) }),
-    "storage.read": method({ args: z.tuple([key]), rate: [10, 30], run: ([k]) => cas.read(k) }),
-    "session.get": method({ args: z.tuple([sessionKey]), rate: [10, 30], run: ([k]) => session?.store.get(session.moduleId, k) ?? null }),
+    "storage.get": method({ args: z.tuple([key]), rate: FRAME_LIMITS.read, run: ([k]) => api.storage.get(k) }),
+    "storage.set": method({ args: z.tuple([key, z.unknown()]), rate: FRAME_LIMITS.write, run: ([k, v]) => api.storage.set(k, v) }),
+    "storage.delete": method({ args: z.tuple([key]), rate: FRAME_LIMITS.write, run: ([k]) => api.storage.delete(k) }),
+    "storage.read": method({ args: z.tuple([key]), rate: FRAME_LIMITS.read, run: ([k]) => cas.read(k) }),
+    "session.get": method({ args: z.tuple([sessionKey]), rate: FRAME_LIMITS.read, run: ([k]) => session?.store.get(session.moduleId, k) ?? null }),
     "session.set": method({
       args: z.tuple([sessionKey, z.string().max(SESSION_VALUE_MAX)]),
-      rate: [4, 16],
+      rate: FRAME_LIMITS.write,
       run: ([k, v]) => session?.store.set(session.moduleId, k, v),
     }),
-    "session.delete": method({ args: z.tuple([sessionKey]), rate: [4, 16], run: ([k]) => session?.store.delete(session.moduleId, k) }),
+    "session.delete": method({ args: z.tuple([sessionKey]), rate: FRAME_LIMITS.write, run: ([k]) => session?.store.delete(session.moduleId, k) }),
     "storage.setIf": method({
       args: z.tuple([key, z.unknown(), z.number().int().min(0)]),
-      rate: [4, 16],
+      rate: FRAME_LIMITS.write,
       async run([k, v, rev]) {
         const r = await cas.setIf(k, v, rev);
         return "conflict" in r ? { ok: false, value: r.value, revision: r.revision } : { ok: true };
@@ -213,7 +217,7 @@ export function frameMethods(
       ...methods,
       "hit.set": method({
         args: z.union([z.tuple([z.array(region).max(32)]), z.tuple([mask]), z.tuple([z.union([z.array(region).max(32), mask]), hitOptions])]),
-        rate: [10, 10],
+        rate: FRAME_LIMITS.hit,
         run([shape, opts]) {
           if (!OVERLAYS.includes(view.slot)) return dispose();
           // Judged against the box as it is at each test (it may grow after the shape is set).

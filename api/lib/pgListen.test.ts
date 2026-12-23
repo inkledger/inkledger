@@ -87,6 +87,18 @@ describe("the Postgres bus", () => {
     expect(c.ended).toBe(true);
   });
 
+  it("up only after its first tries failed: the hook told too (what was sent meanwhile is lost)", async () => {
+    vi.useFakeTimers();
+    const t = bus([true]);
+    t.b.listen("ikl_events");
+    await flush();
+    expect(t.clients).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.clients).toHaveLength(2);
+    expect(t.reconnects()).toBe(1);
+    await t.b.close();
+  });
+
   it("a dropped connection: reconnected after a backoff, listened to again, and the hook told", async () => {
     vi.useFakeTimers();
     const t = bus();
@@ -124,8 +136,8 @@ describe("the Postgres bus", () => {
     await flush();
     expect(t.clients).toHaveLength(4);
     expect(t.clients[3].queries).toContain('SELECT pg_notify($1, $2) ["ikl_events","queued"]');
-    // Never up before: the first connection is no reconnect.
-    expect(t.reconnects()).toBe(0);
+    // Up only after failed tries: what other replicas sent meanwhile is lost, so the hook is told once.
+    expect(t.reconnects()).toBe(1);
     expect(t.warnings.filter((w) => w.startsWith("cannot listen"))).toHaveLength(3);
     await t.b.close();
   });

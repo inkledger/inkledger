@@ -134,6 +134,8 @@ export function uploadErrorResponse(e: unknown): { status: 401 | 403 | 404 | 502
   if (e instanceof JiraApiError && e.status === 404) {
     return { status: 404, message: t("server.attachments.issueNotFound") };
   }
+  // Cut off while sending or waiting for the answer: Jira may have kept the files all the same.
+  if (e instanceof Error && e.name === "TimeoutError") return { status: 504, message: t("server.attachments.uploadUnknown") };
   return jiraErrorResponse(e);
 }
 
@@ -236,6 +238,7 @@ export function registerAttachmentRoutes(app: App) {
       const res = await fetchFromSite(contextFor(user, site).creds, user.avatarUrl);
       const type = res.headers.get("content-type") ?? "image/png";
       if (!INLINE_TYPES.has(type.split(";")[0].trim())) {
+        await discardBody(res);
         return c.json({ error: t("server.attachments.avatarFormat") }, 415);
       }
       return new Response(res.body, {

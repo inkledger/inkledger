@@ -68,6 +68,9 @@ export const AUDIT_ACTIONS = {
   "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
   // Time logged for a session that already happened (log_work): how long, never the comment
   "agentIssues.worklog": ["issueKey", "connectionId", "worklogId", "seconds"],
+  // A worklog corrected or deleted for the user (edit_worklog, delete_worklog): how long it was and is, never the comment
+  "agentIssues.worklogEdit": ["issueKey", "connectionId", "worklogId", "seconds"],
+  "agentIssues.worklogDelete": ["issueKey", "connectionId", "worklogId", "seconds"],
   // Ties between existing issues and their watchers (api/agent/issueTies.ts): which issues and which link, never names
   "agentIssues.link": ["issueKey", "connectionId", "otherKey", "typeId", "direction"],
   "agentIssues.unlink": ["issueKey", "connectionId", "otherKey", "typeId", "linkId"],
@@ -165,6 +168,9 @@ export const AUDIT_ACTIONS = {
   "modules.importProgress": [],
   // A module's own settings changed by its user (from its settings panel; one event per key a minute)
   "modules.configure": ["id", "key"],
+  // From the command line (api/cli.ts): closures told to a module again, sealed values sealed with the current key
+  "modules.releaseClosures": ["id", "from", "deliver", "skipped"],
+  "credentials.reseal": ["resealed", "unreadable"],
   // A licence that landed, given to the one person it was got for (who paid: them, an admin, a team)
   "store.grantAcquired": ["product", "moduleId", "userId", "payerKind", "payerId"],
   // Who gets a module (Settings › Store, manageStore): offered to buy, assigned (bought per person), moved

@@ -30,7 +30,8 @@ export function ConflictBanner({
   body: string;
   busy: boolean;
   useServer: () => void;
-  saveCopy: () => Promise<NoteDocument>;
+  /** Null when the editor stays on this note: more was typed while the copy saved. */
+  saveCopy: () => Promise<NoteDocument | null>;
   overwrite: () => Promise<NoteDocument | null>;
 }) {
   const [compare, setCompare] = useState(false);
@@ -65,7 +66,7 @@ export function ConflictBanner({
           onClick={() => {
             setCopying(true);
             void saveCopy()
-              .then(note => navigate(`/notes/${note.id}`))
+              .then(note => note && navigate(`/notes/${note.id}`))
               .catch(toastError)
               .finally(() => setCopying(false));
           }}

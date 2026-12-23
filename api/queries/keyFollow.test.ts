@@ -33,6 +33,12 @@ describe("an issue's new key", () => {
     expect(found).toHaveLength(1);
   });
 
+  it("an issue is found by its key on a connection through an index (every linked write looks it up)", async () => {
+    const col = (name: string) => `(SELECT attnum FROM pg_attribute WHERE attrelid = 'issues'::regclass AND attname = '${name}')`;
+    const found = await q<{ def: string }>(`SELECT pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indrelid = 'issues'::regclass AND i.indkey[0] = ${col("user_id")} AND i.indkey[1] = ${col("connection_id")} AND i.indkey[2] = ${col("key")}`);
+    expect(found).toHaveLength(1);
+  });
+
   it("every column pointing at an issue leads an index (a cleanup or a rename never scans a whole table)", async () => {
     const bare = await q<{ col: string }>(`
       SELECT c.conrelid::regclass::text || '.' || a.attname AS col

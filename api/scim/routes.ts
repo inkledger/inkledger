@@ -189,8 +189,8 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
   }));
   scim.get("/ResourceTypes", h((c) => send(c, list(resourceTypes()))));
 
-  scim.get("/Users", h(async (c) => send(c, await listUsers(c.req.query()))));
-  scim.get("/Users/:id", h(async (c) => send(c, await userResource(await scimUserById(c.req.param("id") ?? "")))));
+  scim.get("/Users", h(async (c) => send(c, await listUsers(who(c), c.req.query()))));
+  scim.get("/Users/:id", h(async (c) => send(c, await userResource(await scimUserById(who(c), c.req.param("id") ?? "")))));
   scim.post("/Users", h(write("scim.createUser", "user", async (c) => {
     const u = await createUser(who(c), await body(c));
     await audit(c, "scim.createUser", { target: userTarget(u), after: { username: u.username, userName: u.scimUserName, active: !u.disabledAt } });
@@ -199,8 +199,8 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
   })));
   const update = async (c: C, fields: ReturnType<typeof userFields>, action: "scim.replaceUser" | "scim.patchUser") => {
     if (fields.active === false) intents.set(c.req.raw, "scim.deactivateUser");
-    const u = await scimUserById(c.req.param("id") ?? "");
-    const out = await updateUser(u, fields);
+    const u = await scimUserById(who(c), c.req.param("id") ?? "");
+    const out = await updateUser(who(c), u, fields);
     await audit(c, out.deactivated ? "scim.deactivateUser" : out.reactivated ? "scim.reactivateUser" : action, { target: userTarget(out.user), before: { username: u.username, userName: u.scimUserName, active: !u.disabledAt }, after: { username: out.user.username, userName: out.user.scimUserName, active: !out.user.disabledAt } });
     return send(c, await userResource(out.user));
   };
@@ -208,7 +208,7 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
   scim.patch("/Users/:id", h(write("scim.patchUser", "user", async (c) => update(c, userPatch((await body(c)).Operations), "scim.patchUser"))));
   // Never a hard delete (erasure is another matter): the account is turned off and signed out.
   scim.delete("/Users/:id", h(write("scim.deactivateUser", "user", async (c) => {
-    const u = await scimUserById(c.req.param("id") ?? "");
+    const u = await scimUserById(who(c), c.req.param("id") ?? "");
     const out = u.disabledAt ? u : await deactivate(u);
     await audit(c, "scim.deactivateUser", { target: userTarget(out), before: { username: u.username, active: !u.disabledAt }, after: { username: out.username, active: false } });
     return c.body(null, 204);

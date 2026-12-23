@@ -1,0 +1,1 @@
+CREATE INDEX "idx_issues_user_connection_key" ON "issues" USING btree ("user_id","connection_id","key");

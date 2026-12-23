@@ -1696,6 +1696,10 @@
     "type": "query"
   },
   {
+    "path": "reports.period",
+    "type": "query"
+  },
+  {
     "path": "reports.types",
     "type": "query"
   },
@@ -1921,6 +1925,10 @@
   },
   {
     "path": "timers.pause",
+    "type": "mutation"
+  },
+  {
+    "path": "timers.setCuts",
     "type": "mutation"
   },
   {

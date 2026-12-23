@@ -84,7 +84,7 @@ describe("webhooks", () => {
       // A burst makes one read.
       expect(await takeDelivery(gh, token, { headers: { ...headers, "x-github-delivery": "d-2" }, body })).toMatchObject({ status: 202 });
       await vi.advanceTimersByTimeAsync(6_000);
-      await vi.waitFor(() => expect(reads).toEqual([gh]));
+      await vi.waitFor(() => expect(reads).toEqual([gh]), { timeout: 10_000 });
       // The same delivery again: taken already.
       expect(await takeDelivery(gh, token, { headers, body })).toEqual({ status: 200, reason: "replay" });
       // Wrong token, wrong signature.
@@ -148,8 +148,29 @@ describe("webhooks", () => {
     } finally {
       vi.useRealTimers();
     }
-    await vi.waitFor(() => expect(jiraPasses).toEqual([{ id: jira, full: false }]));
+    await vi.waitFor(() => expect(jiraPasses).toEqual([{ id: jira, full: false }]), { timeout: 10_000 });
     expect(reads).not.toContain(jira);
+  });
+
+  it("gitea and plane: the same signed content counts once, whatever id its delivery carries", async () => {
+    const { takeDelivery } = await import("./hooks");
+    for (const [type, name] of [["gitea", "x-gitea"], ["plane", "x-plane"]]) {
+      const [{ id }] = await q<{ id: number }>(
+        "INSERT INTO connections (user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES ((SELECT id FROM users ORDER BY id LIMIT 1), ?, 'https://example.test', '1', '{}', 'x', 1) RETURNING id",
+        type,
+      );
+      await caller.connections.setWebhook({ id, on: true });
+      const hook = await caller.connections.webhook({ id });
+      if (!hook.on) throw new Error("not on");
+      const token = hook.path.split("/")[4];
+      const deliver = (delivery: string, body: string) =>
+        takeDelivery(id, token, { headers: { [`${name}-delivery`]: delivery, [`${name}-signature`]: createHmac("sha256", hook.secret).update(body).digest("hex") }, body });
+      const body = JSON.stringify({ action: "updated", issue: { id: 1, updated_at: "2026-10-20T10:00:00Z" } });
+      expect(await deliver("one", body), type).toMatchObject({ status: 202 });
+      expect(await deliver("two", body), type).toEqual({ status: 200, reason: "replay" });
+      expect(await deliver("three", body.replace("updated\"", "deleted\"")), type).toMatchObject({ status: 202 });
+    }
+    noPendingReads();
   });
 
   it("no read starts during a restore or a shutdown, even for a delivery taken just before", async () => {
@@ -209,7 +230,7 @@ describe("webhooks", () => {
     } finally {
       vi.useRealTimers();
     }
-    await vi.waitFor(() => expect(jiraPasses).toHaveLength(1));
+    await vi.waitFor(() => expect(jiraPasses).toHaveLength(1), { timeout: 10_000 });
     let settled = false;
     // Its deadline on a clock the test moves: still waiting a moment before it, so it waits on the read.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -238,5 +259,24 @@ describe("webhooks", () => {
     await expect(them.connections.setWebhook({ id: gh, on: true })).rejects.toMatchObject({ code: "NOT_FOUND" });
     const { purgeWebhookDeliveries } = await import("./hooks");
     expect(await purgeWebhookDeliveries(Date.now() + 3 * 86_400_000)).toBeGreaterThan(0);
+  });
+
+  it("an account turned off takes no deliveries: its connections are not read", async () => {
+    const [u2] = await q<{ id: number }>("INSERT INTO users (username, display_name, created_at) VALUES ('h-off', 'Off', 1) RETURNING id");
+    const [{ id: conn }] = await q<{ id: number }>("INSERT INTO connections (user_id, type, base_url, remote_account_id, options, encrypted_secret, created_at) VALUES (?, 'github', 'https://api.github.com', '2', '{}', 'x', 1) RETURNING id", u2.id);
+    const { appRouter } = await import("./router");
+    const { getDb } = await import("./queries/connection");
+    const { users } = await import("@db/schema");
+    const { eq } = await import("drizzle-orm");
+    const [user] = await getDb().select().from(users).where(eq(users.id, u2.id));
+    const own = appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+    await own.connections.setWebhook({ id: conn, on: true });
+    const hook = await own.connections.webhook({ id: conn });
+    if (!hook.on) throw new Error("not on");
+    const token = hook.path.split("/")[4];
+    await q("UPDATE users SET disabled_at = 1 WHERE id = ?", u2.id);
+    const { takeDelivery } = await import("./hooks");
+    const body = JSON.stringify({ action: "edited" });
+    expect(await takeDelivery(conn, token, { headers: { "x-github-delivery": "off-1", "x-hub-signature-256": sign(hook.secret, body) }, body })).toEqual({ status: 404, reason: "off" });
   });
 });

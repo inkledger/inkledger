@@ -4,7 +4,7 @@ import { and, asc, desc, eq, getTableColumns, inArray, notInArray, or, sql, type
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
-import { knownContainerId } from "../queries/containers";
+import { knownContainerId, listedContainers } from "../queries/containers";
 import { activity, containers, issues, itemAliases, type Connection, syncState, timers, worklogs, type User, type Issue } from "@db/schema";
 import { boundTracker, budgetFor, freshError, syncConnectionEntries, syncConnectionIssues, withStream } from "../sync/engine";
 import { toRichDoc } from "../providers/core/richtext";
@@ -15,6 +15,8 @@ import { parseQuery, queryText } from "@contracts/query";
 import { providerName } from "@contracts/providerNames";
 import { liveConnections, onLiveConnection } from "../queries/liveConnections";
 import { issuesInBucket } from "../queries/buckets";
+import { setPositions } from "../queries/positions";
+import { addTo } from "@contracts/groups";
 import { isClosed } from "@contracts/categories";
 
 import { providerCall } from "../providers/trpc";
@@ -36,6 +38,7 @@ import {
   fetchRemoteLinks,
 } from "../jira/client";
 import { t } from "@contracts/i18n";
+import { issueIdentity } from "@contracts/links";
 import { contextFor, issueConnection, ownConnection, jiraContextFor, myRemoteIds } from "../providers/connections";
 import { FOLLOW_LIMITS } from "@contracts/follow";
 import { runSync, toRow, upsertIssue } from "../sync/jiraIssues";
@@ -104,24 +107,13 @@ const listColumns = (() => {
   return rest;
 })();
 
-/** Each connection's projects or repositories, read live at most every 10 minutes. */
-const containerCache = new Map<number, { at: number; list: { key: string; name: string }[] }>();
-
 /** A connection's containers: live from its tracker (cached), else the ones the catalogue knows. */
 async function containersOf(conn: Connection, b: NonNullable<ReturnType<typeof boundTracker>>): Promise<{ key: string; name: string }[]> {
-  const cached = containerCache.get(conn.id);
-  if (cached && cached.at > Date.now() - 10 * 60_000) return cached.list;
-  if (b.containers) {
-    try {
-      const list = (await b.containers(callMeta())).map((c) => ({ key: c.key, name: c.name ?? c.key }));
-      containerCache.set(conn.id, { at: Date.now(), list });
-      return list;
-    } catch (e) {
-      // Offline or no permission: the ones already known are still enough to create.
-      console.warn(`[issues.createTargets] ${conn.id}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-  return (await getDb().select({ key: containers.key, name: containers.name }).from(containers).where(eq(containers.connectionId, conn.id))).map((c) => ({ key: c.key, name: c.name ?? c.key }));
+  // Offline or no permission: the ones already known are still enough to create.
+  const list =
+    (await listedContainers(conn.id, b, "createTargets")) ??
+    (await getDb().select({ key: containers.key, name: containers.name }).from(containers).where(eq(containers.connectionId, conn.id)));
+  return list.map((c) => ({ key: c.key, name: c.name ?? c.key }));
 }
 
 /**
@@ -613,20 +605,16 @@ export const issuesRouter = createRouter({
     )
     .mutation(async ({ ctx, input }) => {
       const order = input.items ?? input.keys.map((key) => ({ key, connectionId: undefined }));
+      if (order.length === 0) return { ok: true };
+      const favorites = and(eq(issues.userId, ctx.user.id), eq(issues.favorite, 1));
       await getDb().transaction(async (tx) => {
-        for (const [i, { key, connectionId }] of order.entries()) {
-          await tx
-            .update(issues)
-            .set({ favoriteRank: i + 1 })
-            .where(
-              and(
-                eq(issues.userId, ctx.user.id),
-                eq(issues.key, key),
-                eq(issues.favorite, 1),
-                ...(connectionId !== undefined ? [eq(issues.connectionId, connectionId)] : []),
-              ),
-            );
-        }
+        const rows = await tx.select({ id: issues.id, key: issues.key, connectionId: issues.connectionId }).from(issues).where(and(favorites, inArray(issues.key, order.map((o) => o.key))));
+        const byKey = new Map<string, typeof rows>();
+        for (const r of rows) addTo(byKey, r.key, r);
+        const ranked = order.flatMap(({ key, connectionId }, i) =>
+          (byKey.get(key) ?? []).filter((r) => connectionId === undefined || r.connectionId === connectionId).map((r) => [r.id, i + 1] as const),
+        );
+        await setPositions(tx, issues, { id: issues.id, position: issues.favoriteRank }, ranked, favorites);
       });
       return { ok: true };
     }),
@@ -663,12 +651,12 @@ export const issuesRouter = createRouter({
         .where(eq(issues.userId, ctx.user.id)),
       myRemoteIds(ctx.user.id),
     ]);
-    const keep = new Set([...tracked, ...timed].map((t) => `${t.connectionId}:${t.issueKey}`));
+    const keep = new Set([...tracked, ...timed].map((t) => issueIdentity(t.connectionId, t.issueKey)));
     const myIds = new Set(myRemote);
     const toDelete = local
       .filter(
         (l) =>
-          !keep.has(`${l.connectionId}:${l.key}`) &&
+          !keep.has(issueIdentity(l.connectionId, l.key)) &&
           l.favorite !== 1 &&
           l.hidden !== 1 &&
           l.watching !== 1 &&
@@ -1528,7 +1516,7 @@ export const issuesRouter = createRouter({
         }
         const row = toRow(user.id, user.siteUrl, user.connectionId, remote);
         const containerId = await knownContainerId(user.connectionId, { remoteId: remote.fields.project?.id, key: row.projectKey });
-        return shownIssue({ ...GHOST, containerId, goneAt: null, goneReason: null, ...row }, true);
+        return shownIssue({ ...GHOST, containerId, ...row }, true);
       }
       // Rows synced before the people columns existed: fill them once (GET only).
       if (rows[0].reporterName === null) {

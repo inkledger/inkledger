@@ -6,7 +6,11 @@ import assert from "node:assert/strict";
 import { awayFromMidnight, dayKey, until, withApp, waitFor } from "./harness.mjs";
 
 const day = (d = new Date()) => dayKey(d);
-const yesterday = () => day(new Date(Date.now() - 86_400_000));
+const yesterday = () => {
+  const d = new Date();
+  d.setDate(d.getDate() - 1); // the day before, also after a 23 hour one
+  return day(d);
+};
 
 const seed = async db => {
   const now = Date.now();

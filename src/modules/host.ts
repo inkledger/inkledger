@@ -463,6 +463,13 @@ export function createHub(queryClient: QueryClient, utils: Utils) {
           setIf: (key: string, value: unknown, ifRevision: number) =>
             read(() => utils.client.modules.storageSetIf.mutate({ moduleId, key, value, ifRevision, ...from })),
         },
+        /** A token made now for a framed module's code; null once the module is off or another package than its frame's. */
+        codeToken: (frameUrl: string) =>
+          quiet(async () => {
+            const { modules } = await utils.modules.list.fetch(undefined, { staleTime: 0 });
+            const now = modules.find(m => m.id === moduleId);
+            return now?.frameUrl === frameUrl ? now.token : null;
+          }, null),
         dispose: () => {
           disposed = true;
           [...owned].forEach(off => off());

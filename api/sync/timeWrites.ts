@@ -3,7 +3,7 @@
 // can't be reached, queued in the outbox and replayed in order later. For
 // Jira the calls are the ones its own path made (jira-gate.test.ts).
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { TRPCError } from "@trpc/server";
 import { connections, connectionSync, issues, outbox, worklogs, worklogSinks, type Connection, type Worklog } from "@db/schema";
 import { PENDING_PREFIX } from "@contracts/types";
@@ -11,7 +11,7 @@ import { TIME_SINK_TYPES } from "@contracts/providers";
 import { COMPANION_TYPES } from "./companions";
 import { MAX_OUTBOX_ATTEMPTS } from "@contracts/types";
 import { instant, localDateOf, type TimeZone } from "@contracts/values";
-import { getDb, type Db } from "../queries/connection";
+import { getDb, type Db, type Tx } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { withDeleteReason } from "../queries/trash";
 import { connOf } from "../providers/connections";
@@ -21,7 +21,7 @@ import { t as tr } from "@contracts/i18n";
 import { certainRefusal, providerTrpcError } from "../providers/trpc";
 import type { IssueRef, RemoteWorklog } from "../providers/types";
 import { boundTracker } from "./engine";
-import { createThere, deleteThere, dropOld, entriesOf, landed, linkSink, pushCreate, pushUpdate, roundingSlack, sameTime, stampedStart, stampsStart, startOf } from "./worklogs";
+import { createThere, deleteThere, dropOld, entriesOf, landed, linkSink, pushCreate, pushUpdate, reread, roundingSlack, sameTime, stampedStart, stampsStart, startOf } from "./worklogs";
 import { oneReplay, withOutboxLock, type ReplayResult } from "./outboxLocks";
 import { holdLandedSinkDeletes, trackerOfSink } from "./extraSinks";
 import { callMeta } from "../lib/callMeta";
@@ -34,8 +34,6 @@ const meta = () => callMeta("time");
 
 /** A failure worth trying again later (the tracker unreachable, busy, slow), not a refusal. */
 const queueable = (e: unknown) => e instanceof ProviderError && e.transient;
-
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /** A fault's details to the log (a ProviderError is the tracker's own words, shown to the user). */
 const logFault = (e: unknown) => {
@@ -55,10 +53,8 @@ export async function contractTime(userId: number, conn: Connection, issueKey: s
   return { conn, b, ref, zone: connOf(conn).timeZone };
 }
 
-async function reread(id: number): Promise<Worklog> {
-  const [row] = await getDb().select().from(worklogs).where(eq(worklogs.id, id));
-  return row;
-}
+/** An id that names nothing on the service yet. */
+const isPlaceholderId = (id: string) => /^(local|new|pending)-/.test(id);
 
 async function queue(t: ContractTime, w: Worklog, kind: "create" | "update" | "delete", remoteId = "", db: Db | Tx = getDb(), extra: Partial<typeof outbox.$inferInsert> = {}) {
   const [entry] = await db
@@ -154,7 +150,7 @@ export async function deleteThrough(t: ContractTime, current: Worklog): Promise<
   // Its id on the service (a row from before the sink links: its own id); a placeholder
   // (local-, new-, pending-), on the row or copied to its link, names nothing there yet.
   const known = sink?.remoteId ?? current.remoteId;
-  const remoteId = /^(local|new|pending)-/.test(known) ? null : known;
+  const remoteId = isPlaceholderId(known) ? null : known;
   const older = await claimQueuedUpdates(t.conn, current.id);
   if (remoteId) {
     try {
@@ -182,6 +178,9 @@ export async function deleteThrough(t: ContractTime, current: Worklog): Promise<
  * entry is free again (every call has its own, shorter timeout).
  */
 export const CLAIM_TTL_MS = 5 * 60_000;
+
+/** Not being sent by any process at `now`: never claimed, or its claim is over (`claimedAt`: the queue's, or a sink's). */
+export const unclaimed = (claimedAt: typeof outbox.claimedAt | typeof worklogSinks.claimedAt, now: number) => or(isNull(claimedAt), lt(claimedAt, now - CLAIM_TTL_MS));
 
 /**
  * A worklog still being created on its tracker: its row "new-…", younger than
@@ -270,7 +269,7 @@ async function adoptLanded(
     // Nor one of the same time the user logged on the tracker itself (with no creation time to
     // bound it, on GitLab, of any age): ours carries the very words sent.
     if (replacing && ((linked && linked.id !== local.id) || (stamp === null && !sameWords(w.comment, local.comment)))) continue;
-    await landedOn(local, conn, w.remoteId, w.version ?? null);
+    await landed(local, conn, w);
     // The entry it replaces goes, as after a recreate that was answered (queued if it can't now).
     if (replacing) await dropOld(t.b, conn, local, t.ref, meta(), replacing.remoteId, replacing.version);
     // Its time changed while it waited: the caller changes the entry, words included.
@@ -304,7 +303,7 @@ async function adoptRecreated(t: ContractTime, conn: Connection, local: Worklog,
     .where(and(eq(worklogSinks.worklogId, local.id), eq(worklogSinks.sinkConnectionId, conn.id)))
     .limit(1);
   // Nothing there yet (no link, or a placeholder copied to it): nothing to replace.
-  if (!sink?.remoteId || /^(local|new|pending)-/.test(sink.remoteId)) return false;
+  if (!sink?.remoteId || isPlaceholderId(sink.remoteId)) return false;
   return adoptLanded(t, conn, local, queuedAt, { remoteId: sink.remoteId, version: sink.version });
 }
 
@@ -400,14 +399,14 @@ export async function unbury(tomb: typeof outbox.$inferSelect, db: Db | Tx = get
   if (s?.cp && Number(s.cp) > at) await db.update(connectionSync).set({ checkpoint: String(at) }).where(and(eq(connectionSync.connectionId, conn.id), eq(connectionSync.stream, "worklogs")));
 }
 
-/** The lost creates' deletes keeping entries out of a tracker's reads now (through it, or a sink standing in for it). */
-export async function liveTombs(userId: number, connId: number): Promise<number[]> {
-  const rows = await getDb()
-    .select({ id: outbox.id, via: connections })
-    .from(outbox)
-    .innerJoin(connections, eq(connections.id, outbox.connectionId))
-    .where(and(eq(outbox.userId, userId), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS)));
-  return rows.filter((r) => r.via.id === connId || trackerOfSink(r.via) === connId).map((r) => r.id);
+/** The user's lost creates' deletes still looking for their entry (isLostCreate; one discarded or out of attempts no longer: its entry is read back). */
+export const liveTomb = (userId: number): SQL =>
+  and(eq(outbox.userId, userId), eq(outbox.kind, "delete"), eq(outbox.remoteId, ""), isNotNull(outbox.landedAfter), lt(outbox.attempts, MAX_OUTBOX_ATTEMPTS)) as SQL;
+
+/** The lost creates' deletes keeping entries out of a tracker's reads now, with the connection each goes through (the tracker's, or a sink standing in for it). */
+export async function liveTombs(userId: number, connId: number): Promise<{ t: typeof outbox.$inferSelect; via: Connection }[]> {
+  const rows = await getDb().select({ t: outbox, via: connections }).from(outbox).innerJoin(connections, eq(connections.id, outbox.connectionId)).where(liveTomb(userId));
+  return rows.filter((r) => r.via.id === connId || trackerOfSink(r.via) === connId);
 }
 
 /**
@@ -450,17 +449,6 @@ async function dropLanded(t: ContractTime, conn: Connection, tomb: typeof outbox
 
 /** The worklog's time is no longer what was sent. */
 const movedSince = (sent: { started: Date; seconds: number }, local: Worklog) => sent.seconds !== local.timeSpentSeconds || sent.started.getTime() !== local.started.getTime();
-
-/** The worklog is the service's entry `remoteId`: a copy of it a sync read back meanwhile goes (no trace). */
-async function landedOn(local: Worklog, conn: Connection, remoteId: string, version: string | null) {
-  await withDeleteReason("merged", async (tx) => {
-    await tx
-      .delete(worklogs)
-      .where(and(eq(worklogs.userId, local.userId), eq(worklogs.connectionId, conn.id), eq(worklogs.issueKey, local.issueKey), eq(worklogs.remoteId, remoteId), ne(worklogs.id, local.id)));
-    await tx.update(worklogs).set({ remoteId: remoteId, syncedAt: new Date() }).where(eq(worklogs.id, local.id));
-  });
-  await linkSink(local.id, conn.id, remoteId, version);
-}
 
 /** The worklog a queued change is about: by its link, or (queued before links) by its placeholder or remote id. */
 async function queuedWorklog(entry: typeof outbox.$inferSelect, conn: Connection): Promise<Worklog | undefined> {
@@ -513,7 +501,7 @@ async function doReplay(conn: Connection): Promise<ReplayResult> {
     const [entry] = await db
       .update(outbox)
       .set({ claimedAt: now })
-      .where(and(eq(outbox.id, queued.id), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, now - CLAIM_TTL_MS))))
+      .where(and(eq(outbox.id, queued.id), unclaimed(outbox.claimedAt, now)))
       .returning();
     if (!entry) {
       const [still] = await db.select({ id: outbox.id }).from(outbox).where(eq(outbox.id, queued.id));
@@ -614,7 +602,7 @@ async function claimQueuedUpdates(conn: Pick<Connection, "id">, worklogId: numbe
   const taken = await db
     .update(outbox)
     .set({ claimedAt: now })
-    .where(and(inArray(outbox.id, ids), or(isNull(outbox.claimedAt), lt(outbox.claimedAt, now - CLAIM_TTL_MS))))
+    .where(and(inArray(outbox.id, ids), unclaimed(outbox.claimedAt, now)))
     .returning({ id: outbox.id });
   if (taken.length < ids.length) {
     await releaseClaims(taken.map((r) => r.id));

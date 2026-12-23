@@ -411,6 +411,16 @@ describe("messages", () => {
     expect((await (await as(bob)).chat.threads({ filter: "all", q: "APP-4" })).threads.map((t) => t.id)).toEqual([thread]);
   });
 
+  it("words a member can't read (the AI's) never crowd out the ones they can", async () => {
+    const { CHAT_SEARCH_MAX } = await import("@contracts/chat");
+    await q("UPDATE users SET permissions = '[]' WHERE id = ?", bob);
+    await (await as(ann)).chat.send({ threadId: thread, body: "the ledger migration, by hand", clientNonce: nonce() });
+    for (let i = 0; i < CHAT_SEARCH_MAX; i++) {
+      await q("INSERT INTO chat_messages (thread_id, author_id, kind, body, author_kind, created_at) VALUES (?, NULL, 'text', ?, 'ai', ?)", thread, "ledger migration step " + i, Date.now());
+    }
+    expect((await (await as(bob)).chat.search({ q: "ledger migration" })).map((r) => r.message.body)).toEqual(["the ledger migration, by hand"]);
+  });
+
   it("refuses a flood", async () => {
     const c = await as(ann);
     const { SEND_PER_MINUTE } = await import("./limits");
@@ -460,6 +470,19 @@ describe("members", () => {
     const pair = await c.chat.open({ connectionId: annConn, key: "APP-5", userIds: [bob] });
     expect(pair.threadId).not.toBe(thread);
     expect(pair.reused).toBe(false);
+  });
+
+  it("leaving takes the thread's own lock, so two last members leaving together never leave it behind", async () => {
+    remote.set("APP-9", { remoteId: "10009", key: "APP-9", title: "Both leave", status: "Da fare", category: "todo" });
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-9", userIds: [bob] })).threadId;
+    const locks = await import("../queries/locks");
+    const spy = vi.spyOn(locks, "xactLock");
+    try {
+      await (await as(bob)).chat.leave({ threadId: thread });
+      expect(spy.mock.calls.map((c) => c[1])).toContain(`chat-leave:${thread}`);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("whoever leaves no longer reaches it; the last one out takes it away", async () => {
@@ -530,6 +553,19 @@ describe("one message read again", () => {
     expect(await codeOf((await as(dee)).chat.message({ messageId: first.id }))).toBe("NOT_FOUND");
     expect(await codeOf((await as(eve)).chat.message({ messageId: first.id }))).toBe("NOT_FOUND");
     expect(await codeOf((await as(ann)).chat.message({ messageId: 999_999 }))).toBe("NOT_FOUND");
+  });
+
+  it("a member's copy older than another's never turns the thread's issue back", async () => {
+    remote.set("APP-7", { remoteId: "10007", key: "APP-7", title: "Two copies", status: "In corso", category: "doing" });
+    await issue(ann, annConn, "10007", "APP-7", "Two copies");
+    await issue(bob, bobConn, "10007", "APP-7", "Two copies");
+    const thread = (await (await as(ann)).chat.open({ connectionId: annConn, key: "APP-7", userIds: [bob] })).threadId;
+    await q("UPDATE issues SET status = 'In corso', jira_updated_at = 1000 WHERE user_id = ? AND jira_id = '10007'", ann);
+    await q("UPDATE issues SET status = 'Fatto', category = 'done', jira_updated_at = 2000 WHERE user_id = ? AND jira_id = '10007'", bob);
+    await (await as(bob)).chat.thread({ threadId: thread });
+    expect(await one("SELECT issue_status FROM chat_threads WHERE id = ?", thread)).toEqual({ issue_status: "Fatto" });
+    await (await as(ann)).chat.thread({ threadId: thread });
+    expect(await one("SELECT issue_status FROM chat_threads WHERE id = ?", thread)).toEqual({ issue_status: "Fatto" });
   });
 
   it("a thread's header shows the issue as the reader's own copy has it, on the call that refreshes it", async () => {

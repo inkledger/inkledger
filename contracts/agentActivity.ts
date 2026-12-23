@@ -82,18 +82,66 @@ const PRIORITY: readonly AgentGroup[] = ["developer", "claude", "elsewhere", "id
  */
 export function unionSeconds(spans: readonly AgentSpan[]): BucketSeconds {
   const out = emptyBuckets();
+  // A sweep over the edges: each group keeps its open stretches by input order (a heap), so the
+  // piece up to the next edge goes to the first open stretch of the highest group, in n log n.
   const edges = [...new Set(spans.flatMap((s) => [s.from, s.to]))].sort((a, b) => a - b);
-  for (let i = 0; i + 1 < edges.length; i++) {
-    const a = edges[i];
-    const z = edges[i + 1];
+  const starts = spans.map((_, i) => i).filter((i) => spans[i].to > spans[i].from).sort((a, b) => spans[a].from - spans[b].from || a - b);
+  const open = PRIORITY.map(() => new MinHeap());
+  const rank = (i: number) => PRIORITY.indexOf(GROUP_OF[spans[i].bucket]);
+  let next = 0;
+  for (let e = 0; e + 1 < edges.length; e++) {
+    const a = edges[e];
+    for (; next < starts.length && spans[starts[next]].from <= a; next++) open[rank(starts[next])].push(starts[next]);
     let best: AgentBucket | null = null;
-    for (const s of spans) {
-      if (s.from <= a && s.to >= z && (best === null || PRIORITY.indexOf(GROUP_OF[s.bucket]) < PRIORITY.indexOf(GROUP_OF[best]))) best = s.bucket;
+    for (const heap of open) {
+      // A stretch ended at or before this edge no longer covers anything after it.
+      while (heap.size > 0 && spans[heap.peek()].to <= a) heap.pop();
+      if (heap.size > 0) {
+        best = spans[heap.peek()].bucket;
+        break;
+      }
     }
-    if (best) out[best] += (z - a) / 1000;
+    if (best) out[best] += (edges[e + 1] - a) / 1000;
   }
   for (const k of AGENT_BUCKETS) out[k] = Math.round(out[k]);
   return out;
+}
+
+/** The smallest number first: the open stretches of a group, by their order in the input. */
+class MinHeap {
+  private readonly items: number[] = [];
+  get size(): number {
+    return this.items.length;
+  }
+  peek(): number {
+    return this.items[0];
+  }
+  push(value: number): void {
+    const items = this.items;
+    items.push(value);
+    for (let i = items.length - 1; i > 0; ) {
+      const parent = (i - 1) >> 1;
+      if (items[parent] <= items[i]) break;
+      [items[parent], items[i]] = [items[i], items[parent]];
+      i = parent;
+    }
+  }
+  pop(): void {
+    const items = this.items;
+    const last = items.pop();
+    if (last === undefined || items.length === 0) return;
+    items[0] = last;
+    for (let i = 0; ; ) {
+      const left = 2 * i + 1;
+      const right = left + 1;
+      let least = i;
+      if (left < items.length && items[left] < items[least]) least = left;
+      if (right < items.length && items[right] < items[least]) least = right;
+      if (least === i) return;
+      [items[least], items[i]] = [items[i], items[least]];
+      i = least;
+    }
+  }
 }
 
 /** Seconds per bucket, stretches simply added (one issue, one session: they never overlap). */

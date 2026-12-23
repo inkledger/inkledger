@@ -1,4 +1,4 @@
-import type { ModuleListEntry } from "@contracts/modules";
+import { FRAME_LIMITS, type ModuleListEntry } from "@contracts/modules";
 import { currentLocale } from "@/i18n";
 import { SURFACES } from "@/components/app/surface";
 import type { Hub } from "../host";
@@ -39,8 +39,8 @@ import { pageFocusBadge } from "./focusBadge";
  * again (it navigated) stops its whole module for the session.
  */
 
-/** How long a removed view's (or runtime's) cleanup may take before its frame goes anyway: the frame waits up to 1 s for a cleanup's promise. */
-const UNMOUNT_MS = 1300;
+/** How long a removed view's (or runtime's) cleanup may take before its frame goes anyway: a little past what the frame waits for a cleanup's promise. */
+const UNMOUNT_MS = FRAME_LIMITS.cleanupMs + 300;
 /** Slots with no height of their own: the view frame takes its content's, up to FIT_MAX_PX. */
 const FIT_SLOTS: readonly ViewSlot[] = ["settings", "sidebar-footer", "mobile-more"];
 const FIT_MAX_PX = 2000;
@@ -309,7 +309,8 @@ function openFrame(
   ready: (peer: RpcPeer) => Transferable[],
   failed?: () => void,
 ): Frame | null {
-  if (!entry.frameUrl || killed.has(entry.id) || !budget.take(role, entry.id)) return null;
+  const { frameUrl } = entry;
+  if (!frameUrl || killed.has(entry.id) || !budget.take(role, entry.id)) return null;
   const iframe = document.createElement("iframe");
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.setAttribute("referrerpolicy", "no-referrer");
@@ -352,7 +353,7 @@ function openFrame(
   };
   // The sheet and the page overlay are no manifest slots: their API is the module's as in its first slot.
   // Only its settings panel's writes count as settings changes (audited), not a sheet's that borrows the slot.
-  const { api, cas, dispose: disposeApi } = hub.apiFor(entry.id, slot === "sheet" || slot === "page-overlay" ? (entry.slots[0] ?? "settings") : slot, { settings: slot === "settings" });
+  const { api, cas, codeToken, dispose: disposeApi } = hub.apiFor(entry.id, slot === "sheet" || slot === "page-overlay" ? (entry.slots[0] ?? "settings") : slot, { settings: slot === "settings" });
   const gestures = pageGestures();
   // The person's gesture, as this frame's own: in its view (its frame, its host box); a runtime has none.
   const gesture = role === "view" ? (ms?: number) => gestures.has(iframe, parent, document.activeElement === iframe, ms) : () => false;
@@ -370,7 +371,7 @@ function openFrame(
           onDock: () => layoutFeed().poke(),
         }
       : null;
-  const served = frameMethods(api, cas, box, budgetOf(entry.id), { moduleId: entry.id, store: moduleSessions }, gesture);
+  const served = frameMethods(api, cas, box, budgetOf(entry.id), { moduleId: entry.id, store: moduleSessions }, gesture, () => codeToken(frameUrl));
   const sheet = {
     // From a view (a runtime has no gesture of its own): its box, or the focused one, gets the focus back.
     open: (id: string, from?: HTMLElement | null, size?: SheetSize) => sheetOpen.open(id, from ?? focusedBox(id), size),
@@ -459,7 +460,7 @@ function openFrame(
     if (stopped) return;
     if (++loads > 1) kill(entry.id, "its frame navigated", "navigated");
   });
-  iframe.src = entry.frameUrl;
+  iframe.src = frameUrl;
   parent.append(iframe);
   win = iframe.contentWindow;
   // Judged from its first beat on (the ladder gives startup its grace).

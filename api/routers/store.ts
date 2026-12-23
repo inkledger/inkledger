@@ -4,9 +4,11 @@ import { TRPCError } from "@trpc/server";
 import { HOST_API, SLOT_IDS, runsHere } from "@contracts/modules";
 import { LICENSE_FILE_FORMAT, mediaUrl, pickBuild, type StoreCatalog, type StoreEntry, type StorePending } from "@contracts/store";
 import { t, type MessageKey } from "@contracts/i18n";
+import { singleFlight } from "../lib/locks";
 import { createRouter, permProcedure } from "../middleware";
-import { can, mayRunModule, type Account } from "../queries/accounts";
-import { record, type AuditRequest } from "../lib/audit";
+import { can, mayRunModule, userById, type Account } from "../queries/accounts";
+import { record, recordSystem, type AuditActor, type AuditDetails, type AuditRequest } from "../lib/audit";
+import type { AuditAction } from "@contracts/audit";
 import { getDb } from "../queries/connection";
 import { moduleOffers, teamMembers, teams, users } from "@db/schema";
 import { and, asc, eq, isNull } from "drizzle-orm";
@@ -100,7 +102,8 @@ const product = z.string().regex(/^inkledger\.[a-z0-9-]+$/);
 const isUpdate = (installed: { version: string; build: string | null }, b: { version: string; build: string }) =>
   older(installed.version, b.version) || (installed.version === b.version && !!b.build && !!installed.build && b.build !== installed.build);
 
-type Settled = { next: Stored | null; installed: boolean; licenceId?: string };
+/** installed: the licence landed (its module in place); bundled: this poll put the module's files in. */
+type Settled = { next: Stored | null; installed: boolean; licenceId?: string; bundled?: boolean };
 
 /** One pending entry against the Worker: installed (gone), kept, updated or dropped. */
 async function settle(p: Stored): Promise<Settled> {
@@ -120,17 +123,63 @@ async function settle(p: Stored): Promise<Settled> {
   const installed = installBundle(await downloadBundle(p.product, p.token));
   // An older version than the installed one is fine: the licence is what was missing.
   if (!installed.ok && installed.reason !== "older-version") return keep({ ...p, status: "failed", reason: installed.reason });
-  return { next: null, installed: true, licenceId: l.payload.id };
+  return { next: null, installed: true, licenceId: l.payload.id, bundled: installed.ok };
+}
+
+/** The poll under way: every page asking meanwhile shares it (one question to the Worker, one download). */
+const polls = singleFlight<"store", { left: Stored[]; installed: Stored[] }>();
+
+/** Every pending entry against the Worker: what is left, and what was installed. */
+async function pollPending(): Promise<{ left: Stored[]; installed: Stored[] }> {
+  const before = await readPending();
+  if (before.length === 0) return { left: [], installed: [] };
+  const after: Stored[] = [];
+  const installed: Stored[] = [];
+  for (const p of before) {
+    // Unreachable or a failed download: try again next time.
+    const r = await settle(p).catch((): Settled => ({ next: p, installed: false }));
+    if (r.next) after.push(r.next);
+    if (r.installed) {
+      // Whoever polls, the licence goes to the person it was got for, recorded as the act of whoever
+      // asked for it (bought or assigned it), with the install it brought; the poll's request is no part of it.
+      // A seat that can't be recorded (its person already holds one meanwhile) never blocks the poll: the licence stays, free.
+      await (async () => {
+        const buyer = await requesterOf(p);
+        if (r.bundled) await audit(buyer, "store.install", { target: { type: "store", id: p.product }, after: { product: p.product } });
+        if (r.licenceId) await seat(buyer, p.product, r.licenceId, p);
+      })().catch((e: unknown) => console.error("[store] seat", e));
+      installed.push(p);
+    }
+  }
+  // Only what this poll changed; a request saved meanwhile is kept.
+  const left = await updatePending((current) =>
+    current.flatMap((c) => {
+      const was = before.find((b) => b.token === c.token);
+      if (!was) return [c];
+      const now = after.find((a) => a.token === c.token);
+      return now ? [now] : [];
+    }),
+  );
+  return { left, installed };
 }
 
 /** A licence that landed goes to the person it was got for, with who paid and who bought it. */
-async function seat(who: AuditRequest, product: string, licenceId: string, p: { for?: number; by?: number; payer?: Payer }) {
+async function seat(who: AuditRequest | AuditActor, product: string, licenceId: string, p: { for?: number; by?: number; payer?: Payer }) {
   const holder = p.for ?? p.by;
   if (holder === undefined) return;
   const payer = p.payer ?? { kind: "user" as const, id: p.by ?? holder };
   await assignSeat({ licenceId, product, holder, payer, boughtBy: p.by ?? null });
-  await record(who, "store.grantAcquired", { target: { type: "users", id: holder, ownerUserId: holder }, after: { product, moduleId: product.replace(/^inkledger\./, ""), userId: holder, payerKind: payer.kind, payerId: payer.id } });
+  await audit(who, "store.grantAcquired", { target: { type: "users", id: holder, ownerUserId: holder }, after: { product, moduleId: product.replace(/^inkledger\./, ""), userId: holder, payerKind: payer.kind, payerId: payer.id } });
 }
+
+/** Who asked for a pending licence (bought or assigned it), as the actor of what its landing does. */
+async function requesterOf(p: { by?: number }): Promise<AuditActor> {
+  const by = p.by === undefined ? undefined : await userById(p.by);
+  return { kind: "user", userId: by?.id ?? null, label: by ? by.username || by.displayName : "" };
+}
+
+/** An event by the request's user, or by an actor that made no request (a licence landing on a poll). */
+const audit = (who: AuditRequest | AuditActor, action: AuditAction, details: AuditDetails) => ("kind" in who ? recordSystem(who, action, details) : record(who, action, details));
 
 /**
  * Whether this account may start getting the product for itself: offered to it (or the whole
@@ -250,32 +299,9 @@ export const storeRouter = createRouter({
 
   /** Polled by the page while something is pending; installs what has arrived. */
   pending: buy.query(async ({ ctx }) => {
-    const before = await readPending();
-    if (before.length === 0) return { pending: [], installed: [] as string[] };
-    const after: Stored[] = [];
-    const installed: string[] = [];
     const mine = visibleTo(ctx.user);
-    for (const p of before) {
-      // Unreachable or a failed download: try again next time.
-      const r = await settle(p).catch((): Settled => ({ next: p, installed: false }));
-      if (r.next) after.push(r.next);
-      if (r.installed) {
-        // Whoever polls, the licence goes to the person it was got for.
-        // A seat that can't be recorded (its person already holds one meanwhile) never blocks the poll: the licence stays, free.
-        if (r.licenceId) await seat(ctx, p.product, r.licenceId, p).catch((e: unknown) => console.error("[store] seat", e));
-        if (mine(p)) installed.push(p.product);
-      }
-    }
-    // Only what this poll changed; a request saved meanwhile is kept.
-    const merged = await updatePending((current) =>
-      current.flatMap((c) => {
-        const was = before.find((b) => b.token === c.token);
-        if (!was) return [c];
-        const now = after.find((a) => a.token === c.token);
-        return now ? [now] : [];
-      }),
-    );
-    return { pending: merged.filter(mine).map(publicPending), installed };
+    const { left, installed } = await polls.run("store", () => pollPending());
+    return { pending: left.filter(mine).map(publicPending), installed: installed.filter(mine).map((p) => p.product) };
   }),
 
   /** Installs or updates a module this server already holds a licence for. */

@@ -50,6 +50,26 @@ describe("containers", () => {
     expect(await ensureContainer(one, { remoteId: "10200", key: "APP", name: "Application", kind: "project" })).toBe(before);
   });
 
+  it("a whole list at once does what each alone does: takes over by key, renames, keeps a group not given, one row per id", async () => {
+    const { ensureContainer, ensureContainers } = await import("./containers");
+    await issue(two, "OLD-1", "OLD");
+    const old = await containerOf("OLD-1");
+    await ensureContainer(two, { remoteId: "5", key: "FIVE", name: "Five", kind: "project", group: "Shop" });
+    await ensureContainers(two, [
+      { remoteId: "7", key: "OLD", name: "Old, by its id", kind: "project" },
+      { remoteId: "5", key: "FIVE", name: "Five renamed", kind: "project" },
+      { remoteId: "6", key: "SIX", name: "Six", kind: "project", group: "Shop" },
+      { remoteId: "6", key: "SIX", name: "Six again", kind: "project", group: "Shop" },
+    ]);
+    await ensureContainers(two, []);
+    expect(await q("SELECT remote_id, key, name, group_name FROM containers WHERE connection_id = ? AND remote_id IN ('5', '6', '7') ORDER BY remote_id", two)).toEqual([
+      { remote_id: "5", key: "FIVE", name: "Five renamed", group_name: "Shop" },
+      { remote_id: "6", key: "SIX", name: "Six again", group_name: "Shop" },
+      { remote_id: "7", key: "OLD", name: "Old, by its id", group_name: null },
+    ]);
+    expect(await q("SELECT id FROM containers WHERE connection_id = ? AND key = 'OLD'", two)).toEqual([{ id: old }]);
+  });
+
   it("reports keep two connections' projects of the same key apart", async () => {
     const now = new Date(2026, 9, 14, 10).getTime();
     for (const [key, conn] of [["APP-1", one], ["APP-3", two]] as const) {

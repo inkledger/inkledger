@@ -35,7 +35,7 @@ import { TimerControls } from "@/components/TimerControls";
 import { FavoriteStar } from "@/components/FavoriteStar";
 import type { SortMode } from "@/components/issues/IssueFilters";
 import { useIssueActions } from "@/hooks/useIssueActions";
-import { activityText, issuePath, issueId, setIssueDragData } from "@/lib/issues";
+import { activityText, issuePath, issueId, issueTransitionName, setIssueDragData } from "@/lib/issues";
 import { useOpenBesideAction } from "@/hooks/useOpenBeside";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -312,7 +312,7 @@ function KeyLink({ issue }: { issue: RowIssue }) {
           project={projectOf(issue.key)}
           connectionId={issue.connectionId}
           className="h-8 w-8"
-          transitionName={`issue-${issue.key}`}
+          transitionName={issueTransitionName(issue)}
         />
         {issue.unread && (
           <span

@@ -39,6 +39,8 @@ export type AgentWriteAsk =
     }
   | AgentCreateAsk
   | AgentWorklogAsk
+  | AgentWorklogEditAsk
+  | AgentWorklogDeleteAsk
   | AgentTimerStartAsk
   | AgentTimerStopAsk
   | AgentTieAsk
@@ -89,7 +91,7 @@ export type AgentTieAsk =
   | { write: "watcher"; issueKey: string; connectionId?: number; action: "add" | "remove"; person: { remoteId: string; name: string; handle: string | null } };
 
 /** Every kind of write, as the agent reads it back. */
-export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher", "version"] as const;
+export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "worklog-edit", "worklog-delete", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher", "version"] as const;
 export type AgentWriteKind = (typeof AGENT_WRITE_KINDS)[number];
 
 /**
@@ -105,6 +107,15 @@ export type AgentWorklogAsk = {
   comment: string;
   overlaps: { issueKey: string; started: string; seconds: number }[];
 };
+
+/** A worklog as it was when its change was asked: what the card shows, and what it must still be when approved. */
+export type WorklogWas = { issueKey: string; started: string; seconds: number; comment: string };
+
+/** A worklog to correct (edit_worklog, api/agent/worklogChange.ts): what it becomes, whole, and what it was. */
+export type AgentWorklogEditAsk = Omit<AgentWorklogAsk, "write"> & { write: "worklog-edit"; worklogId: number; before: WorklogWas };
+
+/** A worklog to delete (delete_worklog): to the trash, as the user's own delete. */
+export type AgentWorklogDeleteAsk = { write: "worklog-delete"; worklogId: number; issueKey: string; connectionId?: number; before: WorklogWas };
 
 /** What the user may change of the time before logging it (checked by worklogEditOf). */
 export type WorklogEdit = { started: string; seconds: number; comment: string };
@@ -176,6 +187,11 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
         return { p: ask.project, ty: ask.type ?? null, s: ask.summary, d: ask.description, f: ask.fields ?? null, a: ask.assignToMe, l: ask.labels ?? null, c: ask.components?.map((x) => x.id) ?? null, pr: ask.priority?.id ?? null, pa: ask.parent ?? null };
       case "worklog":
         return { s: ask.started, n: ask.seconds, c: ask.comment };
+      // With what it was: changed since, the same correction is another request.
+      case "worklog-edit":
+        return { w: ask.worklogId, s: ask.started, n: ask.seconds, c: ask.comment, b: ask.before };
+      case "worklog-delete":
+        return { w: ask.worklogId, b: ask.before };
       case "transition":
         return { id: ask.transitionId, f: ask.fields ?? null, c: ask.comment ?? null };
       // A timer's start or stop: one open per session (from and note as first asked); the server's own stop, one per issue.
@@ -211,7 +227,7 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
     await record(who, "agentIssues.request", {
       // A new issue has no key yet: its project names where it goes.
       target: { type: "issue", id: ask.write === "create" ? ask.project : ask.issueKey, ownerUserId: userId },
-      after: { issueKey: ask.write === "create" ? ask.project : ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null, seconds: ask.write === "worklog" ? ask.seconds : null },
+      after: { issueKey: ask.write === "create" ? ask.project : ask.issueKey, connectionId: ask.connectionId ?? null, write: ask.write, requestId: made.d.id, toStatus: ask.write === "transition" ? ask.toStatus : null, seconds: ask.write === "worklog" || ask.write === "worklog-edit" ? ask.seconds : null },
     });
   }
   return statusOf(made.d);
@@ -227,13 +243,25 @@ export async function openAgentWrite(userId: number, agentKeyId: number, ask: Ag
   const dedupeKey = dedupeOf(agentKeyId, ask);
   const payload: AgentWritePayload = { ...ask, agentKeyId, agentLabel: key?.label ?? "", issueTitle };
   const made = await db.transaction(async (tx) => {
-    const [open] = await tx
-      .select()
-      .from(decisions)
-      .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])));
+    const openOne = async () =>
+      (
+        await tx
+          .select()
+          .from(decisions)
+          .where(and(eq(decisions.userId, userId), eq(decisions.dedupeKey, dedupeKey), inArray(decisions.state, ["open", "resolving"])))
+      )[0];
+    const open = await openOne();
     if (open) return { d: open, fresh: false };
-    const [d] = await tx.insert(decisions).values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel }).returning();
-    return { d, fresh: true };
+    const [d] = await tx
+      .insert(decisions)
+      .values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel })
+      .onConflictDoNothing()
+      .returning();
+    if (d) return { d, fresh: true };
+    // The same write asked at the same moment by another call (uq_decisions_open): that one's, read now.
+    const twin = await openOne();
+    if (!twin) throw new Error(`[agent-write] ${dedupeKey}: neither made nor found open`);
+    return { d: twin, fresh: false };
   });
   if (made.fresh) told(userId, made.d);
   return made;
@@ -351,6 +379,9 @@ export type AgentWriteRunner = {
   create: (p: AgentCreateAsk & { agentKeyId: number }) => Promise<{ key: string; url: string | null; connectionId: number; remoteId: string; appPath: string }>;
   /** Logged by worklogs.create, once per request (`opId`: a retry gets the first answer back). */
   worklog: (p: AgentWorklogAsk & { agentKeyId: number }, opId: string) => Promise<{ worklogId: number; started: string; seconds: number }>;
+  /** A worklog changed or deleted, only while it is what the card showed (api/agent/worklogChange.ts). */
+  worklogEdit: (p: AgentWorklogEditAsk & { agentKeyId: number }) => Promise<{ worklogId: number; started: string; seconds: number; sync: string }>;
+  worklogDelete: (p: AgentWorklogDeleteAsk & { agentKeyId: number }) => Promise<{ worklogId: number; deleted: true; seconds: number; sync: string }>;
   /** The agent's timer started as the card chose (api/agent/timers.ts startApproved); refused, it throws and the request stays open. */
   timerStart: (p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string) => Promise<Record<string, unknown>>;
   /** The version of that name added to the issue (created in its project when it has none). */
@@ -385,6 +416,8 @@ type IssuesCaller = {
   };
   worklogs: {
     create(i: { issueKey: string; connectionId?: number; started: string; seconds: number; comment: string; opId: string }): Promise<{ id: number; started: Date; timeSpentSeconds: number }>;
+    update(i: { id: number; started: string; seconds: number; comment: string }): Promise<{ id: number; started: Date; timeSpentSeconds: number }>;
+    delete(i: { id: number }): Promise<{ ok: boolean }>;
   };
 };
 /** The procedures' context, as a tRPC request has it. */
@@ -514,6 +547,25 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
       });
       return { worklogId: w.id, started: new Date(w.started).toISOString(), seconds: w.timeSpentSeconds };
     },
+    worklogEdit: async (p) => {
+      const { writeEdit } = await import("./worklogChange");
+      const r = await writeEdit(ctx.user.id, p, (await asKey(p)).worklogs);
+      await record(keyWho(p), "agentIssues.worklogEdit", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        before: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, worklogId: p.worklogId, seconds: p.before.seconds },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, worklogId: r.worklogId, seconds: r.seconds },
+      });
+      return r;
+    },
+    worklogDelete: async (p) => {
+      const { writeDelete } = await import("./worklogChange");
+      const r = await writeDelete(ctx.user.id, p, (await asKey(p)).worklogs);
+      await record(keyWho(p), "agentIssues.worklogDelete", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        before: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, worklogId: p.worklogId, seconds: p.before.seconds },
+      });
+      return r;
+    },
     timerStart: async (p, edit, opId) => {
       const { startApproved } = await import("./timers");
       const r = await startApproved(ctx.user.id, p, edit, opId);
@@ -609,6 +661,16 @@ export async function approveAgentWrite(
           const r: Record<string, unknown> = { ...(await run.worklog({ ...p, ...chosen }, `agent-write-${d.id}`)) };
           return r;
         }
+        if (p.write === "worklog-edit") {
+          const chosen = edit.worklog ?? { started: p.started, seconds: p.seconds, comment: p.comment };
+          edited = new Date(chosen.started).getTime() !== new Date(p.started).getTime() || chosen.seconds !== p.seconds || chosen.comment.trim() !== p.comment.trim();
+          const r: Record<string, unknown> = { ...(await run.worklogEdit({ ...p, ...chosen })) };
+          return r;
+        }
+        if (p.write === "worklog-delete") {
+          const r: Record<string, unknown> = { ...(await run.worklogDelete(p)) };
+          return r;
+        }
         if (p.write === "link" || p.write === "unlink" || p.write === "parent" || p.write === "watcher") {
           // As asked: the card shows what will be tied, with nothing to change.
           const r: Record<string, unknown> = { ...(await run.tie({ ...p, agentKeyId: p.agentKeyId })) };
@@ -620,7 +682,7 @@ export async function approveAgentWrite(
         const r: Record<string, unknown> = { ...(await run.transition({ ...p, ...(comment !== undefined ? { comment } : {}) })) };
         return r;
       } catch (e) {
-        const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT"].includes(e.code);
+        const refused = e instanceof TRPCError && ["BAD_REQUEST", "PRECONDITION_FAILED", "NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED", "CONFLICT", "UNPROCESSABLE_CONTENT", "TOO_MANY_REQUESTS"].includes(e.code);
         const r: Record<string, unknown> = { failed: refused ? "failed" : "unknown", error: e instanceof Error ? e.message : String(e) };
         return r;
       }

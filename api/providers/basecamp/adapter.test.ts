@@ -104,6 +104,17 @@ describe("basecamp, to-dos and cards", () => {
     expect(most).toBeLessThanOrEqual(4);
   });
 
+  it("a to-do completed between two pages of the first read skips none of the others", async () => {
+    const { b, sim, web } = simulated();
+    for (let n = 0; n < 20; n++) sim.add(`Bulk ${n}`, { project: web });
+    const first = await b.listChanged(meta(), { since: null, page: null });
+    if (first.last) throw new Error("expected another page");
+    sim.outside.complete(sim.recs[0]);
+    const second = await b.listChanged(meta(), { since: null, page: first.next });
+    const read = new Set([...first.items, ...second.items].map((i) => i.title));
+    expect(Array.from({ length: 20 }, (_, n) => `Bulk ${n}`).filter((t) => !read.has(t))).toEqual([]);
+  });
+
   it("the assignments list has no completed to-do and no one else's: a completed one comes with the next pass", async () => {
     const { b, sim } = simulated();
     const done = sim.add("Already done", { project: sim.projects.values().next().value! });
@@ -239,6 +250,32 @@ describe("basecamp, to-dos and cards", () => {
     const cut = await b.searchText!(meta(), "e", 1);
     expect(cut.items.length).toBe(1);
     expect(cut.complete).toBe(false);
+  });
+
+  it("reads a search's results a few at a time, never more, in the search's order", async () => {
+    const { b, sim, web } = simulated();
+    for (let n = 0; n < 12; n++) sim.add(`Busy ${n}`, { project: web });
+    // Each one held until a second one is in flight: read one at a time, it never gets there.
+    let inFlight = 0;
+    let most = 0;
+    let parallel = () => {};
+    const twoAtOnce = new Promise<void>((r) => (parallel = r));
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const lookup = /\/(todos|cards)\/\d+\.json/.test(String(url));
+      if (lookup) most = Math.max(most, ++inFlight);
+      if (inFlight > 1) parallel();
+      try {
+        if (lookup) await twoAtOnce;
+        return await sim.fetch(url, init);
+      } finally {
+        if (lookup) inFlight--;
+      }
+    });
+    const r = await b.searchText!(meta(), "busy", 20);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(4);
+    expect(r.items.map((i) => i.title)).toEqual(Array.from({ length: 12 }, (_, n) => `Busy ${11 - n}`));
+    expect(r.complete).toBe(true);
   });
 
   it("a Link to another server is not followed (the token would go with it)", async () => {

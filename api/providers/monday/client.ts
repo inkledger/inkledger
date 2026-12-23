@@ -168,7 +168,7 @@ export async function gql<T>(c: MondayCreds, operationName: string, query: strin
 }
 
 /** Every item of a page-numbered list (boards, updates, activity logs), until a short page (bounded). */
-export function allPages<T>(size: number, read: (page: number) => Promise<T[]>, maxPages = 50): Promise<T[]> {
+export function allPages<T>(size: number, read: (page: number) => Promise<T[]>, maxPages = 50, overflow?: () => Error): Promise<T[]> {
   return collectPages<T, number>(
     1,
     async (page) => {
@@ -176,6 +176,7 @@ export function allPages<T>(size: number, read: (page: number) => Promise<T[]>, 
       return { rows, next: rows.length < size ? null : page + 1 };
     },
     maxPages,
+    overflow,
   );
 }
 

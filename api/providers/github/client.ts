@@ -2,8 +2,9 @@
 // safe fetch (read-only servers, redirects re-checked), errors in the
 // layer's words, pages by the Link header.
 import { sha256Hex } from "../../lib/hash";
-import { ProviderError, kindOfStatus, mustAnswer, readRefusal, retryAfterMs } from "../core/errors";
-import { safeFetch, discardBody, onApiOrigin, trimTrailingSlash } from "../core/http";
+import { LruCache } from "../../lib/lruCache";
+import { ProviderError, kindOfStatus, mustAnswer, rateLimitedRefusal, readRefusal } from "../core/errors";
+import { GONE, jsonCall, onApiOrigin, trimTrailingSlash } from "../core/http";
 import { nextLink } from "../core/paging";
 
 export type GitHubCreds = {
@@ -43,65 +44,56 @@ export type GitHubComment = { id: number; body?: string | null; user?: GitHubUse
 /** A GitHub answer refused, as a ProviderError (a rate limit with when to retry). */
 async function refused(res: Response): Promise<ProviderError> {
   const { message } = await readRefusal<{ message?: string }>(res, "GitHub", (body) => (body.message ? String(body.message) : undefined), { jsonOnly: true });
-  const remaining = res.headers.get("x-ratelimit-remaining");
-  const reset = Number(res.headers.get("x-ratelimit-reset"));
-  const retryAfter = Number(res.headers.get("retry-after"));
   // A spent quota answers 403 (primary) or 429 (secondary): both are waits, not refusals.
-  const limited = res.status === 429 || (res.status === 403 && (remaining === "0" || Number.isFinite(retryAfter) && retryAfter > 0));
-  if (limited) {
-    const waitMs = retryAfterMs(res.headers, 60_000, { reset: "x-ratelimit-reset" });
-    return new ProviderError("rateLimit", message, { status: res.status, rateLimit: { retryAfterMs: waitMs, remaining: 0, resetAt: Number.isFinite(reset) ? reset * 1000 : undefined } });
-  }
-  return new ProviderError(kindOfStatus(res.status), message, { status: res.status });
+  return rateLimitedRefusal(res, message, { reset: "x-ratelimit-reset", spent403: true }) ?? new ProviderError(kindOfStatus(res.status), message, { status: res.status });
 }
 
 /**
  * Pages read before, by who read them (a hash of the token) and URL, with
  * their ETag: asked again with If-None-Match, an unchanged page answers 304
- * and costs nothing of the rate limit (spike github-etag). Bounded.
+ * and costs nothing of the rate limit (spike github-etag). Bounded in number
+ * and in characters of JSON.
  */
-const READ = new Map<string, { etag: string; data: unknown; next: string | null }>();
-const READ_MAX = 500;
+const READ = new LruCache<string, { etag: string; data: unknown; next: string | null; size: number }>({ maxEntries: 500, maxSize: 16_000_000, sizeOf: (p) => p.size });
+
+/** Whether a page may be asked again as it is: a feed asks from another moment (`since`) at each pass, only the inbox keeps its own until something changes. */
+const askedAgain = (url: string) => {
+  const u = new URL(url);
+  return !u.searchParams.has("since") || u.pathname.endsWith("/notifications");
+};
 
 /** One call; 404/410 as null when `missingIsNull`. */
 export async function gh<T>(c: GitHubCreds, path: string, init: RequestInit & { missingIsNull?: boolean } = {}): Promise<{ data: T; next: string | null } | null> {
   // A full address is a next page from a Link header (data from the network): followed with the token only on the API's own origin.
+  const { missingIsNull, ...rest } = init;
   const url = path.startsWith("http") ? onApiOrigin(path, c.apiBase, "/api/v3") : `${trimTrailingSlash(c.apiBase)}${path}`;
   if (!url) throw new ProviderError("incompatible", "GitHub: a next page on another server");
-  const reads = (init.method ?? "GET").toUpperCase() === "GET";
-  const key = reads ? `${sha256Hex(c.token).slice(0, 16)} ${url}` : "";
-  const known = reads ? READ.get(key) : undefined;
-  const res = await safeFetch({
+  const reads = (rest.method ?? "GET").toUpperCase() === "GET";
+  const keeps = reads && askedAgain(url);
+  const key = keeps ? `${sha256Hex(c.token).slice(0, 16)} ${url}` : "";
+  const known = keeps ? READ.get(key) : undefined;
+  const res = await jsonCall({
     site: c.apiBase,
     url,
-    init: {
-      ...init,
-      headers: {
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        Authorization: `Bearer ${c.token}`,
-        ...(init.body ? { "Content-Type": "application/json" } : {}),
-        ...(known ? { "If-None-Match": known.etag } : {}),
-        ...(init.headers as Record<string, string> | undefined),
-      },
+    init: rest,
+    headers: {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      Authorization: `Bearer ${c.token}`,
+      ...(known ? { "If-None-Match": known.etag } : {}),
     },
+    missing: missingIsNull ? GONE : [],
+    passed: known ? [304] : [],
+    refused,
   });
+  if (!res) return null;
   if (res.status === 304 && known) return { data: known.data as T, next: known.next };
-  if ((res.status === 404 || res.status === 410) && init.missingIsNull) {
-    await discardBody(res);
-    return null;
-  }
-  if (!res.ok) throw await refused(res);
   // 204 No Content, 205 Reset Content (a thread marked read): nothing to read.
-  const data = (res.status === 204 || res.status === 205 ? undefined : await res.json()) as T;
+  const text = res.status === 204 || res.status === 205 ? null : await res.text();
+  const data = (text === null ? undefined : JSON.parse(text)) as T;
   const next = nextLink(res.headers.get("link"));
   const etag = res.headers.get("etag");
-  if (reads && etag) {
-    READ.delete(key);
-    READ.set(key, { etag, data, next });
-    // The oldest goes first.
-    if (READ.size > READ_MAX) READ.delete(READ.keys().next().value!);
-  }
+  if (keeps && etag) READ.set(key, { etag, data, next, size: text?.length ?? 0 });
   return { data, next };
 }
 

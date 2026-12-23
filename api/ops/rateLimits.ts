@@ -23,9 +23,9 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     ip: createRateLimiter(l.perIp, l.windowMs, { name: "trpc_ip" }),
     /** Single sign-on starts and callbacks, per address. */
     sso: createSharedLimiter("sso", l.sso, l.windowMs),
-    /** SCIM provisioning, per token. */
+    /** SCIM provisioning, per token (openBearerKey). */
     scim: createSharedLimiter("scim", l.scim, l.windowMs),
-    /** The agent API (api/agent), per key. */
+    /** The agent API (api/agent), per key (openBearerKey). */
     agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
     /** The agent API's writes (api/agent/work.ts), per key: a bucket of their own, apart from its reads. */
     agentWrite: createRateLimiter(l.agentWrite, l.windowMs, { name: "agent_write" }),
@@ -70,10 +70,10 @@ export function noteSignIn(path: string, code: string | undefined): void {
 /** A REST route limited by `key` (null: not limited); 429 with Retry-After past it. */
 export function limitRoute(
   limiter: () => { hit(key: string): number | Promise<number> },
-  key: (c: Context<{ Bindings: HttpBindings }>) => string | null,
+  key: (c: Context<{ Bindings: HttpBindings }>) => string | null | Promise<string | null>,
 ): MiddlewareHandler<{ Bindings: HttpBindings }> {
   return async (c, next) => {
-    const k = key(c);
+    const k = await key(c);
     const wait = k ? await limiter().hit(k) : 0;
     if (wait > 0) {
       c.header("Retry-After", String(wait));
@@ -88,6 +88,19 @@ export function addressOf(c: Context<{ Bindings: HttpBindings }>): string | null
   const remote = (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress;
   return remote ? clientIp(c.req.raw, remote) : null;
 }
+
+/**
+ * The key of a request that carries a bearer token: the token once `opens` knows it, else (unknown,
+ * or it can't be told now) the address it comes from.
+ */
+export const openBearerKey =
+  (opens: (authorization: string | undefined) => Promise<unknown>) =>
+  async (c: Context<{ Bindings: HttpBindings }>): Promise<string | null> => {
+    const token = bearerKey(c);
+    if (!token) return addressOf(c);
+    const known = await opens(c.req.header("authorization")).catch(() => null);
+    return known ? token : (addressOf(c) ?? token);
+  };
 
 /** A bearer token as a limiter key (hashed: the token itself is never held). */
 export function bearerKey(c: Context): string | null {

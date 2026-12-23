@@ -6,7 +6,6 @@
 // the user approves (api/agent/writeRequests.ts); a stop is asked once the issue is resolved (a
 // resolution with commits saved since the tracking began), closed on its tracker and no comment of the
 // agent waits for approval, also on the user's own timer a session follows.
-import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
@@ -16,11 +15,11 @@ import { agentActivityViewers, agentTracking, decisions, issues, timers, type Ti
 import { AGENT_DEVICE_PREFIX, AGENT_IDLE_MS, TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { isClosed } from "@contracts/categories";
 import { t as tr } from "@contracts/i18n";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { issueConnection } from "../providers/connections";
 import { issueKeyInput } from "../lib/inputs";
 import { record, recordSystem, type AuditRequest } from "../lib/audit";
-import { act, dropStaleTracking, elapsedSeconds, epochOf, rowOf, startChecked, startTimerIn, stopIn, renewLease, type Who } from "../routers/timers";
+import { act, dropStaleTracking, elapsedSeconds, epochOf, leaseLive, rowOf, startChecked, startTimerIn, stopIn, renewLease, trackingOf, type Who } from "../routers/timers";
 import { getSettings } from "../routers/settings";
 import { workAnchorOf } from "../routers/work";
 import { issueWorkOf } from "../work/store";
@@ -28,17 +27,13 @@ import { commitsOf } from "../work/view";
 import { told } from "../decisions/store";
 import { AGENT_WRITE, askAgentWrite, openAgentWrite, type AgentTimerStartAsk, type AgentTimerStopAsk, type TimerStartEdit } from "./writeRequests";
 import { instantOf } from "./worklogs";
-import { activityInput, appsInput, recordActivity, type ActivityInput, type AppsInput } from "./activity";
-import { AGENT_BASE, answer, asOwner, badBody, bodyOf, type C } from "./http";
+import { activityInput, appsInput, recordActivity, sessionHash, sessionInput, type ActivityInput, type AppsInput } from "./activity";
+import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf } from "./http";
 
-type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export { sessionInput };
 
-/** A session id as the hooks and the MCP server give it. */
-export const sessionInput = z.string().regex(/^[\w-]{8,64}$/);
-
-/** The device a session's timers are owned by: the key and a hash of the session (never the id itself). */
-export const agentDevice = (keyId: number, session: string) => `${AGENT_DEVICE_PREFIX}${keyId}-${createHash("sha256").update(session).digest("hex").slice(0, 12)}`;
+/** The device a session's timers are owned by: the key and a hash of the session (never the id itself), as its activity rows keep it. */
+export const agentDevice = (keyId: number, session: string) => `${AGENT_DEVICE_PREFIX}${keyId}-${sessionHash(session)}`;
 export const labelOf = (project: string) => `Claude Code${project ? ` · ${project}` : ""}`.slice(0, 60);
 const whoAgent = (userId: number, device: string, label: string): Who => ({ userId, device, label });
 
@@ -50,7 +45,7 @@ const timerView = (t: Timer, now: Date) => ({
   elapsedSeconds: elapsedSeconds(t, now),
   owner: isAgentDevice(t.ownerDevice) ? "agent" : t.ownerDevice ? "user" : "none",
   ownerLabel: t.ownerLabel,
-  live: t.state === "running" && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime(),
+  live: leaseLive(t, now),
 });
 
 export const trackInput = z.object({
@@ -126,7 +121,7 @@ export async function track(who: AuditRequest & { user: User }, keyId: number, i
     const existing = await rowOf(tx, userId, conn.id, input.issueKey);
     if (existing?.state === "paused") return { status: "paused" as const, epoch, timer: timerView(existing, now) };
     if (existing?.state !== "running") return { status: "ask" as const, epoch };
-    const live = !!existing.leaseUntil && existing.leaseUntil.getTime() > now.getTime();
+    const live = leaseLive(existing, now);
     const agentOwned = isAgentDevice(existing.ownerDevice);
     // The user's own timer (any device, or none), or another session's while it is active:
     // followed, never taken (a quiet session's goes to this one at its heartbeat).
@@ -160,24 +155,31 @@ export async function track(who: AuditRequest & { user: User }, keyId: number, i
   return out;
 }
 
+/** How far ahead of the server another computer's clock may be, for its now to still be now. */
+const CLOCK_SKEW_MS = 60_000;
+
 /**
  * The start the user approved on its card (api/agent/writeRequests.ts approveAgentWrite), as they chose
  * it and on what the card showed (`seenEpoch`: a timer started or stopped since, they choose again).
- * From an earlier moment only with nothing else running (else that time would count twice), never in
- * the future, on another day or over time already logged. A timer on the issue meanwhile: followed; a
+ * With other timers running, Switch ends them where this one starts (startTimerIn endOthersAtFrom) and
+ * Parallel starts now (else that time would count twice). An earlier moment is never in the future, on
+ * another day or over time already logged since. A timer on the issue meanwhile: followed; a
  * paused one is never resumed. A refusal throws: the request stays open.
  */
 export async function startApproved(userId: number, p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string, now = new Date()) {
   const w = whoAgent(userId, agentDevice(p.agentKeyId, p.session), labelOf(p.project));
   const settings = await getSettings(userId);
   const running = await getDb()
-    .select({ id: timers.id })
+    .select({ connectionId: timers.connectionId, issueKey: timers.issueKey })
     .from(timers)
-    .where(and(eq(timers.userId, userId), eq(timers.state, "running")))
-    .limit(1);
-  // A clock a few seconds ahead of the server's (the agent's computer) is now, not the future.
-  const from = running.length > 0 || !edit.from ? null : new Date(Math.min(new Date(edit.from).getTime(), now.getTime()));
+    .where(and(eq(timers.userId, userId), eq(timers.state, "running")));
   const mode = edit.mode ?? "alongside";
+  const onIssue = running.some((t) => t.connectionId === p.connectionId && t.issueKey === p.issueKey);
+  const switches = running.length > 0 && mode === "switch";
+  const asked = edit.from && !onIssue && (running.length === 0 || switches) ? new Date(edit.from) : null;
+  // A clock a few seconds ahead of the server's (the agent's computer) is now, not the future.
+  const ahead = asked ? asked.getTime() - now.getTime() : 0;
+  const from = ahead > 0 && (!switches || ahead < CLOCK_SKEW_MS) ? now : asked;
   return startChecked(userId, from, now, () =>
     act(userId, opId, async (tx, decided) => {
       const epoch = await epochOf(tx, userId);
@@ -189,7 +191,7 @@ export async function startApproved(userId: number, p: AgentTimerStartAsk & { ag
         return { status: "following" as const, epoch, from: null };
       }
       const parallelOff = mode === "alongside" && settings.overlapPolicy === "block";
-      const r = await startTimerIn(tx, w, userId, p.connectionId, p.issueKey, { force: true, from, mode, parallelOff, keepTodo: true }, now, decided);
+      const r = await startTimerIn(tx, w, userId, p.connectionId, p.issueKey, { force: true, from, mode, parallelOff, keepTodo: true, endOthersAtFrom: true }, now, decided);
       await follow(tx, userId, p.connectionId, p.issueKey, p.session, p.agentKeyId, p.project, now);
       if (p.note) await tx.update(timers).set({ note: p.note }).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey), eq(timers.note, "")));
       const t = await rowOf(tx, userId, p.connectionId, p.issueKey);
@@ -206,7 +208,7 @@ export async function startApproved(userId: number, p: AgentTimerStartAsk & { ag
  */
 export async function stopApproved(userId: number, p: AgentTimerStopAsk & { agentKeyId: number }, end: Date, now = new Date()) {
   return act(userId, undefined, async (tx, decided) => {
-    const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, p.connectionId), eq(agentTracking.issueKey, p.issueKey));
+    const onIssue = trackingOf({ userId, connectionId: p.connectionId, issueKey: p.issueKey });
     const t = await rowOf(tx, userId, p.connectionId, p.issueKey);
     await tx.delete(agentTracking).where(p.auto ? onIssue : and(onIssue, eq(agentTracking.sessionId, p.session)));
     if (!t || t.state !== "running") return { status: "notRunning" as const, epoch: await epochOf(tx, userId) };
@@ -238,7 +240,7 @@ export async function letGo(userId: number, p: AgentTimerStopAsk) {
   const db = getDb();
   const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, p.connectionId), eq(timers.issueKey, p.issueKey))).limit(1);
   if (t && t.state === "running" && isAgentDevice(t.ownerDevice)) return;
-  const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, p.connectionId), eq(agentTracking.issueKey, p.issueKey));
+  const onIssue = trackingOf({ userId, connectionId: p.connectionId, issueKey: p.issueKey });
   await db.delete(agentTracking).where(p.auto ? onIssue : and(onIssue, eq(agentTracking.sessionId, p.session)));
 }
 
@@ -291,7 +293,12 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
   const stopAsked: string[] = [];
   for (const row of rows) {
     await adoptIfQuiet(userId, row.connectionId, row.issueKey, agentDevice(keyId, row.sessionId), labelOf(row.project), now);
-    if (await autoStop(userId, row.connectionId, row.issueKey)) stopAsked.push(row.issueKey);
+    // Checked as the sweep does: a failed check never fails the heartbeat.
+    const asked = await autoStop(userId, row.connectionId, row.issueKey).catch((e: unknown) => {
+      console.warn(`[agent-timers] auto-stop check of ${row.issueKey}: ${String(e)}`);
+      return false;
+    });
+    if (asked) stopAsked.push(row.issueKey);
   }
   const ts = await db.select().from(timers).where(eq(timers.userId, userId));
   const followed = new Set(rows.map((r) => `${r.connectionId}|${r.issueKey}`));
@@ -302,8 +309,7 @@ export async function heartbeat(userId: number, keyId: number, sessions: readonl
 /** A running agent timer whose session went quiet goes to an active session that follows it. */
 async function adoptIfQuiet(userId: number, connectionId: number, issueKey: string, device: string, label: string, now: Date) {
   const adoptable = (t: Timer | undefined): t is Timer => {
-    const live = !!t?.leaseUntil && t.leaseUntil.getTime() > now.getTime();
-    return !!t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !live;
+    return !!t && t.state === "running" && isAgentDevice(t.ownerDevice) && t.ownerDevice !== device && !leaseLive(t, now);
   };
   // Looked at first, outside the lock: nearly every heartbeat finds nothing to adopt, and act would tell
   // every open page of the user about a timer that did not change.
@@ -407,7 +413,7 @@ export async function status(userId: number, keyId: number, q: z.output<typeof s
   const ts = await db.select().from(timers).where(eq(timers.userId, userId));
   const followed = new Set(rows.map((r) => `${r.connectionId}|${r.issueKey}`));
   const label = q.project !== undefined ? labelOf(q.project) : null;
-  const orphaned = ts.filter((t) => t.state === "running" && isAgentDevice(t.ownerDevice) && !followed.has(`${t.connectionId}|${t.issueKey}`) && !(t.leaseUntil && t.leaseUntil.getTime() > now.getTime()) && (label === null || t.ownerLabel === label));
+  const orphaned = ts.filter((t) => t.state === "running" && isAgentDevice(t.ownerDevice) && !followed.has(`${t.connectionId}|${t.issueKey}`) && !leaseLive(t, now) && (label === null || t.ownerLabel === label));
   return {
     tracking: ts.filter((t) => followed.has(`${t.connectionId}|${t.issueKey}`)).map((t) => timerView(t, now)),
     orphaned: orphaned.map((t) => timerView(t, now)),
@@ -455,11 +461,11 @@ export const AUTO_STOP_LATER_MS = 4 * 3_600_000;
  */
 export async function autoStop(userId: number, connectionId: number, issueKey: string): Promise<boolean> {
   const db = getDb();
-  const rows = await db.select().from(agentTracking).where(and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey)));
+  const onIssue = trackingOf({ userId, connectionId, issueKey });
+  const rows = await db.select().from(agentTracking).where(onIssue);
   if (rows.length === 0) return false;
   const since = new Date(Math.min(...rows.map((r) => r.startedAt.getTime())));
   if (!(await workDone(userId, connectionId, issueKey, since))) return false;
-  const onIssue = and(eq(agentTracking.userId, userId), eq(agentTracking.connectionId, connectionId), eq(agentTracking.issueKey, issueKey));
   const [t] = await db.select().from(timers).where(and(eq(timers.userId, userId), eq(timers.connectionId, connectionId), eq(timers.issueKey, issueKey))).limit(1);
   if (!t || t.state !== "running") {
     // Nothing runs on it: the sessions stop following it.
@@ -521,25 +527,18 @@ export async function sweepAgentTimers(now = new Date()): Promise<void> {
   await getDb().delete(agentTracking).where(and(lt(agentTracking.lastSeen, new Date(now.getTime() - 86_400_000)), ne(agentTracking.sessionId, "")));
 }
 
-const bad = (c: C, e: z.ZodError) => answer(c, { error: e.issues.map((i) => (i.path.length ? `${i.path.join(".")}: ` : "") + i.message).join("; ") }, 400);
 
 const TIMERS = `${AGENT_BASE}/timers`;
 
 export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>): void {
-  const who = (c: C, user: User, keyId: number): AuditRequest & { user: User } => ({
-    req: c.req.raw,
-    remoteAddress: (c.env as HttpBindings | undefined)?.incoming?.socket?.remoteAddress,
-    user,
-    agentKeyId: keyId,
-  });
   app.post(`${TIMERS}/track`, (c) =>
     asOwner(c, "timer:write", async (user, keyId) => {
       const body = await bodyOf(c);
       if (!body) return badBody(c);
       const p = trackInput.safeParse(body);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       if (!p.data.confirm) return answer(c, { error: tr("server.agentTimers.updateApp") }, 400);
-      return answer(c, await track(who(c, user, keyId), keyId, p.data));
+      return answer(c, await track(agentWho(c, user, keyId), keyId, p.data));
     }),
   );
   app.post(`${TIMERS}/heartbeat`, (c) =>
@@ -550,7 +549,7 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
         const body = await bodyOf(c);
         if (!body) return badBody(c);
         const p = heartbeatInput.safeParse(body);
-        if (!p.success) return bad(c, p.error);
+        if (!p.success) return badInput(c, p.error);
         const activity = p.data.activity === undefined ? undefined : activityInput.safeParse(p.data.activity);
         const apps = p.data.apps === undefined ? undefined : appsInput.safeParse(p.data.apps);
         if (activity?.success === false || apps?.success === false) console.warn(`[agent-activity] measured stretches refused: ${(activity?.error ?? apps?.error)?.issues[0]?.message ?? ""}`);
@@ -564,9 +563,9 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
       const body = await bodyOf(c);
       if (!body) return badBody(c);
       const p = releaseInput.safeParse(body);
-      if (!p.success) return bad(c, p.error);
+      if (!p.success) return badInput(c, p.error);
       if (p.data.stop && !p.data.confirm) return answer(c, { error: tr("server.agentTimers.updateApp") }, 400);
-      return answer(c, await release(who(c, user, keyId), keyId, p.data));
+      return answer(c, await release(agentWho(c, user, keyId), keyId, p.data));
     }),
   );
   app.get(TIMERS, (c) =>
@@ -575,7 +574,7 @@ export function registerAgentTimerRoutes(app: Hono<{ Bindings: HttpBindings }>):
       "timer:write",
       async (user, keyId) => {
         const p = statusQuery.safeParse(c.req.query());
-        if (!p.success) return bad(c, p.error);
+        if (!p.success) return badInput(c, p.error);
         return answer(c, await status(user.id, keyId, p.data));
       },
       { bucket: false },

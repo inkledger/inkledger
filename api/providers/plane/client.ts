@@ -4,7 +4,7 @@
 // Plane cloud answers on api.plane.so and shows its pages on app.plane.so; a
 // self-hosted Plane answers and shows on one host.
 import { ProviderError, kindOfStatus, mustAnswer, retryAfterMs } from "../core/errors";
-import { jsonCall, trimTrailingSlash } from "../core/http";
+import { jsonCall, networkFor, trimTrailingSlash, withQuery } from "../core/http";
 import { collectPages } from "../core/paging";
 
 export type PlaneCreds = {
@@ -40,9 +40,6 @@ export function addressOf(baseUrl: string, workspaceOption: string | null): { ro
 
 /** Where Plane's pages open for a server root (the cloud's API host is not its web host). */
 export const webBaseOf = (root: string) => (new URL(root).hostname === CLOUD_API ? CLOUD_WEB : trimTrailingSlash(root));
-
-/** A service on the internet never reaches private addresses; a self-hosted server may be on the user's network. */
-const networkOf = (root: string) => (new URL(root).hostname === CLOUD_API ? ("public" as const) : ("private" as const));
 
 // ---------- Shapes (as Plane's documentation shows them) ----------
 
@@ -180,7 +177,7 @@ export async function plane<T>(c: PlaneCreds, path: string, init: Call = {}): Pr
     url: `${trimTrailingSlash(c.root)}/api/v1${path}`,
     init: rest,
     headers: { "X-API-Key": c.token },
-    network: networkOf(c.root),
+    network: networkFor(c.root, [CLOUD_API]),
     missing: [...(missingIsNull ? [404] : []), ...(forbiddenIsNull ? [403] : [])],
     refused,
   });
@@ -196,13 +193,6 @@ export function inWorkspace(c: PlaneCreds, rest: string): string {
   if (!c.workspace) throw new ProviderError("invalid", "Plane: the workspace is not set (add its slug to the connection's address, https://api.plane.so/<workspace>, or to its options)");
   return `/workspaces/${encodeURIComponent(c.workspace)}${rest}`;
 }
-
-export const withQuery = (path: string, params: Record<string, string | number | null | undefined>) => {
-  const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined) q.set(k, String(v));
-  const s = q.toString();
-  return s ? `${path}${path.includes("?") ? "&" : "?"}${s}` : path;
-};
 
 /** Plane never gives more than this many per page, whatever per_page asks. */
 const MAX_PER_PAGE = 100;

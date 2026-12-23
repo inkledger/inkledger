@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { atRest, painted, resized, waitFor, withApp } from "./harness.mjs";
+import { atRest, dayKey, painted, resized, waitFor, withApp } from "./harness.mjs";
 import { LOOKS, lookName, DENSITIES, still } from "./visual-sweep.mjs";
 import { scanGeometry } from "./geometry.mjs";
 
@@ -74,6 +74,13 @@ async function measured(page, base, db) {
 
 const HEADLINE = "You 40% · Claude 60%";
 
+/** Reports › Claude Code from yesterday to today: the run, 30 min back, is in it at any hour and on any day (the default, this month, leaves it out just after the 1st begins). */
+const report = base => {
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  return `${base}/reports?tab=claude&from=${dayKey(yesterday)}&to=${dayKey(new Date())}`;
+};
+
 /** The bar inside its box, its parts filling it edge to edge, one height; the page not scrolling sideways; high contrast's 2 px gap. */
 async function barGeometry(bar, where) {
   const m = await bar.evaluate(el => {
@@ -113,7 +120,7 @@ const BOM = String.fromCharCode(0xfeff);
 const PLACES = {
   // Reports › Claude Code: the period's split and a row per issue.
   reports: async page => {
-    await page.goto(page.base + "/reports?tab=claude");
+    await page.goto(report(page.base));
     const panel = page.getByRole("tabpanel", { name: "Claude Code" });
     await panel.getByText(HEADLINE).first().waitFor();
     await panel.getByRole("link", { name: "DEMO-101" }).waitFor();
@@ -207,7 +214,7 @@ test("the CSV holds each issue's minutes per kind of time", { timeout: 120_000 }
     await page.goto(base + "/");
     await atRest(page);
     await measured(page, base, db);
-    await page.goto(base + "/reports?tab=claude");
+    await page.goto(report(base));
     const panel = page.getByRole("tabpanel", { name: "Claude Code" });
     await panel.getByText(HEADLINE).first().waitFor();
     const [download] = await Promise.all([page.waitForEvent("download"), panel.getByRole("button", { name: "Export CSV" }).click()]);
@@ -247,7 +254,7 @@ test("a teammate sees it in Reports only once granted, and no longer once revoke
       await group.getByRole("button", { name: "Stop showing it to Giulia Verdi" }).waitFor();
 
       // Giulia: the Claude Code tab, Mario in the picker, his issue's key and split (not its summary, not a link).
-      await giulia.goto(base + "/reports?tab=claude");
+      await giulia.goto(report(base));
       const panel = giulia.getByRole("tabpanel", { name: "Claude Code" });
       await panel.getByRole("combobox", { name: "Whose" }).click();
       await giulia.getByRole("option", { name: "Mario Rossi" }).click();

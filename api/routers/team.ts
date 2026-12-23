@@ -6,7 +6,7 @@
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
-import { containers, issues, users, worklogs } from "@db/schema";
+import { issues, users, worklogs } from "@db/schema";
 import { addDays, dayKey, parseDayKey } from "@contracts/time";
 import { effectiveTargetSeconds, expectedSeconds, scheduleFor } from "@contracts/workSchedule";
 import { t } from "@contracts/i18n";
@@ -15,8 +15,9 @@ import { recordRead } from "../lib/audit";
 import { membersOf, scopeOf, type Account } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { issueOfWorklog } from "../queries/worklogScope";
+import { localDay } from "../queries/workedTime";
 import { dayOverridesOf, scheduleVersionsOf, timeFreshness, vacationsOf as vacations } from "../queries/teamTime";
-import { issueIdentity, projectGroup, rangeOf, worklogProjectKey } from "./reports";
+import { issueIdentity, projectHours, rangeOf } from "./reports";
 
 const view = permProcedure("viewTeamTime");
 
@@ -55,6 +56,9 @@ const totalsOf = (loggedSeconds: number, targetSeconds: number): Totals => ({
   coverage: targetSeconds > 0 ? loggedSeconds / targetSeconds : null,
 });
 
+/** Each account's schedule versions and days of its own: the same whatever the range. */
+type Schedules = { versions: Awaited<ReturnType<typeof scheduleVersionsOf>>; ownDays: Awaited<ReturnType<typeof dayOverridesOf>> };
+
 /**
  * Each account's days over [from, to): logged seconds (the entries' plain
  * sum, by the server's local day as in Reports), its target (schedule minus
@@ -62,25 +66,22 @@ const totalsOf = (loggedSeconds: number, targetSeconds: number): Totals => ({
  * up to today only: a day still to come is nobody's shortfall; time logged
  * ahead counts all the same.
  */
-async function summarize(ids: number[], from: Date, to: Date, now: Date) {
+async function summarize(ids: number[], from: Date, to: Date, now: Date, { versions, ownDays }: Schedules) {
+  // Added up by the database: a row per person and day, however many entries.
   const logs = ids.length === 0
     ? []
     : await getDb()
-        .select({ userId: worklogs.userId, started: worklogs.started, seconds: worklogs.timeSpentSeconds })
+        .select({ userId: worklogs.userId, day: localDay(), seconds: sql<number>`sum(${worklogs.timeSpentSeconds})::int` })
         .from(worklogs)
-        .where(and(inArray(worklogs.userId, ids), gte(worklogs.started, from), lt(worklogs.started, to)));
-  const [versions, away, ownDays] = await Promise.all([scheduleVersionsOf(ids), vacations(ids, from, to), dayOverridesOf(ids)]);
+        .where(and(inArray(worklogs.userId, ids), gte(worklogs.started, from), lt(worklogs.started, to)))
+        .groupBy(sql`1, 2`);
+  const away = await vacations(ids, from, to);
   const days: Date[] = [];
   for (let d = from; d < to; d = addDays(d, 1)) days.push(d);
   const today = dayKey(now);
   const elapsedDays = days.filter((d) => dayKey(d) <= today).length;
   const logged = new Map<number, Map<string, number>>(ids.map((id) => [id, new Map()]));
-  for (const w of logs) {
-    const m = logged.get(w.userId);
-    if (!m) continue;
-    const key = dayKey(w.started);
-    m.set(key, (m.get(key) ?? 0) + w.seconds);
-  }
+  for (const w of logs) logged.get(w.userId)?.set(w.day, w.seconds);
   const people = new Map(
     ids.map((id) => {
       const mine = logged.get(id) ?? new Map<string, number>();
@@ -126,9 +127,10 @@ export const teamRouter = createRouter({
         .orderBy(asc(users.id));
       const ids = people.map((p) => p.id);
       const length = Math.round((to.getTime() - from.getTime()) / 86_400_000);
+      const [versions, ownDays] = await Promise.all([scheduleVersionsOf(ids), dayOverridesOf(ids)]);
       const [current, previous, fresh] = await Promise.all([
-        summarize(ids, from, to, now),
-        input.compare ? summarize(ids, addDays(from, -length), from, now) : null,
+        summarize(ids, from, to, now, { versions, ownDays }),
+        input.compare ? summarize(ids, addDays(from, -length), from, now, { versions, ownDays }) : null,
         timeFreshness(ids),
       ]);
       const rows = people.map((p) => {
@@ -165,23 +167,10 @@ export const teamRouter = createRouter({
       const { from, to } = rangeOf(input);
       const person = await activePerson(input.userId, ctx.user);
       await recordRead(ctx, "team.person", { target: { type: "user", id: person.id, ownerUserId: person.id }, after: { userId: person.id, from: input.from, to: input.to } });
-      const db = getDb();
       const where = and(eq(worklogs.userId, person.id), gte(worklogs.started, from), lt(worklogs.started, to));
       const [projects, topIssues] = await Promise.all([
-        db
-          .select({
-            key: sql<string>`coalesce(max(${containers.key}), max(${worklogProjectKey}))`,
-            name: sql<string>`coalesce(max(${containers.name}), max(${issues.projectName}), '')`,
-            seconds: sql<number>`sum(${worklogs.timeSpentSeconds})::int`,
-          })
-          .from(worklogs)
-          .leftJoin(issues, issueOfWorklog)
-          .leftJoin(containers, eq(containers.id, issues.containerId))
-          .where(where)
-          .groupBy(projectGroup)
-          .orderBy(sql`3 desc`)
-          .limit(TOP),
-        db
+        projectHours(where, TOP),
+        getDb()
           .select({
             key: sql<string>`coalesce(max(${issues.key}), max(${worklogs.issueKey}))`,
             summary: sql<string>`coalesce(max(${issues.summary}), '')`,
@@ -194,7 +183,7 @@ export const teamRouter = createRouter({
           .orderBy(sql`3 desc`)
           .limit(TOP),
       ]);
-      return { projects, issues: topIssues };
+      return { projects: projects.map(({ key, name, seconds }) => ({ key, name, seconds })), issues: topIssues };
     }),
 
   /**

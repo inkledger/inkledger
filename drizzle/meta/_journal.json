@@ -610,6 +610,27 @@
       "when": 1797841003963,
       "tag": "0086_issues_connection_remote_index",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797880321806,
+      "tag": "0087_issues_user_connection_key_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797888718281,
+      "tag": "0088_mail_id_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797948723679,
+      "tag": "0089_timer_cuts",
+      "breakpoints": true
     }
   ]
 }

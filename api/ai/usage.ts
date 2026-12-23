@@ -7,7 +7,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { AiBudgetCaps, AiFeature, AiUsageSummary, PayMode, ProviderId } from "@contracts/ai";
 import { dayKey } from "@contracts/time";
 import { aiUsageDaily } from "@db/schema";
-import { getDb, type Db } from "../queries/connection";
+import { getDb, type DbOrTx } from "../queries/connection";
 import type { AiUsage } from "./types";
 
 /** The month of a day key or a date: YYYY-MM. */
@@ -19,7 +19,7 @@ const BUDGET_LOCK = [41_207, 1] as const;
 type Row = { userId: number; feature: AiFeature; provider: ProviderId; paidBy: PayMode; orgKeyId: number | null };
 
 /** Adds to a day's row (created on first use). */
-async function add(db: Db | Parameters<Parameters<Db["transaction"]>[0]>[0], r: Row, day: string, d: { runs: number; input: number; output: number; reserved: number }) {
+async function add(db: DbOrTx, r: Row, day: string, d: { runs: number; input: number; output: number; reserved: number }) {
   await db
     .insert(aiUsageDaily)
     .values({ day, userId: r.userId, feature: r.feature, provider: r.provider, paidBy: r.paidBy, orgKeyId: r.orgKeyId ?? 0, runs: d.runs, inputUnits: d.input, outputUnits: d.output, reservedUnits: d.reserved })

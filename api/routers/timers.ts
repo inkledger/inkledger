@@ -1,28 +1,31 @@
 import { z } from "zod";
-import { and, eq, gte, lt } from "drizzle-orm";
+import { and, eq, gte, lt, ne } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import superjson from "superjson";
 import { TRPCError } from "@trpc/server";
 import { createRouter, protectedProcedure } from "../middleware";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { issueAt } from "../queries/issueAt";
 import { agentTracking, connections, issues, timerOps, timers, todos, worklogs, type Timer } from "@db/schema";
 import { issueKeyInput } from "../lib/inputs";
 import { issueConnection } from "../providers/connections";
 import { publish } from "../lib/userEvents";
-import { askTimerLogIn, endTimerLogIn, openTimerLogIn, told } from "../decisions/store";
+import { askTimerLogIn, endTimerLogIn, openTimerLogIn, refreshTimerLogIn, told } from "../decisions/store";
 import type { Decision } from "@db/schema";
 import { TimerConflictError } from "../lib/timerConflict";
 import { TIMER_LEASE_MS, isAgentDevice } from "@contracts/timerLock";
 import { deviceLabel } from "@contracts/device";
-import { dayKey, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
+import { dayKey, hhmm, minuteSpan, onMinute, roundToMinute, startOfDay, stopSpan } from "@contracts/time";
 import { assertNoOverlap } from "../queries/overlap";
 import { withWriteLease } from "../queries/writeLease";
 import { endLinkedSessionOf, endSession, linkedTo, trimSession } from "../queries/todoSessions";
-import { closeRun, consumeRuns, discardRuns, openRun, pruneOldRuns, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
-import { groupKey, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
+import { cedeRuns, closeRun, consumeRuns, uncedeRuns, discardRuns, dropRuns, openRun, pruneOldRuns, ranOf, pruneRuns, recordShares, renameRuns, splitInputs, splitInputsOf, trimRuns, unconsumeRuns, type TimerRef } from "../queries/timerRuns";
+import { cutTimer, netSeconds, rawSeconds, recut, relogUpTo, saveCuts, settleCuts, storedCuts, unsettleCuts } from "../queries/timerCuts";
+import { cutSeconds, intervalsOf, MAX_CUTS, parseCuts, piecesOf, recutTo, secondsOf, type Interval } from "@contracts/timerCuts";
+import { clipStretches, FULL_BP, groupKey, ownSeconds, splitOf, stretchesOf, timerId, type SplitRun } from "@contracts/timerSplit";
 import { getSettings } from "./settings";
 import { liveSplits, renameActivity, runsBefore, trimActivity } from "../agent/activity";
+import { leftWithNothing, switchEarliest } from "@contracts/timerSwitch";
 import { t as tr } from "@contracts/i18n";
 
 /** The issue's connection, when a key lives on two. */
@@ -39,19 +42,14 @@ const control = {
   force: z.boolean().optional(),
 };
 
-/** Elapsed seconds for a timer at a given instant. */
+/** Elapsed seconds for a timer at a given instant (a running one's run cut there), its holes left out: what is still to log. */
 export function elapsedSeconds(t: Timer, now: Date = new Date()): number {
-  const running =
-    t.state === "running"
-      ? Math.max(0, Math.floor((now.getTime() - t.startedAt.getTime()) / 1000))
-      : 0;
-  return t.accumulatedSeconds + running;
+  return netSeconds(t, now);
 }
 
 export { roundToMinute };
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
 /**
  * Timer writes one at a time per user, under the same lock as `start`: a
@@ -59,7 +57,7 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
  * with another one and resurrect or lose time. The lock is the database's,
  * so it holds across processes too.
  */
-function withTimerLock<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
+export function withTimerLock<T>(userId: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
   return getDb().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${userId})`);
     return fn(tx);
@@ -82,7 +80,7 @@ export function whoOf(ctx: { user: { id: number }; deviceId?: string; clientId?:
 }
 
 /** A running timer whose owner still renews its lease. */
-const leaseLive = (t: Timer, now: Date) => t.state === "running" && !!t.ownerDevice && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
+export const leaseLive = (t: Timer, now: Date) => t.state === "running" && !!t.ownerDevice && !!t.leaseUntil && t.leaseUntil.getTime() > now.getTime();
 
 /**
  * Another device controls this running timer right now. A coding agent's timer
@@ -167,14 +165,36 @@ export async function epochOf(tx: Tx | Db, userId: number): Promise<number> {
   return r?.e ?? 0;
 }
 
+/** The row of timer_ops that keeps a user's epoch floor (shorter than any op id a client may send). */
+const EPOCH_FLOOR = "epoch";
+
+/** A timer row gone at `epoch`: a page may still hold it, so the timers made from now on start above. */
+async function keepEpochFloor(db: Db | Tx, userId: number, epoch: number) {
+  await db
+    .insert(timerOps)
+    .values({ userId, opId: EPOCH_FLOOR, result: String(epoch) })
+    .onConflictDoUpdate({ target: [timerOps.userId, timerOps.opId], set: { result: sql`greatest(${timerOps.result}::bigint, excluded.result::bigint)::text` } });
+}
+
+/** The epoch a new timer starts at: above every timer the user has or had. */
+async function nextEpoch(tx: Tx, userId: number): Promise<number> {
+  const [floor] = await tx
+    .select({ e: timerOps.result })
+    .from(timerOps)
+    .where(and(eq(timerOps.userId, userId), eq(timerOps.opId, EPOCH_FLOOR)));
+  return Math.max(await epochOf(tx, userId), Number(floor?.e ?? 0)) + 1;
+}
+
 /** Remove the (stopped) timer of an issue once its time has been logged. */
 async function clearPausedTimer(db: Db | Tx, userId: number, connectionId: number, issueKey: string) {
-  const gone = await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused"))).returning({ id: timers.id });
-  if (gone.length > 0) await forgetTracking(db, { userId, connectionId, issueKey });
+  const gone = await db.delete(timers).where(and(timerOf(userId, connectionId, issueKey), eq(timers.state, "paused"))).returning({ epoch: timers.epoch });
+  if (gone.length === 0) return;
+  await keepEpochFloor(db, userId, gone[0].epoch + 1);
+  await forgetTracking(db, { userId, connectionId, issueKey });
 }
 
 /** The coding-agent sessions following a timer (agent_tracking, api/agent/timers.ts). */
-const trackingOf = (ref: TimerRef) =>
+export const trackingOf = (ref: TimerRef) =>
   and(eq(agentTracking.userId, ref.userId), eq(agentTracking.connectionId, ref.connectionId), eq(agentTracking.issueKey, ref.issueKey));
 
 /** A timer gone (logged, discarded, dropped by a switch): the sessions that followed it stop following it. */
@@ -205,12 +225,12 @@ export async function dropStaleTracking(db: Db | Tx, userId?: number) {
 /** Less than this left on a stopped timer once logged is rounding (whole minutes), never kept. */
 const MIN_LEFT_SECONDS = 60;
 
-/** A log's shares of the time its timer ran with others: by the others it ran with, in basis points. */
-export type ClaimSplit = { until: Date; shares: { with: string[]; bp: number }[] };
-
-/** Seconds a timer counted up to `until` (a running one's run cut there). */
-const trackedThrough = (t: Timer, until: Date) =>
-  t.state === "running" ? t.accumulatedSeconds + Math.max(0, Math.floor((until.getTime() - t.startedAt.getTime()) / 1000)) : t.accumulatedSeconds;
+/**
+ * A log's shares of the time its timer ran with others: by the others it ran
+ * with, in basis points. `window`: the interval the user picked, the log's
+ * part of the timer (else all of it up to `until`).
+ */
+export type ClaimSplit = { until: Date; shares: { with: string[]; bp: number }[]; window?: { from: Date; to: Date } };
 
 /**
  * Takes `seconds` of a timer for a worklog, before the worklog is written,
@@ -224,7 +244,17 @@ const trackedThrough = (t: Timer, until: Date) =>
  * With `split` (it ran beside other timers), the log takes all the time the
  * timer counted up to `until`, though it logs less: the rest of the time it
  * shared is the others' part. Its shares are recorded, so the others' logs
- * default to what is left.
+ * default to what is left. With the split's `window` (an interval the user
+ * picked), only the time the timer ran in it, and all of it: the time the
+ * others ran there is no longer theirs (their runs and counts lose it); the
+ * rest of this timer is dropped (its runs too, as a discarded timer's) or
+ * kept with `keepRest`, its runs still to be logged.
+ *
+ * Holes cut in the timer (contracts/timerCuts.ts) are settled here: those in
+ * the time the log takes go for good, those in the rest stay on it. `parts`:
+ * the pieces the log writes, in order; when they leave the holes out, an
+ * `undo` from a piece's start keeps what was logged before it and gives the
+ * timer back the rest of its time, with the rest of its holes.
  */
 export async function claimTimerSeconds(
   userId: number,
@@ -232,115 +262,279 @@ export async function claimTimerSeconds(
   seconds: number,
   connectionId?: number,
   now: Date = new Date(),
-  o: { split?: ClaimSplit; keepRest?: boolean; epoch?: number } = {},
-): Promise<{ undo: (back?: number) => Promise<void> } | null> {
+  o: { split?: ClaimSplit; keepRest?: boolean; epoch?: number; parts?: readonly { started: Date; seconds: number }[] } = {},
+): Promise<{ undo: (back?: number, from?: Date) => Promise<void> } | null> {
   const { split } = o;
   const conn = await issueConnection(userId, issueKey, connectionId);
+  const ref: TimerRef = { userId, connectionId: conn.id, issueKey };
   let ended: Decision | null = null;
+  const othersEnded: (Decision | null)[] = [];
+  // The others' timers changed too: what is published is the newest of them all.
+  let othersEpoch = 0;
   const claimed = await withTimerLock(userId, async (tx) => {
     const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
     if (!t) return null;
     // The page logged the timer as it saw it: changed since (another device logged it), not again.
     if (o.epoch !== undefined && t.epoch !== o.epoch) return null;
-    const ref = refOf(t);
     // What earlier logs left behind goes first (never what this one may have to put back).
     await pruneRuns(tx, userId, now);
     const until = split && split.until.getTime() < now.getTime() ? split.until : now;
-    const taken = split ? trackedThrough(t, until) : seconds;
-    // What the timer really loses: a log may ask for more than it counted (never below zero).
-    let removed: number;
-    if (t.state !== "running") {
-      const left = t.accumulatedSeconds - taken;
-      // Kept as the page offered it: a rest that shows as a minute or more once rounded.
-      if (o.keepRest && Math.round(left / 60) * 60 >= MIN_LEFT_SECONDS) {
-        await tx.update(timers).set({ accumulatedSeconds: left, updatedAt: now, epoch: t.epoch + 1 }).where(eq(timers.id, t.id));
-        removed = taken;
-      } else {
-        await clearPausedTimer(tx, userId, conn.id, issueKey);
-        removed = t.accumulatedSeconds;
-      }
-      // Logged another way (not by answering it): the open question to log it ends.
-      ended = await endTimerLogIn(tx, userId, conn.id, issueKey, "logged", { label: "" });
-    } else {
-      const before = elapsedSeconds(t, now);
-      const after = Math.max(0, before - taken);
-      removed = before - after;
-      await tx.update(timers).set({ accumulatedSeconds: after, startedAt: now, updatedAt: now, epoch: t.epoch + 1 }).where(eq(timers.id, t.id));
-    }
+    const window = split?.window && { from: split.window.from, to: new Date(Math.min(split.window.to.getTime(), until.getTime())) };
     // The shares come from the runs as the database has them, never from the page's seconds.
     let sharesTaken: { start: number; end: number; bp: number }[] = [];
+    let windowSeconds = 0;
+    // An interval's stretches beside the others: where their time becomes this timer's.
+    let within: { start: number; end: number }[] = [];
     if (split) {
       const read = await splitInputs(tx, ref, until);
       const runs: SplitRun[] = read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) }));
       const id = timerId(conn.id, issueKey);
       const given = Object.fromEntries(split.shares.map((x) => [groupKey(x.with), x.bp]));
-      sharesTaken = stretchesOf(id, runs, read.shares).stretches.map((x) => ({ start: x.start, end: x.end, bp: given[groupKey(x.others)] ?? x.defaultBp }));
+      const all = stretchesOf(id, runs, read.shares);
+      const mine = window ? clipStretches(all, { from: window.from.getTime(), to: window.to.getTime() }) : all;
+      windowSeconds = Math.round(ownSeconds(mine));
+      if (window) within = mine.stretches.map((x) => ({ start: x.start, end: x.end }));
+      // An interval picked is all this timer's: its share there is the whole time.
+      sharesTaken = mine.stretches.map((x) => ({ start: x.start, end: x.end, bp: window ? FULL_BP : (given[groupKey(x.others)] ?? x.defaultBp) }));
     }
-    // A running timer's run is cut at `until`: what it ran since is still to log.
-    const consumed = await consumeRuns(tx, ref, until, now);
+    // An interval with none of the timer's time: nothing of it to log (the page refuses it too).
+    if (window && windowSeconds <= 0) throw new TRPCError({ code: "BAD_REQUEST", message: tr("server.worklogs.emptyWindow") });
+    // Its holes in the time this log takes are settled: out of its runs and its count for good.
+    const settled = await settleCuts(tx, t, window ? window.from.getTime() : -Infinity, window ? window.to.getTime() : split ? until.getTime() : Infinity, now);
+    const counted = (at: Date) => Math.max(0, rawSeconds(t, at) - settled.seconds);
+    const restCuts = cutSeconds(settled.rest);
+    // A log of an interval takes what the timer ran in it; any other split log all it counted.
+    const taken = window ? windowSeconds : split ? counted(until) : seconds;
+    let dropped = false;
+    // What the timer really loses: a log may ask for more than it counted (never below zero).
+    let removed: number;
+    if (t.state !== "running") {
+      const left = counted(now) - taken;
+      // Kept as the page offered it: a rest that shows as a minute or more once rounded.
+      if (o.keepRest && Math.round((left - restCuts) / 60) * 60 >= MIN_LEFT_SECONDS) {
+        await tx.update(timers).set({ accumulatedSeconds: left, cuts: storedCuts(settled.rest), updatedAt: now, epoch: t.epoch + 1 }).where(eq(timers.id, t.id));
+        removed = taken;
+      } else {
+        await clearPausedTimer(tx, userId, conn.id, issueKey);
+        removed = counted(now);
+        dropped = true;
+      }
+      // Logged another way (not by answering it): the open question to log it ends.
+      ended = await endTimerLogIn(tx, userId, conn.id, issueKey, "logged", { label: "" });
+    } else {
+      const before = counted(now);
+      const after = Math.max(0, before - taken);
+      removed = before - after;
+      await tx.update(timers).set({ accumulatedSeconds: after, cuts: storedCuts(settled.rest), startedAt: now, updatedAt: now, epoch: t.epoch + 1 }).where(eq(timers.id, t.id));
+    }
+    // A running timer's run is cut at `until`: what it ran since is still to log (and, of an interval, what it ran outside it).
+    const consumed = window ? await consumeRuns(tx, ref, window.to, now, window.from) : await consumeRuns(tx, ref, until, now);
+    // Gone with the rest of its time dropped: the runs outside the interval go, as a discarded timer's.
+    if (window && dropped) await dropRuns(tx, ref, consumed);
     consumed.shares = await recordShares(tx, ref, sharesTaken);
-    return { t, taken, removed, consumed };
+    // The others' time in the interval goes from their runs and their counts; one left with nothing to log goes.
+    const othersCeded: OtherCeded[] = [];
+    if (window) {
+      const ceded = await cedeRuns(tx, ref, within);
+      for (const { ref: oref, seconds: secs, pieces } of Object.values(ceded)) {
+        const [o] = await tx.select().from(timers).where(timerOf(userId, oref.connectionId, oref.issueKey)).limit(1);
+        // Runs of a timer already gone (pruned soon): nothing to count.
+        if (!o) continue;
+        othersEpoch = Math.max(othersEpoch, o.epoch + 1);
+        const lose = Math.round(secs);
+        const one: OtherCeded = { ref: oref, id: o.id, seconds: lose, pieces, cuts: o.cuts, gone: null };
+        othersCeded.push(one);
+        if (o.state === "running") {
+          // From what it counted before its current run first, then from that run's start.
+          const fromCount = Math.min(o.accumulatedSeconds, lose);
+          const startedAt = new Date(Math.min(now.getTime(), o.startedAt.getTime() + (lose - fromCount) * 1000));
+          await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds - fromCount, startedAt, updatedAt: now, epoch: o.epoch + 1 }).where(eq(timers.id, o.id));
+        } else if (Math.round((o.accumulatedSeconds - lose - cutSeconds(await cutsLeft(tx, o, now))) / 60) * 60 >= MIN_LEFT_SECONDS) {
+          await tx.update(timers).set({ accumulatedSeconds: o.accumulatedSeconds - lose, updatedAt: now, epoch: o.epoch + 1 }).where(eq(timers.id, o.id));
+        } else {
+          await clearPausedTimer(tx, userId, o.connectionId, o.issueKey);
+          const asked = await endTimerLogIn(tx, userId, o.connectionId, o.issueKey, "logged", { label: "" });
+          othersEnded.push(asked);
+          one.gone = { row: o, asked: asked !== null };
+        }
+        // Its holes in the interval went with that time.
+        if (o.cuts !== "[]" && !one.gone) await tx.update(timers).set({ cuts: storedCuts(await cutsLeft(tx, o, now)) }).where(eq(timers.id, o.id));
+      }
+    }
+    return { t, taken, removed, consumed, othersCeded, settled, sharesTaken };
   });
   if (!claimed) return null;
-  const { t: was, taken, removed, consumed } = claimed;
-  publish(userId, { type: "timers", epoch: was.epoch + 1 });
+  const { t: was, taken, removed, consumed, othersCeded, settled, sharesTaken } = claimed;
+  // The log writes the timer's own pieces, its holes left out (a time typed by hand is one block over them).
+  const parts: Interval[] = (o.parts ?? []).map((p) => ({ start: p.started.getTime(), end: p.started.getTime() + p.seconds * 1000 }));
+  const byPieces = settled.was.length > 0 && parts.length > 1 && parts.every((p) => secondsOf(intervalsOf(settled.was).flatMap((c) => overlapOf(p, c))) < 60);
+  publish(userId, { type: "timers", epoch: Math.max(was.epoch + 1, othersEpoch) });
   if (ended) told(userId, ended);
+  for (const d of othersEnded) if (d) told(userId, d);
   return {
-    /** Put back `back` seconds (all of them by default; less when part of the time was logged). */
-    undo: async (back: number = seconds) => {
+    /** Put back `back` seconds (all of them by default; less when part of the time was logged, `from` where the first piece not logged begins). */
+    undo: async (back: number = seconds, from?: Date) => {
+      if (back < seconds && from && byPieces) return undoFrom(from);
       // A split log takes more than it logs: what goes back is that much of what it took.
       const returned = split ? Math.round((back / Math.max(1, seconds)) * taken) : back;
       const logged = taken - returned;
       // Back goes what the timer lost and wasn't logged: never more than it lost (a log
       // asking for more than the timer counted took only what it had).
       const putBack = Math.max(0, removed - logged);
-      await withTimerLock(userId, async (tx) => {
+      const asked: Decision[] = [];
+      const epoch = await withTimerLock(userId, async (tx) => {
         const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
+        // Nothing logged: its holes come back with their time. Part of it logged as one block over them: they are settled.
+        const nothing = returned >= taken;
+        let row: Timer;
         if (!t) {
-          await tx.insert(timers).values({
-            ...was,
-            id: undefined,
-            accumulatedSeconds: Math.max(0, was.accumulatedSeconds - logged),
-            epoch: was.epoch + 2,
-            updatedAt: new Date(),
-          });
+          const kept = nothing ? was.accumulatedSeconds : was.accumulatedSeconds - settled.seconds;
+          [row] = await tx
+            .insert(timers)
+            .values({
+              ...was,
+              id: undefined,
+              accumulatedSeconds: Math.max(0, kept - logged),
+              ...(nothing ? {} : { cuts: storedCuts(settled.rest) }),
+              epoch: was.epoch + 2,
+              updatedAt: new Date(),
+            })
+            .returning();
         } else {
-          await tx
+          [row] = await tx
             .update(timers)
-            .set({ accumulatedSeconds: t.accumulatedSeconds + putBack, epoch: t.epoch + 1, updatedAt: new Date() })
-            .where(eq(timers.id, t.id));
+            .set({ accumulatedSeconds: t.accumulatedSeconds + putBack + (nothing ? settled.seconds : 0), epoch: t.epoch + 1, updatedAt: new Date() })
+            .where(eq(timers.id, t.id))
+            .returning();
         }
-        // Nothing logged: the runs and shares are as they were.
-        if (returned >= taken) await unconsumeRuns(tx, consumed);
+        // Nothing logged: the runs and shares are as they were, and the others get back what they gave up.
+        if (nothing) {
+          await unconsumeRuns(tx, consumed);
+          await unsettleCuts(tx, ref, settled);
+          if (t && settled.was.length > 0) {
+            const cuts = await recut(tx, row, [...parseCuts(t.cuts), ...settled.was], new Date());
+            await tx.update(timers).set({ cuts: storedCuts(cuts) }).where(eq(timers.id, row.id));
+          }
+          for (const o of othersCeded) asked.push(...(await giveBack(tx, userId, o)));
+        } else asked.push(...(await askedAgain(tx, row)));
+        return Math.max(was.epoch + 2, othersCeded.length ? await epochOf(tx, userId) : 0);
       });
-      publish(userId, { type: "timers", epoch: was.epoch + 2 });
+      publish(userId, { type: "timers", epoch });
+      for (const d of asked) told(userId, d);
     },
   };
+
+  /** The pieces before `from` are logged, the rest is not: the timer back with what it ran from there, and the holes in it. */
+  async function undoFrom(from: Date) {
+    const now = new Date();
+    const { epoch, asked } = await withTimerLock(userId, async (tx) => {
+      await unconsumeRuns(tx, consumed);
+      await unsettleCuts(tx, ref, settled);
+      const [t] = await tx.select().from(timers).where(timerOf(userId, conn.id, issueKey)).limit(1);
+      const row = t ?? (await tx.insert(timers).values({ ...was, id: undefined, epoch: was.epoch + 1, updatedAt: now }).returning())[0];
+      const holes = t ? [...parseCuts(t.cuts), ...settled.was] : settled.was;
+      const left = await relogUpTo(tx, row, holes, from, now);
+      const at = from.getTime();
+      await recordShares(tx, ref, sharesTaken.flatMap((s) => (s.start < at ? [{ ...s, end: Math.min(s.end, at) }] : [])));
+      const [saved] = await tx
+        .update(timers)
+        .set({ accumulatedSeconds: left.accumulatedSeconds, cuts: storedCuts(left.cuts), epoch: row.epoch + 1, updatedAt: now })
+        .where(eq(timers.id, row.id))
+        .returning();
+      return { epoch: saved.epoch, asked: await askedAgain(tx, saved) };
+    });
+    publish(userId, { type: "timers", epoch });
+    for (const d of asked) told(userId, d);
+  }
+}
+
+/** A log that wrote only part of its time: the question it answers, if any, asks for what is left. */
+async function askedAgain(tx: Tx, t: Timer): Promise<Decision[]> {
+  if (t.state === "running") return [];
+  const d = await refreshTimerLogIn(tx, t);
+  return d ? [d] : [];
+}
+
+const overlapOf = (a: Interval, b: Interval): Interval[] => {
+  const x = { start: Math.max(a.start, b.start), end: Math.min(a.end, b.end) };
+  return x.end > x.start ? [x] : [];
+};
+
+/** An other timer's holes once an interval took some of its runs. */
+const cutsLeft = async (tx: Tx, o: Timer, now: Date) => (o.cuts === "[]" ? [] : recutTo(parseCuts(o.cuts), await ranOf(tx, refOf(o), now)));
+
+/** What an other timer gave up to an interval picked, to give back if the log fails. */
+type OtherCeded = {
+  ref: TimerRef;
+  /** The timer as it was then (a log or a discard since, and it is another timer or none) */
+  id: number;
+  seconds: number;
+  pieces: { start: number; end: number }[];
+  /** Its holes then, as its row had them */
+  cuts: string;
+  /** Left with nothing, it went: as it was, and whether its question to log it was open */
+  gone: { row: Timer; asked: boolean } | null;
+};
+
+/**
+ * Gives an other timer back what an interval took, relative to the timer as
+ * it is now: its seconds added to its count, the pieces of its runs as runs
+ * not logged yet. One logged or discarded since (gone, or another timer now)
+ * gets nothing back: that time is lost to it, never counted twice. One the
+ * interval took whole comes back as it was, its question asked again, unless
+ * its issue has a timer again.
+ */
+async function giveBack(tx: Tx, userId: number, o: OtherCeded): Promise<Decision[]> {
+  const [current] = await tx.select().from(timers).where(timerOf(userId, o.ref.connectionId, o.ref.issueKey)).limit(1);
+  if (current) {
+    if (current.id !== o.id) return [];
+    await tx.update(timers).set({ accumulatedSeconds: current.accumulatedSeconds + o.seconds, epoch: current.epoch + 1, updatedAt: new Date() }).where(eq(timers.id, current.id));
+    await uncedeRuns(tx, o.ref, o.pieces);
+    const holes = [...parseCuts(current.cuts), ...parseCuts(o.cuts)];
+    if (holes.length > 0) await tx.update(timers).set({ cuts: storedCuts(recutTo(holes, await ranOf(tx, o.ref, new Date()))) }).where(eq(timers.id, current.id));
+    return [];
+  }
+  if (!o.gone) return [];
+  const [back] = await tx.insert(timers).values({ ...o.gone.row, id: undefined, epoch: o.gone.row.epoch + 2, updatedAt: new Date() }).returning();
+  await uncedeRuns(tx, o.ref, o.pieces);
+  return o.gone.asked ? [await askTimerLogIn(tx, back, { label: "" })] : [];
 }
 
 /**
  * Pauses a running timer: its owner lets go, everyone's view moves on. The
  * TODO worked on with it (a linked stretch) stops there too, and its run ends.
+ * `at`: where its time ends, when not now (never before its stretch began).
  */
-export async function pauseTimer(db: Db | Tx, t: Timer, now: Date): Promise<number> {
+export async function pauseTimer(db: Db | Tx, t: Timer, now: Date, at: Date = now): Promise<number> {
   const epoch = t.epoch + 1;
   if (t.state === "running") {
-    await endLinkedSessionOf(db, t.userId, now, t);
-    await closeRun(db, refOf(t), now);
+    await endLinkedSessionOf(db, t.userId, at, t);
+    await closeRun(db, refOf(t), at);
   }
+  // Ended earlier than now (a switch from an earlier moment): its holes past that end go.
+  const cuts = parseCuts(t.cuts);
+  const past = cuts.some((c) => c.to > at.getTime());
   await db
     .update(timers)
-    .set({ state: "paused", accumulatedSeconds: elapsedSeconds(t, now), pausedAt: now, updatedAt: now, epoch, ...released })
+    .set({
+      state: "paused",
+      accumulatedSeconds: rawSeconds(t, at),
+      pausedAt: at,
+      updatedAt: now,
+      epoch,
+      ...(past ? { cuts: storedCuts(recutTo(cuts, await ranOf(db, refOf(t), at))) } : {}),
+      ...released,
+    })
     .where(eq(timers.id, t.id));
   return epoch;
 }
 
 /**
- * Timer ops are answered again on a retry for a day, then forgotten; runs and shares a month after
+ * Timer ops are answered again on a retry for a day, then forgotten (not the epoch floor); runs and shares a month after
  * their log; agent tracking rows once no timer backs them.
  */
 export async function purgeTimerOps(now = Date.now()) {
-  await getDb().delete(timerOps).where(lt(timerOps.createdAt, new Date(now - 86_400_000)));
+  await getDb().delete(timerOps).where(and(lt(timerOps.createdAt, new Date(now - 86_400_000)), ne(timerOps.opId, EPOCH_FLOOR)));
   await pruneOldRuns(getDb(), new Date(now));
   await dropStaleTracking(getDb());
 }
@@ -415,8 +609,8 @@ export type StartMode = "switch" | "alongside";
 export type SwitchedFrom = { issueKey: string; connectionId: number; seconds: number; note: string; stoppedAt: Date };
 
 /** What a timer being paused by a switch leaves behind for the client: its time on whole minutes (minuteSpan), maybe none. */
-const switchedOf = (o: Timer, now: Date): SwitchedFrom => {
-  const span = minuteSpan(now, elapsedSeconds(o, now));
+const switchedOf = (o: Timer, at: Date): SwitchedFrom => {
+  const span = minuteSpan(at, elapsedSeconds(o, at));
   return { issueKey: o.issueKey, connectionId: o.connectionId, seconds: span.seconds, note: o.note, stoppedAt: span.end };
 };
 
@@ -425,21 +619,42 @@ const switchedOf = (o: Timer, now: Date): SwitchedFrom => {
  * asked to be logged on every page. With nothing on whole minutes (a passing
  * click, its moments rounded to the same minute), it goes as a discard does.
  * `gone`: the epoch the removed row reached, for the next one to start above.
+ * `at`: where its time ends (what was measured on it after that goes too).
  */
-export async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided): Promise<{ switched: SwitchedFrom | null; gone: number }> {
-  const switched = switchedOf(o, now);
+async function switchAway(tx: Tx, o: Timer, now: Date, w: Who, decided: Decided, at: Date): Promise<{ switched: SwitchedFrom | null; gone: number }> {
+  const switched = switchedOf(o, at);
   if (switched.seconds === 0) {
-    await endLinkedSessionOf(tx, o.userId, now, o);
+    await endLinkedSessionOf(tx, o.userId, at, o);
     await tx.delete(timers).where(eq(timers.id, o.id));
+    await keepEpochFloor(tx, o.userId, o.epoch + 1);
     await forgetTracking(tx, refOf(o));
     await discardRuns(tx, refOf(o));
     await pruneRuns(tx, o.userId, now);
     return { switched: null, gone: o.epoch + 1 };
   }
-  await pauseTimer(tx, o, now);
+  const cut = at.getTime() < now.getTime();
+  const ranBefore = cut ? await runsBefore(tx, refOf(o), now) : [];
+  await pauseTimer(tx, o, now, at);
+  if (cut) await trimActivity(tx, refOf(o), ranBefore, now);
   const [paused] = await tx.select().from(timers).where(eq(timers.id, o.id));
   decided(await openTimerLogIn(tx, paused, { end: switched.stoppedAt, seconds: switched.seconds }, { client: w.client, label: w.label }));
   return { switched, gone: 0 };
+}
+
+/**
+ * Every timer of `running` switched away from, in turn: what each leaves to log, whether one was another
+ * device's, and the epoch the gone ones reached. `at`: where their time ends, now unless said (`now`: the
+ * moment it is done, for the leases, `updatedAt` and what is cleaned up).
+ */
+export async function switchAll(tx: Tx, running: Timer[], now: Date, w: Who, decided: Decided, at: Date = now) {
+  const switchedFromAll: SwitchedFrom[] = [];
+  let gone = 0;
+  for (const o of running) {
+    const away = await switchAway(tx, o, now, w, decided, at);
+    if (away.switched) switchedFromAll.push(away.switched);
+    gone = Math.max(gone, away.gone);
+  }
+  return { switchedFromAll, switchedFrom: switchedFromAll.at(-1) ?? null, tookOver: running.some((o) => heldElsewhere(o, w, now)), gone };
 }
 
 /** A hole shorter than this before a Play is never asked about (openGap): no hole, the time joins on. */
@@ -470,14 +685,29 @@ async function joinedStart(tx: Tx, userId: number, now: Date): Promise<Date> {
   return end < now.getTime() && now.getTime() - hole < JOIN_MS ? new Date(end) : now;
 }
 
+/**
+ * A Switch from an earlier moment, checked on the timers it ends there (read under the lock): all of them
+ * running since before it (that time would count twice), and each left with something to log.
+ */
+function assertSwitchFrom(others: Timer[], from: Date, now: Date) {
+  const since = switchEarliest(others.map((o) => ({ runningSince: o.startedAt })));
+  if (from.getTime() < since) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.switchBefore", { time: hhmm(new Date(since)) }) });
+  const emptied = others.find((o) => leftWithNothing(elapsedSeconds(o, now), from, elapsedSeconds(o, from)));
+  if (emptied) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.switchEmpties", { key: emptied.issueKey }) });
+}
+
 export async function startTimerIn(
   tx: Tx,
   w: Who,
   userId: number,
   connectionId: number,
   issueKey: string,
-  /** keepTodo: a coding agent's start leaves the TODO the user works on alone (the user's focus is theirs). */
-  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean; keepTodo?: boolean },
+  /**
+   * keepTodo: a coding agent's start leaves the TODO the user works on alone (the user's focus is theirs).
+   * endOthersAtFrom: a switch with `from` ends the other running timers there, not now (the agent's card
+   * only: without it a `from` is refused while anything runs).
+   */
+  opts: { force?: boolean; from: Date | null; mode?: StartMode; parallelOff?: boolean; keepTodo?: boolean; endOthersAtFrom?: boolean },
   now: Date,
   decided: Decided = () => undefined,
 ) {
@@ -496,8 +726,10 @@ export async function startTimerIn(
   for (const r of running) if ((mode === "switch" || isTarget(r)) && heldElsewhere(r, w, now) && !opts.force) refuse("held", r);
   if (from) {
     // Another timer's time covers it: one running (it would be paused now, its time
-    // counted twice), or one paused after it.
-    if (running.length > 0) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.fromWhileRunning") });
+    // counted twice, unless the switch ends it there), or one paused after it.
+    const handsOver = opts.endOthersAtFrom && mode === "switch" && running.length > 0 && !running.some(isTarget);
+    if (handsOver) assertSwitchFrom(running, from, now);
+    else if (running.length > 0) throw new TRPCError({ code: "CONFLICT", message: tr("server.timers.fromWhileRunning") });
     const paused = await tx
       .select({ pausedAt: timers.pausedAt })
       .from(timers)
@@ -514,17 +746,9 @@ export async function startTimerIn(
   if (!opts.keepTodo) await endSession(tx, userId, startedAt, false);
   // A switch pauses every other running timer; alongside they run on.
   const others = mode === "switch" ? running.filter((o) => !isTarget(o)) : [];
-  const switchedFromAll: SwitchedFrom[] = [];
-  let tookOver = false;
-  // The epoch a timer gone in the switch reached: what comes next starts above it.
-  let gone = 0;
-  for (const o of others) {
-    tookOver ||= heldElsewhere(o, w, now);
-    const away = await switchAway(tx, o, now, w, decided);
-    if (away.switched) switchedFromAll.push(away.switched);
-    gone = Math.max(gone, away.gone);
-  }
-  const switchedFrom = switchedFromAll.at(-1) ?? null;
+  // `gone`: the epoch a timer gone in the switch reached; what comes next starts above it.
+  const { switchedFromAll, switchedFrom, gone, ...switched } = await switchAll(tx, others, now, w, decided, from ?? now);
+  let tookOver = switched.tookOver;
   const existing = await rowOf(tx, userId, connectionId, issueKey);
   if (existing?.state === "running" && heldByAgent(existing, now) && !isAgentDevice(w.device)) {
     // A coding agent runs it: the user's Play leaves it the agent's (the time is the same, once).
@@ -556,7 +780,7 @@ export async function startTimerIn(
       state: "running",
       startedAt,
       accumulatedSeconds: 0,
-      epoch: Math.max(await epochOf(tx, userId), gone) + 1,
+      epoch: await nextEpoch(tx, userId),
       ...ownedBy(w, now),
     });
   }
@@ -617,10 +841,13 @@ export const timersRouter = createRouter({
     const rows = await getDb().select().from(timers).where(eq(timers.userId, ctx.user.id));
     const now = new Date();
     const split = new Map<number, { overlap: number; byDefault: number }>();
+    // Where a timer with holes is on the day (its runs without them), and when it first ran.
+    const cut = new Map<number, { pieces: { start: Date; seconds: number }[] }>();
     const reads = await splitInputsOf(getDb(), ctx.user.id, rows, now);
     for (const t of rows) {
       const id = timerId(t.connectionId, t.issueKey);
       const read = reads.get(id);
+      if (t.cuts !== "[]") cut.set(t.id, { pieces: piecesOf((read?.runs ?? []).filter((r) => r.timer === id && !r.logged), []).map((p) => ({ start: new Date(p.start), seconds: p.seconds })) });
       if (!read || read.runs.length === 0) continue;
       const s = splitOf(id, stretchesOf(id, read.runs, read.shares), {}, elapsedSeconds(t, now));
       if (s.groups.length === 0) continue;
@@ -634,6 +861,9 @@ export const timersRouter = createRouter({
     return rows.map((t) => {
       const ownedHere = !!t.ownerDevice && t.ownerDevice === ctx.deviceId;
       const live = leaseLive(t, now);
+      const cuts = parseCuts(t.cuts);
+      const trackedFrom = new Date((t.state === "running" ? t.startedAt : (t.pausedAt ?? t.updatedAt)).getTime() - t.accumulatedSeconds * 1000);
+      const firstRan = (reads.get(timerId(t.connectionId, t.issueKey))?.runs ?? []).filter((r) => r.timer === timerId(t.connectionId, t.issueKey) && !r.logged).map((r) => r.start);
       return {
         issueKey: t.issueKey,
         connectionId: t.connectionId,
@@ -647,13 +877,20 @@ export const timersRouter = createRouter({
         /** Running: when this run began (server clock) */
         runningSince: t.state === "running" ? t.startedAt : null,
         /** Where its time is taken to begin (server clock): right before this run, or before the pause, with what it counted earlier */
-        trackedFrom: new Date((t.state === "running" ? t.startedAt : (t.pausedAt ?? t.updatedAt)).getTime() - t.accumulatedSeconds * 1000),
+        trackedFrom,
+        /** Holes cut in it before its log (timers.setCuts), in order: out of its elapsedSeconds, given back when removed */
+        cuts: cuts.map((c) => ({ from: new Date(c.from), to: new Date(c.to) })),
+        /** With holes: where its time is on the day, one worklog each at the log, on whole minutes; null without */
+        pieces: cut.get(t.id)?.pieces ?? null,
+        /** The earliest moment a hole may be cut at: when it first ran */
+        ranFrom: new Date(Math.min(trackedFrom.getTime(), ...firstRan, ...cuts.map((c) => c.from))),
         /**
          * Paused/stopped after a single run (never paused before): its time ran
          * without a break, so it is placed in one piece, over a lunch break too.
          */
         unbroken:
           t.state !== "running" &&
+          cuts.length === 0 &&
           Math.abs(((t.pausedAt ?? t.updatedAt).getTime() - t.startedAt.getTime()) / 1000 - t.accumulatedSeconds) < 60,
         ownerLabel: t.ownerLabel,
         /** This device controls it */
@@ -775,7 +1012,7 @@ export const timersRouter = createRouter({
       return onTimer(ctx, input, async (tx, t, { now, w }) => {
         if (!t) return { found: false as const, elapsedSeconds: 0, epoch: await epochOf(tx, ctx.user.id) };
         mayAct(t, w, now, input);
-        const remaining = Math.max(0, elapsedSeconds(t, now) - input.seconds);
+        const remaining = Math.max(0, rawSeconds(t, now) - input.seconds);
         const ranBefore = await runsBefore(tx, refOf(t), now);
         if (t.state === "running") await trimSession(tx, ctx.user.id, input.seconds, now, t);
         // The away time leaves its runs too: the last of them, up to now (or its pause).
@@ -783,11 +1020,15 @@ export const timersRouter = createRouter({
         // What Claude Code measured in the away time goes with it (docs/work/agent-activity.md).
         await trimActivity(tx, refOf(t), ranBefore, now);
         if (t.state === "running") await openRun(tx, refOf(t), now);
-        await tx
+        const [row] = await tx
           .update(timers)
           .set({ accumulatedSeconds: remaining, startedAt: now, updatedAt: now, epoch: t.epoch + 1 })
-          .where(eq(timers.id, t.id));
-        return { found: true as const, elapsedSeconds: remaining, epoch: t.epoch + 1 };
+          .where(eq(timers.id, t.id))
+          .returning();
+        // A hole past the new end goes with that time, one across it ends there.
+        const cuts = await recut(tx, row, parseCuts(t.cuts), now);
+        if (t.cuts !== "[]") await tx.update(timers).set({ cuts: storedCuts(cuts) }).where(eq(timers.id, t.id));
+        return { found: true as const, elapsedSeconds: Math.max(0, remaining - cutSeconds(cuts)), epoch: t.epoch + 1 };
       });
     }),
 
@@ -815,8 +1056,9 @@ export const timersRouter = createRouter({
         // Merging into a timer another device runs takes it over: only on purpose, as for its own actions.
         if (b) mayAct(b, w, now, { force: input.force });
         const seconds = elapsedSeconds(a, now);
+        let mergedSeconds = 0;
         const running = a.state === "running" || b?.state === "running";
-        const epoch = Math.max(a.epoch, b?.epoch ?? 0, await epochOf(tx, ctx.user.id)) + 1;
+        const epoch = await nextEpoch(tx, ctx.user.id);
         // The new issue's row (set here: a key unchanged on another tracker fires no link trigger).
         const [item] = await tx
           .select({ id: issues.id })
@@ -847,10 +1089,10 @@ export const timersRouter = createRouter({
             .where(eq(timers.id, a.id));
         } else {
           // Two counts on one issue: added up, running if either ran.
-          const base = elapsedSeconds(b, now) + seconds;
+          const base = rawSeconds(b, now) + rawSeconds(a, now);
           const pausedAt = [a.pausedAt, b.pausedAt].filter((d): d is Date => d !== null).sort((x, y) => y.getTime() - x.getTime())[0] ?? now;
           await tx.delete(timers).where(eq(timers.id, a.id));
-          await tx
+          const [row] = await tx
             .update(timers)
             .set({
               accumulatedSeconds: base,
@@ -862,7 +1104,12 @@ export const timersRouter = createRouter({
               updatedAt: now,
               ...(running ? ownedBy(w, now) : released),
             })
-            .where(eq(timers.id, b.id));
+            .where(eq(timers.id, b.id))
+            .returning();
+          // The holes of both, where the two together still ran.
+          const cuts = await recut(tx, row, [...parseCuts(a.cuts), ...parseCuts(b.cuts)], now);
+          await tx.update(timers).set({ cuts: storedCuts(cuts) }).where(eq(timers.id, b.id));
+          mergedSeconds = Math.max(0, base - cutSeconds(cuts));
         }
         // Its log question (and the target's) asked again of the timer as it is now: none left on the old issue.
         const by = { client: w.client, label: w.label };
@@ -878,7 +1125,7 @@ export const timersRouter = createRouter({
             .set({ connectionId: to.id, issueKey: input.toIssueKey, itemId, commentId: null, commentExcerpt: null, issueNoteId: null, updatedAt: now })
             .where(and(eq(todos.id, working.todoId), eq(todos.userId, ctx.user.id)));
         }
-        const total = b ? elapsedSeconds(b, now) + seconds : seconds;
+        const total = b ? mergedSeconds : seconds;
         // Stopped (paused) there: what its log asks for, rounded as a stop's.
         return { ok: true, seconds, total, toLog: roundToMinute(total), running, note, merged: !!b, epoch };
       });
@@ -898,15 +1145,50 @@ export const timersRouter = createRouter({
       const conn = await issueConnection(ctx.user.id, input.issueKey, input.connectionId);
       const [t] = await getDb().select().from(timers).where(timerOf(ctx.user.id, conn.id, input.issueKey)).limit(1);
       const target = timerId(conn.id, input.issueKey);
-      if (!t) return { target, until, trackedSeconds: 0, runs: [] as SplitRun[], shares: [] as { timer: string; start: number; end: number; bp: number }[] };
+      if (!t) return { target, until, epoch: null, cuts: [] as { from: Date; to: Date }[], trackedSeconds: 0, runs: [] as SplitRun[], shares: [] as { timer: string; start: number; end: number; bp: number }[] };
       const read = await splitInputs(getDb(), refOf(t), until);
       return {
         target,
         until,
-        trackedSeconds: trackedThrough(t, until),
+        /** The timer as this answer read it: a log of these pieces sends it (timerEpoch), refused once the timer changed */
+        epoch: t.epoch,
+        /** Its holes: already out of its runs and of trackedSeconds */
+        cuts: parseCuts(t.cuts).map((c) => ({ from: new Date(c.from), to: new Date(c.to) })),
+        trackedSeconds: elapsedSeconds(t, until),
         runs: read.runs.filter((r) => r.start < until.getTime()).map((r) => ({ ...r, end: Math.min(r.end, until.getTime()) })),
         shares: read.shares,
       };
+    }),
+
+  /**
+   * The holes cut in a timer not logged yet, running or stopped: all of them
+   * as the page has them, replacing the ones before (one added, moved or
+   * removed is one call, so an edit never passes through a state without the
+   * hole). Nothing else of the timer changes: a hole removed gives its time
+   * back, and only the log settles them (one worklog per piece). From any of
+   * the user's devices, whoever runs it, as its note; the epoch the page saw
+   * is asked for, stopped or not: a page behind never drops a hole made on
+   * another one.
+   */
+  setCuts: protectedProcedure
+    .input(
+      z.object({
+        ...issueInput,
+        epoch: z.number().int().nonnegative(),
+        opId: control.opId,
+        cuts: z.array(z.object({ from: z.iso.datetime({ offset: true }), to: z.iso.datetime({ offset: true }) })).max(MAX_CUTS * 2),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      return onTimer(ctx, input, async (tx, t, { now, decided }) => {
+        if (!t) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.timers.moveNone", { key: input.issueKey }) });
+        if (t.epoch !== input.epoch) refuse("moved", t);
+        const cuts = await cutTimer(tx, t, input.cuts.map((c) => ({ from: Date.parse(c.from), to: Date.parse(c.to) })), now);
+        const row = await saveCuts(tx, t, cuts, now);
+        // Asked to be logged: the question is of the timer as it is now.
+        if (row.state !== "running") decided(await refreshTimerLogIn(tx, row));
+        return { ok: true, epoch: row.epoch, elapsedSeconds: elapsedSeconds(row, now), cuts: cuts.map((c) => ({ from: new Date(c.from), to: new Date(c.to) })) };
+      });
     }),
 
   /** Discard the timer without logging time. */
@@ -916,6 +1198,7 @@ export const timersRouter = createRouter({
       mayAct(t, w, now, input);
       if (t.state === "running") await endLinkedSessionOf(tx, ctx.user.id, now, t);
       await tx.delete(timers).where(eq(timers.id, t.id));
+      await keepEpochFloor(tx, ctx.user.id, t.epoch + 1);
       await forgetTracking(tx, refOf(t));
       // Nothing left to log: its question ends everywhere.
       decided(await endTimerLogIn(tx, ctx.user.id, t.connectionId, t.issueKey, "discarded", { client: w.client, label: w.label }));

@@ -27,15 +27,15 @@ import {
   type WorkTagView,
   type WorkUpdate,
 } from "@contracts/work";
-import { getDb, uniqueViolation } from "../queries/connection";
+import { getDb, uniqueViolation, type Tx } from "../queries/connection";
+import { xactLock } from "../queries/locks";
 import { baseFolder, repoIdentity } from "@contracts/repo";
-import type { Anchor } from "./anchor";
+import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { commitsOf, questionsOf, resolvedPlans, sectionsOf, updatesOf } from "./view";
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
 
 type Db = ReturnType<typeof getDb>;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Exec = Db | Tx;
 
 /** An issue as work is anchored on it, with the key it has now. */
@@ -105,7 +105,7 @@ const restoredStatus = (row: Pick<IssueWork, "implemented">): WorkStatus => (row
 // ---------------------------------------------------------------------------
 // Reads.
 
-const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
+export const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.notFound") });
 const notAuthor = () => new TRPCError({ code: "FORBIDDEN", message: t("server.work.notAuthor") });
 const badRevision = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badRevision") });
 const questionGone = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.questionNotFound") });
@@ -137,8 +137,6 @@ async function assertNoResolution(tx: Tx, row: IssueWork): Promise<void> {
   if (row.kind === "plan" && (await resolutionOf(tx, row.id))) throw hasResolutionError();
 }
 
-const anchorIs = (a: Anchor): SQL => and(eq(issueWork.trackerType, a.trackerType), eq(issueWork.trackerBase, a.trackerBase), eq(issueWork.remoteId, a.remoteId)) as SQL;
-const sameAnchor = (r: Pick<IssueWork, "trackerType" | "trackerBase" | "remoteId">, a: Anchor) => r.trackerType === a.trackerType && r.trackerBase === a.trackerBase && r.remoteId === a.remoteId;
 const anchorOfRow = (r: IssueWork): WorkAnchor => ({ trackerType: r.trackerType, trackerBase: r.trackerBase, remoteId: r.remoteId, issueKey: r.issueKey });
 
 /** A row `userId` may see, else NOT_FOUND. */
@@ -176,7 +174,7 @@ function afterCursor(cursor: string): SQL | undefined {
   return or(lt(issueWork.updatedAt, at), and(eq(issueWork.updatedAt, at), lt(issueWork.id, m[2])));
 }
 
-/** A page of the plans and resolutions `userId` may see across issues, newest change first, and their authors. */
+/** A page of the plans and resolutions `userId` may see across issues, newest change first, and (first page only) their authors. */
 export async function listWork(userId: number, f: ListFilter): Promise<{ rows: IssueWork[]; nextCursor: string | null; authorIds: number[] }> {
   const visible = and(visibleTo(userId), inArray(issueWork.kind, [...(f.kinds ?? DEFAULT_WORK_KINDS)])) as SQL;
   const parts: SQL[] = [visible];
@@ -194,7 +192,7 @@ export async function listWork(userId: number, f: ListFilter): Promise<{ rows: I
       .where(and(...parts))
       .orderBy(desc(issueWork.updatedAt), desc(issueWork.id))
       .limit(WORK_PAGE_SIZE + 1),
-    getDb().selectDistinct({ id: issueWork.authorId }).from(issueWork).where(visible),
+    f.cursor ? [] : getDb().selectDistinct({ id: issueWork.authorId }).from(issueWork).where(visible),
   ]);
   const page = rows.slice(0, WORK_PAGE_SIZE);
   const last = page.at(-1);
@@ -306,44 +304,39 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
   const text = normalize(input.text);
   const hash = hashOf(text);
   const session = sessionPatch(input);
-  const mine = await getDb()
-    .select()
-    .from(issueWork)
-    .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
-    .orderBy(desc(issueWork.number));
-
-  const same = mine.find((r) => r.hash === hash);
-  if (same) {
-    const approve = same.status === "pending" && !input.pending;
-    const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}) };
-    if (!differs(same, patch)) return { outcome: "unchanged", row: same };
-    const [row] = await getDb()
-      .update(issueWork)
-      .set({ ...patch, updatedAt: now })
-      .where(eq(issueWork.id, same.id))
-      .returning();
-    return { outcome: approve ? "updated" : "unchanged", row };
-  }
-
-  const latest = mine.at(0);
-  if (input.sourceId !== undefined && latest && latest.sourceId === input.sourceId) {
-    const [resolved] = await getDb()
-      .select({ id: issueWork.id })
+  return numbered(anchor, "plan", async (tx, number): Promise<Saved> => {
+    // One save at a time per author and issue: the same plan sent twice at once is found by the second.
+    await xactLock(tx, `work-plan:${JSON.stringify([anchor.trackerType, anchor.trackerBase, anchor.remoteId, userId])}`);
+    const mine = await tx
+      .select()
       .from(issueWork)
-      .where(and(eq(issueWork.kind, "resolution"), eq(issueWork.planId, latest.id)))
-      .limit(1);
-    if (!resolved) {
+      .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
+      .orderBy(desc(issueWork.number));
+
+    const same = mine.find((r) => r.hash === hash);
+    if (same) {
+      const approve = same.status === "pending" && !input.pending;
+      const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}) };
+      if (!differs(same, patch)) return { outcome: "unchanged", row: same };
+      const [row] = await tx
+        .update(issueWork)
+        .set({ ...patch, updatedAt: now })
+        .where(eq(issueWork.id, same.id))
+        .returning();
+      return { outcome: approve ? "updated" : "unchanged", row };
+    }
+
+    const latest = mine.at(0);
+    if (input.sourceId !== undefined && latest && latest.sourceId === input.sourceId && !(await resolutionOf(tx, latest.id))) {
       const approve = latest.status === "pending" && !input.pending;
-      const [row] = await getDb()
+      const [row] = await tx
         .update(issueWork)
         .set({ planText: text, hash, ...session, ...(approve ? { status: "approved" } : {}), updatedAt: now })
         .where(eq(issueWork.id, latest.id))
         .returning();
       return { outcome: "updated", row };
     }
-  }
 
-  const row = await numbered(anchor, "plan", async (tx, number) => {
     const [first] = await tx
       .select({ id: issueWork.id })
       .from(issueWork)
@@ -372,12 +365,24 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
         updatedAt: now,
       })
       .returning();
-    return inserted;
+    return { outcome: "created", row: inserted };
   });
-  return { outcome: "created", row };
 }
 
 export type ClassifyInput = { relation: "new" } | { revisionOf: string };
+
+/** Whether `from` is a revision, directly or through others, of the plan `id` (a circle from before is walked once). */
+async function revises(tx: Tx, from: IssueWork, id: string): Promise<boolean> {
+  const seen = new Set<string>();
+  let next = from.revisionOf;
+  while (next !== null && !seen.has(next)) {
+    if (next === id) return true;
+    seen.add(next);
+    const [row] = await tx.select({ revisionOf: issueWork.revisionOf }).from(issueWork).where(eq(issueWork.id, next));
+    next = row?.revisionOf ?? null;
+  }
+  return false;
+}
 
 /**
  * What a plan of the caller's is: the issue's new direction, or a revision of another plan of the
@@ -390,7 +395,7 @@ export async function classify(userId: number, id: string, input: ClassifyInput,
     let other: IssueWork | null = null;
     if ("revisionOf" in input) {
       other = await visibleRow(tx, userId, input.revisionOf);
-      if (other.kind !== "plan" || other.id === row.id || other.revisionOf === row.id || !sameAnchor(other, row)) throw badRevision();
+      if (other.kind !== "plan" || other.id === row.id || !sameAnchor(other, row) || (await revises(tx, other, row.id))) throw badRevision();
     }
     const effects = await undoRevision(tx, row, now);
     let relation: WorkRelation = "new";
