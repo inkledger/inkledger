@@ -30,6 +30,7 @@ import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, type De
 import { pathsOf } from "../routers/projectPaths";
 import { createRateLimiter } from "../lib/security";
 import { isShuttingDown } from "../lib/shutdown";
+import { keepAlive } from "../lib/sse";
 
 /** An issue's share of the context: six issues stay well inside the window asked for. */
 const ISSUE_CHARS = 8_000;
@@ -455,7 +456,12 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     };
     return streamSSE(c, stream => {
       stream.onAbort(ended);
-      return answerStream(stream).finally(ended);
+      // The model may think for minutes before its first word: a proxy would close the silence.
+      const quiet = keepAlive(stream);
+      return answerStream(stream).finally(() => {
+        quiet();
+        ended();
+      });
     });
   });
 }

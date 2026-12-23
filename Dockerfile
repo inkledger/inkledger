@@ -1,6 +1,10 @@
 # syntax=docker/dockerfile:1
+# Where the build stage runs: the image's own platform, unless scripts/deploy/package.mjs says this machine's
+# (nothing the app's image takes from it is native code, and Node doesn't run under emulation). Never for the
+# runner: its Claude Code binary is the build stage's platform's.
+ARG INKLEDGER_BUILD_PLATFORM
 # Pinned by digest (reproducible builds; Dependabot proposes updates).
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM --platform=${INKLEDGER_BUILD_PLATFORM:-$TARGETPLATFORM} node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
 WORKDIR /app
 RUN apk add --no-cache python3 make g++
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
@@ -83,6 +87,19 @@ ENV PROVIDERS_READ_ONLY=1 \
     DEMO_PASSWORD=inkledger-demo
 COPY --chown=node:node scripts/demo-entry.sh ./demo-entry.sh
 CMD ["sh", "demo-entry.sh"]
+
+# nginx behind a proxy that already ends TLS (docker build --target proxy; deploy/behind-proxy.yml):
+# its configuration is in the image, so a deploy carries it and the server needs no checkout.
+FROM nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11 AS proxy
+COPY deploy/nginx/behind-proxy.conf /etc/nginx/inkledger/inkledger.conf
+COPY deploy/nginx/behind-proxy-canary.conf /etc/nginx/inkledger/canary.conf
+COPY deploy/nginx/upstream.conf /etc/nginx/inkledger/upstream.conf
+COPY deploy/nginx/behind-proxy.sh /usr/local/bin/behind-proxy
+RUN mkdir -p /etc/nginx/state
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --start-interval=1s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8081/ || exit 1
+ENTRYPOINT ["sh", "/usr/local/bin/behind-proxy"]
+CMD []
 
 # The app's image stays the default target (docker build . / docker compose build).
 FROM app

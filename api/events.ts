@@ -6,10 +6,8 @@ import type { Hello } from "@contracts/liveEvents";
 import { currentRun, lastSeq, missedSince, subscribe, type Sent } from "./lib/userEvents";
 import { isShuttingDown } from "./lib/shutdown";
 import { serverBuild } from "./lib/appBuild";
+import { KEEPALIVE_LINE, KEEPALIVE_MS } from "./lib/sse";
 import { serverVersion } from "./lib/version";
-
-/** A comment line now and then keeps proxies (and the browser) from closing an idle stream. */
-const KEEPALIVE_MS = 25_000;
 
 /**
  * GET /api/events: the signed-in user's changes as server-sent events (a
@@ -86,7 +84,7 @@ export function registerEventRoutes(app: Hono<{ Bindings: HttpBindings }>) {
           if (next === "end") break;
           if (next === "tick") {
             if (!(await signedIn())) break;
-            await stream.write(": keepalive\n\n");
+            await stream.write(KEEPALIVE_LINE);
           }
         }
       } finally {

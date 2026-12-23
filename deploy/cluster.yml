@@ -113,7 +113,7 @@ services:
     deploy:
       replicas: ${WEB_REPLICAS:-2}
 
-  # A newer build of main on the production database, on its own port (nginx :8443). It applies
+  # Another build (any commit) on the production database, on its own port (nginx :8443). It applies
   # only migrations the running version can live with and never owns the database.
   inkledger-canary:
     <<: *app

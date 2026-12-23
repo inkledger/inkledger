@@ -68,9 +68,10 @@ export function newImages(run, { image, sha, release, buildArgs = [], runnerImag
 
 /**
  * Space: every update tags a new image and grows the build cache. The kept tags and the newest 3
- * builds of each repository stay; older ones, dangling images and the cache over 4 GB go.
+ * builds of each repository stay; older ones, dangling images and the cache over 4 GB go. ownOnly: a
+ * server shared with other stacks, where only these repositories' tags go.
  */
-export function pruneImages({ repos, keep, cwd, spawn = spawnSync }) {
+export function pruneImages({ repos, keep, cwd, ownOnly = false, spawn = spawnSync }) {
   const kept = new Set(keep);
   for (const repo of repos) {
     const listed = spawn("docker", ["images", repo, "--format", "{{.CreatedAt}}\t{{.Tag}}"], { cwd, encoding: "utf8" }).stdout?.trim() ?? "";
@@ -84,6 +85,7 @@ export function pruneImages({ repos, keep, cwd, spawn = spawnSync }) {
     const old = tags.slice(3).map((tag) => `${repo}:${tag}`);
     if (old.length) spawn("docker", ["rmi", ...old], { cwd, stdio: "ignore" });
   }
+  if (ownOnly) return;
   spawn("docker", ["image", "prune", "-f"], { cwd, stdio: "ignore" });
   spawn("docker", ["builder", "prune", "-f", "--keep-storage", "4gb"], { cwd, stdio: "ignore" });
 }

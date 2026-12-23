@@ -16,4 +16,6 @@ studio
 e2e
 release
 perf
-deploy
+deploy/*
+# The proxy image carries its configuration (Dockerfile, target proxy).
+!deploy/nginx

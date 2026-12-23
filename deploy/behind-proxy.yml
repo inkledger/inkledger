@@ -1,0 +1,46 @@
+# Laid over cluster.yml where a reverse proxy on the same host already holds 443 and the certificate:
+#   docker compose -f deploy/cluster.yml -f deploy/behind-proxy.yml …
+# nginx answers in plain HTTP on the loopback only, with its configuration in its image
+# (docker build --target proxy). No certificate here; the canary answers to a name of its own
+# (INKLEDGER_CANARY_NAME). docs/self-hosting.md.
+x-app-volumes: &app-volumes !override
+  - inkledger-data:/app/data
+  - ${INKLEDGER_BACKUP_DIR:-~/Backups/inkledger}:/backups
+  # Not /etc/timezone: Debian may not have it, and Docker would make a folder in its place.
+  - /etc/localtime:/etc/localtime:ro
+
+x-app-env: &app-env
+  # The certificate is the front proxy's: nothing to watch here.
+  CERT_WATCH_FILE: ""
+  # Fits nginx's 25m once in base64 (deploy/nginx/behind-proxy.conf).
+  MAIL_COPY_MAX_MB: "17"
+
+services:
+  inkledger-worker:
+    volumes: *app-volumes
+    environment: *app-env
+
+  inkledger-web-blue:
+    volumes: *app-volumes
+    environment: *app-env
+
+  inkledger-web-green:
+    volumes: *app-volumes
+    environment: *app-env
+
+  inkledger-canary:
+    volumes: *app-volumes
+    environment: *app-env
+
+  nginx:
+    image: inkledger-proxy:latest
+    command: !reset null
+    environment:
+      # One address or network; unset, the Docker gateway (a proxy running on the host).
+      INKLEDGER_TRUSTED_PROXY: "${INKLEDGER_TRUSTED_PROXY:-}"
+      INKLEDGER_CANARY_NAME: "${INKLEDGER_CANARY_NAME:-}"
+    ports: !override
+      - "${INKLEDGER_BIND_IP:-127.0.0.1}:${INKLEDGER_HTTP_PORT:?set INKLEDGER_HTTP_PORT to the port the front proxy sends to}:8080"
+    volumes: !override
+      - inkledger-nginx-state:/etc/nginx/state
+      - inkledger-assets:/srv/inkledger/assets:ro

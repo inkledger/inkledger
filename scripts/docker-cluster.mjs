@@ -3,7 +3,7 @@
 //
 //   --cluster            update: blue/green when the running version can live with the pending
 //                        migrations, else a full stop, the migration, a start
-//   --canary <sha>       build that commit of main as inkledger:canary and swap the canary alone
+//   --canary <sha>       build that commit (any branch) as inkledger:canary and swap the canary alone
 //   --canary off         stop the canary and take its server out of nginx
 //   --restore <dump>     stop every app process, dump, restore the dump, start them again
 //
@@ -13,7 +13,7 @@
 // after a breaking migration restores this run's dump, with every app process stopped.
 // One run at a time: a lock file in the backups folder (a deploy and a manual --canary or --restore).
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
 import { dumpTo, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
@@ -32,7 +32,7 @@ const ASSETS_IN_IMAGE = "/app/dist/public/assets";
  *   root: string, project: string, compose: string, image: string, backups: string,
  *   releaseImage: string | undefined, runnerImage: string, releaseRunnerImage: string | undefined,
  *   runnerEnvFile: string, withRunner: boolean, projectExplicit: boolean,
- *   opts: { dry: boolean, noBackup: boolean, rehearse: boolean, cluster: boolean, yes: boolean, canary: string | null, restore: string | null },
+ *   opts: { dry: boolean, noBackup: boolean, rehearse: boolean, cluster: boolean, yes: boolean, stayStopped: boolean, canary: string | null, restore: string | null },
  * }} cfg
  */
 export async function main(cfg) {
@@ -46,15 +46,34 @@ export async function main(cfg) {
     const r = spawnSync(cmd, argv, { cwd: root, stdio: "inherit", env, ...o });
     if (r.status !== 0) throw new Error(`docker-update: ${cmd} ${argv[0]} failed (${r.status ?? r.signal})`);
   }
-  const fail = (message) => {
+  // How the run ended, for a program that asks later (INKLEDGER_OUTCOME_FILE): the exit code alone
+  // says neither whether anything was touched nor whether a rollback worked.
+  /** @type {"done" | "unchanged" | "rolled-back" | "broken" | null} */
+  let outcome = null;
+  let touched = false;
+  if (process.env.INKLEDGER_OUTCOME_FILE && !dry) {
+    const file = process.env.INKLEDGER_OUTCOME_FILE;
+    process.on("exit", (code) => {
+      const state = code === 0 ? "done" : (outcome ?? (touched ? "broken" : "unchanged"));
+      writeFileSync(`${file}.next`, JSON.stringify({ outcome: state, commit: process.env.INKLEDGER_COMMIT || null, at: new Date().toISOString() }) + "\n", { mode: 0o600 });
+      renameSync(`${file}.next`, file);
+    });
+  }
+  const fail = (message, /** @type {typeof outcome} */ ended = null) => {
     console.error(message);
+    outcome = ended;
     process.exit(1);
   };
 
   // Compose's own variables: the shell's, else the .env beside the compose file (as compose reads
   // them), so the script and the stack agree on the replicas, the HTTPS port, the canary's env file.
   const composeDir = dirname(cfg.compose);
-  const dotEnv = existsSync(join(composeDir, ".env")) ? parseDotEnv(readFileSync(join(composeDir, ".env"), "utf8")) : {};
+  // INKLEDGER_COMPOSE_ENV_FILE: that file in its place (a server whose settings outlive each release).
+  const composeEnv = process.env.INKLEDGER_COMPOSE_ENV_FILE ? resolve(process.env.INKLEDGER_COMPOSE_ENV_FILE) : join(composeDir, ".env");
+  const overlay = process.env.INKLEDGER_COMPOSE_OVERLAY ? resolve(root, process.env.INKLEDGER_COMPOSE_OVERLAY) : null;
+  for (const f of [overlay, process.env.INKLEDGER_COMPOSE_ENV_FILE ? composeEnv : null]) if (f && !existsSync(f)) fail(`✗ ${f} does not exist. Nothing changed.`);
+  const composeFiles = [...(existsSync(composeEnv) ? ["--env-file", composeEnv] : []), "-f", cfg.compose, ...(overlay ? ["-f", overlay] : [])];
+  const dotEnv = existsSync(composeEnv) ? parseDotEnv(readFileSync(composeEnv, "utf8")) : {};
   const composeVar = (name) => process.env[name] ?? dotEnv[name];
   const replicas = Math.max(1, Number(composeVar("WEB_REPLICAS")) || 2);
   const httpsPort = Number(composeVar("INKLEDGER_HTTPS_PORT")) || 443;
@@ -62,7 +81,7 @@ export async function main(cfg) {
   const canaryEnvFile = isAbsolute(canaryEnvRaw) ? canaryEnvRaw : resolve(composeDir, canaryEnvRaw);
 
   // Every profile on: a service of an idle colour or of the canary is still found, stopped, listed.
-  const compose = (...argv) => ["compose", "-p", project, "-f", cfg.compose, "--profile", "blue", "--profile", "green", "--profile", "canary", "--profile", "ai", ...argv];
+  const compose = (...argv) => ["compose", "-p", project, ...composeFiles, "--profile", "blue", "--profile", "green", "--profile", "canary", "--profile", "ai", ...argv];
   const up = (...services) => run("docker", compose("up", "-d", "--no-deps", "--no-build", "--force-recreate", ...services));
   const stop = (...services) => run("docker", compose("stop", ...services));
   /** Started, or said why not: a service compose can't start is an unhealthy one (rolled back, never left half-done). */
@@ -173,6 +192,11 @@ export async function main(cfg) {
 
   /** Whether the running version can live with what the image would apply (see migrationVerdict). */
   function compatOf(ref, applied) {
+    // An empty database (a first install) has nothing to be compatible with: the worker migrates it.
+    if (applied === 0) {
+      console.log("Migrations: all of them, on an empty database");
+      return { verdict: /** @type {const} */ ("breaking"), pending: [], reason: "an empty database" };
+    }
     const verdict = applied === null ? migrationVerdict(null) : migrationVerdict(compatReportOf(ref));
     const note = dry ? " (dry run: the image as it is now, not the one this run would build)" : "";
     console.log(`Migrations: ${verdict.verdict} (${verdict.reason}${verdict.pending.length ? `: ${verdict.pending.join(", ")}` : ""})${note}`);
@@ -252,8 +276,28 @@ export async function main(cfg) {
     return false;
   }
 
+  /**
+   * An image already on this host (INKLEDGER_LOADED_IMAGE, inkledger:<sha>: a package brought it, no
+   * git or registry here). Checked before any tag moves, so :prev is always the one that ran.
+   */
+  function loadedImage(ref) {
+    if (!/^inkledger:[0-9a-f]{12,40}$/.test(ref)) fail(`✗ INKLEDGER_LOADED_IMAGE must be inkledger:<sha>, not "${ref}". Nothing changed.`);
+    const id = imageId(ref);
+    if (!id) fail(`✗ ${ref} is not on this host. Nothing changed.`);
+    requireRoles(ref);
+    const sha = ref.slice("inkledger:".length);
+    if (!labelOf(ref, "io.inkledger.commit").startsWith(sha)) fail(`✗ ${ref} was not built from commit ${sha}. Nothing changed.`);
+    const previous = imageId(`${IMAGE}:latest`);
+    // The same image again (a run taken up after an interruption) leaves :prev alone.
+    if (previous && previous !== id) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
+    run("docker", ["tag", ref, `${IMAGE}:latest`]);
+    return { sha, previous, previousRunner: cfg.withRunner ? imageId(`${cfg.runnerImage}:latest`) : "" };
+  }
+
   /** The new image (and runner's), built from this checkout or pulled; the running ones kept as :prev. */
   function newImages() {
+    const loaded = process.env.INKLEDGER_LOADED_IMAGE;
+    if (loaded) return loadedImage(loaded);
     const sha = out("git", ["rev-parse", "--short", "HEAD"]);
     const full = out("git", ["rev-parse", "HEAD"]);
     const previous = imageId(`${IMAGE}:latest`);
@@ -274,7 +318,9 @@ export async function main(cfg) {
   /** Space, as the single mode: latest, prev, the canary's two and the last 3 builds of each image stay. */
   function prune() {
     if (dry) return;
-    pruneImages({ repos: cfg.withRunner ? [IMAGE, cfg.runnerImage] : [IMAGE], keep: ["latest", "prev", "canary", "canary-prev"], cwd: root });
+    // From a package (INKLEDGER_LOADED_IMAGE) the proxy's image comes along, and the host may not be ours alone.
+    const loaded = Boolean(process.env.INKLEDGER_LOADED_IMAGE);
+    pruneImages({ repos: [IMAGE, ...(cfg.withRunner ? [cfg.runnerImage] : []), ...(loaded ? ["inkledger-proxy"] : [])], keep: ["latest", "prev", "canary", "canary-prev"], cwd: root, ownOnly: loaded });
   }
 
   // ── --restore <dump> ─────────────────────────────────────────────────────
@@ -293,12 +339,17 @@ export async function main(cfg) {
         closeSync(fd);
       }
     }
+    touched = true;
     // Every app process stops first: none writes (or sends to a tracker) while the database goes back.
     const running = out("docker", compose("ps", "--services", "--status", "running")).split("\n").filter((s) => s && s !== DB && s !== NGINX);
     if (running.length) stop(...running);
     // What the database holds now, kept: a wrong dump restored can be undone.
     const safety = dump();
     restoreDump(file);
+    if (opts.stayStopped) {
+      console.log(`✓ Restored ${file}${safety ? ` (the database before it: ${safety})` : ""}; every app process stays stopped`);
+      return;
+    }
     // Nothing was running (a stack stopped by hand): the worker and the colour nginx names.
     const colour = routedColour() ?? "blue";
     const services = running.length ? running : [WORKER, webService(colour)];
@@ -325,17 +376,18 @@ export async function main(cfg) {
     if (!existsSync(canaryEnvFile) || !setsHttpsPublicUrl(readFileSync(canaryEnvFile, "utf8"))) {
       fail(`✗ ${canaryEnvFile} must set the canary's PUBLIC_URL (https://<name>:8443): docs/self-hosting.md, Behind nginx. Nothing changed.`);
     }
-    // Only a commit main already has, and not older than prod's: the canary runs on production's
-    // database and trackers, ahead of prod.
+    // Any commit (production takes main's alone). The canary runs on production's database and
+    // trackers: what a commit may do to that database is checked below, where it comes from is said.
     run("git", ["fetch", "--quiet", "origin", "main"]);
     const commit = out("git", ["rev-parse", "--verify", "--quiet", `${opts.canary}^{commit}`]);
     const isAncestor = (a, b) => spawnSync("git", ["merge-base", "--is-ancestor", a, b], { cwd: root }).status === 0;
-    if (!commit || !isAncestor(commit, "origin/main")) fail(`✗ ${opts.canary} is not a commit of origin/main: the canary runs only what main has. Nothing changed.`);
+    if (!commit) fail(`✗ ${opts.canary} is not a commit of this repository. Nothing changed.`);
+    if (!isAncestor(commit, "origin/main")) console.log(`! ${opts.canary} is not on origin/main: it runs on production's data all the same, and a migration it applies stays there.`);
     const [prodContainer] = containersOf(WORKER);
     const prodImage = prodContainer ? out("docker", ["inspect", "-f", "{{.Image}}", prodContainer]) : "";
     const prodCommit = prodImage ? labelOf(prodImage, "io.inkledger.commit") : "";
     if (!prodCommit) fail("✗ The commit prod runs can't be read (no running worker, or an image without the io.inkledger.commit label): the canary needs prod on 0.3.1 or later. Nothing changed.");
-    if (!isAncestor(prodCommit, commit)) fail(`✗ ${opts.canary} does not descend from the commit prod runs (${prodCommit.slice(0, 12)}): a canary is never older than prod. Nothing changed.`);
+    if (!isAncestor(prodCommit, commit)) console.log(`! ${opts.canary} does not contain the commit prod runs (${prodCommit.slice(0, 12)}): some of prod's changes are missing from it.`);
     const short = commit.slice(0, 12);
     // That commit's tree, not this checkout's: git archive into docker build.
     console.log(`$ git archive ${short} | docker build --build-arg INKLEDGER_COMMIT=${commit} -t ${IMAGE}:canary-${short} -`);
@@ -350,6 +402,7 @@ export async function main(cfg) {
     const verdict = compatOf(`${IMAGE}:canary-${short}`, appliedMax());
     if (!dry && verdict.verdict !== "compatible") fail("✗ The canary would apply migrations the running version may not live with: deploy them to prod first (--cluster). Nothing changed.");
     dump();
+    touched = true;
     const previousCanary = imageId(`${IMAGE}:canary`);
     if (previousCanary) run("docker", ["tag", `${IMAGE}:canary`, `${IMAGE}:canary-prev`]);
     run("docker", ["tag", `${IMAGE}:canary-${short}`, `${IMAGE}:canary`]);
@@ -398,6 +451,7 @@ export async function main(cfg) {
     let file;
     let migrating = false;
     let failure = "";
+    touched = true;
     try {
       stop(CANARY, ...colours, WORKER);
       file = dump();
@@ -426,7 +480,7 @@ export async function main(cfg) {
       up(webService(target));
       if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on ${IMAGE}:prev is not healthy either: see its logs.`);
       if (canaryWasOn) up(CANARY);
-      fail(`✗ Not updated: ${IMAGE}:prev runs as before.`);
+      fail(`✗ Not updated: ${IMAGE}:prev runs as before.`, "rolled-back");
     }
     if (failure) {
       console.error(`↩ ${failure}: back to the database before the update and ${IMAGE}:prev`);
@@ -440,8 +494,8 @@ export async function main(cfg) {
           ].join("\n"),
         );
       }
-      if (!previous) fail("✗ No previous image to go back to: the stack is left stopped.");
       restoreDump(file);
+      if (!previous) fail("✗ No previous image to go back to: the database is as it was before the update, every app process is stopped.");
       // The canary stays off (it was stopped): its server leaves nginx, else :8443 answers 502.
       canaryOff();
       run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
@@ -450,7 +504,7 @@ export async function main(cfg) {
       up(webService(target));
       if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on ${IMAGE}:prev is not healthy either, on the restored database: see its logs.`);
       routeTo(target);
-      fail(`✓ Rolled back: ${IMAGE}:prev on the database as it was before the update`);
+      fail(`✓ Rolled back: ${IMAGE}:prev on the database as it was before the update`, "rolled-back");
     }
     // The canary's server out of nginx while it is off (else :8443 answers 502).
     canaryOff();
@@ -483,10 +537,12 @@ export async function main(cfg) {
     stop(webService(free));
     stop(WORKER);
     const back = started(WORKER) ? await healthy(WORKER) : null;
-    fail(back === null ? "✗ The previous worker is not healthy either: see its logs." : `✓ Rolled back to ${IMAGE}:prev`);
+    if (back === null) fail("✗ The previous worker is not healthy either: see its logs.");
+    fail(`✓ Rolled back to ${IMAGE}:prev`, "rolled-back");
   };
   // The old worker stops before the new one starts: never two schedulers at once (background jobs
   // pause until it is healthy, a run's callback in flight is cut).
+  touched = true;
   stop(WORKER);
   if (!started(WORKER) || (await healthy(WORKER)) === null) return backToPrevious("The new worker is not healthy", false);
   if (!started(webService(free)) || (await healthy(webService(free))) === null) return backToPrevious(`${free} is not healthy`, false);

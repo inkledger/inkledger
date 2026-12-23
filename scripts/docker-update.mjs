@@ -15,7 +15,7 @@
 // Behind nginx (deploy/cluster.yml; scripts/docker-cluster.mjs, docs/it/runbook-upgrade.md), each
 // with --cluster (or INKLEDGER_CLUSTER=1):
 //   --cluster                           blue/green update, or a full stop for breaking migrations
-//   --cluster --canary <sha | off>      that commit of main as the canary, or the canary off
+//   --cluster --canary <sha | off>      that commit as the canary, or the canary off
 //   --cluster --restore <dump> [--yes]  every app process stopped, the dump restored, started again
 // Another stack (a test copy): INKLEDGER_PROJECT, INKLEDGER_COMPOSE_FILE, INKLEDGER_HEALTH_URL,
 // INKLEDGER_APP_SERVICE, INKLEDGER_APP_CONTAINER, INKLEDGER_DB_CONTAINER, INKLEDGER_RUNNER_CONTAINER.

@@ -103,7 +103,7 @@ On a Linux host the server can run as a small cluster behind nginx, with the com
 | `db` | | Postgres, on `127.0.0.1:54330` of the host only (`INKLEDGER_DB_PORT`) |
 | `inkledger-worker` | `worker` | The one process running background jobs (sync, purges, backups and the drill, issue planning, renewals) and the AI runner's callback; it owns the database: migrations, data steps, the production mark. Starts first |
 | `inkledger-web-blue`, `inkledger-web-green` | `web` | The web replicas (`WEB_REPLICAS`, default 2), one colour in use at a time; no port on the host |
-| `inkledger-canary` | `canary` | Optional (profile `canary`): a newer build of `main` on the same database, on its own port. It writes to the trackers like prod, applies only migrations the running version can live with, never owns the database and runs no background job |
+| `inkledger-canary` | `canary` | Optional (profile `canary`): another build, of any commit, on the same database, on its own port. It writes to the trackers like prod, applies only migrations the running version can live with, never owns the database and runs no background job |
 | `nginx` | | TLS on `443` (prod) and `8443` (canary), `80` redirects to the HTTPS port; sticky sessions; build assets. Ports: `INKLEDGER_HTTP_PORT`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_PORT`, on `INKLEDGER_BIND_IP` |
 | `ai-runner` | | As in the single stack (profile `ai`) |
 
