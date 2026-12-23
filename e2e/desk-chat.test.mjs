@@ -126,7 +126,9 @@ test("desk chat: a, Enter sends and Shift+Enter adds a line, Stop keeps what cam
 test("desk chat: with no local model the panel says what is needed, and never errors", () =>
   withApp({ viewport: { width: 1280, height: 800 }, seed: seedDesk(["DEMO-101", "DEMO-102"]) }, async ({ page, base }) => {
     const failures = [];
-    page.on("response", res => res.status() >= 400 && res.url().includes("/api/") && failures.push(`${res.status()} ${res.url()}`));
+    // The panes' own reads apart: no tracker answers here, and each says so with its status (src/lib/trackerReads.ts).
+    const paneRead = url => /\/api\/trpc\/(issues|worklogs)\.\w+(\?|$)/.test(url);
+    page.on("response", res => res.status() >= 400 && res.url().includes("/api/") && !paneRead(res.url()) && failures.push(`${res.status()} ${res.url()}`));
     await page.goto(base + "/issues/desk");
     await page.locator('[data-desk-pane="1:DEMO-102"]').waitFor();
     await page.getByRole("button", { name: "Ask AI" }).click();
