@@ -69,14 +69,15 @@ export function useIssueData({
 
   // What its tracker lets the app change (GitHub: assignees, labels, title and body).
   const manage = useManageable({ issueKey: key, connectionId });
-  // The reason of the last update, next to its date (same query as the dialog).
-  const history = trpc.issues.history.useQuery(
-    { key, connectionId },
-    { retry: false, staleTime: 60_000 }
-  );
   const description = trpc.issues.description.useQuery(
     { key, connectionId },
     { retry: false, staleTime: 60_000 }
+  );
+  // The reason of the last update, next to its date (same query as the dialog). Asked after the
+  // description: the tracker may send the whole changelog for this one line.
+  const history = trpc.issues.history.useQuery(
+    { key, connectionId },
+    { enabled: !description.isPending, retry: false, staleTime: 60_000 }
   );
   const utils = trpc.useUtils();
 

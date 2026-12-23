@@ -9,6 +9,10 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   board to look at: a column per status, and on each card who has it, when it last changed and how it is
   linked. On Jira, the only tracker whose links are read.
 
+### Changed
+- Issue page: what is read live from the tracker (description, comments, attachments, linked issues, others'
+  time) shows piece by piece, as each answer arrives. Before, the page waited for the slowest one.
+
 ## 0.3.4 — 2026-12-21
 
 Fixes from the review's smaller findings, a page per feature and a keyboard shortcuts page on the site,

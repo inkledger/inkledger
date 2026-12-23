@@ -1,5 +1,5 @@
 import type { AppRouter } from "../../api/router";
-import { httpBatchLink, TRPCClientError, type TRPCLink } from "@trpc/client";
+import { httpBatchLink, splitLink, TRPCClientError, type TRPCLink } from "@trpc/client";
 import { observable } from "@trpc/server/observable";
 import { eventsOf } from "@/modules/appEvents";
 import {
@@ -23,6 +23,7 @@ import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
 import { buildRefused, pageBuild } from "@/lib/updateGate";
 import { lazyDemoLink } from "@/demo/lazyLink";
 import { reloadIfCanaryOff } from "@/lib/canaryOff";
+import { inTurn, multiplexed, READS_AT_ONCE, TRACKER_READS } from "@/lib/trackerReads";
 
 /**
  * The server runs a newer build: reload once to get it (the service worker
@@ -93,6 +94,27 @@ const appEventsLink: TRPCLink<AppRouter> = () => ({ op, next }) =>
     })
   );
 
+async function apiFetch(input: RequestInfo | URL | string, init?: RequestInit): Promise<Response> {
+  const res = await globalThis.fetch(input, { ...(init ?? {}), credentials: "include" });
+  // A canary switched off: the page reloads into its notice instead of showing errors.
+  reloadIfCanaryOff(res);
+  return res;
+}
+
+const api = {
+  url: "/api/trpc",
+  transformer: superjson,
+  headers: () => ({ "x-locale": currentLocale(), "x-device-id": deviceId(), "x-client-id": clientId(), ...(pageBuild ? { [APP_BUILD_HEADER]: pageBuild } : {}) }),
+};
+
+/** Our own reads and every write in batches; each read of a tracker on its own, shown as soon as it answers. */
+const apiLink = (): TRPCLink<AppRouter> =>
+  splitLink({
+    condition: op => op.type === "query" && TRACKER_READS.has(op.path),
+    true: httpBatchLink({ ...api, maxItems: 1, fetch: inTurn(READS_AT_ONCE, apiFetch, multiplexed) }),
+    false: httpBatchLink({ ...api, fetch: apiFetch }),
+  });
+
 function createTRPCContext(existing?: QueryClient) {
   const queryClient: QueryClient = existing ?? new QueryClient({
     queryCache: new QueryCache({
@@ -118,17 +140,7 @@ function createTRPCContext(existing?: QueryClient) {
     links: [
       appEventsLink,
       // The static demo answers in the page (src/demo); the app's build drops this branch.
-      import.meta.env.VITE_DEMO ? lazyDemoLink() : httpBatchLink({
-        url: "/api/trpc",
-        transformer: superjson,
-        headers: () => ({ "x-locale": currentLocale(), "x-device-id": deviceId(), "x-client-id": clientId(), ...(pageBuild ? { [APP_BUILD_HEADER]: pageBuild } : {}) }),
-        async fetch(input, init) {
-          const res = await globalThis.fetch(input, { ...(init ?? {}), credentials: "include" });
-          // A canary switched off: the page reloads into its notice instead of showing errors.
-          reloadIfCanaryOff(res);
-          return res;
-        },
-      }),
+      import.meta.env.VITE_DEMO ? lazyDemoLink() : apiLink(),
     ],
   });
   return { queryClient, trpcClient };
