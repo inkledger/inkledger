@@ -152,6 +152,33 @@ It needs Node 24, git and Docker, no `pnpm install`. It makes three files, reada
 
 **The canary's switch** is a server setting (`canary.enabled`, on by default), changed from the page with a confirmation and recorded in the audit log (`cluster.setCanary`). Off, the canary keeps running and beating, but every request except `/api/health`, `/api/ready`, `/api/version` and `/api/metrics` (the containers', the script's and Prometheus' checks keep passing) and the switch itself (`cluster.setCanary`, so it can be turned on again from the canary too) answers `503`: a short page with a link to production's `PUBLIC_URL` (as its web processes recorded it; http or https only), JSON under `/api`. Open live streams end, and a page already open reloads into that notice. It runs no background job anyway, but like any canary it still applies its build's compatible migrations when it starts. A canary starts closed and serves only once it has read the switch. On again, it serves the app at once (it hears the change through the database, and reads it again at every heartbeat). Nothing on the page touches a container: what the canary runs, and starting or stopping it, stays with `docker-update.mjs --cluster --canary <sha|off>`. A single process (`INKLEDGER_ROLE=all`) shows one process and no canary.
 
+### From a package, behind a proxy that already serves HTTPS
+
+For a server with neither the repository nor a registry, whose own proxy holds `443` and the certificate. On a computer with the repository and Docker:
+
+```sh
+node scripts/deploy/package.mjs --commit <sha> --platform linux/amd64 --out release/deploy
+```
+
+It builds that commit's own tree and writes `inkledger-<sha12>.tar.gz`: the images, the compose files and the update scripts, with their checksums, no setting and no secret. On the server, as root:
+
+```sh
+tar xzf inkledger-<sha12>.tar.gz
+sh inkledger-<sha12>/scripts/deploy/install.sh --new <host name>   # the first time: new secrets, empty database
+sh inkledger-<sha12>/scripts/deploy/install.sh                     # an update
+```
+
+It needs Docker 25 with Compose 2.24.4, and Node 20 (from the system's packages when missing). It checks everything before changing anything, asks, dumps the database, then updates as [the cluster does](it/runbook-upgrade.md#cluster-behind-nginx), going back to the version before when the new one is not healthy. The update goes on when the terminal closes; `install.sh --status` tells how it ended. Settings and secrets are in `/opt/inkledger/env`, backups in `INKLEDGER_BACKUP_DIR` (`/var/backups/inkledger`).
+
+The app answers plain HTTP on `127.0.0.1` only, on `INKLEDGER_HTTP_PORT` (47824): the first install prints what the proxy in front needs, `client_max_body_size 25m` and `proxy_read_timeout 300s` included. A proxy on another address is named in `INKLEDGER_TRUSTED_PROXY`.
+
+"All predefined address pools have been fully subnetted": Docker has no address left for a network, often because `bip` covers `default-address-pools` in `/etc/docker/daemon.json`. Correct it, or make the two networks first, on free addresses:
+
+```sh
+docker network create --subnet <free /24> --label com.docker.compose.project=inkledger --label com.docker.compose.network=default inkledger_default
+docker network create --subnet <free /24> --label com.docker.compose.project=inkledger --label com.docker.compose.network=ai inkledger_ai
+```
+
 ## Moving real data from development
 
 Do this once, not after every deployment. Stop `pnpm dev` first so no new work is written after the dump. Keep the Docker stack read-only towards trackers until the imported data and connections have been checked.

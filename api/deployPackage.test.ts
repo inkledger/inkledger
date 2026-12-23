@@ -12,8 +12,8 @@ describe("deploy package", () => {
     for (const f of PACKAGE_FILES) {
       expect(existsSync(join(ROOT, f)), f).toBe(true);
       if (!f.endsWith(".mjs")) continue;
-      for (const [, from] of read(f).matchAll(/from "(\.[^"]+)"|import\("(\.[^"]+)"\)/g)) {
-        expect(PACKAGE_FILES).toContain(normalize(join(dirname(f), from)));
+      for (const [, still, late] of read(f).matchAll(/from "(\.[^"]+)"|import\("(\.[^"]+)"\)/g)) {
+        expect(PACKAGE_FILES).toContain(normalize(join(dirname(f), still ?? late ?? "")));
       }
     }
   });
