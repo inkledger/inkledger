@@ -20,7 +20,12 @@ const tlv = (tag: number, body: Buffer): Buffer => {
 };
 const seq = (...items: Buffer[]) => tlv(0x30, Buffer.concat(items));
 const set = (...items: Buffer[]) => tlv(0x31, Buffer.concat(items));
-const int = (b: Buffer) => tlv(0x02, b[0] & 0x80 ? Buffer.concat([Buffer.from([0]), b]) : b);
+/** A positive INTEGER in DER's shortest form: a leading zero byte only before a high bit, or no reader takes it. */
+const int = (b: Buffer) => {
+  const first = b.findIndex((x) => x !== 0);
+  const v = first < 0 ? Buffer.from([0]) : b.subarray(first);
+  return tlv(0x02, v[0] & 0x80 ? Buffer.concat([Buffer.from([0]), v]) : v);
+};
 const oid = (dotted: string) => {
   const [a, b, ...rest] = dotted.split(".").map(Number);
   const bytes = [a * 40 + b];
@@ -35,12 +40,12 @@ const utc = (d: Date) => tlv(0x17, Buffer.from(d.toISOString().replace(/[-:T]/g,
 const name = (cn: string) => seq(set(seq(oid("2.5.4.3"), tlv(0x0c, Buffer.from(cn)))));
 const SHA256_RSA = seq(oid("1.2.840.113549.1.1.11"), Buffer.from([0x05, 0x00]));
 
-export function selfSignedCert(cn: string): { privateKey: KeyObject; keyPem: string; certPem: string } {
+export function selfSignedCert(cn: string, serial: Buffer = randomBytes(8)): { privateKey: KeyObject; keyPem: string; certPem: string } {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const now = Date.now();
   const tbs = seq(
     tlv(0xa0, int(Buffer.from([2]))),
-    int(randomBytes(8)),
+    int(serial),
     SHA256_RSA,
     name(cn),
     seq(utc(new Date(now - 86_400_000)), utc(new Date(now + 3650 * 86_400_000))),
