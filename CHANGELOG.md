@@ -40,6 +40,7 @@ for the slowest read, logged time that agents can ask to correct, and fixes from
   (or where that timer wasn't running).
   The rest of the timer is dropped or kept to log later, as for a timer alone. Switching between
   Duration and End time alone keeps the time shared out; changing a percentage goes back to sharing it.
+- Dashboard: opened just as the minute changes, the page is no longer drawn twice.
 
 ## 0.3.4 — 2026-12-21
 

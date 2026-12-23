@@ -29,6 +29,16 @@ function useHydrated(): boolean {
 }
 
 /**
+ * The time at this render, not ticking; while React hydrates, the server's (as in its HTML): a page loaded
+ * across the change of a minute would else show other text than the server wrote, and be redrawn whole.
+ */
+export function useRenderTime(): Date {
+  const initial = useSSRClock();
+  const hydrated = useHydrated();
+  return hydrated || initial === null ? new Date() : new Date(initial);
+}
+
+/**
  * Timers of the user; `fetchedAt` anchors the live ticking. Events bring
  * changes at once (useLiveSync); the poll is the fallback, quicker while the
  * event stream is down.

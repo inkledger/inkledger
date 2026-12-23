@@ -50,7 +50,7 @@ import { GapCutter } from "@/components/dashboard/GapCutter";
 import { PlannedDialog } from "@/components/PlannedDialog";
 import { useCollapsedColumns } from "@/hooks/useCollapsedColumns";
 import { BUCKET_SCOPE } from "@/hooks/useBuckets";
-import { useTimers } from "@/hooks/useTimers";
+import { useRenderTime, useTimers } from "@/hooks/useTimers";
 import { dayReview } from "@/lib/flag";
 import { weekRecap } from "@/lib/recap";
 import { WeekRecapCard } from "@/components/dashboard/WeekRecapCard";
@@ -520,7 +520,7 @@ function DashboardContent() {
   );
   // A draft of the day's hours shows at once: its breaks, off-hours and holes.
   const daySchedule = hoursEdit.draft ? withDay(forDay(range.from), range.from, hoursEdit.draft) : forDay(range.from);
-  const holesUntil = new Date();
+  const holesUntil = useRenderTime();
   // A stopped timer's time is tracked, just not logged yet: drawn where logging
   // it would put it ("Later" keeps it here), and never a hole (filling it would
   // count that time twice).

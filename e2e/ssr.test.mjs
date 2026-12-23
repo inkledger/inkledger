@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { ENGINE, engineNoise, holdRoute, start } from "./harness.mjs";
+import { allDaySchedule, ENGINE, engineNoise, holdRoute, nearMidnight, start } from "./harness.mjs";
 
 test("dashboard arrives with data and hydrates without browser or server errors", async () => {
   const app = await start();
@@ -24,6 +24,26 @@ test("dashboard arrives with data and hydrates without browser or server errors"
     assert.deepEqual(app.errors, []);
     assert.deepEqual(consoleErrors, []);
     assert.doesNotMatch(app.log(), /Unexpected tRPC fetch during SSR|\[ssr\]/);
+  } finally {
+    await app.stop();
+  }
+});
+
+// The day's hole reaches "now": served at 8:49:59 and hydrated at 8:50:00, its text differed (React error #418).
+test("a dashboard hydrated a minute after it was served keeps the server's page", { skip: nearMidnight(10 * 60_000, 10 * 60_000) }, async () => {
+  const app = await start({ seed: allDaySchedule });
+  try {
+    const consoleErrors = [];
+    app.page.on("console", message => {
+      if (message.type() === "error" && !engineNoise(message.text())) consoleErrors.push(message.text());
+    });
+    await app.page.clock.install({ time: Date.now() + 61_000 });
+    const response = await app.page.goto(`${app.base}/`);
+    assert.match(await response.text(), /Quick stats/, app.log());
+    await app.page.getByRole("region", { name: "Quick stats", exact: true }).first().waitFor();
+    assert.equal(await app.page.locator("#inkledger-ssr-state").count(), 0);
+    assert.deepEqual(app.errors, []);
+    assert.deepEqual(consoleErrors, []);
   } finally {
     await app.stop();
   }
