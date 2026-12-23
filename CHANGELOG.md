@@ -2,7 +2,10 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
-## Unreleased
+## 0.3.5 — 2026-12-23
+
+Breaks cut out of a running timer, an issue's linked issues as a board, an issue page that no longer waits
+for the slowest read, logged time that agents can ask to correct, and fixes from the review's smaller findings.
 
 ### Added
 - Issues: "Open as a board" in Linked issues shows an issue's child issues, sub-tasks and linked issues as a
