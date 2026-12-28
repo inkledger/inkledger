@@ -1112,6 +1112,10 @@
     "type": "mutation"
   },
   {
+    "path": "issues.statusNow",
+    "type": "query"
+  },
+  {
     "path": "issues.sync",
     "type": "mutation"
   },

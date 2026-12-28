@@ -168,6 +168,17 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   const versionState = versionsRead.isError
     ? ("unread" as const)
     : versionStateOf(versionsRead.data, versionName);
+  // A move: where the issue is on its tracker now, read when the card shows; until then, or unread, as asked.
+  const statusRead = trpc.issues.statusNow.useQuery(
+    {
+      key: str(p.issueKey),
+      ...(typeof p.connectionId === "number"
+        ? { connectionId: p.connectionId }
+        : {}),
+    },
+    { enabled: isTransition, staleTime: 30_000, retry: 1 }
+  );
+  const move = isTransition ? moveEnds(p, statusRead.data) : null;
   // A timer's card: what runs now (never what ran when it was asked) and its epoch, sent back with the choice.
   const timersNow = trpc.timers.list.useQuery(undefined, {
     enabled: isTimer,
@@ -298,6 +309,8 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     askedAt,
     approveTimer,
     isTransition,
+    /** A move's ends (null: not a move). */
+    move,
     isTie,
     hasText,
     startClock,
@@ -634,6 +647,22 @@ export function agentWriteTitle(d: AgentWriteView): string {
     default:
       return t("ui.agentWrite.unknownTitle", { key });
   }
+}
+
+type StatusEnd = { status: string; category: string };
+
+/** A move's two ends: from where the issue is now (read on its tracker), else from where it was when asked (null: a request that didn't say). */
+export function moveEnds(
+  p: Record<string, unknown>,
+  now: StatusEnd | undefined
+): { from: StatusEnd | null; to: StatusEnd } {
+  const asked = str(p.fromStatus);
+  return {
+    from:
+      now ??
+      (asked ? { status: asked, category: str(p.fromCategory) } : null),
+    to: { status: str(p.toStatus), category: str(p.toCategory) },
+  };
 }
 
 /** What a tie or a watcher does, one line each, as the tracker words it ("PRJ-1 blocks PRJ-2"), with the other issue's title. */

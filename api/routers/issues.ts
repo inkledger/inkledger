@@ -1147,6 +1147,14 @@ export const issuesRouter = createRouter({
       }));
     }),
 
+  /** The status an issue has on its tracker now (the catalogue's may be a sync behind): where a move would start from. */
+  statusNow: protectedProcedure.input(z.object({ ...onConnection, key: issueKeyInput })).query(async ({ ctx, input }) => {
+    const { b, ref } = await boundFor(ctx.user, input.key, input.connectionId);
+    const now = await providerCall(() => b.getIssue(callMeta(), ref));
+    if (!now) throw new TRPCError({ code: "NOT_FOUND", message: t("server.issues.notFoundOnJiraKey", { key: input.key }) });
+    return { status: now.status.name, category: now.status.category };
+  }),
+
   /** Move an issue to a new status via a Jira transition, then refresh locally. */
   /**
    * Move an issue on, then refresh it locally: by a transition and the

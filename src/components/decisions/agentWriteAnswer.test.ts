@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fieldLines, switchStart, versionStateOf } from "./agentWriteAnswer";
+import { fieldLines, moveEnds, switchStart, versionStateOf } from "./agentWriteAnswer";
 
 describe("fieldLines: every field a write sets, on its card", () => {
   it("names each field as asked, else by id, with its value", () => {
@@ -10,6 +10,18 @@ describe("fieldLines: every field a write sets, on its card", () => {
       "points: 3",
     ]);
     expect(fieldLines({})).toEqual([]);
+  });
+});
+
+describe("moveEnds: a move's card says from which status to which", () => {
+  const p = { fromStatus: "To Do", fromCategory: "todo", toStatus: "In Progress", toCategory: "doing" };
+  const to = { status: "In Progress", category: "doing" };
+  it("starts from where the issue is now, else from where it was when asked", () => {
+    expect(moveEnds(p, undefined)).toEqual({ from: { status: "To Do", category: "todo" }, to });
+    expect(moveEnds(p, { status: "Waiting", category: "doing" })).toEqual({ from: { status: "Waiting", category: "doing" }, to });
+  });
+  it("has no start when the request didn't say and nothing is read", () => {
+    expect(moveEnds({ toStatus: "Done" }, undefined)).toEqual({ from: null, to: { status: "Done", category: "" } });
   });
 });
 

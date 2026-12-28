@@ -39,7 +39,7 @@ async function seedWrites(db, count = 2) {
   );
   const writes = [
     { write: "comment", issueKey: "DEMO-101", connectionId: 1, text: "Fixed in the login form.", issueTitle: "Login fails" },
-    { write: "transition", issueKey: "DEMO-102", connectionId: 1, transitionId: "31", transitionName: "Done", toStatus: "Done", comment: "Released.", issueTitle: "Release notes" },
+    { write: "transition", issueKey: "DEMO-102", connectionId: 1, transitionId: "31", transitionName: "Release it", toStatus: "Done", toCategory: "done", fromStatus: "In Progress", fromCategory: "doing", comment: "Released.", issueTitle: "Release notes" },
   ].slice(0, count);
   for (const [i, w] of writes.entries()) {
     const at = now - (5 - i) * MIN;
@@ -92,6 +92,9 @@ test("answering here or on another page brings the next alert; none left, the st
     await page.getByRole("button", { name: "Reject" }).click();
     await page.getByRole("heading", { name: "Move DEMO-102?" }).waitFor();
     await page.getByRole("status").filter({ hasText: "+1 waiting" }).waitFor();
+    // From which status to which (no tracker behind the demo: as asked), by the transition when its name says more.
+    await page.getByText(/^From\s*In Progress\s*to\s*Done$/).waitFor();
+    await page.getByText('By the transition "Release it"').waitFor();
     // The move's comment is there to read and change.
     assert.equal(await page.getByLabel(/The comment/).inputValue(), "Released.");
     await waitFor(async () => (await count(page, "widget_attention")) === 2, "the window asked forward for the new alert");

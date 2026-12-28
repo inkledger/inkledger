@@ -8,6 +8,8 @@ vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203
 
 const SITE = "https://acme.atlassian.net";
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+/** TRK-9 as its tracker has it now, once a test sets it (moved there since the last sync). */
+let trk9: { id: string; status: { id: string; name: string; statusCategory: { key: string; name: string } } } | null = null;
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input);
   const auth = new Headers(init?.headers).get("authorization") ?? "";
@@ -25,6 +27,7 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
       return json({ transitions: [{ id: "31", name: "Fatto", to: { id: "3", name: "Fatto", statusCategory: { key: "done", name: "Done" } }, fields: {} }] });
     if (url.includes("/transitions") && method === "POST") return new Response(null, { status: 204 });
     if (url.endsWith("/comment") && method === "POST") return json({ id: "10500", author: { accountId: "a", displayName: "Mario" }, body: "x", created: "2026-12-15T10:00:00.000+0000", updated: "2026-12-15T10:00:00.000+0000" });
+    if (trk9 && url.includes("/issue/TRK-9?fields=")) return json({ id: trk9.id, key: "TRK-9", fields: { summary: "Moved since", status: trk9.status, project: { id: "1", key: "TRK", name: "Tracker" }, updated: "2026-12-15T10:00:00.000+0000" } });
     if (url.includes("?fields=")) return new Response(JSON.stringify({ errorMessages: ["gone"] }), { status: 404 });
   }
   return new Response(JSON.stringify({ errorMessages: [`unmocked ${url}`] }), { status: 500 });
@@ -523,11 +526,20 @@ describe("writing on the tracker through the agent API", () => {
 
   it("a move is checked when asked (the transition offered now) and done on approval", async () => {
     const asked = await ask("/issue/transition", { key: "TRK-1", toStatus: "fatto" });
-    expect((await open(asked.requestId)).payload).toMatchObject({ transitionId: "31", toStatus: "Fatto", transitionName: "Fatto" });
+    expect((await open(asked.requestId)).payload).toMatchObject({ transitionId: "31", toStatus: "Fatto", toCategory: "done", transitionName: "Fatto", fromStatus: "To Do", fromCategory: "todo" });
+    expect(asked).toMatchObject({ status: "pending", move: { from: "To Do", to: "Fatto" } });
     const d = await open(asked.requestId);
     expect(await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision })).toMatchObject({ status: "done", result: { to: "Fatto" } });
     const none = await send("POST", "/issue/transition", trackerKey, { key: "TRK-1", toStatus: "Nowhere" });
     expect(none.status).toBe(400);
+  });
+
+  it("a move's card reads the status on the tracker now, not the last sync's", async () => {
+    await issue(fay.userId, fay.conn, "TRK-9", { summary: "Moved since" });
+    trk9 = { id: `r-TRK-9-${fay.userId}`, status: { id: "2", name: "In corso", statusCategory: { key: "indeterminate", name: "In Progress" } } };
+    expect(await fay.caller.issues.statusNow({ key: "TRK-9" })).toEqual({ status: "In corso", category: "doing" });
+    // Read only: the catalogue still has the last sync's.
+    expect(await q("SELECT status FROM issues WHERE key = 'TRK-9' AND user_id = ?", fay.userId)).toEqual([{ status: "To Do" }]);
   });
 
   it("a write that fails on the tracker ends there: never open again, never written twice", async () => {
@@ -570,7 +582,7 @@ describe("writing on the tracker through the agent API", () => {
     expect(asked).toMatchObject({ status: "pending", write: "transition" });
     expect(posted()).toBe(before);
     const d = await open(asked.requestId);
-    expect(d.payload).toMatchObject({ transitionId: "31", situation: "fixPushed", comment: "Fix pubblicato", issueTitle: "Advance me" });
+    expect(d.payload).toMatchObject({ transitionId: "31", situation: "fixPushed", comment: "Fix pubblicato", issueTitle: "Advance me", fromStatus: "To Do", fromCategory: "todo", toStatus: "Fatto", toCategory: "done" });
     const done = await fay.caller.decisions.approveAgentWrite({ id: d.id, revision: d.revision, text: "Fix pubblicato, corretto" });
     expect(done).toMatchObject({ status: "done", result: { commentId: "10500" }, edited: true });
     expect(posted()).toBe(before + 2);

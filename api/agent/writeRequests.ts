@@ -29,6 +29,10 @@ export type AgentWriteAsk =
       transitionId: string;
       transitionName: string;
       toStatus: string;
+      /** Where the issue was when asked and the categories of both ends: the card shows the move as from → to (and reads the first again). */
+      fromStatus?: string;
+      fromCategory?: string;
+      toCategory?: string;
       fields?: Record<string, unknown>;
       /** The names of those fields as the transition asked for them, by id: the card shows each. */
       fieldNames?: Record<string, string>;
@@ -162,6 +166,8 @@ export type AgentWriteStatus = {
   write: AgentWriteKind;
   /** Set when the user approved: the comment's id, the status reached, the new issue's key, url (the tracker's page), connectionId, remoteId and appPath (the app's page), the worklog's id, start and seconds, or the tie as written. */
   result?: Record<string, unknown>;
+  /** A transition: the status it was asked from (as the app knew it then) and the one it reaches. */
+  move?: { from: string | null; to: string };
   /** The user changed the text before approving it. */
   edited?: boolean;
   /** Why it failed (failed: the tracker refused it, nothing written; unknown: it may have been written). */
@@ -273,7 +279,8 @@ export function statusOf(d: Decision): AgentWriteStatus {
   const p = parse(d.payload);
   const r = parse(d.resolution);
   const write: AgentWriteKind = AGENT_WRITE_KINDS.find((k) => k === p.write) ?? "comment";
-  const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write };
+  const move = write === "transition" && typeof p.toStatus === "string" ? { from: typeof p.fromStatus === "string" ? p.fromStatus : null, to: p.toStatus } : null;
+  const base = { requestId: d.id, issueKey: typeof p.issueKey === "string" ? p.issueKey : "", write, ...(move ? { move } : {}) };
   if (d.state === "open" || d.state === "resolving") return { ...base, status: "pending" };
   if (d.state === "expired") return { ...base, status: "expired" };
   if (d.state === "obsolete") return { ...base, status: r.reason === "revoked" ? "revoked" : r.reason === "withdrawn" ? "withdrawn" : "unknown" };

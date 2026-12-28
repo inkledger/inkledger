@@ -6,16 +6,20 @@ export function StatusBadge({
   status,
   category,
   className,
+  wrap,
 }: {
   status: string;
   category: string;
   className?: string;
+  /** A long status wraps inside its chip. */
+  wrap?: boolean;
 }) {
   return (
     <Chip
       variant="dot"
       tone={statusCategoryTone(category)}
       className={className}
+      wrap={wrap}
     >
       {status}
     </Chip>

@@ -491,6 +491,7 @@ const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number
   ["issues.versions", (c, r) => c.issues.versions(r)],
   ["issues.addVersion", (c, r) => c.issues.addVersion({ ...r, name: "1.0.0" })],
   ["issues.edit", (c, r) => c.issues.edit({ ...r, title: "mine" })],
+  ["issues.statusNow", (c, r) => c.issues.statusNow(r)],
   ["issues.transitions", (c, r) => c.issues.transitions(r)],
   ["issues.transition", (c, r) => c.issues.transition({ ...r, toStatus: "Done" })],
   ["issues.markSeen", (c, r) => c.issues.markSeen(r)],

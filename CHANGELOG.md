@@ -2,6 +2,15 @@
 
 All notable changes. The version is `package.json`'s; the native apps take it from there.
 
+## Unreleased
+
+### Changed
+- Coding agents: the card that asks to move an issue shows both statuses, from which to which. The first is read
+  from the tracker when the card opens, so a move made there since the last sync shows too.
+
+### Fixed
+- Notes: the focus ring around the title, the day and the text no longer covers the first letter of each line.
+
 ## 0.3.5 — 2026-12-23
 
 Breaks cut out of a running timer, an issue's linked issues as a board, an issue page that no longer waits

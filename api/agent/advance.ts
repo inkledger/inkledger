@@ -82,7 +82,7 @@ export function registerAgentAdvanceRoutes(app: Hono<{ Bindings: HttpBindings }>
         c,
         await askAgentWrite(
           who,
-          { write: "transition", issueKey: key, ...(p.data.connectionId ? { connectionId: p.data.connectionId } : {}), transitionId: tr.id, transitionName: tr.name, toStatus: tr.toStatus, situation, ...(comment ? { comment } : {}) },
+          { write: "transition", issueKey: key, ...(p.data.connectionId ? { connectionId: p.data.connectionId } : {}), transitionId: tr.id, transitionName: tr.name, toStatus: tr.toStatus, toCategory: tr.toCategory, fromStatus: r.current.name, fromCategory: r.current.category, situation, ...(comment ? { comment } : {}) },
           r.title,
         ),
       );

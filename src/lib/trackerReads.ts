@@ -14,6 +14,7 @@ export const TRACKER_READS: ReadonlySet<string> = new Set([
   "issues.relations",
   "issues.remoteLinks",
   "issues.searchOn",
+  "issues.statusNow",
   "issues.transitions",
   "issues.versions",
   "issues.watchers",

@@ -3,6 +3,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/StatusBadge";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { formatDate, formatDuration, hhmm } from "@contracts/time";
@@ -162,18 +163,29 @@ export function AgentWriteForm({
       {(a.isTimerStart || a.isTimerStop) && (
         <TimerFields d={d} a={a} size={size} />
       )}
-      {a.isTransition && (
-        <p
-          className={cn(
-            size === "sm" ? "text-body-sm" : "text-body",
-            "[overflow-wrap:anywhere]"
+      {a.move && (
+        <div className="grid gap-1">
+          <p
+            className={cn(
+              size === "sm" ? "text-body-sm" : "text-body",
+              "flex flex-wrap items-center gap-1.5"
+            )}
+          >
+            {a.move.from && (
+              <>
+                {t("ui.agentWrite.moveFrom")}{" "}
+                <StatusBadge {...a.move.from} wrap />{" "}
+              </>
+            )}
+            {t(a.move.from ? "ui.agentWrite.moveTo" : "ui.agentWrite.moveOnlyTo")}{" "}
+            <StatusBadge {...a.move.to} wrap />
+          </p>
+          {str(p.transitionName) !== a.move.to.status && (
+            <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">
+              {t("ui.agentWrite.moveBy", { transition: str(p.transitionName) })}
+            </p>
           )}
-        >
-          {t("ui.agentWrite.move", {
-            status: str(p.toStatus),
-            transition: str(p.transitionName),
-          })}
-        </p>
+        </div>
       )}
       {a.isTransition &&
         fieldLines(p).map(line => (
