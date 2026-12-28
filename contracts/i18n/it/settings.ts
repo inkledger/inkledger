@@ -1150,6 +1150,12 @@ export const settings: Shape<typeof en> = {
         retry: "Ha chiesto di nuovo un'analisi AI fallita",
         publish: "Ha pubblicato un'analisi AI sul tracker come commento",
       },
+      questionnaires: {
+        create: "Ha aggiunto un questionario a una issue",
+        setAnswer: "Ha risposto a una domanda di un questionario",
+        replace: "Ha importato una nuova versione di un questionario",
+        remove: "Ha eliminato un questionario",
+      },
       work: {
         savePlan: "Ha salvato un piano per una issue",
         classify: "Ha indicato cosa rivede un piano",

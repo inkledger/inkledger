@@ -89,6 +89,23 @@ export const server: Shape<typeof en> = {
   sinks: {
     notASink: "Quella connessione non è un registro del tempo.",
   },
+  questionnaires: {
+    notFound: "Questo questionario non c'è più, oppure il link non è completo.",
+    notAuthor: "Solo chi ha aggiunto il questionario può modificarlo o eliminarlo.",
+    alreadyThere: "{key} ha già un questionario: aprilo per importare una nuova versione.",
+    notJson: "Il file non è un JSON valido.",
+    invalid: "Il questionario non si può leggere. {where}",
+    theFile: "il file",
+    unknownKey: "non previsto: {keys}",
+    tooBig: "più lungo o più numeroso di {max}",
+    tooSmall: "più corto o meno numeroso di {min}",
+    notValid: "manca o non è valido",
+    tooLarge: "Un questionario può essere al massimo di {kb} KB.",
+    tooManyFields: "Un questionario può avere al massimo {max} domande.",
+    repeatedId: "L'id {id} è usato più di una volta.",
+    repeatedOption: "La domanda {id} ha più di una volta l'opzione {value}.",
+    badAnswer: "Questa domanda non accetta quella risposta.",
+  },
   work: {
     assessmentSections: "Una valutazione si salva di nuovo con save_assessment (ha le sue sezioni).",
     assessmentThere: "Quella issue ha già una tua valutazione di questo batch.",

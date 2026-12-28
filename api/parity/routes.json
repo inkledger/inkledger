@@ -104,6 +104,10 @@
     "guard": "RequireAuth"
   },
   {
+    "path": "/questionnaires/:id",
+    "guard": "RequireAuth"
+  },
+  {
     "path": "/reports",
     "guard": "RequireAuth"
   },

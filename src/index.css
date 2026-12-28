@@ -1858,3 +1858,50 @@ html[data-contrast="high"] .connected > :is(button, a, [role="radio"]) {
   }
   .sticky-table[data-stuck] .sticky-table-bar { visibility: visible; }
 }
+
+/*
+ * A page made to be printed (data-printable: a questionnaire): only it, on white, however tall. The shell
+ * around it (sidebar, bars, the panel that scrolls inside itself) would print one screen of it. Unlayered,
+ * so it wins over the utilities it undoes. Dark or not, ink is dark: fills are not printed.
+ */
+@page printable {
+  size: A4;
+  margin: 14mm;
+}
+@media print {
+  [data-printable] {
+    page: printable;
+    --background: 0 0% 100%;
+    --card: 0 0% 100%;
+    --foreground: 0 0% 8%;
+    --muted-foreground: 0 0% 28%;
+    --primary-strong: 0 0% 8%;
+    --danger: 0 0% 8%;
+    --danger-soft: 0 0% 100%;
+    --border: 0 0% 60%;
+    color: hsl(var(--foreground));
+  }
+  body:has([data-printable]) :not(:has([data-printable]), [data-printable], [data-printable] *) {
+    display: none;
+  }
+  html:has([data-printable]),
+  body:has([data-printable]),
+  body:has([data-printable]) :has([data-printable]) {
+    display: block;
+    position: static;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    contain: none;
+    animation: none;
+  }
+  [data-printable] h2,
+  [data-printable] h3 {
+    break-after: avoid;
+  }
+}

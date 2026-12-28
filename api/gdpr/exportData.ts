@@ -4,7 +4,7 @@
 // ZIP stream as it goes. Tracker-side data is the tracker's to export.
 import { and, asc, eq, getTableColumns, getTableName, gt, inArray } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
-import { aiAnalyses, auditEvents, chatFiles, chatMembers, chatMessages, chatThreads, connections, issueWork, users } from "@db/schema";
+import { aiAnalyses, auditEvents, chatFiles, chatMembers, chatMessages, chatThreads, connections, issueWork, questionnaireAnswers, questionnaires, users } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { auditAbout, viewOf } from "../lib/audit";
 import { csvField } from "../auditExport";
@@ -139,6 +139,19 @@ async function workOf(userId: number) {
   return rows.map((r) => rowOf(issueWork, r, ["hash"]));
 }
 
+/** The questionnaires the person put on issues, and the answers they gave (on anyone's). */
+async function questionnairesOf(userId: number) {
+  const db = getDb();
+  const created = await db.select().from(questionnaires).where(eq(questionnaires.authorId, userId)).orderBy(asc(questionnaires.createdAt), asc(questionnaires.id));
+  const answers = await db
+    .select({ issueKey: questionnaires.issueKey, questionnaireId: questionnaireAnswers.questionnaireId, fieldId: questionnaireAnswers.fieldId, value: questionnaireAnswers.value, answeredAt: questionnaireAnswers.answeredAt })
+    .from(questionnaireAnswers)
+    .innerJoin(questionnaires, eq(questionnaires.id, questionnaireAnswers.questionnaireId))
+    .where(eq(questionnaireAnswers.answeredBy, userId))
+    .orderBy(asc(questionnaireAnswers.questionnaireId), asc(questionnaireAnswers.fieldId));
+  return { created: created.map((r) => rowOf(questionnaires, r, [])), answers: answers.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, plain(v)]))) };
+}
+
 /** What an export holds, file by file (manifest.json), and what it leaves out and why. */
 export type ExportManifest = {
   format: "inkledger-user-export/1";
@@ -192,6 +205,9 @@ export async function* exportEntries(userId: number, now = new Date()): AsyncGen
   const work = await workOf(userId);
   files.push({ name: "work.json", rows: work.length });
   yield { name: "work.json", data: json(work) };
+  const asked = await questionnairesOf(userId);
+  files.push({ name: "questionnaires.json", rows: asked.created.length + asked.answers.length });
+  yield { name: "questionnaires.json", data: json(asked) };
 
   const events = await auditOf(userId, [user.username ?? "", user.scimUserName ?? ""]);
   files.push({ name: "audit_events.json", rows: events.length });

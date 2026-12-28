@@ -233,6 +233,11 @@ beforeAll(async () => {
   await work(rootId, 3, [question("r1", rootId, annId), question("r2", rootId, null)]);
   await q("INSERT INTO issue_work_issues (tracker_type, tracker_base, remote_id, issue_key, description, updated_by, updated_at) VALUES ('jira', 'https://jira.example', 'APP-5-id', 'APP-5', 'shared', ?, 1)", annId);
   await q("INSERT INTO issue_work_tags (team_id, tag, meaning, created_by, created_at) VALUES (?, 'perf', 'shared', ?, 1)", globals.get("teams")!.id, annId);
+  // Questionnaires are shared by link: Ann's own, answered by Bob; and Bob's, answered by Ann.
+  for (const [author, answerer] of [[annId, bobId], [bobId, annId]]) {
+    const { id } = await one<{ id: string }>("INSERT INTO questionnaires (tracker_type, tracker_base, remote_id, issue_key, definition, author_id, created_at, updated_at) VALUES ('jira', 'https://jira.example', ?, 'APP-5', ?, ?, 1, 1) RETURNING id", `q-${author}`, JSON.stringify({ title: mark(author) }), author);
+    await q("INSERT INTO questionnaire_answers (questionnaire_id, field_id, value, answered_by, answered_at) VALUES (?, 'q', ?, ?, 1)", id, mark(answerer), answerer);
+  }
   const { record, recordSystem, flushAudit } = await import("../lib/audit");
   const req = new Request("http://localhost/", { headers: { "user-agent": "test", "x-forwarded-for": "203.0.113.7" } });
   await record({ req, remoteAddress: "203.0.113.7", user: { id: annId, username: "ann", displayName: "Ann Example" } }, "auth.signIn", { target: { type: "user", id: annId, ownerUserId: annId }, after: { method: "password", username: "ann" } });
@@ -358,6 +363,10 @@ describe("exporting a person's data", () => {
     expect(work.map((w) => [w.author_id, w.plan_text, w.session_id])).toEqual([[annId, mark(annId), `sess-${annId}`]]);
     // With its questions, as they are kept.
     expect(JSON.parse(String(work[0].questions))).toEqual([expect.objectContaining({ id: "a1", askedBy: annId, answeredBy: bobId })]);
+    // The questionnaires she made and the answers she gave, on Bob's too; not his answer on hers.
+    const asked = JSON.parse(files.get("questionnaires.json")!) as { created: Row[]; answers: Row[] };
+    expect(asked.created.map((r) => r.author_id)).toEqual([annId]);
+    expect(asked.answers.map((r) => r.value)).toEqual([mark(annId)]);
   });
 
   it("is anyone's own; someone else's takes exportUserData, and every one is recorded", async () => {
@@ -448,6 +457,9 @@ describe("erasing a person's data", () => {
     expect(await questionsOf(1)).toEqual([{ ...question("a1", annId, bobId), askedBy: null }]);
     expect(await questionsOf(3)).toEqual([{ ...question("r1", rootId, annId), answeredBy: null }, question("r2", rootId, null)]);
     expect(await q("SELECT updated_by FROM issue_work_issues WHERE issue_key = 'APP-5'")).toEqual([{ updated_by: null }]);
+    // Her questionnaire and her answer on Bob's stay for the others, without her id.
+    expect(await q("SELECT author_id, definition FROM questionnaires WHERE remote_id = ?", `q-${annId}`)).toEqual([{ author_id: null, definition: JSON.stringify({ title: mark(annId) }) }]);
+    expect(await q("SELECT answered_by FROM questionnaire_answers WHERE value = ?", mark(annId))).toEqual([{ answered_by: null }]);
     expect(await q("SELECT created_by FROM issue_work_tags WHERE tag = 'perf'")).toEqual([{ created_by: null }]);
     for (const [n] of TABLES) if (n !== "audit_events") expect.soft(JSON.stringify(await bobsRows(n)), n).toBe(bobBefore.get(n));
   });
@@ -505,7 +517,7 @@ describe("erasing a person's data", () => {
 
 /** Bob's rows of a table: his by user_id, or by a parent row of his. */
 /** Shared tables (chats): a person's part is what they wrote or sent. */
-const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id", ai_analyses: "requested_by", issue_work: "author_id", issue_work_issues: "updated_by", issue_work_tags: "created_by" };
+const AUTHORED: Record<string, string> = { chat_messages: "author_id", chat_files: "uploader_id", ai_analyses: "requested_by", issue_work: "author_id", issue_work_issues: "updated_by", issue_work_tags: "created_by", questionnaires: "author_id", questionnaire_answers: "answered_by" };
 
 async function bobsRows(n: string): Promise<Row[]> {
   const { USER_DATA } = await import("./policy");

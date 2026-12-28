@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import {
   Binoculars,
   Bot,
@@ -38,6 +38,8 @@ import { FavoriteStar } from "@/components/FavoriteStar";
 import { ChatButton } from "@/components/chat/IssueChat";
 import { MakeTodoButton } from "@/components/todo/MakeTodo";
 import { TriageChip, TriageMenuItem } from "@/components/ideas/TriageButton";
+import { ImportDialog } from "@/components/questionnaire/ImportDialog";
+import { QuestionnaireMenuItem } from "@/components/questionnaire/IssueQuestionnaireSection";
 import { EditIssueButton } from "@/components/issue/ManageIssue";
 import { PinButton, PinMenuItems } from "@/components/issue/PinMenu";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
@@ -139,6 +141,11 @@ export function IssueActions({
   deskButton?: ReactNode;
 }) {
   const { provider, offers } = data;
+  const [addingForm, setAddingForm] = useState(false);
+  const onTracker = !i.remote && i.connectionId ? { issueKey: i.key, connectionId: i.connectionId } : null;
+  const questionnaireItem = onTracker && <QuestionnaireMenuItem {...onTracker} onAdd={() => setAddingForm(true)} />;
+  // Beside the menu, not in it: a menu's content goes when it closes.
+  const importDialog = onTracker && <ImportDialog target={onTracker} open={addingForm} onClose={() => setAddingForm(false)} />;
   const logTime = (
     <Button onClick={onLogTime}>
       <Plus className="h-4 w-4" />
@@ -229,6 +236,7 @@ export function IssueActions({
               {t("views.todos.menuAdd")}
             </DropdownMenuItem>
             {!i.remote && i.connectionId && <TriageMenuItem issueKey={i.key} connectionId={i.connectionId} />}
+            {questionnaireItem}
             <DropdownMenuSeparator />
             {copyItems}
             <DropdownMenuSeparator />
@@ -239,6 +247,7 @@ export function IssueActions({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        {importDialog}
       </>
     );
 
@@ -285,6 +294,7 @@ export function IssueActions({
           {!i.remote && i.connectionId && (
             <>
               <TriageMenuItem issueKey={i.key} connectionId={i.connectionId} />
+              {questionnaireItem}
               <DropdownMenuSeparator />
             </>
           )}
@@ -303,6 +313,7 @@ export function IssueActions({
       </span>
       {deskButton}
       <span className="contents max-lg:hidden">{logTime}</span>
+      {importDialog}
     </>
   );
 }

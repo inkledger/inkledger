@@ -917,6 +917,38 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "questionnaires.create": {
+    "kept": [
+      "fields",
+      "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "questionnaires.remove": {
+    "kept": [
+      "answers",
+      "issueKey",
+    ],
+    "redacted": 17,
+  },
+  "questionnaires.replace": {
+    "kept": [
+      "blocked",
+      "fields",
+      "issueKey",
+      "outcome",
+    ],
+    "redacted": 17,
+  },
+  "questionnaires.setAnswer": {
+    "kept": [
+      "answered",
+      "fieldId",
+      "issueKey",
+      "outcome",
+    ],
+    "redacted": 17,
+  },
   "restore.completed": {
     "kept": [
       "name",

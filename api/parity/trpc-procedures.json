@@ -1692,6 +1692,30 @@
     "type": "mutation"
   },
   {
+    "path": "questionnaires.create",
+    "type": "mutation"
+  },
+  {
+    "path": "questionnaires.forIssue",
+    "type": "query"
+  },
+  {
+    "path": "questionnaires.get",
+    "type": "query"
+  },
+  {
+    "path": "questionnaires.remove",
+    "type": "mutation"
+  },
+  {
+    "path": "questionnaires.replace",
+    "type": "mutation"
+  },
+  {
+    "path": "questionnaires.setAnswer",
+    "type": "mutation"
+  },
+  {
     "path": "reports.daily",
     "type": "query"
   },

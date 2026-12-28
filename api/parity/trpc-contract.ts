@@ -428,6 +428,12 @@ export interface FrozenIn {
   "queries.list": void;
   "queries.save": { name: string; query: string };
   "queries.used": { query: string };
+  "questionnaires.create": { connectionId?: number | undefined; file: string; issueKey: string };
+  "questionnaires.forIssue": { connectionId?: number | undefined; issueKey: string };
+  "questionnaires.get": { id: string };
+  "questionnaires.remove": { id: string };
+  "questionnaires.replace": { file: string; id: string };
+  "questionnaires.setAnswer": { baseRevision: number; definitionRevision: number; fieldId: string; id: string; value: null | string };
   "reports.daily": { from: string; scope?: "all" | "bucket" | undefined; search?: string | undefined; to: string };
   "reports.generate": { from: string; groupBy?: "client" | "day" | "issue" | "project" | undefined; scope?: "all" | "bucket" | undefined; search?: string | undefined; to: string };
   "reports.period": { from: string; scope?: "all" | "bucket" | undefined; search?: string | undefined; to: string };
@@ -996,6 +1002,12 @@ export interface FrozenOut {
   "queries.list": { recent: string[]; saved: { id: number; name: string; query: string }[] };
   "queries.save": { id: number; query: string };
   "queries.used": { query: string };
+  "questionnaires.create": { id: string };
+  "questionnaires.forIssue": null | { id: string; progress: { done: number; problems: number; total: number }; title: string };
+  "questionnaires.get": { answers: { [key: string]: { at: number; byName: null | string; revision: number; value: null | string } }; canManage: boolean; definition: { description?: string | undefined; format: "questionnaire/1"; language?: string | undefined; sections: { groups: { fields: ({ counts?: false | true | undefined; options: { label: string; problem?: false | true | undefined; value: string }[]; type: "choice" } & { help?: string | undefined; id: string; label: string } | { help?: string | undefined; id: string; label: string } & { type: "checkbox" | "date" | "text" })[]; title?: string | undefined }[]; id: string; text?: string | undefined; title: string }[]; title: string }; definitionRevision: number; id: string; issue: null | { connectionId: number; remoteId: string }; issueKey: string };
+  "questionnaires.remove": { ok: true };
+  "questionnaires.replace": { fields: { id: string; label: string; reason: "missing" | "option" | "type" }[]; status: "blocked" } | { status: "replaced" };
+  "questionnaires.setAnswer": { answer: { at: number; byName: null | string; revision: number; value: null | string }; status: "conflict" } | { answer: { at: number; byName: null | string; revision: number; value: null | string }; status: "saved" } | { status: "changed" };
   "reports.daily": { days: { day: string; entries: number; issues: { connectionId?: null | number | undefined; container?: string | undefined; entries: number; id?: string | undefined; issueType?: string | undefined; key: string; label: string; remoteId?: null | string | undefined; seconds: number; tracker?: string | undefined }[]; loggedSeconds: number; seconds: number }[]; issues: { connectionId?: null | number | undefined; container?: string | undefined; entries: number; id?: string | undefined; issueType?: string | undefined; key: string; label: string; remoteId?: null | string | undefined; seconds: number; tracker?: string | undefined }[]; loggedSeconds: number; query: { unsupported: string[] }; totalEntries: number; totalSeconds: number };
   "reports.generate": { groupBy: "client"; loggedSeconds: number; query: { unsupported: string[] }; rows: { entries: number; key: string; label: string; seconds: number }[]; totalEntries: number; totalSeconds: number } | { groupBy: "day"; loggedSeconds: number; query: { unsupported: string[] }; rows: { entries: number; key: string; label: string; seconds: number }[]; totalEntries: number; totalSeconds: number } | { groupBy: "issue"; loggedSeconds: number; query: { unsupported: string[] }; rows: { connectionId: null | number; container: string; entries: number; id: string; issueType: string; key: string; label: string; remoteId: null | string; seconds: number; tracker: string }[]; totalEntries: number; totalSeconds: number } | { groupBy: "project"; loggedSeconds: number; query: { unsupported: string[] }; rows: { entries: number; key: string; label: string; seconds: number }[]; totalEntries: number; totalSeconds: number };
   "reports.period": { day: { entries: number; key: string; label: string; seconds: number }[]; days: { day: string; parts: { seconds: number; type: string }[]; seconds: number }[]; issue: { connectionId?: null | number | undefined; container?: string | undefined; entries: number; id?: string | undefined; issueType?: string | undefined; key: string; label: string; remoteId?: null | string | undefined; seconds: number; tracker?: string | undefined }[]; loggedSeconds: number; project: { entries: number; key: string; label: string; seconds: number }[]; query: { unsupported: string[] }; totalEntries: number; totalSeconds: number; types: { entries: number; seconds: number; type: string }[] };

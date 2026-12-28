@@ -273,6 +273,11 @@ export const AUDIT_ACTIONS = {
   "work.import": ["issueKey", "created", "updated", "unchanged", "issue"],
   "work.question.answer": ["issueKey", "number", "questionId", "answered", "outcome", "via", "threadId", "messageId"],
   "work.question.forward": ["issueKey", "number", "questions", "threadId", "messageId"],
+  // Questionnaires on issues (docs/work/issue-questionnaires.md): the issue, the field and what was done, never an answer's words
+  "questionnaires.create": ["issueKey", "fields"],
+  "questionnaires.setAnswer": ["issueKey", "fieldId", "answered", "outcome"],
+  "questionnaires.replace": ["issueKey", "fields", "outcome", "blocked"],
+  "questionnaires.remove": ["issueKey", "answers"],
   // The log itself
   "audit.export": ["format", "rows", "filters"],
   "audit.purge": ["deleted", "before", "retentionDays", "lastPurgedHash"],

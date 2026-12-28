@@ -333,6 +333,7 @@ describe("legacy Jira connections (0047)", () => {
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
     await query('DROP TABLE "agent_tracking"'); // 0079
+    for (const t of ["questionnaire_answers", "questionnaires"]) await query(`DROP TABLE "${t}"`); // 0090
     await query('DROP TABLE "issue_work_removed"'); // 0076
     for (const t of ["issue_work", "issue_work_issues", "issue_work_tags"]) await query(`DROP TABLE "${t}"`); // 0073
     await query('DROP TABLE "agent_keys"'); // 0072
@@ -390,6 +391,7 @@ describe("migrations over a draft of 0010", () => {
     for (const t of ["agent_activity_apps", "agent_activity_viewers", "agent_activity"]) await query(`DROP TABLE "${t}"`); // 0080
     await query('ALTER TABLE "settings" DROP COLUMN "agent_activity"'); // 0080
     await query('DROP TABLE "agent_tracking"'); // 0079
+    for (const t of ["questionnaire_answers", "questionnaires"]) await query(`DROP TABLE "${t}"`); // 0090
     await query('DROP TABLE "issue_work_removed"'); // 0076
     for (const t of ["issue_work", "issue_work_issues", "issue_work_tags"]) await query(`DROP TABLE "${t}"`); // 0073
     await query('DROP TABLE "agent_keys"'); // 0072

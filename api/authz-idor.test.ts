@@ -96,6 +96,9 @@ const SKIPS: Record<string, string> = {
   "chat.addMembers userIds": "people asked into a chat: teammates only, each checked against the tracker with their own connection (api/chat/chat.test.ts)",
   "chat.aiJoin hostId": "the AI's code host: a member of the thread the caller is in, checked as one (api/chat/ai.test.ts)",
   "chat.aiHost hostId": "the AI's code host: a member of the thread the caller is in, checked as one (api/chat/ai.test.ts)",
+  "questionnaires.get id": "the id is the link: anyone signed in who has it reads the questionnaire, and only that (api/questionnaires/questionnaires.test.ts)",
+  "questionnaires.setAnswer id": "the id is the link: anyone signed in who has it answers (api/questionnaires/questionnaires.test.ts)",
+  "questionnaires.setAnswer fieldId": "a question inside the questionnaire its link opens (api/questionnaires/questionnaires.test.ts)",
   "connections.githubPoll": "a device sign-in lives in memory with the user who started it and needs the provider",
   "mails.signInPoll": "a device sign-in lives in memory with the user who started it and needs the provider",
   "connections.setOption key": "the name of an option, on a connection checked first",
@@ -427,8 +430,10 @@ async function seedFor(userId: number, who: "ann" | "bob") {
       JSON.stringify([{ id: "q1", text: mark, askedBy: userId, askedAt: 1, answer: null, answeredBy: null, answeredAt: null }]),
     )
   ).id;
+  // Their questionnaire is on another issue of the tracker: this one is still free to take one.
+  const questionnaire = (await one<{ id: string }>("INSERT INTO questionnaires (tracker_type, tracker_base, remote_id, issue_key, definition, author_id, created_at, updated_at) VALUES ('jira', ?, ?, ?, ?, ?, 1, 1) RETURNING id", "https://" + host, "q" + n, P + "-3", FORM, userId)).id;
   const analysisRun = (await one<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, playbook_version, created_at) VALUES ('jira', ?, ?, ?, ?, ?, ?, ?, 'manual', 'simulator', 'queued', 1, 3) RETURNING id", "https://" + host, remoteId, key, mark, P, userId, conn)).id;
-  return { ...chat, work, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, agentKey, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
+  return { ...chat, work, questionnaire, analysisRun, follow, projectIssue, feedback, n, conn, sink, tempo, container, key, project: P, issue, remoteId, worklog, worklogRemote, trash, bucket, folder, note, version, batch: deleted.batch, todo, issueNote, mail, messageId, exchangeId, idea, deletedIdea, board, pin, client, query, agentKey, outbox, notification, planned, moduleKey: "k" + n, moduleFile: "f" + n };
 }
 type Ann = Awaited<ReturnType<typeof seedFor>>;
 
@@ -456,6 +461,8 @@ const on = (a: Ann) => ({ key: a.key, connectionId: a.conn });
 const keyOnly = (a: Ann) => ({ key: a.key });
 const today = "2026-10-23";
 const scopeAll = "all" as const;
+/** A form anyone may import, with nothing of anyone's in it. */
+const FORM = JSON.stringify({ format: "questionnaire/1", title: "Checks", sections: [{ id: "s", title: "Section", groups: [{ fields: [{ id: "q", type: "checkbox", label: "Done" }] }] }] });
 
 /** Procedures on one issue ({key, connectionId?}): by Ann's connection, refused; by her key alone, Bob's own tracker answers. */
 const issueProcs: [string, (c: Caller, ref: { key: string; connectionId?: number }) => Promise<unknown>][] = [
@@ -522,6 +529,8 @@ const issueKeyProcs: [string, (c: Caller, ref: { issueKey: string; connectionId?
   ["mails.forIssue", (c, r) => c.mails.forIssue(r)],
   ["aiPlanning.get", (c, r) => c.aiPlanning.get(r)],
   ["work.issue", (c, r) => c.work.issue(r)],
+  ["questionnaires.forIssue", (c, r) => c.questionnaires.forIssue(r)],
+  ["questionnaires.create", (c, r) => c.questionnaires.create({ ...r, file: FORM })],
   ["work.answers", (c, r) => c.work.answers(r)],
   ["work.savePlan", (c, r) => c.work.savePlan({ ...r, text: "mine" })],
   ["work.saveResolution", (c, r) => c.work.saveResolution({ ...r, commits: [] })],
@@ -548,6 +557,8 @@ const CASES: Case[] = [
   { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
   // Issue work: a plan is changed by its author only, and seen by teammates holding the issue (Bob is neither)
+  { proc: "questionnaires.replace", fields: ["id"], call: (c, a) => c.questionnaires.replace({ id: a.questionnaire, file: FORM }) },
+  { proc: "questionnaires.remove", fields: ["id"], call: (c, a) => c.questionnaires.remove({ id: a.questionnaire }) },
   { proc: "work.update", fields: ["id"], call: (c, a) => c.work.update({ id: a.work, topic: "mine" }) },
   { proc: "work.classify", fields: ["id"], call: (c, a) => c.work.classify({ id: a.work, relation: "new" }) },
   { proc: "work.remove", fields: ["id"], call: (c, a) => c.work.remove({ id: a.work }) },

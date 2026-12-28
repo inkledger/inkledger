@@ -3561,6 +3561,56 @@ export const issueWorkRemoved = pgTable(
 );
 
 /**
+ * A questionnaire on a tracker issue (docs/work/issue-questionnaires.md), at most one per issue, anchored
+ * as issue work is. Its id is the link: whoever has an account here and the link reads and answers it,
+ * whether or not they hold the issue. `definition` is the form as imported, checked (api/questionnaires/schema.ts).
+ */
+export const questionnaires = pgTable(
+  "questionnaires",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    trackerType: text("tracker_type").notNull(),
+    trackerBase: text("tracker_base").notNull(),
+    /** issues.jira_id on that tracker */
+    remoteId: text("remote_id").notNull(),
+    issueKey: text("issue_key").notNull(),
+    /** JSON (contracts/questionnaire.ts QuestionnaireDefinition) */
+    definition: text("definition").notNull(),
+    /** Bumped each time the form is imported again: an answer given on an older one is asked again */
+    definitionRevision: integer("definition_revision").notNull().default(1),
+    /** Null once the author's account is erased: then whoever holds the issue manages it */
+    authorId: integer("author_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+    updatedAt: ms("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("uq_questionnaires_issue").on(t.trackerType, t.trackerBase, t.remoteId), index("idx_questionnaires_author").on(t.authorId)],
+);
+
+/** A questionnaire's answers, one row per field: people answering different fields never meet. The last one only, no history. */
+export const questionnaireAnswers = pgTable(
+  "questionnaire_answers",
+  {
+    questionnaireId: uuid("questionnaire_id")
+      .notNull()
+      .references(() => questionnaires.id, { onDelete: "cascade" }),
+    /** The field's id in the definition */
+    fieldId: text("field_id").notNull(),
+    /** Null: taken back (the row stays, so its revision goes on) */
+    value: text("value"),
+    revision: integer("revision").notNull().default(1),
+    answeredBy: integer("answered_by").references(() => users.id, { onDelete: "set null" }),
+    answeredAt: ms("answered_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [primaryKey({ columns: [t.questionnaireId, t.fieldId] }), index("idx_questionnaire_answers_by").on(t.answeredBy)],
+);
+
+/**
  * A device sign-in under way (GitHub's or Microsoft's device code flow), kept in the database so
  * a poll answered by another replica finds it. The device code is sealed like any secret; rows
  * live minutes and go with the purge.
@@ -3665,3 +3715,5 @@ export const serverProcesses = pgTable("server_processes", {
 
 export type IssueWork = typeof issueWork.$inferSelect;
 export type IssueWorkIssue = typeof issueWorkIssues.$inferSelect;
+export type Questionnaire = typeof questionnaires.$inferSelect;
+export type QuestionnaireAnswer = typeof questionnaireAnswers.$inferSelect;

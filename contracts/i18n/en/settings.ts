@@ -1150,6 +1150,12 @@ export const settings = {
         retry: "Asked again for a failed AI analysis",
         publish: "Published an AI analysis on the tracker as a comment",
       },
+      questionnaires: {
+        create: "Added a questionnaire to an issue",
+        setAnswer: "Answered a question of a questionnaire",
+        replace: "Imported a new version of a questionnaire",
+        remove: "Deleted a questionnaire",
+      },
       work: {
         savePlan: "Saved a plan for an issue",
         classify: "Said what a plan revises",

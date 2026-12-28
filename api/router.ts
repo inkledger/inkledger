@@ -52,6 +52,7 @@ import { aiPlanningRouter } from "./routers/aiPlanning";
 import { agentKeysRouter } from "./routers/agentKeys";
 import { agentActivityRouter } from "./routers/agentActivity";
 import { workRouter } from "./routers/work";
+import { questionnairesRouter } from "./routers/questionnaires";
 import { clusterRouter } from "./routers/cluster";
 
 export const appRouter = createRouter({
@@ -109,6 +110,7 @@ export const appRouter = createRouter({
   agentKeys: agentKeysRouter,
   agentActivity: agentActivityRouter,
   work: workRouter,
+  questionnaires: questionnairesRouter,
   cluster: clusterRouter,
 });
 

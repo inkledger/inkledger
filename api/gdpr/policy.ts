@@ -174,6 +174,8 @@ export const USER_DATA: Record<string, TablePolicy> = {
 
   // Issue work (docs/work/issue-work.md): plans and resolutions are shared with teammates who hold the issue
   issue_work: { kind: "special", reason: "the plans, resolutions and assessments the person wrote (work.json), shared with teammates who hold the issue; erased, their session fields are blanked and the author set null, the words stay; their id as asker or answerer of a question (on anyone's row) is set null" },
+  questionnaires: { kind: "special", reason: "the questionnaires the person put on issues (questionnaires.json), shared with whoever has their link; erased, the author is set null, the form stays" },
+  questionnaire_answers: { kind: "special", reason: "the person's own answers to questionnaires (questionnaires.json); erased, who answered is set null, the answer stays for the others" },
   issue_work_removed: { kind: "user", export: all },
   issue_work_issues: { kind: "global", reason: "what a team knows of an issue (description, related issues), shared by everyone who holds it; who last changed it is set null with the account" },
   issue_work_tags: { kind: "global", reason: "a team's tag vocabulary, the team's own; who added a tag is set null with the account" },
