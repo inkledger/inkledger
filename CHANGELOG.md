@@ -11,6 +11,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   Its author can import a new version, the answers kept. The format: docs/work/issue-questionnaires.md.
 - Issues: "Copy link" in an issue's menu gives a link to send to a colleague, which opens the same issue in inkledger
   on their own connection to that tracker, or says which tracker to link.
+- Coding agents: an agent can read everyone's worklogs on some issues (list_issue_worklogs: author, day, time and
+  comment), live from their tracker and only what you can see there. Needs the updated server and app.
 
 ### Changed
 - Coding agents: the card that asks to move an issue shows both statuses, from which to which. The first is read

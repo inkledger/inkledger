@@ -10,6 +10,12 @@ vi.mock("node:dns/promises", () => ({ lookup: vi.fn(async () => [{ address: "203
 const SITE = "https://acme.atlassian.net";
 let jiraSeq = 0;
 const jiraWorklogs: { id: string; started: string; timeSpentSeconds: number; created: string; author: { accountId: string } }[] = [];
+const teamWorklogs = [
+  { id: "t1", started: "2025-03-04T09:00:00.000+0100", timeSpentSeconds: 3600, author: { accountId: "acc-bob", displayName: "Bob Bianchi" } },
+  { id: "t2", started: "2024-12-31T09:00:00.000+0100", timeSpentSeconds: 60, author: { accountId: "acc-bob", displayName: "Bob Bianchi" } },
+  { id: "t3", started: "2026-12-31T23:30:00.000+0100", timeSpentSeconds: 1800, author: { accountId: "acc-bob", displayName: "Bob Bianchi" } },
+  { id: "t4", started: "2025-03-04T10:00:00.000+0100", timeSpentSeconds: 900, author: { accountId: "acc-eve", displayName: "Eve Verdi" } },
+];
 const jiraPosts: { key: string; started: string; timeSpentSeconds: number }[] = [];
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
 const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -18,6 +24,13 @@ const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit
   if (url.endsWith("/rest/api/3/myself")) return json({ accountId: `acc-${auth}`, displayName: "Mario" });
   // Jira's worklogs (log_work approved): created, then listed as it keeps them.
   const wl = /\/issue\/(PRJ-\d+)\/worklog/.exec(url);
+  // Everyone's time on an issue (list_issue_worklogs), over two pages.
+  if (wl && wl[1] === "PRJ-70") {
+    const all = teamWorklogs.map((w) => ({ ...w, created: w.started, updated: w.started }));
+    const from = Number(new URL(url).searchParams.get("startAt") ?? 0);
+    return json({ startAt: from, maxResults: 2, total: all.length, worklogs: all.slice(from, from + 2) });
+  }
+  if (wl && wl[1] === "PRJ-71") return new Response(JSON.stringify({ errorMessages: ["down"] }), { status: 404 });
   if (wl) {
     const method = (init?.method ?? "GET").toUpperCase();
     if (method === "POST") {
@@ -180,6 +193,41 @@ describe("a coding agent reading the user's time", () => {
 });
 
 type Asked = { requestId: string; status: string; write: string; issueKey: string; seconds?: number; overlaps?: { issueKey: string }[]; result?: { worklogId?: number; seconds?: number }; edited?: boolean; error?: string };
+
+describe("a coding agent reading everyone's time on some issues", () => {
+  type Read = { totalSeconds: number; complete: boolean; issues: { issueKey: string; status: string; error?: string; seconds?: number; onIssue?: number; worklogs: { day: string; seconds: number; author: string }[] }[] };
+  let cat: Awaited<ReturnType<typeof signedIn>>;
+  let key = "";
+
+  beforeAll(async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    cat = await signedIn("cat@x.it");
+    for (const k of ["PRJ-70", "PRJ-71"]) await issue(cat.userId, cat.conn, k);
+    key = (await cat.caller.agentKeys.create({ label: "inkledger app", scopes: ["read"] })).key;
+  });
+
+  it("an author's worklogs between two days, both included, from every page the tracker has", async () => {
+    const out = await body<Read>(await get("/worklogs/issues?issueKeys=PRJ-70&from=2025-01-01&to=2026-12-31&author=bianchi", key));
+    expect(out).toMatchObject({ complete: true, totalSeconds: 5400, issues: [{ issueKey: "PRJ-70", status: "read", seconds: 5400, onIssue: 4 }] });
+    expect(out.issues[0].worklogs.map((w) => [w.day, w.seconds, w.author])).toEqual([
+      ["2025-03-04", 3600, "Bob Bianchi"],
+      ["2026-12-31", 1800, "Bob Bianchi"],
+    ]);
+  });
+
+  it("an issue that can't be read is named, and the total said to be short", async () => {
+    const out = await body<Read>(await get("/worklogs/issues?issueKeys=PRJ-71,prj-70,PRJ-71", key));
+    expect(out.issues.map((i) => [i.issueKey, i.status])).toEqual([["PRJ-71", "failed"], ["PRJ-70", "read"]]);
+    expect(out.issues[0].error).toBeTruthy();
+    expect(out).toMatchObject({ complete: false, totalSeconds: 6360 });
+  });
+
+  it("refuses no issue, too many, days backwards, and a key that doesn't open", async () => {
+    const many = Array.from({ length: 21 }, (_, i) => `PRJ-${i + 1}`).join(",");
+    for (const q of ["", "?issueKeys=", `?issueKeys=${many}`, "?issueKeys=PRJ-70&from=2026-01-02&to=2026-01-01"]) expect((await get(`/worklogs/issues${q}`, key)).status).toBe(400);
+    expect((await get("/worklogs/issues?issueKeys=PRJ-70", "nope")).status).toBe(401);
+  });
+});
 
 describe("a coding agent asking to log time", () => {
   let bob: Awaited<ReturnType<typeof signedIn>>;

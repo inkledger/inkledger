@@ -469,6 +469,7 @@ export const server = {
     noIssuesScope: "This agent key can't write on the tracker: in the inkledger app, open Settings › Agent access › Link again, and allow commenting and changing status on the tracker.",
     noTimerScope: "This agent key can't track or log your time: in the inkledger app, open Settings › Agent access › Link again, and allow tracking time on your issues.",
     badBody: "The request body must be a JSON object.",
+    readFailed: "Its tracker couldn't be read now.",
   },
   mails: {
     notFound: "Mail not found",

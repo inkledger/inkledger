@@ -477,6 +477,7 @@ export const server: Shape<typeof en> = {
     noIssuesScope: "Questa chiave agente non può scrivere sul tracker: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti commenti e cambi di stato sul tracker.",
     noTimerScope: "Questa chiave agente non può tracciare né registrare il tuo tempo: nell'app inkledger apri Impostazioni › Accesso agenti › Ricollega e consenti la registrazione del tempo sulle tue issue.",
     badBody: "Il corpo della richiesta deve essere un oggetto JSON.",
+    readFailed: "Ora il suo tracker non si riesce a leggere.",
   },
   mails: {
     notFound: "Mail non trovata",

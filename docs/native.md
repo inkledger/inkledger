@@ -271,6 +271,10 @@ user's issues on that server and, when the user allows it, write their plans and
   `GET worklogs?from=&to=&issueKey=&connectionId=`: per day the hours, expected and logged seconds,
   the worklogs, the timers' time not logged yet and the gaps (working time nothing covers yet, as local
   HH:MM), in the server's time zone.
+- Everyone's time on some issues (scope `read`): `list_issue_worklogs` (`issue_keys`, at most 20; `from`,
+  `to`, `author` as part of a name, `connection_id`) → `GET worklogs/issues?issueKeys=A,B&from=&to=&author=`:
+  per issue the worklogs its tracker shows the user (day, start, seconds, author, comment), read live. An
+  issue that can't be read is named and `complete` is false.
 - Time write tool (scope `timer:write`): `log_work` (`issue_key`, `connection_id`, `start` and `end`
   or `duration` as seconds or "1h 12m", `comment`) → `POST worklogs` with `{issueKey, connectionId,
   start, end | duration, comment}`: work already done, held for the user's approval as the tracker

@@ -33,6 +33,24 @@ export const worklogsQuery = z.object({
   connectionId: z.coerce.number().int().positive().optional(),
 });
 
+/** How many issues one call reads everyone's time on: each is a live read of its tracker. */
+export const ISSUE_WORKLOGS_MAX = 20;
+/** How many of them at once. */
+const ISSUES_AT_ONCE = 4;
+
+export const issueWorklogsQuery = z.object({
+  /** Comma-separated: a key never holds one */
+  issueKeys: z
+    .string()
+    .transform((s) => [...new Set(s.split(",").map((k) => k.trim()).filter(Boolean))])
+    .pipe(z.array(issueKeyInput).min(1).max(ISSUE_WORKLOGS_MAX)),
+  from: dayInput.optional(),
+  to: dayInput.optional(),
+  /** Part of the author's name, as their tracker shows it */
+  author: z.string().trim().min(1).max(200).optional(),
+  connectionId: z.coerce.number().int().positive().optional(),
+});
+
 const endOf = (b: Block) => new Date(b.start.getTime() + b.seconds * 1000);
 const sum = (xs: { seconds: number }[]) => xs.reduce((a, x) => a + x.seconds, 0);
 
@@ -144,6 +162,41 @@ export async function worklogDays(caller: Caller, userId: number, q: z.output<ty
   };
 }
 
+/**
+ * Everyone's time on some issues (list_issue_worklogs), live from their trackers with the user's own
+ * access, so only what they see there: the issue page's own read (worklogs.team), its entries kept by
+ * day and author. An issue that can't be read says so in its place, never as one without time.
+ */
+export async function issueWorklogs(caller: Caller, q: z.output<typeof issueWorklogsQuery>) {
+  if (q.from && q.to && q.to < q.from) return { error: t("server.reports.invalidRange") };
+  const author = q.author?.toLocaleLowerCase();
+  const read = async (issueKey: string) => {
+    try {
+      const all = await caller.worklogs.team({ issueKey, connectionId: q.connectionId });
+      if (!all) return { issueKey, status: "unsupported" as const, worklogs: [] };
+      const entries = all.entries
+        .map((e) => {
+          const start = e.start === null ? null : new Date(e.start);
+          return { day: start ? dayKey(start) : (e.day ?? ""), start: start ? hhmm(start) : null, seconds: e.seconds, author: e.authorName, mine: e.mine, comment: e.comment };
+        })
+        .filter((e) => (!q.from || e.day >= q.from) && (!q.to || e.day <= q.to) && (!author || (e.author ?? "").toLocaleLowerCase().includes(author)))
+        .sort((a, b) => `${a.day} ${a.start ?? ""}`.localeCompare(`${b.day} ${b.start ?? ""}`));
+      return { issueKey, status: "read" as const, worklogs: entries, seconds: sum(entries), onIssue: all.entries.length };
+    } catch (e) {
+      return { issueKey, status: "failed" as const, error: e instanceof TRPCError && e.code !== "INTERNAL_SERVER_ERROR" ? e.message : t("server.agent.readFailed"), worklogs: [] };
+    }
+  };
+  const out: Awaited<ReturnType<typeof read>>[] = [];
+  for (let i = 0; i < q.issueKeys.length; i += ISSUES_AT_ONCE) out.push(...(await Promise.all(q.issueKeys.slice(i, i + ISSUES_AT_ONCE).map(read))));
+  return {
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    totalSeconds: sum(out.flatMap((i) => i.worklogs)),
+    /** False when an issue's time is missing from the total */
+    complete: out.every((i) => i.status === "read"),
+    issues: out,
+  };
+}
+
 /** A moment as the agent gives it: an instant with its offset, or the server's local wall time (YYYY-MM-DDTHH:MM, as list_worklogs shows the days). */
 export function instantOf(text: string): Date | null {
   const local = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(text);
@@ -246,6 +299,16 @@ export function registerAgentWorklogRoutes(app: Hono<{ Bindings: HttpBindings }>
       const p = worklogsQuery.safeParse(c.req.query());
       if (!p.success) return badInput(c, p.error);
       const out = await worklogDays(callerFor(c, user, keyId), user.id, p.data);
+      return "error" in out ? answer(c, out, 400) : answer(c, out);
+    }),
+  );
+
+  /** Everyone's worklogs on some issues, by day and author. */
+  app.get(`${AGENT_BASE}/worklogs/issues`, (c) =>
+    asOwner(c, async (user, keyId) => {
+      const p = issueWorklogsQuery.safeParse(c.req.query());
+      if (!p.success) return badInput(c, p.error);
+      const out = await issueWorklogs(callerFor(c, user, keyId), p.data);
       return "error" in out ? answer(c, out, 400) : answer(c, out);
     }),
   );

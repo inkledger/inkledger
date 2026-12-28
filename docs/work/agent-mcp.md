@@ -78,6 +78,10 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
 
 - 2026-12-15: assessments (Phase 3, migration 0078): `issue_work.kind = 'assessment'` with a `batch` (unique per issue, author and lower(batch)), sections verdict/evidence/next/situation/comment; status done, never counted in an issue's state; reads return them only when `kinds` asks (old clients never see the kind); Notes › Work view "By batch"; agent `POST work/assessment`, MCP `save_assessment`, `kinds`/`batch` on `list_work` and `get_work_issue`. Nothing reaches the tracker from an assessment: its comment goes through add_comment and the app's approval.
 
+- 2026-12-28, everyone's worklogs: MCP `list_issue_worklogs` (scope read) → GET /api/agent/v1/worklogs/issues,
+  the issue page's own live read (worklogs.team) for up to 20 issues, by day and author. Only what the user's own
+  tracker access shows; nothing is stored.
+
 - 2026-12-15, worklogs: MCP `list_worklogs` (scope read) → GET /api/agent/v1/worklogs?from=&to=&issueKey=&connectionId=
   (day keys, today by default, at most 31 days; api/agent/worklogs.ts): per day the hours (schedule,
   day override), expected seconds after vacation, logged seconds, the worklogs (issue, summary,

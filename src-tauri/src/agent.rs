@@ -543,6 +543,7 @@ const READ_TOOLS: &[&str] = &[
     "preview_advance",
     "tracking_status",
     "list_worklogs",
+    "list_issue_worklogs",
     "list_link_types",
     "list_watchers",
     "list_versions",
@@ -972,6 +973,24 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         },
         {
+            "name": "list_issue_worklogs",
+            "description": format!("Everyone's worklogs on some issues, read live from their tracker with the user's own access (only what the user can already see there): for each issue its worklogs (day, start as local HH:MM or null when the tracker keeps the day alone, seconds, author, mine, comment), their seconds together, and onIssue, how many worklogs the issue has in all, before the filters. At most 20 issues a call: for more, call again with the next ones. from, to and author narrow what is listed. status per issue: read, unsupported (its tracker lists no worklogs) or failed (with the error): complete is false when any issue is not read, and totalSeconds then lacks it, so say which. These are colleagues' working times: use them only for what the user asked. For the user's own days and gaps use list_worklogs. {DATA_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "issue_keys": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 20, "description": "The issues' keys: APP-12, or owner/repo#12 for GitHub and Gitea." },
+                    "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The first day, YYYY-MM-DD (default: from the first worklog)." },
+                    "to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The last day, included, YYYY-MM-DD (default: to the last worklog)." },
+                    "author": { "type": "string", "description": "Only worklogs whose author's name, as the tracker shows it, contains this." },
+                    "connection_id": connection
+                },
+                "required": ["issue_keys"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true }
+        },
+        {
             "name": "log_work",
             "description": format!("Logs time on an issue for work already done (e.g. this session worked 14:20–15:32 on it), as a worklog on its tracker in the user's name, through inkledger's own Log time. Give start and end, or start and duration; read list_worklogs first to pick a time in the day's gaps (overlapping time already logged counts twice: the answer and the user's dialog flag it, and the user's overlap policy may refuse it). Times as YYYY-MM-DDTHH:MM in the server's time zone (the one list_worklogs shows), or ISO with an offset; whole minutes, 1 minute to 24 hours, over already (for work still going on use start_tracking). comment in the tracker's language (the language of the issue and its comments). {TIME_WRITE_NOTE}"),
             "inputSchema": {
@@ -1238,6 +1257,31 @@ pub fn worklogs_query(args: &Value) -> Vec<(&'static str, String)> {
         q.push(("connectionId", c.to_string()));
     }
     q
+}
+
+/// list_issue_worklogs reads its issues live from their tracker, up to twenty of them.
+const ISSUE_WORKLOGS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// list_issue_worklogs' arguments as the query of GET worklogs/issues, or what is missing.
+pub fn issue_worklogs_query(args: &Value) -> Result<Vec<(&'static str, String)>, String> {
+    let keys: Vec<&str> = args
+        .get("issue_keys")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).collect())
+        .unwrap_or_default();
+    if keys.is_empty() {
+        return Err("\"issue_keys\" is required: the issues, as a list of keys.".into());
+    }
+    let mut q = vec![("issueKeys", keys.join(","))];
+    for name in ["from", "to", "author"] {
+        if let Some(v) = args.get(name).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()) {
+            q.push((name, v.to_string()));
+        }
+    }
+    if let Some(c) = args.get("connection_id").and_then(Value::as_u64) {
+        q.push(("connectionId", c.to_string()));
+    }
+    Ok(q)
 }
 
 /// The worklog edit_worklog and delete_worklog are about, by its id.
@@ -1747,6 +1791,12 @@ async fn call(name: &str, args: &Value) -> Said {
         "link_issues" | "unlink_issues" | "set_parent" | "add_watcher" | "remove_watcher" => match tie_write(name, args) {
             Err(e) => Err(e),
             Ok((path, body)) => request_write(&links, s("account"), path, body).await,
+        },
+        "list_issue_worklogs" => match (pick(&links, s("account")), issue_worklogs_query(args)) {
+            (Err(e), _) | (_, Err(e)) => Err(e),
+            (Ok(l), Ok(q)) => send(l, reqwest::Method::GET, "worklogs/issues", &q, None, ISSUE_WORKLOGS_TIMEOUT)
+                .await
+                .map(|v| json!({ "account": l.origin, "result": v })),
         },
         "list_worklogs" => match pick(&links, s("account")) {
             Err(e) => Err(e),
@@ -2681,6 +2731,7 @@ mod tests {
                 "stop_tracking",
                 "tracking_status",
                 "list_worklogs",
+                "list_issue_worklogs",
                 "log_work",
                 "edit_worklog",
                 "delete_worklog",
@@ -3050,6 +3101,25 @@ mod tests {
         assert!(edit_worklog_body(&json!({ "id": 7, "end": "x", "duration": "1h" })).unwrap_err().contains("not both"));
         assert!(worklog_id(&json!({ "id": 0 })).is_err());
         assert_eq!(worklog_id(&json!({ "id": 10267 })), Ok(10267));
+    }
+
+    #[test]
+    fn list_issue_worklogs_asks_every_issue_in_one_call() {
+        let q = issue_worklogs_query(
+            &json!({ "issue_keys": ["APP-1", " APP-2 ", ""], "from": "2025-01-01", "to": "2026-12-31", "author": "Anna" }),
+        )
+        .unwrap();
+        assert_eq!(
+            q,
+            vec![
+                ("issueKeys", "APP-1,APP-2".to_string()),
+                ("from", "2025-01-01".to_string()),
+                ("to", "2026-12-31".to_string()),
+                ("author", "Anna".to_string())
+            ]
+        );
+        assert!(issue_worklogs_query(&json!({ "issue_keys": [] })).unwrap_err().contains("issue_keys"));
+        assert!(issue_worklogs_query(&json!({})).is_err());
     }
 
     #[test]
