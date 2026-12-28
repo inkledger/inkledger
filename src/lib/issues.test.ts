@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { relativeTime } from "./initials";
 import { activityText, branchName, issueTransitionName, byRelevance, commitMessage, issuePath, parseIssuePath, readIssueDragData, relevanceText, setIssueDragData, ISSUE_DRAG_TYPE } from "./issues";
+import { issueSharePath } from "@contracts/links";
 
 describe("branchName", () => {
   it("builds a short ASCII slug after the key", () => {
@@ -73,6 +74,14 @@ describe("byRelevance", () => {
     expect(activityText({ activityAt: now - 3600_000, lastCommentAt: null, statusChangedAt: null }, now)).toBe("created · today");
     // Past a day, against the "now" given, not the clock.
     expect(relevanceText(new Date(2026, 9, 14, 22).getTime(), now)).toBe("2 days ago");
+  });
+});
+
+describe("issueSharePath", () => {
+  it("names the tracker and the issue there, never the sender's connection", () => {
+    expect(issueSharePath({ key: "APP-1", remoteId: "10001" }, "jira.example.it")).toBe("/issues/APP-1?on=jira.example.it&id=10001");
+    expect(issueSharePath({ key: "repo#7", remoteId: "owner/repo#7" }, "github.com")).toBe("/issues/repo%237?on=github.com&id=owner%2Frepo%237");
+    expect(issueSharePath({ key: "APP-1" }, undefined)).toBe("/issues/APP-1");
   });
 });
 

@@ -9,12 +9,15 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   on its own page: ticks, choices, days and text, saved as you answer. Anyone with an account here and the link can
   answer, several people at once; the page counts the outcomes given and those with a problem, and prints on A4.
   Its author can import a new version, the answers kept. The format: docs/work/issue-questionnaires.md.
+- Issues: "Copy link" in an issue's menu gives a link to send to a colleague, which opens the same issue in inkledger
+  on their own connection to that tracker, or says which tracker to link.
 
 ### Changed
 - Coding agents: the card that asks to move an issue shows both statuses, from which to which. The first is read
   from the tracker when the card opens, so a move made there since the last sync shows too.
 
 ### Fixed
+- Issues: the address copied from the browser on an issue's page opens for a colleague too, by the issue's key.
 - Notes: the focus ring around the title, the day and the text no longer covers the first letter of each line.
 
 ## 0.3.5 — 2026-12-23

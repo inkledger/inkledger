@@ -4,6 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { branchName, commitMessage, copyLater, copyText } from "@/lib/issues";
 import { dayAndTime } from "@/lib/dates";
 import { toast } from "sonner";
+import { issueSharePath } from "@contracts/links";
 import { t } from "@/i18n";
 import { useInvalidateIssues } from "@/hooks/useInvalidateIssues";
 import { providerNameIn, useConnections } from "@/hooks/useConnections";
@@ -87,6 +88,11 @@ export function useIssueActions() {
     copyForAgent,
     copyAnalyze,
     copyKey: (key: string) => copy(key, t("ui.issueActions.key")),
+    /** A link that opens the issue here for whoever gets it, on their own connection to its tracker. */
+    copyLink: (i: { key: string; remoteId?: string | null; connectionId?: number | null }) => {
+      const host = connections?.find(c => c.id === i.connectionId)?.webHost;
+      return copy(new URL(issueSharePath(i, host), window.location.origin).href, t("ui.issueActions.link"));
+    },
     copyBranch: (i: { key: string; summary: string; issueType?: string }) =>
       copy(branchName(i.key, i.summary, { issueType: i.issueType }), t("ui.issueActions.branch")),
     /** "KEY Summary": Jira links a commit to the issue by the key in its message. */

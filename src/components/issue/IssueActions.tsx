@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   GitCommitHorizontal,
+  Link2,
   ListChecks,
   MoreHorizontal,
   Plus,
@@ -154,6 +155,9 @@ export function IssueActions({
   );
   const copyItems = (
     <>
+      <DropdownMenuItem onSelect={() => void act.copyLink(i)}>
+        <Link2 className="h-4 w-4" aria-hidden /> {t("pages.issueDetail.copyLink")}
+      </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => void act.copyKey(i.key)}>
         <Copy className="h-4 w-4" /> {t("pages.issueDetail.copyKey")}
         <DropdownMenuShortcut>C</DropdownMenuShortcut>

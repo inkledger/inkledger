@@ -10,9 +10,9 @@ vi.mock("./IssueDetail", () => ({ default: ({ issueKey }: { issueKey: string }) 
 vi.mock("./NotFound", () => ({ default: () => createElement("p", null, "not found") }));
 vi.stubGlobal("window", fakeWindow());
 
-const { IssueByRef } = await import("./IssueRoute");
+const { IssueByKey, IssueByRef } = await import("./IssueRoute");
 const draw = (url: string) =>
-  renderToString(createElement(MemoryRouter, { initialEntries: [url] }, createElement(Routes, null, createElement(Route, { path: "/issues/:connectionId/:remoteId", element: createElement(IssueByRef) }))));
+  renderToString(createElement(MemoryRouter, { initialEntries: [url] }, createElement(Routes, null, createElement(Route, { path: "/issues/:key", element: createElement(IssueByKey) }), createElement(Route, { path: "/issues/:connectionId/:remoteId", element: createElement(IssueByRef) }))));
 
 describe("opening an issue by its identity", () => {
   it("a link that can't name a connection says so, instead of loading forever", () => {
@@ -38,5 +38,32 @@ describe("opening an issue by its identity", () => {
   it("a failed refetch keeps the issue found before", () => {
     queries["issues.locate"] = { data: { key: "APP-1", connectionId: 3 }, error: new Error("offline") };
     expect(draw("/issues/3/10001")).toContain("detail APP-1");
+  });
+});
+
+describe("opening the link a colleague sent", () => {
+  const mine = (...webHosts: string[]) => {
+    queries["connections.list"] = { data: webHosts.map((webHost, i) => ({ id: i + 7, role: "tracker", webHost })) };
+  };
+
+  it("names the tracker to link when the reader has no connection to it", () => {
+    mine("github.com");
+    const html = draw("/issues/APP-1?on=jira.example.it&id=10001");
+    expect(html).toContain("jira.example.it");
+    expect(html).toContain("/settings/connections");
+  });
+
+  it("two connections to the same tracker: found by the key", () => {
+    mine("jira.example.it", "jira.example.it");
+    queries["issues.locate"] = { data: null };
+    expect(draw("/issues/APP-1?on=jira.example.it&id=10001")).toContain("detail APP-1");
+  });
+
+  it("an address copied from the browser: never the detail on a connection that isn't the reader's", () => {
+    queries["issues.locate"] = { data: null };
+    mine("jira.example.it");
+    expect(draw("/issues/3/10001?k=APP-1")).not.toContain("detail");
+    // On one of theirs, an issue out of the catalogue still opens live.
+    expect(draw("/issues/7/10001?k=APP-1")).toContain("detail APP-1");
   });
 });

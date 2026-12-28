@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Navigate } from "react-router";
 import { BoardCard } from "@/components/board/BoardCard";
 import { BoardColumn } from "@/components/board/BoardColumn";
 import { ExternalLink } from "@/components/app/ExternalLink";
@@ -11,6 +12,7 @@ import { useProviderName } from "@/hooks/useConnections";
 import { useIssueByRef } from "@/hooks/useIssueByRef";
 import { errorText } from "@/lib/errorText";
 import { issueBoard } from "@/lib/issueBoard";
+import { issuePath } from "@/lib/issues";
 import { deviceSetting } from "@/lib/storage";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
@@ -44,6 +46,7 @@ export default function IssueBoard() {
   const ref = useIssueByRef();
   if (ref.state === "loading") return <Loading />;
   if (ref.state === "error") return <ErrorState message={errorText(ref.error)} onRetry={ref.retry} />;
+  if (ref.state === "foreign") return <Navigate to={issuePath({ key: ref.key })} replace />;
   if (ref.state === "missing") return <NotFound />;
   return <BoardOf key={`${ref.connectionId}:${ref.key}`} issueKey={ref.key} connectionId={ref.connectionId} />;
 }

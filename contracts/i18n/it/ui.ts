@@ -880,6 +880,7 @@ export const ui: Shape<(typeof en)["ui"]> = {
     copied: "{what} copiato",
     copyFailed: "Il browser non permette di copiare",
     key: "Chiave",
+    link: "Link",
     branch: "Nome branch",
     commit: "Messaggio di commit",
     hidden: "{key} nascosta",

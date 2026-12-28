@@ -48,6 +48,17 @@ export function issueAppPath(issue: { key: string; connectionId?: number | null;
   return `/issues/${encodeURIComponent(issue.key)}${on}`;
 }
 
+/**
+ * The app's path to an issue for someone else (a link sent to a colleague): the connection in issueAppPath
+ * is the sender's own, so this one names the tracker by its site (`on`, a connection's webHost) and the
+ * issue by its key and its id there (`id`: a key alone may be short, "repo#7"). The page finds the
+ * reader's own connection to that site (src/pages/IssueRoute.tsx).
+ */
+export function issueSharePath(issue: { key: string; remoteId?: string | null }, webHost: string | undefined): string {
+  const params = new URLSearchParams({ ...(webHost ? { on: webHost } : {}), ...(issue.remoteId ? { id: issue.remoteId } : {}) }).toString();
+  return `/issues/${encodeURIComponent(issue.key)}${params ? `?${params}` : ""}`;
+}
+
 /** The app's path to an issue's board (the issues tied to it, by status): its identity, and its key as issueAppPath carries it. */
 export function issueBoardPath(issue: { key: string; connectionId: number; remoteId: string }): string {
   return `/issues/${issue.connectionId}/${encodeURIComponent(issue.remoteId)}/board?k=${encodeURIComponent(issue.key)}`;

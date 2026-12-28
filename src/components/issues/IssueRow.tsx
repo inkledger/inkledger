@@ -10,6 +10,7 @@ import {
   ArrowUp,
   Copy,
   GitCommitHorizontal,
+  Link2,
   Eye,
   EyeOff,
   ExternalLink,
@@ -245,6 +246,9 @@ function Actions({ issue, onLog, pin: pinProps, pick }: Omit<RowProps, "picked" 
           <DropdownMenuSeparator />
           </>
           )}
+          <DropdownMenuItem onSelect={() => act.copyLink(issue)}>
+            <Link2 className="h-4 w-4" aria-hidden /> {t("pages.issueDetail.copyLink")}
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => act.copyKey(issue.key)}>
             <Copy className="h-4 w-4" /> {t("views.issues.row.copyKey")}
           </DropdownMenuItem>

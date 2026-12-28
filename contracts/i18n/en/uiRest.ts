@@ -320,6 +320,7 @@ export const uiRest = {
     copied: "{what} copied",
     copyFailed: "The browser does not allow copying",
     key: "Key",
+    link: "Link",
     branch: "Branch name",
     commit: "Commit message",
     hidden: "{key} hidden",
