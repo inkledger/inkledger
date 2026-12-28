@@ -43,7 +43,7 @@ export function NoteDayField({ noteId, notedOn, editable }: { noteId: string; no
       </p>
     ) : null;
   return (
-    <div className="flex items-center gap-1.5 text-caption text-muted-foreground">
+    <div className="flex items-center gap-0.5 text-caption text-muted-foreground">
       <CalendarDays aria-hidden className="h-3.5 w-3.5" />
       <label htmlFor={id} className="sr-only">
         {t("pages.notes.noteDay")}
@@ -65,7 +65,7 @@ export function NoteDayField({ noteId, notedOn, editable }: { noteId: string; no
         onBlur={event => {
           if (typing.current) commit(event.currentTarget.value);
         }}
-        className="h-7 w-auto border-0 px-1 text-caption shadow-none"
+        className="h-7 w-auto border-0 px-2 text-caption shadow-none"
       />
     </div>
   );

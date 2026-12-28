@@ -200,7 +200,9 @@ export function NoteEditor({
       {aiState.view === "ai" ? (
         <NoteAiView controller={controller} state={aiState} />
       ) : !preview ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 p-4 md:p-6">
+        // The fields keep their own side padding (their focus ring is drawn inside them): the frame gives it
+        // up, so the text starts where the preview shows it.
+        <div className="flex min-h-0 flex-1 flex-col gap-3 px-1 py-4 md:px-3 md:py-6">
           <div>
             <label htmlFor="note-title" className="sr-only">
               {t("pages.notes.noteTitle")}
@@ -212,10 +214,12 @@ export function NoteEditor({
               onChange={event => controller.setTitle(event.target.value)}
               onBlur={() => void controller.flush()}
               placeholder={t("pages.notes.untitled")}
-              className="h-auto border-0 px-0 py-1 font-display text-title shadow-none focus-visible:ring-0 md:text-title"
+              className="h-auto border-0 px-3 py-1 font-display text-title shadow-none md:text-title"
             />
             {controller.currentId && confirmed?.kind === "note" && (
-              <NoteDayField key={controller.currentId} noteId={controller.currentId} notedOn={confirmed.notedOn} editable />
+              <div className="px-3">
+                <NoteDayField key={controller.currentId} noteId={controller.currentId} notedOn={confirmed.notedOn} editable />
+              </div>
             )}
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-1">
@@ -235,9 +239,9 @@ export function NoteEditor({
                 void controller.flush();
               }}
               placeholder={t("pages.notes.bodyPlaceholder")}
-              className="min-h-[45dvh] w-full flex-1 resize-none border-0 px-0 py-1 leading-relaxed shadow-none focus-visible:ring-0 lg:min-h-0"
+              className="min-h-[45dvh] w-full flex-1 resize-none border-0 px-3 py-2 leading-relaxed shadow-none lg:min-h-0"
             />
-            <span className="text-right text-caption text-muted-foreground">
+            <span className="px-3 text-right text-caption text-muted-foreground">
               {controller.body.length} / {NOTE_BODY_MAX}
             </span>
           </div>
