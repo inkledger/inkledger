@@ -4,6 +4,11 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+## 0.3.6 — 2026-12-29
+
+Questionnaires on issues, links to an issue that open for a colleague too, and agents that can read an issue's
+worklogs and ask to attach a file.
+
 ### Added
 - Issues: a questionnaire on an issue (More actions › Add a questionnaire…), imported from a JSON file and filled in
   on its own page: ticks, choices, days and text, saved as you answer. Anyone with an account here and the link can
