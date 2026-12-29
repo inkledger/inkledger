@@ -13,6 +13,9 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
   on their own connection to that tracker, or says which tracker to link.
 - Coding agents: an agent can read everyone's worklogs on some issues (list_issue_worklogs: author, day, time and
   comment), live from their tracker and only what you can see there. Needs the updated server and app.
+- Coding agents: an agent can ask to attach a file of your computer to a Jira issue (add_attachment, up to 20 MB). The
+  card names it and opens it before you approve; the server keeps a sealed copy only until you answer. Files with keys
+  or passwords (.env, private keys) are refused. Needs the updated server and app.
 
 ### Changed
 - Coding agents: the card that asks to move an issue shows both statuses, from which to which. The first is read

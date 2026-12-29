@@ -239,6 +239,10 @@ user's issues on that server and, when the user allows it, write their plans and
   Release versions (Jira's Fix versions; `set_fix_version` approved in the app like `add_comment`):
   `list_versions` (read only, `GET issue/versions`), `set_fix_version` (`key`, `name` → `POST issue/version`: added to the
   issue's, the others kept, created in the project when missing; already there answers done at once).
+  Files (Jira only, approved in the app like `add_comment`): `add_attachment` (`key`, `path` absolute, `name`) reads the
+  file at once (20 MB at most; `.env`, private keys and keystores refused, a link's target checked too) and sends it as the
+  body of `POST issue/attachment?key=&name=&sha256=`; the server keeps it sealed (`agent_write_files`) until the card is
+  answered or ends, and the user opens it there (`GET /api/decisions/<id>/file`).
   New issues (scope `issues:write`, approved in the app like `add_comment`): `suggest_issue_placement`
   (read only: ranked projects with why and classification, `POST issue/placement`),
   `list_create_targets` (read only: trackers, projects, types, required fields and classification,

@@ -64,6 +64,8 @@ export const AUDIT_ACTIONS = {
   "agentIssues.transition": ["issueKey", "connectionId", "transitionId", "toStatus", "to"],
   // A release version added (set_fix_version): which one and whether it was made, never more than its id
   "agentIssues.version": ["issueKey", "connectionId", "versionId", "created", "alreadySet"],
+  // A file attached (add_attachment): its id on the tracker and its size, never its name
+  "agentIssues.attachment": ["issueKey", "connectionId", "attachmentId", "size"],
   // A new issue: its key, where and of which type, never its summary or description
   "agentIssues.create": ["issueKey", "connectionId", "project", "type"],
   // Time logged for a session that already happened (log_work): how long, never the comment

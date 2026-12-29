@@ -7,6 +7,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
 import { formatDate, formatDuration, hhmm } from "@contracts/time";
+import { formatBytes } from "@/lib/initials";
 import { conflictMessage, type Occupied } from "@contracts/placement";
 import { useBlockPlacement } from "@/hooks/useBlockPlacement";
 import {
@@ -97,7 +98,9 @@ export function AgentWriteForm({
                     ? t("ui.agentWrite.tieAsked", { agent })
                     : a.isVersion
                       ? t("ui.agentWrite.versionAsked", { agent })
-                      : t("ui.agentWrite.asked", { agent })}
+                      : a.isAttachment
+                        ? t("ui.agentWrite.attachmentAsked", { agent })
+                        : t("ui.agentWrite.asked", { agent })}
             {!a.isCreate && title && (
               <span className="mt-1 block truncate text-foreground">
                 {title}
@@ -247,6 +250,7 @@ export function AgentWriteForm({
           )}
         </div>
       )}
+      {a.isAttachment && <AttachmentFile d={d} size={size} />}
       {a.isUnknown && (
         <p className="text-body-sm text-muted-foreground">
           {t("ui.agentWrite.unknownWrite")}
@@ -398,12 +402,64 @@ export function AgentWriteForm({
                     ? t("ui.agentWrite.publish")
                     : a.isTie
                       ? tieApproveLabel(p)
-                      : t("ui.agentWrite.moveIt")}
+                      : a.isAttachment
+                        ? t("ui.agentWrite.attachIt")
+                        : t("ui.agentWrite.moveIt")}
             </Button>
           )}
         </>
       )}
     </>
+  );
+}
+
+/** The kinds the browser shows by itself (api/attachments.ts attachmentHeaders): the others only download. */
+const opensInPage = (type: string) =>
+  type === "application/pdf" ||
+  type === "text/plain" ||
+  /^image\/(png|jpeg|gif|webp|bmp)$/.test(type);
+
+/** The file an agent asks to attach, as the server keeps it: its name and size, and the file itself to look at first. */
+function AttachmentFile({
+  d,
+  size,
+}: {
+  d: AgentWriteView;
+  size: "default" | "sm";
+}) {
+  const p = d.payload;
+  const name = str(p.name);
+  const opens = opensInPage(str(p.contentType));
+  const words = t(
+    opens ? "ui.agentWrite.attachmentOpen" : "ui.agentWrite.attachmentDownload"
+  );
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="grid min-w-0 gap-0.5">
+        <p
+          className={cn(
+            "font-medium [overflow-wrap:anywhere]",
+            size === "sm" ? "text-body-sm" : "text-body"
+          )}
+        >
+          {name}
+        </p>
+        <p className="text-body-sm text-muted-foreground tabular">
+          {formatBytes(typeof p.size === "number" ? p.size : 0)}
+        </p>
+      </div>
+      <Button asChild variant="outline" size="sm" className="shrink-0">
+        <a
+          href={`/api/decisions/${d.id}/file${opens ? "" : "?download=1"}`}
+          aria-label={`${words} ${name}`}
+          {...(opens
+            ? { target: "_blank", rel: "noreferrer" }
+            : { download: name })}
+        >
+          {words}
+        </a>
+      </Button>
+    </div>
   );
 }
 

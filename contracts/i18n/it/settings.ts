@@ -1036,6 +1036,7 @@ export const settings: Shape<typeof en> = {
         comment: "Un agente di programmazione ha commentato una issue",
         transition: "Un agente di programmazione ha cambiato lo stato di una issue",
         version: "Un agente di programmazione ha impostato la Fix version di una issue (approvata da te)",
+        attachment: "Un agente di programmazione ha allegato un file a una issue (approvato da te)",
         create: "Un agente di programmazione ha creato una issue",
         worklog: "Un agente di programmazione ha registrato tempo su una issue (approvato da te)",
         worklogEdit: "Un agente di programmazione ha modificato del tempo registrato su una issue (approvato da te)",

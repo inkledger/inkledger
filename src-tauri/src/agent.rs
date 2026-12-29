@@ -510,6 +510,94 @@ async fn request_write(links: &[Link], account: Option<&str>, path: &str, body: 
     Ok(json!({ "account": l.origin, "result": await_answer(l, said).await? }))
 }
 
+/// The most a file to attach may weigh: the server's own limit for an upload (contracts/types.ts UPLOAD_MAX_BYTES).
+const ATTACHMENT_MAX_BYTES: u64 = 20 * 1024 * 1024;
+/// Sending one: 20 MB on a slow line.
+const ATTACHMENT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A file read to be attached: its name on the issue and its bytes.
+#[derive(Debug, PartialEq)]
+struct AttachmentFile {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// Names that hold keys and passwords, never sent off this computer.
+fn secret_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    let ext = n.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    n == ".env"
+        || n.starts_with(".env.")
+        || n.ends_with(".env")
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pgpass", ".git-credentials"].contains(&n.as_str())
+        || ["pem", "key", "p12", "pfx", "p8", "ppk", "jks", "keystore", "kdbx"].contains(&ext)
+}
+
+/// The file add_attachment names, read whole now: what the user approves later is these bytes. Refused
+/// when its path isn't absolute (this process has no folder the agent knows), when it isn't a file, is
+/// empty or too big, or holds secrets (by its name, by the name of what a link leads to, or a private key inside).
+fn attachment_file(args: &Value) -> Result<AttachmentFile, String> {
+    use std::io::Read;
+    let given = args.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty());
+    let path = Path::new(given.ok_or("\"path\" is required: the file's absolute path.")?);
+    if !path.is_absolute() {
+        return Err("\"path\" must be absolute (/Users/… or C:\\…).".into());
+    }
+    let cant = |e: std::io::Error| format!("{} can't be read: {e}.", path.display());
+    let real = path.canonicalize().map_err(cant)?;
+    let name_of = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = args.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
+    let name = name.unwrap_or_else(|| name_of(path));
+    if [name_of(path), name_of(&real), name.clone()].iter().any(|n| secret_name(n)) {
+        return Err("Files with keys or passwords (.env, private keys, keystores) are never attached.".into());
+    }
+    // A pipe or a device would never end: only a file, before it is opened.
+    if !std::fs::metadata(&real).map_err(cant)?.is_file() {
+        return Err(format!("{} is not a file.", path.display()));
+    }
+    let mut bytes = Vec::new();
+    // One byte past the limit tells a file too big, whatever its size said (it may be growing).
+    std::fs::File::open(&real).map_err(cant)?.take(ATTACHMENT_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(cant)?;
+    if bytes.is_empty() {
+        return Err(format!("{} is empty.", path.display()));
+    }
+    if bytes.len() as u64 > ATTACHMENT_MAX_BYTES {
+        return Err(format!("{} is too big: at most 20 MB.", path.display()));
+    }
+    const PRIVATE_KEY: &[u8] = b"PRIVATE KEY-----";
+    if bytes[..bytes.len().min(16 * 1024)].windows(PRIVATE_KEY.len()).any(|w| w == PRIVATE_KEY) {
+        return Err("Files with keys or passwords (.env, private keys, keystores) are never attached.".into());
+    }
+    Ok(AttachmentFile { name, bytes })
+}
+
+/// The query of POST issue/attachment, whose body is the file: the issue, the name and the bytes' hash (checked on arrival).
+fn attachment_query(body: &Value, file: &AttachmentFile) -> Vec<(&'static str, String)> {
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &file.bytes);
+    let mut q = vec![
+        ("key", body.get("key").and_then(Value::as_str).unwrap_or("").to_string()),
+        ("name", file.name.clone()),
+        ("sha256", sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()),
+    ];
+    if let Some(c) = body.get("connectionId").and_then(Value::as_u64) {
+        q.push(("connectionId", c.to_string()));
+    }
+    q
+}
+
+/// A file attached to an issue, asked of the user as request_write does, its bytes sent with the request.
+async fn request_attachment(links: &[Link], account: Option<&str>, body: &Value, file: AttachmentFile) -> Result<Value, String> {
+    let l = pick(links, account)?;
+    let said = send_file(l, &stored_key(l)?, body, file).await?;
+    Ok(json!({ "account": l.origin, "result": await_answer(l, said).await? }))
+}
+
+async fn send_file(l: &Link, key: &str, body: &Value, file: AttachmentFile) -> Result<Value, String> {
+    let q = attachment_query(body, &file);
+    let sent = Sent::File(file.bytes);
+    call_with(l, key, reqwest::Method::POST, "issue/attachment", &q, Some(sent), ATTACHMENT_TIMEOUT, &[]).await.map_err(|e| e.said)
+}
+
 /// A request pending in the app (`requestId`), asked again until the user answers or write_wait() runs out.
 async fn await_answer(l: &Link, mut said: Value) -> Result<Value, String> {
     let id = said.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
@@ -816,6 +904,23 @@ fn tools() -> Value {
             "annotations": tracker_writes
         },
         {
+            "name": "add_attachment",
+            "description": format!("Attaches a file of this computer to an issue on its tracker (Jira only: elsewhere the answer is status unsupported with the reason, nothing is asked), as the user. The file is read now and copied to the inkledger server, sealed, where it waits for the user's answer: they can open it on the card, what they approve is what was read, and the copy goes once they answer (or after a day). Only a file the user asked to attach, never one with secrets or people's data they didn't mention; .env files and private keys are refused. At most 20 MB. Done, the result has attachmentId, name and size. {TRACKER_WRITE_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "account": account,
+                    "key": key,
+                    "connectionId": connection,
+                    "path": { "type": "string", "description": "The file's absolute path on this computer." },
+                    "name": { "type": "string", "maxLength": 200, "description": "The name to give it on the issue, with its extension; the file's own when left out." }
+                },
+                "required": ["key", "path"],
+                "additionalProperties": false
+            },
+            "annotations": tracker_writes
+        },
+        {
             "name": "transition_issue",
             "description": format!("Moves an issue to another status on its tracker, as the user, by one of the transitions list_transitions gives: by its transitionId, or by the status it reaches (toStatus); fields only for what that transition asks for. Done, the result has the status reached. {TRACKER_WRITE_NOTE}"),
             "inputSchema": {
@@ -835,7 +940,7 @@ fn tools() -> Value {
         },
         {
             "name": "write_status",
-            "description": format!("How a write asked before (add_comment, transition_issue, create_issue, advance_issue, set_fix_version, log_work, edit_worklog, delete_worklog, link_issues, unlink_issues, set_parent, add_watcher, remove_watcher, a timer's start_tracking or stop_tracking) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text, the version's name or the time), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day), revoked (the link was removed) or withdrawn (a start ended by stop_tracking). {DATA_NOTE}"),
+            "description": format!("How a write asked before (add_comment, add_attachment, transition_issue, create_issue, advance_issue, set_fix_version, log_work, edit_worklog, delete_worklog, link_issues, unlink_issues, set_parent, add_watcher, remove_watcher, a timer's start_tracking or stop_tracking) ended, by its requestId: pending (the user hasn't answered in the inkledger app yet), done (with the result; edited when the user changed the text, the version's name or the time), rejected, failed (the tracker refused it), unknown (it may have been written), expired (not answered in a day), revoked (the link was removed) or withdrawn (a start ended by stop_tracking). {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "requestId": { "type": "string", "description": "The requestId the write (add_comment, transition_issue, link_issues…) answered." } }, "required": ["requestId"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
@@ -1205,7 +1310,13 @@ pub(crate) async fn send_with(
     body: Option<&Value>,
     timeout: Duration,
 ) -> Result<Value, String> {
-    call_with(link, key, method, path, query, body, timeout, &[]).await.map_err(|e| e.said)
+    call_with(link, key, method, path, query, body.map(Sent::Json), timeout, &[]).await.map_err(|e| e.said)
+}
+
+/// What a call carries: a JSON body, or a file's bytes as they are.
+pub(crate) enum Sent<'a> {
+    Json(&'a Value),
+    File(Vec<u8>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1215,15 +1326,17 @@ async fn call_with(
     method: reqwest::Method,
     path: &str,
     query: &[(&str, String)],
-    body: Option<&Value>,
+    body: Option<Sent<'_>>,
     timeout: Duration,
     roots: &[reqwest::Certificate],
 ) -> Result<Value, CallError> {
     let unanswered = |said: String| CallError { status: None, said };
     let client = client_with(&link.origin, roots).map_err(unanswered)?;
     let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).timeout(timeout).bearer_auth(key).query(query);
-    if let Some(b) = body {
-        req = req.json(b);
+    match body {
+        Some(Sent::Json(b)) => req = req.json(b),
+        Some(Sent::File(b)) => req = req.header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(b),
+        None => {}
     }
     let res = req.send().await.map_err(|e| unanswered(unreachable(&link.origin, &e)))?;
     let status = res.status().as_u16();
@@ -1687,6 +1800,10 @@ async fn call(name: &str, args: &Value) -> Said {
             }
             Ok(body) => request_write(&links, s("account"), "issue/version", body).await,
         },
+        "add_attachment" => match (tracker_body(args, &[]), attachment_file(args)) {
+            (Err(e), _) | (_, Err(e)) => Err(e),
+            (Ok(body), Ok(file)) => request_attachment(&links, s("account"), &body, file).await,
+        },
         "add_comment" => match tracker_body(args, &["text"]) {
             Err(e) => Err(e),
             Ok(body) if body.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty()) => {
@@ -1823,7 +1940,7 @@ pub async fn handle(msg: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "inkledger", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, transition_issue, advance_issue, set_fix_version, create_issue, link_issues, unlink_issues, set_parent, add_watcher and remove_watcher write on the tracker itself (for a new issue, suggest_issue_placement first says where it goes and how to classify it) (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation, list_link_types the tracker's link types, list_watchers who watches an issue, list_versions the versions an issue's project has): {TRACKER_WRITE_NOTE} Links, parents and watchers are the tracker's own (set_issue_info's related issues stay in inkledger); {TIE_UNSUPPORTED_NOTE} {DATA_NOTE}")
+                "instructions": format!("The user's issues in inkledger, for each server linked in the inkledger app: search and read them, and their plans and resolutions (issue work). Start with list_accounts when more than one server may be linked. save_plan, classify_plan, update_work, answer_question, save_resolution, set_issue_info and remove_work write the user's issue work in their name, in English. To pick a plan up again, plan_answers reads the answers given to its questions. {WRITE_NOTE} add_comment, add_attachment, transition_issue, advance_issue, set_fix_version, create_issue, link_issues, unlink_issues, set_parent, add_watcher and remove_watcher write on the tracker itself (for a new issue, suggest_issue_placement first says where it goes and how to classify it) (list_transitions reads what a move may be, preview_advance what the user's status rules pick for a situation, list_link_types the tracker's link types, list_watchers who watches an issue, list_versions the versions an issue's project has): {TRACKER_WRITE_NOTE} Links, parents and watchers are the tracker's own (set_issue_info's related issues stay in inkledger); {TIE_UNSUPPORTED_NOTE} {DATA_NOTE}")
             }))
         }
         "ping" => ok(json!({})),
@@ -2042,7 +2159,7 @@ pub(crate) async fn save_with_folder(link: &Link, path: &str, body: Value, timeo
 
 async fn save_with_key(link: &Link, key: &str, path: &str, body: Value, timeout: Duration) -> Result<Value, String> {
     let had_repo = body.pointer("/session/repo").is_some();
-    match call_with(link, key, reqwest::Method::POST, path, &[], Some(&body), timeout, &[]).await {
+    match call_with(link, key, reqwest::Method::POST, path, &[], Some(Sent::Json(&body)), timeout, &[]).await {
         Err(e) if had_repo && e.status == Some(400) && e.said.contains("repo") => {
             send_with(link, key, reqwest::Method::POST, path, &[], Some(&without_repo(body)), timeout).await
         }
@@ -2177,7 +2294,7 @@ async fn send_tracking(
 async fn send_heartbeat(link: &Link, body: &Value, stored: impl Fn(&str) -> Option<String>) -> Result<Value, String> {
     let key = heartbeat_key(&link.origin).ok_or_else(|| no_key(&link.origin))?;
     let send = |key: String| async move {
-        call_with(link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(body), HEARTBEAT_TIMEOUT, &[]).await
+        call_with(link, &key, reqwest::Method::POST, "timers/heartbeat", &[], Some(Sent::Json(body)), HEARTBEAT_TIMEOUT, &[]).await
     };
     let refused = match send(key.clone()).await {
         Err(e) if e.status == Some(401) => e,
@@ -2720,6 +2837,7 @@ mod tests {
                 "list_versions",
                 "set_fix_version",
                 "add_comment",
+                "add_attachment",
                 "transition_issue",
                 "write_status",
                 "list_create_targets",
@@ -2973,6 +3091,59 @@ mod tests {
         assert!(block(ask_with(&link(origin), &key, "me", &[])).unwrap_err().contains("answered HTTP 500"));
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert!(block(ask_with(&link(format!("http://127.0.0.1:{closed}")), &key, "me", &[])).unwrap_err().contains("can't be reached"));
+    }
+
+    #[test]
+    fn a_file_to_attach_is_read_whole_and_secrets_stay_here() {
+        let dir = std::env::temp_dir().join(format!("ikl-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, bytes: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let read = |path: &str| attachment_file(&json!({ "path": path }));
+        let ok = put("report 1.txt", b"abc");
+        assert_eq!(read(&ok).unwrap(), AttachmentFile { name: "report 1.txt".into(), bytes: b"abc".to_vec() });
+        assert_eq!(attachment_file(&json!({ "path": ok, "name": "final.txt" })).unwrap().name, "final.txt");
+        assert!(read("report 1.txt").unwrap_err().contains("absolute"));
+        assert!(attachment_file(&json!({})).unwrap_err().contains("required"));
+        assert!(read(&dir.join("none").to_string_lossy()).unwrap_err().contains("can't be read"));
+        assert!(read(&dir.to_string_lossy()).unwrap_err().contains("not a file"));
+        assert!(read(&put("empty.txt", b"")).unwrap_err().contains("is empty"));
+        assert_eq!(read(&put("max.bin", &vec![1; ATTACHMENT_MAX_BYTES as usize])).unwrap().bytes.len() as u64, ATTACHMENT_MAX_BYTES);
+        assert!(read(&put("big.bin", &vec![1; ATTACHMENT_MAX_BYTES as usize + 1])).unwrap_err().contains("too big"));
+        for name in [".env", ".env.local", "prod.env", "server.KEY", "id_ed25519", "store.jks"] {
+            assert!(read(&put(name, b"x")).unwrap_err().contains("never attached"), "{name}");
+        }
+        // In two pieces: no key header is ever committed (api/modules/modules.test.ts).
+        let inside = put("notes.txt", concat!("hello\n-----BEGIN OPENSSH ", "PRIVATE KEY-----\n").as_bytes());
+        assert!(read(&inside).unwrap_err().contains("never attached"));
+        #[cfg(unix)]
+        {
+            let link = dir.join("harmless.txt");
+            std::os::unix::fs::symlink(dir.join(".env"), &link).unwrap();
+            assert!(read(&link.to_string_lossy()).unwrap_err().contains("never attached"), "a link to a secret");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_to_attach_goes_as_the_body_with_its_hash() {
+        let key = format!("ikl_ag_{}", "k".repeat(43));
+        let (origin, req) = serve_once("200 OK", r#"{"status":"pending","requestId":"r1"}"#);
+        let link = Link { origin, name: "Dev".into(), write: true, issues: true, timers: false };
+        let body = tracker_body(&json!({ "key": "APP-1", "connectionId": 3 }), &[]).unwrap();
+        let file = AttachmentFile { name: "a b.txt".into(), bytes: b"abc".to_vec() };
+        assert_eq!(block(send_file(&link, &key, &body, file)).unwrap()["requestId"], "r1");
+        let sent = req.recv().unwrap();
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(
+            sent.starts_with(&format!("POST /api/agent/v1/issue/attachment?key=APP-1&name=a+b.txt&sha256={sum}&connectionId=3 HTTP/1.1")),
+            "{sent}"
+        );
+        assert!(sent.to_lowercase().contains("content-type: application/octet-stream"), "{sent}");
+        assert!(sent.ends_with("\r\n\r\nabc"), "{sent}");
     }
 
     #[test]

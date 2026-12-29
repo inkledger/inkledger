@@ -127,6 +127,7 @@ export async function purgeDecisions(now = Date.now()) {
   await getDb()
     .delete(decisions)
     .where(and(notInArray(decisions.state, [...LIVE]), lt(decisions.updatedAt, new Date(now - KEEP_ENDED_MS))));
+  await (await import("../agent/files")).dropEndedAgentFiles(undefined, now);
 }
 
 /** The user's open questions, and the ones answered in the last few seconds (to say "decided elsewhere"). */
@@ -182,11 +183,11 @@ function conflict(cur: Decision | undefined): never {
  * same question is refused and nothing is written twice. Then `run` acts:
  * done → resolved; failed → open again with the error, for every page.
  */
-export async function answer<T>(userId: number, ref: { id: string; revision: number }, by: Actor, choice: string, run: (claimed: Decision) => Promise<T>, resultOf: (r: T) => Record<string, unknown> = () => ({})): Promise<T> {
+export async function answer<T>(userId: number, ref: { id: string; revision: number }, by: Actor, choice: string, run: (claimed: Decision) => Promise<T>, resultOf: (r: T) => Record<string, unknown> = () => ({}), leaseMs = ANSWER_LEASE_MS): Promise<T> {
   const db = getDb();
   const [claimed] = await db
     .update(decisions)
-    .set({ state: "resolving", busyBy: by.client ?? "?", busyLabel: by.label, busyUntil: new Date(Date.now() + ANSWER_LEASE_MS), revision: sql`${decisions.revision} + 1`, updatedAt: new Date() })
+    .set({ state: "resolving", busyBy: by.client ?? "?", busyLabel: by.label, busyUntil: new Date(Date.now() + leaseMs), revision: sql`${decisions.revision} + 1`, updatedAt: new Date() })
     .where(and(eq(decisions.id, ref.id), eq(decisions.userId, userId), eq(decisions.state, "open"), eq(decisions.revision, ref.revision)))
     .returning();
   if (!claimed) {

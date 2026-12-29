@@ -125,6 +125,7 @@ export const USER_DATA: Record<string, TablePolicy> = {
   project_issues: { kind: "child", parent: "followed_projects", via: "follow_id", export: all },
   project_status_areas: { kind: "child", parent: "followed_projects", via: "follow_id", export: all },
   decisions: { kind: "user", export: all },
+  agent_write_files: { kind: "user", export: { omit: ["data", "sha256"] } },
   feedback: { kind: "user", export: { omit: ["screenshot"] } },
   feedback_comments: { kind: "child", parent: "feedback", via: "feedback_id", export: all },
   chat_members: { kind: "user", export: all },

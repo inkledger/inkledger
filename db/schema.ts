@@ -2976,6 +2976,32 @@ export const decisions = pgTable(
   ],
 );
 
+/**
+ * The file a coding agent asks to attach to an issue (add_attachment, api/agent/files.ts), sealed, while
+ * its question waits: what the user approves is these bytes. Gone as soon as the question is answered or ends.
+ */
+export const agentWriteFiles = pgTable(
+  "agent_write_files",
+  {
+    decisionId: uuid("decision_id")
+      .primaryKey()
+      .references(() => decisions.id, { onDelete: "cascade" }),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** Read from the bytes when it came, never the agent's word */
+    contentType: text("content_type").notNull(),
+    size: integer("size").notNull(),
+    sha256: text("sha256").notNull(),
+    data: bytea("data").notNull(),
+    createdAt: ms("created_at")
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("idx_agent_write_files_user").on(t.userId)],
+);
+
 export type Decision = typeof decisions.$inferSelect;
 
 /**

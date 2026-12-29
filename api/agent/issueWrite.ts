@@ -11,8 +11,10 @@ import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
 import { issueKeyInput } from "../lib/inputs";
 import { askAgentWrite, agentWriteStatus } from "./writeRequests";
+import { agentFile } from "./files";
 import { t } from "@contracts/i18n";
-import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
+import { providerName } from "@contracts/providerNames";
+import { AGENT_ATTACHMENT_PATH, AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf, callerFor, issueTitle } from "./http";
 
 const connectionId = z.coerce.number().int().positive().optional();
 const transitionsQuery = z.object({ key: issueKeyInput, connectionId });
@@ -29,6 +31,8 @@ const transitionBody = z
 
 const versionsQuery = z.object({ key: issueKeyInput, connectionId });
 const versionBody = z.object({ key: issueKeyInput, connectionId, name: z.string().trim().min(1).max(255) });
+/** An attachment's query: its body is the file itself, whose hash the app took when it read it. */
+const attachmentQuery = z.object({ key: issueKeyInput, connectionId, name: z.string().trim().min(1).max(255), sha256: z.string().regex(/^[0-9a-f]{64}$/) });
 /** A version's name as it is compared: trimmed, any case. */
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -122,6 +126,31 @@ export function registerAgentIssueWriteRoutes(app: Hono<{ Bindings: HttpBindings
       if (!v.editable) return answer(c, { error: t("server.issues.versionNotEditable", { key }) }, 400);
       if (v.archived.some((n) => sameName(n, name))) return answer(c, { error: t("server.issues.versionArchived", { name, key }) }, 400);
       return answer(c, await askAgentWrite(agentWho(c, user, keyId), { write: "version", issueKey: key, ...(conn ? { connectionId: conn } : {}), name }, issueTitle(issue)));
+    }),
+  );
+
+  /**
+   * A file attached to the issue (the body, at most UPLOAD_MAX_BYTES: api/boot.ts), asked of the user, who
+   * may open it on the card: it waits here, sealed, until they answer. Jira only, as the issue page's own
+   * uploads; elsewhere the answer says "unsupported" and nothing is asked.
+   */
+  app.post(AGENT_ATTACHMENT_PATH, (c) =>
+    asOwner(c, "issues:write", async (user, keyId) => {
+      const p = attachmentQuery.safeParse(c.req.query());
+      if (!p.success) return badInput(c, p.error);
+      const { key, name, sha256, connectionId: conn } = p.data;
+      const caller = callerFor(c, user, keyId);
+      const on = await caller.issues.tieSupport({ key, connectionId: conn });
+      if (on.tracker !== "jira") {
+        const tracker = providerName(on.tracker);
+        return answer(c, { status: "unsupported", write: "attachment", issueKey: key, tracker, reason: t("server.agentWrites.noAttachments", { tracker }) });
+      }
+      const issue = await caller.issues.get({ key, connectionId: on.connectionId });
+      const file = agentFile(name, Buffer.from(await c.req.arrayBuffer()));
+      if (file.size === 0) return answer(c, { error: t("server.attachments.noFile") }, 400);
+      if (file.sha256 !== sha256) return answer(c, { error: t("server.agentWrites.fileChanged") }, 400);
+      const ask = { write: "attachment", issueKey: key, connectionId: on.connectionId, name: file.name, contentType: file.contentType, size: file.size, sha256 } as const;
+      return answer(c, await askAgentWrite(agentWho(c, user, keyId), ask, issueTitle(issue), file));
     }),
   );
 

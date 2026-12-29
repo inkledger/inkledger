@@ -28,6 +28,10 @@ exports[`exporting a person's data > is a ZIP of every table of theirs, their ro
       "rows": 1,
     },
     {
+      "name": "data/agent_write_files.json",
+      "rows": 1,
+    },
+    {
       "name": "data/ai_org_key_users.json",
       "rows": 1,
     },

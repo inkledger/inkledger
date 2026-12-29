@@ -16,6 +16,8 @@ import { closeDb, initDb, pingDb } from "./queries/connection";
 import { registerAttachmentRoutes, UPLOAD_MAX_BYTES } from "./attachments";
 import { registerIdeaFileRoutes } from "./ideaFiles";
 import { registerChatFileRoutes } from "./chat/files";
+import { registerAgentFileRoutes } from "./agent/files";
+import { AGENT_ATTACHMENT_PATH } from "./agent/http";
 import { CHAT_FILE_MAX_BYTES } from "@contracts/chat";
 import { IDEA_FILE_MAX_BYTES } from "@contracts/ideaFiles";
 import { registerDownloadRoutes } from "./downloads";
@@ -137,7 +139,7 @@ const mailCopyBody = (c: Parameters<typeof uploadBody>[0], next: Parameters<type
 app.use((c, next) =>
   c.req.method === "POST" && (/^\/api\/mail\/\d+\/copy$/.test(c.req.path) || c.req.path === "/api/outlook/copy")
     ? mailCopyBody(c, next)
-    : c.req.method === "POST" && /^\/api\/issues\/[^/]+\/attachments$/.test(c.req.path)
+    : c.req.method === "POST" && (/^\/api\/issues\/[^/]+\/attachments$/.test(c.req.path) || c.req.path === AGENT_ATTACHMENT_PATH)
     ? uploadBody(c, next)
     : c.req.method === "POST" && /^\/api\/ideas\/\d+\/files$/.test(c.req.path)
     ? ideaFileBody(c, next)
@@ -238,6 +240,7 @@ registerOutlookRoutes(app);
 registerCopyRoutes(app);
 registerIdeaFileRoutes(app);
 registerChatFileRoutes(app);
+registerAgentFileRoutes(app);
 registerEventRoutes(app);
 registerDeskChatRoutes(app);
 registerAuditRoutes(app);

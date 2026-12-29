@@ -18,6 +18,8 @@ import { agentKeyUser, type AgentScope } from "./keys";
 
 export type C = Context<{ Bindings: HttpBindings }>;
 export const AGENT_BASE = "/api/agent/v1";
+/** A file to attach, its bytes as the body: api/boot.ts gives it an upload's limit. */
+export const AGENT_ATTACHMENT_PATH = `${AGENT_BASE}/issue/attachment`;
 
 const noStore = { "cache-control": "no-store" };
 export const answer = (c: C, data: unknown, status: 200 | 400 = 200) => c.json(data as object, status, noStore);

@@ -423,6 +423,16 @@ export function jiraSimulator(
       const ids = ((body.ids as number[] | undefined) ?? []).map(String);
       return json(ids.map((id) => worklogs.get(id)).filter((w): w is Worklog => !!w).map(worklogView));
     }
+    // Files sent (multipart, field "file"): refused without the XSRF opt-out, as Jira does.
+    if ((m = /^\/issue\/([^/]+)\/attachments$/.exec(path)) && method === "POST") {
+      const i = issues.get(decodeURIComponent(m[1]));
+      if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);
+      if (new Headers(init?.headers).get("x-atlassian-token") !== "no-check") return json({ errorMessages: ["XSRF check failed"] }, 403);
+      const files = init?.body instanceof FormData ? init.body.getAll("file").filter((f): f is File => f instanceof File) : [];
+      const made = await Promise.all(files.map(async (f) => ({ id: String(++seq), filename: f.name, mimeType: f.type, bytes: new Uint8Array(await f.arrayBuffer()) })));
+      i.attachments = [...(i.attachments ?? []), ...made];
+      return json(made.map(attachmentView));
+    }
     if ((m = /^\/issue\/([^/]+)\/comment$/.exec(path))) {
       const i = issues.get(decodeURIComponent(m[1]));
       if (!i) return json({ errorMessages: ["Issue does not exist"] }, 404);

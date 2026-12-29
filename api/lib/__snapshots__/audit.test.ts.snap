@@ -50,6 +50,15 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "agentIssues.attachment": {
+    "kept": [
+      "attachmentId",
+      "connectionId",
+      "issueKey",
+      "size",
+    ],
+    "redacted": 17,
+  },
   "agentIssues.comment": {
     "kept": [
       "commentId",

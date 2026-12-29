@@ -1319,7 +1319,7 @@ export async function uploadAttachments(
     body: form,
     headers: { "X-Atlassian-Token": "no-check" },
     // The whole transfer, body included: a minute plus the files' bytes at a slow uplink's pace.
-    signal: AbortSignal.timeout(JIRA_TRANSFER_TIMEOUT_MS + Math.ceil(bytes / UPLOAD_SLOWEST_BYTES_PER_MS)),
+    signal: AbortSignal.timeout(uploadTimeoutMs(bytes)),
   });
 }
 
@@ -1328,6 +1328,9 @@ const JIRA_TRANSFER_TIMEOUT_MS = 60_000;
 
 /** The slowest uplink an upload allows for: about 256 kbit/s (20 MB in under 12 minutes). */
 const UPLOAD_SLOWEST_BYTES_PER_MS = 32;
+
+/** How long an upload of this many bytes may take before it is given up. */
+export const uploadTimeoutMs = (bytes: number): number => JIRA_TRANSFER_TIMEOUT_MS + Math.ceil(bytes / UPLOAD_SLOWEST_BYTES_PER_MS);
 
 /**
  * Authenticated GET of an absolute Jira URL (attachment content/thumbnail).

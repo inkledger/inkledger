@@ -12,9 +12,11 @@ import { t } from "@contracts/i18n";
 import { issueAppPath } from "@contracts/links";
 import { getDb } from "../queries/connection";
 import { record, type AuditRequest } from "../lib/audit";
-import { answer, told, type Actor } from "../decisions/store";
+import { ANSWER_LEASE_MS, answer, told, type Actor } from "../decisions/store";
+import { uploadTimeoutMs } from "../jira/client";
 import { afterIssueChange, letGo } from "./timers";
 import type { CreateChange } from "./createCheck";
+import { attachAgentFile, dropEndedAgentFiles, keepAgentFileIn, type AgentFile } from "./files";
 
 export const AGENT_WRITE = "agent-write";
 /** How long a request waits for the user before it ends unanswered. */
@@ -48,7 +50,14 @@ export type AgentWriteAsk =
   | AgentTimerStartAsk
   | AgentTimerStopAsk
   | AgentTieAsk
-  | AgentVersionAsk;
+  | AgentVersionAsk
+  | AgentAttachmentAsk;
+
+/**
+ * A file to attach to an issue (add_attachment, api/agent/issueWrite.ts), Jira only: its name, kind and
+ * hash; the bytes wait beside the question (api/agent/files.ts), nothing of them to change on the card.
+ */
+export type AgentAttachmentAsk = { write: "attachment"; issueKey: string; connectionId: number; name: string; contentType: string; size: number; sha256: string };
 
 /**
  * A release version (Fix version) to add to an issue (set_fix_version, api/agent/issueWrite.ts), by its name: whether
@@ -95,7 +104,7 @@ export type AgentTieAsk =
   | { write: "watcher"; issueKey: string; connectionId?: number; action: "add" | "remove"; person: { remoteId: string; name: string; handle: string | null } };
 
 /** Every kind of write, as the agent reads it back. */
-export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "worklog-edit", "worklog-delete", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher", "version"] as const;
+export const AGENT_WRITE_KINDS = ["comment", "transition", "create", "worklog", "worklog-edit", "worklog-delete", "timer-start", "timer-stop", "link", "unlink", "parent", "watcher", "version", "attachment"] as const;
 export type AgentWriteKind = (typeof AGENT_WRITE_KINDS)[number];
 
 /**
@@ -216,6 +225,8 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
       // A version: one open per name (any case).
       case "version":
         return { n: ask.name.trim().toLowerCase() };
+      case "attachment":
+        return { n: ask.name, h: ask.sha256 };
     }
   })();
   const hash = createHash("sha256").update(JSON.stringify([ask.write, ask.issueKey, ask.connectionId ?? null, what])).digest("hex").slice(0, 32);
@@ -226,9 +237,9 @@ const dedupeOf = (keyId: number, ask: AgentWriteAsk) => {
  * Holds the write as a question to the user, on every page of theirs; the open one when the same
  * write is asked again. Checked by the caller before (issue, text, transition).
  */
-export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId: number }, ask: AgentWriteAsk, issueTitle: string): Promise<AgentWriteStatus> {
+export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId: number }, ask: AgentWriteAsk, issueTitle: string, file?: AgentFile): Promise<AgentWriteStatus> {
   const userId = who.user.id;
-  const made = await openAgentWrite(userId, who.agentKeyId, ask, issueTitle);
+  const made = await openAgentWrite(userId, who.agentKeyId, ask, issueTitle, file);
   if (made.fresh) {
     await record(who, "agentIssues.request", {
       // A new issue has no key yet: its project names where it goes.
@@ -243,7 +254,7 @@ export async function askAgentWrite(who: AuditRequest & { user: User; agentKeyId
  * The question itself, on every page of the user's (told), or the open one asked the same: no audit
  * here (the caller records it, as a request or as the server's own when nobody asked).
  */
-export async function openAgentWrite(userId: number, agentKeyId: number, ask: AgentWriteAsk, issueTitle: string): Promise<{ d: Decision; fresh: boolean }> {
+export async function openAgentWrite(userId: number, agentKeyId: number, ask: AgentWriteAsk, issueTitle: string, file?: AgentFile): Promise<{ d: Decision; fresh: boolean }> {
   const db = getDb();
   const [key] = await db.select({ label: agentKeys.label }).from(agentKeys).where(eq(agentKeys.id, agentKeyId));
   const dedupeKey = dedupeOf(agentKeyId, ask);
@@ -263,7 +274,10 @@ export async function openAgentWrite(userId: number, agentKeyId: number, ask: Ag
       .values({ userId, kind: AGENT_WRITE, dedupeKey, payload: JSON.stringify(payload), createdLabel: payload.agentLabel })
       .onConflictDoNothing()
       .returning();
-    if (d) return { d, fresh: true };
+    if (d) {
+      if (file) await keepAgentFileIn(tx, userId, d.id, file);
+      return { d, fresh: true };
+    }
     // The same write asked at the same moment by another call (uq_decisions_open): that one's, read now.
     const twin = await openOne();
     if (!twin) throw new Error(`[agent-write] ${dedupeKey}: neither made nor found open`);
@@ -337,6 +351,7 @@ export async function endStaleAgentWrites(userId: number, now = Date.now()): Pro
       .returning();
     if (next) told(userId, next);
   }
+  await dropEndedAgentFiles(userId);
 }
 
 /** The request's own payload, refused when the decision isn't one. */
@@ -393,6 +408,8 @@ export type AgentWriteRunner = {
   timerStart: (p: AgentTimerStartAsk & { agentKeyId: number }, edit: TimerStartEdit, opId: string) => Promise<Record<string, unknown>>;
   /** The version of that name added to the issue (created in its project when it has none). */
   version: (p: AgentVersionAsk & { agentKeyId: number }, name: string) => Promise<{ versionId: string; version: string; created: boolean; alreadySet: boolean }>;
+  /** The file kept with the question, attached to the issue on its tracker. */
+  attachment: (p: AgentAttachmentAsk & { agentKeyId: number }, requestId: string) => Promise<{ attachmentId: string; name: string; size: number }>;
   /** The timer stopped where the card ends it (api/agent/timers.ts stopApproved). */
   timerStop: (p: AgentTimerStopAsk & { agentKeyId: number }, end: Date) => Promise<Record<string, unknown>>;
   /** A tie or a watcher, as asked: what was written. */
@@ -456,6 +473,14 @@ export function agentWriteRunner(ctx: CallerCtx): AgentWriteRunner {
         after: { issueKey: p.issueKey, connectionId: p.connectionId ?? null, versionId: r.version.id, created: r.created, alreadySet: r.alreadySet },
       });
       return { versionId: r.version.id, version: r.version.name, created: r.created, alreadySet: r.alreadySet };
+    },
+    attachment: async (p, requestId) => {
+      const r = await attachAgentFile(ctx.user, requestId, p.issueKey, p.connectionId);
+      await record(keyWho(p), "agentIssues.attachment", {
+        target: { type: "issue", id: p.issueKey, ownerUserId: ctx.user.id },
+        after: { issueKey: p.issueKey, connectionId: p.connectionId, attachmentId: r.attachmentId, size: r.size },
+      });
+      return r;
     },
     transition: async (p) => {
       if (p.write !== "transition") throw new TRPCError({ code: "BAD_REQUEST" });
@@ -608,6 +633,10 @@ export async function approveAgentWrite(
   const userId = who.user.id;
   await endStaleAgentWrites(userId);
   let edited = false;
+  // A file's upload may outlast the usual answer: held as long as the upload itself may take.
+  const [asked] = await getDb().select({ payload: decisions.payload }).from(decisions).where(and(eq(decisions.id, ref.id), eq(decisions.userId, userId)));
+  const { write, size } = parse(asked?.payload ?? "{}");
+  const lease = write === "attachment" && typeof size === "number" ? ANSWER_LEASE_MS + uploadTimeoutMs(size) : ANSWER_LEASE_MS;
   const result = await answer(
     userId,
     ref,
@@ -661,6 +690,10 @@ export async function approveAgentWrite(
           const r: Record<string, unknown> = { ...(await run.version(p, name)) };
           return r;
         }
+        if (p.write === "attachment") {
+          const r: Record<string, unknown> = { ...(await run.attachment(p, d.id)) };
+          return r;
+        }
         if (p.write === "worklog") {
           // As the user left it on the card (checked before: worklogEditOf); the comment may be emptied.
           const chosen = edit.worklog ?? { started: p.started, seconds: p.seconds, comment: p.comment };
@@ -695,7 +728,9 @@ export async function approveAgentWrite(
       }
     },
     (r) => ({ result: r, edited: edited && !("failed" in r) }),
+    lease,
   );
+  await dropEndedAgentFiles(userId);
   const [d] = await getDb().select().from(decisions).where(eq(decisions.id, ref.id));
   const p = parse(d?.payload ?? "{}");
   // A new issue: its key once made, else the project it was to go to.
@@ -721,6 +756,7 @@ export async function rejectAgentWrite(who: AuditRequest & { user: User }, ref: 
     p = payloadOf(d);
     return {};
   });
+  await dropEndedAgentFiles(userId);
   const asked = p as AgentWritePayload | null;
   const issueKey = asked?.write === "create" ? asked.project : (asked?.issueKey ?? "");
   await record(who, "agentIssues.reject", {

@@ -115,7 +115,16 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
             }
           )
         );
-      else if (s.write === "timer-stop" && s.status === "done")
+      else if (s.write === "attachment" && s.status === "done") {
+        toast.success(
+          t("ui.agentWrite.attached", {
+            name: str(s.result?.name),
+            key: s.issueKey,
+          })
+        );
+        // The issue's page, if open, shows it among its files.
+        void utils.issues.invalidate();
+      } else if (s.write === "timer-stop" && s.status === "done")
         toast.success(
           t(
             s.result?.status === "stopped"
@@ -143,6 +152,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
   // A tie or a watcher (link, unlink, parent, watcher): nothing on the card to change.
   const isTie = isTieWrite(p.write);
   const isVersion = p.write === "version";
+  const isAttachment = p.write === "attachment";
   // A write this app doesn't know (a newer server's): shown, never approvable here.
   const isUnknown =
     !isComment &&
@@ -151,6 +161,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     !isWorklogDelete &&
     !isTimer &&
     !isVersion &&
+    !isAttachment &&
     !isTransition &&
     !isTie;
   // A release version: the name as typed, and what it is in the project now (read again as it is typed).
@@ -225,6 +236,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     !isTimer &&
     !isTie &&
     !isVersion &&
+    !isAttachment &&
     !isUnknown &&
     !isWorklogDelete &&
     (isComment || isCreate || isWorklog || asked !== "");
@@ -284,6 +296,7 @@ export function useAgentWriteAnswer(d: AgentWriteView) {
     isTimerStart,
     isTimerStop,
     isVersion,
+    isAttachment,
     isUnknown,
     versionName,
     setVersionName,
@@ -642,6 +655,8 @@ export function agentWriteTitle(d: AgentWriteView): string {
           });
     case "version":
       return t("ui.agentWrite.versionTitle", { key });
+    case "attachment":
+      return t("ui.agentWrite.attachmentTitle", { key });
     case "transition":
       return t("ui.agentWrite.moveTitle", { key });
     default:
