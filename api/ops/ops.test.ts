@@ -136,7 +136,7 @@ describe("routes", { timeout: 60_000 }, () => {
     const { newAgentKey, agentKeyHash } = await import("../agent/keys");
     const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
     const kept = g.__iklLimiters;
-    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentWrite: 100, export: 100 });
+    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentCode: 2, agentWrite: 100, export: 100 });
     const ask = async (path: string, token: string, remoteAddress: string) => (await app.request(path, { headers: { authorization: `Bearer ${token}` } }, { incoming: { socket: { remoteAddress } } })).status;
     try {
       for (const [path, address] of [["/api/agent/v1/none", "198.51.100.21"], ["/scim/v2/none", "198.51.100.22"]]) {
@@ -174,7 +174,7 @@ describe("routes", { timeout: 60_000 }, () => {
 });
 
 describe("rate limits", () => {
-  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, agent: 2, agentWrite: 2, export: 1 };
+  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, agent: 2, agentCode: 2, agentWrite: 2, export: 1 };
 
   const ctx = (userId: number | null, remoteAddress?: string) => ({ user: userId === null ? null : { id: userId }, req: new Request("http://localhost/api/trpc/x"), remoteAddress, resHeaders: new Headers() });
 

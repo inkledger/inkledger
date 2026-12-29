@@ -101,7 +101,7 @@ const aiUserKey = sealedText({ name: "ai_user_settings.sealed_key", table: aiUse
 /** A Claude API key: the organisation's (scope ai:org:<id>). */
 const aiOrgKey = sealedText({ name: "ai_org_keys.sealed_key", table: aiOrgKeys, id: aiOrgKeys.id, value: aiOrgKeys.sealedKey, key: "sealedKey", scope: (id) => `ai:org:${id}` });
 
-/** A repository's deploy key for issue planning (scope ai:repo:<id>, api/ai/repos/store.ts). */
+/** A repository's deploy key for issue planning (scope ai:repo:<id>, api/code/repos/store.ts). */
 const aiRepoKey = sealedText({ name: "ai_repositories.sealed_private_key", table: aiRepositories, id: aiRepositories.id, value: aiRepositories.sealedPrivateKey, key: "sealedPrivateKey", scope: (id) => `ai:repo:${id}` });
 
 /** A data source's role password for issue planning (scope ai:db:<id>, api/ai/data/store.ts). */

@@ -74,15 +74,3 @@ export type LocalOutcome = {
 export const LOCAL_LEASE_MS = 15 * 60_000;
 /** Turns a desktop run may take. */
 export const LOCAL_MAX_TURNS = 60;
-
-/**
- * A glob both the server and the desktop app read the same way: letters, digits and
- * `. _ - * ? / { } , @ + ~ #` and space, relative, never `..`, braces closed. The same rule as
- * `safe_glob` in src-tauri/src/ai_local/stream.rs (a glob the app can't read stops its run).
- */
-export function isSafeDenyGlob(glob: string): boolean {
-  const g = glob.trim();
-  if (!g || g.length > 200 || g.startsWith("/") || g.split("/").includes("..")) return false;
-  if (![...g].every((c) => /[\p{L}\p{N}]/u.test(c) || "._-*?/{},@+~# ".includes(c))) return false;
-  return [...g].filter((c) => c === "{").length === [...g].filter((c) => c === "}").length;
-}

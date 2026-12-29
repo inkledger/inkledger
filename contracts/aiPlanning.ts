@@ -1,6 +1,7 @@
 // Issue planning (docs/work/ai-layer.md §6–§8), shared by the server and the page: the plan a
 // model writes for an issue, a run's life, and what the issue section reads. Plain types only
 // (no zod on the client); the server's schema is api/ai/planning/schema.ts.
+import type { RepoCopy } from "./code";
 import type { AiRefusal, PayMode } from "./ai";
 
 /** What starts a run: the issue assigned to someone with automatic planning, a click, the issue's chat (batch 9). */
@@ -172,6 +173,9 @@ export type AiRepositoryView = {
   errorCode: string | null;
   /** The scopes that read it */
   scopeIds: number[];
+  /** The copy people's agents read, and who they are: roles of the whole server, teams */
+  copy: RepoCopy;
+  readers: { roleIds: number[]; teamIds: number[] };
   updatedAt: number;
 };
 

@@ -10,8 +10,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jiraSignIn } from "../../testing/signIn";
-import type { AgentQuery } from "../runner/agent";
-import type { RunnerClient } from "../runner/client";
+import type { AgentQuery } from "../../code/runner/agent";
+import type { RunnerClient } from "../../code/runner/client";
 
 process.env.DATABASE_URL = ":memory:";
 
@@ -122,9 +122,9 @@ beforeAll(async () => {
   await resetDbForTests();
   const { env } = await import("../../lib/env");
   env.ollamaSimulator = null;
-  const { createRunnerApp } = await import("../runner/app");
-  const { createGit } = await import("../runner/git");
-  const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+  const { createRunnerApp } = await import("../../code/runner/app");
+  const { createGit } = await import("../../code/runner/git");
+  const { runnerClientFor, useRunnerForTests } = await import("../../code/runner/client");
   const root = join(base, "runner");
   runnerApp = createRunnerApp({ token: TOKEN, root, git: createGit({ root, protocol: "file" }), query: (p) => agent(p) }).app;
   useRunnerForTests(runnerClientFor({ url: "http://runner.test", token: TOKEN }));
@@ -154,9 +154,9 @@ beforeAll(async () => {
   await assignOrgKey(keyId, [u.id]);
 
   // The repository, its deploy key made here, its host key trusted, read by PRJ's planning.
-  const { createRepo, pinHostKey, setScopeRepos } = await import("../repos/store");
-  const { generateDeployKey } = await import("../repos/sshKey");
-  const { parseSshAddress } = await import("../repos/sshAddress");
+  const { createRepo, pinHostKey, setScopeRepos } = await import("../../code/repos/store");
+  const { generateDeployKey } = await import("../../code/repos/sshKey");
+  const { parseSshAddress } = await import("../../code/repos/sshAddress");
   const repo = await createRepo({ name: "Shop", address: parseSshAddress("git@git.example.it:acme/shop.git"), branch: null, key: generateDeployKey("inkledger Shop"), createdBy: adminId });
   repoId = repo.id;
   await pinHostKey(repo.id, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL", "SHA256:x", adminId);
@@ -169,7 +169,7 @@ afterEach(async () => {
   await q("DELETE FROM server_settings WHERE key = 'ai.budgets'");
 });
 afterAll(async () => {
-  (await import("../runner/client")).useRunnerForTests(undefined);
+  (await import("../../code/runner/client")).useRunnerForTests(undefined);
   rmSync(base, { recursive: true, force: true });
 });
 
@@ -237,7 +237,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
 
   it("the runner away: the run waits to be tried again, its units given back", async () => {
     const { drainPlanning } = await import("./worker");
-    const { runnerClientFor, useRunnerForTests, RunnerUnavailable } = await import("../runner/client");
+    const { runnerClientFor, useRunnerForTests, RunnerUnavailable } = await import("../../code/runner/client");
     const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
     const away: RunnerClient = { ...real, run: () => Promise.reject(new RunnerUnavailable("unreachable")) };
     useRunnerForTests(away);
@@ -302,7 +302,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
 
   it("a read the run's rules forbid, as the runner reports it: the plan is void", async () => {
     const { drainPlanning } = await import("./worker");
-    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { runnerClientFor, useRunnerForTests } = await import("../../code/runner/client");
     const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
     useRunnerForTests({
       ...real,
@@ -320,7 +320,7 @@ describe("issue planning on the runner", { timeout: 60_000 }, () => {
   it("the runner's phase and turns, as they come, are how far the run has got for the issue's viewers; gone once it ends", async () => {
     const { drainPlanning } = await import("./worker");
     const { progressOf } = await import("./progress");
-    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { runnerClientFor, useRunnerForTests } = await import("../../code/runner/client");
     const real = runnerClientFor({ url: "http://runner.test", token: TOKEN });
     let runId = 0;
     const seen: unknown[] = [];
@@ -404,9 +404,9 @@ describe("issue planning reading the scope's databases", { timeout: 120_000 }, (
     const { PGlite } = await import("@electric-sql/pglite");
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
     const { startClaudeSim } = await import("../../testing/claudeSim");
-    const { createRunnerApp } = await import("../runner/app");
-    const { createGit } = await import("../runner/git");
-    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { createRunnerApp } = await import("../../code/runner/app");
+    const { createGit } = await import("../../code/runner/git");
+    const { runnerClientFor, useRunnerForTests } = await import("../../code/runner/client");
     const { serveRunData, useDataConnectorForTests } = await import("../data/runAccess");
     const { createData, noteDataTest, setScopeData } = await import("../data/store");
     const { drainPlanning } = await import("./worker");
@@ -478,7 +478,7 @@ describe("issue planning reading the scope's databases", { timeout: 120_000 }, (
   });
 
   it("a runner older than the database tools: failed as such before anything is sent; without databases the same runner still serves", async () => {
-    const { runnerClientFor, useRunnerForTests } = await import("../runner/client");
+    const { runnerClientFor, useRunnerForTests } = await import("../../code/runner/client");
     const { createData, noteDataTest, setScopeData } = await import("../data/store");
     const { drainPlanning } = await import("./worker");
     const [{ id: adminId }] = await q<{ id: number }>("SELECT id FROM users WHERE username = 'root'");

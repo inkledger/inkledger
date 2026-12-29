@@ -6,7 +6,9 @@ import { ACTIVE_STATUSES, type AiRepositoryView, type AiRepoStatus } from "@cont
 import { aiAnalyses, aiRepositories, aiScopeRepositories, type AiRepository } from "@db/schema";
 import { getDb } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
-import { finish, SERVER_PAY_MODES } from "../planning/store";
+import { finish, SERVER_PAY_MODES } from "../../ai/planning/store";
+import { isCopyError } from "@contracts/code";
+import { accessByRepo, type RepoAccess } from "../access";
 import type { DeployKey } from "./sshKey";
 import type { SshAddress } from "./sshAddress";
 
@@ -14,7 +16,7 @@ export const repoScope = (id: number) => `ai:repo:${id}`;
 
 const statusOf = (s: string): AiRepoStatus => (s === "ok" || s === "failed" || s === "hostKeyChanged" ? s : "new");
 
-export function repoView(r: AiRepository, scopeIds: number[]): AiRepositoryView {
+export function repoView(r: AiRepository, scopeIds: number[], readers: RepoAccess = { roleIds: [], teamIds: [] }): AiRepositoryView {
   return {
     id: r.id,
     name: r.name,
@@ -31,6 +33,8 @@ export function repoView(r: AiRepository, scopeIds: number[]): AiRepositoryView 
     lastFetchAt: r.lastFetchAt?.getTime() ?? null,
     errorCode: r.errorCode,
     scopeIds,
+    copy: { commit: r.readyCommit, committedAt: r.readyAt?.getTime() ?? null, branch: r.readyBranch, checkedAt: r.checkedAt?.getTime() ?? null, error: isCopyError(r.copyError) ? r.copyError : null },
+    readers,
     updatedAt: r.updatedAt.getTime(),
   };
 }
@@ -38,8 +42,8 @@ export function repoView(r: AiRepository, scopeIds: number[]): AiRepositoryView 
 /** Every repository, by name, with the scopes that read it. */
 export async function repoViews(): Promise<AiRepositoryView[]> {
   const db = getDb();
-  const [rows, links] = await Promise.all([db.select().from(aiRepositories).orderBy(asc(aiRepositories.name)), db.select().from(aiScopeRepositories)]);
-  return rows.map((r) => repoView(r, links.filter((l) => l.repositoryId === r.id).map((l) => l.scopeId).sort((a, b) => a - b)));
+  const [rows, links, readers] = await Promise.all([db.select().from(aiRepositories).orderBy(asc(aiRepositories.name)), db.select().from(aiScopeRepositories), accessByRepo()]);
+  return rows.map((r) => repoView(r, links.filter((l) => l.repositoryId === r.id).map((l) => l.scopeId).sort((a, b) => a - b), readers.get(r.id)));
 }
 
 export async function repoById(id: number): Promise<AiRepository | null> {
@@ -106,7 +110,7 @@ export async function updateRepo(row: AiRepository, o: { name: string; address: 
       port: o.address.port,
       branch: o.branch,
       ...(moved ? { hostKey: null, hostKeyFingerprint: null, hostKeyConfirmedAt: null, hostKeyConfirmedBy: null, status: "new", errorCode: null } : {}),
-      ...(o.address.url !== row.url || o.branch !== row.branch ? { lastCommit: null, lastFetchAt: null } : {}),
+      ...(o.address.url !== row.url || o.branch !== row.branch ? { lastCommit: null, lastFetchAt: null, readyCommit: null, readyAt: null, readyBranch: null, checkedAt: null, copyError: null } : {}),
       updatedAt: new Date(),
     })
     .where(eq(aiRepositories.id, row.id))
@@ -149,7 +153,7 @@ export async function reposByScope(): Promise<Map<number, number[]>> {
 export async function pinHostKey(id: number, key: string, fingerprint: string, by: number, now = new Date()): Promise<AiRepository> {
   const [row] = await getDb()
     .update(aiRepositories)
-    .set({ hostKey: key, hostKeyFingerprint: fingerprint, hostKeyConfirmedAt: now, hostKeyConfirmedBy: by, status: "new", errorCode: null, updatedAt: now })
+    .set({ hostKey: key, hostKeyFingerprint: fingerprint, hostKeyConfirmedAt: now, hostKeyConfirmedBy: by, status: "new", errorCode: null, copyError: null, updatedAt: now })
     .where(eq(aiRepositories.id, id))
     .returning();
   return row;

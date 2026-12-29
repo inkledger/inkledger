@@ -3091,6 +3091,8 @@ export const aiUserSettings = pgTable("ai_user_settings", {
     .primaryKey()
     .references(() => users.id, { onDelete: "cascade" }),
   autoPlanOptOut: boolean("auto_plan_opt_out").notNull().default(false),
+  /** Their agents read the server's copies of the repositories open to them (docs/work/reference-code.md); off: only the files where they run */
+  readRepositories: boolean("read_repositories").notNull().default(true),
   localSeenAt: ms("local_seen_at"),
   localVersion: text("local_version"),
   /** The person's own Claude API key, sealed (scope ai:user:<id>); null: none */
@@ -3242,6 +3244,13 @@ export const aiRepositories = pgTable(
     lastFetchAt: ms("last_fetch_at"),
     /** Why the last check or fetch failed, as a code (never a message from the host) */
     errorCode: text("error_code"),
+    /** The copy people read (docs/work/reference-code.md), as the runner last said: its commit, the commit's date, its branch */
+    readyCommit: text("ready_commit"),
+    readyAt: ms("ready_at"),
+    readyBranch: text("ready_branch"),
+    /** When its branch was last looked at, and why that failed (api/code/runner/protocol.ts SYNC_ERRORS, or api/code/sync.ts) */
+    checkedAt: ms("checked_at"),
+    copyError: text("copy_error"),
     createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: ms("created_at")
       .notNull()
@@ -3256,6 +3265,44 @@ export const aiRepositories = pgTable(
     index("idx_ai_repositories_confirmed_by").on(t.hostKeyConfirmedBy),
     check("ai_repositories_status", sql`${t.status} IN ('new','ok','failed','hostKeyChanged')`),
   ],
+);
+
+/**
+ * Who may read a repository's copy with their own agent (docs/work/reference-code.md): each row a role
+ * held on the whole server, or a team. No row, nobody: the owner too.
+ */
+export const codeRepositoryAccess = pgTable(
+  "code_repository_access",
+  {
+    id: serial("id").primaryKey(),
+    repositoryId: integer("repository_id")
+      .notNull()
+      .references(() => aiRepositories.id, { onDelete: "cascade" }),
+    roleId: integer("role_id").references(() => roles.id, { onDelete: "cascade" }),
+    teamId: integer("team_id").references(() => teams.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    uniqueIndex("uq_code_repository_access").on(t.repositoryId, sql`coalesce(${t.roleId}, 0)`, sql`coalesce(${t.teamId}, 0)`),
+    index("idx_code_repository_access_role").on(t.roleId),
+    index("idx_code_repository_access_team").on(t.teamId),
+    check("code_repository_access_one", sql`(${t.roleId} IS NULL) <> (${t.teamId} IS NULL)`),
+  ],
+);
+
+/** The days a person read a repository's copy: one audit event a day each (api/code/read.ts), whichever node answered. */
+export const codeReads = pgTable(
+  "code_reads",
+  {
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repositoryId: integer("repository_id")
+      .notNull()
+      .references(() => aiRepositories.id, { onDelete: "cascade" }),
+    /** YYYY-MM-DD */
+    day: text("day").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.repositoryId, t.day] }), index("idx_code_reads_repository").on(t.repositoryId), index("idx_code_reads_day").on(t.day)],
 );
 
 /** The repositories a scope's runs read (docs/work/ai-layer.md §4). */

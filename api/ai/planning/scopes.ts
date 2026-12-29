@@ -6,11 +6,9 @@ import { and, eq } from "drizzle-orm";
 import { aiProjectScopes, type AiProjectScope } from "@db/schema";
 import type { AiScopeView } from "@contracts/aiPlanning";
 import { parseStringList } from "../../lib/json";
+import { DENY_DEFAULTS } from "../../code/deny";
 import { getDb } from "../../queries/connection";
 import type { Tracker } from "../../work/anchor";
-
-/** Never read, in every scope: environment files, keys and certificates, secret folders, and an agent's own settings. */
-export const DENY_DEFAULTS: readonly string[] = [".env", ".env.*", "**/*.pem", "**/*.key", "**/secrets/**", "**/.ssh/**", ".claude/**", ".mcp.json", "**/id_rsa*", "**/id_ed25519*"];
 
 export type { Tracker };
 

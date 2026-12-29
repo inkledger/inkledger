@@ -169,6 +169,8 @@ export const USER_DATA: Record<string, TablePolicy> = {
   ai_org_key_users: { kind: "user", export: all },
   ai_org_keys: { kind: "global", reason: "the organisation's Claude API keys (sealed; their creator set null with the account)" },
   ai_repositories: { kind: "global", reason: "the repositories issue planning reads (deploy keys sealed; their creator and the host-key confirmer set null with the account)" },
+  code_repository_access: { kind: "global", reason: "which roles and teams may read a repository's copy" },
+  code_reads: { kind: "user", export: all },
   ai_scope_repositories: { kind: "global", reason: "which repositories each issue-planning scope reads" },
   ai_data_sources: { kind: "global", reason: "the databases issue planning reads (role passwords sealed; their creator set null with the account)" },
   ai_scope_data_sources: { kind: "global", reason: "which databases each issue-planning scope reads" },

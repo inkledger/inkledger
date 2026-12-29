@@ -4,7 +4,7 @@
 // own AI settings and key (useAi). No secret is ever returned or kept in the audit log: a key
 // shows as its last four characters.
 import { z } from "zod";
-import { isSafeDenyGlob } from "@contracts/aiLocal";
+import { isSafeDenyGlob } from "@contracts/codeTools";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource } from "@db/schema";
@@ -22,17 +22,20 @@ import { testClaudeKey } from "../ai/providers/claude";
 import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey, stopRunsOf } from "../ai/keys";
 import { monthUsageOf, orgMonthUnits } from "../ai/usage";
 import { openFor } from "../lib/crypto";
+import { copiesStatus, readersToChoose, setAccess } from "../code/access";
+import { kickCodeSync } from "../code/sync";
+import type { CopiesStatus, RepoReaders } from "@contracts/code";
 import { scopeView } from "../ai/planning/scopes";
-import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../ai/repos/sshKey";
-import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError, type SshAddress } from "../ai/repos/sshAddress";
+import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../code/repos/sshKey";
+import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError, type SshAddress } from "../code/repos/sshAddress";
 import { assertSafeDataHost, DataHostError } from "../ai/data/address";
 import { cell, DataConnectError, withDataDb } from "../ai/data/db";
 import { blocking, checkRole } from "../ai/data/roleCheck";
 import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, rereads, setScopeData, stopRunsReadingData, updateData } from "../ai/data/store";
 import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
-import { createRepo, deleteRepo, noteRepoTest, pinHostKey, repoById, repoNameTaken, repoPrivateKey, reposByScope, repoView, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../ai/repos/store";
-import { currentRunner, RunnerUnavailable, type RunnerClient } from "../ai/runner/client";
-import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../ai/runner/protocol";
+import { createRepo, deleteRepo, noteRepoTest, pinHostKey, repoById, repoNameTaken, repoPrivateKey, reposByScope, repoView, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../code/repos/store";
+import { currentRunner, RunnerUnavailable, type RunnerClient } from "../code/runner/client";
+import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code/runner/protocol";
 import { env } from "../lib/env";
 import { finish } from "../ai/planning/store";
 import { kickPlanning } from "../ai/planning/worker";
@@ -458,6 +461,7 @@ export const aiRouter = createRouter({
           target: { type: "aiScope", id: row.id },
           after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds, dataSourceIds },
         });
+        kickCodeSync();
         return scopeView(row, repositoryIds, dataSourceIds);
       }),
 
@@ -470,6 +474,7 @@ export const aiRouter = createRouter({
         const active = await getDb().select().from(aiAnalyses).where(and(eq(aiAnalyses.scopeId, row.id), inArray(aiAnalyses.status, [...ACTIVE_STATUSES])));
         for (const run of active) await finish(run, "cancelled", "scopeGone");
         await getDb().delete(aiProjectScopes).where(eq(aiProjectScopes.id, row.id));
+        kickCodeSync();
         ctx.audit.set({ target: { type: "aiScope", id: row.id }, before: { tracker: originOf(row.trackerBase), projectKey: row.projectKey }, after: { cancelledRuns: active.length } });
         return { deleted: true };
       }),
@@ -483,6 +488,33 @@ export const aiRouter = createRouter({
    */
   repos: createRouter({
     list: permProcedure("manageServer").query((): Promise<AiRepositoryView[]> => repoViews()),
+
+    /** The roles of the whole server and the teams a repository may be opened to, and how the copies stand. */
+    readers: permProcedure("manageServer").query((): Promise<RepoReaders> => readersToChoose()),
+    copies: permProcedure("manageServer").query((): Promise<CopiesStatus> => copiesStatus()),
+
+    /** Who may read the repository's copy with their own agent: exactly these roles and teams (none: nobody, and no copy is kept). */
+    setAccess: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), roleIds: z.array(z.number().int().positive()).max(200), teamIds: z.array(z.number().int().positive()).max(500) }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const { before, after } = await setAccess(row.id, { roleIds: input.roleIds, teamIds: input.teamIds });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...before }, after: { name: row.name, ...after } });
+        kickCodeSync();
+        return after;
+      }),
+
+    /** The repository's branch looked at now, whatever the time since the last look. */
+    refresh: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive() }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name } });
+        kickCodeSync(row.id);
+        return { asked: true };
+      }),
 
     create: permProcedure("manageServer")
       .input(z.strictObject({ name: repoName, url: z.string().max(500), branch: branchName, key: keyInput }))
@@ -518,6 +550,7 @@ export const aiRouter = createRouter({
         const stoppedRuns = reread ? await stopRunsReading(row.id, "repoChanged") : 0;
         const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: input.branch });
         ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch, stoppedRuns } });
+        kickCodeSync(updated.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
       }),
 
@@ -536,6 +569,7 @@ export const aiRouter = createRouter({
         const stoppedRuns = await stopRunsReading(row.id, "repoChanged");
         const updated = await rotateRepoKey(row.id, key.key);
         ctx.audit.set({ after: { keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
+        kickCodeSync(updated.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
       }),
 
@@ -574,6 +608,7 @@ export const aiRouter = createRouter({
         if (!chosen) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.hostKeyMoved") });
         const pinned = await pinHostKey(row.id, chosen.key, chosen.fingerprint, ctx.user.id);
         ctx.audit.set({ after: { hostKeyFingerprint: pinned.hostKeyFingerprint } });
+        kickCodeSync(pinned.id);
         return repoView(pinned, []);
       }),
 
@@ -602,6 +637,7 @@ export const aiRouter = createRouter({
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         const stoppedRuns = await stopRunsReading(row.id, "repoGone");
         await deleteRepo(row.id);
+        kickCodeSync();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint }, after: { stoppedRuns } });
         return { deleted: true, stoppedRuns };
       }),

@@ -17,6 +17,18 @@ export const server: Shape<typeof en> = {
     canaryOffLink: "Vai a {url}",
     canaryOffNoLink: "Apri il solito indirizzo del server principale.",
   },
+  code: {
+    noRunner: "Questo server non tiene copie dei repository: un amministratore configura il runner (docs/self-hosting.md).",
+    runnerOutdated: "Il runner è più vecchio di questo server e non sa ancora leggere i repository: un amministratore lo aggiorna.",
+    runnerDown: "Ora i repository non si possono leggere: il runner non risponde. Riprova tra un minuto.",
+    none: "Nessun repository di questo server è aperto a te. Lavora sui file della cartella in cui sei; un amministratore apre i repository in Impostazioni › Repository.",
+    off: "La lettura dei repository del server è spenta per te (Impostazioni › Accesso agenti). Lavora sui file della cartella in cui sei.",
+    whichRepo: "Indica quale repository: {names}.",
+    badCommit: "Un commit si indica con il suo hash, almeno 7 caratteri.",
+    preparing: "La copia di {name} è in preparazione per la prima volta: riprova tra un minuto.",
+    commitGone: "Il commit {commit} non è più conservato. Riparti da quello attuale, {current}, e ricontrolla ciò che avevi letto.",
+    ticketGone: "Quella risposta non è più conservata: rifai la domanda.",
+  },
   ai: {
     off: "L'AI è disattivata su questo server dall'amministratore.",
     notAllowed: "Le tue impostazioni AI non lo comprendono: chiedi a un amministratore.",

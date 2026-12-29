@@ -5,7 +5,7 @@
 // through, still never inkledger's own database on it.
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { assertSafeSshHost, databaseHost, SshAddressError } from "../repos/sshAddress";
+import { assertSafeSshHost, databaseHost, SshAddressError } from "../../code/repos/sshAddress";
 
 export class DataHostError extends Error {
   readonly problem: "host" | "ownDatabase";

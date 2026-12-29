@@ -21,7 +21,7 @@ import { AiOffCause } from "./off";
 import { aiEnabled, effectiveClaude, effectiveOllama, storedProviders, type OllamaConfig } from "./settings";
 import { AiError, type AiProvider, type AiUsage } from "./types";
 import { recordUsage } from "./usage";
-import { currentRunner } from "./runner/client";
+import { currentRunner } from "../code/runner/client";
 
 /** A feature that runs now (its provider, who pays), or why not. */
 export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { ok: false; refusal: AiRefusal };

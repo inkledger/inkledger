@@ -6,7 +6,7 @@ import type { LocalOutcome } from "@contracts/aiLocal";
 process.env.DATABASE_URL = ":memory:";
 
 const { forbiddenRead } = await import("./local");
-const { deniedPath } = await import("../runner/git");
+const { deniedPath } = await import("../../code/runner/git");
 
 describe("a run's read rule, the same on both sides", () => {
   it("the server and the runner agree on every path", () => {

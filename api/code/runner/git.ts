@@ -7,9 +7,9 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { expandBraces, pathDenied } from "@contracts/codeTools";
+import { denyGlob, expandBraces, pathDenied } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
 import type { RepoTestAnswer, RunnerRepo } from "./protocol";
@@ -43,7 +43,7 @@ export function failureOf(stderr: string): GitFailureCode {
 export function sparsePatterns(deny: readonly string[]): string[] {
   const out = ["/*"];
   for (const g of [...deny, ...ALWAYS_DENIED]) {
-    const glob = g.trim();
+    const glob = denyGlob(g);
     if (!glob) continue;
     // A glob with a slash is from the repository's root; without, it matches the name anywhere (as globMatch reads it).
     // Sparse-checkout has no {a,b}: each alternative is a pattern of its own, rooted as the whole glob is.
@@ -63,6 +63,8 @@ type Keys = { dir: string; key: string; knownHosts: string };
 export type GitOptions = {
   /** Where mirrors, keys and runs live (AI_REPOS_DIR) */
   root: string;
+  /** Where the keys are while git needs them: memory when there is some (ai-runner.ts), else under root */
+  keysDir?: string;
   /** "file" only on a runner built for tests */
   protocol?: "ssh" | "file";
   /** Longest one git command may take */
@@ -131,12 +133,12 @@ export function createGit(o: GitOptions) {
     "-c", "advice.detachedHead=false",
   ];
 
-  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string): Promise<string> =>
+  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs): Promise<string> =>
     new Promise((resolve, reject) => {
       const child = execFile(
         "git",
         [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
-        { env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
+        { env, timeout: within, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
         (err, stdout, stderr) => (err ? reject(new GitFailure(failureOf(String(stderr) + " " + err.message), String(stderr) || err.message)) : resolve(String(stdout))),
       );
       if (input !== undefined) child.stdin?.end(input);
@@ -144,8 +146,9 @@ export function createGit(o: GitOptions) {
 
   /** The job's deploy key and pinned host key on disk (0600 in a 0700 folder), removed once `fn` is over. */
   async function withKeys<T>(repo: RunnerRepo | Omit<RunnerRepo, "label">, fn: (k: Keys) => Promise<T>): Promise<T> {
-    await mkdir(join(o.root, "keys"), { recursive: true, mode: 0o700 });
-    const dir = await mkdtemp(join(o.root, "keys", "k-"));
+    const keys = o.keysDir ?? join(o.root, "keys");
+    await mkdir(keys, { recursive: true, mode: 0o700 });
+    const dir = await mkdtemp(join(keys, "k-"));
     try {
       await chmod(dir, 0o700);
       const k: Keys = { dir, key: join(dir, "id"), knownHosts: join(dir, "known_hosts") };
@@ -232,8 +235,71 @@ export function createGit(o: GitOptions) {
     );
   }
 
-  return { checkout, testAccess, mirrorOf };
+  type Remote = Omit<RunnerRepo, "label">;
+
+  /** What the host has now, asked without fetching: the branch followed (the remote's default when none is set) and its last commit. */
+  async function tip(repo: Remote): Promise<{ branch: string; commit: string }> {
+    if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
+    const out = await withKeys(repo, (k) => git(["ls-remote", ...(repo.branch ? [] : ["--symref"]), "--", repo.url, refOf(repo)], envFor(repo, k)));
+    const lines = out.split("\n");
+    const commit = lines.map((l) => /^([0-9a-f]{40,64})\t/.exec(l)?.[1]).find((c) => c !== undefined);
+    const branch = repo.branch ?? lines.map((l) => /^ref: refs\/heads\/(\S+)\tHEAD$/.exec(l)?.[1]).find((b) => b !== undefined);
+    // The name comes from the host: read as a branch of ours, or not at all.
+    if (!commit || !branch || !BRANCH.test(branch) || branch.startsWith("-") || branch.includes("..")) throw new GitFailure("repoRef", "no such branch");
+    return { branch, commit };
+  }
+
+  /**
+   * A repository's whole history on one branch, in `dir` (bare): cloned on first use, its tip fetched
+   * from then on, a rewritten branch followed. Unlike a run's mirror it holds every file's content,
+   * the denied ones too: only ever read through the rules (api/code/runner/history.ts), never handed out.
+   * Returns the tip fetched.
+   */
+  async function fetchHistory(repo: Remote, dir: string, branch: string, firstTimeoutMs: number): Promise<string> {
+    if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
+    return withKeys(repo, async (k) => {
+      const env = envFor(repo, k);
+      await mkdir(join(o.root, "home"), { recursive: true });
+      const first = !existsSync(dir);
+      if (first) {
+        // Beside it and then renamed: a clone cut off is never taken for a whole one.
+        const part = `${dir}.part`;
+        await rm(part, { recursive: true, force: true });
+        await git(["init", "--bare", "--quiet", "--", part], env);
+        await git(["--git-dir", part, "remote", "add", "origin", repo.url], env);
+        await rename(part, dir);
+      }
+      // A first fetch cut off leaves an empty repository: the next one starts it again.
+      const known = !first && (await git(["--git-dir", dir, "rev-parse", "--verify", "--quiet", `${TIP}^{commit}`], env).then(() => true, () => false));
+      await git(["--git-dir", dir, "-c", "gc.autoDetach=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--force", "origin", `+refs/heads/${branch}:${TIP}`], env, undefined, known ? timeoutMs : firstTimeoutMs);
+      return (await git(["--git-dir", dir, "rev-parse", "--verify", `${TIP}^{commit}`], env)).trim();
+    });
+  }
+
+  /** `commit` of a history checked out into `dir` without the denied paths, cut loose from it and swept: plain files, no link, no .git. */
+  async function filesOf(history: string, commit: string, dir: string, deny: readonly string[]): Promise<void> {
+    const env = envFor(null, null);
+    await git(["--git-dir", history, "worktree", "add", "--no-checkout", "--detach", "--force", "--", dir, commit], env);
+    try {
+      await git(["-C", dir, "sparse-checkout", "set", "--no-cone", "--stdin"], env, sparsePatterns(deny).join("\n") + "\n");
+      await git(["-C", dir, "checkout", "--force", "--detach", commit], env);
+    } finally {
+      await rm(join(dir, ".git"), { force: true, recursive: true });
+      await git(["--git-dir", history, "worktree", "prune"], env).catch(() => undefined);
+    }
+    await sweep(dir, deny);
+  }
+
+  /** A git command that only reads a history: no key, no network, no pager, no program of the repository's own. */
+  const readHistory = (history: string, args: readonly string[], within: number): Promise<string> =>
+    git(["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--git-dir", history, ...args], { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, undefined, within);
+
+  return { checkout, testAccess, mirrorOf, tip, fetchHistory, filesOf, readHistory };
 }
+
+/** Where a history keeps the last commit fetched. */
+export const TIP = "refs/inkledger/tip";
+const BRANCH = /^[A-Za-z0-9._/+@#-]{1,200}$/;
 
 /** Removes from a checkout anything a run may never read, and every link (none should be there). Returns what went. */
 export async function sweep(dir: string, deny: readonly string[]): Promise<string[]> {

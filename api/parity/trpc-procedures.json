@@ -152,6 +152,10 @@
     "type": "mutation"
   },
   {
+    "path": "ai.repos.copies",
+    "type": "query"
+  },
+  {
     "path": "ai.repos.create",
     "type": "mutation"
   },
@@ -172,7 +176,19 @@
     "type": "mutation"
   },
   {
+    "path": "ai.repos.readers",
+    "type": "query"
+  },
+  {
+    "path": "ai.repos.refresh",
+    "type": "mutation"
+  },
+  {
     "path": "ai.repos.rotateKey",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.setAccess",
     "type": "mutation"
   },
   {
@@ -538,6 +554,14 @@
   {
     "path": "cluster.summary",
     "type": "query"
+  },
+  {
+    "path": "code.mine",
+    "type": "query"
+  },
+  {
+    "path": "code.setMine",
+    "type": "mutation"
   },
   {
     "path": "connections.addJira",

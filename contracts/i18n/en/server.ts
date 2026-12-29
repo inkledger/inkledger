@@ -17,6 +17,18 @@ export const server = {
     canaryOffLink: "Go to {url}",
     canaryOffNoLink: "Open the main server's usual address.",
   },
+  code: {
+    noRunner: "This server keeps no copies of the repositories: an administrator sets up the runner (docs/self-hosting.md).",
+    runnerOutdated: "The runner is older than this server and can't read repositories yet: an administrator updates it.",
+    runnerDown: "The repositories can't be read now: the runner doesn't answer. Try again in a minute.",
+    none: "No repository on this server is open to you. Work on the files in the folder where you run; an administrator opens repositories in Settings › Repository.",
+    off: "Reading the server's repositories is turned off for you (Settings › Agent access). Work on the files in the folder where you run.",
+    whichRepo: "Say which repository: {names}.",
+    badCommit: "A commit is its hash, 7 characters or more.",
+    preparing: "The copy of {name} is being prepared for the first time: try again in a minute.",
+    commitGone: "Commit {commit} is no longer kept. Start again from the current one, {current}, and check again what you read before.",
+    ticketGone: "That answer is no longer kept: ask the question again.",
+  },
   ai: {
     off: "AI is turned off on this server by the administrator.",
     notAllowed: "Your AI settings don't include this: ask an administrator.",

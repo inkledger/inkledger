@@ -27,6 +27,8 @@ import { startSyncScheduler } from "./syncScheduler";
 import { sweepAgentTimers } from "./agent/timers";
 import { startPlanningWorker, stopPlanningWorker } from "./ai/planning/worker";
 import { purgeAi } from "./ai/planning/store";
+import { startCodeSync } from "./code/sync";
+import { purgeCodeReads } from "./code/read";
 import { startBackupScheduler } from "./backup";
 import { startDrillScheduler } from "./backupDrill";
 import { purgeExpiredAccess } from "./queries/accounts";
@@ -62,6 +64,8 @@ export function startJobs(): Stop {
   // Issue planning paid by this server (docs/work/ai-layer.md §7): runs whose claim ran out are taken back, then what waits runs.
   void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
   stops.push(() => stopPlanningWorker());
+  // The copies of the repositories people's agents read (docs/work/reference-code.md), kept at their branch's last commit.
+  stops.push(startCodeSync());
   if (env.isProduction) stops.push(startHousekeeping());
   return async () => {
     await Promise.all(stops.map((s) => s().catch((e: unknown) => console.warn(`[background] stop: ${String(e)}`))));
@@ -85,7 +89,7 @@ export function renewWhenDue(renew: () => void): Promise<void> {
 /** Production only: the purges, licence renewals, backups and drills. */
 function startHousekeeping(): Stop {
   const purge = () =>
-    void Promise.all([purgeExpiredSessions(), purgeExpiredAccess(), purgeDismissedNotifications(), purgeIdleModuleFiles(), purgeTrash(), purgeWebhookDeliveries(), purgeTimerOps(), purgeDecisions(), purgeIdeas(), purgeMailCopyReads(), purgeOrphanMailCopies(), purgeWorkspace(), purgeAudit(), purgeSsoStates(), purgeChat(), purgeAi(), purgeDeviceLogins(), runFeedbackSync()]).catch((e: unknown) =>
+    void Promise.all([purgeExpiredSessions(), purgeExpiredAccess(), purgeDismissedNotifications(), purgeIdleModuleFiles(), purgeTrash(), purgeWebhookDeliveries(), purgeTimerOps(), purgeDecisions(), purgeIdeas(), purgeMailCopyReads(), purgeOrphanMailCopies(), purgeWorkspace(), purgeAudit(), purgeSsoStates(), purgeChat(), purgeAi(), purgeCodeReads(), purgeDeviceLogins(), runFeedbackSync()]).catch((e: unknown) =>
       console.warn(`[purge] ${String(e)}`),
     );
   const purging = setInterval(purge, 6 * 3600 * 1000);

@@ -31,6 +31,8 @@ export const opsConfig = {
     scim: positiveNumber(process.env.RATE_LIMIT_SCIM, 600),
     /** Agent API calls (api/agent), per key (unknown keys too). */
     agent: positiveNumber(process.env.RATE_LIMIT_AGENT, 300),
+    /** Agent API readings of repositories (api/agent/code.ts), per key, counted apart: an answer takes many. */
+    agentCode: positiveNumber(process.env.RATE_LIMIT_AGENT_CODE, 240),
     /** Agent API writes (issue work), per key, counted apart from its reads. */
     agentWrite: positiveNumber(process.env.RATE_LIMIT_AGENT_WRITE, 120),
     /** Exports (audit, personal data), per account. */

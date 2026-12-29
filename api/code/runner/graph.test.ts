@@ -17,10 +17,10 @@ async function graph(entry: string) {
 describe("the server and the runner, apart", () => {
   it("the server's bundle reaches neither the Agent SDK nor the runner's git, agent or HTTP side", { timeout: 60_000 }, async () => {
     const { inputs, external } = await graph("api/boot.ts");
-    expect(inputs.filter((i) => /api\/ai\/runner\/(git|agent|app)\.ts$|api\/ai-runner\.ts$/.test(i))).toEqual([]);
+    expect(inputs.filter((i) => /api\/code\/runner\/(git|agent|app)\.ts$|api\/ai-runner\.ts$/.test(i))).toEqual([]);
     expect(external.filter((p) => p.startsWith("@anthropic-ai/claude-agent-sdk"))).toEqual([]);
     // It does reach the runner's client and the protocol both sides share.
-    expect(inputs.some((i) => i.endsWith("api/ai/runner/client.ts"))).toBe(true);
+    expect(inputs.some((i) => i.endsWith("api/code/runner/client.ts"))).toBe(true);
   });
 
   it("the runner's bundle reaches no database, credentials or session code", { timeout: 60_000 }, async () => {

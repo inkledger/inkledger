@@ -5,15 +5,18 @@
 //   AI_RUNNER_TOKEN   required, at least 32 characters (the server's AI_RUNNER_TOKEN)
 //   AI_RUNNER_PORT    default 47830
 //   AI_REPOS_DIR      mirrors and run folders (a volume of its own, never backed up), default /app/ai-repos
+//   AI_REPOS_MAX_GB   space for the copies people read, histories included, default 20
 //   AI_RUNNER_JOBS    jobs at once, default 2
 //   AI_RUNNER_CLAUDE_BIN  Claude Code's binary, when not the one installed beside this file (optional)
 //   AI_RUNNER_HOST    address to listen on, default 0.0.0.0 (its container's network); pnpm dev:ai-runner: 127.0.0.1
+import { accessSync, constants } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { createRunnerApp } from "./ai/runner/app";
-import { createGit } from "./ai/runner/git";
+import { createRunnerApp } from "./code/runner/app";
+import { createGit } from "./code/runner/git";
+import { createLibrary } from "./code/runner/library";
 
 const token = (process.env.AI_RUNNER_TOKEN ?? "").trim();
 if (token.length < 32) {
@@ -29,12 +32,27 @@ const path = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
 const claudeApiUrl = (process.env.AI_RUNNER_CLAUDE_URL ?? "").trim() || null;
 const executable = (process.env.AI_RUNNER_CLAUDE_BIN ?? "").trim() || null;
 
+// Deploy keys are on disk only while git needs them: in memory where there is some (a container's /dev/shm).
+const inMemory = (() => {
+  try {
+    accessSync("/dev/shm", constants.W_OK);
+    return "/dev/shm/ikl-keys";
+  } catch {
+    return undefined;
+  }
+})();
+const maxGb = Number(process.env.AI_REPOS_MAX_GB);
+const git = createGit({ root, keysDir: inMemory });
+const library = createLibrary({ root, git, maxBytes: (Number.isFinite(maxGb) && maxGb > 0 ? maxGb : 20) * 1024 ** 3 });
+await library.clean();
+
 // What a run left behind when the runner stopped mid-way: run folders and keys go (mirrors stay).
 for (const dir of ["runs", "keys"]) {
   for (const entry of await readdir(join(root, dir)).catch(() => [])) await rm(join(root, dir, entry), { recursive: true, force: true });
 }
+if (inMemory) await rm(inMemory, { recursive: true, force: true });
 
-const { app, running } = createRunnerApp({ token, root, git: createGit({ root }), query, capacity, path, claudeApiUrl, executable });
+const { app, running } = createRunnerApp({ token, root, git, library, query, capacity, path, claudeApiUrl, executable });
 const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}, ${capacity} job(s) at once`));
 
 const stop = () => {

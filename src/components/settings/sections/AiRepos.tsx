@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { AiRepoProblem, AiRepoStatus, AiRepositoryView } from "@contracts/aiPlanning";
+import { repoFromLink } from "@contracts/code";
 import { formatDate } from "@contracts/time";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
@@ -19,6 +20,8 @@ import { ListRow } from "@/components/app/ListRow";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { EmptyState, ErrorState } from "@/components/app/States";
 import { useDirtyClose } from "@/components/app/DirtyClose";
+import { copyMeta } from "@/components/settings/repoCopy";
+import { CopiesNote, ReadersDialog } from "@/components/settings/sections/RepoReaders";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -38,7 +41,7 @@ import {
 } from "@/components/ui/alert-dialog";
 
 type KeySource = "generate" | "paste";
-type RepoDialog = { kind: "new" } | { kind: "edit"; repo: AiRepositoryView } | { kind: "rotate"; repo: AiRepositoryView } | { kind: "publicKey"; name: string; publicKey: string; fresh: boolean } | { kind: "hostKey"; repo: AiRepositoryView };
+type RepoDialog = { kind: "new" } | { kind: "edit"; repo: AiRepositoryView } | { kind: "rotate"; repo: AiRepositoryView } | { kind: "publicKey"; name: string; publicKey: string; fresh: boolean } | { kind: "hostKey"; repo: AiRepositoryView } | { kind: "readers"; repo: AiRepositoryView };
 
 /** Why a repository failed its last read, as the server records it (never the host's own words). */
 const REPO_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef"] as const;
@@ -52,17 +55,27 @@ const KEY_PLACEHOLDER = `-----BEGIN ${["OPENSSH", "PRIVATE", "KEY"].join(" ")}--
 const problemText = (p: AiRepoProblem) => t(`settings.ai.repos.problem.${p}`);
 
 export function PlanningRepositories() {
-  const list = trpc.ai.repos.list.useQuery();
+  const list = trpc.ai.repos.list.useQuery(undefined, {
+    // A copy being made shows as soon as it is there.
+    refetchInterval: q => (q.state.data?.some(r => r.readers.roleIds.length + r.readers.teamIds.length > 0 && r.copy.commit === null && r.copy.error === null) ? 5_000 : false),
+  });
   const utils = trpc.useUtils();
   const [dialog, setDialog] = useState<RepoDialog | null>(null);
   const [removing, setRemoving] = useState<AiRepositoryView | null>(null);
   const changed = () => {
-    void Promise.all([utils.ai.repos.list.invalidate(), utils.ai.scopes.list.invalidate(), utils.aiPlanning.runs.invalidate()]);
+    void Promise.all([utils.ai.repos.list.invalidate(), utils.ai.scopes.list.invalidate(), utils.aiPlanning.runs.invalidate(), utils.ai.repos.copies.invalidate()]);
   };
   const test = trpc.ai.repos.test.useMutation({
     onSuccess: r => {
       if (r.ok) toast.success(t("settings.ai.repos.tested", { commit: r.commit.slice(0, 10) }));
       else toast.error(t(`settings.ai.repos.error.${r.code}`));
+      changed();
+    },
+    onError: e => toastError(e),
+  });
+  const refresh = trpc.ai.repos.refresh.useMutation({
+    onSuccess: () => {
+      toast.success(t("settings.ai.repos.reading.asked"));
       changed();
     },
     onError: e => toastError(e),
@@ -86,6 +99,7 @@ export function PlanningRepositories() {
         </Button>
       }
     >
+      <CopiesNote />
       {list.error ? (
         <ErrorState message={errorText(list.error)} onRetry={() => void list.refetch()} />
       ) : !list.data ? (
@@ -103,16 +117,24 @@ export function PlanningRepositories() {
                     <Chip variant="dot" tone={STATUS_TONE[r.status]}>{t(`settings.ai.repos.status.${r.status}`)}</Chip>
                   </span>
                 }
-                meta={[
-                  r.url.replace(/^ssh:\/\//, ""),
-                  r.branch ?? t("settings.ai.repos.defaultBranch"),
-                  t("settings.ai.repos.scopes", { count: r.scopeIds.length }),
-                  r.lastFetchAt !== null ? t("settings.ai.repos.fetched", { date: formatDate(r.lastFetchAt, "short") }) : null,
-                  r.hostKeyFingerprint === null ? t("settings.ai.repos.hostKeyUnconfirmed") : null,
-                  r.status !== "ok" && isRepoError(r.errorCode) ? t(`settings.ai.repos.error.${r.errorCode}`) : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
+                wrap
+                meta={
+                  <span className="grid gap-0.5">
+                    <span>
+                      {[
+                        r.url.replace(/^ssh:\/\//, ""),
+                        r.branch ?? t("settings.ai.repos.defaultBranch"),
+                        t("settings.ai.repos.scopes", { count: r.scopeIds.length }),
+                        r.lastFetchAt !== null ? t("settings.ai.repos.fetched", { date: formatDate(r.lastFetchAt, "short") }) : null,
+                        r.hostKeyFingerprint === null ? t("settings.ai.repos.hostKeyUnconfirmed") : null,
+                        r.status !== "ok" && isRepoError(r.errorCode) ? t(`settings.ai.repos.error.${r.errorCode}`) : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                    <span>{copyMeta(r)}</span>
+                  </span>
+                }
                 trail={
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -123,6 +145,10 @@ export function PlanningRepositories() {
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onSelect={() => setDialog({ kind: "publicKey", name: r.name, publicKey: r.publicKey, fresh: false })}>{t("settings.ai.repos.showKey")}</DropdownMenuItem>
                       <DropdownMenuItem onSelect={() => setDialog({ kind: "hostKey", repo: r })}>{t("settings.ai.repos.hostKey")}</DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => setDialog({ kind: "readers", repo: r })}>{t("settings.ai.repos.reading.readers")}</DropdownMenuItem>
+                      <DropdownMenuItem disabled={refresh.isPending || r.readers.roleIds.length + r.readers.teamIds.length === 0} onSelect={() => refresh.mutate({ id: r.id })}>
+                        {t("settings.ai.repos.reading.refresh")}
+                      </DropdownMenuItem>
                       <DropdownMenuItem disabled={test.isPending} onSelect={() => test.mutate({ id: r.id })}>
                         {t("settings.ai.repos.test")}
                       </DropdownMenuItem>
@@ -141,6 +167,7 @@ export function PlanningRepositories() {
       {dialog?.kind === "edit" && <RepoForm repo={dialog.repo} onClose={() => setDialog(null)} onSaved={() => (changed(), setDialog(null))} />}
       {dialog?.kind === "rotate" && <RotateRepoKey repo={dialog.repo} onClose={() => setDialog(null)} onSaved={publicKey => (changed(), setDialog({ kind: "publicKey", name: dialog.repo.name, publicKey, fresh: true }))} />}
       {dialog?.kind === "hostKey" && <HostKeyDialog repo={dialog.repo} onClose={() => setDialog(null)} onPinned={() => (changed(), setDialog(null))} />}
+      {dialog?.kind === "readers" && <ReadersDialog repo={dialog.repo} onClose={() => setDialog(null)} onSaved={() => (changed(), setDialog(null))} />}
       {dialog?.kind === "publicKey" && <PublicKeyDialog name={dialog.name} publicKey={dialog.publicKey} fresh={dialog.fresh} onClose={() => setDialog(null)} />}
       <AlertDialog open={removing !== null} onOpenChange={open => !open && setRemoving(null)}>
         <AlertDialogContent>
@@ -201,6 +228,13 @@ function RepoForm({ repo, onClose, onSaved }: { repo?: AiRepositoryView; onClose
     setError(null);
     set(v);
   };
+  // A page copied from the browser: its SSH address and its branch, in view to be checked before saving.
+  const typeUrl = (value: string) => {
+    const link = repoFromLink(value);
+    typed(setUrl)(link?.url ?? value);
+    if (link?.branch) setBranch(link.branch);
+    if (link && !name.trim()) setName(link.url.replace(/^.*\//, "").replace(/\.git$/, ""));
+  };
   const done = (r: { ok: true; publicKey: string; stoppedRuns?: number } | { ok: false; problem: AiRepoProblem }) => {
     if (!r.ok) return setError(problemText(r.problem));
     guard.markDirty(false);
@@ -233,7 +267,7 @@ function RepoForm({ repo, onClose, onSaved }: { repo?: AiRepositoryView; onClose
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
               <Label htmlFor="ai-repo-url">{t("settings.ai.repos.url")}</Label>
-              <Input id="ai-repo-url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="git@github.com:acme/shop.git" value={url} aria-describedby="ai-repo-url-hint" onChange={e => typed(setUrl)(e.target.value)} />
+              <Input id="ai-repo-url" autoComplete="off" spellCheck={false} maxLength={500} placeholder="git@github.com:acme/shop.git" value={url} aria-describedby="ai-repo-url-hint" onChange={e => typeUrl(e.target.value)} />
               <p id="ai-repo-url-hint" className="text-caption text-muted-foreground">
                 {t("settings.ai.repos.urlHint")}
               </p>

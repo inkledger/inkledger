@@ -10,13 +10,19 @@ import { execFile } from "node:child_process";
 import { Hono } from "hono";
 import { runAgent, type AgentQuery } from "./agent";
 import { GitFailure, type Git } from "./git";
+import type { Library } from "./library";
+import { createPending } from "./pending";
+import { parseToolCall } from "../tools";
 import {
+  callRequestSchema,
+  collectRequestSchema,
   hostKeyFingerprint,
   hostKeyLine,
   hostKeysRequestSchema,
   repoTestSchema,
   runnerJobSchema,
   RUNNER_PROTOCOL,
+  syncRequestSchema,
   type RunnerEvent,
   type RunnerHealth,
   type ScannedHostKey,
@@ -28,6 +34,10 @@ export type RunnerAppOptions = {
   root: string;
   git: Git;
   query: AgentQuery;
+  /** How long a reading holds its request before it leaves a ticket (pending.ts) */
+  holdMs?: number;
+  /** The copies people read (library.ts) */
+  library?: Library;
   /** Jobs at once; more are refused as busy (the server tries again later) */
   capacity?: number;
   /** PATH Claude Code and git run with */
@@ -64,6 +74,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
   const capacity = o.capacity ?? 2;
   const path = o.path ?? process.env.PATH ?? "/usr/bin:/bin";
   let running = 0;
+  const pending = createPending({ holdMs: o.holdMs });
 
   app.use("*", async (c, next) => {
     const auth = c.req.header("authorization") ?? "";
@@ -90,6 +101,25 @@ export function createRunnerApp(o: RunnerAppOptions) {
     const req = repoTestSchema.safeParse(await c.req.json().catch(() => null));
     if (!req.success) return c.json({ error: "bad request" }, 400);
     return c.json(await o.git.testAccess(req.data));
+  });
+
+  // The copies people read: which there are (looked at in the background), how they stand, and one tool over one of them.
+  app.post("/code/sync", async (c) => {
+    const req = syncRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!req.success || !o.library) return c.json({ error: "bad request" }, 400);
+    return c.json(await o.library.sync(req.data));
+  });
+  app.get("/code/state", async (c) => (o.library ? c.json(await o.library.state()) : c.json({ error: "bad request" }, 400)));
+  app.post("/code/call", async (c) => {
+    const req = callRequestSchema.safeParse(await c.req.json().catch(() => null));
+    const call = req.success ? parseToolCall(req.data.tool, req.data.args) : null;
+    if (!req.success || !call?.ok || !o.library) return c.json({ error: "bad request" }, 400);
+    return c.json(await pending.start(req.data.repo.id, o.library.call({ ...req.data.repo, commit: req.data.commit, deny: req.data.deny }, call.call)));
+  });
+  app.post("/code/collect", async (c) => {
+    const req = collectRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!req.success) return c.json({ error: "bad request" }, 400);
+    return c.json((await pending.collect(req.data.repositoryId, req.data.ticket)) ?? { ok: false, code: "ticketGone" });
   });
 
   app.post("/jobs", async (c) => {

@@ -1,8 +1,8 @@
 // The server's side of the AI runner (docs/work/ai-layer.md §4, batch 6): AI_RUNNER_URL and
 // AI_RUNNER_TOKEN set, issue planning paid with an API key runs there. Nothing here imports the
-// runner's own code (git, the Agent SDK): the server image stays as it is (api/ai/runner/graph.test.ts).
+// runner's own code (git, the Agent SDK): the server image stays as it is (api/code/runner/graph.test.ts).
 import { env } from "../../lib/env";
-import type { HostKeysRequest, RepoTest, RepoTestAnswer, RunnerEvent, RunnerHealth, RunnerJob, ScannedHostKey } from "./protocol";
+import { RUNNER_PROTOCOL_COPIES, toolAnswerSchema, type CallRequest, type CollectRequest, type HostKeysRequest, type RepoTest, type RepoTestAnswer, type RunnerEvent, type RunnerHealth, type RunnerJob, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
 
 /** The runner can't take the request now: down or unreachable, at its limit, or refusing this server's token. */
 export class RunnerUnavailable extends Error {
@@ -13,12 +13,22 @@ export class RunnerUnavailable extends Error {
   }
 }
 
+/** What a reading answers: its text, why not, or a ticket for later. */
+export type CallAnswer = ReturnType<typeof toolAnswerSchema.parse>;
+
 export type RunnerClient = {
   health(): Promise<RunnerHealth | null>;
   /** One job to its outcome; progress lines are passed on as they come. */
   run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => Promise<void> }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
   hostKeys(req: HostKeysRequest): Promise<ScannedHostKey[]>;
   test(repo: RepoTest): Promise<RepoTestAnswer>;
+  /** Which repositories people may read: answered at once, looked at in the background */
+  sync(req: SyncRequest): Promise<SyncAnswer>;
+  copies(): Promise<SyncAnswer>;
+  /** One tool over a repository's copy */
+  call(req: CallRequest): Promise<CallAnswer>;
+  /** An answer that wasn't ready, by its ticket */
+  collect(req: CollectRequest): Promise<CallAnswer>;
 };
 
 export function runnerClientFor(cfg: { url: string; token: string }): RunnerClient {
@@ -77,6 +87,18 @@ export function runnerClientFor(cfg: { url: string; token: string }): RunnerClie
       const body = (await (await call("/hostkeys", { method: "POST", body: JSON.stringify(req), timeoutMs: 30_000 })).json()) as { keys: ScannedHostKey[] };
       return body.keys;
     },
+    async sync(req) {
+      return (await (await call("/code/sync", { method: "POST", body: JSON.stringify(req), timeoutMs: 60_000 })).json()) as SyncAnswer;
+    },
+    async copies() {
+      return (await (await call("/code/state", { method: "GET", timeoutMs: 30_000 })).json()) as SyncAnswer;
+    },
+    async call(req) {
+      return toolAnswerSchema.parse(await (await call("/code/call", { method: "POST", body: JSON.stringify(req), timeoutMs: 60_000 })).json());
+    },
+    async collect(req) {
+      return toolAnswerSchema.parse(await (await call("/code/collect", { method: "POST", body: JSON.stringify(req), timeoutMs: 60_000 })).json());
+    },
     async test(repo) {
       return (await (await call("/test", { method: "POST", body: JSON.stringify(repo), timeoutMs: 60_000 })).json()) as RepoTestAnswer;
     },
@@ -97,6 +119,7 @@ export function currentRunner(): RunnerClient | null {
 export function useRunnerForTests(client: RunnerClient | null | undefined): void {
   override = client;
   health = null;
+  copiesSeen = null;
 }
 
 let health: { at: number; ok: boolean } | null = null;
@@ -115,4 +138,20 @@ export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "of
 /** What a job just showed about the runner (it answered, or not), kept for the next health question. */
 export function noteRunner(ok: boolean, now = Date.now()): void {
   health = { at: now, ok };
+}
+
+/** The runner as the copies people read need it: ready, none set up, not answering, or older than they are. */
+export type CopiesState = "ok" | "off" | "down" | "outdated";
+let copiesSeen: { at: number; state: CopiesState } | null = null;
+
+/** Whether this process can read copies through the runner now (any role: every node reaches it), asked at most every 30 s. */
+export async function copiesState(now = Date.now()): Promise<CopiesState> {
+  const runner = currentRunner();
+  if (!runner) return "off";
+  // One that answered is trusted for a while; one that didn't is asked again soon.
+  if (copiesSeen && now - copiesSeen.at < (copiesSeen.state === "ok" ? HEALTH_TTL_MS : 5_000)) return copiesSeen.state;
+  const said = await runner.health();
+  const state: CopiesState = said === null ? "down" : said.protocol < RUNNER_PROTOCOL_COPIES ? "outdated" : "ok";
+  copiesSeen = { at: now, state };
+  return state;
 }

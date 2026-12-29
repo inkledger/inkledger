@@ -250,6 +250,11 @@ export const AUDIT_ACTIONS = {
   "ai.repos.hostKeys": ["host", "port", "shown", "problem"],
   "ai.repos.pinHostKey": ["hostKeyFingerprint"],
   "ai.repos.test": ["host", "commit", "problem"],
+  "ai.repos.setAccess": ["name", "roleIds", "teamIds"],
+  "ai.repos.refresh": ["name"],
+  // The server's copies of the repositories (docs/work/reference-code.md): who read which one, at which commit, never what
+  "code.read": ["name", "commit"],
+  "code.setMine": ["on"],
   "ai.dataSources.create": ["name", "host", "port", "database", "login", "sslMode", "rowsEnabled", "allowTables", "denyTables", "maskedColumns", "problem"],
   "ai.dataSources.update": ["name", "host", "port", "database", "login", "sslMode", "rowsEnabled", "allowTables", "denyTables", "maskedColumns", "passChanged", "stoppedRuns", "problem"],
   "ai.dataSources.test": ["host", "database", "login", "status", "findings", "problem"],

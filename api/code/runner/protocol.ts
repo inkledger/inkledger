@@ -5,6 +5,7 @@
 // a run of minutes never waits on a silent connection.
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { READ_REFUSALS, REPO_TOOLS, ticketSchema, type ReadVersion } from "../tools";
 import type { LocalObserved } from "@contracts/aiLocal";
 
 /** A host name or an IP address (an IPv6 one without brackets): what ssh is told, never an option. */
@@ -174,6 +175,55 @@ export const hostKeyFingerprint = (line: string): string =>
     .replace(/=+$/, "")}`;
 
 export type RunnerHealth = { ok: true; protocol: number; running: number; capacity: number };
-/** 2: jobs may carry `data` (the database tools); a server sends it only to a runner saying 2 or more. */
-export const RUNNER_PROTOCOL = 2;
+// --- the copies people read (docs/work/reference-code.md), protocol 3
+
+/** A repository as the runner tells it from the others: its id, and its address (another address is another copy). */
+const repoRef = z.strictObject({ id: z.number().int().positive(), url: runnerRepoSchema.shape.url });
+/** Globs never read: the defaults and those of every project the repository is linked to. */
+const denySchema = z.array(z.string().max(200)).max(2_000);
+export const syncRepoSchema = runnerRepoSchema.omit({ label: true }).extend({ id: z.number().int().positive(), deny: denySchema, /** The settings this look is made with, in short (api/code/sync.ts) */ print: z.string().min(1).max(100) });
+export type SyncRepo = z.infer<typeof syncRepoSchema>;
+export const syncRequestSchema = z.strictObject({
+  /** Every repository people may read: the copies of any other go */
+  keep: z.array(repoRef).max(1_000),
+  /** The ones that can be reached now, each with its key for this look */
+  repos: z.array(syncRepoSchema).max(1_000),
+  /** Asked for by hand: looked at whatever the time since the last look */
+  now: z.array(z.number().int().positive()).max(1_000),
+});
+export type SyncRequest = z.infer<typeof syncRequestSchema>;
+
+/** Why a look at a repository failed; "full": no space left for one that isn't there yet. */
+export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "failed"] as const;
+export type SyncError = (typeof SYNC_ERRORS)[number];
+/** How a repository's copy stands. */
+export type CopyState = { id: number; folder: string; print: string; busy: boolean; ready: ReadVersion | null; /** epoch ms */ checkedAt: number | null; error: SyncError | null };
+export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean };
+
+/** One tool over a repository's copy (api/code/tools.ts checks the arguments, here and on the server). */
+export const callRequestSchema = z.strictObject({
+  repo: repoRef,
+  /** The version to read, by its hash (or the start of it); null: the one ready */
+  commit: z
+    .string()
+    .regex(/^[0-9a-f]{7,64}$/i)
+    .nullable(),
+  deny: denySchema,
+  tool: z.enum(REPO_TOOLS),
+  args: z.record(z.string(), z.unknown()),
+});
+export type CallRequest = z.infer<typeof callRequestSchema>;
+/** An answer asked for again by its ticket, with the repository it reads. */
+export const collectRequestSchema = z.strictObject({ repositoryId: z.number().int().positive(), ticket: ticketSchema });
+export type CollectRequest = z.infer<typeof collectRequestSchema>;
+export const toolAnswerSchema = z.union([
+  z.object({ ok: z.literal(false), code: z.literal("pending"), ticket: ticketSchema }),
+  z.object({ ok: z.literal(false), code: z.literal("ticketGone") }),
+  z.object({ ok: z.literal(true), version: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }), text: z.string(), error: z.boolean() }),
+  z.object({ ok: z.literal(false), code: z.enum(READ_REFUSALS), current: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }).nullable() }),
+]);
+
+/** 2: jobs may carry `data` (the database tools). 3: the copies people read. A server sends each only to a runner that says it. */
+export const RUNNER_PROTOCOL = 3;
+export const RUNNER_PROTOCOL_COPIES = 3;
 export const RUNNER_PROTOCOL_DATA = 2;

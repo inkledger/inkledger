@@ -170,22 +170,29 @@ function reached(steps: GlobStep[], from: Iterable<number>): Set<number> {
   return all;
 }
 
+/** A deny glob as it is matched: trimmed, `folder/` read as `folder`. */
+export const denyGlob = (glob: string): string => glob.trim().replace(/\/+$/, "");
+
+/**
+ * Whether a repository path (its segments) is kept from whoever reads: a private name in any
+ * segment, or a deny glob over it or over a folder it is in (with a slash, from the root; without,
+ * any one segment). The one rule every reader applies.
+ */
+export function pathDenied(parts: readonly string[], deny: readonly string[]): boolean {
+  if (parts.some(isPrivateName)) return true;
+  const here = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+  return deny.some(raw => {
+    const g = denyGlob(raw);
+    return g !== "" && (g.includes("/") ? here.some(p => globMatch(g, p)) : parts.some(s => globMatch(g, s)));
+  });
+}
+
 /**
  * A glob over repository paths (`/` separated): `*` and `?` within a segment, `**` across
  * segments, `{a,b}` alternatives (nested too). Without a slash it matches the file name
  * anywhere. The same reading as glob_regex in src-tauri/src/code.rs. Every way through the glob
  * is followed at once, so the time grows with its length times the path's, whatever it holds.
  */
-/**
- * Whether a repository path (its segments) is kept from a run: a private name in any segment, or a
- * deny glob over it (with a slash, the whole path from the root; without, any one segment). The one
- * rule the server and the runner both apply.
- */
-export function pathDenied(parts: readonly string[], deny: readonly string[]): boolean {
-  const rel = parts.join("/");
-  return parts.some(isPrivateName) || deny.some(g => (g.includes("/") ? globMatch(g, rel) : parts.some(s => globMatch(g, s))));
-}
-
 export function globMatch(glob: string, path: string): boolean {
   const steps = stepsOf(glob);
   if (!steps) return false;
@@ -264,4 +271,15 @@ function resultText(name: CodeToolName, r: ToolResults[CodeToolName]): string {
     return r.commits.map(c => [`${c.hash} ${c.date} ${c.subject}`, ...c.files.map(f => `  ${f.status} ${f.path}`)].join("\n")).join("\n") || "(no commit)";
   if (name === "git_show" && "text" in r) return r.truncated ? `${r.text}\n(cut here: the commit goes on)` : r.text;
   return "";
+}
+
+/**
+ * A glob of paths never read, as an administrator may write one: letters, digits and
+ * `. _ - * ? / { } , @ + ~ #` and space, relative, never `..`, braces closed.
+ */
+export function isSafeDenyGlob(glob: string): boolean {
+  const g = glob.trim();
+  if (!g || g.length > 200 || g.startsWith("/") || g.split("/").includes("..")) return false;
+  if (![...g].every(c => /[\p{L}\p{N}]/u.test(c) || "._-*?/{},@+~# ".includes(c))) return false;
+  return [...g].filter(c => c === "{").length === [...g].filter(c => c === "}").length;
 }

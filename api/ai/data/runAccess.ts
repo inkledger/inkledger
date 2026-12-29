@@ -10,7 +10,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { aiAnalyses, aiDataSources, aiScopeDataSources, type AiDataSource } from "@db/schema";
 import { getDb } from "../../queries/connection";
 import { env } from "../../lib/env";
-import { dataCallSchema, type DataAnswer, type DataCall } from "../runner/protocol";
+import { dataCallSchema, type DataAnswer, type DataCall } from "../../code/runner/protocol";
 import { assertSafeDataHost, DataHostError } from "./address";
 import { cell, DataConnectError, withDataDb, type DataConnect, type DataDb } from "./db";
 import { blocking, checkRole } from "./roleCheck";
