@@ -262,7 +262,7 @@ export const AUDIT_ACTIONS = {
   "aiPlanning.retry": ["issueKey", "outcome"],
   "aiPlanning.publish": ["issueKey", "version", "commentId"],
   // Issue work (docs/work/issue-work.md): ids, keys and outcomes, never a plan's words
-  "work.savePlan": ["issueKey", "kind", "number", "outcome", "status"],
+  "work.savePlan": ["issueKey", "kind", "number", "outcome", "status", "mergedFrom"],
   "work.classify": ["issueKey", "number", "relation", "revisionOf", "restored"],
   "work.update": ["issueKey", "number", "fields"],
   "work.saveResolution": ["issueKey", "number", "outcome", "planId", "commits"],

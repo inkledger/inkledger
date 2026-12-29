@@ -30,7 +30,16 @@ each batch green on its own checks before the next starts.
 - "Latest plan" means highest number. Numbers are max+1 per anchor and kind over every author, in a
   transaction; a unique violation retries in a new transaction up to 3 times, then CONFLICT
   (`server.work.busy`). The read goes through `numbering.next` so a test can hand out a taken number.
-- `saveResolution` without `planId` picks the latest non-superseded plan the caller can see; an
+- 2026-12-29, plans per author: nobody's plan replaces another's. `classify` supersedes only the
+  caller's own plan; a teammate's is linked and keeps its status. `savePlan({ mergedFrom })` writes one
+  plan out of 2 to 20 of the issue's (`issue_work_merges`, migration 0092): the originals stay, and one
+  already merged is never rewritten (another text of it is a new plan, its revision; an import skips it).
+  A plan is **covered** when a resolution implements it or a covered plan revises or merges it
+  (`api/work/coverage.ts`, a fact of the plan); `issueState` counts a covered plan as closed, still over
+  the rows the caller sees. Own questions of a covered plan stay open.
+- `saveResolution` without `planId` picks the caller's own latest plan still waiting, else the only one
+  waiting; a guess is refused with the plans' ids (`server.work.choosePlan`). With none waiting: the plan
+  of the caller's latest resolution, their latest plan, or the issue's latest. An
   explicit `planId` must be a visible plan of the same issue. A superseded plan given explicitly is
   marked implemented but keeps status superseded. Section edits on an existing resolution merge
   (only given sections change); new commits add a dated update entry `{date: ISO, text: "", commits}`.

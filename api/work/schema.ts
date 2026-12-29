@@ -1,7 +1,7 @@
 // Issue work's inputs, checked on the server (contracts/work.ts holds the plain types the page reads).
 import { z } from "zod";
 import { t } from "@contracts/i18n";
-import { ASSESSMENT_VERDICTS, RESOLUTION_SECTIONS, WORK_BATCH_MAX, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
+import { ASSESSMENT_VERDICTS, RESOLUTION_SECTIONS, WORK_BATCH_MAX, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_MERGE_MAX, WORK_MERGE_MIN, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
 import { SITUATIONS } from "@contracts/statusPolicies";
 import { issueKeyInput } from "../lib/inputs";
 
@@ -66,6 +66,13 @@ export const savePlanInput = z.strictObject({
   sourceId: short.optional(),
   pending: z.boolean().optional(),
   session: sessionSchema.optional(),
+  /** The plans (anyone's the caller sees, on this issue) this one brings together, each once */
+  mergedFrom: z
+    .array(workId)
+    .min(WORK_MERGE_MIN)
+    .max(WORK_MERGE_MAX)
+    .refine((ids) => new Set(ids).size === ids.length, { error: () => t("server.work.badMerge") })
+    .optional(),
 });
 
 export const classifyInput = z.union([z.strictObject({ id: workId, relation: z.literal("new") }), z.strictObject({ id: workId, revisionOf: workId })]);

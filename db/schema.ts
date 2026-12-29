@@ -3563,6 +3563,24 @@ export const issueWorkTags = pgTable(
 );
 
 /**
+ * The plans a merged plan brings together (issue_work rows of kind plan, the same issue): written by
+ * one person from several people's, whose own plans stay as they are. Covered with it
+ * (api/work/coverage.ts); gone with either plan.
+ */
+export const issueWorkMerges = pgTable(
+  "issue_work_merges",
+  {
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => issueWork.id, { onDelete: "cascade" }),
+    sourceId: uuid("source_id")
+      .notNull()
+      .references(() => issueWork.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.planId, t.sourceId] }), index("idx_issue_work_merges_source").on(t.sourceId)],
+);
+
+/**
  * A plan or resolution its author removed that came from elsewhere (an import: it had an original
  * number), so importing the same notes again skips it instead of bringing it back. The person's own
  * (user_id: the author who removed it), gone with their account.

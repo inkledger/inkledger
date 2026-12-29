@@ -66,9 +66,13 @@ const KIND_ORDER: Record<WorkItemView["kind"], number> = { plan: 0, resolution: 
 const byNumber = (a: WorkItemView, b: WorkItemView) => (a.kind === b.kind ? a.number - b.number : KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
+/** A plan waiting for a decision (pending, or not classified): never one a resolved plan already covers. */
+export const undecided = (item: Pick<WorkItemView, "kind" | "status" | "relation" | "covered">): boolean =>
+  item.kind === "plan" && !item.covered && (item.status === "pending" || item.relation === "unclassified");
+
 /** A plan or resolution someone should look at: the issue isn't resolved, or a plan waits for a decision. */
-export const toCheck = (issue: Pick<WorkTreeIssue, "state">, item: Pick<WorkItemView, "kind" | "status" | "relation">): boolean =>
-  item.kind !== "assessment" && (issue.state !== "resolved" || (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified")));
+export const toCheck = (issue: Pick<WorkTreeIssue, "state">, item: Pick<WorkItemView, "kind" | "status" | "relation" | "covered">): boolean =>
+  item.kind !== "assessment" && !item.covered && (issue.state !== "resolved" || undecided(item));
 
 /** The words a search looks in: the issue's key and title, the row's name, topic, summary, tags, author and open questions. */
 function haystack(issue: WorkTreeIssue, item: WorkItemView, labels: WorkLabels): string {
@@ -83,12 +87,12 @@ function haystack(issue: WorkTreeIssue, item: WorkItemView, labels: WorkLabels):
  */
 export const myWork = (
   issue: Pick<WorkTreeIssue, "state">,
-  item: Pick<WorkItemView, "kind" | "authorId" | "status" | "relation" | "openQuestions">,
+  item: Pick<WorkItemView, "kind" | "authorId" | "status" | "relation" | "covered" | "openQuestions">,
   me: number,
   scope: WorkScope = "open"
 ): boolean =>
   (item.kind !== "assessment" && item.authorId === me && (issue.state !== "resolved" || scope !== "open")) ||
-  (item.kind === "plan" && (item.status === "pending" || item.relation === "unclassified")) ||
+  undecided(item) ||
   (item.kind === "plan" && item.authorId === me && item.openQuestions > 0);
 
 /** The rows of an issue that the view, the filters and the search keep. */
@@ -249,10 +253,13 @@ export type WorkLinks = {
   supersededBy: WorkItemView | null;
   implements: WorkItemView | null;
   implementedBy: WorkItemView[];
+  /** The plans it brings together, and the ones that bring it in */
+  merges: WorkItemView[];
+  mergedIn: WorkItemView[];
 };
 
 /** A row's links to the issue's other rows the caller sees (one the caller can't see is left out). */
-export function linksOf(item: Pick<WorkItemView, "id" | "revisionOf" | "supersededBy" | "planId">, issue: Pick<WorkTreeIssue, "items">): WorkLinks {
+export function linksOf(item: Pick<WorkItemView, "id" | "revisionOf" | "supersededBy" | "planId" | "mergedFrom">, issue: Pick<WorkTreeIssue, "items">): WorkLinks {
   const find = (id: string | null) => (id ? (issue.items.find((i) => i.id === id) ?? null) : null);
   return {
     revises: find(item.revisionOf),
@@ -260,7 +267,21 @@ export function linksOf(item: Pick<WorkItemView, "id" | "revisionOf" | "supersed
     supersededBy: find(item.supersededBy),
     implements: find(item.planId),
     implementedBy: issue.items.filter((i) => i.kind === "resolution" && i.planId === item.id).sort(byNumber),
+    merges: item.mergedFrom.plans.flatMap((p) => find(p.id) ?? []),
+    mergedIn: issue.items.filter((i) => i.mergedFrom.plans.some((p) => p.id === item.id)).sort(byNumber),
   };
+}
+
+/** Rows by who wrote them: the reader's own first, then by name (a former member last); each person's by kind and number. */
+export function byAuthor(items: readonly WorkItemView[], me: number | null): { authorId: number | null; name: string | null; items: WorkItemView[] }[] {
+  const groups = new Map<number | null, { authorId: number | null; name: string | null; items: WorkItemView[] }>();
+  for (const item of items) {
+    const g = groups.get(item.authorId);
+    if (g) g.items.push(item);
+    else groups.set(item.authorId, { authorId: item.authorId, name: item.authorName, items: [item] });
+  }
+  const rank = (g: { authorId: number | null }) => (g.authorId === null ? 2 : g.authorId === me ? 0 : 1);
+  return [...groups.values()].map((g) => ({ ...g, items: g.items.sort(byNumber) })).sort((a, b) => rank(a) - rank(b) || collator.compare(a.name ?? "", b.name ?? ""));
 }
 
 /** The issue's newest plan (highest number), for a summary. */

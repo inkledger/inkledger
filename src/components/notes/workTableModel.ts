@@ -9,7 +9,7 @@ import {
   type WorkTreeIssue,
   type WorkTreeView,
 } from "@contracts/work";
-import { folderLabel, itemLabel, noteTarget, type WorkLabels } from "./workTreeModel";
+import { folderLabel, itemLabel, noteTarget, undecided, type WorkLabels } from "./workTreeModel";
 
 export const WORK_TABLES = [
   "check",
@@ -252,14 +252,10 @@ export function tableRows(
     );
   switch (table) {
     case "check":
-      // Issues not resolved, or plans not classified or pending (the Base's filter).
+      // Issues not resolved, or plans waiting for a decision (the Base's filter, but for the covered ones).
       return [
         ...issueRows(i => i.state !== "resolved"),
-        ...itemRows(
-          i =>
-            i.kind === "plan" &&
-            (i.relation === "unclassified" || i.status === "pending")
-        ),
+        ...itemRows(undecided),
       ];
     case "issues":
       return issueRows(() => true);

@@ -58,6 +58,9 @@ export const WORK_UPDATES_MAX = 200;
 export const WORK_RELATED_MAX = 50;
 /** Rows of a cross-issue page. */
 export const WORK_PAGE_SIZE = 50;
+/** Plans one merged plan brings together, at least and at most. */
+export const WORK_MERGE_MIN = 2;
+export const WORK_MERGE_MAX = 20;
 /** Questions kept on one plan or resolution (each question and answer at most WORK_LINE_MAX). */
 export const WORK_QUESTIONS_MAX = 50;
 /** A question's id: short, random, safe in a path. */
@@ -116,6 +119,9 @@ export type WorkSession = { id: string | null; title: string | null; project: st
  */
 export type WorkFolder = { name: string | null; repo: string | null };
 
+/** Another plan of the issue as a view names it, only ever one the caller sees. */
+export type WorkPlanRef = { id: string; number: number; authorId: number | null; /** null: the author's account is gone */ authorName: string | null };
+
 /** One plan or resolution as every view shows it. */
 export type WorkItemView = {
   id: string;
@@ -152,6 +158,15 @@ export type WorkItemView = {
   openQuestions: number;
   /** A plan some resolution implements (anyone's, seen or not): its unanswered questions close unless kept open */
   hasResolution: boolean;
+  /**
+   * A plan without a resolution of its own that a resolved plan revises or merges (however many steps
+   * away): nothing is left to do for it.
+   */
+  covered: boolean;
+  /** The plan that covers it, when the caller sees that one */
+  coveredBy: WorkPlanRef | null;
+  /** The plans a merged plan brings together: the ones the caller sees, and how many others there are */
+  mergedFrom: { plans: WorkPlanRef[]; hidden: number };
   /** null for anyone but the author */
   session: WorkSession | null;
   /** Where it was written, when the caller may see it (WorkFolder) */

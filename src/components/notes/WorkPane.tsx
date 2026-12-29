@@ -23,9 +23,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/useAuth";
-import { folderLabel, folderName, itemLabel, linksOf, noteTarget, STATE_TONE, STATUS_TONE } from "./workTreeModel";
-import { FolderChip, IssueKeyLink, TrackerLink } from "./WorkContext";
-import { workLabels } from "./workLabels";
+import { folderLabel, folderName, itemLabel, linksOf, noteTarget, STATE_TONE } from "./workTreeModel";
+import { FolderChip, IssueKeyLink, StatusChip, TrackerLink } from "./WorkContext";
+import { mergedText, workLabels } from "./workLabels";
 import { RemovePlanButton } from "./RemovePlanButton";
 import { WorkChatForward } from "./WorkChatForward";
 
@@ -260,6 +260,7 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
   const me = useAuth().user;
   const labels = workLabels();
   const links = linksOf(item, issue);
+  const merged = mergedText(item);
   const resume = item.session?.id ? `claude --resume ${item.session.id}` : null;
   // An assessment's verdict and situation are words of a list (shown as properties); its other sections as text.
   const sectionKeys = item.kind === "assessment" ? (["evidence", "next", "comment"] as const) : RESOLUTION_SECTIONS;
@@ -270,6 +271,8 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
     { label: t("pages.notes.work.revises"), rows: links.revises ? [links.revises] : [] },
     { label: t("pages.notes.work.revisedBy"), rows: links.revisedBy },
     { label: t("pages.notes.work.supersededBy"), rows: links.supersededBy ? [links.supersededBy] : [] },
+    { label: t("pages.notes.work.merges"), rows: links.merges },
+    { label: t("pages.notes.work.mergedIn"), rows: links.mergedIn },
     { label: t("pages.notes.work.implements"), rows: links.implements ? [links.implements] : [] },
     { label: t("pages.notes.work.implementedBy"), rows: links.implementedBy },
   ].filter(l => l.rows.length > 0);
@@ -289,6 +292,7 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
           </div>
         )}
         {item.topic && <p className="text-body text-muted-foreground [overflow-wrap:anywhere]">{item.topic}</p>}
+        {merged && <p className="text-body-sm text-muted-foreground [overflow-wrap:anywhere]">{merged}</p>}
         {item.kind === "plan" && me && item.authorId === me.id && (
           <RemovePlanButton item={item} label={itemLabel(item, labels)} resolved={links.implementedBy.length > 0} done={() => select(noteTarget(issue))} />
         )}
@@ -306,9 +310,7 @@ export function WorkItemPane({ issue, lean, select }: { issue: WorkTreeIssue; le
       <Block title={t("pages.notes.work.properties")}>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5">
           <Property label={t("pages.notes.work.status")}>
-            <Chip variant="dot" tone={STATUS_TONE[item.status]}>
-              {t(`pages.notes.work.statuses.${item.status}`)}
-            </Chip>
+            <StatusChip item={item} />
           </Property>
           {item.kind === "plan" && <Property label={t("pages.notes.work.relation")}>{t(`pages.notes.work.relations.${item.relation}`)}</Property>}
           {verdict && <Property label={t("pages.notes.work.sections.verdict")}>{isVerdict(verdict) ? t(`pages.notes.work.verdicts.${verdict}`) : verdict}</Property>}
@@ -496,9 +498,7 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
           {rows.map(row => (
             <li key={row.id} className="flex flex-wrap items-center gap-2">
               <RowLink item={row} select={select} />
-              <Chip variant="dot" tone={STATUS_TONE[row.status]}>
-                {t(`pages.notes.work.statuses.${row.status}`)}
-              </Chip>
+              <StatusChip item={row} />
               {row.summary && (
                 <div className="min-w-0 basis-full text-muted-foreground">
                   <Markdown text={row.summary} />

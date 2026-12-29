@@ -713,7 +713,7 @@ fn tools() -> Value {
         },
         {
             "name": "get_work_issue",
-            "description": format!("An issue's work in inkledger: what the team knows of it (description, related issues, verified), its plans and resolutions with their text, links, status and questions (each with its id, text, who asked, and the answer or null while open; openQuestions counts the open ones), oldest first, and where it stands (none, inProgress, resolved, reopened). Session fields are shown to their author only. {DATA_NOTE}"),
+            "description": format!("An issue's work in inkledger: what the team knows of it (description, related issues, verified), its plans and resolutions with who wrote each (authorName), their text, links, status (covered: a resolved plan revises it or brings it in), what a merged plan brings together (mergedFrom) and questions (each with its id, text, who asked, and the answer or null while open; openQuestions counts the open ones), oldest first, and where it stands (none, inProgress, resolved, reopened). Session fields are shown to their author only. {DATA_NOTE}"),
             "inputSchema": { "type": "object", "properties": { "account": account, "key": key, "connectionId": connection, "kinds": { "type": "array", "items": { "type": "string", "enum": ["plan", "resolution", "assessment"] }, "description": "Which kinds to read: plans and resolutions when not given; add assessment to read assessments (triage verdicts written in a batch)." } }, "required": ["key"], "additionalProperties": false },
             "annotations": { "readOnlyHint": true }
         },
@@ -736,7 +736,7 @@ fn tools() -> Value {
         },
         {
             "name": "save_plan",
-            "description": format!("Saves an approved plan for an issue, in the user's name. The same text again is unchanged; the same sourceId as the user's latest unresolved plan rewrites it; anything else is a new numbered plan. pending=true keeps it waiting for approval. Answers the outcome (created, updated, unchanged) and the item. {WRITE_NOTE}"),
+            "description": format!("Saves an approved plan for an issue, in the user's name. The same text again is unchanged; the same sourceId as the user's latest unresolved plan rewrites it; anything else is a new numbered plan. It never touches anyone else's plan. pending=true keeps it waiting for approval. To write one plan out of several (the user's and their colleagues'), read them with get_work_issue, write the text, and give their ids as mergedFrom: those plans stay as they are, and count as done once this one is resolved. Answers the outcome (created, updated, unchanged) and the item. {WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -746,6 +746,7 @@ fn tools() -> Value {
                     "text": { "type": "string", "description": "The plan, as Markdown." },
                     "pending": { "type": "boolean" },
                     "sourceId": { "type": "string", "description": "The agent's own name for where the plan came from (e.g. the plan file)." },
+                    "mergedFrom": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 20, "uniqueItems": true, "description": "The ids of the plans of this issue, anyone's, this plan brings together (from get_work_issue)." },
                     "session": work_session
                 },
                 "required": ["key", "text"],
@@ -755,7 +756,7 @@ fn tools() -> Value {
         },
         {
             "name": "classify_plan",
-            "description": format!("Says what one of the user's plans is: the issue's new direction (relation=\"new\") or a revision of another plan of the same issue (revisionOf: its id), which it then supersedes. {WRITE_NOTE}"),
+            "description": format!("Says what one of the user's plans is: the issue's new direction (relation=\"new\") or a revision of another plan of the same issue (revisionOf: its id). It supersedes a plan of the user's own; a colleague's stays as it is, and counts as done once this one is resolved. {WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": { "account": account, "id": id, "relation": { "type": "string", "enum": ["new"] }, "revisionOf": { "type": "string", "description": "The id of the plan this one revises." } },
@@ -805,7 +806,7 @@ fn tools() -> Value {
         },
         {
             "name": "save_resolution",
-            "description": format!("Saves how an issue was resolved, with its commits: of the given plan (planId), else the issue's latest plan; that plan becomes done. The user's resolution of that plan already there gets the commits it hadn't and the sections given. The plan's questions still unanswered close with it, but for keep_open: the ids of those it doesn't cover (only when the plan is the user's own). {WRITE_NOTE}"),
+            "description": format!("Saves how an issue was resolved, with its commits: of the given plan (planId), else the user's own latest plan still waiting for one, or the only one waiting; that plan becomes done. When more than one could be meant, the answer lists them with their ids: ask the user which, or give the planId of the plan that was carried out. The user's resolution of that plan already there gets the commits it hadn't and the sections given. The plan's questions still unanswered close with it, but for keep_open: the ids of those it doesn't cover (only when the plan is the user's own). {WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {

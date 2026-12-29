@@ -34,6 +34,9 @@ const item = (over: Partial<WorkItemView>): WorkItemView => ({
   questions: [],
   openQuestions: 0,
   hasResolution: false,
+  covered: false,
+  coveredBy: null,
+  mergedFrom: { plans: [], hidden: 0 },
   session: null,
   folder: null,
   hash: null,
@@ -68,7 +71,7 @@ describe("Notes › Work's tree", () => {
     expect(labelsOf({ view: "resolutions" })).toEqual(["APP-10 Export is slow", "issue note", "resolution 1"]);
     // APP-10 is resolved and its plans are decided: nothing to check there.
     expect(labelsOf({ view: "check" })).toEqual(["APP-2", "issue note", "plan 1"]);
-    expect(toCheck({ state: "reopened" }, { kind: "resolution", status: "done", relation: "new" })).toBe(true);
+    expect(toCheck({ state: "reopened" }, { kind: "resolution", status: "done", relation: "new", covered: false })).toBe(true);
   });
 
   it("by author: a folder per author holding only their rows", () => {

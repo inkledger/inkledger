@@ -2,9 +2,10 @@
 // view per row, the author's session left out for anyone else (api/work/access.ts sessionFor).
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schema";
-import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
+import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkPlanRef, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
 import { getDb } from "../queries/connection";
-import { folderFor, reposReachedBy, sessionFor } from "./access";
+import { folderFor, reposReachedBy, sessionFor, visibleTo } from "./access";
+import { coveredPlans, planLinks } from "./coverage";
 import { isRecord, parseQuestions, questionPeople } from "./questions";
 
 /** A JSON text column read back: the fallback when it doesn't parse or isn't the shape asked. */
@@ -78,10 +79,32 @@ export async function resolvedPlans(ids: readonly string[]): Promise<Set<string>
 }
 
 /**
- * What a view of rows needs besides them: the names (and authors' usernames) it shows, which plans have a
- * resolution, and the repositories the viewer reaches (whose folders they may see; none: the author's only).
+ * How the plans a view shows hang together with the issue's others: the covered ones (with the plan
+ * that covers each), what the merged ones bring together, and the plans the viewer may be told of.
  */
-export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string>; reach: ReadonlySet<string> };
+export type LinkContext = { covered: ReadonlyMap<string, string | null>; sources: ReadonlyMap<string, readonly string[]>; refs: ReadonlyMap<string, WorkPlanRef> };
+
+/** The links around `rows`, for `viewerId` (none given: no other plan is named). */
+export async function linkContext(rows: readonly Pick<IssueWork, "id" | "kind" | "trackerType" | "trackerBase" | "remoteId">[], viewerId?: number): Promise<LinkContext> {
+  const plans = rows.filter((r) => r.kind === "plan");
+  const links = await planLinks(getDb(), plans);
+  const covered = coveredPlans(links);
+  const named = [...new Set(plans.flatMap((r) => [covered.get(r.id) ?? null, ...(links.sources.get(r.id) ?? [])]).filter((id): id is string => id !== null))];
+  if (viewerId === undefined || named.length === 0) return { covered, sources: links.sources, refs: new Map() };
+  const seen = await getDb()
+    .select({ id: issueWork.id, number: issueWork.number, authorId: issueWork.authorId, name: users.displayName, username: users.username })
+    .from(issueWork)
+    .leftJoin(users, eq(users.id, issueWork.authorId))
+    .where(and(inArray(issueWork.id, named), visibleTo(viewerId)));
+  return { covered, sources: links.sources, refs: new Map(seen.map((r) => [r.id, { id: r.id, number: r.number, authorId: r.authorId, authorName: r.authorId === null ? null : r.name || r.username || "" }])) };
+}
+
+/**
+ * What a view of rows needs besides them: the names (and authors' usernames) it shows, which plans have a
+ * resolution, how they hang together, and the repositories the viewer reaches (whose folders they may
+ * see; none: the author's only).
+ */
+export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string>; links: LinkContext; reach: ReadonlySet<string> };
 
 /** The repositories `viewerId` reaches, read only when some row of someone else's names one. */
 export const reachFor = async (rows: readonly Pick<IssueWork, "authorId" | "repo">[], viewerId: number | undefined): Promise<ReadonlySet<string>> =>
@@ -89,12 +112,27 @@ export const reachFor = async (rows: readonly Pick<IssueWork, "authorId" | "repo
 
 /** The context for `viewerId`'s view of `rows` (and of these other people's names). */
 export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = [], viewerId?: number): Promise<ViewContext> {
-  const [people, resolved, reach] = await Promise.all([authorPeople([...peopleOf(rows), ...otherPeople]), resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)), reachFor(rows, viewerId)]);
-  return { ...people, resolved, reach };
+  const [people, resolved, links, reach] = await Promise.all([
+    authorPeople([...peopleOf(rows), ...otherPeople]),
+    resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)),
+    linkContext(rows, viewerId),
+    reachFor(rows, viewerId),
+  ]);
+  return { ...people, resolved, links, reach };
 }
 
 /** A row is a plan with a resolution (a resolution's own questions never close by it). */
 export const hasResolution = (row: Pick<IssueWork, "id" | "kind">, resolved: ReadonlySet<string>): boolean => row.kind === "plan" && resolved.has(row.id);
+
+/** A row's place among the issue's plans: covered (and by which plan), and what it brings together. */
+function linksView(row: Pick<IssueWork, "id" | "kind">, resolved: boolean, links: LinkContext): Pick<WorkItemView, "covered" | "coveredBy" | "mergedFrom"> {
+  if (row.kind !== "plan") return { covered: false, coveredBy: null, mergedFrom: { plans: [], hidden: 0 } };
+  const by = links.covered.get(row.id);
+  const covered = !resolved && by !== undefined && by !== null;
+  const from = links.sources.get(row.id) ?? [];
+  const plans = from.flatMap((id) => links.refs.get(id) ?? []).sort((a, b) => a.number - b.number);
+  return { covered, coveredBy: covered ? (links.refs.get(by) ?? null) : null, mergedFrom: { plans, hidden: from.length - plans.length } };
+}
 
 /** One row as `viewerId` sees it (`ctx` from viewContext); `full: false` leaves the plan's text out (a cross-issue list). */
 export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: { full?: boolean } = {}): WorkItemView {
@@ -129,6 +167,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
     questions,
     openQuestions: questions.filter((q) => questionState(q, resolved) === "open").length,
     hasResolution: resolved,
+    ...linksView(row, resolved, ctx.links),
     session: sessionFor(row, viewerId),
     folder: folderFor(row, viewerId, ctx.reach),
     hash: row.hash,

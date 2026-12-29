@@ -86,7 +86,7 @@ export const workRouter = createRouter({
     void issueKey;
     void connectionId;
     const out = await savePlan(ctx.user.id, anchor, plan);
-    await record(ctx, "work.savePlan", { target: target(out.row), after: { issueKey: anchor.issueKey, kind: "plan", number: out.row.number, outcome: out.outcome, status: out.row.status } });
+    await record(ctx, "work.savePlan", { target: target(out.row), after: { issueKey: anchor.issueKey, kind: "plan", number: out.row.number, outcome: out.outcome, status: out.row.status, ...(plan.mergedFrom ? { mergedFrom: plan.mergedFrom.length } : {}) } });
     return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
@@ -116,7 +116,7 @@ export const workRouter = createRouter({
     return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
-  /** A resolution with its commits: of the given plan, else the issue's latest one; the plan becomes done. */
+  /** A resolution with its commits: of the given plan, else the one of the caller's that waits for it (store.ts planToResolve); the plan becomes done. */
   saveResolution: protectedProcedure.input(saveResolutionInput).mutation(async ({ ctx, input }) => {
     const anchor = await workAnchorOf(ctx.user.id, input);
     const out = await saveResolution(ctx.user.id, anchor, { planId: input.planId, commits: input.commits, sections: input.sections, keepOpen: input.keepOpen });

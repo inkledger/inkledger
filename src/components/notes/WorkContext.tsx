@@ -1,12 +1,12 @@
 import { Link } from "react-router";
 import { ExternalLink, FolderGit2 } from "lucide-react";
-import type { WorkFolder, WorkTreeIssue } from "@contracts/work";
+import type { WorkFolder, WorkItemView, WorkTreeIssue } from "@contracts/work";
 import { safeExternalUrl } from "@contracts/links";
 import { Chip } from "@/components/app/Chip";
 import { issuePath } from "@/lib/issues";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
-import { folderLabel } from "./workTreeModel";
+import { folderLabel, STATUS_TONE } from "./workTreeModel";
 
 
 /** Where a plan was written (docs/work/issue-links-and-plan-context.md): its folder, read with the row; nothing when unknown to the caller. */
@@ -18,6 +18,24 @@ export function FolderChip({ folder, className }: { folder: WorkFolder | null | 
       <FolderGit2 aria-hidden className="h-3.5 w-3.5 shrink-0" />
       <span className="sr-only">{t("pages.notes.work.folder")}: </span>
       <span className="min-w-0 truncate">{label}</span>
+    </Chip>
+  );
+}
+
+/**
+ * Where a plan or resolution stands: its status, or for a plan a resolved one brought in, by which
+ * ("Covered by plan 3"; without the number when the reader doesn't see that plan).
+ */
+export function StatusChip({ item }: { item: Pick<WorkItemView, "status" | "covered" | "coveredBy"> }) {
+  if (item.covered && item.status !== "superseded")
+    return (
+      <Chip variant="dot" tone="success">
+        {item.coveredBy ? t("pages.notes.work.coveredBy", { n: item.coveredBy.number }) : t("pages.notes.work.covered")}
+      </Chip>
+    );
+  return (
+    <Chip variant="dot" tone={STATUS_TONE[item.status]}>
+      {t(`pages.notes.work.statuses.${item.status}`)}
     </Chip>
   );
 }

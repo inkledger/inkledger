@@ -8,8 +8,8 @@
 // as numbering is when another save took a number meanwhile.
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
-import { issueWork, issueWorkIssues, issueWorkRemoved, type IssueWork, type IssueWorkIssue } from "@db/schema";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { issueWork, issueWorkIssues, issueWorkMerges, issueWorkRemoved, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_KINDS, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_RELATIONS, WORK_STATUSES, WORK_UPDATES_MAX, type WorkKind, type WorkOutcome } from "@contracts/work";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
@@ -60,8 +60,11 @@ export const importInput = z.strictObject({
 export type ImportItem = z.infer<typeof importItemSchema>;
 export type ImportInput = z.infer<typeof importInput>;
 export type ImportedItem = { kind: WorkKind; originalNumber: number; outcome: WorkOutcome; id: string; number: number };
-/** An item the caller removed from inkledger once (issue_work_removed): left out, never brought back. */
-export type SkippedItem = { kind: WorkKind; originalNumber: number };
+/**
+ * An item left as it is: the caller removed it from inkledger once (issue_work_removed: never brought
+ * back), or its plan's text changed after a merged plan was written from it (issue_work_merges).
+ */
+export type SkippedItem = { kind: WorkKind; originalNumber: number; reason: "removed" | "merged" };
 export type ImportResult = { items: ImportedItem[]; skippedItems: SkippedItem[]; issue: WorkOutcome | null; created: number; updated: number; unchanged: number; skipped: number };
 
 /** A JSON value with its keys sorted: two texts of the same value compare equal. */
@@ -163,7 +166,7 @@ function issuePatch(had: IssueWorkIssue | undefined, given: NonNullable<ImportIn
 
 async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pick<ImportInput, "issue" | "items">, now: Date): Promise<ImportResult> {
   // Held (FOR UPDATE) to the end: a teammate's answer to a question can't land between this read and the merge.
-  const rows = await tx.select().from(issueWork).where(anchorIs(anchor)).for("update");
+  const rows = await tx.select().from(issueWork).where(anchorIs(anchor)).orderBy(asc(issueWork.id)).for("update");
   const mine = new Map(rows.filter((r) => r.authorId === userId && r.originalNumber !== null).map((r) => [slot(r.kind, r.originalNumber!), r]));
   // What the caller removed here once stays removed: those items are skipped (a link to one reads as none).
   const removed = await tx
@@ -171,7 +174,7 @@ async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pic
     .from(issueWorkRemoved)
     .where(and(eq(issueWorkRemoved.userId, userId), eq(issueWorkRemoved.trackerType, anchor.trackerType), eq(issueWorkRemoved.trackerBase, anchor.trackerBase), eq(issueWorkRemoved.remoteId, anchor.remoteId)));
   const gone = new Set(removed.map((r) => slot(r.kind, r.originalNumber)));
-  const skippedItems: SkippedItem[] = input.items.filter((i) => gone.has(slot(i.kind, i.originalNumber)) && !mine.has(slot(i.kind, i.originalNumber))).map((i) => ({ kind: i.kind, originalNumber: i.originalNumber }));
+  const skippedItems: SkippedItem[] = input.items.filter((i) => gone.has(slot(i.kind, i.originalNumber)) && !mine.has(slot(i.kind, i.originalNumber))).map((i) => ({ kind: i.kind, originalNumber: i.originalNumber, reason: "removed" as const }));
   const skippedKeys = new Set(skippedItems.map((i) => slot(i.kind, i.originalNumber)));
   const kept = input.items.filter((i) => !skippedKeys.has(slot(i.kind, i.originalNumber)));
   const taken = new Map<WorkKind, Set<number>>(WORK_KINDS.map((k) => [k, new Set(rows.filter((r) => r.kind === k).map((r) => r.number))]));
@@ -209,11 +212,19 @@ async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pic
     return by ? (ids.get(slot("plan", by.originalNumber)) ?? null) : null;
   };
 
+  // The caller's plans a merged plan was written from (the rows are held: no merge starts meanwhile).
+  const matched = [...mine.values()].filter((r) => r.kind === "plan").map((r) => r.id);
+  const merged = new Set(matched.length ? (await tx.select({ id: issueWorkMerges.sourceId }).from(issueWorkMerges).where(inArray(issueWorkMerges.sourceId, matched))).map((m) => m.id) : []);
+
   // Second pass: content and links compared with what each row holds.
   const items: ImportedItem[] = [];
   for (const item of kept) {
     const key = slot(item.kind, item.originalNumber);
     const row = inserted.get(key) ?? mine.get(key)!;
+    if (merged.has(row.id) && contentOf(item).hash !== row.hash) {
+      skippedItems.push({ kind: item.kind, originalNumber: item.originalNumber, reason: "merged" });
+      continue;
+    }
     const links: Links = {
       revisionOf: item.kind === "plan" ? linked(item, item.revisionOfOriginal) : null,
       planId: item.kind === "resolution" ? linked(item, item.planOriginal) : null,

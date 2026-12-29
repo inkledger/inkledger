@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { dateFormat, t } from "@/i18n";
-import { itemLabel, STATE_TONE, STATUS_TONE } from "./workTreeModel";
+import { itemLabel, STATE_TONE } from "./workTreeModel";
 import {
   authorFullName,
   authorOf,
@@ -27,7 +27,7 @@ import {
   type TableSort,
 } from "./workTableModel";
 import { workLabels } from "./workLabels";
-import { FolderChip } from "./WorkContext";
+import { FolderChip, StatusChip } from "./WorkContext";
 
 const day = (ms: number) => dateFormat({ dateStyle: "medium" }).format(ms);
 
@@ -130,9 +130,7 @@ export function WorkTable({
         ) : null;
       case "state":
         return item ? (
-          <Chip variant="dot" tone={STATUS_TONE[item.status]}>
-            {t(`pages.notes.work.statuses.${item.status}`)}
-          </Chip>
+          <StatusChip item={item} />
         ) : (
           <Chip variant="dot" tone={STATE_TONE[issue.state]}>
             {t(`pages.notes.work.states.${issue.state}`)}

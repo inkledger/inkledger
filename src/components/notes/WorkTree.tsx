@@ -4,8 +4,8 @@ import { Chip } from "@/components/app/Chip";
 import { surface } from "@/components/app/surface";
 import { cn } from "@/lib/utils";
 import { t } from "@/i18n";
-import { STATE_TONE, STATUS_TONE, type WorkNode } from "./workTreeModel";
-import { FolderChip } from "./WorkContext";
+import { STATE_TONE, type WorkNode } from "./workTreeModel";
+import { FolderChip, StatusChip } from "./WorkContext";
 
 /** Wide enough for the tree and the pane side by side (lg), as NoteTree reads it. */
 const sideBySide = () => typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches;
@@ -143,7 +143,6 @@ export function WorkTree({
     const verified = node.kind === "issue" && node.issue.verifiedAt !== null;
     // None open but some asked (answered, or closed by a resolution): their count, in grey.
     const asked = node.kind === "issue" ? node.issue.items.reduce((n, i) => n + i.questions.length, 0) : 0;
-    const status = node.kind === "item" ? t(`pages.notes.work.statuses.${node.item.status}`) : null;
     return (
       <li key={node.id} role="none" className="min-w-0">
         <div
@@ -207,9 +206,8 @@ export function WorkTree({
             )}
             {node.kind === "item" && (
               <span className="mt-0.5 flex flex-wrap items-center gap-1">
-                <Chip variant="dot" tone={STATUS_TONE[node.item.status]}>
-                  {status}
-                </Chip>
+                <StatusChip item={node.item} />
+                <span className="min-w-0 truncate text-caption text-muted-foreground">{node.item.authorName ?? t("pages.notes.work.formerMember")}</span>
                 <FolderChip folder={node.item.folder} />
               </span>
             )}
