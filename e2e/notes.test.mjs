@@ -236,6 +236,13 @@ test("two tabs preserve conflicting versions and save the local one as a copy", 
   }));
 
 
+/** Closes a tab once it knows its save went through: closed with the answer on its way, it leaves its draft in the shared storage. */
+async function closeSaved(tab) {
+  const left = () => tab.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("ikl-note-draft:")));
+  assert.deepEqual(await until(left, keys => keys.length === 0), [], "the tab's own draft goes with its save");
+  await tab.close();
+}
+
 // After "Save mine as a copy" the original kept a draft of the text now in the copy: opening it again
 // raised the conflict again, or offered to recover that text over the server's.
 test("a conflict saved as a copy leaves no draft of the original behind", () =>
@@ -249,7 +256,7 @@ test("a conflict saved as a copy leaves no draft of the original behind", () =>
     await other.getByRole("button", { name: "Edit" }).click();
     await other.getByLabel("Markdown source").fill("Server version");
     await waitFor(async () => (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0]?.body === "Server version", "second tab save");
-    await other.close();
+    await closeSaved(other);
 
     await page.getByLabel("Markdown source").fill("My local version");
     await page.getByText("This note changed elsewhere").waitFor();
@@ -276,7 +283,7 @@ test("text typed while a copy saves stays in the note, with its draft and the co
     await other.goto(`${base}/notes/${created.id}?view=edit`);
     await other.getByLabel("Markdown source").fill("Server version");
     await waitFor(async () => (await db.q("SELECT body FROM markdown_notes WHERE id = ?", created.id))[0]?.body === "Server version", "second tab save");
-    await other.close();
+    await closeSaved(other);
 
     const body = page.getByLabel("Markdown source");
     await body.fill("My local version");
