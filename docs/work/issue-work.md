@@ -45,7 +45,7 @@ each batch green on its own checks before the next starts.
   explicit `planId` must be a visible plan of the same issue. A superseded plan given explicitly is
   marked implemented but keeps status superseded. Section edits on an existing resolution merge
   (only given sections change); new commits add a dated update entry `{date: ISO, text: "", commits}`.
-- `classify` and `saveResolution` may change someone else's plan (superseded, restored, done): each
+- `saveResolution` may mark someone else's plan done, and undoing a link may restore one: each
   such change writes its own `work.plan.status` audit event owned by that plan's author.
 - `move` and `remove` cut a row's links first: the plan it revised is restored (done if implemented,
   else approved), revisions of it become unclassified, resolutions of it planless. A moved plan is

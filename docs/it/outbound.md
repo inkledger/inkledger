@@ -89,7 +89,8 @@ Off unless an administrator sets it up (Settings → AI), and only for people wh
 
 - **Claude API** (`CLAUDE_API_URL`): with Claude turned on, a person's own API key sends what they ask an AI feature about (a note to tidy or sum up, an idea, a planner request, a Desk chat) to Anthropic. A key is also tested there once when it is added.
 - **Copies of the repositories people's agents read** (Settings → Repositories) are fetched by the same runner, every two minutes, each one way: over ssh with its deploy key, only to a host showing the trusted host key; or over https with a token or a password, only to the host and port it was entered for, at the address the server checked. Over https the certificate is always verified (against the public authorities, or only against the ones given for that repository), redirects are not followed and no proxy is used, so a host reached only through a proxy can't be read this way. Allow those hosts and ports for the runner's container.
-- **People's coding agents** get the code from this server and send what they read to their own AI service from their own computer: nothing of it leaves the server towards an AI service.
+- **People's coding agents** get the code from this server and send what they read to their own AI service from their own computer: the server sends none of it to an AI service for them.
+- **The Desk chat** reads the same copies and sends the code it read for a question to that person's chat model: the host of `OLLAMA_URL`, or Anthropic with their own API key.
 - **Publishing a plan** writes it as a comment on the issue's tracker, by hand, through the publishing person's own connection, like any comment.
 
 ## Alert webhook

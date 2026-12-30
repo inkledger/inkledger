@@ -294,7 +294,7 @@ It publishes no port: the app reaches it on a network of their own, which the da
 
 Then, in Settings › Repositories, add each repository and choose who reads it. Nobody reads one before that, the owner neither. Files are left out by name: a password written inside an allowed file or a commit message stays readable, and whoever can write in a repository can try to mislead the agent of whoever reads it.
 
-It is limited to 3 GB of memory. Disk: `AI_REPOS_MAX_GB` (20) for all the copies, `AI_REPO_MAX_GB` (8) for one repository while its next copy is made, `AI_REPOS_RESERVE_GB` (10) always left free. A volume of its own is a good idea. The app and the runner go together: an older runner reads nothing and is reported in the settings.
+A volume of its own for the copies is a good idea. The app and the runner go together: an older runner reads nothing and is reported in the settings.
 
 ## Monitoring and alerts
 
