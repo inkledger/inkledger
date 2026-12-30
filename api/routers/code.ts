@@ -3,8 +3,7 @@
 // on their own checkout turns them off). Anyone signed in: nothing here runs a model.
 import { z } from "zod";
 import type { CodeSources } from "@contracts/code";
-import { setReadsRepositories } from "../code/access";
-import { sourcesOf } from "../code/read";
+import { setReadsRepositories, sourcesOf } from "../code";
 import { record } from "../lib/audit";
 import { createRouter, protectedProcedure } from "../middleware";
 

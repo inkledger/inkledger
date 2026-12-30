@@ -1,0 +1,603 @@
+[
+  {
+    "name": "not open",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "unknown",
+          "message": "There is no repository payroll open to you here: code_sources lists the ones there are.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "being prepared",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "preparing",
+          "message": "The copy of payroll is being prepared: try again in a minute.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "one of all being prepared",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "shop@aaaa",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "d1e35868296f6dc96d9b7d5c",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [
+            {
+              "folder": "payroll",
+              "why": "preparing"
+            }
+          ],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "an earlier version",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "shop@aaaa",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "cd6b4774f7ac4d1b35a872a1",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {
+        "1.1.6f5bb5e85952": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "seen": {}
+    }
+  },
+  {
+    "name": "a version no longer kept",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "commitGone",
+          "message": "The version of shop this conversation was reading is no longer kept. Ask again to read the latest, and check again what you read before.",
+          "forget": {
+            "folders": [],
+            "keys": [
+              "1.1.6f5bb5e85952"
+            ]
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {
+        "1.1.6f5bb5e85952": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "seen": {}
+    }
+  },
+  {
+    "name": "cancelled",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "cancelled",
+          "message": "The reading was cancelled.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "a long reading",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "pending",
+          "ticket": "ticket-0000000000000000000000001",
+          "ahead": null
+        }
+      },
+      {
+        "ask": "more",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "found",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "a ticket too old",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "pending",
+          "ticket": "ticket-0000000000000000000000001",
+          "ahead": null
+        }
+      },
+      {
+        "ask": "more",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "ticketGone",
+          "message": "That answer is no longer kept: ask the question again.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "the rules changed while it waited",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "changed"
+        }
+      },
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "by 2 rules",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "1401d05f077ba61529e0a9a5",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "the rules keep changing",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "changed"
+        }
+      },
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "changed"
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "the rules changed between two parts",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "first one\n",
+          "part": 1,
+          "parts": 3,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      },
+      {
+        "ask": "more",
+        "part": 2,
+        "reply": {
+          "status": "done",
+          "text": "second SEC",
+          "part": 2,
+          "parts": 3,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      },
+      {
+        "ask": "more",
+        "part": 3,
+        "reply": {
+          "status": "changed"
+        }
+      },
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "clean\n",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "1401d05f077ba61529e0a9a5",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "in parts",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "first one\n",
+          "part": 1,
+          "parts": 3,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      },
+      {
+        "ask": "more",
+        "part": 2,
+        "reply": {
+          "status": "done",
+          "text": "second\n",
+          "part": 2,
+          "parts": 3,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      },
+      {
+        "ask": "more",
+        "part": 3,
+        "reply": {
+          "status": "done",
+          "text": "end\n",
+          "part": 3,
+          "parts": 3,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "shop",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "a runner too old",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "runnerOutdated",
+          "message": "The runner is older than this server and can't read repositories yet: an administrator updates it.",
+          "forget": {
+            "folders": [],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
+    "name": "renamed",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "store@aaaa",
+          "part": 1,
+          "parts": 1,
+          "ticket": null,
+          "stamp": "b28b6ce61b6ff48d1ffea10e",
+          "sources": [
+            {
+              "key": "1.1.6f5bb5e85952",
+              "folder": "store",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [],
+          "renamed": [
+            {
+              "from": "shop",
+              "to": "store"
+            }
+          ],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {
+        "1.1.6f5bb5e85952": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "seen": {
+        "shop": "1.1.6f5bb5e85952"
+      }
+    }
+  },
+  {
+    "name": "the name is another's now",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "moved",
+          "message": "shop is now the name of another repository. The one you read under that name in this conversation is now store. Say which one you mean; to read the other, ask again.",
+          "forget": {
+            "folders": [
+              "shop"
+            ],
+            "keys": []
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {
+        "shop": "1.1.6f5bb5e85952"
+      }
+    }
+  },
+  {
+    "name": "another project",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "refused",
+          "code": "sourceChanged",
+          "message": "shop now leads to another project than the one you read before in this conversation: what you read then isn't of this one. Ask again to read it.",
+          "forget": {
+            "folders": [
+              "shop"
+            ],
+            "keys": [
+              "1.1.6f5bb5e85952"
+            ]
+          }
+        }
+      }
+    ],
+    "app": {
+      "pins": {
+        "1.1.6f5bb5e85952": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "seen": {
+        "shop": "1.1.6f5bb5e85952"
+      }
+    }
+  }
+]

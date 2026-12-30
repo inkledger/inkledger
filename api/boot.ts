@@ -55,7 +55,7 @@ import { defaultAdminPending, ensureAdmin } from "./queries/accounts";
 import { registerOpsRoutes, timeRequests } from "./ops/routes";
 import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
-import { runnerState } from "./code/runner/client";
+import { runnerState } from "./code";
 import { serverVersion, versionInfo } from "./lib/version";
 import { startProcessBeat } from "./cluster/registry";
 import { canaryGate, refreshCanary, watchCanary } from "./cluster/canary";

@@ -1,0 +1,175 @@
+// Reading the repositories the server keeps, as one person (docs/work/reference-code.md): which ones a
+// call is about, the runner asked, and, before anything leaves, whether it may still. Whatever leaves (a
+// part to the app, a text to the Desk's model) passes `checked`: what it was read from must be open to
+// the reader now, by the rules the answer was made with, and the reading written down. What was already
+// sent can't be taken back; nothing more follows it.
+import type { CodeRefusal, CodeReply, SourceRead } from "@contracts/code";
+import type { MessageKey } from "@contracts/i18n";
+import { foldersAsked, parseCodeCall, type CodeCallName } from "./tools";
+import type { MoreRequest, LeaveRequest, ReadAnswer, ReadRequest } from "./runner/protocol";
+
+/** A repository open to the reader, as it stands now. */
+export type OpenSource = {
+  id: number;
+  /** Its identity (tools.ts sourceKeyOf) */
+  key: string;
+  name: string;
+  folder: string;
+  deny: string[];
+  rulesId: string;
+};
+export type Opened = { ok: true; sources: OpenSource[] } | { ok: false; code: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "runnerOff" | "runnerDown" | "runnerOutdated"> };
+
+/** What the app holds from the conversation so far, and what it reads by itself. */
+export type Held = {
+  /** The version kept of each repository, by identity */
+  pins: Record<string, string>;
+  /** Which repository each folder was, as the answers said */
+  seen: Record<string, string>;
+  /** Repositories the reader has here on their computer (ids): left out of a search over all of them */
+  local: number[];
+};
+export type CodeAsk = Held & { tool: CodeCallName; args: unknown };
+
+export type ReadingRunner = { read(req: ReadRequest): Promise<ReadAnswer>; more(req: MoreRequest): Promise<ReadAnswer>; leave(req: LeaveRequest): Promise<void> };
+export type ReadingDeps = {
+  /** Who reads, as the runner tells one from another */
+  reader: string;
+  /** Asked anew each time: what is open to them, by which rules */
+  open(): Promise<Opened>;
+  runner: ReadingRunner;
+  /** The runner can't be reached, or is at its limit: why, else null */
+  runnerRefusal(e: unknown): Extract<CodeRefusal, "runnerDown" | "busy"> | null;
+  /** The reading written down (audit); throws when it can't be */
+  note(read: readonly { source: OpenSource; commit: string }[]): Promise<void>;
+  say: (key: MessageKey, params?: Record<string, string | number>) => string;
+};
+
+const SAID: Record<Exclude<CodeRefusal, "moved" | "sourceChanged" | "badCall">, MessageKey> = {
+  unknown: "server.code.unknown",
+  none: "server.code.none",
+  off: "server.code.off",
+  signInAgain: "server.code.signInAgain",
+  preparing: "server.code.preparing",
+  commitGone: "server.code.versionGone",
+  busy: "server.code.busy",
+  cancelled: "server.code.cancelled",
+  ticketGone: "server.code.ticketGone",
+  timedOut: "server.code.timedOut",
+  tooBig: "server.code.tooBig",
+  runnerOff: "server.code.noRunner",
+  runnerDown: "server.code.runnerDown",
+  runnerOutdated: "server.code.runnerOutdated",
+  auditUnavailable: "server.code.auditUnavailable",
+};
+
+const refused = (code: CodeRefusal, message: string, forget: { folders?: string[]; keys?: string[] } = {}): CodeReply => ({ status: "refused", code, message, forget: { folders: forget.folders ?? [], keys: forget.keys ?? [] } });
+
+type Named = { ok: true; sources: OpenSource[]; aliases: Map<string, string> } | { ok: false; reply: CodeReply };
+
+/** The repositories these folders are: a name that meant another one in this conversation is never read in silence. */
+function named(folders: readonly string[], open: readonly OpenSource[], seen: Held["seen"], say: ReadingDeps["say"]): Named {
+  const sources = new Map<string, OpenSource>();
+  const aliases = new Map<string, string>();
+  for (const folder of folders) {
+    const now = open.find((s) => s.folder === folder);
+    const before = Object.hasOwn(seen, folder) ? seen[folder] : undefined;
+    const same = before === undefined ? now : open.find((s) => s.key === before);
+    if (now && same && now.key !== same.key) return { ok: false, reply: refused("moved", say("server.code.moved", { folder, now: same.folder }), { folders: [folder] }) };
+    if (now && !same) return { ok: false, reply: refused("sourceChanged", say("server.code.sourceChanged", { folder }), { folders: [folder], keys: before === undefined ? [] : [before] }) };
+    if (!same) return { ok: false, reply: refused("unknown", say("server.code.unknown", { folder })) };
+    sources.set(same.key, same);
+    if (same.folder !== folder) aliases.set(folder, same.folder);
+  }
+  return { ok: true, sources: [...sources.values()], aliases };
+}
+
+/** What may leave of a runner's answer, now. */
+async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly OpenSource[]; aliases: ReadonlyMap<string, string>; asked: string }): Promise<CodeReply> {
+  if (answer.status === "pending") return { status: "pending", ticket: answer.ticket, ahead: answer.ahead };
+  if (answer.status === "changed") return { status: "changed" };
+  // Asked again once the text is here, not when it was asked for.
+  const open = await d.open();
+  if (!open.ok) return refused(open.code, d.say(SAID[open.code]));
+  const by = new Map(open.sources.map((s) => [s.key, s]));
+  if (answer.status === "refused") {
+    const about = answer.key === null ? undefined : by.get(answer.key);
+    if (answer.code === "badCall") return refused("badCall", answer.detail ?? "");
+    return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? o.asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
+  }
+  const read = answer.sources.flatMap((s) => {
+    const source = by.get(s.key);
+    return source?.rulesId === s.rulesId ? [{ source, at: s }] : [];
+  });
+  if (read.length !== answer.sources.length || answer.skipped.some((s) => !by.has(s.key))) return { status: "changed" };
+  try {
+    await d.note(read.map((r) => ({ source: r.source, commit: r.at.readCommit })));
+  } catch {
+    return refused("auditUnavailable", d.say(SAID.auditUnavailable));
+  }
+  return {
+    status: "done",
+    text: answer.text,
+    part: answer.part,
+    parts: answer.parts,
+    ticket: answer.ticket,
+    stamp: answer.stamp,
+    sources: read.map(({ source, at }): SourceRead => ({ key: at.key, folder: source.folder, branch: at.branch, readCommit: at.readCommit, committedAt: at.committedAt, latestCommit: at.latestCommit })),
+    skipped: [...o.local.map((s) => ({ folder: s.folder, why: "local" as const })), ...answer.skipped.map((s) => ({ folder: by.get(s.key)?.folder ?? "", why: s.why }))],
+    renamed: [...o.aliases].map(([from, to]) => ({ from, to })),
+    error: answer.error,
+  };
+}
+
+async function asked(d: ReadingDeps, ask: () => Promise<ReadAnswer>, o: Parameters<typeof checked>[2]): Promise<CodeReply> {
+  let answer: ReadAnswer;
+  try {
+    answer = await ask();
+  } catch (e) {
+    const code = d.runnerRefusal(e);
+    if (code === null) throw e;
+    return refused(code, d.say(SAID[code]));
+  }
+  return checked(d, answer, o);
+}
+
+/** One of the tools, over the repositories it names or all of them. */
+export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeReply> {
+  const parsed = parseCodeCall(ask.tool, ask.args);
+  if (!parsed.ok) return refused("badCall", parsed.error);
+  const open = await d.open();
+  if (!open.ok) return refused(open.code, d.say(SAID[open.code]));
+  const folders = foldersAsked(parsed.call);
+  let sources: OpenSource[];
+  let local: OpenSource[] = [];
+  let aliases = new Map<string, string>();
+  if (folders) {
+    const found = named(folders, open.sources, ask.seen, d.say);
+    if (!found.ok) return found.reply;
+    ({ sources, aliases } = found);
+  } else {
+    local = open.sources.filter((s) => ask.local.includes(s.id));
+    sources = open.sources.filter((s) => !ask.local.includes(s.id));
+    if (sources.length === 0) return refused("badCall", d.say("server.code.allLocal", { folders: local.map((s) => s.folder).join(", ") }));
+  }
+  const request: ReadRequest = {
+    reader: d.reader,
+    every: folders === null,
+    tool: parsed.call.tool,
+    args: parsed.call.args,
+    sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId })),
+  };
+  return asked(d, () => d.runner.read(request), { local, aliases, asked: folders?.join(", ") ?? "" });
+}
+
+/** An answer that wasn't ready, or its next part. */
+export async function moreCodeAs(d: ReadingDeps, ask: { ticket: string; part: number }): Promise<CodeReply> {
+  const open = await d.open();
+  if (!open.ok) return refused(open.code, d.say(SAID[open.code]));
+  return asked(d, () => d.runner.more({ reader: d.reader, ticket: ask.ticket, part: ask.part, open: open.sources.map((s) => ({ key: s.key, rulesId: s.rulesId })) }), { local: [], aliases: new Map(), asked: "" });
+}
+
+/** The reader doesn't wait for it any more. */
+export async function leaveCodeAs(d: ReadingDeps, ask: { ticket: string }): Promise<void> {
+  await d.runner.leave({ reader: d.reader, ticket: ask.ticket });
+}

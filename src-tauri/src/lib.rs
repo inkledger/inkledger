@@ -15,6 +15,9 @@ mod agent_cli;
 mod ai_local;
 #[cfg(desktop)]
 mod code;
+// Wired into the MCP server with the five code tools (docs/work/reference-code.md).
+#[allow(dead_code)]
+mod code_reading;
 mod i18n;
 #[cfg(desktop)]
 mod idle;

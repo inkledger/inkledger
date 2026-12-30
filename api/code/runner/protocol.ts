@@ -5,7 +5,8 @@
 // a run of minutes never waits on a silent connection.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { READ_REFUSALS, REPO_TOOLS, ticketSchema, type ReadVersion } from "../tools";
+import { CODE_CALLS, READ_REFUSALS, REPO_TOOLS, ticketSchema, type ReadVersion } from "../tools";
+import { CODE_SKIPS } from "@contracts/code";
 import type { LocalObserved } from "@contracts/aiLocal";
 
 /** A host name or an IP address (an IPv6 one without brackets): what ssh is told, never an option. */
@@ -224,6 +225,57 @@ export const toolAnswerSchema = z.union([
   z.object({ ok: z.literal(true), version: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }), text: z.string(), part: z.number(), parts: z.number(), error: z.boolean() }),
   z.object({ ok: z.literal(false), code: z.enum(READ_REFUSALS), current: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }).nullable() }),
 ]);
+
+// --- reading over one or more repositories (docs/work/reference-code.md), protocol 4
+
+const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
+/** Who reads, as the runner tells one from another: never who they are. */
+const reader = z.string().regex(/^[\w-]{16,64}$/);
+export const sourceKey = z.string().regex(/^\d{1,10}\.\d{1,10}\.[0-9a-f]{12}$/);
+const rulesId = z.string().regex(/^[0-9a-f]{12}$/);
+/** A repository a reading may touch, with the rules in force now. */
+export const readSourceSchema = z.strictObject({
+  key: sourceKey,
+  folder: z.string().regex(/^[a-z0-9_][a-z0-9._-]{0,99}$/),
+  /** Names it went by before, in this conversation's paths */
+  aliases: z.array(z.string().max(200)).max(20),
+  /** The version this conversation keeps; null: the last one ready */
+  pinnedCommit: commitHash.nullable(),
+  deny: denySchema,
+  rulesId,
+});
+export type ReadSource = z.infer<typeof readSourceSchema>;
+export const readRequestSchema = z.strictObject({ reader, sources: z.array(readSourceSchema).min(1).max(500), /** None was named: one that can't be read is left out, and said */ every: z.boolean(), tool: z.enum(CODE_CALLS), args: z.record(z.string(), z.unknown()) });
+export type ReadRequest = z.infer<typeof readRequestSchema>;
+/** An answer, or its next part, by its ticket: with what is open to the reader now, and by which rules. */
+export const moreRequestSchema = z.strictObject({ reader, ticket: ticketSchema, part: z.number().int().min(1).max(1_000_000), open: z.array(z.strictObject({ key: sourceKey, rulesId })).max(5_000) });
+export type MoreRequest = z.infer<typeof moreRequestSchema>;
+export const leaveRequestSchema = z.strictObject({ reader, ticket: ticketSchema });
+export type LeaveRequest = z.infer<typeof leaveRequestSchema>;
+
+const sourceReadSchema = z.object({ key: sourceKey, branch: z.string(), readCommit: commitHash, committedAt: z.string(), latestCommit: commitHash, rulesId });
+export type RunnerSourceRead = z.infer<typeof sourceReadSchema>;
+export const RUNNER_READ_REFUSALS = ["preparing", "commitGone", "busy", "cancelled", "ticketGone", "timedOut", "tooBig", "badCall"] as const;
+export type RunnerReadRefusal = (typeof RUNNER_READ_REFUSALS)[number];
+export const readAnswerSchema = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("done"),
+    text: z.string(),
+    part: z.number().int(),
+    parts: z.number().int(),
+    ticket: ticketSchema.nullable(),
+    stamp: z.string(),
+    sources: z.array(sourceReadSchema),
+    skipped: z.array(z.object({ key: sourceKey, why: z.enum(CODE_SKIPS) })),
+    error: z.boolean(),
+  }),
+  z.object({ status: z.literal("pending"), ticket: ticketSchema, ahead: z.number().int().nullable() }),
+  z.object({ status: z.literal("changed") }),
+  z.object({ status: z.literal("refused"), code: z.enum(RUNNER_READ_REFUSALS), key: sourceKey.nullable(), /** Said to the model (badCall) */ detail: z.string().max(4_000).nullable() }),
+]);
+export type ReadAnswer = z.infer<typeof readAnswerSchema>;
+/** The first protocol with these: the server sends them only to a runner that says it. */
+export const RUNNER_PROTOCOL_READING = 4;
 
 /** 2: jobs may carry `data` (the database tools). 3: the copies people read. A server sends each only to a runner that says it. */
 export const RUNNER_PROTOCOL = 3;

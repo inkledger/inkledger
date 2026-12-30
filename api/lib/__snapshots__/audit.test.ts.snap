@@ -442,6 +442,12 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.repos.refresh": {
+    "kept": [
+      "name",
+    ],
+    "redacted": 17,
+  },
   "ai.repos.rotateKey": {
     "kept": [
       "keyFingerprint",
@@ -449,6 +455,14 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "name",
       "problem",
       "stoppedRuns",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.setAccess": {
+    "kept": [
+      "name",
+      "roleIds",
+      "teamIds",
     ],
     "redacted": 17,
   },
@@ -722,6 +736,19 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   "cluster.setCanary": {
     "kept": [
       "enabled",
+    ],
+    "redacted": 17,
+  },
+  "code.read": {
+    "kept": [
+      "commit",
+      "name",
+    ],
+    "redacted": 17,
+  },
+  "code.setMine": {
+    "kept": [
+      "on",
     ],
     "redacted": 17,
   },
@@ -1478,6 +1505,7 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     "kept": [
       "issueKey",
       "kind",
+      "mergedFrom",
       "number",
       "outcome",
       "status",

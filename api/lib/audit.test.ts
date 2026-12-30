@@ -56,6 +56,26 @@ describe("the audit log is append-only", () => {
   });
 });
 
+describe("an event inside a transaction", () => {
+  it("is kept with what it tells of, or neither is", async () => {
+    const { recordIn, verifyAudit } = await import("./audit");
+    const { getDb } = await import("../queries/connection");
+    const { sql } = await import("drizzle-orm");
+    const who = { req: new Request("http://localhost/"), user: { id: 7, username: "ada", displayName: "Ada" } };
+    const count = async () => (await q("SELECT id FROM audit_events WHERE action = 'code.read'")).length;
+    await expect(
+      getDb().transaction(async (tx) => {
+        await recordIn(tx, who, "code.read", { after: { name: "shop" } });
+        await tx.execute(sql`SELECT 1/0`);
+      }),
+    ).rejects.toThrow();
+    expect(await count()).toBe(0);
+    await getDb().transaction((tx) => recordIn(tx, who, "code.read", { after: { name: "shop" } }));
+    expect(await count()).toBe(1);
+    expect((await verifyAudit()).ok).toBe(true);
+  });
+});
+
 describe("retention", () => {
   it("purges only what is older than the retention, never under the minimum", async () => {
     const { recordSystem, purgeAudit, flushAudit, verifyAudit } = await import("./audit");

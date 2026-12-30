@@ -94,7 +94,7 @@ async function told(user: Reader, repo: AiRepository, answer: CallAnswer, commit
   }
   if (answer.code === "pending") return { status: "pending", repository, ticket: answer.ticket };
   if (answer.code === "ticketGone") throw refused(t("server.code.ticketGone"), "NOT_FOUND");
-  if (answer.code === "preparing") throw refused(t("server.code.preparing", { name: repo.name }));
+  if (answer.code === "preparing") throw refused(t("server.code.preparing", { folder: repo.name }));
   throw refused(t("server.code.commitGone", { commit: commit ?? "", current: answer.current?.commit ?? "" }));
 }
 

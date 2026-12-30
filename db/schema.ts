@@ -3251,6 +3251,23 @@ export const aiRepositories = pgTable(
     /** When its branch was last looked at, and why that failed (api/code/runner/protocol.ts SYNC_ERRORS, or api/code/sync.ts) */
     checkedAt: ms("checked_at"),
     copyError: text("copy_error"),
+    /** Grows when its address leads to another project: with the id and the address, its identity (api/code/tools.ts sourceKeyOf) */
+    sourceVersion: integer("source_version").notNull().default(1),
+    /** A commit an administrator said is still this project's, its history having nothing in common with the one before */
+    acceptedCommit: text("accepted_commit"),
+    /** Globs never read, as JSON: the repository's own; null until the first readers are chosen (nobody reads it before) */
+    denyGlobs: text("deny_globs"),
+    /** The address its readers were chosen for: another one, and nobody reads it until they are chosen again */
+    readersUrl: text("readers_url"),
+    /** How it is reached: "ssh" (the deploy key above) | "token" | "password" (HTTPS) */
+    accessKind: text("access_kind").notNull().default("ssh"),
+    accessUser: text("access_user"),
+    /** The token or the password, sealed with the address it is for */
+    sealedSecret: text("sealed_secret"),
+    /** Changes with the secret: a look made with the one before doesn't count for this one */
+    secretVersion: text("secret_version"),
+    /** The certificate authority of its host, PEM: it takes the place of the public ones */
+    caCertificate: text("ca_certificate"),
     createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: ms("created_at")
       .notNull()

@@ -718,7 +718,13 @@ async fn collected(l: &Link, mut said: Value) -> Said {
 pub fn code_answer(v: &Value) -> (String, bool) {
     let at = |p: &str| v.pointer(p).and_then(Value::as_str).unwrap_or("");
     let text = at("/text");
-    let head = format!("{} · branch {} · commit {} · {}", at("/repository/name"), at("/version/branch"), at("/version/commit"), at("/version/committedAt"));
+    let head = format!(
+        "{} · branch {} · commit {} · {}",
+        at("/repository/name"),
+        at("/version/branch"),
+        at("/version/commit"),
+        at("/version/committedAt")
+    );
     if v.get("error").and_then(Value::as_bool) == Some(true) {
         return (format!("{head}\n\n{text}"), true);
     }
@@ -1885,20 +1891,31 @@ async fn call(name: &str, args: &Value) -> Said {
             Err(e) => Err(e),
             Ok(l) => ask(l, "code/sources", &[]).await.map(|v| json!({ "account": l.origin, "result": v })),
         },
-        "code_ls" | "code_find" | "code_grep" | "code_read" | "code_log" | "code_show" | "code_blame" | "code_diff" => match pick(&links, s("account")) {
-            Err(e) => Err(e),
-            Ok(l) => {
-                let body = code_call(&name["code_".len()..], args);
-                return match send(l, reqwest::Method::POST, "code/call", &[], Some(&body), DEFAULT_TIMEOUT).await {
-                    Ok(v) => collected(l, v).await,
-                    Err(e) => (e, true),
-                };
+        "code_ls" | "code_find" | "code_grep" | "code_read" | "code_log" | "code_show" | "code_blame" | "code_diff" => {
+            match pick(&links, s("account")) {
+                Err(e) => Err(e),
+                Ok(l) => {
+                    let body = code_call(&name["code_".len()..], args);
+                    return match send(l, reqwest::Method::POST, "code/call", &[], Some(&body), DEFAULT_TIMEOUT).await {
+                        Ok(v) => collected(l, v).await,
+                        Err(e) => (e, true),
+                    };
+                }
             }
-        },
+        }
         "code_result" => match (pick(&links, s("account")), s("repository"), s("ticket")) {
             (Err(e), _, _) => Err(e),
             (Ok(l), Some(repository), Some(ticket)) => {
-                return match send(l, reqwest::Method::POST, "code/collect", &[], Some(&json!({ "repository": repository, "ticket": ticket })), DEFAULT_TIMEOUT).await {
+                return match send(
+                    l,
+                    reqwest::Method::POST,
+                    "code/collect",
+                    &[],
+                    Some(&json!({ "repository": repository, "ticket": ticket })),
+                    DEFAULT_TIMEOUT,
+                )
+                .await
+                {
                     Ok(v) => collected(l, v).await,
                     Err(e) => (e, true),
                 };
@@ -3021,7 +3038,17 @@ mod tests {
                 "save_assessment",
                 "set_issue_info",
                 "remove_work",
-                "list_transitions", "code_sources", "code_ls", "code_find", "code_grep", "code_read", "code_log", "code_show", "code_blame", "code_result", "code_diff",
+                "list_transitions",
+                "code_sources",
+                "code_ls",
+                "code_find",
+                "code_grep",
+                "code_read",
+                "code_log",
+                "code_show",
+                "code_blame",
+                "code_result",
+                "code_diff",
                 "list_versions",
                 "set_fix_version",
                 "add_comment",

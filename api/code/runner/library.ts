@@ -15,14 +15,12 @@ import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "n
 import { join } from "node:path";
 import { singleFlight } from "../../lib/locks";
 import type { ReadVersion, RepoToolCall, ToolAnswer } from "../tools";
-import { PART_CHARS, partOf } from "../tools";
+import { PART_CHARS, partOf, rulesIdOf } from "../tools";
 import { find, grep, ls, read, ToolError } from "./files";
 import { deniedPath, GitFailure, TIP, type Git } from "./git";
 import { blame, diff, log, show, type History } from "./history";
 import type { CopyState, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 
-/** Told apart by what is left out of them: bump it when the rules themselves change (git.ts, contracts/codeTools.ts). */
-const RULES = 1;
 /** Looks at one repository are at least this far apart, however often the server asks. */
 const LOOK_MS = 90_000;
 const BACKOFF_MS = 2 * 60_000;
@@ -53,9 +51,6 @@ export type LibraryOptions = {
 
 const du = (dir: string): Promise<number> =>
   new Promise((resolve) => execFile("du", ["-sk", "--", dir], { encoding: "utf8", maxBuffer: 1024 * 1024 }, (_err, out) => resolve(Number(/^(\d+)/.exec(String(out))?.[1] ?? 0) * 1024)));
-
-/** The rules a copy was made with, in short: the same globs in any order give the same. */
-export const rulesHash = (deny: readonly string[]): string => createHash("sha256").update(JSON.stringify([RULES, [...new Set(deny.map((g) => g.trim()))].sort()])).digest("hex").slice(0, 12);
 
 export const folderName = (r: { id: number; url: string }): string => `${r.id}-${createHash("sha256").update(r.url).digest("hex").slice(0, 12)}`;
 
@@ -166,7 +161,7 @@ export function createLibrary(o: LibraryOptions) {
     try {
       await mkdir(join(dir, "files"), { recursive: true });
       const tip = await o.git.tip(repo);
-      const rules = rulesHash(repo.deny);
+      const rules = rulesIdOf(repo.deny);
       let ready = before.ready;
       if (!ready || ready.copy !== `${tip.commit}-${rules}` || ready.branch !== tip.branch) {
         // No room for a repository that isn't here yet; the ones that are go on being followed.
@@ -273,7 +268,7 @@ export function createLibrary(o: LibraryOptions) {
     const { ready } = await stateOf(folder);
     const current: ReadVersion | null = ready && { branch: ready.branch, commit: ready.commit, committedAt: ready.committedAt };
     if (!ready || !current) return { ok: false, code: "preparing", current: null };
-    const rules = rulesHash(r.deny);
+    const rules = rulesIdOf(r.deny);
     // The version asked: the copy made with today's rules when there is one.
     const all = r.commit === null ? [ready.copy] : (await copiesOf(folder)).filter((n) => n.startsWith(r.commit!.toLowerCase()));
     const commits = new Set(all.map((n) => n.split("-")[0]));

@@ -138,16 +138,13 @@ export const UNAUDITED_PROCEDURES: Record<string, string> = {
 /** The rows written so far are awaited by flushAudit (tests, shutdown). */
 const inFlight = new Set<Promise<unknown>>();
 
-/**
- * One event, chained after the last one: the chain is read and extended under one lock,
- * so two events at once never point at the same predecessor. Never throws: an event that
- * can't be written is said in the server's log (the action it records already happened).
- */
-async function write(actor: AuditActor, action: string, details: AuditDetails, from: Partial<Pick<Hashed, "ip" | "userAgentHash" | "requestId">> = {}, via: Record<string, unknown> | null = null): Promise<AuditEvent | null> {
+type From = Partial<Pick<Hashed, "ip" | "userAgentHash" | "requestId">>;
+
+function rowOf(actor: AuditActor, action: string, details: AuditDetails, from: From, via: Record<string, unknown> | null): Hashed {
   const before = redact(action, details.before);
   const redacted = redact(action, details.after);
   const after = via ? { ...redacted, ...via } : redacted;
-  const row: Hashed = {
+  return {
     at: Date.now(),
     actorUserId: actor.userId ?? null,
     actorLabel: actor.label ?? "",
@@ -163,15 +160,27 @@ async function write(actor: AuditActor, action: string, details: AuditDetails, f
     before: before ? JSON.stringify(before) : null,
     after: after ? JSON.stringify(after) : null,
   };
+}
+
+/** A row put after the last one: the chain read and extended under its lock, held until the transaction ends. */
+async function chain(tx: AuditTx, row: Hashed): Promise<AuditEvent> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
+  const [last] = await tx.select({ hash: auditEvents.hash }).from(auditEvents).orderBy(desc(auditEvents.id)).limit(1);
+  const prevHash = last?.hash ?? AUDIT_GENESIS;
+  const [inserted] = await tx.insert(auditEvents).values({ ...row, prevHash, hash: hashOf(prevHash, row) }).returning();
+  return inserted;
+}
+
+/**
+ * One event, chained after the last one: the chain is read and extended under one lock,
+ * so two events at once never point at the same predecessor. Never throws: an event that
+ * can't be written is said in the server's log (the action it records already happened).
+ */
+async function write(actor: AuditActor, action: string, details: AuditDetails, from: From = {}, via: Record<string, unknown> | null = null): Promise<AuditEvent | null> {
+  const row = rowOf(actor, action, details, from, via);
   const p = (async () => {
     try {
-      const saved = await getDb().transaction(async (tx) => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('audit-chain'))`);
-        const [last] = await tx.select({ hash: auditEvents.hash }).from(auditEvents).orderBy(desc(auditEvents.id)).limit(1);
-        const prevHash = last?.hash ?? AUDIT_GENESIS;
-        const [inserted] = await tx.insert(auditEvents).values({ ...row, prevHash, hash: hashOf(prevHash, row) }).returning();
-        return inserted;
-      });
+      const saved = await getDb().transaction((tx) => chain(tx, row));
       if (env.auditFileMirror) appendFile(saved);
       return saved;
     } catch (e) {
@@ -191,6 +200,16 @@ const viaOf = (who: AuditRequest): Record<string, unknown> | null => (who.agentK
 export function record(who: AuditRequest, action: AuditAction, details: AuditDetails = {}): Promise<AuditEvent | null> {
   const actor: AuditActor = who.user ? { kind: "user", userId: who.user.id, label: userLabel(who.user) } : { kind: "user", userId: null, label: "" };
   return write(actor, action, details, fromRequest(who), viaOf(who));
+}
+
+/**
+ * An event that must be there for what it tells of to happen: written in the caller's transaction,
+ * so both are kept or neither is, and a failure is the caller's. The chain's lock is taken here and
+ * held to the end: call it last. `mirror` copies it to the file once the transaction is through.
+ */
+export async function recordIn(tx: AuditTx, who: AuditRequest & { user: Pick<User, "id" | "username" | "displayName"> }, action: AuditAction, details: AuditDetails = {}): Promise<{ mirror: () => void }> {
+  const saved = await chain(tx, rowOf({ kind: "user", userId: who.user.id, label: userLabel(who.user) }, action, details, fromRequest(who), viaOf(who)));
+  return { mirror: () => (env.auditFileMirror ? appendFile(saved) : undefined) };
 }
 
 /** The last time each read was recorded: a page refetching the same report writes one event, not one per refetch. */

@@ -69,3 +69,74 @@ export function repoFromLink(raw: string): { url: string; branch: string | null 
   const branch = page[0] === "src" && page[1] === "branch" ? page[2] : page[0] === "tree" || page[0] === "blob" || page[0] === "src" ? page[1] : undefined;
   return { url: `git@${host}:${project.join("/").replace(/\.git$/, "")}.git`, branch: branch ?? null };
 }
+
+// --- reading, as the desktop app, the server and the runner say it (docs/work/reference-code.md)
+// One invariant: no answer holds a content all of whose paths are left out by the rules in force when it
+// leaves, whatever revision, ticket or copy it comes from. So who may read and by which rules is asked
+// again each time a piece of an answer is about to be sent, not only when it was asked for.
+
+/** Where every repository is, for whoever reads: /inkledger/<folder>/… */
+export const CODE_ROOT = "/inkledger/";
+
+/** Why nothing was read. The same for a repository that isn't there and one not open to the reader. */
+export const CODE_REFUSALS = [
+  "unknown", // no such repository, or not open to the reader
+  "none", // no repository is open to the reader
+  "off", // they turned it off
+  "signInAgain", // their company sign-in is too old (SSO)
+  "preparing", // no copy ready yet, or one with today's rules
+  "commitGone", // the version of this conversation is no longer kept
+  "moved", // the folder's name is now another repository's
+  "sourceChanged", // the address now leads to another project
+  "busy", // too many readings waiting
+  "cancelled",
+  "ticketGone", // too old, or not the reader's
+  "timedOut",
+  "tooBig",
+  "runnerOff",
+  "runnerDown",
+  "runnerOutdated",
+  "auditUnavailable", // the reading can't be written down, so it isn't given
+  "badCall",
+] as const;
+export type CodeRefusal = (typeof CODE_REFUSALS)[number];
+
+/** Why a search over every repository left one out: always said, even when nothing was found. */
+export const CODE_SKIPS = ["local", "preparing", "failed", "commitGone"] as const;
+export type CodeSkip = (typeof CODE_SKIPS)[number];
+
+/** A repository as an answer was read from it. `key`: its identity (the name and folder are labels). */
+export type SourceRead = {
+  key: string;
+  folder: string;
+  branch: string;
+  /** The commit read, really */
+  readCommit: string;
+  committedAt: string;
+  /** The last one ready: another when the conversation stays on an earlier one */
+  latestCommit: string;
+};
+
+/** What the server answers the app. An answer in parts: each has the same `stamp`, or all of them are thrown away. */
+export type CodeReply =
+  | {
+      status: "done";
+      text: string;
+      part: number;
+      parts: number;
+      /** For the next parts (null: this is all of it) */
+      ticket: string | null;
+      /** Versions and rules it was read with, in short */
+      stamp: string;
+      sources: SourceRead[];
+      skipped: { folder: string; why: CodeSkip }[];
+      /** Folders asked for by a name they had before */
+      renamed: { from: string; to: string }[];
+      /** The call was wrong (a path that isn't there): `text` says why */
+      error: boolean;
+    }
+  | { status: "pending"; ticket: string; /** Readings before it (null: under way) */ ahead: number | null }
+  /** The rules or who may read changed while it was read: ask the whole of it again, once */
+  | { status: "changed" }
+  /** `forget`: what the app must no longer hold on to (folders seen, versions kept by key) */
+  | { status: "refused"; code: CodeRefusal; message: string; forget: { folders: string[]; keys: string[] } };
