@@ -3,8 +3,6 @@ import superjson from "superjson";
 import { ZodError } from "zod";
 import type { TrpcContext } from "./context";
 import { env } from "./lib/env";
-import { serverBuild } from "./lib/appBuild";
-import { APP_BUILD_CHANGED, APP_BUILD_HEADER } from "@contracts/appBuild";
 import { JiraApiError } from "./jira/client";
 import { ProviderError } from "./providers/core/errors";
 import { providerTrpcError } from "./providers/trpc";
@@ -57,14 +55,6 @@ const t = initTRPC.context<TrpcContext>().create({
 
 export const createRouter = t.router;
 
-/** A page from an older build talks to an API it doesn't know: it is told to reload (T9). Calls without a build (older apps) pass. */
-const sameBuild = t.middleware(({ ctx, next }) => {
-  const theirs = ctx.req.headers.get(APP_BUILD_HEADER);
-  const ours = serverBuild();
-  if (theirs && ours && theirs !== ours) throw new TRPCError({ code: "CONFLICT", message: APP_BUILD_CHANGED });
-  return next();
-});
-
 /** The global rate limits (ops/rateLimits.ts), and sign-ins refused counted for /api/metrics. */
 const limited = t.middleware(async ({ ctx, path, next }) => {
   guardCall(ctx);
@@ -73,7 +63,7 @@ const limited = t.middleware(async ({ ctx, path, next }) => {
   return result;
 });
 
-export const publicQuery = t.procedure.use(sameBuild).use(limited);
+export const publicQuery = t.procedure.use(limited);
 
 /** Stored Jira secret that no longer decrypts (SESSION_SECRET changed). */
 export class UnreadableCredentialsError extends Error {

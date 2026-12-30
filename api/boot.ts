@@ -57,6 +57,7 @@ import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
 import { runnerState } from "./code";
 import { serverVersion, versionInfo } from "./lib/version";
+import { staleBuildAnswer } from "./lib/appBuild";
 import { startProcessBeat } from "./cluster/registry";
 import { canaryGate, refreshCanary, watchCanary } from "./cluster/canary";
 
@@ -254,6 +255,8 @@ registerFeedbackRoutes(app);
 // A coding agent reading the user's issues with an agent key (no session).
 registerAgentRoutes(app);
 app.use("/api/trpc/*", async (c) => {
+  const stale = staleBuildAnswer(c.req.raw);
+  if (stale) return stale;
   if (procedurePath(c.req.path) === null) return c.json({ error: "Bad Request" }, 400);
   return fetchRequestHandler({
     endpoint: "/api/trpc",

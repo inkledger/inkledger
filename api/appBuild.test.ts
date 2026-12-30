@@ -24,6 +24,17 @@ describe("a page from another build (T9)", () => {
     expect((await remembered()).status).toBe(200);
   });
 
+  it("is told so whatever it calls, a procedure this build no longer has and a batch of them too", async () => {
+    process.env.APP_BUILD = "b2";
+    const app = (await import("./boot")).default;
+    const call = (path: string) => app.request(`http://localhost/api/trpc/${path}`, { headers: { "x-app-build": "b1" } });
+    for (const path of ["projectPaths.list", "projectPaths.list,auth.remembered?batch=1"]) {
+      const res = await call(path);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: { json: { message: "APP_BUILD_CHANGED", data: { code: "CONFLICT" } } } });
+    }
+  });
+
   it("a server with no build of its own (development) never asks", async () => {
     expect((await remembered("whatever")).status).toBe(200);
   });
