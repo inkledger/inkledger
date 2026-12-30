@@ -87,6 +87,8 @@ export function createReadings(o: ReadingsOptions) {
   const units = new Map<string, Shared>();
   const tickets = new Map<string, Ticket>();
   let quiet: (() => void)[] = [];
+  /** Chars of what searches under way hold of the repositories already read, all together. */
+  let gathered = 0;
 
   const known = (unit: Unit): Shared | null => {
     const u = units.get(unitKey(unit));
@@ -273,8 +275,24 @@ export function createReadings(o: ReadingsOptions) {
         console.warn(`[ai-runner] ${unit.source.key}: not read: ${e instanceof Error ? e.message : String(e)}`);
         return "failed";
       };
+      let parts = 0;
+      let over = false;
+      /** What was read waits for the rest: past what may be kept the search ends here, not once all of it is in memory. */
+      const gather = <T extends UnitResult | CodeSkip>(result: T): T => {
+        if (over || typeof result === "string") return result;
+        parts += charsOf(result);
+        gathered += charsOf(result);
+        if (parts > memory.all) throw tooBig(parts);
+        // Too much of others' too: theirs were first.
+        if (gathered > 2 * memory.all) throw new ReadingStopped("busy");
+        return result;
+      };
+      const ended = () => {
+        over = true;
+        gathered -= parts;
+      };
       // Named as this reader named it: the unit may be another's.
-      const each = mine.map(async (s, i) => ({ unit: asked[i], result: await s.result.catch((e: unknown) => alone(e, asked[i])) }));
+      const each = mine.map(async (s, i) => ({ unit: asked[i], result: gather(await s.result.catch((e: unknown) => alone(e, asked[i]))) }));
       const answer = Promise.all(each).then((all): Whole => {
         const results = all.flatMap(({ unit, result }) => (typeof result === "string" ? [] : [{ unit, result }]));
         const { text, error } = o.compose(call, results, { every: req.every, linked: req.linked ?? [] });
@@ -286,11 +304,18 @@ export function createReadings(o: ReadingsOptions) {
       tickets.set(id, t);
       answer.then(
         (whole) => {
+          ended();
           t.settledAt = now();
           t.chars = whole.text.length;
           trim(id, t.reader);
         },
-        () => (t.settledAt = now()),
+        () => {
+          ended();
+          t.settledAt = now();
+          // Nothing more of it is read, whether or not they come back for the answer.
+          leaveUnits(id, t);
+          trim(id, t.reader);
+        },
       );
       const left = () => leave({ reader: req.reader, ticket: id });
       if (gone?.aborted) left();

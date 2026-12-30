@@ -4,6 +4,7 @@
 import { CODE_ROOT } from "@contracts/code";
 import { folderOf, type CodeCall } from "../tools";
 import type { Author, Commit, Found, FoundFile, FoundLine, Missing, Submodule } from "./found";
+import { joined } from "./budget";
 import type { About, Unit, UnitResult } from "./readings";
 import { MB } from "./machine";
 
@@ -70,7 +71,7 @@ function contents(call: Extract<CodeCall, { tool: "grep" }>, parts: readonly Of<
     }
     seen = base + found.total.lines;
   }
-  return { body: out.join("\n\n"), empty: seen === 0, notes: pageNote("matching lines", offset, shown, seen) };
+  return { body: joined(out, "\n\n"), empty: seen === 0, notes: pageNote("matching lines", offset, shown, seen) };
 }
 
 /** The lines around the matches of a page. Both lists go up. */
@@ -90,7 +91,7 @@ function files(call: CodeCall, parts: readonly Of<"files">[]): Answer {
   const all = parts.flatMap(({ unit, found }) => found.files.map((f: FoundFile) => `${at(unit)(f.path)}${counted ? `:${f.matches}` : ""}`));
   const page = all.slice(offset, limit ? offset + limit : undefined);
   const lines = parts.reduce((n, p) => n + p.found.total.lines, 0);
-  return { body: page.join("\n"), empty: all.length === 0, notes: [...pageNote("files", offset, page.length, all.length), ...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : [])] };
+  return { body: joined(page, "\n"), empty: all.length === 0, notes: [...pageNote("files", offset, page.length, all.length), ...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : [])] };
 }
 
 /** Each file in the order it was asked. */
@@ -116,7 +117,7 @@ function read(call: Extract<CodeCall, { tool: "read" }>, parts: readonly Part[],
     if (f.error) wrong++;
     return [`${f.text(at(part.unit))}${f.submodule ? `, ${at(part.unit)(f.submodule.path)} is ${whose(f.submodule, about)}` : ""}`];
   });
-  return { text: texts.join("\n\n"), error: texts.length > 0 && wrong === texts.length };
+  return { text: joined(texts, "\n\n"), error: texts.length > 0 && wrong === texts.length };
 }
 
 /** Several histories in one, the latest first, each in its own order; none past the end of one that was cut short. */
@@ -156,7 +157,7 @@ function commits(parts: readonly Of<"commits">[], named: boolean): Answer {
   });
   const notes = page.limit === null && rest ? [`commits ${page.skip + 1}-${next}, the latest first${reverse ? " (shown the other way round)" : ""}; there are more: --skip=${next} for the next ones, or -n for as many as you want`] : [];
   const past = shown.length === 0 && page.skip > 0 && all.length > 0 ? [`${many(all.length, "commit")} in all, none after ${page.skip}`] : [];
-  return { body: texts.join(short ? "\n" : "\n\n"), empty: all.length === 0, notes: [...notes, ...past] };
+  return { body: joined(texts, short ? "\n" : "\n\n"), empty: all.length === 0, notes: [...notes, ...past] };
 }
 
 function authors(parts: readonly Of<"authors">[]): Answer {
@@ -168,7 +169,7 @@ function authors(parts: readonly Of<"authors">[]): Answer {
       by.set(a.name, had ? { name: a.name, commits: had.commits + a.commits, subjects: [...had.subjects, ...a.subjects] } : a);
     }
   const all = [...by.values()].sort((x, y) => (byNumber ? y.commits - x.commits : 0) || (x.name < y.name ? -1 : 1));
-  const body = summary ? all.map((a) => `${String(a.commits).padStart(6)}\t${a.name}`).join("\n") : all.map((a) => `${a.name} (${a.commits}):\n${a.subjects.map((s) => `      ${s}`).join("\n")}`).join("\n\n");
+  const body = summary ? joined(all.map((a) => `${String(a.commits).padStart(6)}\t${a.name}`), "\n") : joined(all.flatMap((a, i) => [`${i > 0 ? "\n" : ""}${a.name} (${a.commits}):`, ...a.subjects.map((s) => `      ${s}`)]), "\n");
   return { body, empty: all.length === 0, notes: [] };
 }
 
@@ -193,7 +194,7 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const right = parts.filter((p) => !p.result.error);
   if (right.length === 0) return { text: failures(wrong, about.every).join("\n"), error: true };
   const [listed, history, people, said] = [ofKind("files", right), ofKind("commits", right), ofKind("authors", right), ofKind("text", right)];
-  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, results.length > 1) : people.length ? authors(people) : { body: said.map((s) => s.found.text(at(s.unit))).join("\n\n"), empty: said.length === 0, notes: [] };
+  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, results.length > 1) : people.length ? authors(people) : { body: joined(said.map((s) => s.found.text(at(s.unit))), "\n\n"), empty: said.length === 0, notes: [] };
   const notes = [
     ...answer.notes,
     ...right.flatMap(({ unit, result }) => (result.found?.notes ?? []).map((n) => `${right.length > 1 ? `${at(unit)("")}: ` : ""}${n(at(unit))}`)),

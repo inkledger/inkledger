@@ -7,15 +7,14 @@ import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { globMatch, repoPathParts } from "@contracts/codeTools";
 import type { CodeCallArgs } from "../tools";
-import { ANSWER_MAX, decode, tooBig } from "./child";
+import { budget, EACH, LINE_COST, type Spend } from "./budget";
+import { ANSWER_MAX, decode } from "./child";
 import { ToolError, type Found, type FoundFile, type FoundLine, type Missing, type Said } from "./found";
 import type { Place } from "./library";
 import { MB, MEMORY_MB } from "./machine";
 import { linkAt, missingIn, submoduleAt } from "./missing";
 import { rgLines } from "./ripgrep";
 
-/** What a matching line takes in memory beside its text (chars). */
-const LINE_COST = 40;
 /** Files given to ripgrep by name at once: a command line holds only so many. */
 const NAMES_AT_ONCE = 200;
 
@@ -75,11 +74,14 @@ export async function glob(place: Place, a: CodeCallArgs["glob"], missing: Missi
     return globMatch(pattern, rel ? path.slice(rel.length + 1) : path) || globMatch(pattern, path);
   };
   const files: FoundFile[] = [];
+  const spend = budget();
   const skipped = passedOver(place, missing);
   await rgLines(place.files, ["--files", "--null", ...start(rel)], signal, "\0", (piece) => {
     const parts = splitPath(decode(piece));
     const path = parts.join("/");
-    if (matches(path) && !skipped(parts)) files.push({ path, matches: 0, lines: [], binary: false });
+    if (!matches(path) || skipped(parts)) return;
+    spend(EACH + path.length);
+    files.push({ path, matches: 0, lines: [], binary: false });
   });
   return { kind: "files", files: inOrder(files), total: { files: files.length, lines: 0 }, notes: [], missing: missingIn(missing, rel) };
 }
@@ -89,7 +91,7 @@ const rgText = (t: RgText | undefined): string => (t?.text !== undefined ? t.tex
 type RgEvent = { type: string; data?: { path?: RgText; lines?: RgText; line_number?: number; binary_offset?: number | null } };
 
 /** The matching lines of a search, each file's with the ones around them. */
-async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, budget: { chars: number }, skipped: ReturnType<typeof passedOver>): Promise<FoundFile[]> {
+async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, spend: Spend, skipped: ReturnType<typeof passedOver>): Promise<FoundFile[]> {
   const files: FoundFile[] = [];
   let lines: FoundLine[] = [];
   await rgLines(place.files, ["--json", ...how, ...where], signal, "\n", (piece) => {
@@ -97,10 +99,13 @@ async function linesOf(place: Place, how: readonly string[], where: readonly str
     if (e.type === "begin") lines = [];
     else if (e.type === "match" || e.type === "context") {
       const text = rgText(e.data?.lines).replace(/\n$/, "");
-      budget.chars += text.length + LINE_COST;
-      if (budget.chars > ANSWER_MAX) throw tooBig();
+      spend(text.length);
       // One match may be several lines.
-      text.split("\n").forEach((l, i) => lines.push({ n: (e.data?.line_number ?? 0) + i, match: e.type === "match", text: l.replace(/\r$/, "") }));
+      let n = e.data?.line_number ?? 0;
+      for (const l of text.split("\n")) {
+        spend(LINE_COST);
+        lines.push({ n: n++, match: e.type === "match", text: l.replace(/\r$/, "") });
+      }
     } else if (e.type === "end") {
       const parts = splitPath(rgText(e.data?.path));
       const binary = (e.data?.binary_offset ?? null) !== null;
@@ -123,18 +128,20 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
   const how = [...(before ? [`--before-context=${before}`] : []), ...(after ? [`--after-context=${after}`] : []), ...what];
   const rest = { notes: [], missing: missingIn(missing, rel) };
   const sum = (files: readonly FoundFile[]) => files.reduce((n, f) => n + f.matches, 0);
-  const budget = { chars: 0 };
+  const spend = budget();
   const skipped = passedOver(place, missing);
   const need = a.head_limit ?? 0;
   if (a.output_mode === "content" && (need === 0 || a.multiline)) {
-    const files = inOrder(await linesOf(place, how, where, signal, budget, skipped));
+    const files = inOrder(await linesOf(place, how, where, signal, spend, skipped));
     return { kind: "files", files, total: { files: files.length, lines: sum(files) }, ...rest };
   }
   const all: FoundFile[] = [];
   await rgLines(place.files, ["--count", "--with-filename", "--null", ...what, ...where], signal, "\n", (piece) => {
     const cut = piece.indexOf(0);
     const parts = splitPath(decode(piece.subarray(0, cut)));
-    if (cut > 0 && !skipped(parts)) all.push({ path: parts.join("/"), matches: Number(piece.subarray(cut + 1).toString("latin1")) || 0, lines: [], binary: false });
+    if (cut <= 0 || skipped(parts)) return;
+    spend(EACH + cut);
+    all.push({ path: parts.join("/"), matches: Number(piece.subarray(cut + 1).toString("latin1")) || 0, lines: [], binary: false });
   });
   inOrder(all);
   if (a.output_mode !== "content") return { kind: "files", files: all, total: { files: all.length, lines: sum(all) }, ...rest };
@@ -147,7 +154,7 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
       next.push(`./${all[at].path}`);
       lines += all[at].matches;
     }
-    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, budget, skipped)));
+    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, spend, skipped)));
   }
   return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...rest };
 }
@@ -205,13 +212,17 @@ async function linesIn(full: string, from: number, to: number, signal: AbortSign
 }
 
 const UTF16 = { fffe: "utf-16le", feff: "utf-16be" } as const;
-/** A file Windows wrote in two bytes a character: read whole, null when it isn't one. */
-async function inUtf16(full: string, size: number): Promise<string[] | null> {
+/** A file Windows wrote in two bytes a character: read whole, null when it isn't one. Each line comes back with its number, which may be more than the line. */
+export async function inUtf16(full: string, size: number): Promise<string[] | "tooBig" | null> {
   if (size > ANSWER_MAX) return null;
   const bytes = await readFile(full);
   const label = UTF16[bytes.toString("hex", 0, 2) as keyof typeof UTF16] as string | undefined;
   if (label === undefined) return null;
-  const lines = new TextDecoder(label).decode(bytes).split(/\r?\n/);
+  const text = new TextDecoder(label).decode(bytes);
+  let chars = text.length;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) chars += 8;
+  if (chars > ANSWER_MAX) return "tooBig";
+  const lines = text.split(/\r?\n/);
   if (lines.at(-1) === "") lines.pop();
   return lines;
 }
@@ -229,7 +240,7 @@ async function readOne(place: Place, f: CodeCallArgs["read"]["files"][number], m
   let got = await linesIn(here.full, from, to, signal);
   if (got === "binary") {
     const wide = await inUtf16(here.full, here.size);
-    if (wide) got = { lines: wide.slice(from - 1, to), total: wide.length };
+    if (wide) got = wide === "tooBig" ? wide : { lines: wide.slice(from - 1, to), total: wide.length };
   }
   if (got === "binary") throw new ToolError((at) => `${at(rel)}: not a text file (${here.size} bytes)`);
   if (got === "tooBig") throw new ToolError((at) => `${at(rel)}: ${Math.ceil(here.size / MB)} MB, more than the ${MEMORY_MB.answer} one answer may be: read it in pieces, with offset and limit, or look for what you need with code_grep`);
@@ -244,7 +255,7 @@ async function readOne(place: Place, f: CodeCallArgs["read"]["files"][number], m
 /** Every file asked, one after the other; one that can't be read says why in its place. */
 export async function read(place: Place, a: CodeCallArgs["read"], missing: Missing, signal: AbortSignal): Promise<Found> {
   const files: Extract<Found, { kind: "read" }>["files"] = [];
-  let chars = 0;
+  const spend = budget();
   for (const f of a.files) {
     const submodule = submoduleAt(missing, f.file_path);
     if (submodule) {
@@ -253,8 +264,7 @@ export async function read(place: Place, a: CodeCallArgs["read"], missing: Missi
     }
     try {
       const one = await readOne(place, f, missing, signal);
-      chars += one.chars;
-      if (chars > ANSWER_MAX) throw tooBig();
+      spend(one.chars);
       files.push({ text: one.text, submodule: null, error: false });
     } catch (e) {
       if (!(e instanceof ToolError)) throw e;

@@ -2,6 +2,7 @@
 // how the answers become one. Built once: what a commit leaves out is looked for once for each.
 import type { CodeCall } from "../tools";
 import type { CodeTools } from "./app";
+import { EACH, LINE_COST } from "./budget";
 import { compose } from "./compose";
 import { glob, grep, read } from "./files";
 import { NOTHING_MISSING, ToolError, type Found, type Missing } from "./found";
@@ -11,19 +12,16 @@ import type { Place } from "./library";
 import { createMissing } from "./missing";
 import type { UnitResult } from "./readings";
 
-/** What a file or commit takes in memory beside its text (chars). */
-const EACH = 100;
-
 function charsOf(f: Found): number {
   switch (f.kind) {
     case "files":
-      return f.files.reduce((n, x) => n + EACH + x.path.length + x.lines.reduce((m, l) => m + l.text.length + 40, 0), 0);
+      return f.files.reduce((n, x) => n + EACH + x.path.length + x.lines.reduce((m, l) => m + l.text.length + LINE_COST, 0), 0);
     case "read":
       return f.files.reduce((n, x) => n + x.text((rel) => rel).length, 0);
     case "commits":
       return f.commits.reduce((n, c) => n + EACH + c.head.length + c.body.length, 0);
     case "authors":
-      return f.authors.reduce((n, a) => n + EACH + a.name.length + a.subjects.reduce((m, s) => m + s.length + 20, 0), 0);
+      return f.authors.reduce((n, a) => n + EACH + a.name.length + a.subjects.reduce((m, s) => m + s.length + LINE_COST, 0), 0);
     case "text":
       return f.text((rel) => rel).length;
   }

@@ -222,6 +222,33 @@ describe("what is kept in memory", () => {
     expect(await w.ask("ada", "long")).toMatchObject({ status: "refused", code: "tooBig", detail: "1 MB" });
     expect(await w.ask("ada", "each fine", [1, 2])).toMatchObject({ status: "refused", code: "tooBig" });
   });
+
+  it("stops a search whose repositories hold more than all may, before the last is read", async () => {
+    const w = world({ memory: { answer: 60, reader: 100, all: 150 }, compose: () => ({ text: "a page of it", error: false }) });
+    const asked = w.ask("ada", "wide", [1, 2, 3, 4, 5, 6]);
+    for (const id of [0, 1, 2, 3]) {
+      await settled();
+      w.of("wide")[id].answer(".".repeat(40));
+    }
+    await settled();
+    expect(await asked).toMatchObject({ status: "refused", code: "tooBig" });
+    expect(w.of("wide").slice(4).every((r) => r.signal.aborted)).toBe(true);
+  });
+
+  it("sends back the last of several searches under way when together they hold too much", async () => {
+    const w = world({ queue: createQueue({ short: { places: 30, each: 30 }, heavy: { places: 2, each: 1 } }), memory: { answer: 60, reader: 100, all: 150 } });
+    const asks = ["a", "b", "c", "d"].map((what) => ({ what, answer: w.ask(what, what, [1, 2, 3]) }));
+    await settled();
+    for (const { what } of asks) for (const id of [0, 1]) w.of(what)[id].answer(".".repeat(40));
+    expect(await asks[3].answer).toMatchObject({ status: "refused", code: "busy" });
+    for (const { what } of asks.slice(0, 3)) w.of(what)[2].answer("");
+    expect(await asks[0].answer).toMatchObject({ status: "refused", code: "tooBig" });
+    // What they held is free again.
+    const next = w.ask("eve", "e", [1, 2, 3]);
+    await settled();
+    for (const r of w.of("e")) r.answer("fine");
+    expect(await next).toMatchObject({ status: "done" });
+  });
 });
 
 describe("a search over all of them", () => {

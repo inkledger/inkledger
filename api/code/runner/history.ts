@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { refsOf } from "./archive";
+import { budget, EACH, LINE_COST, type Spend } from "./budget";
 import { ANSWER_MAX, decode, decodeLines, follow, tooBig, whole } from "./child";
 import { PAGE, PAGE_CHARS } from "./compose";
 import { placed } from "./files";
@@ -204,7 +205,7 @@ function searchOf(a: GitAsk, paths: readonly string[]): Walk["search"] {
   return written(text.replace(/[^\x20-\x7e]/gu, "($&)")).map((bytes) => ({ option: "-G", bytes }));
 }
 
-type Walked = { hash: string; at: number; fields: Fields; body: string };
+type Walked = Pick<Commit, "hash" | "at" | "head" | "body">;
 
 /** Two lists of the same history in one, each commit once: where they don't say it themselves, the later one first. */
 export function merged<T extends { hash: string; at: number }>(a: readonly T[], b: readonly T[], both: (x: T, y: T) => T): T[] {
@@ -225,10 +226,11 @@ export function merged<T extends { hash: string; at: number }>(a: readonly T[], 
 /** The commits a command walks through, no more than `need` (and whether there are more). `soft`: past this many of them, enough is as much as a page. */
 async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Walked[]; more: boolean }> {
   const left = await byAddress(r, a, w);
+  // One for both lists: they are kept side by side.
+  const spend = budget();
   const one = async (search: Walk["search"][number] | null) => {
     const found: Walked[] = [];
     let more = false;
-    let chars = 0;
     let page = 0;
     await commits(r, w, search, (fields, body) => {
       if (left?.(fields)) return true;
@@ -237,11 +239,10 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
         return false;
       }
       const text = decodeLines(body).replace(/^\n+/, "").trimEnd();
-      const size = text.length + Object.values(fields).reduce((n, f) => n + f.length, 0);
-      chars += size;
-      if (found.length >= (soft ?? 0)) page += size;
-      if (chars > ANSWER_MAX) throw tooBig();
-      found.push({ hash: fields.H, at: Number(fields.ct), fields, body: text });
+      spend(EACH + text.length);
+      const head = headOf(a.format, fields, spend);
+      if (found.length >= (soft ?? 0)) page += head.length + text.length;
+      found.push({ hash: fields.H, at: Number(fields.ct), head, body: text });
       return true;
     });
     return { found, more };
@@ -266,18 +267,27 @@ async function together<T>(all: readonly Promise<T>[]): Promise<T[]> {
   });
 }
 
-/** Which of these texts, line by line, each pattern is in. ripgrep's time grows with the text alone, whatever the pattern. */
+/** Which of these texts (no "\r" or NUL in them), line by line, each pattern is in. ripgrep's time grows with the text alone, whatever the pattern. */
 async function having(r: Run, a: GitAsk, patterns: readonly string[], texts: ReadonlyMap<string, string>): Promise<Set<string>[]> {
-  const lines = [...texts].flatMap(([key, text]) => text.split("\n").map((l) => ({ key, text: l.replace(/[\r\0]/g, " ") })));
+  const input = [...texts.values()].map((t) => `${t}\n`).join("");
+  // Where each text ends, in lines of them all.
+  let total = 0;
+  const ends = [...texts].map(([key, text]) => {
+    for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) total++;
+    return { key, last: ++total };
+  });
   const fixed = a.patterns.syntax === "fixed";
   const out: Set<string>[] = [];
   for (const pattern of patterns) {
     const hits = new Set<string>();
+    let i = 0;
     const regex = fixed ? pattern : asRust(pattern, a.patterns.syntax === "extended");
     await rgLines(r.place.files, ["--line-number", "--no-filename", "--text", "--only-matching", "--replace=", ...(fixed ? ["--fixed-strings"] : []), a.patterns.ignoreCase ? "--ignore-case" : "--case-sensitive", `--regexp=${regex}`, "--", "-"], r.signal, "\n", (piece) => {
-      const line = lines.at(Number.parseInt(piece.toString("latin1"), 10) - 1);
-      if (line) hits.add(line.key);
-    }, lines.map((l) => `${l.text}\n`).join(""));
+      // One text, one thread: the lines come in order.
+      const line = Number.parseInt(piece.toString("latin1"), 10);
+      while (i < ends.length && ends[i].last < line) i++;
+      if (i < ends.length) hits.add(ends[i].key);
+    }, input);
     out.push(hits);
   }
   return out;
@@ -290,9 +300,12 @@ async function having(r: Run, a: GitAsk, patterns: readonly string[], texts: Rea
 async function byAddress(r: Run, a: GitAsk, w: Walk): Promise<((f: Fields) => boolean) | null> {
   if (a.greps.length === 0) return null;
   const messages = new Map<string, string>();
+  const spend = budget();
   await commits(r, { ...w, command: "log", options: filters(a), paths: [], fields: ["H", "B"], contentless: true }, null, (f) => {
     const shown = withoutEmails(f.B);
-    if (shown !== f.B) messages.set(f.H, shown);
+    if (shown === f.B) return true;
+    spend(EACH + shown.length);
+    messages.set(f.H, shown.replace(/[\r\0]/g, " "));
     return true;
   });
   const by = await having(r, a, a.greps, messages);
@@ -331,7 +344,19 @@ function shown(field: Field, f: Fields): string {
   return field === "s" || field === "b" || field === "B" ? withoutEmails(v).trimEnd() : v;
 }
 const padded = (text: string, pad: number) => (pad >= 0 ? text.padEnd(pad) : text.padStart(-pad));
-const headOf = (format: readonly Piece[], f: Fields): string => format.map((p) => ("text" in p ? p.text : padded(shown(p.field, f), p.pad))).join("").trimEnd();
+/** A format may name a field a thousand times, or pad each to a thousand: counted piece by piece. */
+function headOf(format: readonly Piece[], f: Fields, spend: Spend): string {
+  const texts = new Map<Field, string>();
+  const pieces: string[] = [];
+  for (const p of format) {
+    let text = "text" in p ? p.text : texts.get(p.field);
+    if (text === undefined && "field" in p) texts.set(p.field, (text = shown(p.field, f)));
+    const piece = "field" in p ? padded(text ?? "", p.pad) : (text ?? "");
+    spend(piece.length);
+    pieces.push(piece);
+  }
+  return pieces.join("").trimEnd();
+}
 const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
 
 /** The options that look in a message. */
@@ -369,18 +394,25 @@ async function log(r: Run, a: GitAsk): Promise<Found> {
   const contentless = !a.changes && !a.search && !a.follow;
   const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: fieldsOf(a), search, contentless };
   const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
-  return { kind: "commits", commits: found.map((c): Commit => ({ hash: c.hash, at: c.at, head: headOf(a.format, c.fields), body: c.body })), page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, paths, found.length === 0)) };
+  return { kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, paths, found.length === 0)) };
 }
 
 async function shortlog(r: Run, a: GitAsk): Promise<Found> {
   const { revs, paths } = await toldApart(r, a);
   const by = new Map<string, Author>();
+  const spend = budget();
   const add = (f: Fields) => {
     const name = nameOf(f.an);
-    const author = by.get(name) ?? { name, commits: 0, subjects: [] };
-    by.set(name, author);
+    let author = by.get(name);
+    if (!author) {
+      spend(EACH + name.length);
+      by.set(name, (author = { name, commits: 0, subjects: [] }));
+    }
     author.commits++;
-    if (!a.summary) author.subjects.push(withoutEmails(f.s));
+    if (a.summary) return;
+    const subject = withoutEmails(f.s);
+    spend(LINE_COST + subject.length);
+    author.subjects.push(subject);
   };
   const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s"], search: [], contentless: true };
   const left = await byAddress(r, a, w);
@@ -389,7 +421,7 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
 }
 
 /** A file as it was at a commit. */
-async function fileAt(r: Run, { commit, path }: FileAt): Promise<Said> {
+async function fileAt(r: Run, { commit, path }: FileAt, spend: Spend): Promise<Said> {
   const here = await kindOf(r, commit, path);
   const name = (at: (rel: string) => string) => `${at(path)} at ${commit.slice(0, 12)}`;
   if (here === null) throw new ToolError((at) => `${name(at)}: not there`);
@@ -398,6 +430,7 @@ async function fileAt(r: Run, { commit, path }: FileAt): Promise<Said> {
   const bytes = await out(r, ["cat-file", "blob", here.hash]);
   if (bytes.subarray(0, 8_192).includes(0)) throw new ToolError((at) => `${name(at)}: not a text file (${bytes.length} bytes)`);
   const text = decode(bytes);
+  spend(EACH + text.length);
   return (at) => `${name(at)}\n${text}`;
 }
 
@@ -406,14 +439,15 @@ async function show(r: Run, a: GitAsk): Promise<Found> {
   if (objects.length) {
     if (revs.length || paths.length) throw new ToolError("show: either commits, or files at a revision (<commit>:<path>), not both in a command");
     const texts: Said[] = [];
-    for (const o of objects) texts.push(await fileAt(r, o));
+    const spend = budget();
+    for (const o of objects) texts.push(await fileAt(r, o, spend));
     return { kind: "text", text: (at) => texts.map((t) => t(at)).join("\n\n"), notes: [], missing: missingIn(r.missing, "\0") };
   }
   const w: Walk = { command: "show", options: a.options, revs: revs.length ? revs : [r.place.at.readCommit], paths, fields: fieldsOf(a), search: [], contentless: false };
   const { found } = await walk(r, w, a, Number.MAX_SAFE_INTEGER, null);
   const extra = await about(r, a, paths, false);
   const silent = paths.length > 0 && found.every((c) => c.body === "");
-  return { kind: "commits", commits: found.map((c): Commit => ({ hash: c.hash, at: c.at, head: headOf(a.format, c.fields), body: c.body })), page: { skip: 0, limit: Number.POSITIVE_INFINITY }, more: false, reverse: false, short: a.short, missing: extra.missing, notes: [...extra.notes, ...(silent ? [() => "nothing changed there at these paths"] : [])] };
+  return { kind: "commits", commits: found, page: { skip: 0, limit: Number.POSITIVE_INFINITY }, more: false, reverse: false, short: a.short, missing: extra.missing, notes: [...extra.notes, ...(silent ? [() => "nothing changed there at these paths"] : [])] };
 }
 
 async function diff(r: Run, a: GitAsk): Promise<Found> {
@@ -447,6 +481,12 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
   const bytes = await out(r, ["blame", "--porcelain", ...a.options, ...a.ranges.map((x) => `-L${x.range}`), at, "--", path]);
   const known = new Map<string, { author: string; day: string }>();
   const lines: string[] = [];
+  // A commit's name comes again with each group of its lines.
+  const spend = budget();
+  const say = (line: string) => {
+    spend(line.length + LINE_COST);
+    lines.push(line);
+  };
   let now = { commit: "", line: 0 };
   let [author, from, last, first] = ["", path, "", 0];
   for (let i = 0; i < bytes.length; ) {
@@ -457,10 +497,10 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
       const who = known.get(now.commit);
       // The commit said once for the lines in a row that come from it.
       const name = `${now.commit.slice(0, 12)}  ${who?.day ?? ""}  ${who?.author ?? ""}${from === path || r.place.denied(from.split("/")) ? "" : `  (${from})`}`;
-      if (name !== last) lines.push(name);
+      if (name !== last) say(name);
       last = name;
       first ||= now.line;
-      lines.push(`${now.line}\t${decode(line.subarray(1)).replace(/\r$/, "")}`);
+      say(`${now.line}\t${decode(line.subarray(1)).replace(/\r$/, "")}`);
       continue;
     }
     const text = decode(line);
