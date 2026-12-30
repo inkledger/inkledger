@@ -8,6 +8,7 @@ import { trpc } from "@/lib/trpc";
 import { errorText } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { CanaryBlock, ClusterFigures, DatabaseBlock, JobsBlock, ProcessesBlock } from "@/components/cluster/ClusterStatus";
+import { RunnerSection } from "@/components/cluster/RunnerSection";
 import { useClusterStatus } from "@/components/cluster/useClusterStatus";
 
 /**
@@ -60,6 +61,7 @@ export default function ClusterPage() {
               <CanaryBlock s={status.data} />
             </PanelSection>
           </PanelRow>
+          <RunnerSection />
         </>
       )}
     </>

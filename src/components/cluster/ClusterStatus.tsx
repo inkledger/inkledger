@@ -54,7 +54,7 @@ export function ClusterFigures({ s }: { s: ClusterSnapshot }) {
 }
 
 /** A note over a block: what needs a look, in words (never by colour alone). */
-function Note({ tone, children }: { tone: "warning" | "danger"; children: ReactNode }) {
+export function Note({ tone, children }: { tone: "warning" | "danger"; children: ReactNode }) {
   return (
     <p role="status" className="mb-3 flex items-start gap-2 text-body-sm">
       <Dot tone={tone} className="icon-first-line" />
@@ -121,7 +121,7 @@ export function ProcessesBlock({ s }: { s: ClusterSnapshot }) {
 }
 
 /** A term and its value, in a list that stacks on a narrow region. */
-function Fact({ term, children }: { term: string; children: ReactNode }) {
+export function Fact({ term, children }: { term: string; children: ReactNode }) {
   return (
     <div className="grid gap-x-4 gap-y-0.5 py-2 @m:grid-cols-[10rem_minmax(0,1fr)]">
       <dt className="text-caption text-muted-foreground @m:text-body-sm">{term}</dt>
