@@ -20,6 +20,9 @@ export const MEMORY_MB = {
   /** What git compares contents within while it packs, over all its threads, and what one reading keeps unpacked */
   packing: 128,
   unpacked: 32,
+  /** What a search of the whole history keeps unpacked instead, and all that may run at once */
+  search: 256,
+  searches: 512,
 } as const;
 export const MB = 1024 * 1024;
 
@@ -33,6 +36,14 @@ export const placesOn = (cores: number): { short: number; heavy: number; threads
   threads: Math.max(1, cores - 1),
   fetches: Math.min(2, Math.max(1, cores - 1)),
 });
+
+/**
+ * What one search of the whole history keeps unpacked, in MB. It unpacks the same contents again and again:
+ * with 256 it took 25 s where 32 took 58 (two cores), and git held 430 MB. All those that may run at once
+ * share one sum: each heavy place one, or two where a text with an accent is looked for both ways at once
+ * (history.ts `walk`).
+ */
+export const searchCacheOn = (cores: number): number => Math.max(MEMORY_MB.unpacked, Math.min(MEMORY_MB.search, Math.floor(MEMORY_MB.searches / (placesOn(cores).heavy * (cores > 2 ? 2 : 1)))));
 
 /** A process just started goes after the others when the processor is short; what it starts at once may not (startsWhole). Where that can't be set it runs as it is. */
 export function givesWay<T extends Pick<ChildProcess, "pid">>(child: T): T {

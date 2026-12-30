@@ -14,7 +14,7 @@ import { placed } from "./files";
 import { ToolError, type Author, type Commit, type Found, type Missing, type Said } from "./found";
 import type { Field, GitAsk, Piece } from "./gitArgs";
 import type { Place } from "./library";
-import { CORES } from "./machine";
+import { CORES, searchCacheOn } from "./machine";
 import { missingIn, submoduleAt } from "./missing";
 import { rgLines } from "./ripgrep";
 
@@ -127,7 +127,7 @@ async function commits(r: Run, w: Walk, search: Walk["search"][number] | null, e
   const mark = Buffer.from(`\0${randomBytes(12).toString("hex")}\0`);
   const format = `--format=tformat:%x00${mark.toString("latin1", 1, mark.length - 1)}%x00${w.fields.map((f) => `%${f}%x00`).join("")}`;
   const args = [...w.options, "--no-color", "--no-ext-diff", "--no-textconv", "--no-decorate", format, ...w.revs, ...specs(w.paths)];
-  const before = w.contentless ? ["--no-replace-objects"] : [];
+  const before = [...(w.contentless ? ["--no-replace-objects"] : []), ...(search ? ["-c", `core.deltaBaseCacheLimit=${searchCacheOn(CORES)}m`] : [])];
   const record = (bytes: Buffer): boolean => {
     const fields: Record<string, string> = {};
     let at = 0;

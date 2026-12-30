@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rulesIdOf, type CodeCall } from "../tools";
 import type { ReadSource } from "./protocol";
-import { placesOn } from "./machine";
+import { placesOn, searchCacheOn } from "./machine";
 import { createQueue } from "./queue";
 import { createReadings, queueFor, HEAVY_WAITING, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
 
@@ -108,6 +108,10 @@ describe("whose turn it is", () => {
     expect(w.begun().filter((b) => b.startsWith("short"))).toHaveLength(places.short);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(await last).toMatchObject({ status: "pending", ahead: 9 });
+  });
+
+  it("shares git's cache among the searches a machine may run at once", () => {
+    expect([1, 2, 3, 4, 6, 8, 10, 64].map(searchCacheOn)).toEqual([256, 256, 256, 128, 64, 42, 32, 32]);
   });
 
   it("gives each pass over the history the time of one", async () => {

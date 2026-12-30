@@ -11,6 +11,7 @@ import { aliasOf, merged, nameOf, withoutEmails, written } from "./history";
 import { read } from "./files";
 import { NOTHING_MISSING } from "./found";
 import { createLibrary, type Place } from "./library";
+import { CORES, searchCacheOn } from "./machine";
 import { modulesOf, submoduleRemote } from "./missing";
 import type { Linked, ReadSource, SyncRepo } from "./protocol";
 import { createReadings } from "./readings";
@@ -365,6 +366,22 @@ describe("what git is given", () => {
       writeFileSync(file, aliasOf("rev-parse", "", Buffer.from(text, "latin1")).toString("latin1").replace("rev-parse '", "rev-parse --sq-quote '"), "latin1");
       const said = sh(["-c", `include.path=${file}`, "ikl-search"]).trim();
       expect(said).toBe(`'${text.replaceAll("'", "'\\''").replaceAll("!", "'\\!'")}'`);
+    }
+  });
+
+  it("a text looked for in the history has the searches' cache, anything else the small one", { timeout: 60_000 }, async () => {
+    const started = vi.spyOn(git, "started");
+    try {
+      const cacheOf = async (command: string) => {
+        started.mockClear();
+        await run(command);
+        // Said after git.ts's own small one, and git takes the last.
+        return started.mock.calls.at(-1)?.[1].find((a) => a.startsWith("core.deltaBaseCacheLimit="));
+      };
+      const search = `core.deltaBaseCacheLimit=${searchCacheOn(CORES)}m`;
+      expect([await cacheOf("log -S'needle' --format=%h"), await cacheOf("log -S'attivit\u00e0' --format=%h"), await cacheOf("log -p -n 1")]).toEqual([search, search, undefined]);
+    } finally {
+      started.mockRestore();
     }
   });
 
