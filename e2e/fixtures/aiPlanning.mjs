@@ -4,7 +4,11 @@
 // scopes and runs are drawn with dense content. No run under way: it would keep the page busy.
 // Batch 5 too: Claude on, Mario's own key and policy, two organisation keys with long names (one
 // turned off) and people on them, this month's use by every payer, and the organisation's caps.
-// Batch 6: three repositories read on the server, two of them by the LONG project's planning.
+// The repositories people's agents read (docs/work/reference-code.md) in the states a copy has today, as
+// the runner of `repoRunner` reports them: start it with the server, or they all wait for one.
+import { sealedFor } from "../harness.mjs";
+import { codeRunner, COMMIT, FINGERPRINT, HOST_KEY } from "./codeRunner.mjs";
+
 const BASE = "https://jira.example.it";
 
 const PLAN = {
@@ -86,25 +90,63 @@ async function seedAiData(db, scopeId, now) {
   await db.q("INSERT INTO ai_scope_data_sources (scope_id, data_source_id) VALUES (?, ?), (?, ?)", scopeId, orders.id, scopeId, warehouse.id);
 }
 
-/** Repositories read on the server (Settings › Repository): one fetched with a long name and branch, one that failed, one whose host key changed. Stand-in sealed keys. */
+// Addresses that need no name looked up, on a network a test never reaches.
+const HOST = "10.0.0.7";
+const REPOS = {
+  ready: `ssh://git@${HOST}:22/piattaforma/servizi/integrazioni/magazzino-e-contabilita-generale.git`,
+  failed: `ssh://git@${HOST}:22/team/jobs.git`,
+  behind: `https://${HOST}/portale/area-riservata.git`,
+  confirm: `https://${HOST}/archivio/documenti.git`,
+  unassigned: `https://${HOST}/acme/mobile.git`,
+};
+/** The branch's last commit in every copy the runner reports. */
+const COMMITTED = "2026-12-29T09:00:00.000Z";
+
+/** The runner these repositories were seeded for: what it finds at each address is what their rows say already. */
+export async function repoRunner() {
+  const runner = await codeRunner();
+  runner.trouble.set(REPOS.failed, { ready: null, error: "repoAuth" });
+  runner.trouble.set(REPOS.behind, { error: "repoUnreachable" });
+  return runner;
+}
+
+/**
+ * Repositories people read (Settings › Repositories, Agent access, Cluster), one for each state that stays
+ * by itself: up to date (with a long name and branch), failed, behind, to confirm at a new address, and open
+ * to nobody. One being prepared is asked about every few seconds: the page would never be at rest.
+ */
 async function seedAiRepos(db, scopeId, now) {
-  const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL inkledger";
-  const repo = (name, url, host, branch, status, extra = {}) =>
-    db.q(
-      "INSERT INTO ai_repositories (name, url, host, port, branch, sealed_private_key, public_key, key_fingerprint, status, last_commit, last_fetch_at, error_code, created_by, created_at, updated_at) VALUES (?, ?, ?, 22, ?, 'stand-in', ?, 'SHA256:q0Xv3n7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhLq0dXk', ?, ?, ?, ?, 1, ?, ?) RETURNING id",
-      name, url, host, branch, `${KEY} ${name}`, status, extra.commit ?? null, extra.fetchedAt ?? null, extra.error ?? null, now, now,
-    );
-  const [shop] = await repo(
-    "Servizio di magazzino e integrazione con la contabilità generale",
-    "ssh://git@git.magazzino-interno.example.it:22/piattaforma/servizi/magazzino-e-contabilita-generale.git",
-    "git.magazzino-interno.example.it",
-    "release/2026-12-riconciliazione-notturna-dei-lotti",
-    "ok",
-    { commit: "9f2c4e1b7a3d5f60812c9e4b7d1a3f5e6c8b0d2a", fetchedAt: now - 3_600_000 },
-  );
-  const [jobs] = await repo("Jobs", "ssh://git@10.0.0.7:22/team/jobs.git", "10.0.0.7", null, "failed", { error: "repoAuth" });
-  await repo("Mobile", "ssh://git@github.com:22/acme/mobile.git", "github.com", "main", "hostKeyChanged");
-  await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?), (?, ?)", scopeId, shop.id, scopeId, jobs.id);
+  const [owner] = await db.q("SELECT id FROM roles WHERE key = 'owner'");
+  const teams = await db.q("SELECT id FROM teams ORDER BY id LIMIT 1");
+  const ready = { ready_commit: COMMIT, ready_at: Date.parse(COMMITTED), checked_at: now };
+  const repo = async (name, url, { open = true, readersUrl = url, branch = null, copy = {} } = {}) => {
+    const ssh = url.startsWith("ssh:");
+    const row = {
+      name, url, host: HOST, port: ssh ? 22 : 443, branch,
+      access_kind: ssh ? "ssh" : "token",
+      public_key: ssh ? `${HOST_KEY} inkledger ${name}` : "",
+      key_fingerprint: ssh ? FINGERPRINT : "",
+      ...(ssh ? { host_key: HOST_KEY, host_key_fingerprint: FINGERPRINT, host_key_confirmed_at: now, host_key_confirmed_by: 1 } : { access_user: "oauth2" }),
+      sealed_private_key: "",
+      ...(open ? { deny_globs: JSON.stringify(["config/production/**"]), readers_url: readersUrl } : {}),
+      ...copy, created_by: 1, created_at: now, updated_at: now,
+    };
+    const [{ id }] = await db.q(`INSERT INTO ai_repositories (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")}) RETURNING id`, ...Object.values(row));
+    if (ssh) await db.q("UPDATE ai_repositories SET sealed_private_key = ? WHERE id = ?", sealedFor("stand-in", `ai:repo:${id}`), id);
+    else await db.q("UPDATE ai_repositories SET sealed_secret = ? WHERE id = ?", sealedFor(JSON.stringify({ host: HOST, port: 443, user: "oauth2", secret: "stand-in" }), `ai:repo-secret:${id}`), id);
+    if (open) {
+      await db.q("INSERT INTO code_repository_access (repository_id, role_id) VALUES (?, ?)", id, owner.id);
+      for (const team of teams) await db.q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", id, team.id);
+    }
+    return id;
+  };
+  const branch = "release/2026-12-riconciliazione-notturna-dei-lotti";
+  const shop = await repo("Servizio di magazzino e integrazione con la contabilità generale", REPOS.ready, { branch, copy: { ...ready, ready_branch: branch } });
+  const jobs = await repo("Jobs", REPOS.failed, { copy: { copy_error: "repoAuth", checked_at: now } });
+  await repo("Portale", REPOS.behind, { copy: { ...ready, ready_branch: "main", copy_error: "repoUnreachable" } });
+  await repo("Archivio", REPOS.confirm, { readersUrl: `https://${HOST}/archivio/vecchio.git` });
+  await repo("Mobile", REPOS.unassigned, { open: false });
+  await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?), (?, ?)", scopeId, shop, scopeId, jobs);
 }
 
 const NOT = { allowed: false, modes: [] };

@@ -13,7 +13,7 @@ export const lookName = ([variant, contrast, scheme]) => `${scheme}-${contrast =
 export const DENSITIES = ["compact", "comfortable"];
 export const WIDTHS = [1440, 1280, 1024, 390];
 
-const SETTINGS = ["account", "connections", "buckets", "clients", "users", "teams", "sso", "schedule", "timers", "notifications", "appearance", "workspace", "pinboard", "todos", "estimates", "repositories", "outlook", "links", "backup", "audit", "ai", "network", "store"];
+const SETTINGS = ["account", "connections", "buckets", "clients", "users", "teams", "sso", "schedule", "timers", "notifications", "appearance", "workspace", "pinboard", "todos", "estimates", "repositories", "outlook", "agents", "links", "backup", "audit", "ai", "network", "store"];
 const MOD = process.platform === "darwin" ? "Meta" : "Control";
 
 /** [name, path, action?]: an action opens a dialog or a variant of the page after it loads. */
@@ -39,6 +39,7 @@ export const PAGES = [
   ["reports", "/reports"],
   ["team", "/team"],
   ["info", "/info"],
+  ["cluster", "/cluster"],
   ["feedback", "/feedback"],
   ["feedback-detail", "/feedback/1?scope=all"],
   ["dialog-feedback", "/", async page => { await page.keyboard.press(`${MOD}+k`); await page.locator('[role="dialog"]').first().waitFor(); await page.keyboard.type("Invia feedback"); await page.keyboard.press("Enter"); await page.getByRole("dialog", { name: /^(Invia feedback|Send feedback)$/ }).waitFor(); }],
@@ -46,6 +47,7 @@ export const PAGES = [
   ["settings-ai-repos", "/settings/repositories", async page => { await page.locator("#ai-repos").scrollIntoViewIfNeeded(); }],
   ["dialog-ai-repo", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Aggiungi un repository|Add a repository)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["dialog-ai-repo-key", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Gestisci il repository|Manage the repository) Servizio/ }).click(); await page.getByRole("menuitem", { name: /^(Chiave pubblica…|Public key…)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
+  ["dialog-ai-repo-readers", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Gestisci il repository|Manage the repository) Servizio/ }).click(); await page.getByRole("menuitem", { name: /^(Chi lo legge…|Who reads it…)$/ }).click(); await page.getByRole("dialog").getByRole("checkbox").first().waitFor(); }],
   ["settings-store-compact", "/settings/store", async page => { await page.getByRole("radio", { name: /^(Compatte|Compact)$/ }).click(); }],
   ["settings-store-sheet", "/settings/store", async page => { await page.locator('[data-store-item="tune"]').getByRole("button", { name: /^(Dettagli|Details)/ }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
 ];

@@ -28,13 +28,16 @@ export const engineNoise = text => ENGINE === "webkit" && text === 'Viewport arg
 process.env.TZ = "Europe/Rome";
 
 const SECRET = randomBytes(32).toString("hex");
-function encrypt(plain) {
+function encrypt(plain, scope = null) {
   const key = createHash("sha256").update(SECRET).digest();
   const iv = randomBytes(12);
   const c = createCipheriv("aes-256-gcm", key, iv, { authTagLength: 16 });
+  if (scope !== null) c.setAAD(Buffer.from(scope, "utf8"));
   const enc = Buffer.concat([c.update(plain, "utf8"), c.final()]);
   return [iv.toString("base64"), c.getAuthTag().toString("base64"), enc.toString("base64")].join(".");
 }
+/** A secret as the server under test seals one for `scope` (api/lib/crypto.ts sealFor): seeded, it opens there. */
+export const sealedFor = (plain, scope) => `v1.${encrypt(plain, scope)}`;
 
 pg.types.setTypeParser(20, v => Number(v));
 pg.types.setTypeParser(1700, v => Number(v));

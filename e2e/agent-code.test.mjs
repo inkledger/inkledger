@@ -1,6 +1,6 @@
 // Settings › Agent access › inkledger's repositories (docs/work/reference-code.md): the reader's own
 // switch and the repositories open to them, each at the commit their agents read; nothing at all on a
-// server with no runner and nothing open to them.
+// server with no runner, whatever was opened to them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -79,12 +79,30 @@ test("nothing open to me on a server with a runner: said, with no switch to turn
     assert.equal(await group.getByRole("switch").count(), 0);
   }, { seed: seed([{ name: "payroll", open: false }]) }));
 
-test("no runner and nothing open: no group, no error, nothing about it on the page", () =>
-  withApp({ viewport: VIEW, seed: seed([]) }, async ({ page, base, errors }) => {
+for (const [what, repos] of [["nothing open", []], ["a repository open to me", [{ name: "shop" }, { name: "app", ready: false }]]]) {
+  test(`no runner, ${what}: no group, no error, nothing about it on the page or in the settings' search`, () =>
+    withApp({ viewport: VIEW, seed: seed(repos) }, async ({ page, base, errors }) => {
+      await openAgents(page, base);
+      await page.getByRole("region").first().waitFor();
+      assert.equal(await page.getByRole("region", { name: TITLE }).count(), 0);
+      assert.equal(await page.getByRole("alert").count(), 0);
+      assert.equal(await page.getByText(/inkledger's repositories|keeps no copies|its copy is being made/).count(), 0);
+      // Agent access is still found by its own words; nothing there or in the menu names a repository.
+      const search = page.getByRole("searchbox", { name: "Search settings" });
+      await search.fill("mcp");
+      await page.getByRole("link", { name: /^Agent access/ }).waitFor();
+      await search.fill("repositor");
+      await page.getByRole("link", { name: /^Agent access/ }).waitFor({ state: "detached" });
+      assert.equal(await page.getByRole("link", { name: /^Repositories/ }).count(), 0);
+      assert.equal(await page.getByRole("region", { name: TITLE }).count(), 0);
+      assert.deepEqual(errors, []);
+    }));
+}
+
+test("a runner that doesn't answer: the repositories open to me stay, with why none can be read", () =>
+  withApp({ viewport: VIEW, env: { AI_RUNNER_URL: "http://127.0.0.1:9", AI_RUNNER_TOKEN: TOKEN }, seed: seed([{ name: "shop" }]) }, async ({ page, base }) => {
     await openAgents(page, base);
-    await page.getByRole("region").first().waitFor();
-    assert.equal(await page.getByRole("region", { name: TITLE }).count(), 0);
-    assert.equal(await page.getByRole("alert").count(), 0);
-    assert.equal(await page.getByText("inkledger's repositories").count(), 0);
-    assert.deepEqual(errors, []);
+    const group = page.getByRole("region", { name: TITLE });
+    await group.getByRole("list", { name: TITLE }).getByText("shop", { exact: true }).waitFor();
+    await group.getByText(/runner/).waitFor();
   }));

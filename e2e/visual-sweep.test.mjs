@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { start } from "./harness.mjs";
 import { seedDense } from "./fixtures/dense.mjs";
-import { seedAiPlanning } from "./fixtures/aiPlanning.mjs";
+import { repoRunner, seedAiPlanning } from "./fixtures/aiPlanning.mjs";
 import { storeFixture } from "./fixtures/store.mjs";
 import { DENSITIES, LOOKS, WIDTHS, lookName, sweepLook } from "./visual-sweep.mjs";
 
@@ -28,7 +28,8 @@ for (const { look, densities, widths } of MATRIX) {
   test(`visual sweep: ${lookName(look)}${full ? "" : ` (${densities.join(", ")}; ${widths.join(", ")})`}`, { timeout: 1_800_000 }, async () => {
     // The Store on (a stub catalog, two modules installed): its cards are swept too, both layouts.
     const store = await storeFixture();
-    const app = await start({ seed: async db => (await seedDense(db), await seedAiPlanning(db), await store.seed(db)), viewport: { width: 1440, height: 900 }, env: { RATE_LIMIT: "off", ...store.env } });
+    const runner = await repoRunner();
+    const app = await start({ seed: async db => (await seedDense(db), await seedAiPlanning(db), await store.seed(db)), viewport: { width: 1440, height: 900 }, env: { RATE_LIMIT: "off", ...store.env, ...runner.env } });
     try {
       const found = await sweepLook(app, look, { densities, widths });
       const lines = [...new Set(found.map(f => `${f.page} ${f.density} ${f.width}: ${f.kind} ${f.sel} "${f.text}" ${f.detail}`))];
@@ -36,6 +37,7 @@ for (const { look, densities, widths } of MATRIX) {
     } finally {
       await app.stop();
       store.close();
+      await runner.close();
     }
   });
 }

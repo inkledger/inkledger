@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { start } from "./harness.mjs";
 import { seedDense } from "./fixtures/dense.mjs";
-import { seedAiPlanning } from "./fixtures/aiPlanning.mjs";
+import { repoRunner, seedAiPlanning } from "./fixtures/aiPlanning.mjs";
 import { storeFixture } from "./fixtures/store.mjs";
 import { LOOKS, lookName } from "./visual-sweep.mjs";
 import { PAGES, scanPage } from "./geometry.mjs";
@@ -26,6 +26,7 @@ for (const { look, densities } of MATRIX) {
   test("geometry: " + lookName(look), { timeout: 900_000 }, async () => {
     // The Store's pages need its catalog; the desk a parked issue (its tray's connected chips).
     const store = await storeFixture();
+    const runner = await repoRunner();
     const pane = key => ({ connectionId: 1, key, remoteId: key });
     const desk = { v: 1, preset: "cols-2", tracks: {}, panes: [pane("LONG-1000"), pane("LONG-1001")], parked: [pane("LONG-1002")], maximized: null, compare: false, onlyDifferences: false, noteId: null };
     const app = await start({
@@ -36,7 +37,7 @@ for (const { look, densities } of MATRIX) {
         await db.q("INSERT INTO desks (user_id, name, layout, created_at, updated_at) VALUES (1, NULL, ?, 1, 1)", JSON.stringify(desk));
       },
       viewport: { width: 1440, height: 900 },
-      env: { RATE_LIMIT: "off", ...store.env },
+      env: { RATE_LIMIT: "off", ...store.env, ...runner.env },
     });
     try {
       const { page, base, db } = app;
@@ -78,6 +79,7 @@ for (const { look, densities } of MATRIX) {
     } finally {
       await app.stop();
       store.close();
+      await runner.close();
     }
   });
 }

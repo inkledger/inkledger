@@ -317,10 +317,20 @@ test("a member without manageServer: nothing of the server's repositories, and n
   withApp({ viewport: VIEW, env: { PROVIDERS_READ_ONLY: "1" }, seed: db => db.q("UPDATE users SET role = 'member', role_id = NULL, permissions = '[]' WHERE id = 1") }, async ({ page, base }) => {
     const asked = [];
     page.on("request", r => /ai\.(repos|scopes)/.test(r.url()) && asked.push(r.url()));
+    // No such category for them: its address leads back to the menu.
     await page.goto(base + "/settings/repositories");
-    await page.getByRole("heading", { name: "Repositories" }).first().waitFor();
+    await page.waitForURL(u => u.pathname === "/settings");
+    await page.getByRole("link", { name: /^Agent access/ }).waitFor();
     await atRest(page);
+    assert.equal(await page.getByRole("link", { name: /^Repositories/ }).count(), 0);
     assert.equal(await page.getByRole("region", { name: TITLE }).count(), 0);
+    // Which agent "Analyse" starts is their own choice, beside the rest of their agent's.
+    await page.goto(base + "/settings/agents");
+    const command = page.getByRole("region", { name: "Coding agent" }).getByLabel("Command");
+    await command.fill("claude --model opus");
+    const saved = answered(page, "settings.update");
+    await command.press("Tab");
+    await saved;
     assert.deepEqual(asked, [], "never asked for");
   }));
 
@@ -552,4 +562,130 @@ test("a runner older than the server: said once, and every assigned repository w
   } finally {
     await runner.close();
   }
+});
+
+/** Repositories as an administrator left them: over ssh or with a token, open to these roles and teams. */
+async function seedRepo(db, { name, url, roles = [], teams = [] }) {
+  const ssh = url.startsWith("ssh:");
+  const [{ id }] = await db.q(
+    "INSERT INTO ai_repositories (name, url, host, port, access_kind, public_key, key_fingerprint, sealed_private_key, deny_globs, readers_url, created_at, updated_at) VALUES (?, ?, '10.0.0.7', ?, ?, ?, ?, '', '[]', ?, 1, 1) RETURNING id",
+    name, url, ssh ? 22 : 443, ssh ? "ssh" : "token", ssh ? HOST_KEY : "", ssh ? FINGERPRINT : "", url,
+  );
+  for (const key of roles) await db.q("INSERT INTO code_repository_access (repository_id, role_id) SELECT ?, id FROM roles WHERE key = ?", id, key);
+  for (const team of teams) await db.q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", id, team);
+  return id;
+}
+
+test("who reads it: how many people, each once; asked before new accounts or everyone can, never when it narrows", async () => {
+  // Who signs in here: the owner, two members (one of them in Core), one of Core with no role; one invited, not in yet.
+  const seed = async db => {
+    await db.q("UPDATE users SET password_hash = 'x' WHERE id = 1");
+    await db.q("INSERT INTO teams (id, name, created_at) VALUES (1, 'Core', 1)");
+    const [{ id: member }] = await db.q("SELECT id FROM roles WHERE key = 'member'");
+    const person = (id, role, password) => db.q("INSERT INTO users (id, username, display_name, role, role_id, password_hash, created_at) VALUES (?, ?, ?, 'member', ?, ?, 1)", id, `person${id}`, `Person ${id}`, role, password);
+    await person(2, member, "x");
+    await person(3, member, "x");
+    await person(4, null, "x");
+    await person(5, member, null);
+    await db.q("INSERT INTO team_members (team_id, user_id, role) VALUES (1, 3, 'member'), (1, 4, 'member')");
+    await db.q("INSERT INTO identity_providers (kind, name, jit_enabled, default_access, created_at) VALUES ('oidc', 'Example ID', 1, ?, 1)", JSON.stringify({ roleId: member, permissions: [], teamIds: [] }));
+    await seedRepo(db, { name: "Shop", url: "https://10.0.0.7/team/shop.git", teams: [1] });
+  };
+  await withApp({ viewport: VIEW, env: { PROVIDERS_READ_ONLY: "1" }, seed }, async ({ page, base, db }) => {
+    const answers = answersOf(page);
+    await page.goto(base + "/settings/repositories");
+    const group = page.getByRole("region", { name: TITLE });
+    const readers = page.getByRole("dialog", { name: "Who reads “Shop”" });
+    const asked = page.getByRole("alertdialog");
+    const opened = async () => {
+      const [{ n }] = await db.q("SELECT string_agg(coalesce(r.key, 'team ' || a.team_id), ', ' ORDER BY r.key NULLS FIRST) AS n FROM code_repository_access a LEFT JOIN roles r ON r.id = a.role_id");
+      return n;
+    };
+    const box = name => readers.getByRole("checkbox", { name });
+    const save = () => readers.getByRole("button", { name: "Save" }).click();
+    const saved = async press => {
+      const answer = answered(page, "ai.repos.setAccess");
+      await press();
+      assert.equal((await answer).status(), 200);
+      await readers.waitFor({ state: "detached" });
+    };
+
+    await manage(page, group, "Shop", "Who reads it…");
+    await box("Owner · 1 person").waitFor();
+    await box("Member · 2 people").waitFor();
+    await box("Auditor · 0 people").waitFor();
+    await box("Core · 2 people").waitFor();
+    await readers.getByText("Readers with this choice: 2 of the 4 who can sign in.").waitFor();
+    assert.equal(await readers.getByText(/counts once/).count(), 0);
+    await box("Member").click();
+    await readers.getByText("Readers with this choice: 3 of the 4 who can sign in. Whoever is in more than one counts once.").waitFor();
+    await readers.getByText(/New single sign-on accounts get Member by themselves/).waitFor();
+
+    // What new accounts get: asked, and on Cancel nothing is written and the choice stays.
+    await save();
+    await asked.getByText("Open “Shop” to new accounts too?").waitFor();
+    await asked.getByRole("button", { name: "Cancel" }).click();
+    await asked.waitFor({ state: "detached" });
+    assert.equal(await opened(), "team 1");
+    assert.equal(await box("Member").isChecked(), true);
+    await save();
+    await saved(() => asked.getByRole("button", { name: "Open it" }).click());
+    assert.equal(await opened(), "team 1, member");
+
+    // Everyone who can sign in today, with not every role chosen.
+    await manage(page, group, "Shop", "Who reads it…");
+    await box("Owner").click();
+    await readers.getByText("That is everyone who can sign in today.").waitFor();
+    await save();
+    await asked.getByText("Open “Shop” to everyone?").waitFor();
+    await asked.getByText("Readers with this choice: 4 of the 4 who can sign in. Whoever is in more than one counts once.").waitFor();
+    await saved(() => asked.getByRole("button", { name: "Open it" }).click());
+
+    // Fewer readers, new accounts still among them: saved at once.
+    await manage(page, group, "Shop", "Who reads it…");
+    await box("Owner").click();
+    await saved(save);
+    assert.equal(await opened(), "team 1, member");
+    // Only numbers reached the page: nobody's name.
+    for (const b of (await answers()).filter(x => x.url.includes("ai.repos.readers"))) assert.ok(!/person ?\d/i.test(b.text), b.url);
+  });
+});
+
+test("how it is reached: every choice whole on a phone, in one column, whatever the language and the density", async () => {
+  const seed = db => seedRepo(db, { name: "Shop", url: "ssh://git@10.0.0.7:22/team/shop.git", roles: ["owner"] });
+  await withApp({ viewport: { width: 1280, height: 900 }, env: { PROVIDERS_READ_ONLY: "1" }, seed }, async ({ page, base }) => {
+    const wrong = [];
+    for (const locale of ["it", "en"]) {
+      for (const density of ["compact", "comfortable"]) {
+        await page.addInitScript(([l, d]) => {
+          localStorage.setItem("ikl-locale", l);
+          localStorage.setItem("ikl-density", d);
+        }, [locale, density]);
+        for (const width of [320, 390, 1280]) {
+          await page.setViewportSize({ width, height: 844 });
+          await page.goto(base + "/settings/repositories");
+          await page.getByRole("button", { name: /^(Aggiungi un repository|Add a repository)$/ }).click();
+          const dialog = page.getByRole("dialog");
+          await dialog.getByRole("radio", { name: /^(Come un altro|Same as another)$/ }).waitFor();
+          await atRest(page);
+          for (const group of await dialog.getByRole("radiogroup").all()) {
+            const at = await group.getByRole("radio").evaluateAll(parts => {
+              const room = parts[0].closest('[role="dialog"]').getBoundingClientRect();
+              return parts.map(p => {
+                const r = p.getBoundingClientRect();
+                const words = document.createRange();
+                words.selectNodeContents(p);
+                return { text: p.textContent, top: Math.round(r.top), left: Math.round(r.left), width: Math.round(r.width), lines: words.getClientRects().length, cut: p.scrollWidth > p.clientWidth || r.right > room.right || r.left < room.left };
+              });
+            });
+            const same = key => new Set(at.map(p => p[key])).size === 1;
+            const row = same("top"), column = same("left") && same("width");
+            if (width === 1280 ? !row : !column) wrong.push(`${locale} ${density} ${width}: ${at.map(p => `${p.text} @${p.left},${p.top}`).join(" | ")}`);
+            for (const p of at) if (p.cut || p.lines !== 1) wrong.push(`${locale} ${density} ${width}: "${p.text}" cut or broken`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(wrong, [], wrong.join("\n"));
+  });
 });
