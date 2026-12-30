@@ -197,7 +197,8 @@ jobs:
   image:
     if: startsWith(github.ref, 'refs/tags/v')
     # Published only after the browser tests and the advisory check pass, not just the build, and after
-    # the GitHub Release: this image says it is released (INKLEDGER_RELEASED), so its apps' files must exist.
+    # the GitHub Release: this image says it is released (INKLEDGER_RELEASED). Not after its apps: the server
+    # offers each platform's update only once its file is there (api/lib/releaseFiles.ts).
     needs: [docker, e2e, audit, release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -259,40 +260,24 @@ jobs:
             INKLEDGER_RELEASED=1
           cache-from: type=gha
 
-  desktop:
+  # The desktop apps, a job each: none waits for another (a Mac runner can be hours away), and each is
+  # published on its own (publish-*). One app per Mac, built on a runner of its own architecture. A job's
+  # name is its artifact's (app-<name>), read by scripts/updater-manifest.mjs (MAC_BUILDS) and checked by
+  # scripts/check-release.mjs.
+  macos-arm:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [check, native]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One app per Mac, each built on a runner of its own architecture: the release waits for both,
-          # and latest.json serves each Mac its own (darwin-aarch64, darwin-x86_64). The names are the
-          # artifacts scripts/updater-manifest.mjs reads (MAC_BUILDS; scripts/check-release.mjs checks them).
-          - {
-              name: macos-arm,
-              os: macos-latest,
-              target: aarch64-apple-darwin,
-              args: "--target aarch64-apple-darwin --bundles app,dmg",
-              artifacts: "src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
-            }
-          - {
-              name: macos-intel,
-              os: macos-15-intel,
-              target: x86_64-apple-darwin,
-              args: "--target x86_64-apple-darwin --bundles app,dmg",
-              artifacts: "src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg\nsrc-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz\nsrc-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig",
-            }
-          - {
-              name: windows,
-              os: windows-latest,
-              target: "",
-              args: "--bundles nsis",
-              artifacts: "src-tauri/target/release/bundle/nsis/*-setup.exe\nsrc-tauri/target/release/bundle/nsis/*-setup.exe.sig",
-            }
-    steps:
+    env:
+      APP_NAME: macos-arm
+      APP_TARGET: "aarch64-apple-darwin"
+      APP_ARGS: "--target aarch64-apple-darwin --bundles app,dmg"
+      APP_FILES: |
+        src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+        src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+        src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+    steps: &desktop-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -301,7 +286,7 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ env.APP_TARGET }}
       - run: pnpm install --frozen-lockfile
       - name: Build desktop installer and its signed update
         env:
@@ -351,7 +336,7 @@ jobs:
             codesign --force -s "$APPLE_SIGNING_IDENTITY" "$RUNNER_TEMP/signing-probe"
           fi
           # Updater artifacts only here: a local build has no signing key (tauri.conf.json leaves them off).
-          pnpm tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          pnpm tauri build $APP_ARGS --config '{"bundle":{"createUpdaterArtifacts":true}}'
       - name: Check the macOS app's signature and architecture
         # As pnpm dist --mac: the release identity, never ad-hoc, the app's identifier, a strict verify.
         # The identity's name is a secret (masked in the log): its SHA-1 is printed to compare with the Mac's.
@@ -359,12 +344,11 @@ jobs:
         if: runner.os == 'macOS'
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          TARGET: ${{ matrix.target }}
         run: |
-          bundle="src-tauri/target/$TARGET/release/bundle"
+          bundle="src-tauri/target/$APP_TARGET/release/bundle"
           app="$bundle/macos/inkledger.app"
           dmg=$(ls "$bundle"/dmg/*.dmg)
-          want_arch=${TARGET%%-*}
+          want_arch=${APP_TARGET%%-*}
           test "$want_arch" != aarch64 || want_arch=arm64
           archs=$(lipo -archs "$app/Contents/MacOS/inkledger")
           test "$archs" = "$want_arch" || { echo "The app's binary is for $archs, expected only $want_arch"; exit 1; }
@@ -385,10 +369,40 @@ jobs:
           rm -rf "$certs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: app-${{ matrix.name }}
-          path: ${{ matrix.artifacts }}
+          name: app-${{ env.APP_NAME }}
+          path: ${{ env.APP_FILES }}
           if-no-files-found: error
           retention-days: 3
+
+  macos-intel:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, native]
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      APP_NAME: macos-intel
+      APP_TARGET: "x86_64-apple-darwin"
+      APP_ARGS: "--target x86_64-apple-darwin --bundles app,dmg"
+      APP_FILES: |
+        src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+        src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz
+        src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+    steps: *desktop-steps
+
+  # Not after native, which runs on a Mac: its tests passed on this commit before it reached main.
+  windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      APP_NAME: windows
+      APP_TARGET: ""
+      APP_ARGS: "--bundles nsis"
+      APP_FILES: |
+        src-tauri/target/release/bundle/nsis/*-setup.exe
+        src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+    steps: *desktop-steps
 
   android:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -459,36 +473,84 @@ jobs:
       - run: pnpm audit --prod --audit-level=high
 
   release:
+    # Out once the code has passed, before any app: each platform adds its own when it is built (publish-*).
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [e2e, desktop, android, audit]
+    needs: [e2e, audit]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # With the one-command installer, this release's version pinned in it.
+        run: |
+          mkdir release
+          sed "s|^VERSION=.*|VERSION=\"\${INKLEDGER_VERSION:-$GITHUB_REF_NAME}\"|" install.sh > release/install.sh
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "inkledger $GITHUB_REF_NAME" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber release/install.sh
+
+  # Each platform's files, added to the release as they come. A build that failed or never got its runner:
+  # "Re-run failed jobs" on the tag's run adds it later, and touches nothing already published.
+  publish-macos-arm:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release, macos-arm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      APP_NAME: macos-arm
+    steps: &publish-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: built
-          pattern: app-*
-      # The names the apps link, the updater's latest.json (from each .sig: a missing one fails) and SHA256SUMS.
-      - run: node scripts/updater-manifest.mjs built release
-      # The one-command installer, with this release's version pinned (install.sh), and its checksum.
-      - run: |
-          sed "s|^VERSION=.*|VERSION=\"\${INKLEDGER_VERSION:-$GITHUB_REF_NAME}\"|" install.sh > release/install.sh
-          (cd release && sha256sum install.sh >> SHA256SUMS)
-      - name: Publish GitHub Release
-        working-directory: release
+          name: app-${{ env.APP_NAME }}
+          # Under the artifact's name: it says which Mac a file is for.
+          path: built/app-${{ env.APP_NAME }}
+      - run: node scripts/release-publish.mjs built
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --title "inkledger $GITHUB_REF_NAME" --generate-notes
-          fi
-          gh release upload "$GITHUB_REF_NAME" --clobber ./*
+
+  publish-macos-intel:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release, macos-intel]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      APP_NAME: macos-intel
+    steps: *publish-steps
+
+  publish-windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      APP_NAME: windows
+    steps: *publish-steps
+
+  publish-android:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    env:
+      APP_NAME: android
+    steps: *publish-steps
 
   deploy:
     if: startsWith(github.ref, 'refs/tags/v')

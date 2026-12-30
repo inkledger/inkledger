@@ -2069,6 +2069,22 @@ test("update gate: /api/version down or failing never locks anyone out", () =>
     assert.ok((await page.getByRole("navigation").count()) > 0, "the app is there");
   }));
 
+test("update gate: no word of an update before the release has this app's file", () =>
+  withApp({}, async ({ page, base, context }) => {
+    await mockNative(context, { native_info: { ...NATIVE_INFO, version: "0.3.0" }, list_profiles: PROFILES(base) });
+    // Under the minimum, with the Windows build out and the Macs' still to come.
+    await answerVersion(page, VERSION({ files: ["inkledger_0.3.1_x64-setup.exe"] }));
+    await page.goto(base + "/");
+    await atRest(page);
+    assert.equal(await page.getByText("Update the app to go on").count(), 0);
+    assert.equal(await page.locator("[data-update-banner]").count(), 0);
+    assert.ok((await page.getByRole("navigation").count()) > 0, "the app goes on");
+    await page.unroute("**/api/version");
+    await answerVersion(page, VERSION({ files: ["inkledger_0.3.1_apple-silicon.dmg", "inkledger_0.3.1_apple-silicon.app.tar.gz", "inkledger_0.3.1_intel.dmg", "inkledger_0.3.1_intel.app.tar.gz"] }));
+    await page.reload();
+    await page.getByRole("alert").filter({ hasText: "Update the app to go on" }).waitFor();
+  }));
+
 test("update gate: an update offered is dismissed for its version, and offered again for the next", () =>
   withApp({}, async ({ page, base, context }) => {
     await mockNative(context, { native_info: { ...NATIVE_INFO, version: "0.3.1" }, list_profiles: PROFILES(base), update_check: { version: "0.3.2", currentVersion: "0.3.1", notes: null }, update_install: ["lan"] });

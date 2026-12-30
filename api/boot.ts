@@ -56,6 +56,7 @@ import { registerOpsRoutes, timeRequests } from "./ops/routes";
 import { registerSsoRoutes } from "./sso/routes";
 import { registerScimRoutes } from "./scim/routes";
 import { runnerState } from "./code";
+import { releaseFiles } from "./lib/releaseFiles";
 import { serverVersion, versionInfo } from "./lib/version";
 import { staleBuildAnswer } from "./lib/appBuild";
 import { startProcessBeat } from "./cluster/registry";
@@ -228,9 +229,9 @@ app.get("/api/health", async (c) => {
 });
 // Which app versions this server works with: the page's update gate and the desktop app's updater
 // read it before any sign-in. Never cached: a deployment changes it under the same URL.
-app.get("/api/version", (c) => {
+app.get("/api/version", async (c) => {
   c.header("Cache-Control", "no-store");
-  return c.json(versionInfo());
+  return c.json({ ...versionInfo(), files: await releaseFiles() });
 });
 registerAttachmentRoutes(app);
 registerDownloadRoutes(app);

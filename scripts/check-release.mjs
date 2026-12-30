@@ -24,15 +24,25 @@ export function isMinisignPubkey(pubkey) {
   return key.length === 42 && key.subarray(0, 2).toString("latin1") === "Ed";
 }
 
+/** The app builds, a job each, each with its publish-<name>. */
+const APPS = ["macos-arm", "macos-intel", "windows", "android"];
+
 /**
- * The tag's jobs in the order that keeps a "released" server from pointing at missing files: the
- * GitHub Release (every app's files) before the image that says it is released, and that image
- * before the deployment. `needs` maps each job to the jobs it waits for.
+ * The tag's jobs in their order: the GitHub Release once the code has passed, before the image that
+ * says it is released, and that image before the deployment; each app published on its own, so none
+ * holds up the release or another app. `needs` maps each job to the jobs it waits for.
  */
 export function orderProblems(needs) {
   const problems = [];
   const waits = (job, on) => (needs[job] ?? []).includes(on);
-  for (const app of ["desktop", "android"]) if (!waits("release", app)) problems.push(`release must wait for ${app}`);
+  for (const gate of ["e2e", "audit"]) if (!waits("release", gate)) problems.push(`release must wait for ${gate}`);
+  for (const app of APPS) {
+    for (const on of ["release", app]) if (!waits(`publish-${app}`, on)) problems.push(`publish-${app} must wait for ${on}`);
+    if (!waits(app, "check")) problems.push(`${app} must wait for check`);
+    for (const job of ["release", "image", ...APPS.flatMap(a => (a === app ? [] : [a, `publish-${a}`]))]) if (waits(job, app)) problems.push(`${job} must not wait for ${app}`);
+  }
+  // native runs on a Mac: only the Mac apps wait for one.
+  for (const job of ["windows", "android", "release", "image"]) if (waits(job, "native")) problems.push(`${job} must not wait for native (a Mac runner)`);
   if (!waits("image", "release")) problems.push("image must wait for release (it is published as released)");
   if (!waits("deploy", "image")) problems.push("deploy must wait for image");
   if (waits("release", "image")) problems.push("release must not wait for image (it would publish the image first)");
@@ -65,17 +75,17 @@ function jobText(workflow, job) {
 }
 
 /**
- * The desktop job builds each Mac apart (no universal app): a matrix entry per architecture, named
- * as the artifact the release reads (scripts/updater-manifest.mjs MAC_BUILDS) and built for its target.
+ * Each Mac's app is built apart (no universal app): a job per architecture, named as the artifact
+ * the release reads (scripts/updater-manifest.mjs MAC_BUILDS) and built for its target.
  */
 export function desktopProblems(workflow) {
-  const desktop = jobText(workflow, "desktop");
-  // Each list item (a matrix entry, on one line or several, or a step) up to the next one.
-  const items = desktop.split(/\n\s*-\s/);
   return Object.values(MAC_BUILDS)
     .map(b => ({ name: b.artifact.replace(/^app-/, ""), target: b.target }))
-    .filter(({ name, target }) => !items.some(e => new RegExp(`^\\s*\\{?\\s*name:\\s*${name}\\s*(,|\\}|$)`, "m").test(e) && e.includes(`--target ${target}`)))
-    .map(({ name, target }) => `desktop must build ${name} (--target ${target})`);
+    .filter(({ name, target }) => {
+      const text = jobText(workflow, name);
+      return !(new RegExp(`^ {6}APP_NAME: ${name}$`, "m").test(text) && new RegExp(`^ {6}APP_ARGS: .*--target ${target}\\b`, "m").test(text));
+    })
+    .map(({ name, target }) => `${name} must build its app (--target ${target})`);
 }
 
 /** What is wrong for releasing `tag` from the files under `root`; empty when nothing. */

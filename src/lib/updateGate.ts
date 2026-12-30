@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { APP_BUILD_META } from "@contracts/appBuild";
-import { bootstrapDownloads, clientVerdict, isVersionInfo, type ClientShell, type Download, type VersionInfo } from "@contracts/version";
+import { bootstrapDownloads, clientVerdict, isVersionInfo, releaseReadyFor, type ClientShell, type Download, type VersionInfo } from "@contracts/version";
 import { createStore } from "@/lib/store";
 import { deviceSetting } from "@/lib/storage";
 import { errorText } from "@/lib/errorText";
@@ -22,6 +22,7 @@ import {
  * Whether this page and its app may go on with the server it shows (GET /api/version):
  *   - a native shell under the server's minimum is blocked until it updates (only when the server
  *     runs a published release: a canary or a local build has nothing to update to);
+ *   - neither is said before the release has that shell's own file (each platform's comes when built);
  *   - a shell behind a released server, or ahead of any, is told, once per version;
  *   - a page of another build than the server serves (the web has no version of its own) is
  *     offered a reload, only once /api/version confirms it.
@@ -72,6 +73,9 @@ export function wayOf(native: Pick<NativeInfo, "platform" | "version" | "arch">,
   return downloads.length > 0 ? { kind: "link", downloads, android: native.platform === "android" } : { kind: "none" };
 }
 
+/** The server's release is out, without this shell's file yet: nothing to offer, asked again later. */
+const awaitsFile = (native: Pick<NativeInfo, "platform" | "arch">, info: VersionInfo): boolean => info.released && !releaseReadyFor(native.platform, info, native.arch);
+
 /**
  * Every bar or block that applies, the one that matters most first: a block alone (nothing else is
  * drawn), else the update offered, then a page build to reload, then a server behind its app.
@@ -81,7 +85,7 @@ export function gatesOf(info: VersionInfo | null, native: Pick<NativeInfo, "plat
   const shell = shellOf(native);
   const verdict = shell ? clientVerdict(shell, info) : "ok";
   const gates: UpdateGate[] = [];
-  if (shell && native && (verdict === "blocked" || verdict === "behind")) {
+  if (shell && native && !awaitsFile(native, info) && (verdict === "blocked" || verdict === "behind")) {
     const way = wayOf(native, info);
     // Blocked only with a way out: a platform with no release file (Linux) is told, never locked.
     if (verdict === "blocked" && way.kind !== "none") return [{ kind: "blocked", info, client: shell.version, platform: shell.platform, way }];
@@ -143,14 +147,25 @@ async function readVersion(): Promise<VersionInfo | null> {
 /** While blocked, /api/version is asked again this often (and on focus): a server rolled back or a new minimum frees the app. */
 export const BLOCKED_RECHECK_MS = 60_000;
 
+/** How often /api/version is asked again while the release lacks this shell's file. */
+export const AWAITED_RECHECK_MS = 30 * 60_000;
+
 /** The page's gate: what the server and this shell say, the bar shown (dismissals per kind), and a recheck. */
 export function useUpdateGate(): { gate: UpdateGate; dismiss: () => void; recheck: () => void } {
-  const version = useQuery({ queryKey: ["server-version"], queryFn: readVersion, staleTime: Infinity, retry: false, refetchOnWindowFocus: false });
   const native = useQuery({
     queryKey: ["native-shell"],
     queryFn: async () => (isNative() ? ((await nativeInfo().catch(() => undefined)) ?? null) : null),
     staleTime: Infinity,
     retry: false,
+  });
+  const shell = native.data;
+  const version = useQuery({
+    queryKey: ["server-version"],
+    queryFn: readVersion,
+    staleTime: Infinity,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: q => (shell && q.state.data && awaitsFile(shell, q.state.data) ? AWAITED_RECHECK_MS : false),
   });
   const refused = buildRefused.use();
   const hello = serverHello.use();

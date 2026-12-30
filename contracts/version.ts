@@ -22,6 +22,11 @@ export type VersionInfo = {
   minClient: MinClient;
   /** The release's page, when released. */
   releaseUrl: string | null;
+  /**
+   * The files its release has so far (api/lib/releaseFiles.ts): each platform's come when its build
+   * is done. Null or missing when the server can't tell: every file is then taken to be there.
+   */
+  files?: string[] | null;
 };
 
 /** A native shell, as the page reads it from native_info. */
@@ -125,6 +130,21 @@ export function bootstrapDownloads(platform: string, version: string, arch?: str
   return file ? [{ url: base + file, mac: null }] : [];
 }
 
+/**
+ * Whether the release already has what this shell would download: nothing is offered (nor demanded)
+ * before. A Mac that doesn't say its architecture waits for both builds. A platform with no release
+ * file at all (Linux) has nothing to wait for.
+ */
+export function releaseReadyFor(platform: string, info: Pick<VersionInfo, "version" | "files">, arch?: string | null): boolean {
+  const { files } = info;
+  if (!files) return true;
+  const a = releaseAssets(info.version);
+  const macs = { aarch64: [a.macArmDmg, a.macArmUpdate], x86_64: [a.macIntelDmg, a.macIntelUpdate] };
+  const needed =
+    platform === "macos" ? (isMacArch(arch) ? macs[arch] : [...macs.aarch64, ...macs.x86_64]) : platform === "windows" ? [a.windowsSetup] : platform === "android" ? [a.android] : [];
+  return needed.every(f => files.includes(f));
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 /** A /api/version answer the page can trust the shape of; anything else means "don't gate". */
@@ -136,6 +156,7 @@ export function isVersionInfo(v: unknown): v is VersionInfo {
     typeof v.released === "boolean" &&
     typeof v.minClient.desktop === "string" &&
     typeof v.minClient.android === "string" &&
-    (v.releaseUrl === null || typeof v.releaseUrl === "string")
+    (v.releaseUrl === null || typeof v.releaseUrl === "string") &&
+    (v.files === undefined || v.files === null || (Array.isArray(v.files) && v.files.every(f => typeof f === "string")))
   );
 }

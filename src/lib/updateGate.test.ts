@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { VersionInfo } from "@contracts/version";
+import { isVersionInfo, releaseAssets, type VersionInfo } from "@contracts/version";
 import { dismissKey, gateOf, gatesOf, shellOf, shownGate, wayOf } from "./updateGate";
 
 const info = (o: Partial<VersionInfo> = {}): VersionInfo => ({
@@ -58,6 +58,23 @@ describe("the update gate", () => {
 
   it("a platform with no release file is never locked out: told instead", () => {
     expect(gateOf(info(), { platform: "linux", version: "0.2.0" }, "b2")).toMatchObject({ kind: "behind", way: { kind: "none" } });
+  });
+
+  it("a shell is told nothing, and never blocked, before the release has its own file", () => {
+    const a = releaseAssets("0.3.2");
+    const windows = { platform: "windows" as const, version: "0.2.0" };
+    const armOnly = info({ files: [a.macArmDmg, a.macArmUpdate] });
+    expect(gateOf(armOnly, windows, "b2")).toEqual({ kind: "none" });
+    expect(gateOf(armOnly, { platform: "android", version: "0.3.1" }, "b2")).toEqual({ kind: "none" });
+    expect(gateOf(armOnly, { ...mac("0.3.1"), arch: "aarch64" }, "b2")).toMatchObject({ kind: "behind" });
+    expect(gateOf(armOnly, { ...mac("0.3.1"), arch: "x86_64" }, "b2")).toEqual({ kind: "none" });
+    // It doesn't say which Mac it is: both builds must be there.
+    expect(gateOf(armOnly, mac("0.3.0"), "b2")).toEqual({ kind: "none" });
+    expect(gateOf(info({ files: [a.windowsSetup] }), windows, "b2")).toMatchObject({ kind: "blocked" });
+    // A page to reload is still offered; a server that can't tell goes on as if all were there.
+    expect(gateOf(armOnly, windows, "b1")).toMatchObject({ kind: "reload" });
+    expect(gateOf(info({ files: null }), windows, "b2")).toMatchObject({ kind: "blocked" });
+    expect([isVersionInfo(info({ files: [] })), isVersionInfo(info({ files: null })), isVersionInfo({ ...info(), files: [1] })]).toEqual([true, true, false]);
   });
 
   it("behind and newer shells are told; iOS has no gate", () => {

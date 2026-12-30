@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The files of a GitHub Release, from what the CI jobs built (.github/workflows/ci.yml, "release"):
+// The files of a release, from what was built (a local release simulator; CI adds each platform's to the
+// GitHub Release with scripts/release-publish.mjs, which uses place and manifest from here):
 // renamed to the names the apps link (contracts/version.ts releaseAssets), the desktop updater's
 // latest.json (each platform's signature and URL: each Mac architecture its own build), and
 // SHA256SUMS over everything.
@@ -8,7 +9,7 @@
 //     [--version x.y.z]     default: package.json's
 //     [--base-url <url>]    where the files are downloaded from (default: the GitHub Release of the version;
 //                           a local release simulator passes its own, docs/native.md "Testing the updater")
-//     [--partial]           platforms not built are left out (the simulator); a CI release needs them all
+//     [--partial]           platforms not built are left out
 //
 // An updater archive without its .sig fails, always: an unsigned update is never announced.
 import { createHash } from "node:crypto";
@@ -29,7 +30,7 @@ function walk(dir) {
 
 /**
  * The Mac builds, by the architecture the updater names them with (darwin-<arch>): the CI artifact
- * of each (app-<matrix name>, .github/workflows/ci.yml "desktop") and the cargo target directory of a
+ * of each (app-<job name>, .github/workflows/ci.yml) and the cargo target directory of a
  * local `--target` build. scripts/check-release.mjs checks the workflow builds both.
  */
 export const MAC_BUILDS = {
@@ -85,15 +86,16 @@ export function collect(files, { partial = false } = {}) {
 /**
  * latest.json (the updater's "static" format): each Mac its own build. The updater asks for
  * darwin-<the running app's architecture>, so a universal app installed before (0.3.4 and earlier)
- * moves to the build of the Mac it runs on.
+ * moves to the build of the Mac it runs on. `files` is ours, not the updater's: what the release has
+ * so far, read by the server (api/lib/releaseFiles.ts).
  */
-export function manifest({ version, base, notes, pubDate, macArmSig, macIntelSig, windowsSig }) {
+export function manifest({ version, base, notes, pubDate, macArmSig, macIntelSig, windowsSig, files }) {
   const names = releaseAssets(version);
   const platforms = {};
   if (macArmSig) platforms["darwin-aarch64"] = { signature: macArmSig.trim(), url: base + names.macArmUpdate };
   if (macIntelSig) platforms["darwin-x86_64"] = { signature: macIntelSig.trim(), url: base + names.macIntelUpdate };
   if (windowsSig) platforms["windows-x86_64"] = { signature: windowsSig.trim(), url: base + names.windowsSetup };
-  return { version, notes, pub_date: pubDate, platforms };
+  return { version, notes, pub_date: pubDate, platforms, files };
 }
 
 /** SHA256SUMS: "<hex>  <name>" per file, sorted by name (shasum -c reads it). */
@@ -106,8 +108,8 @@ export function sums(files) {
   );
 }
 
-/** Builds the release directory; returns the files written. */
-export function release({ builtDir, outDir, version, base, partial = false, notes = `inkledger ${version}`, pubDate = new Date().toISOString() }) {
+/** Copies what was built to `outDir`, under the names the apps link (each .sig beside its file); the files written. */
+export function place({ builtDir, outDir, version, partial = false }) {
   if (!parseVersion(version)) throw new Error(`Not a release version: ${version}`);
   const found = collect(walk(builtDir), { partial });
   const names = releaseAssets(version);
@@ -123,15 +125,23 @@ export function release({ builtDir, outDir, version, base, partial = false, note
     put(found[role], names[role]);
     if (UPDATERS.includes(role)) put(`${found[role]}.sig`, `${names[role]}.sig`);
   }
-  const sig = role => (found[role] ? readFileSync(`${found[role]}.sig`, "utf8") : null);
+  return written;
+}
+
+/** Builds the release directory; returns the files written. */
+export function release({ builtDir, outDir, version, base, partial = false, notes = `inkledger ${version}`, pubDate = new Date().toISOString() }) {
+  const written = place({ builtDir, outDir, version, partial });
+  const names = releaseAssets(version);
+  const sig = name => (written.includes(join(outDir, name)) ? readFileSync(join(outDir, `${name}.sig`), "utf8") : null);
   const latest = manifest({
     version,
     base: base ?? releaseDownloadBase(version),
     notes,
     pubDate,
-    macArmSig: sig("macArmUpdate"),
-    macIntelSig: sig("macIntelUpdate"),
-    windowsSig: sig("windowsSetup"),
+    macArmSig: sig(names.macArmUpdate),
+    macIntelSig: sig(names.macIntelUpdate),
+    windowsSig: sig(names.windowsSetup),
+    files: written.map(f => basename(f)).filter(n => !n.endsWith(".sig")).sort(),
   });
   const latestPath = join(outDir, names.manifest);
   writeFileSync(latestPath, JSON.stringify(latest, null, 2) + "\n");

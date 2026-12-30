@@ -1,4 +1,4 @@
-// scripts/updater-manifest.mjs: the release's files, latest.json and SHA256SUMS (only a tag runs it in CI).
+// scripts/updater-manifest.mjs: the release's files, latest.json and SHA256SUMS; the tag's jobs in ci.yml.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,12 +9,18 @@ import { PUBKEY_PLACEHOLDER, desktopProblems, isMinisignPubkey, jobNeeds, orderP
 
 /** A public key shaped as `tauri signer generate` prints it (not a real one). */
 const PUBKEY = Buffer.from(`untrusted comment: minisign public key: 0101010101010101\n${Buffer.concat([Buffer.from("Ed"), Buffer.alloc(40, 1)]).toString("base64")}\n`).toString("base64");
-const DESKTOP =
-  "  desktop:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n" +
-  '          - { name: macos-arm, os: macos-latest, args: "--target aarch64-apple-darwin --bundles app,dmg" }\n' +
-  '          - { name: macos-intel, os: macos-15-intel, args: "--target x86_64-apple-darwin --bundles app,dmg" }\n' +
-  '          - { name: windows, os: windows-latest, args: "--bundles nsis" }\n';
-const ORDERED = "jobs:\n" + DESKTOP + "  android:\n    runs-on: x\n  release:\n    needs: [e2e, desktop, android]\n  image:\n    needs: [docker, release]\n  deploy:\n    needs: [release, image]\n";
+const app = (name: string, needs: string, target = "") =>
+  `  ${name}:\n    needs: [${needs}]\n    env:\n      APP_NAME: ${name}\n      APP_ARGS: "${target ? `--target ${target} --bundles app,dmg` : "--bundles nsis"}"\n` +
+  `  publish-${name}:\n    needs: [release, ${name}]\n`;
+const ORDERED =
+  "jobs:\n" +
+  app("macos-arm", "check, native", "aarch64-apple-darwin") +
+  app("macos-intel", "check, native", "x86_64-apple-darwin") +
+  app("windows", "check") +
+  app("android", "check") +
+  "  release:\n    needs: [e2e, audit]\n  image:\n    needs: [docker, release]\n  deploy:\n    needs: [release, image]\n";
+
+const CI = fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -84,6 +90,8 @@ describe("the release's files", () => {
         "darwin-x86_64": { signature: "INTEL-SIG", url: base + names.macIntelUpdate },
         "windows-x86_64": { signature: "WIN-SIG", url: base + names.windowsSetup },
       },
+      // What the server reads to know which apps have their update (api/lib/releaseFiles.ts).
+      files: [names.android, names.macArmDmg, names.macArmUpdate, names.macIntelDmg, names.macIntelUpdate, names.windowsSetup].sort(),
     });
     const sums = fs.readFileSync(path.join(out, "SHA256SUMS"), "utf8").trim().split("\n");
     expect(sums).toHaveLength(listed.length - 1);
@@ -111,10 +119,9 @@ describe("the release's files", () => {
     expect(() => collect(["/b/app-macos-arm/a.dmg", "/b/app-macos-arm/b.dmg"], { partial: true })).toThrow(/Several/);
   });
 
-  it("a CI release needs every platform; a local simulator may leave some out", () => {
+  it("needs every platform, unless some may be left out", () => {
     const noAndroid = without("app-android/apk/app-universal-release.apk");
     expect(() => release({ builtDir: built(noAndroid), outDir: tmp(), version: "0.3.1" })).toThrow(/android/);
-    // The release waits for both Macs: either build missing fails it.
     const noIntel = Object.fromEntries(Object.entries(ALL).filter(([n]) => !n.startsWith("app-macos-intel/")));
     expect(() => release({ builtDir: built(noIntel), outDir: tmp(), version: "0.3.1" })).toThrow(/macIntelDmg, macIntelUpdate/);
     const noArm = Object.fromEntries(Object.entries(ALL).filter(([n]) => !n.startsWith("app-macos-arm/")));
@@ -169,24 +176,28 @@ describe("the release check", () => {
     }
   });
 
-  it("the desktop job builds each Mac apart, under the artifact names the release reads", () => {
+  it("each Mac's app is built apart, under the artifact names the release reads", () => {
     expect(desktopProblems(ORDERED)).toEqual([]);
-    const universal = ORDERED.replace(/ {10}- \{ name: macos-arm.*\n {10}- \{ name: macos-intel.*\n/, '          - { name: macos, os: macos-15-intel, args: "--target universal-apple-darwin --bundles app,dmg" }\n');
-    expect(desktopProblems(universal)).toEqual(["desktop must build macos-arm (--target aarch64-apple-darwin)", "desktop must build macos-intel (--target x86_64-apple-darwin)"]);
+    const missing = ORDERED.replace("APP_NAME: macos-intel", "APP_NAME: macos");
+    expect(desktopProblems(missing)).toEqual(["macos-intel must build its app (--target x86_64-apple-darwin)"]);
     const swapped = ORDERED.replace("--target aarch64-apple-darwin", "--target x86_64-apple-darwin");
-    expect(desktopProblems(swapped)).toEqual(["desktop must build macos-arm (--target aarch64-apple-darwin)"]);
-    expect(releaseProblems(repo({ workflow: universal }), "v0.3.1").join()).toMatch(/ci\.yml: desktop must build macos-arm/);
+    expect(desktopProblems(swapped)).toEqual(["macos-arm must build its app (--target aarch64-apple-darwin)"]);
+    expect(releaseProblems(repo({ workflow: swapped }), "v0.3.1").join()).toMatch(/ci\.yml: macos-arm must build/);
     // This repository's workflow.
-    expect(desktopProblems(fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"))).toEqual([]);
+    expect(desktopProblems(CI)).toEqual([]);
   });
 
-  it("the image that says it is released waits for the release, the release for every app", () => {
+  it("the image waits for the release, and no app for another: each is published when it is ready", () => {
     expect(orderProblems(jobNeeds(ORDERED))).toEqual([]);
-    const early = ORDERED.replace("needs: [docker, release]", "needs: [docker]").replace("needs: [e2e, desktop, android]", "needs: [e2e, desktop, image]");
-    expect(orderProblems(jobNeeds(early))).toEqual(["release must wait for android", "image must wait for release (it is published as released)", "release must not wait for image (it would publish the image first)"]);
+    const wrong = (from: string, to: string) => orderProblems(jobNeeds(ORDERED.replace(from, to)));
+    expect(wrong("needs: [docker, release]", "needs: [docker]")).toEqual(["image must wait for release (it is published as released)"]);
+    expect(wrong("needs: [e2e, audit]", "needs: [audit]")).toEqual(["release must wait for e2e"]);
+    expect(wrong("needs: [e2e, audit]", "needs: [e2e, audit, macos-arm]")).toEqual(["release must not wait for macos-arm"]);
+    expect(wrong("windows:\n    needs: [check]", "windows:\n    needs: [check, native]")).toEqual(["windows must not wait for native (a Mac runner)"]);
+    expect(wrong("needs: [release, windows]", "needs: [release, windows, macos-arm]")).toEqual(["publish-windows must not wait for macos-arm"]);
+    expect(wrong("needs: [release, android]", "needs: [android]")).toEqual(["publish-android must wait for release"]);
     // This repository's workflow.
-    const ci = fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
-    expect(orderProblems(jobNeeds(ci))).toEqual([]);
+    expect(orderProblems(jobNeeds(CI))).toEqual([]);
   });
   it("this repository's own files agree with its package.json (apart from the key, made before the tag)", () => {
     const root = path.join(import.meta.dirname, "..");

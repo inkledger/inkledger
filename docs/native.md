@@ -361,6 +361,10 @@ published release). The page's update gate (`src/components/UpdateGate.tsx`) say
 - **Behind**: a newer release exists; a bar offers it, dismissed until the next version.
 - **Newer**: the app is ahead of its server; a bar says so, nothing is downgraded.
 - `/api/version` down, failing (a 503) or unreadable: nothing is gated, ever.
+- Each platform's files join the release when its build is done. The server reads which are there
+  (`files`, from the release's `latest.json`, asked of GitHub at most every ten minutes until all are):
+  an app is neither offered an update nor blocked before its own file exists. A server that can't reach
+  GitHub can't tell, and offers the update as soon as it runs the release.
 - The web has no version of its own: a page of another build than the server serves reloads (as
   before), and when that reload didn't bring the new build, a bar offers it, once `/api/version`
   confirms the server serves another build.
@@ -423,12 +427,15 @@ How the update is done:
 
 A tag's CI builds the macOS app and DMG twice, for Apple silicon on `macos-latest` and for Intel on
 `macos-15-intel` (each with `--target` and only its own architecture, which the job checks with
-`lipo`), the Windows installer and the Android APK. The release waits for all of them; its job
-(`scripts/updater-manifest.mjs`) tells the Mac builds apart by their artifact (`app-macos-arm`,
-`app-macos-intel`), renames everything, writes `latest.json` from the `.sig` files (a missing one
-fails the release) and `SHA256SUMS`. `scripts/check-release.mjs` checks that the desktop job still
-builds both Macs. The server's image, which says it is
-released, is published only after that release (`scripts/check-release.mjs` checks the jobs' order).
+`lipo`), the Windows installer and the Android APK, a job each. The release is published once the
+checks, the browser tests and the audit pass; then each platform's job adds its files as soon as they
+are built (`publish-*`, `scripts/release-publish.mjs`), none waiting for another. It tells the Mac builds
+apart by their artifact (`app-macos-arm`, `app-macos-intel`), renames the files, never replaces one
+already published, and writes `latest.json` (from the `.sig` files: a missing one fails) and `SHA256SUMS`
+again from all the release holds. A build that failed or never got its runner is added later with
+**Re-run failed jobs** on the tag's run. The server's image, which says it is released, is published
+after the release, without waiting for the apps. `scripts/check-release.mjs` checks this order, and
+that both Macs are built.
 
 **Testing the updater** without a tag (a local release simulator, debug builds only):
 
