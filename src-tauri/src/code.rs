@@ -464,7 +464,7 @@ fn git_available() -> bool {
     *AVAILABLE.get_or_init(|| git_command(None).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
-fn git_command(root: Option<&Path>) -> Command {
+pub(crate) fn git_command(root: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     if let Some(root) = root {
         cmd.arg("-C").arg(root);

@@ -14,15 +14,20 @@ mod agent_cli;
 #[cfg(desktop)]
 mod ai_local;
 #[cfg(desktop)]
+mod clones;
+#[cfg(desktop)]
 mod code;
-// Wired into the MCP server with the five code tools (docs/work/reference-code.md).
-#[allow(dead_code)]
+#[cfg(desktop)]
 mod code_reading;
+#[cfg(desktop)]
+mod code_tools;
 mod i18n;
 #[cfg(desktop)]
 mod idle;
 #[cfg(desktop)]
 mod lan;
+#[cfg(desktop)]
+mod mcp;
 #[cfg(desktop)]
 mod presence;
 mod profiles;
@@ -810,6 +815,15 @@ pub fn run_timer(args: Vec<String>) -> i32 {
     agent_cli::run_timer(args)
 }
 
+/// `inkledger <word>` with a word it doesn't know: says so, no window (it once opened the app in silence). The exit code.
+#[cfg(desktop)]
+pub fn run_unknown(word: &str) -> i32 {
+    #[cfg(windows)]
+    attach_console();
+    eprintln!("inkledger: unknown command {word}\nusage: inkledger [mcp | work … | timer …]");
+    2
+}
+
 /// The release exe is a GUI-subsystem program (main.rs): it starts without a console. Started with
 /// pipes (a plugin, a hook, `$(...)`, PowerShell output captured) its stdout is the pipe and nothing
 /// changes; typed in cmd or PowerShell it has no stdout or no stderr (only one redirected), so it
@@ -829,10 +843,10 @@ fn attach_console() {
     }
 }
 
-/// `inkledger mcp`: the MCP server coding agents start (agent.rs); no window, no Tauri.
+/// `inkledger mcp`: the MCP server coding agents start (mcp.rs); no window, no Tauri.
 #[cfg(desktop)]
 pub fn run_mcp() {
-    agent::run_mcp();
+    mcp::run();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
