@@ -160,7 +160,7 @@ For a server with neither the repository nor a registry, whose own proxy holds `
 node scripts/deploy/package.mjs --commit <sha> --platform linux/amd64 --out release/deploy
 ```
 
-It builds that commit's own tree and writes `inkledger-<sha12>.tar.gz`: the images, the compose files and the update scripts, with their checksums, no setting and no secret. On the server, as root:
+It builds that commit's own tree and writes `inkledger-<sha12>.tar.gz`: the images, the compose files and the update scripts, with their checksums, no setting and no secret. It asks GitHub whether the commit is a published release (its tag and its GitHub Release): only then do the apps offer the update. Pack a release after it is published; without an answer from GitHub the script stops, and `--released yes` or `--released no` says it instead. On the server, as root:
 
 ```sh
 tar xzf inkledger-<sha12>.tar.gz
@@ -276,7 +276,7 @@ The native app is a thin Tauri shell around your server: menu bar and tray timer
 
 From **Settings → Devices** you can add a phone or another computer. Use Tailscale (HTTPS on your tailnet, published on the same port the server uses locally) or the local Wi-Fi: the app creates a local certificate authority, and the phone installs it once from a QR code. Android downloads the APK from `/install`; on iPhone, inkledger installs as a web app. Details are in [native.md](native.md).
 
-**App versions.** `GET /api/version` (public, never cached) says the server's version and build, the lowest app version it works with (`package.json` → `inkledger.minClient`, `desktop` and `android`; missing means `x.y.0` of the server) and whether it runs a published release (`INKLEDGER_RELEASED=1`, set in the image CI builds from a tag). An app under the minimum shows only its update, and only when the server runs a release; see [native.md](native.md#updates-of-the-app).
+**App versions.** `GET /api/version` (public, never cached) says the server's version and build, the lowest app version it works with (`package.json` → `inkledger.minClient`, `desktop` and `android`; missing means `x.y.0` of the server) and whether it runs a published release (`INKLEDGER_RELEASED=1`, set in the image CI builds from a tag, and in a [package](#from-a-package-behind-a-proxy-that-already-serves-https) of a published release). An app under the minimum shows only its update, and only when the server runs a release; see [native.md](native.md#updates-of-the-app).
 
 ## AI runner
 

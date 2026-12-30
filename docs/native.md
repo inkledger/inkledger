@@ -371,7 +371,7 @@ minimum app version per platform from `package.json` → `inkledger.minClient`, 
 published release). The page's update gate (`src/components/UpdateGate.tsx`) says, per profile:
 
 - **Blocked**: the app is under the server's minimum. Only the update is offered. Only a server that
-  runs a tagged release blocks (`INKLEDGER_RELEASED=1`, set when CI builds a tag's image); a canary
+  runs a tagged release blocks (`INKLEDGER_RELEASED=1`, set when CI builds a tag's image, or by a deploy package of a published release); a canary
   or a local build has no release to update to, and says nothing about it. A platform with no
   release file (Linux) is told, never blocked. While blocked, the page asks `/api/version` again
   every minute, when the window comes back, and on **Check again**; **Change server** opens the

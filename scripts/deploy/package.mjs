@@ -3,9 +3,11 @@
 // inkledger-<sha>.tar.gz with the images (docker save), the compose files, the update scripts and
 // install.sh, which root runs there (docs/self-hosting.md, "From a package").
 //
-//   node scripts/deploy/package.mjs [--commit HEAD] [--repo .] [--platform linux/amd64] [--out release/deploy]
+//   node scripts/deploy/package.mjs [--commit HEAD] [--repo .] [--platform linux/amd64] [--out release/deploy] [--released yes|no]
 //
 // Only what is committed goes in: the tree comes from git archive, never from the working folder.
+// Whether the commit is a published release is asked of GitHub (the apps are told to update only then);
+// without an answer nothing is packed, unless --released says it.
 // The build stage runs on this machine's own platform; only the last stage is emulated (Dockerfile).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,13 +15,14 @@ import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSy
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { imagesOf, PACKAGE_FILES, refusedIn } from "./package-plan.mjs";
+import { imagesOf, PACKAGE_FILES, refusedIn, releaseOf } from "./package-plan.mjs";
 
 const { values: o } = parseArgs({
-  options: { commit: { type: "string", default: "HEAD" }, repo: { type: "string", default: "." }, platform: { type: "string", default: "linux/amd64" }, out: { type: "string", default: "release/deploy" } },
+  options: { commit: { type: "string", default: "HEAD" }, repo: { type: "string", default: "." }, platform: { type: "string", default: "linux/amd64" }, out: { type: "string", default: "release/deploy" }, released: { type: "string" } },
 });
 const repo = resolve(o.repo);
 if (!/^linux\/(amd64|arm64)$/.test(o.platform)) throw new Error("package: --platform is linux/amd64 or linux/arm64");
+if (o.released !== undefined && !/^(yes|no)$/.test(o.released)) throw new Error("package: --released is yes or no");
 
 // Another checkout's variables (a git hook's) never choose the repository.
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")));
@@ -52,10 +55,15 @@ run("git", ["-C", repo, "--no-replace-objects", "archive", "--format=tar", "-o",
 run("tar", ["-xf", join(work, "tree.tar"), "-C", tree]);
 for (const f of PACKAGE_FILES) if (!existsSync(join(tree, f))) throw new Error(`package: ${short} has no ${f}: it is older than the packages`);
 
+const { version } = JSON.parse(readFileSync(join(tree, "package.json"), "utf8"));
+const release = o.released ? { released: o.released === "yes", why: "as --released says" } : await releaseOf({ version, commit, fetch });
+const releaseNote = release.released ? `Released: the apps will offer the update to ${version} (${release.why})` : `Not a release: the apps will not offer an update to ${version} (${release.why})`;
+console.log(releaseNote);
+
 const machine = `linux/${process.arch === "arm64" ? "arm64" : "amd64"}`;
 const images = imagesOf(short);
 const build = (target, ref) =>
-  run("docker", ["buildx", "build", "--load", "--provenance=false", "--platform", o.platform, "--build-arg", `INKLEDGER_BUILD_PLATFORM=${machine}`, "--build-arg", `INKLEDGER_COMMIT=${commit}`, ...(target ? ["--target", target] : []), "-t", ref, tree]);
+  run("docker", ["buildx", "build", "--load", "--provenance=false", "--platform", o.platform, "--build-arg", `INKLEDGER_BUILD_PLATFORM=${machine}`, "--build-arg", `INKLEDGER_COMMIT=${commit}`, "--build-arg", `INKLEDGER_RELEASED=${release.released ? 1 : 0}`, ...(target ? ["--target", target] : []), "-t", ref, tree]);
 build(null, images.app);
 build("proxy", images.proxy);
 
@@ -82,4 +90,4 @@ run("tar", ["--no-xattrs", "-czf", `${file}.next`, "-C", work, name]);
 renameSync(`${file}.next`, file);
 // Tags of this machine's Docker: another platform's image must not be taken for one to run here.
 spawnSync("docker", ["rmi", images.app, images.proxy], { stdio: "ignore" });
-console.log(`✓ ${file} (${(statSync(file).size / 1024 / 1024).toFixed(0)} MB, ${o.platform})\n  sha256 ${await sha256(file)}`);
+console.log(`✓ ${file} (${(statSync(file).size / 1024 / 1024).toFixed(0)} MB, ${o.platform})\n  sha256 ${await sha256(file)}\n  ${releaseNote}`);
