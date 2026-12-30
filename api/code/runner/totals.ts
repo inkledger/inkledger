@@ -1,6 +1,7 @@
 // What an answer adds up to (docs/work/reference-code.md): on a checkout a list goes through a pipe that
 // counts it, here there is none. So the answer says it: how many files and in which folders, whichever
 // page of them is shown. Pure.
+import type { Said } from "./found";
 
 /** From here on a list isn't counted by eye. */
 export const MANY = 20;
@@ -26,6 +27,16 @@ export function filesIn(changes: string, options: readonly string[]): string[] |
   const list = LISTS.find((l) => has(l.option));
   if (!list && (has("--shortstat") || has("--summary") || has("--dirstat") || has("--no-patch") || has("--word-diff"))) return null;
   return [...new Set([...changes.matchAll(list?.line ?? PATCH)].map((m) => nowAt(m[1])))];
+}
+
+/** Of these paths this many are named. */
+const PATHS = 5;
+/** The files a wildcard found, when they are more than one: what is counted is of all of them. */
+export function together(paths: ReadonlySet<string> | null | undefined, most: number): Said[] {
+  if (!paths || paths.size < 2) return [];
+  const rest = paths.size - PATHS;
+  const how = paths.size > most ? `more than ${most}` : String(paths.size);
+  return [(at) => `these commits are of ${how} files together, not of one: ${[...paths].slice(0, PATHS).map(at).join(", ")}${rest > 0 ? ", …" : ""}. For one alone give its path`];
 }
 
 /** "1,618 files: f5/ 1505, crm/ 88": how many, and in which folders from where they part. Null: too few to need it. */

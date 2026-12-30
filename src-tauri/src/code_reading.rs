@@ -77,7 +77,8 @@ pub struct Reading {
 /// puts the answer in a file, shows nothing of it and tells Claude to read all of the file: it cost twenty times
 /// the same question on a checkout, where a command that long shows how it begins. So does this, with what it
 /// adds up to and what it left out; all of it is the same call with `whole`. The client shows 46,000 whole and
-/// not 54,000, the head and foot included.
+/// not 54,000, the head and foot included: what it would show is never cut here (a count taken from the first
+/// 10,000 of an answer it would have shown was wrong).
 #[derive(Debug, Clone, Copy)]
 struct Room {
     most: usize,
@@ -98,7 +99,7 @@ impl Room {
         match tool {
             // Files asked for by name are there to be read: as much as a reading tool gives at once.
             "read" => Room { most: 45_000, begins: 40_000, line: 2_000 },
-            _ => Room { most: 20_000, begins: 10_000, line: 500 },
+            _ => Room { most: 45_000, begins: 20_000, line: 500 },
         }
     }
 
@@ -134,7 +135,7 @@ impl Room {
         let shown = [Some(&all[..cut]), Some("…"), foot].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         let lines = all[..cut].lines().count();
         let said = format!(
-            "ONLY THE BEGINNING: lines 1-{lines} of {} ({} of {chars} characters).{cuts} For the rest ask for less (a folder, a file, a period, fewer commits) or for a page (offset, or --skip); the same call with whole: true gives all of it.",
+            "ONLY THE BEGINNING: lines 1-{lines} of {} ({} of {chars} characters).{cuts} For the rest ask for less (a folder, a file, a period, fewer commits) or for a page (offset, or --skip); the same call with whole: true gives all of it, which your client may put in a local file to search.",
             all.lines().count(),
             all[..cut].chars().count()
         );
@@ -358,7 +359,7 @@ mod tests {
 
     #[test]
     fn of_a_long_answer_how_it_begins_what_it_adds_up_to_and_what_it_left_out() {
-        let lines: String = (0..2_000).map(|i| format!("è{i} {}\n", "x".repeat(20))).collect();
+        let lines: String = (0..3_000).map(|i| format!("è{i} {}\n", "x".repeat(20))).collect();
         let all = format!("[2000 files in all]\n\n{lines}\n\n[2000 files in all]\n[not gone through: 3 links]");
         let reply = json!({ "status": "done", "text": all, "part": 1, "parts": 1, "ticket": null, "stamp": "s", "sources": [], "skipped": [], "renamed": [], "error": false });
         let of = |tool: &str, whole: bool| match Reading::of(tool, whole).take(&reply, &mut Held::default()) {
@@ -366,20 +367,23 @@ mod tests {
             n => panic!("{n:?}"),
         };
         let said = of("grep", false);
-        assert!(said.starts_with("ONLY THE BEGINNING: lines 1-") && said.trim_end().ends_with("gives all of it."), "{said}");
+        assert!(said.starts_with("ONLY THE BEGINNING: lines 1-") && said.trim_end().ends_with("a local file to search."), "{said}");
         assert!(
             said.contains("\n[2000 files in all]\n\nè0 ") && said.contains("…\n\n[2000 files in all]\n[not gone through: 3 links]\n=====")
         );
-        assert!(said.chars().count() < 11_500 && !said.contains("è1999"));
+        assert!(said.chars().count() < 21_500 && !said.contains("è1999"));
         // To the end of a line, never inside one.
         assert!(said.split_once("\n\n…").unwrap().0.ends_with(&"x".repeat(20)));
         assert!(of("grep", true).contains("è1999") && !of("grep", true).contains("ONLY"));
         assert!(of("read", false).contains("è1500"), "a file asked for by name: as much as a reading tool gives");
+        // What the client shows whole is given whole.
+        let shown = json!({ "status": "done", "text": lines.chars().take(44_000).collect::<String>(), "part": 1, "parts": 1, "stamp": "s", "error": false });
+        assert!(matches!(Reading::of("git", false).take(&shown, &mut Held::default()), Next::Say(t, false) if !t.contains("ONLY")));
         // One line longer than there is room for.
-        let reply = json!({ "status": "done", "text": "à".repeat(30_000), "part": 1, "parts": 1, "stamp": "s", "error": false });
+        let reply = json!({ "status": "done", "text": "à".repeat(50_000), "part": 1, "parts": 1, "stamp": "s", "error": false });
         let Next::Say(said, _) = Reading::of("git", false).take(&reply, &mut Held::default()) else { panic!() };
         assert!(said.starts_with("LONG LINES CUT: Lines past 500 characters are cut where it is marked: 1 of them."), "{said}");
-        assert!(said.contains(&format!("{}… [29500 more characters]", "à".repeat(500))) && said.chars().count() < 1_200, "{said}");
+        assert!(said.contains(&format!("{}… [49500 more characters]", "à".repeat(500))) && said.chars().count() < 1_200, "{said}");
         // A minified file among what was found takes the room of a line, not of all the rest.
         let all = format!("a.min.js:1:{}\n{lines}", "y".repeat(900_000));
         let reply = json!({ "status": "done", "text": all, "part": 1, "parts": 1, "stamp": "s", "error": false });

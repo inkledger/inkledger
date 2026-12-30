@@ -117,7 +117,7 @@ one a search covers every repository.
 - Whether the runner is there is asked before a reading, never once its answer is here: what a person may
   read is checked again then, and a runner being replaced goes away right after its last answer.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins.
-  Past 20,000 characters (45,000 of files read by name) the model gets how the answer begins, its totals and
+  Past 45,000 characters, all that Claude Code shows, the model gets how the answer begins, its totals and
   what it left out, told that it is the beginning, with its longest lines (a minified file's) cut where it is
   marked; the same call with `whole: true` gives all of it. The
   client's own way with a long answer is a file it shows nothing of and tells the model to read whole: it cost
@@ -186,6 +186,8 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
 - **What is read goes to the user's own AI service** and stays in their local transcripts, as when
   working on a clone. The Desk's chat sends it to the model that person's chat uses.
 - A fork put at the old address shares the history and is not noticed.
+- What a branch written again dropped is unreadable from the next successful look at its host: until then
+  the last good copy is still the one read.
 - One runner node. Someone who is root on the server can read the copies and the secrets in use.
 - One person's account can read all their repositories; there is no per-branch or per-folder access.
 

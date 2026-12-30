@@ -447,6 +447,17 @@ describe("what a long answer adds up to", { timeout: 60_000 }, () => {
     expect(await of("shortlog -s --group=format:%ae")).toMatch(/^ {4}22\t\(email\)\n\n\[email addresses are never shown/);
   });
 
+  it("commits a wildcard finds are of several files: said, never taken for one's", async () => {
+    const together = "[these commits are of 2 files together, not of one: /inkledger/many/a.txt, /inkledger/many/";
+    expect(await of("log --oneline -- '[a.]*[xn][tv]'")).toContain(together);
+    expect(await of("rev-list --count HEAD -- '[a.]*[xn][tv]'")).toContain(together);
+    expect(await of("shortlog -sn -- '[a.]*[xn][tv]'")).toContain(together);
+    // Its own path, one file found, or the files shown: nothing to say.
+    for (const command of ["log --oneline -- a.txt", "log --oneline -- 'a.*'", "log --oneline --name-only -- '[a.]*[xn][tv]'"]) expect(await of(command)).not.toContain("together");
+    expect(await of("log --oneline -- 'a.*'")).toBe((await of("log --oneline -- a.txt")));
+    expect(await of("rev-list --count HEAD -- '*.ts'")).toMatch(/^\d+\n\n\[these commits are of 25 files together, not of one: (?:[^,]+, ){5}…\. For one alone give its path\]$/);
+  });
+
   it("a content left out counts as the line that stands for it: said", async () => {
     for (const command of [`show --numstat ${big}`, `show --shortstat ${big}`, `diff --stat ${at.start} ${big}`, "log --stat"]) expect(await of(command)).toContain("counts as one line in these numbers");
     expect(await of("show --stat HEAD")).not.toContain("counts as one line");

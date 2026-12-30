@@ -18,7 +18,7 @@ import type { Place } from "./library";
 import { CORES, searchCacheOn } from "./machine";
 import { missingIn, submoduleAt } from "./missing";
 import { rgLines } from "./ripgrep";
-import { byFolder, filesIn } from "./totals";
+import { byFolder, filesIn, together as ofPaths } from "./totals";
 
 // Each is looked for once from where a run of its characters begins, never again from inside it: a message
 // may be a hundred thousand spaces, and the whole runner waits.
@@ -137,7 +137,12 @@ const isThere = async (r: Run, word: string, listed: boolean): Promise<boolean> 
 
 // --- commits, as they come
 type Fields = Readonly<Record<string, string>>;
-type Walk = { command: "log" | "show"; options: readonly string[]; revs: readonly string[]; paths: readonly string[]; /** git's own placeholders wanted */ fields: readonly string[]; /** A text looked for, in each way it may be written in a file */ search: { option: string; bytes: Buffer }[]; /** No content is read: git may use its commit graph */ contentless: boolean };
+type Walk = { command: "log" | "show"; options: readonly string[]; revs: readonly string[]; paths: readonly string[]; /** git's own placeholders wanted */ fields: readonly string[]; /** A text looked for, in each way it may be written in a file */ search: { option: string; bytes: Buffer }[]; /** No content is read: git may use its commit graph */ contentless: boolean; /** The files a wildcard finds, in a list that doesn't show them */ touched?: Set<string> | null };
+
+/** Past this many files a wildcard is a folder's: how many they are says enough. */
+const TOUCHED_MAX = 1_000;
+/** A wildcard may find a file under several paths, now or in the past: their commits are counted together, which nothing in a list of commits tells. Null: the answer shows the files, or there is no wildcard. */
+const touchedBy = (a: GitAsk, paths: readonly string[]): Set<string> | null => (a.changes || a.follow || a.options.some((o) => o.startsWith("--diff-filter")) || !paths.some((p) => WILD.test(p)) ? null : new Set());
 
 /**
  * Commits one after the other: `each` says whether it wants more. A commit begins with a mark no file can
@@ -146,7 +151,7 @@ type Walk = { command: "log" | "show"; options: readonly string[]; revs: readonl
 async function commits(r: Run, w: Walk, search: Walk["search"][number] | null, each: (f: Fields, body: Buffer) => boolean): Promise<void> {
   const mark = Buffer.from(`\0${randomBytes(12).toString("hex")}\0`);
   const format = `--format=tformat:%x00${mark.toString("latin1", 1, mark.length - 1)}%x00${w.fields.map((f) => `%${f}%x00`).join("")}`;
-  const args = [...w.options, "--no-color", "--no-ext-diff", "--no-textconv", "--no-decorate", format, ...w.revs, ...specs(w.paths)];
+  const args = [...w.options, ...(w.touched ? ["--name-only", "--no-renames"] : []), "--no-color", "--no-ext-diff", "--no-textconv", "--no-decorate", format, ...w.revs, ...specs(w.paths)];
   const before = [...(w.contentless ? ["--no-replace-objects"] : []), ...(search ? ["-c", `core.deltaBaseCacheLimit=${searchCacheOn(CORES)}m`] : [])];
   const record = (bytes: Buffer): boolean => {
     const fields: Record<string, string> = {};
@@ -157,7 +162,9 @@ async function commits(r: Run, w: Walk, search: Walk["search"][number] | null, e
       fields[f] = decodeLines(bytes.subarray(at, end));
       at = end + 1;
     }
-    return each(fields, bytes.subarray(at));
+    if (!w.touched) return each(fields, bytes.subarray(at));
+    if (w.touched.size <= TOUCHED_MAX) for (const name of decodeLines(bytes.subarray(at)).split("\n")) if (name) w.touched.add(name);
+    return each(fields, Buffer.alloc(0));
   };
   const read = async (command: readonly string[]): Promise<void> => {
     let held: Buffer[] = [];
@@ -431,20 +438,20 @@ async function log(r: Run, a: GitAsk): Promise<Found> {
   const search = searchOf(a, paths);
   const need = a.skip + (a.limit ?? PAGE);
   const contentless = !a.changes && !a.search && !a.follow;
-  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: walked(r, a, revs), paths, fields: fieldsOf(a), search, contentless };
+  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: walked(r, a, revs), paths, fields: fieldsOf(a), search, contentless, touched: touchedBy(a, paths) };
   const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
-  return { kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, { revs, paths }, found.length === 0, found.map((c) => c.body))) };
+  return { totals: ofPaths(w.touched, TOUCHED_MAX), kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, { revs, paths }, found.length === 0, found.map((c) => c.body))) };
 }
 
 /** How many commits, as git rev-list --count. */
 async function revList(r: Run, a: GitAsk): Promise<Found> {
   const { revs, paths } = await toldApart(r, a);
-  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: ["H"], search: [], contentless: true };
+  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: ["H"], search: [], contentless: true, touched: touchedBy(a, paths) };
   const left = await byAddress(r, a, w);
   let n = 0;
   const most = a.limit ?? Number.POSITIVE_INFINITY;
   if (most > 0) await commits(r, w, null, (f) => (left?.(f) ? true : ++n < most));
-  return { kind: "count", commits: n, ...(await about(r, a, { revs, paths }, n === 0)) };
+  return { totals: ofPaths(w.touched, TOUCHED_MAX), kind: "count", commits: n, ...(await about(r, a, { revs, paths }, n === 0)) };
 }
 
 async function shortlog(r: Run, a: GitAsk): Promise<Found> {
@@ -464,10 +471,10 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
     spend(LINE_COST + subject.length);
     author.subjects.push(subject);
   };
-  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: [...new Set(["H", "an", "s", ...fieldsIn(a.group ?? [])])], search: [], contentless: true };
+  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: [...new Set(["H", "an", "s", ...fieldsIn(a.group ?? [])])], search: [], contentless: true, touched: touchedBy(a, paths) };
   const left = await byAddress(r, a, w);
   await commits(r, w, null, (f) => (left?.(f) || add(f), true));
-  return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary, grouped: a.group !== null }, ...(await about(r, a, { revs, paths }, by.size === 0)) };
+  return { totals: ofPaths(w.touched, TOUCHED_MAX), kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary, grouped: a.group !== null }, ...(await about(r, a, { revs, paths }, by.size === 0)) };
 }
 
 /** A file as it was at a commit. */

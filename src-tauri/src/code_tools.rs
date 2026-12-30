@@ -469,7 +469,7 @@ impl Code {
             m.remove("account");
         }
         // The app's alone: the server always gives all of an answer.
-        let whole = own.as_object_mut().and_then(|m| m.remove("whole")).and_then(|w| w.as_bool()) == Some(true);
+        let whole = own.as_object_mut().and_then(|m| m.remove("whole")).is_some_and(|w| w == true || w == "true");
         let said = match name {
             "code_sources" => self.tell_sources(link, &key, own.get("latest").and_then(Value::as_bool) == Some(true)).await,
             _ => self.read(link, &key, name.trim_start_matches("code_"), &own, whole).await,
