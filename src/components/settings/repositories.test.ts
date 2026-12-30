@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactElement } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router";
-import { REPO_STATES, type CodeSources, type CopiesStatus, type RepositoryView } from "@contracts/code";
+import { REPO_STATES, type CodeSources, type CopiesStatus, type RepoReaders, type RepositoryView } from "@contracts/code";
 import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
 import { COPY, https, NOW, repo } from "@/lib/testing/repoFixture";
 
@@ -96,20 +96,41 @@ describe("the list", () => {
 });
 
 describe("choosing who reads", () => {
-  const choices = { roles: [{ id: 1, name: "Admin", system: "admin" }, { id: 2, name: "Member", system: "member" }], teams: [{ id: 7, name: "Core" }] };
-  const choice = (roleIds: number[], teamIds: number[] = []) => said(createElement(ReadersChoice, { choices, picked: { roleIds, teamIds }, onPicked: noop }));
+  // 14 can sign in: 2 with the first role (one of them in Core too), 9 members, 1 in Core alone, 2 with nothing.
+  const choices: RepoReaders = {
+    roles: [{ id: 1, name: "Admin", system: "it-admin", newAccounts: false }, { id: 2, name: "Member", system: "member", newAccounts: false }],
+    teams: [{ id: 7, name: "Core", newAccounts: false }],
+    people: [{ roleIds: [1], teamIds: [], count: 1 }, { roleIds: [1], teamIds: [7], count: 1 }, { roleIds: [2], teamIds: [], count: 9 }, { roleIds: [], teamIds: [7], count: 1 }, { roleIds: [], teamIds: [], count: 2 }],
+  };
+  const choice = (roleIds: number[], teamIds: number[] = [], from: RepoReaders = choices) => said(createElement(ReadersChoice, { choices: from, picked: { roleIds, teamIds }, onPicked: noop }));
 
-  it("nobody chosen: no warning", () => {
-    expect(choice([])).not.toContain("Before you save");
+  it("nobody chosen: no warning, and how many people each role and team stands for", () => {
+    const text = choice([]);
+    expect(text).not.toContain("Before you save");
+    for (const words of [/IT admin\|* · 2 people/, /Member\|* · 9 people/, /Core\|* · 2 people/]) expect(text).toMatch(words);
   });
   it("a team: files are left out by name, and whoever writes there reaches the readers' agent", () => {
     const text = choice([], [7]);
     expect(text).toMatch(/left out by their name/);
     expect(text).toMatch(/Whoever can write in this repository/);
-    expect(text).not.toMatch(/Every role/);
+    expect(text).not.toMatch(/Every role|everyone who can sign in/);
   });
-  it("every role: said too", () => {
+  it("how many in all, with whoever is in two of them once", () => {
+    expect(choice([2])).toContain("Readers with this choice: 9 of the 14 who can sign in.");
+    expect(choice([2])).not.toContain("counts once");
+    expect(choice([1], [7])).toMatch(/Readers with this choice: 3 of the 14 who can sign in\..*Whoever is in more than one counts once\./);
+  });
+  it("every role: said, whoever gets one later too", () => {
     expect(choice([1, 2])).toMatch(/Every role/);
+  });
+  it("everyone who can sign in, without every role: said too", () => {
+    const small = { ...choices, people: [{ roleIds: [2], teamIds: [], count: 3 }] };
+    expect(choice([2], [], small)).toContain("That is everyone who can sign in today.");
+  });
+  it("what new single sign-on accounts get by themselves: named", () => {
+    const sso = { ...choices, roles: choices.roles.map(r => ({ ...r, newAccounts: r.id === 2 })) };
+    expect(choice([1, 2], [], sso)).toMatch(/New single sign-on accounts get Member by themselves/);
+    expect(choice([1], [], sso)).not.toMatch(/New single sign-on accounts/);
   });
 });
 
@@ -148,8 +169,11 @@ describe("what one's own agents read", () => {
     expect(text).toContain("Use inkledger's repositories");
     expect(text).toMatch(/main at 9f2c4e1b7a, .*DEMO/);
   });
-  it("a server that keeps none: nothing at all", () => {
+  it("a server that keeps none: nothing at all, with repositories open to them too", () => {
     expect(mine({ runner: "off", reason: "none", repositories: [] })).toBe("");
+    expect(mine({ runner: "off", reason: "runnerOff", message: "This server keeps no copies of the repositories." })).toBe("");
+    expect(mine({ runner: "off", reason: "off", on: false })).toBe("");
+    expect(mine({ runner: "off", reason: "signInAgain", repositories: [] })).toBe("");
   });
   it("none open to them: said, with no switch for nothing", () => {
     const text = mine({ reason: "none", repositories: [] });
@@ -166,6 +190,7 @@ describe("what one's own agents read", () => {
   });
   it("the runner doesn't answer: why, as the server says it", () => {
     expect(mine({ runner: "down", reason: "runnerDown", message: "The runner doesn't answer." })).toContain("The runner doesn't answer.");
+    expect(mine({ runner: "outdated", reason: "runnerOutdated", message: "The runner is older." })).toContain("The runner is older.");
   });
 });
 

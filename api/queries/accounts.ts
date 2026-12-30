@@ -228,16 +228,35 @@ export async function mayJoin(me: Account, teamIds: readonly number[], userId: n
 /** What a repository is opened to (docs/work/reference-code.md): roles of the whole server, teams. */
 export type CodeOpeners = { roleIds: readonly number[]; teamIds: readonly number[] };
 
-/** What opens repositories to a person: the roles they hold on the whole server (their account's own, never one meant for teams; those assigned without a team), and their teams. */
+/**
+ * What opens repositories to each of these people: the roles they hold on the whole server (their account's
+ * own, never one meant for teams; those assigned without a team), and their teams. Reading and the number
+ * of readers shown (api/code/access.ts) both ask here.
+ */
+export async function codeOpenersOfAll(people: readonly Pick<User, "id" | "role" | "roleId">[], db: Reader = getDb()): Promise<Map<number, CodeOpeners>> {
+  if (people.length === 0) return new Map();
+  const ids = people.map((p) => p.id);
+  const assigned = await db.select({ userId: roleAssignments.userId, id: roleAssignments.roleId }).from(roleAssignments).where(and(inArray(roleAssignments.userId, ids), isNull(roleAssignments.teamId)));
+  const server = await db.select({ id: roles.id, key: roles.key }).from(roles).where(eq(roles.scope, "server"));
+  const places = await db.select({ userId: teamMembers.userId, id: teamMembers.teamId }).from(teamMembers).where(inArray(teamMembers.userId, ids));
+  const byPerson = (rows: readonly { userId: number; id: number }[]) => {
+    const out = new Map<number, number[]>();
+    for (const r of rows) out.set(r.userId, [...(out.get(r.userId) ?? []), r.id]);
+    return out;
+  };
+  const [given, teamsBy] = [byPerson(assigned), byPerson(places)];
+  return new Map(
+    people.map((p) => {
+      // users.role "admin" is the owner role (older rows, the first admin); role_id names it too.
+      const own = server.filter((r) => r.id === p.roleId || (p.role === "admin" && r.key === "owner")).map((r) => r.id);
+      return [p.id, { roleIds: [...new Set([...(given.get(p.id) ?? []), ...own])], teamIds: teamsBy.get(p.id) ?? [] }];
+    }),
+  );
+}
+
+/** The same, of one person. */
 export async function codeOpenersOf(user: Pick<User, "id" | "role" | "roleId">, db: Reader = getDb()): Promise<CodeOpeners> {
-  const assigned = await db.select({ id: roleAssignments.roleId }).from(roleAssignments).where(and(eq(roleAssignments.userId, user.id), isNull(roleAssignments.teamId)));
-  // users.role "admin" is the owner role (older rows, the first admin); role_id names it too.
-  const own = await db
-    .select({ id: roles.id })
-    .from(roles)
-    .where(and(eq(roles.scope, "server"), or(user.role === "admin" ? eq(roles.key, "owner") : undefined, eq(roles.id, user.roleId ?? 0))));
-  const places = await db.select({ id: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.userId, user.id));
-  return { roleIds: [...new Set([...assigned, ...own].map((r) => r.id))], teamIds: places.map((p) => p.id) };
+  return (await codeOpenersOfAll([user], db)).get(user.id) ?? { roleIds: [], teamIds: [] };
 }
 
 /** The repositories any of these opens, whatever state each is in. */

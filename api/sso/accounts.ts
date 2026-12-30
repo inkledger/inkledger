@@ -2,8 +2,8 @@
 // address), one SCIM provisioned for it, or a new one made just in time. Access comes from
 // the provider's group map, else its default; never an owner unless a group explicitly maps
 // to the owner role. Accounts made by single sign-on get it again at every sign-in.
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { identityProviders, teamMembers, teams, userIdentities, users, type IdentityProvider, type User } from "@db/schema";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { identityProviders, scimTokens, teamMembers, teams, userIdentities, users, type IdentityProvider, type User } from "@db/schema";
 import { OWNER_ONLY_PERMISSIONS, USERNAME_RE, type Permission } from "@contracts/accounts";
 import type { GroupMapEntry, SsoAccess, SsoFailure } from "@contracts/sso";
 import { getDb, uniqueViolation } from "../queries/connection";
@@ -133,6 +133,19 @@ async function liveRole(access: Resolved, db?: Reader): Promise<Resolved> {
 export async function accessFor(provider: IdentityProvider, groups: readonly string[], db?: Reader): Promise<Resolved> {
   const owner = await roleByKey("owner", db);
   return liveRole(resolveAccess(groupMapOf(provider), defaultAccessOf(provider), groups, owner?.id ?? null), db);
+}
+
+/**
+ * What a new account gets with nobody deciding it here: the default access of each provider that is on and
+ * makes accounts, at a first sign-in or through SCIM. What a group is mapped to is not in it: that is said
+ * of those people, one group at a time.
+ */
+export async function newAccountsGet(db: Reader = getDb()): Promise<{ roleIds: number[]; teamIds: number[] }> {
+  const on = await db.select().from(identityProviders).where(isNull(identityProviders.disabledAt)).orderBy(identityProviders.id);
+  const scim = new Set((await db.select({ id: scimTokens.providerId }).from(scimTokens).where(isNull(scimTokens.revokedAt))).map((r) => r.id));
+  const gets: Resolved[] = [];
+  for (const p of on) if (p.jitEnabled === 1 || scim.has(p.id)) gets.push(await accessFor(p, [], db));
+  return { roleIds: [...new Set(gets.flatMap((a) => a.roleId ?? []))], teamIds: [...new Set(gets.flatMap((a) => a.teamIds))] };
 }
 
 /** The provider was turned off, or is gone, since the sign-in or the request began. */

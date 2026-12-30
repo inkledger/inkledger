@@ -8,8 +8,9 @@ branch, with its history. A person who may read it asks their own coding agent a
 nothing to clone. The Desk's chat reads the same copies. inkledger no longer runs any analysis of its
 own: a person's agent reads the issue and the code, and saves a plan in their name.
 
-It is a module. Without a runner it is off: no tools, no background work, and the rest of inkledger is
-unchanged. The rest of the server imports it from `api/code/index.ts` only.
+It is a module. Without a runner it is off: no tools, no background work, nothing in Agent access whatever
+was opened to a person, and the rest of inkledger is unchanged. Settings › Repositories is an
+administrator's, and says so. The rest of the server imports it from `api/code/index.ts` only.
 
 | Part | Where |
 |---|---|
@@ -22,6 +23,11 @@ unchanged. The rest of the server imports it from `api/code/index.ts` only.
 ## Who may read
 - An administrator opens each repository to roles held on the whole server and to teams. Nobody else
   reads it, the owner neither. It is asked again at every reading.
+- Choosing them says how many people each role and team is, and how many in all, each once. It counts who
+  can sign in, by the rule reading uses: not an invitation nobody took up, nor a local account while single
+  sign-on is enforced. No role is "No role", not Member. The page gets numbers, never who they are.
+- Opening to everyone, or to a role or team that new single sign-on accounts get by default, is asked
+  first. Taking readers away is not. A role that a group is mapped to is not in the warning.
 - A person can turn it off for themselves (Settings › Agent access): for someone who has the code.
 - An account that signs in through single sign-on and is not managed by SCIM reads only within 7 days
   of its last company sign-in (warned 2 days before). A SCIM account reads while its provider is on and

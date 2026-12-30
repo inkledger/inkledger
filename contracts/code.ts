@@ -62,8 +62,14 @@ export type RepositoryView = AiRepositoryView & {
   denyDefaults: string[];
 };
 
-/** The roles of the whole server and the teams a repository may be opened to. */
-export type RepoReaders = { roles: { id: number; name: string; system: string | null }[]; teams: { id: number; name: string }[] };
+/** The roles of the whole server and the teams a repository may be opened to, and how many people they stand for. */
+export type RepoReaders = {
+  /** `newAccounts`: a new single sign-on account gets it by itself */
+  roles: { id: number; name: string; system: string | null; newAccounts: boolean }[];
+  teams: { id: number; name: string; newAccounts: boolean }[];
+  /** Every account that can sign in, once: how many hold exactly these. Never who they are */
+  people: { roleIds: number[]; teamIds: number[]; count: number }[];
+};
 
 /** How the copies stand on the server as a whole. */
 export type CopiesStatus = { runner: CopiesRunner; usedBytes: number | null; maxBytes: number | null; full: boolean; /** Readings under way and in line now; null: not known */ readings: { running: number; waiting: number } | null; /** Repositories whose branch now has another history, and the commit it leads to: is it still the same project? */ otherHistory: { id: number; commit: string }[] };

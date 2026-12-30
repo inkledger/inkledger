@@ -4,10 +4,12 @@
 // taken away counts at once. A person may also turn it off for themselves (a developer working on
 // their own checkout): their agents are then told to read the files where they run.
 import { and, asc, eq, gte, inArray, isNull, max } from "drizzle-orm";
-import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, type AiRepository, type User } from "@db/schema";
+import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, users, type AiRepository, type User } from "@db/schema";
 import type { AccessSeen, CopiesStatus, RepoReaders } from "@contracts/code";
-import { codeOpenersOf, reposOpenedBy, userById } from "../queries/accounts";
+import { breakGlassOwner, codeOpenersOf, codeOpenersOfAll, reposOpenedBy, userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
+import { newAccountsGet } from "../sso/accounts";
+import { ssoEnforced } from "../sso/store";
 import { rulesOf, settledDeny } from "./deny";
 import type { Opened, OpenSource } from "./reading";
 import { ChangedMeanwhile, inOrder, lockedRepo, sameIds, sameSource } from "./repos/row";
@@ -137,14 +139,40 @@ export async function accessByRepo(): Promise<Map<number, RepoAccess>> {
   return out;
 }
 
-/** The roles and teams there are to open a repository to. */
+/**
+ * The accounts that can sign in, and so read: on, with a way in (one invited and not in yet has none), and
+ * while single sign-on is enforced only a company's own, but for the break-glass owners (as their sessions
+ * and agent keys, api/agent/keys.ts). A company sign-in grown old is renewed by signing in: it counts.
+ */
+async function whoCanSignIn(): Promise<User[]> {
+  const [on, enforced] = await Promise.all([getDb().select().from(users).where(isNull(users.disabledAt)), ssoEnforced()]);
+  return on.filter((u) => u.authSource !== "local" || (u.passwordHash !== null && (!enforced || breakGlassOwner(u))));
+}
+
+/**
+ * The roles and teams there are to open a repository to, whether a new company account gets them by
+ * itself, and how many people each stands for: counted here by what they hold together, so the window
+ * adds up any choice with each person once, and no name or id of a person leaves the server.
+ */
 export async function readersToChoose(): Promise<RepoReaders> {
   const db = getDb();
-  const [roleRows, teamRows] = await Promise.all([
+  const [roleRows, teamRows, accounts, given] = await Promise.all([
     db.select({ id: roles.id, name: roles.name, key: roles.key, system: roles.system }).from(roles).where(eq(roles.scope, "server")).orderBy(asc(roles.id)),
     db.select({ id: teams.id, name: teams.name }).from(teams).orderBy(asc(teams.name)),
+    whoCanSignIn(),
+    newAccountsGet(),
   ]);
-  return { roles: roleRows.map((r) => ({ id: r.id, name: r.name, system: r.system === 1 ? r.key : null })), teams: teamRows };
+  const alike = new Map<string, RepoReaders["people"][number]>();
+  for (const o of (await codeOpenersOfAll(accounts)).values()) {
+    const holds = { roleIds: inOrder(o.roleIds), teamIds: inOrder(o.teamIds) };
+    const key = JSON.stringify([holds.roleIds, holds.teamIds]);
+    alike.set(key, { ...holds, count: (alike.get(key)?.count ?? 0) + 1 });
+  }
+  return {
+    roles: roleRows.map((r) => ({ id: r.id, name: r.name, system: r.system === 1 ? r.key : null, newAccounts: given.roleIds.includes(r.id) })),
+    teams: teamRows.map((x) => ({ ...x, newAccounts: given.teamIds.includes(x.id) })),
+    people: [...alike.values()],
+  };
 }
 
 /** How the copies stand on the server: the runner, the space they take, and the branches whose history is another now. */
