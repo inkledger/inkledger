@@ -175,6 +175,8 @@ services:
     env_file:
       - path: "${INKLEDGER_AI_RUNNER_ENV_FILE:-../.env.ai-runner}"
         required: false
+    # A git stopped midway leaves processes behind: the first process of the container collects them, and node doesn't.
+    init: true
     # Git over large repositories: bounded, behind the app and the database when the processor is
     # short, and given time to finish the readings under way (60 s) before it is replaced.
     mem_limit: 3g

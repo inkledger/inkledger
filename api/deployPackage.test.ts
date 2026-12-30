@@ -80,6 +80,8 @@ describe("deploy package", () => {
     // Under Docker's 1024, which the web and the database keep.
     expect(block).toContain("cpu_shares: 512");
     expect(block).toContain("stop_grace_period: 75s");
+    // Node as the first process never collects what a stopped git leaves behind.
+    expect(block).toContain("init: true");
     for (const name of ["AI_REPOS_MAX_GB", "AI_REPO_MAX_GB", "AI_REPOS_RESERVE_GB"]) expect(block).toMatch(new RegExp(`^      ${name}:$`, "m"));
   });
 
