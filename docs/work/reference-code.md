@@ -183,4 +183,4 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
 Migrations 0092 to 0094 only add. Take the app and the runner back together. Plans, issues and time go
 on. HTTPS repositories stop (nothing is sent for them), "covered" is not shown, and analyses that were
 waiting were cancelled. A repository whose address was changed meanwhile has to be opened again after
-updating once more.
+updating once more. While back on 0.3.6, don't rotate the credentials key (`docs/it/runbook-rotation.md`).

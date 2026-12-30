@@ -102,7 +102,7 @@ export type CodeSources = {
   on: boolean;
   runner: CopiesRunner;
   /** Why nothing can be read now, and the same said to the reader; null: it can */
-  reason: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "runnerOff" | "runnerDown" | "runnerOutdated"> | null;
+  reason: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "provisioningOff" | "runnerOff" | "runnerDown" | "runnerOutdated"> | null;
   message: string | null;
   /** Until when their last company sign-in lets them read (ISO); null: nothing to renew. `soon`: worth saying now */
   signIn: { until: string; soon: boolean } | null;
@@ -188,6 +188,7 @@ export const CODE_REFUSALS = [
   "none", // no repository is open to the reader
   "off", // they turned it off
   "signInAgain", // their company sign-in is too old (SSO)
+  "provisioningOff", // SCIM keeps their account, and their provider is off or has no token in use: signing in again doesn't help
   "preparing", // no copy ready yet, or one with today's rules
   "commitGone", // the version of this conversation is no longer kept
   "moved", // the folder's name is now another repository's

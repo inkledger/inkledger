@@ -93,14 +93,16 @@ With `deploy/cluster.yml` ([self-hosting: Behind nginx](../self-hosting.md#behin
 
 ### Blue/green (compatible migrations)
 
+The AI runner, when there is one, goes first, in both kinds of update: one that does not start stops the update there, with the app not touched and the runner back on its previous image.
+
 1. Dump of the database (`INKLEDGER_BACKUP_DIR`).
 2. The old worker stops, the new one starts (it applies the migrations) and must be healthy: never two workers at once. Background jobs pause meanwhile (up to about 3 minutes when the new worker is slow to become healthy), and an AI runner's callback in flight is cut: the server tries that run again.
 3. The free colour starts with the new image; every replica must be healthy.
 4. Its assets are copied to nginx's volume beside the build in use (older builds go).
 5. nginx's upstream is rewritten to the new colour, checked (`nginx -t`) and reloaded; a configuration nginx refuses is put back.
-6. The old colour stops. Then the AI runner, as in the single stack.
+6. The old colour stops.
 
-**Rollback** (a step not healthy, or `--rehearse-rollback`): `:prev` goes back on the worker; when nginx was already switched, the old colour starts again and nginx goes back to it once it is healthy; the new colour stops. If the old colour does not come back healthy, nothing more is changed: the new colour stays up and routed, with the new worker, and the script exits with an error saying so. The routed colour is never stopped. The database is never restored: the previous version runs on the schema ahead of it, which holds only migrations it can live with.
+**Rollback** (a step that fails or is not healthy, or `--rehearse-rollback`): when the dump fails, the app is not touched and the runner goes back to its previous image. Later than that, the previous image goes back on the worker, and the runner goes back with it (or is removed, when this update turned it on); when nginx was already switched, the old colour starts again and nginx goes back to it once it is healthy; the new colour stops. If the old colour does not come back healthy, nothing more is changed: the new colour stays up and routed, with the new worker, and the script exits with an error saying so. The routed colour is never stopped. The database is never restored: the previous version runs on the schema ahead of it, which holds only migrations it can live with.
 
 ### Full stop (breaking migrations)
 

@@ -19,6 +19,10 @@ type State = {
   /** Image ids whose containers never become healthy */
   broken: string[];
   breaking: boolean;
+  /** Commands that fail, by a part of them: from which time on, once or always, and whether what they do is done all the same */
+  failing: { command: string; from?: number; once?: boolean; done?: boolean }[];
+  /** The colour nginx serves */
+  colour: string;
   log: string[];
 };
 
@@ -27,7 +31,16 @@ const fs = require("node:fs");
 const file = process.env.STAND_IN_STATE;
 const s = JSON.parse(fs.readFileSync(file, "utf8"));
 const a = process.argv.slice(2);
-const done = (out = "", code = 0) => { fs.writeFileSync(file, JSON.stringify(s)); process.stdout.write(out); process.exit(code); };
+let late = false;
+const done = (out = "", code = 0) => { fs.writeFileSync(file, JSON.stringify(s)); process.stdout.write(out); process.exit(late ? 1 : code); };
+for (const f of s.failing) {
+  if (!a.join(" ").includes(f.command)) continue;
+  f.seen = (f.seen ?? 0) + 1;
+  const from = f.from ?? 1;
+  if (f.seen < from || (f.once && f.seen > from)) continue;
+  if (!f.done) done("", 1);
+  late = true;
+}
 const imageOf = (ref) => s.images[ref] ?? Object.values(s.images).find((i) => i.id === ref);
 if (a[0] === "image" && a[1] === "inspect") {
   const i = imageOf(a[4]);
@@ -58,7 +71,8 @@ if (a[0] === "compose") {
   }
   if (verb === "stop") { for (const n of services) if (s.containers[n]) s.containers[n].running = false; done(); }
   if (verb === "rm") { for (const n of services) delete s.containers[n]; s.log.push("rm " + services.join(" ")); done(); }
-  if (verb === "exec") done(rest.includes("cat") ? "# colour: blue\\n" : "");
+  if (verb === "exec" && a.at(-1).includes("web.conf.next")) s.colour = /# colour: (\\w+)/.exec(fs.readFileSync(0, "utf8"))[1];
+  if (verb === "exec") done(rest.includes("cat") ? "# colour: " + s.colour + "\\n" : "");
   done();
 }
 if (a[0] === "exec") done(a.includes("pg_dump") ? "dump" : a.includes("-Atc") ? "100" : "");
@@ -92,11 +106,13 @@ function installation(o: { runnerRuns: boolean; installed?: boolean }): State {
     },
     broken: [],
     breaking: false,
+    failing: [],
+    colour: "blue",
     log: [],
   };
 }
 
-function update(state: State, o: { envBefore?: string } = {}) {
+function update(state: State, o: { envBefore?: string; args?: string[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ikl-cluster-"));
   dirs.push(dir);
   const bin = join(dir, "bin");
@@ -109,7 +125,7 @@ function update(state: State, o: { envBefore?: string } = {}) {
   writeFileSync(env, "AI_RUNNER_URL=http://ai-runner:47830\n");
   if (o.envBefore !== undefined) writeFileSync(join(dir, "env.before"), o.envBefore);
   writeFileSync(join(dir, "env.ai-runner"), "AI_RUNNER_TOKEN=t\n");
-  const r = spawnSync(process.execPath, [join(ROOT, "scripts/docker-update.mjs"), "--cluster"], {
+  const r = spawnSync(process.execPath, [join(ROOT, "scripts/docker-update.mjs"), "--cluster", ...(o.args ?? [])], {
     cwd: ROOT,
     encoding: "utf8",
     env: {
@@ -206,6 +222,66 @@ describe("docker-update --cluster with the AI runner", () => {
     expect(r.outcome).toBe("rolled-back");
     expect(r.after.images["inkledger:latest"]?.id).toBe("app-old");
     expect(running(r.after, "inkledger-worker")).toBe("app-old");
+  });
+
+  describe.each([
+    ["the dump", "pg_dump"],
+    ["stopping the worker", "stop inkledger-worker"],
+    ["copying the assets", "run --rm --user 0"],
+    ["sending the web to the new colour", "web.conf.next"],
+  ])("%s fails once the runner is the new one", (_, command) => {
+    it.each([true, false])("app and runner are both as before (a runner ran before: %s)", (runnerRuns) => {
+      const state = installation({ runnerRuns });
+      state.failing = [{ command }];
+      const r = update(state, runnerRuns ? {} : { envBefore: "BEFORE=1\n" });
+      expect(r.code, r.out).toBe(1);
+      expect(r.outcome, r.out).toBe("rolled-back");
+      expect(r.after.images["inkledger:latest"]?.id).toBe("app-old");
+      expect(running(r.after, "inkledger-worker")).toBe("app-old");
+      expect(running(r.after, "inkledger-web-blue")).toBe("app-old");
+      expect(running(r.after, "inkledger-web-green")).toBeNull();
+      expect(r.after.colour).toBe("blue");
+      expect(running(r.after, "ai-runner")).toBe(runnerRuns ? "runner-old" : null);
+      if (runnerRuns) expect(r.after.images["inkledger-ai-runner:latest"]?.id).toBe("runner-old");
+      else expect(r.env).toBe("BEFORE=1\n");
+      if (command === "pg_dump") expect(r.after.log.filter((l) => l.startsWith("up inkledger"))).toEqual([]);
+    });
+  });
+
+  it("nginx took the new colour though the command failed: the old one serves again before the new one stops", () => {
+    const state = installation({ runnerRuns: true });
+    state.failing = [{ command: "web.conf.next", once: true, done: true }];
+    const r = update(state);
+    expect(r.outcome, r.out).toBe("rolled-back");
+    expect(r.after.colour).toBe("blue");
+    expect(running(r.after, "inkledger-web-blue")).toBe("app-old");
+    expect(running(r.after, "inkledger-worker")).toBe("app-old");
+    expect(running(r.after, "ai-runner")).toBe("runner-old");
+  });
+
+  it("a way back nginx does not take leaves everything on the new version, the colour it serves up", () => {
+    const state = installation({ runnerRuns: true });
+    state.failing = [{ command: "web.conf.next", from: 2 }];
+    const r = update(state, { args: ["--rehearse-rollback"] });
+    expect(r.code, r.out).toBe(1);
+    expect(r.outcome).toBe("broken");
+    expect(r.after.colour).toBe("green");
+    expect(running(r.after, "inkledger-web-green")).toBe("app-new");
+    expect(running(r.after, "inkledger-worker")).toBe("app-new");
+    expect(running(r.after, "ai-runner")).toBe("runner-new");
+    expect(r.after.images["inkledger:latest"]?.id).toBe("app-new");
+    expect(r.after.images["inkledger-ai-runner:latest"]?.id).toBe("runner-new");
+  });
+
+  it("the old colour that does not stop, once the new one serves, does not undo the update", () => {
+    const state = installation({ runnerRuns: true });
+    state.failing = [{ command: "stop inkledger-web-blue" }];
+    const r = update(state);
+    expect(r.code, r.out).toBe(0);
+    expect(r.outcome).toBe("done");
+    expect(r.after.colour).toBe("green");
+    expect(running(r.after, "inkledger-worker")).toBe("app-new");
+    expect(running(r.after, "ai-runner")).toBe("runner-new");
   });
 
   it("a first installation whose runner does not start installs nothing", () => {

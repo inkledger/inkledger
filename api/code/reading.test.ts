@@ -21,7 +21,7 @@ function world(repos: Repo[], o: { partChars?: number } = {}) {
   const state = {
     repos,
     open: new Map<string, Set<number>>(),
-    refusal: null as Extract<CodeRefusal, "none" | "off" | "signInAgain" | "runnerOff" | "runnerDown" | "runnerOutdated"> | null,
+    refusal: null as Extract<CodeRefusal, "none" | "off" | "signInAgain" | "provisioningOff" | "runnerOff" | "runnerDown" | "runnerOutdated"> | null,
     clock: 1_000_000,
     noted: [] as string[],
     noteFails: false,

@@ -88,16 +88,19 @@ export async function main(cfg) {
   const compose = (...argv) => ["compose", "-p", project, ...composeFiles, "--profile", "blue", "--profile", "green", "--profile", "canary", "--profile", "ai", ...argv];
   const up = (...services) => run("docker", compose("up", "-d", "--no-deps", "--no-build", "--force-recreate", ...services));
   const stop = (...services) => run("docker", compose("stop", ...services));
-  /** Started, or said why not: a service compose can't start is an unhealthy one (rolled back, never left half-done). */
-  const started = (service) => {
+  /** Whether a step went well; one that didn't is said, and the run decides what follows. */
+  const went = (failed, step) => {
     try {
-      up(service);
+      step();
       return true;
     } catch (e) {
-      console.error(`✗ ${service} did not start: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`✗ ${failed}: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
   };
+  /** A service compose can't start is an unhealthy one (rolled back, never left half-done). */
+  const started = (service) => went(`${service} did not start`, () => up(service));
+  const stopped = (service) => went(`${service} did not stop`, () => stop(service));
   const containersOf = (service) => out("docker", compose("ps", "-q", service)).split("\n").filter(Boolean);
   const imageId = (ref) => out("docker", ["image", "inspect", "-f", "{{.Id}}", ref]);
   const labelOf = (ref, label) => out("docker", ["image", "inspect", "-f", `{{index .Config.Labels "${label}"}}`, ref]).replace(/^<no value>$/, "");
@@ -483,11 +486,12 @@ export async function main(cfg) {
 
   // The runner first: it starts on its own, and nothing of the app or the database has moved yet.
   touched = true;
-  if (!(await startRunner())) {
+  const notUpdated = async (why) => {
     if (previous) run("docker", ["tag", previous, `${IMAGE}:latest`]);
     await runnerBack(previousRunner);
-    fail("✗ Not updated: the AI runner did not start; the app was not touched.", previous ? "rolled-back" : "unchanged");
-  }
+    fail(`✗ Not updated: ${why}; the app was not touched.`, previous ? "rolled-back" : "unchanged");
+  };
+  if (!(await startRunner())) return notUpdated("the AI runner did not start");
 
   if (verdict.verdict === "breaking") {
     // Everything stops before the dump: a write made after it (an outbox entry sent to a tracker)
@@ -563,7 +567,7 @@ export async function main(cfg) {
 
   // Compatible: blue/green. The previous version keeps serving on a schema now ahead of it, which
   // it lives with (only compatible migrations: S2's registry and guard).
-  dump();
+  if (!went("No dump", dump)) return notUpdated("the database could not be dumped");
   const free = active ? otherColour(active) : "blue";
   const backToPrevious = async (why, routed) => {
     console.error(`↩ ${why}: back to the version before (the database stays as it is)`);
@@ -573,17 +577,18 @@ export async function main(cfg) {
     if (routed && active) {
       // nginx serves the new colour: the old one must be healthy again before it is switched back,
       // and the only routed colour is never stopped.
-      up(webService(active));
-      if ((await healthy(webService(active))) === null) {
-        stop(webService(active));
+      const serves = started(webService(active)) && (await healthy(webService(active))) !== null;
+      const back = serves && (went(`nginx does not go back to ${active}`, () => routeTo(active)) || routedColour() === active);
+      if (!back) {
+        stopped(webService(active));
         if (fresh) run("docker", ["tag", fresh, `${IMAGE}:latest`]);
-        fail(`✗ ${active} on the version before is not healthy: ${free} stays up and routed on the new image, the worker too. See the logs of ${webService(active)}.`);
+        fail(`✗ ${active} on the version before ${serves ? "could not be routed" : "is not healthy"}: ${free} stays up and routed on the new image, the worker too. See the logs of ${serves ? NGINX : webService(active)}.`);
       }
-      routeTo(active);
     }
     // The new colour no longer routed (or never was), then the worker back on :prev.
-    stop(webService(free));
-    stop(WORKER);
+    // One that does not stop is said and the rollback goes on: the worker is made again below.
+    stopped(webService(free));
+    stopped(WORKER);
     if (previousRunner) await runnerBack(previousRunner);
     const back = started(WORKER) ? await healthy(WORKER) : null;
     if (back === null) fail("✗ The previous worker is not healthy either: see its logs.");
@@ -591,13 +596,27 @@ export async function main(cfg) {
   };
   // The old worker stops before the new one starts: never two schedulers at once (background jobs
   // pause until it is healthy, a run's callback in flight is cut).
-  stop(WORKER);
-  if (!started(WORKER) || (await healthy(WORKER)) === null) return backToPrevious("The new worker is not healthy", false);
-  if (!started(webService(free)) || (await healthy(webService(free))) === null) return backToPrevious(`${free} is not healthy`, false);
-  copyAssets(active ? previous || null : null, `${IMAGE}:latest`);
-  routeTo(free);
-  if (active) stop(webService(active));
-  if (opts.rehearse) return backToPrevious("Rehearsing the rollback (the new image was healthy)", true);
+  // Whatever fails from here on, app and runner go back together: the runner is the new one already.
+  let failure = "";
+  let routed = false;
+  try {
+    stop(WORKER);
+    if (!started(WORKER) || (await healthy(WORKER)) === null) failure = "The new worker is not healthy";
+    else if (!started(webService(free)) || (await healthy(webService(free))) === null) failure = `${free} is not healthy`;
+    else {
+      copyAssets(active ? previous || null : null, `${IMAGE}:latest`);
+      routeTo(free);
+      routed = true;
+      // The new version serves: an old colour that stays up gets no request, and the next update makes it again.
+      if (active) stopped(webService(active));
+      if (opts.rehearse) failure = "Rehearsing the rollback (the new image was healthy)";
+    }
+  } catch (e) {
+    failure = e instanceof Error ? e.message : String(e);
+    // nginx may have taken the new colour though the command failed.
+    routed = routedColour() === free;
+  }
+  if (failure) return backToPrevious(failure, routed);
   prune();
   console.log(`✓ ${IMAGE} up on ${free}${active ? ` (${active} stopped)` : ""}`);
 }
