@@ -47,6 +47,7 @@ import { searchConnection } from "../issues/search";
 import { patchKept } from "../issues/oversight";
 import { toRemoteIssue } from "../providers/jira/adapter";
 import { callMeta } from "../lib/callMeta";
+import { currentRunner } from "../code";
 import { analyzeCommand, analyzePrompt } from "@contracts/analyze";
 import { getSettings } from "./settings";
 
@@ -908,7 +909,8 @@ export const issuesRouter = createRouter({
   /**
    * "Analyse": a command that starts the user's coding agent on the issue, asking for an
    * analysis only (contracts/analyze.ts). Copied, never run. It names no folder: the agent
-   * reads the repositories through inkledger's tools, or the files where it is started.
+   * reads the repositories through inkledger's tools, or the files where it is started; with
+   * no runner there are none, and `repositories` tells the page not to name them either.
    */
   analyzeCommand: protectedProcedure
     .input(z.object({ ...onConnection, key: issueKeyInput, minutes: z.number().int().min(5).max(1440).optional() }))
@@ -916,7 +918,8 @@ export const issuesRouter = createRouter({
       const conn = await issueConnection(ctx.user.id, input.key, input.connectionId);
       const copy = await agentCopy(ctx.user, input.key, { connectionId: conn.id, minutes: input.minutes ?? 60, origin: new URL(ctx.req.url).origin, depth: 2 });
       const { agentCommand } = await getSettings(ctx.user.id);
-      return { command: analyzeCommand(agentCommand, analyzePrompt(input.key, copy.markdown)), expiresAt: copy.expiresAt };
+      const repositories = currentRunner() !== null;
+      return { command: analyzeCommand(agentCommand, analyzePrompt(input.key, copy.markdown, { repositories })), expiresAt: copy.expiresAt, repositories };
     }),
 
   /** Links to other services on the issue (read only); only http(s) URLs. */

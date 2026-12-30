@@ -21,8 +21,9 @@ export function isAgentCommand(command: string): boolean {
  * inkledger's tools it reads the issue again and the repositories from the server, without them it works
  * on the files where it is. The issue goes in all the same, fenced as data (it comes from the tracker,
  * anyone may have written it), the task around it. Only its key is said outside the fence.
+ * A server with no runner has no repositories to read: they aren't named, and the agent works where it is.
  */
-export function analyzePrompt(key: string, issue: string): string {
+export function analyzePrompt(key: string, issue: string, server: { repositories: boolean }): string {
   return [
     `Analyse the issue ${key} against the code: find the cause or the place to change, and propose a plan. Do not modify any file: analysis only.`,
     "",
@@ -32,11 +33,11 @@ export function analyzePrompt(key: string, issue: string): string {
     "",
     "If you have the inkledger tools:",
     `- read ${key} again with get_issue: it may have changed since it was copied;`,
-    "- call code_sources to see which repositories you can read and how, and read the code there;",
+    ...(server.repositories ? ["- call code_sources to see which repositories you can read and how, and read the code there;"] : []),
     "- if you can, save the plan on the issue with save_plan.",
-    "Without them, work on the local files where you are and answer here.",
+    server.repositories ? "Without them, work on the local files where you are and answer here." : "Work on the local files where you are; without the tools, answer here.",
     "",
-    "Say the cause or the place to change, the files and functions involved in each repository, with the commit you read, and the risks. Name paths and commits rather than pasting long extracts. Do not modify any file.",
+    `Say the cause or the place to change, the files and functions involved${server.repositories ? " in each repository" : ""}, with the commit you read, and the risks. Name paths and commits rather than pasting long extracts. Do not modify any file.`,
   ].join("\n");
 }
 

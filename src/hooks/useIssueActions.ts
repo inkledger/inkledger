@@ -76,8 +76,8 @@ export function useIssueActions() {
     const made = api.analyzeCommand.mutate({ key, connectionId });
     const copied = await copyLater(made.then(r => r.command));
     try {
-      await made;
-      if (copied) toast.success(t("pages.issueDetail.analyzeCopied"), { description: t("pages.issueDetail.analyzeHint") });
+      const { repositories } = await made;
+      if (copied) toast.success(t("pages.issueDetail.analyzeCopied"), { description: t(repositories ? "pages.issueDetail.analyzeHint" : "pages.issueDetail.analyzeHintLocal") });
       else toast.error(t("ui.issueActions.copyFailed"));
     } catch (e) {
       toastError(e);

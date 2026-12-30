@@ -484,6 +484,7 @@ export const pagesRest = {
     analyze: "Analyse with your agent",
     analyzeCopied: "Command copied: paste it in a terminal",
     analyzeHint: "It starts your coding agent with this issue, asking for an analysis only. With the inkledger tools it reads the repositories open to you; without them, the files in the folder where you start it. Its attachment links stay open for an hour and end up in your shell's history.",
+    analyzeHintLocal: "It starts your coding agent with this issue, asking for an analysis only of the files in the folder where you start it. Its attachment links stay open for an hour and end up in your shell's history.",
     copyCommit: "Copy commit message",
     copyForAgent: "Copy for an agent",
     copyFor: "Links valid {duration}",

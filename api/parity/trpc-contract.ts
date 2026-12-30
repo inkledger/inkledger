@@ -780,7 +780,7 @@ export interface FrozenOut {
   "issues.addVersion": { alreadySet: boolean; assignees: string[]; created: boolean; key: string; labels: string[]; title: null | string; version: { archived: boolean; id: string; name: string; released: boolean } };
   "issues.all": { category: string; connectionId: number; dueDate: null | string; favorite: number; favoriteRank: number; hidden: number; isMine: boolean; issueType: string; key: string; priority: string; priorityRank: null | number; projectKey: string; relevantAt: null | number; remoteId: string; remoteUpdated: null | string; seenAt: null | number; status: string; statusCategory: string; summary: string; unread: boolean; watching: number }[];
   "issues.allSize": { limit: number; total: number };
-  "issues.analyzeCommand": { command: string; expiresAt: Date };
+  "issues.analyzeCommand": { command: string; expiresAt: Date; repositories: boolean };
   "issues.assign": { assignees: string[]; key: string; labels: string[]; title: null | string };
   "issues.assignable": { avatarUrl: null | string; handle: null | string; isMe: boolean; name: string; remoteId: string }[];
   "issues.attachments": { author: null | string; created: null | string; filename: string; hasThumbnail: boolean; id: string; mimeType: string; size: number }[];

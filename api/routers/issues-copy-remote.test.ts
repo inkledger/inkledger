@@ -130,6 +130,23 @@ describe("copy for an agent, an issue not in the catalogue", () => {
     expect((await me.issues.get({ key: "OPS-10", connectionId: ids.jira })).containerId).toBe(opsId);
   });
 
+  it("Analyse names the server's repositories only where there is a runner for them, answering or not", async () => {
+    const { runnerClientFor, useRunnerForTests } = await import("../code/runner/client");
+    const asked = () => me.issues.analyzeCommand({ key: "OPS-9", connectionId: ids.jira });
+    try {
+      useRunnerForTests(null);
+      const without = await asked();
+      expect(without.repositories).toBe(false);
+      expect(without.command).not.toContain("code_sources");
+      useRunnerForTests(runnerClientFor({ url: "http://127.0.0.1:9", token: "t" }));
+      const withOne = await asked();
+      expect(withOne.repositories).toBe(true);
+      expect(withOne.command).toContain("code_sources");
+    } finally {
+      useRunnerForTests(undefined);
+    }
+  });
+
   it("an issue its tracker doesn't have, or a connection that isn't mine: not found", async () => {
     await expect(me.issues.copyForAgent({ key: "OPS-404", connectionId: ids.jira })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(me.issues.copyForAgent({ key: "acme/web#99", connectionId: ids.gh })).rejects.toMatchObject({ code: "NOT_FOUND" });

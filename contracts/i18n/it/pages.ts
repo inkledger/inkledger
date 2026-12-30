@@ -1187,6 +1187,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
     analyze: "Analizza con il tuo agente",
     analyzeCopied: "Comando copiato: incollalo in un terminale",
     analyzeHint: "Avvia il tuo agente di codice con questa issue, chiedendo solo un'analisi. Con gli strumenti di inkledger legge i repository aperti a te; senza, i file della cartella da cui lo avvii. I link agli allegati restano aperti un'ora e finiscono nella cronologia della shell.",
+    analyzeHintLocal: "Avvia il tuo agente di codice con questa issue, chiedendo solo un'analisi dei file della cartella da cui lo avvii. I link agli allegati restano aperti un'ora e finiscono nella cronologia della shell.",
     copyCommit: "Copia messaggio di commit",
     copyForAgent: "Copia per un agente",
     copyFor: "Link validi {duration}",
