@@ -48,6 +48,7 @@ Settings shows them per provider, with copy buttons.
 - **Linked by subject, never by email.** An account belongs to the provider's stable subject (`sub`, or the NameID). An existing local account with the same address is not taken over; the new one gets its own username.
 - **At first sign-in (JIT, optional):** an unknown person gets an account with no password, its access from the group map; when no group matches, the default role. The default access never includes the owner role or an owner-only permission. Only a group mapped explicitly to the owner role makes an owner.
 - **Access is re-evaluated at every sign-in** for accounts made by single sign-on. Team membership follows the teams named in the map (leads set by an admin stay). A team the map and the default access no longer name is left at once by the provider's accounts, placed there by hand or not (nothing tells the two apart, and a team may open code); removing the provider does the same. The last owner (or last break-glass owner while enforcing) keeps the owner role.
+- **Reading code** (Settings → Repositories) needs a sign-in through the provider in the last 7 days, for the accounts SCIM doesn't manage: someone who left the company stops reading within a week. Issues and time are not affected. Accounts SCIM manages read code while their provider is on and has a token in use.
 - **Without JIT,** only accounts provisioned by SCIM or linked before can sign in.
 - **SCIM-provisioned accounts** are linked by their `externalId` when SCIM sends one (set the provider's subject claim to the same value). One without an `externalId` is held under its SCIM `userName` and linked at its first sign-in through the same provider, by the username claim matching it, once: another provider can't claim it. Use a claim people can't change themselves (UPN, email managed by the directory).
 - Accounts of the provider get **no password** here: reset, invite links and activation are refused for them.
@@ -75,6 +76,7 @@ Enforcing a provider means password sign-in is refused for everyone except **bre
 - remembered devices of other accounts don't resume (they go through the provider);
 - invites, invite links, password resets and Jira activation are refused, except for break-glass accounts;
 - enforcement is **refused while no break-glass owner exists**, and the last one can't be turned off or lose the flag while enforcing;
+- agent keys of accounts with a password stop, as their sessions do, except those of break-glass owners;
 - turning the provider off ends enforcement.
 
 **Last resort** (the provider is down and no break-glass password is known): on the server, `node dist/cli.js reset-password <username>` (Docker: `docker exec inkledger node dist/cli.js reset-password <username>`) prints a temporary password and makes the account local and break-glass, so it can sign in whatever enforcement says. Undo the flag in Settings → Users afterwards.

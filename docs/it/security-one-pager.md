@@ -10,7 +10,7 @@ One page for a security review. Details are in the linked documents.
 
 ## Authentication and sessions
 
-- Local accounts: username and password (scrypt hashes, minimum length 12), invite links (7 days, one use), forced password change, rate-limited sign-in (per account and per address). Single sign-on is not part of the product today.
+- Local accounts: username and password (scrypt hashes, minimum length 12), invite links (7 days, one use), forced password change, rate-limited sign-in (per account and per address). Single sign-on (OIDC, SAML) and SCIM: [sso.md](sso.md).
 - The first admin gets a random password in production, and a command-line reset exists for lockouts (`node dist/cli.js reset-password <username>`).
 - Sessions are random identifiers stored as hashes. They last `SESSION_DAYS` (30 by default) and renew while in use. Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS. A remembered device holds a rotating, single-use token.
 - Resetting a password, changing it, or disabling an account signs that account out everywhere.

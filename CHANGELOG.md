@@ -9,8 +9,9 @@ analyses of its own.
 
 ### Before you update
 - To let people read code, turn the runner on: `sh install.sh --enable-code` from a release package (see
-  docs/self-hosting.md#ai-runner for the other ways). A runner already running is updated with the app. Without a
-  runner, everything else works.
+  docs/self-hosting.md#ai-runner for the other ways). A runner already running is updated with the app, and
+  `AI_RUNNER_JOBS` no longer does anything: it sizes itself on the processors it has. Without a runner, everything
+  else works.
 - Choose who reads each repository (Settings › Repositories › Who reads it). Until then nobody does, the owner
   neither. Agent keys already linked read them without a new consent.
 - Agents need the updated desktop app to read code.
@@ -28,8 +29,8 @@ analyses of its own.
 - Repositories: reached with an SSH deploy key (one key may serve several), an HTTPS token, or a user and password,
   with a certificate of your own for an internal host.
 - Coding agents: five read-only tools to find, search and read files and history across the repositories open to
-  you (code_sources, code_glob, code_grep, code_read, code_git). A repository you have cloned near the agent's
-  folder is read there instead. You can turn it off for yourself (Settings › Agent access).
+  you (code_sources, code_glob, code_grep, code_read, code_git). A clone near the agent's folder is read instead
+  when it holds the server's commit. You can turn it off for yourself (Settings › Agent access).
 - Coding agents: skills served by inkledger (reading code; issues and time; plans).
 - Notes › Work: plans by author, one plan merged from several (yours and colleagues'), and "covered" plans.
 - Audit: the first time a day a person reads a repository: who and which one, never what.

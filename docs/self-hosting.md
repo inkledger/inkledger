@@ -169,7 +169,7 @@ sh inkledger-<sha12>/scripts/deploy/install.sh                     # an update
 sh inkledger-<sha12>/scripts/deploy/install.sh --enable-code       # once, to turn the AI runner on
 ```
 
-`--enable-code` (also with `--new`) makes the runner's token, in `/opt/inkledger/env` and `/opt/inkledger/env.ai-runner`, and its volume; without it no runner runs. Every later update moves the runner with the app: the runner starts first, one that doesn't stops the update before the app or the database is touched, and an update that goes back takes both back. It is limited to 3 GB of memory; `AI_RUNNER_JOBS`, `AI_REPO_MAX_GB`, `AI_REPOS_RESERVE_GB` and `AI_REPOS_MAX_GB` in the settings file size it.
+`--enable-code` (also with `--new`) makes the runner's token, in `/opt/inkledger/env` and `/opt/inkledger/env.ai-runner`, and its volume; without it no runner runs. Every later update moves the runner with the app: the runner starts first, one that doesn't stops the update before the app or the database is touched, and an update that goes back takes both back. It is limited to 3 GB of memory; `AI_REPO_MAX_GB`, `AI_REPOS_RESERVE_GB` and `AI_REPOS_MAX_GB` in the settings file size it.
 
 It needs Docker 25 with Compose 2.24.4, and Node 20 (from the system's packages when missing). It checks everything before changing anything, asks, dumps the database, then updates as [the cluster does](it/runbook-upgrade.md#cluster-behind-nginx), going back to the version before when the new one is not healthy. The update goes on when the terminal closes; `install.sh --status` tells how it ended. Settings and secrets are in `/opt/inkledger/env`, backups in `INKLEDGER_BACKUP_DIR` (`/var/backups/inkledger`).
 
