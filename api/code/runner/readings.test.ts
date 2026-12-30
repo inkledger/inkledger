@@ -110,6 +110,16 @@ describe("whose turn it is", () => {
     expect(await last).toMatchObject({ status: "pending", ahead: 9 });
   });
 
+  it("gives each pass over the history the time of one", async () => {
+    const w = world({ passes: () => 2 });
+    void w.ask("ada", "heavy twice");
+    await settled();
+    await vi.advanceTimersByTimeAsync(2 * RUN_MS - 1);
+    expect(w.of("heavy twice")[0].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(w.of("heavy twice")[0].signal.reason).toMatchObject({ code: "timedOut" });
+  });
+
   it("counts none of the wait in the time a reading may take, and doesn't let it wait for ever", async () => {
     const w = world();
     void w.ask("ada", "heavy 1");

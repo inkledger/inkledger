@@ -368,6 +368,12 @@ describe("what git is given", () => {
     }
   });
 
+  it("goes through the history once for each way a text may be written", () => {
+    const passes = (command: string) => tools.passes?.({ tool: "git", args: { command } });
+    expect(["log -S'plain'", "log -S'gi\u00e0'", "log -G'gi\u00e0' -- a.ts", "log -S'\u65e5'", "log -p", "log --none"].map(passes)).toEqual([1, 2, 2, 1, 1, 1]);
+    expect(tools.passes?.({ tool: "glob", args: { pattern: "gi\u00e0", offset: 0 } })).toBe(1);
+  });
+
   it("a text as a file may have it", () => {
     expect(written("plain")).toHaveLength(1);
     expect(written("già €").map((b) => b.toString("latin1"))).toEqual(["gi\xc3\xa0 \xe2\x82\xac", "gi\xe0 \x80"]);

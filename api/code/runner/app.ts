@@ -38,6 +38,8 @@ export type CodeTools = {
   compose: ReadingsOptions["compose"];
   /** Whether a call goes through a lot (a text in the whole history) */
   weight(call: CodeCall): Lane;
+  /** How many times a call goes through what it reads (once, unless it says) */
+  passes?(call: CodeCall): number;
 };
 
 export type RunnerAppOptions = {
@@ -98,6 +100,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
           run: (unit, signal) => library.reads(unit.source, unit.at, (place) => tools.run(place, unit.call, signal)),
           compose: (call, results, about) => tools.compose(call, results, about),
           weight: (call) => tools.weight(call),
+          passes: (call) => tools.passes?.(call) ?? 1,
           queue: o.queue,
           holdMs: o.holdMs,
         })

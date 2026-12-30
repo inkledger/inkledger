@@ -17,7 +17,7 @@ export const HOLD_MS = 20_000;
 export const KEPT_MS = 10 * 60_000;
 /** A ticket nobody comes back for (the app closed): as if they had left. */
 export const FORGOTTEN_MS = 2 * 60_000;
-/** How long one may run, and how long it may wait its turn before that. */
+/** How long one may run (each pass of it, when it goes through the history more than once), and how long it may wait its turn before that. */
 export const RUN_MS = 4 * 60_000;
 export const WAIT_MS = 10 * 60_000;
 /** Readings waiting their turn, all together and of one reader: past it, "try again soon". */
@@ -60,6 +60,8 @@ export type ReadingsOptions = {
   compose(call: CodeCall, results: readonly { unit: Unit; result: UnitResult }[], about: About): UnitResult;
   /** Whether it goes through a lot: those have places of their own */
   weight?: (call: CodeCall) => Lane;
+  /** How many times it goes through what it reads: each has its time (RUN_MS) */
+  passes?: (call: CodeCall) => number;
   queue?: Queue;
   memory?: MemoryLimits;
   holdMs?: number;
@@ -109,7 +111,7 @@ export function createReadings(o: ReadingsOptions) {
     const late = stopIn(WAIT_MS, "busy");
     const ran = queue.run({ token: waiting, lane: o.weight?.(unit.call) ?? "short", readers: () => waiting.values(), signal: abort.signal }, async () => {
       clearTimeout(late);
-      const timer = stopIn(RUN_MS, "timedOut");
+      const timer = stopIn(RUN_MS * (o.passes?.(unit.call) ?? 1), "timedOut");
       try {
         const result = await o.run(unit, abort.signal);
         if (charsOf(result) > memory.answer) throw tooBig(charsOf(result));

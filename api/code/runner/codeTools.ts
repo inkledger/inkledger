@@ -6,7 +6,7 @@ import { compose } from "./compose";
 import { glob, grep, read } from "./files";
 import { NOTHING_MISSING, ToolError, type Found, type Missing } from "./found";
 import { isHeavy, readGit } from "./gitArgs";
-import { git } from "./history";
+import { git, written } from "./history";
 import type { Place } from "./library";
 import { createMissing } from "./missing";
 import type { UnitResult } from "./readings";
@@ -65,6 +65,15 @@ export function createCodeTools(): CodeTools {
       } catch {
         // Refused before anything is read.
         return "short";
+      }
+    },
+    passes(call) {
+      if (call.tool !== "git") return 1;
+      try {
+        const { search } = readGit(call.args.command);
+        return search ? written(search.text).length : 1;
+      } catch {
+        return 1;
       }
     },
   };
