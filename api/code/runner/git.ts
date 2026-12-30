@@ -4,7 +4,7 @@
 // global config, no hooks, no symlinks, no submodules or LFS, one protocol per repository (ssh, or https
 // for the copies people read: https.ts; file only on a runner built for tests, never from a job). ssh reads no config and no agent, takes only the job's deploy key,
 // and trusts only the host key the administrator pinned, at the address the server checked.
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { join, relative } from "node:path";
 import { denyGlob, expandBraces, pathDenied } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
-import { CORES, givesWay, MB, MEMORY_MB, placesOn } from "./machine";
+import { CORES, followed, givesWay, MB, MEMORY_MB, placesOn, startsWhole } from "./machine";
 import { hushed, overHttps, runWithSecret, withHttps, type Net, type RunError } from "./https";
 import type { Remote, RepoTestAnswer, RunnerRepo } from "./protocol";
 
@@ -147,15 +147,6 @@ export function createGit(o: GitOptions) {
     "-c", `core.deltaBaseCacheLimit=${MEMORY_MB.unpacked}m`,
   ];
 
-  /** Everything git is doing now: stopped with the runner. */
-  const underWay = new Set<ChildProcess>();
-  const followed = (child: ChildProcess): ChildProcess => {
-    underWay.add(givesWay(child));
-    const over = () => underWay.delete(child);
-    child.on("close", over).on("error", over);
-    return child;
-  };
-
   const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal, maxBuffer = 256 * MB, net?: Net): Promise<string> =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason as Error);
@@ -169,11 +160,11 @@ export function createGit(o: GitOptions) {
         const said = late + (stderr || err.message);
         reject(new GitFailure(failureOf(`${said} ${err.message}`), hushed(net, said)));
       };
-      const child = followed(
+      const child = followed(givesWay(
         net?.secret === undefined
           ? execFile("git", whole, { env, timeout: within, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => over(err && { message: err.message, killed: err.killed ?? false, signal: err.signal ?? null, code: err.code }, stdout, stderr))
           : runWithSecret(whole, { env, timeout: within, maxBuffer, secret: net.secret }, over),
-      );
+      ));
       // Killed, not left: the answer comes once it and what it started are gone, and nothing writes any more.
       const stop = () => void child.kill();
       signal?.addEventListener("abort", stop, { once: true });
@@ -352,14 +343,9 @@ export function createGit(o: GitOptions) {
 
   /** A git command over a repository on this disk, started: no key, no network. Its output is read as it comes (archive.ts). */
   const started = (dir: string, args: readonly string[]): ChildProcess =>
-    followed(spawn("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] }));
+    startsWhole("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] });
 
-  /** The runner stops: so does whatever git was doing. */
-  const stop = (): void => {
-    for (const child of underWay) child.kill();
-  };
-
-  return { checkout, testAccess, mirrorOf, tip, fetchHistory, take, filesOf, readHistory, started, stop };
+  return { checkout, testAccess, mirrorOf, tip, fetchHistory, take, filesOf, readHistory, started };
 }
 
 /** Where a history keeps the last commit taken, the one just fetched, and the earlier ones still read. */

@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { join } from "node:path";
+import { endsWhole } from "./machine";
 import type { HttpsAccess, Remote } from "./protocol";
 
 /** git asks "Password for 'https://<user>@<host>': " (the user is told beforehand): any other question gets nothing. */
@@ -87,16 +88,8 @@ export type RunError = { message: string; killed: boolean; signal: NodeJS.Signal
 
 /** As `execFile`, with the secret waiting on descriptor 3 (execFile passes only three). */
 export function runWithSecret(args: readonly string[], o: { env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; secret: string }, done: (err: RunError | null, stdout: string, stderr: string) => void): ChildProcess {
-  // A group of its own: what talks to the host is git's child, and one still waiting to connect doesn't notice that git is gone.
-  const child = spawn("git", args, { env: o.env, stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true });
-  child.kill = (signal = "SIGTERM") => {
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return false;
-    try {
-      return process.kill(-child.pid, signal);
-    } catch {
-      return false;
-    }
-  };
+  // Whole: what talks to the host is git's child, and one still waiting to connect doesn't notice that git is gone.
+  const child = endsWhole(spawn("git", args, { env: o.env, stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true }));
   const said: { out: Buffer[]; err: Buffer[] } = { out: [], err: [] };
   let held = 0;
   let killed = false;

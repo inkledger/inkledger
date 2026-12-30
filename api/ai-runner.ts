@@ -20,6 +20,7 @@ import { createRunnerApp } from "./code/runner/app";
 import { createCodeTools } from "./code/runner/codeTools";
 import { createGit } from "./code/runner/git";
 import { createLibrary } from "./code/runner/library";
+import { stopStarted } from "./code/runner/machine";
 import { proveArchive } from "./code/runner/archiveProof";
 
 // `prove-archive <folder>`: whether this machine's git keeps what the archive people read promises
@@ -81,9 +82,12 @@ const stop = async () => {
   console.log(`[ai-runner] stopping (${running()} run(s) under way are cut off once the readings are over; the server queues them again)`);
   const all = await finish(STOP_MS);
   if (!all) console.warn("[ai-runner] some readings were cut off: they are asked again");
-  // The last answers are on their way out; nothing git does goes on without the runner.
-  git.stop();
-  const over = () => process.exit(0);
+  // The last answers are on their way out; nothing it started goes on without the runner, nor what a place just freed began.
+  stopStarted();
+  const over = () => {
+    stopStarted();
+    process.exit(0);
+  };
   setTimeout(over, 2_000).unref();
   server.close(over);
   if ("closeIdleConnections" in server) server.closeIdleConnections();

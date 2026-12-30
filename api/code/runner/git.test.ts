@@ -127,7 +127,10 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     const own = getPriority();
     const child = createGit({ root: join(base, "root5"), protocol: "file" }).started(join(src, ".git"), ["cat-file", "--batch"]);
     const over = new Promise((r) => child.on("close", r));
-    // It waits for its input: still there to be asked.
+    // Its first answer: it is git by now, and it waits for more.
+    const answered = new Promise((r) => child.stdout?.once("data", r));
+    child.stdin?.write("nothing\n");
+    await answered;
     expect(getPriority(child.pid)).toBe(Math.max(own, constants.priority.PRIORITY_BELOW_NORMAL));
     child.stdin?.end();
     await over;
