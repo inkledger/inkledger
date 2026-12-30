@@ -5,7 +5,7 @@ import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schem
 import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkPlanRef, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
 import { getDb, type DbOrTx } from "../queries/connection";
 import { folderFor, reposReachedBy, sessionFor, visibleTo } from "./access";
-import { coveredPlans, planLinks } from "./coverage";
+import { coveredPlans, planLinks, type PlanLinks } from "./coverage";
 import { isRecord, parseQuestions, questionPeople } from "./questions";
 
 /** A JSON text column read back: the fallback when it doesn't parse or isn't the shape asked. */
@@ -79,10 +79,10 @@ export async function resolvedPlans(ids: readonly string[]): Promise<Set<string>
 }
 
 /**
- * How the plans a view shows hang together with the issue's others: the covered ones (with the plan
- * that covers each), what the merged ones bring together, and the plans the viewer may be told of.
+ * How the plans a view shows hang together with the issue's others: the ones a resolution implements,
+ * the covered ones (with the plan that covers each), what the merged ones bring together, and the plans the viewer may be told of.
  */
-export type LinkContext = { covered: ReadonlyMap<string, string | null>; sources: ReadonlyMap<string, readonly string[]>; refs: ReadonlyMap<string, WorkPlanRef> };
+export type LinkContext = { implemented: ReadonlySet<string>; covered: ReadonlyMap<string, string | null>; sources: ReadonlyMap<string, readonly string[]>; refs: ReadonlyMap<string, WorkPlanRef> };
 
 /** The plans among `ids` that `viewerId` may be told of, by id. */
 async function refsFor(ids: readonly string[], viewerId: number): Promise<Map<string, WorkPlanRef>> {
@@ -98,13 +98,13 @@ async function refsFor(ids: readonly string[], viewerId: number): Promise<Map<st
 /** These plans as a view names them, by number. */
 export const planRefs = async (ids: readonly string[], viewerId: number): Promise<WorkPlanRef[]> => [...(await refsFor(ids, viewerId)).values()].sort((a, b) => a.number - b.number);
 
-/** The links around `rows`, for `viewerId` (none given: no other plan is named). */
-export async function linkContext(rows: readonly Pick<IssueWork, "id" | "kind" | "trackerType" | "trackerBase" | "remoteId">[], viewerId?: number): Promise<LinkContext> {
+/** The links around `rows`, for `viewerId` (none given: no other plan is named). `known`: read already for these issues. */
+export async function linkContext(rows: readonly Pick<IssueWork, "id" | "kind" | "trackerType" | "trackerBase" | "remoteId">[], viewerId?: number, known?: PlanLinks): Promise<LinkContext> {
   const plans = rows.filter((r) => r.kind === "plan");
-  const links = await planLinks(getDb(), plans);
+  const links = known ?? (await planLinks(getDb(), plans));
   const covered = coveredPlans(links);
   const named = [...new Set(plans.flatMap((r) => [covered.get(r.id) ?? null, ...(links.sources.get(r.id) ?? [])]).filter((id): id is string => id !== null))];
-  return { covered, sources: links.sources, refs: viewerId === undefined ? new Map() : await refsFor(named, viewerId) };
+  return { implemented: links.implemented, covered, sources: links.sources, refs: viewerId === undefined ? new Map() : await refsFor(named, viewerId) };
 }
 
 /**
@@ -112,21 +112,20 @@ export async function linkContext(rows: readonly Pick<IssueWork, "id" | "kind" |
  * resolution, how they hang together, and the repositories the viewer reaches (whose folders they may
  * see; none: the author's only).
  */
-export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; resolved: ReadonlySet<string>; links: LinkContext; reach: ReadonlySet<string> };
+export type ViewContext = { names: ReadonlyMap<number, string>; usernames: ReadonlyMap<number, string>; links: LinkContext; reach: ReadonlySet<string> };
 
 /** The repositories `viewerId` reaches, read only when some row of someone else's names one. */
 export const reachFor = async (rows: readonly Pick<IssueWork, "authorId" | "repo">[], viewerId: number | undefined): Promise<ReadonlySet<string>> =>
   viewerId !== undefined && rows.some((r) => r.repo && r.authorId !== viewerId) ? reposReachedBy(viewerId) : new Set<string>();
 
 /** The context for `viewerId`'s view of `rows` (and of these other people's names). */
-export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = [], viewerId?: number): Promise<ViewContext> {
-  const [people, resolved, links, reach] = await Promise.all([
+export async function viewContext(rows: readonly IssueWork[], otherPeople: readonly (number | null)[] = [], viewerId?: number, known?: PlanLinks): Promise<ViewContext> {
+  const [people, links, reach] = await Promise.all([
     authorPeople([...peopleOf(rows), ...otherPeople]),
-    resolvedPlans(rows.filter((r) => r.kind === "plan").map((r) => r.id)),
-    linkContext(rows, viewerId),
+    linkContext(rows, viewerId, known),
     reachFor(rows, viewerId),
   ]);
-  return { ...people, resolved, links, reach };
+  return { ...people, links, reach };
 }
 
 /** A row is a plan with a resolution (a resolution's own questions never close by it). */
@@ -151,7 +150,7 @@ export const statusOf = (row: Pick<IssueWork, "status" | "implemented">): WorkSt
 /** One row as `viewerId` sees it (`ctx` from viewContext); `full: false` leaves the plan's text out (a cross-issue list). */
 export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: { full?: boolean } = {}): WorkItemView {
   const { names } = ctx;
-  const resolved = hasResolution(row, ctx.resolved);
+  const resolved = hasResolution(row, ctx.links.implemented);
   const questions = questionViews(row, names);
   return {
     id: row.id,
@@ -192,8 +191,8 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
 }
 
 /** Rows as `viewerId` sees them, their names and resolutions read once. */
-export async function workViews(rows: readonly IssueWork[], viewerId: number, o: { full?: boolean } = {}): Promise<WorkItemView[]> {
-  const ctx = await viewContext(rows, [], viewerId);
+export async function workViews(rows: readonly IssueWork[], viewerId: number, o: { full?: boolean; links?: PlanLinks } = {}): Promise<WorkItemView[]> {
+  const ctx = await viewContext(rows, [], viewerId, o.links);
   return rows.map((r) => workView(r, viewerId, ctx, o));
 }
 

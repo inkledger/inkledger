@@ -73,7 +73,7 @@ export async function answersOf(userId: number, target: { anchor?: Anchor; planI
   const name = (id: number | null) => (id === null ? null : (ctx.names.get(id) ?? null));
   const out: WorkAnswerPlan[] = [];
   for (const plan of plans) {
-    const resolved = hasResolution(plan, ctx.resolved);
+    const resolved = hasResolution(plan, ctx.links.implemented);
     const questions = questionsOf(plan)
       .filter((q) => cut === null || (q.answeredAt !== null && q.answeredAt > cut))
       .map((q) => ({

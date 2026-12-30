@@ -45,8 +45,8 @@ export const workRouter = createRouter({
   /** An issue's work the caller may see, what the team knows of it, and where it stands. */
   issue: protectedProcedure.input(issueViewInput).query(async ({ ctx, input }): Promise<WorkIssueView> => {
     const anchor = await workAnchorOf(ctx.user.id, input);
-    const { info, items, state } = await issueWorkOf(ctx.user.id, anchor, input.kinds);
-    return { info: issueInfoView(anchor.issueKey, info), items: await workViews(items, ctx.user.id), state };
+    const { info, items, state, links } = await issueWorkOf(ctx.user.id, anchor, input.kinds);
+    return { info: issueInfoView(anchor.issueKey, info), items: await workViews(items, ctx.user.id, { links }), state };
   }),
 
   /** A page of plans and resolutions across issues (visible ones only), and their authors for a selector. */

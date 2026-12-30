@@ -176,13 +176,13 @@ export async function ownRow(db: Exec, userId: number, id: string): Promise<Issu
 }
 
 /** An issue's work `userId` may see, oldest first, and what the team knows of it. */
-export async function issueWorkOf(userId: number, anchor: Anchor, kinds: readonly WorkKind[] = DEFAULT_WORK_KINDS): Promise<{ info: IssueWorkIssue | undefined; items: IssueWork[]; state: IssueState }> {
+export async function issueWorkOf(userId: number, anchor: Anchor, kinds: readonly WorkKind[] = DEFAULT_WORK_KINDS): Promise<{ info: IssueWorkIssue | undefined; items: IssueWork[]; state: IssueState; links: PlanLinks }> {
   const [items, [info]] = await Promise.all([
     getDb().select().from(issueWork).where(and(anchorIs(anchor), visibleTo(userId))).orderBy(asc(issueWork.createdAt), asc(issueWork.kind), asc(issueWork.number)),
     getDb().select().from(issueWorkIssues).where(and(eq(issueWorkIssues.trackerType, anchor.trackerType), eq(issueWorkIssues.trackerBase, anchor.trackerBase), eq(issueWorkIssues.remoteId, anchor.remoteId))).limit(1),
   ]);
-  const covered = coveredPlans(await planLinks(getDb(), items.length ? [anchor] : []));
-  return { info, items: items.filter((r) => kinds.includes(r.kind as WorkKind)), state: issueState(items, covered) };
+  const links = await planLinks(getDb(), items.length ? [anchor] : []);
+  return { info, items: items.filter((r) => kinds.includes(r.kind as WorkKind)), state: issueState(items, coveredPlans(links)), links };
 }
 
 export type ListFilter = { authorId?: number; status?: ShownStatus; tag?: string; teamId?: number; cursor?: string; kinds?: readonly WorkKind[]; batch?: string };
