@@ -108,9 +108,8 @@ test("the owner: the Desk chat answers and \"a\" opens it; Settings › AI shows
     await page.goto(base + "/settings/ai");
     const mine = page.getByRole("region", { name: "My AI" });
     await mine.getByText("Note tidy — simulator (tests)").waitFor();
-    await mine.getByText("Issue planning — simulator (tests)").waitFor();
-    // The chat agent runs now (batch 9); the owner's seed leaves it off until an administrator allows it.
-    await mine.getByText("AI in the issue chat — not enabled: ask an administrator").waitFor();
+    // Issue planning and the AI in the issue chat are gone: no line says anything of them.
+    assert.equal(await mine.getByText(/Issue planning|AI in the issue chat/).count(), 0);
     // The local model's address tried before it is saved: the answer in words.
     await page.getByRole("button", { name: "Test", exact: true }).click();
     await page.getByRole("status").filter({ hasText: "No address is set." }).waitFor();
