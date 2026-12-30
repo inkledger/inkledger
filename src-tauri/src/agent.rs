@@ -745,13 +745,13 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "list_work",
-            "description": format!("Plans and resolutions across issues that the user may see (their own and their teammates' on issues they hold), newest change first, 50 a page, without the plan text (get_work_issue has it). Filters: author (a user id from the answer's authors), status (pending, approved, done, superseded), tag; cursor is the previous page's nextCursor. {DATA_NOTE}"),
+            "description": format!("Plans and resolutions across issues that the user may see (their own and their teammates' on issues they hold), newest change first, 50 a page, without the plan text (get_work_issue has it). Filters: author (a user id from the answer's authors), status (pending, approved, covered, done, superseded; covered: another plan that brings it in or revises it is resolved), tag; cursor is the previous page's nextCursor. {DATA_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "account": account,
                     "author": { "type": "integer" },
-                    "status": { "type": "string", "enum": ["pending", "approved", "done", "superseded"] },
+                    "status": { "type": "string", "enum": ["pending", "approved", "covered", "done", "superseded"] },
                     "tag": { "type": "string" },
                     "cursor": { "type": "string" },
                     "kinds": { "type": "array", "items": { "type": "string", "enum": ["plan", "resolution", "assessment"] }, "description": "Which kinds to read: plans and resolutions when not given; add assessment to read assessments (triage verdicts written in a batch)." },
@@ -786,7 +786,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "save_plan",
-            "description": format!("Saves an approved plan for an issue, in the user's name. The same text again is unchanged; the same sourceId as the user's latest unresolved plan rewrites it; anything else is a new numbered plan. It never touches anyone else's plan. pending=true keeps it waiting for approval. To write one plan out of several (the user's and their colleagues'), read them with get_work_issue, write the text, and give their ids as mergedFrom: those plans stay as they are, and count as done once this one is resolved. When the merged text is already saved as a plan of the user's own (a hook saved it on leaving plan mode), give its id as mergeInto: it takes the links, no new plan is made, and text may be left out. Answers the outcome (created, updated, unchanged) and the item. {WRITE_NOTE}"),
+            "description": format!("Saves an approved plan for an issue, in the user's name. The same text again is unchanged; another text with the sourceId of a plan of the user's not yet resolved rewrites it, or becomes its revision when others built on it; anything else is a new numbered plan. It never touches anyone else's plan. pending=true keeps it waiting for approval. To write one plan out of several (the user's and their colleagues'), read them with get_work_issue, write the text, and give their ids as mergedFrom: those plans stay as they are, and count as done once this one is resolved. When the merged text is already saved as a plan of the user's own (a hook saved it on leaving plan mode), give its id as mergeInto: it takes the links, no new plan is made, and text may be left out. Answers the outcome (created, updated, unchanged) and the item. {WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {

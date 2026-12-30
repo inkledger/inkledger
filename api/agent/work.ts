@@ -7,7 +7,7 @@
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
-import { WORK_KINDS, WORK_STATUSES } from "@contracts/work";
+import { SHOWN_STATUSES, WORK_KINDS } from "@contracts/work";
 import { issueKeyInput } from "../lib/inputs";
 import { answerQuestionInput, classifyInput, moveInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, updateInput } from "../work/schema";
 import { importInput } from "../work/import";
@@ -26,7 +26,7 @@ const kindsQuery = z
 const issueQuery = z.object({ issue: issueKeyInput, connectionId: z.coerce.number().int().positive().optional(), kinds: kindsQuery });
 const listQuery = z.object({
   author: z.coerce.number().int().positive().optional(),
-  status: z.enum(WORK_STATUSES).optional(),
+  status: z.enum(SHOWN_STATUSES).optional(),
   tag: z.string().max(40).optional(),
   cursor: z.string().max(100).optional(),
   kinds: kindsQuery,
