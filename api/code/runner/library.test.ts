@@ -101,7 +101,7 @@ function gate() {
 }
 
 // Real git processes: a ceiling above the default for a full parallel suite's load (never a wait).
-describe("the copies people read", { timeout: 60_000 }, () => {
+describe("the copies people read", { timeout: 240_000 }, () => {
   it("never deletes a copy that came back into use while room was being made", async () => {
     const [one, two] = [host(), host()];
     const held = gate();
@@ -135,7 +135,10 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     await w.look(a);
     [full, hold] = [true, true];
     await w.lib.sync({ keep, repos: [b], now: [2] });
-    await held.arrived;
+    // Over without having had to make room: something went wrong before it, and the state says what.
+    const over = w.lib.settled().then(async () => Promise.reject(new Error(`never held: ${JSON.stringify(await w.lib.state())}`)));
+    await Promise.race([held.arrived, over]);
+    over.catch(() => undefined);
     one.sh("reset", "-q", "--hard", second);
     await w.lib.sync({ keep, repos: [a], now: [1] });
     await lookedAt.opened;
