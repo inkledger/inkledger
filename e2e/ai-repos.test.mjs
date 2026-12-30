@@ -397,3 +397,143 @@ test("one key for two repositories: replaced here or in both, asked first; and a
     await runner.close();
   }
 });
+
+/** Adds a repository reached over https with a token or a password, from the open page. */
+async function addOverHttps(page, group, name, access) {
+  await group.getByRole("button", { name: "Add a repository" }).click();
+  const add = page.getByRole("dialog", { name: "Add a repository" });
+  await add.getByRole("radio", { name: access === "password" ? "User and password" : "HTTPS token" }).click();
+  await add.getByLabel("Address").fill(`https://10.0.0.7/team/${name.toLowerCase()}.git`);
+  await add.getByLabel("Name", { exact: true }).fill(name);
+  if (access === "password") await add.getByLabel("User", { exact: true }).fill("reader");
+  await add.getByLabel(access === "password" ? "Password" : "Token", { exact: true }).fill(TOKEN);
+  const created = answered(page, "ai.repos.create");
+  await add.getByRole("button", { name: "Add", exact: true }).click();
+  await created;
+  await add.waitFor({ state: "detached" });
+}
+
+test("a password: never sent back, and asked again for another host or certificate authority, not for another path", async () => {
+  const runner = await codeRunner();
+  const typed = "another-not-real-password-0002";
+  try {
+    await withApp({ viewport: VIEW, env: runner.env }, async ({ page, base, db }) => {
+      const answers = answersOf(page);
+      const group = await openRepos(page, base);
+      await addOverHttps(page, group, "Shop", "password");
+      const row = async () => (await db.q("SELECT url, access_kind, sealed_secret, secret_version FROM ai_repositories"))[0];
+      const before = await row();
+      assert.equal(before.access_kind, "password");
+      assert.ok(!JSON.stringify(before).includes(TOKEN), "sealed");
+
+      await manage(page, group, "Shop", "Name, address, branch…");
+      const edit = page.getByRole("dialog", { name: "Repository “Shop”" });
+      const save = edit.getByRole("button", { name: "Save" });
+      const again = edit.getByText("Enter it again: it isn't sent by itself to a new address, or under another certificate authority.");
+      const password = edit.getByLabel("Password", { exact: true });
+      await edit.getByText("The password in use stays and can't be shown. Replace it from the repository's menu.").waitFor();
+      assert.equal(await password.count(), 0);
+
+      // Another project on the same host: the password in use stays.
+      await edit.getByLabel("Address").fill("https://10.0.0.7/team/other.git");
+      assert.equal(await again.count(), 0);
+      assert.equal(await password.count(), 0);
+
+      // Another authority for the same host: asked again, and nothing to save without it.
+      await edit.getByLabel("Address").fill(before.url);
+      await edit.getByRole("button", { name: "Add a certificate" }).click();
+      await edit.getByLabel("Certificates (PEM)").fill("-----BEGIN CERTIFICATE-----");
+      await again.waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.equal(await save.isDisabled(), true);
+      await edit.getByRole("button", { name: "Cancel" }).first().click();
+      await again.waitFor({ state: "detached" });
+
+      // Another host: asked again, and saved only with what was typed now.
+      await edit.getByLabel("Address").fill("https://10.0.0.8/team/shop.git");
+      await again.waitFor();
+      assert.equal(await save.isDisabled(), true);
+      await edit.getByLabel("User", { exact: true }).fill("reader");
+      await password.fill(typed);
+      const updated = answered(page, "ai.repos.update");
+      await save.click();
+      await updated;
+      await edit.waitFor({ state: "detached" });
+      const after = await row();
+      assert.equal(after.url, "https://10.0.0.8/team/shop.git");
+      assert.notEqual(after.secret_version, before.secret_version);
+      assert.ok(!JSON.stringify(after).includes(typed), "sealed");
+      for (const b of await answers()) assert.ok(!b.text.includes(TOKEN) && !b.text.includes(typed), b.url);
+      const toNewHost = runner.asked.filter(a => JSON.stringify(a.body ?? {}).includes("10.0.0.8"));
+      for (const a of toNewHost) assert.ok(!JSON.stringify(a.body).includes(TOKEN), "the old password goes to no other host");
+    });
+  } finally {
+    await runner.close();
+  }
+});
+
+test("readers by role, and every state of a copy said in words: preparing, failed, behind", async () => {
+  const runner = await codeRunner();
+  const url = name => `https://10.0.0.7/team/${name}.git`;
+  runner.trouble.set(url("preparing"), { busy: true, ready: null });
+  runner.trouble.set(url("failing"), { ready: null, error: "repoAuth" });
+  runner.trouble.set(url("behind"), { error: "repoUnreachable" });
+  try {
+    await withApp({ viewport: VIEW, env: runner.env }, async ({ page, base, db }) => {
+      const group = await openRepos(page, base);
+      const list = group.getByRole("list", { name: TITLE });
+      const rowOf = name => list.getByRole("listitem").filter({ has: page.getByRole("button", { name: `Manage the repository ${name}` }) });
+      for (const name of ["Preparing", "Failing", "Behind"]) {
+        await addOverHttps(page, group, name, "token");
+        await rowOf(name).getByText("Not assigned", { exact: true }).waitFor();
+        await group.getByRole("button", { name: `Choose who reads it… (${name})` }).click();
+        const readers = page.getByRole("dialog", { name: `Who reads “${name}”` });
+        const roles = readers.getByRole("group", { name: "Roles" }).getByRole("checkbox");
+        await roles.first().waitFor();
+        // Every role at once is said before it is saved.
+        const everyRole = readers.getByText(/Every role is chosen/);
+        for (let i = 0; i < (await roles.count()); i++) await roles.nth(i).click();
+        await everyRole.waitFor();
+        for (let i = 1; i < (await roles.count()); i++) await roles.nth(i).click();
+        await everyRole.waitFor({ state: "detached" });
+        const saved = answered(page, "ai.repos.setAccess");
+        await readers.getByRole("button", { name: "Save" }).click();
+        await saved;
+        await readers.waitFor({ state: "detached" });
+        await rowOf(name).getByText(/open to 1 role or team/).waitFor();
+      }
+      assert.equal((await db.q("SELECT count(*)::int AS n FROM code_repository_access WHERE role_id IS NOT NULL"))[0].n, 3);
+      // By itself, as the runner answers.
+      await rowOf("Preparing").getByText("Preparing", { exact: true }).last().waitFor({ timeout: 30_000 });
+      await rowOf("Preparing").getByText("The copy is being made: people read it as soon as it is ready.").waitFor();
+      await rowOf("Failing").getByText("Failed", { exact: true }).waitFor({ timeout: 30_000 });
+      await rowOf("Failing").getByText(/The git host refused the access/).waitFor();
+      await group.getByRole("button", { name: "Enter the access again… (Failing)" }).waitFor();
+      await rowOf("Behind").getByText("Behind", { exact: true }).last().waitFor({ timeout: 30_000 });
+      await rowOf("Behind").getByText(new RegExp(`The git host can't be reached\\. People read main at ${COMMIT.slice(0, 10)}`)).waitFor();
+      await group.getByRole("button", { name: "Update now (Behind)" }).waitFor();
+    });
+  } finally {
+    await runner.close();
+  }
+});
+
+test("a runner older than the server: said once, and every assigned repository waits for it", async () => {
+  const runner = await codeRunner({ protocol: 3 });
+  try {
+    await withApp({ viewport: VIEW, env: runner.env }, async ({ page, base }) => {
+      const group = await openRepos(page, base);
+      await group.getByText("The runner is older than this server: update it, then the copies can be read.").waitFor();
+      await addOverHttps(page, group, "Shop", "token");
+      await group.getByRole("button", { name: "Choose who reads it… (Shop)" }).click();
+      const readers = page.getByRole("dialog", { name: "Who reads “Shop”" });
+      await readers.getByRole("group", { name: "Roles" }).getByRole("checkbox").first().click();
+      await readers.getByRole("button", { name: "Save" }).click();
+      await readers.waitFor({ state: "detached" });
+      await group.getByText("Waiting for the runner", { exact: true }).waitFor();
+      await group.getByText("It goes on as soon as the runner answers.").waitFor();
+    });
+  } finally {
+    await runner.close();
+  }
+});
