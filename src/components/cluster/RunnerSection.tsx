@@ -37,7 +37,7 @@ export function RunnerSection() {
 }
 
 function RunnerFigures({ status, repos }: { status: CopiesStatus; repos: readonly RepositoryView[] | undefined }) {
-  const { runner, usedBytes, maxBytes, full } = status;
+  const { runner, usedBytes, maxBytes, full, readings } = status;
   if (runner === "off") return null;
   // Only what somebody reads has a copy.
   const copied = (repos ?? []).filter(r => r.state !== "unassigned" && r.state !== "confirm").sort(byNeed);
@@ -57,6 +57,11 @@ function RunnerFigures({ status, repos }: { status: CopiesStatus; repos: readonl
           <Fact term={t("pages.cluster.runner.space")}>
             <span className="tabular-nums">{t("pages.cluster.runner.spaceValue", { used: inGb(space.used), max: inGb(space.max) })}</span>
             <Meter value={space.used} max={space.max} label={t("pages.cluster.runner.space")} className="mt-1.5 max-w-xs" />
+          </Fact>
+        )}
+        {readings && (
+          <Fact term={t("pages.cluster.runner.readings")}>
+            <span className="tabular-nums">{t("pages.cluster.runner.readingsValue", readings)}</span>
           </Fact>
         )}
         {repos && <Fact term={t("pages.cluster.runner.ready")}>{t("pages.cluster.runner.readyValue", { ready: copied.filter(r => r.copy.commit !== null).length, total: copied.length })}</Fact>}

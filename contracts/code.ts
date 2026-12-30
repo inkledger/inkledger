@@ -62,7 +62,7 @@ export type RepositoryView = AiRepositoryView & {
 export type RepoReaders = { roles: { id: number; name: string; system: string | null }[]; teams: { id: number; name: string }[] };
 
 /** How the copies stand on the server as a whole. */
-export type CopiesStatus = { runner: CopiesRunner; usedBytes: number | null; maxBytes: number | null; full: boolean; /** Repositories whose branch now has another history, and the commit it leads to: is it still the same project? */ otherHistory: { id: number; commit: string }[] };
+export type CopiesStatus = { runner: CopiesRunner; usedBytes: number | null; maxBytes: number | null; full: boolean; /** Readings under way and in line now; null: not known */ readings: { running: number; waiting: number } | null; /** Repositories whose branch now has another history, and the commit it leads to: is it still the same project? */ otherHistory: { id: number; commit: string }[] };
 
 /** A repository a person's agents may read. */
 export type CodeSource = {

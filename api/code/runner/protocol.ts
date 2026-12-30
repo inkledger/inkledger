@@ -97,7 +97,9 @@ export const hostKeyFingerprint = (line: string): string =>
     .digest("base64")
     .replace(/=+$/, "")}`;
 
-export type RunnerHealth = { ok: true; protocol: number };
+/** `readings`: those under way and those in line now; absent, the runner takes none or is older. */
+export type RunnerHealth = { ok: true; protocol: number; readings?: { running: number; waiting: number } };
+
 // --- the copies people read (docs/work/reference-code.md), protocol 3
 
 /** What a repository's address leads to: grows when that becomes another project (tools.ts sourceKeyOf). Absent: 1, as the column. */

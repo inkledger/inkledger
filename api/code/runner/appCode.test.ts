@@ -163,7 +163,7 @@ describe("reading over the wire", { timeout: 60_000 }, () => {
     const stopping = w.app.stop(60_000);
     await expect(w.client.read(w.ask())).rejects.toMatchObject({ kind: "busy" });
     await expect(w.sync()).rejects.toMatchObject({ kind: "busy" });
-    expect(await w.client.health()).toMatchObject({ ok: true });
+    expect(await w.client.health()).toMatchObject({ ok: true, readings: { running: 1, waiting: 0 } });
     answer.open({ text: "just in time", error: false });
     await answer.opened;
     expect(await w.client.more(w.more(pending.ticket))).toMatchObject({ status: "done", text: "just in time" });

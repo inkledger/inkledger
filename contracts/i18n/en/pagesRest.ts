@@ -1299,6 +1299,8 @@ export const pagesRest = {
       space: "Space",
       spaceValue: "{used} GB of {max} GB",
       fullNote: "There is no room for another repository: give the runner more (AI_REPOS_MAX_GB) or remove one.",
+      readings: "Readings",
+      readingsValue: "{running} under way, {waiting} in line",
       ready: "Ready copies",
       readyValue: "{ready} of {total}",
       copies: "Copies",

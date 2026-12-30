@@ -2017,6 +2017,8 @@ export const pages: Shape<(typeof en)["pages"]> = {
       space: "Spazio",
       spaceValue: "{used} GB di {max} GB",
       fullNote: "Non c'è spazio per un altro repository: dai più spazio al runner (AI_REPOS_MAX_GB) o rimuovine uno.",
+      readings: "Letture",
+      readingsValue: "{running} in corso, {waiting} in attesa",
       ready: "Copie pronte",
       readyValue: "{ready} di {total}",
       copies: "Copie",

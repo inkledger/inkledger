@@ -351,6 +351,8 @@ export function createReadings(o: ReadingsOptions) {
       return over;
     },
     sweep,
+    /** The readings under way and in line now */
+    load: queue.load,
     under: () => ({ units: units.size, tickets: tickets.size }),
   };
 }

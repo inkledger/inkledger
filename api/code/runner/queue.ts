@@ -68,6 +68,8 @@ export function createQueue(limits: Record<Lane, LaneLimits>) {
       advance("heavy");
     },
     places: (lane: Lane): number => limits[lane].places,
+    /** How busy it is now, both lanes together. */
+    load: (): { running: number; waiting: number } => ({ running: running.short.length + running.heavy.length, waiting: waiting.length }),
     waits: (token: object): boolean => waiting.some((j) => j.token === token),
     /** What is before this on its lane, under way or waiting, or null when it doesn't wait. */
     before(token: object): object[] | null {

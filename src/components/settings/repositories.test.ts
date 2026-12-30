@@ -27,7 +27,7 @@ const said = (el: ReactElement) =>
     .replace(/<[^>]+>/g, "|")
     .replace(/&#x27;/g, "'")
     .replace(/&quot;/g, '"');
-const status = (over: Partial<CopiesStatus> = {}): CopiesStatus => ({ runner: "ok", usedBytes: 2 * 1024 ** 3, maxBytes: 20 * 1024 ** 3, full: false, otherHistory: [], ...over });
+const status = (over: Partial<CopiesStatus> = {}): CopiesStatus => ({ runner: "ok", usedBytes: 2 * 1024 ** 3, maxBytes: 20 * 1024 ** 3, full: false, readings: null, otherHistory: [], ...over });
 
 beforeEach(() => {
   for (const k of Object.keys(queries)) delete queries[k];
@@ -177,9 +177,10 @@ describe("the runner on the Cluster page", () => {
     expect(runner()).toBe("");
   });
   it("its room and the commit each copy is at", () => {
-    queries["ai.repos.copies"] = { data: status() };
+    queries["ai.repos.copies"] = { data: status({ readings: { running: 2, waiting: 5 } }) };
     queries["ai.repos.list"] = { data: [repo({ state: "ready", copy: COPY }), repo({ id: 2, name: "App", state: "preparing" }), repo({ id: 3, name: "Unread" })] };
     const text = runner();
+    expect(runner()).toContain("2 under way, 5 in line");
     expect(text).toContain("2.0 GB of 20.0 GB");
     expect(text).toContain("1 of 2");
     expect(text).toContain("main at 9f2c4e1b7a");

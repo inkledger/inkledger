@@ -150,9 +150,10 @@ export async function readersToChoose(): Promise<RepoReaders> {
 /** How the copies stand on the server: the runner, the space they take, and the branches whose history is another now. */
 export async function copiesStatus(): Promise<CopiesStatus> {
   const runner = await readingState();
-  const said = runner === "ok" ? await currentRunner()?.copies().catch(() => null) : null;
+  const client = runner === "ok" ? currentRunner() : null;
+  const [said, health] = client ? await Promise.all([client.copies().catch(() => null), client.health()]) : [null, null];
   const otherHistory = (said?.repos ?? []).flatMap((r) => (r.error === "otherHistory" && r.otherTip ? [{ id: r.id, commit: r.otherTip }] : []));
-  return { runner: runner === "ok" && !said ? "down" : runner, usedBytes: said?.usedBytes ?? null, maxBytes: said?.maxBytes ?? null, full: said?.full ?? false, otherHistory };
+  return { runner: runner === "ok" && !said ? "down" : runner, usedBytes: said?.usedBytes ?? null, maxBytes: said?.maxBytes ?? null, full: said?.full ?? false, readings: health?.readings ?? null, otherHistory };
 }
 
 /**

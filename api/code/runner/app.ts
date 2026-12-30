@@ -102,7 +102,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
     }
   });
 
-  app.get("/health", (c) => c.json<RunnerHealth>({ ok: true, protocol: RUNNER_PROTOCOL }));
+  app.get("/health", (c) => c.json<RunnerHealth>({ ok: true, protocol: RUNNER_PROTOCOL, readings: readings?.load() }));
 
   app.post("/hostkeys", async (c) => {
     const req = hostKeysRequestSchema.safeParse(await c.req.json().catch(() => null));
