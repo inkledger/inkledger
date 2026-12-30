@@ -698,7 +698,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[test]
     fn the_command_the_agent_is_told_to_run_runs_nothing_of_the_folder() {
-        use crate::clones::tests::{hostile, run, traces, Temp};
+        use crate::clones::tests::{hostile, plain_git, run, traces, Temp};
+        // An older git refuses the option: a copy counts as old there.
+        if !plain_git().args(["--no-lazy-fetch", "version"]).output().unwrap().status.success() {
+            return;
+        }
         let t = Temp::new("told-command");
         let (dir, ran) = (t.0.join("copy"), t.0.join("ran"));
         hostile(&dir, &ran, "git@git.example.com:team/shop.git");
@@ -707,7 +711,7 @@ pub(crate) mod tests {
         let command = &command[..command.find("HEAD").unwrap() + 4];
         let ran_with = |commit: &str| {
             let words = command.split(' ').skip(1).map(|w| w.replace("<copy>", dir.to_str().unwrap()).replace("<commit>", commit));
-            std::process::Command::new("git").args(words).output().unwrap().status.success()
+            plain_git().args(words).output().unwrap().status.success()
         };
         assert!(ran_with(&run(&dir, &["rev-parse", "HEAD"])), "{command}");
         assert!(!ran_with(&"e".repeat(40)), "{command}");

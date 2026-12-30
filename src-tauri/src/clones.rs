@@ -328,6 +328,14 @@ pub(crate) mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// git with nothing of this computer's settings, and all of a repository's.
+    #[cfg(unix)]
+    pub(crate) fn plain_git() -> Command {
+        let mut git = Command::new("git");
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        git
+    }
+
     /// A folder of its own, gone at the end.
     pub(crate) struct Temp(pub PathBuf);
     impl Temp {
@@ -533,7 +541,7 @@ pub(crate) mod tests {
             assert_eq!(looked(&t.0, &[wanted]).clones.len(), 1);
             assert_eq!(traces(&ran), Vec::<String>::new());
         }
-        let _ = std::process::Command::new("git").arg("-C").arg(&dir).args(["cat-file", "-e", &"e".repeat(40)]).output();
+        let _ = plain_git().arg("-C").arg(&dir).args(["cat-file", "-e", &"e".repeat(40)]).output();
         assert_eq!(traces(&ran), ["core.sshCommand"], "the trap works");
     }
 
