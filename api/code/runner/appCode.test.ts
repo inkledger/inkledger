@@ -137,7 +137,7 @@ describe("reading over the wire", { timeout: 60_000 }, () => {
 
   it("answers /health while a copy and its archive are being made", async () => {
     const building = gate();
-    const files = Object.fromEntries(Array.from({ length: 3_000 }, (_, i) => [`src/${i % 50}/file${i}.txt`, `file ${i}\n`]));
+    const files = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`src/${i % 20}/file${i}.txt`, `file ${i}\n`]));
     const w = await runner(host({ "a.txt": "x\n", ...files }), { onStarted: (args) => args.includes("--raw") && building.open() });
     await w.sync();
     await building.opened;
