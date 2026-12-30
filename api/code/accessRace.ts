@@ -64,6 +64,14 @@ async function prove(): Promise<void> {
     const say = (yes: boolean) => store.acceptHistory(other.id, { same: yes, commit: "b".repeat(40), seen: { url: other.url, sourceVersion: 1 } });
     same("two answers about a history written", await wins(ChangedMeanwhile, say(true), say(false)), 1);
 
+    // One deploy key in three repositories, replaced everywhere from two of them at once: all with one new key.
+    const key = generateDeployKey("shared");
+    const sharing = [];
+    for (const n of ["a", "b", "c"]) sharing.push(await store.createRepo({ name: `Shared ${i}${n}`, address: url1, branch: "main", key, createdBy: person }));
+    const ids = sharing.map((x) => x.id);
+    same("two replacements of a shared key written", await wins(ChangedMeanwhile, store.replaceAccess(sharing[0], generateDeployKey("one"), ids), store.replaceAccess(sharing[2], generateDeployKey("two"), [...ids].reverse())), 1);
+    same("keys left after a shared one was replaced", new Set((await Promise.all(ids.map((id) => store.repoById(id)))).map((x) => x?.keyFingerprint)).size, 1);
+
     same("two names with one folder made", await wins(store.NameTaken, repo(`Same ${i}`), repo(`same-${i}`)), 1);
 
     // Two nodes answer the same person at once, over the same two repositories in another order.

@@ -37,7 +37,7 @@ export function failureOf(stderr: string): GitFailureCode {
   if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No (ED25519|ECDSA|RSA) host key is known/i.test(stderr)) return "hostKey";
   // Over https: what the host answered, or why it isn't trusted. Said before the rest, as git ends all of them alike.
   if (/The requested URL returned error: 3\d\d/i.test(stderr)) return "redirect";
-  if (/SSL certificate problem|certificate verif|certificate has expired|no alternative certificate subject name|certificate subject name|SSL peer certificate|setting certificate/i.test(stderr)) return "certificate";
+  if (/SSL certificate (problem|OpenSSL verify result)|certificate verif|certificate has expired|no alternative certificate subject name|certificate subject name|SSL peer certificate|setting certificate/i.test(stderr)) return "certificate";
   if (/Authentication failed for|The requested URL returned error: 40[13]|could not read (Username|Password)|^fatal: repository '.*' not found/im.test(stderr)) return "repoAuth";
   if (/Failed to connect|Couldn't connect|Operation too slow|The requested URL returned error|Empty reply from server|SSL_connect|SSL_ERROR|SSL routines/i.test(stderr)) return "repoUnreachable";
   if (/Connection refused|Connection timed out|timed out|No route to host|Network is unreachable|Could not resolve|Connection closed by|kex_exchange_identification/i.test(stderr)) return "repoUnreachable";

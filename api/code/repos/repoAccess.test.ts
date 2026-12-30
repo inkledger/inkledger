@@ -145,6 +145,10 @@ describe("a token or a password", () => {
     expect(await make({ url: "https://10.0.0.7/a/b/c/-/tree/fix/one" })).toEqual({ ok: false, problem: "linkBranch", link: { url: "https://10.0.0.7/a/b/c.git", branches: ["fix", "fix/one"] } });
     expect(await make({ ca: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----" })).toEqual({ ok: false, problem: "certificate" });
     expect(await make({ url: "https://127.0.0.1/a.git" })).toEqual({ ok: false, problem: "host" });
+    // One that git would read only the start of: refused, without its text.
+    const cut = await make({ key: { ...token, secret: "SENTINEL-9\nmore" } }).catch((e: unknown) => e);
+    expect(cut).toMatchObject({ code: "BAD_REQUEST" });
+    expect(String(cut) + JSON.stringify(cut)).not.toContain("SENTINEL");
     expect(await admin.c.ai.repos.list()).toEqual([]);
     expect(await make({ url: "https://10.0.0.7/a/b/c/-/tree/fix/one", branch: "fix/one" })).toMatchObject({ ok: true });
     expect((await admin.c.ai.repos.list())[0]).toMatchObject({ url: "https://10.0.0.7/a/b/c.git", branch: "fix/one" });

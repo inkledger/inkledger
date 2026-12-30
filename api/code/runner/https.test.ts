@@ -210,6 +210,8 @@ describe("git's words over HTTPS, as codes", () => {
     expect(over("The requested URL returned error: 403")).toBe("repoAuth");
     expect(over("The requested URL returned error: 502")).toBe("repoUnreachable");
     expect(over("SSL certificate problem: certificate has expired")).toBe("certificate");
+    // As the runner's image says it (curl 8.17 and later).
+    expect(over("SSL certificate OpenSSL verify result: unable to get local issuer certificate (20)")).toBe("certificate");
     expect(over("server certificate verification failed. CAfile: none CRLfile: none")).toBe("certificate");
     expect(over("SSL: no alternative certificate subject name matches target host name 'h'")).toBe("certificate");
     expect(over("Failed to connect to h port 443 after 5 ms: Couldn't connect to server")).toBe("repoUnreachable");
