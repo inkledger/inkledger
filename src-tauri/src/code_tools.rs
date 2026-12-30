@@ -138,7 +138,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         ),
         tool(
             "code_grep",
-            "Searches the files of inkledger's repositories, as Grep does on a checkout (ripgrep). A long answer says the totals (lines, files, files by kind and by folder) whatever head_limit is: head_limit 1 is enough to count, and says nothing of the files it doesn't show.",
+            "Searches the files of inkledger's repositories, as Grep does on a checkout (ripgrep). A long answer says the totals (lines, files, files by kind and by folder) whatever head_limit is: head_limit 1 is enough to count, and says nothing of the files it doesn't show. The copies are in UTF-8 whatever the repository's own encoding.",
             json!({
                 "pattern": { "type": "string" },
                 "path": path("A file or folder, /inkledger/<repository>/… Left out: every repository."),
@@ -146,6 +146,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
                 "type": path("As ripgrep names them: java, ts, sql…"),
                 "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "files_with_matches is the default; count is by file." },
                 "-i": { "type": "boolean" },
+                "-o": { "type": "boolean", "description": "content: only what matches." },
                 "-A": whole(0, "Lines after."),
                 "-B": whole(0, "Lines before."),
                 "-C": whole(0, "Lines around."),

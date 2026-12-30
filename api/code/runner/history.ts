@@ -415,7 +415,7 @@ const filters = (a: GitAsk): string[] => [
 
 // --- the commands
 /** Options that leave commits out by themselves, whatever is looked for in the others. */
-const FEWER = /^--(?:since|until|author|merges|no-merges|first-parent|max-parents|min-parents|diff-filter)\b/;
+const FEWER = /^--(?:since|until|author|merges|no-merges|first-parent|max-parents|min-parents|diff-filter|no-walk)\b/;
 /** Whether every commit there is was looked at, so that finding none means there is none. */
 const wholeHistory = (r: Run, a: GitAsk, revs: readonly string[]): boolean => a.limit !== 0 && !a.options.some((o) => FEWER.test(o)) && (a.everyBranch ? !revs.some((x) => /^\^|\.\./.test(x)) : revs.every((x) => x === r.place.at.readCommit));
 /** Where a walk begins: the version read when nothing else is said, or when every branch is asked for. */

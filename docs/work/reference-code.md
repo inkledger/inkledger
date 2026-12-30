@@ -83,7 +83,9 @@ stay the original ones. Every object of the archive is checked before it is used
 - A branch with nothing in common with what was read before is not published: the administrator says
   whether it is still the same project.
 - The checked-out files are converted to UTF-8, so accents in older Windows files are found. History
-  keeps its bytes and hashes; only the text shown is converted.
+  keeps its bytes and hashes; only the text shown is converted. Which files were converted is kept beside each copy
+  (`encodings/`): `code_read` says it of a file, and `code_grep` of the files found when it is asked for an accent or a
+  byte. Without it an agent takes the copy's encoding for the repository's.
 - A commit a conversation reads is kept 24 hours after its last reading. After a force-push the new version
   gets a history of its own, without what the branch dropped; one left behind keeps the history it had, or
   has it made again when it is read ("being prepared" meanwhile). Each force-push costs a full build.
@@ -106,7 +108,7 @@ one a search covers every repository.
   which folders, whatever part of it was asked (`api/code/runner/totals.ts`), and git counts commits by author,
   month or any format (`shortlog --group`). `log --oldest=N` is ours: the first commits, and how many
   there are, which git gives only through a pipe. An option of git's that is refused costs a whole step: one asked for
-  often is taken, or answered with what stands in its place (`%ae` gives "(email)").
+  often is taken, or answered with what stands in its place (`%ae` gives "(email)", `--raw` gives `--name-status`).
 - Authors are shown by name; addresses never are. `--author` matches as git does, by address too.
   `--grep` doesn't find a message that matches only by an address in it.
 - Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,

@@ -63,12 +63,23 @@ describe("options", () => {
     ["shortlog -s -n --no-merges", { summary: true, numbered: true, options: ["--no-merges"] }],
   ])("%s", (line, read) => expect(readGit(line)).toMatchObject(read));
 
+  it.each([
+    ["shortlog -sne", { summary: true, numbered: true, options: [] }, "by name"],
+    ["blame -e a.ts", { before: ["a.ts"], options: [] }, "by name"],
+    ["log --oneline --decorate", { short: true, options: [] }, "no other branch"],
+    ["log --raw", { options: ["--name-status"], contents: false }, "--name-status"],
+  ])("taken, saying what it is here: %s", (line, read, note) => {
+    const ask = readGit(line);
+    expect(ask).toMatchObject(read);
+    expect([...ask.notes].join()).toContain(note);
+  });
+
   // Each goes round what is allowed in a way of its own.
   it.each([
-    "log --output=x", "log --output x", "diff --output=x", "show -ox", "log --ext-diff", "log --textconv", "diff --no-index a b", "log --binary", "log -p -a", "log --text", "log --raw", "log --full-index",
-    "log --graph", "log --branches", "log --decorate", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
+    "log --output=x", "log --output x", "diff --output=x", "show -ox", "log --ext-diff", "log --textconv", "diff --no-index a b", "log --binary", "log -p -a", "log --text", "log --full-index",
+    "log --graph", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
     "log --onel", "log --name-stat", "log --auth=x", "log --outpu=x", "log --invert-grep --grep=x", "log -O x", "log -Ox", "log --pickaxe-all -Sx", "log --pickaxe-regex -Sx", "log --find-object=abc1234", "log --notes", "log -P --grep=x", "log --encoding=utf-8", "log --committer=x",
-    "shortlog -e", "shortlog -sne", "shortlog --email", "shortlog --format=%ae", "blame --contents x a.ts", "blame -e a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
+    "shortlog --format=%ae", "blame --contents x a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
   ])("refused by its name, with what can be used: %s", (line) => expect(why(line)).toMatch(/not used here.*you can use /s));
 
   it.each([
@@ -93,7 +104,6 @@ describe("options", () => {
     ["log --date=format:%999999Y", "not"],
     ["log --date=format:%Y%n", "not"],
     ["log --submodule=x", "short"],
-    ["log --raw", "--name-status, --numstat or -p"],
     ["show --dirstat=files,--output=x", "--dirstat"],
     ["show --stat-count=x", "a number"],
     ["shortlog --group=trailer:co-authored-by", "--group: author, committer or a format"],

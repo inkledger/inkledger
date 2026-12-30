@@ -4,7 +4,7 @@
 // that isn't text stay as they are; the lines stay the same ones.
 import { isUtf8 } from "node:buffer";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
 import { decode } from "./child";
 
@@ -33,8 +33,13 @@ async function convert(file: string): Promise<boolean> {
   return true;
 }
 
-/** Every text file of `dir` in UTF-8; how many were not. Reading them all once also leaves them in the disk's cache for the first search. */
-export async function toUtf8(dir: string): Promise<number> {
+/** The files of a copy that were not in UTF-8, kept apart: what is read of the copy doesn't tell. */
+export const keepList = (file: string, changed: readonly string[]): Promise<void> => writeFile(file, changed.join("\0"));
+/** Undefined for a copy that has none. */
+export const listOf = (file: string): Promise<ReadonlySet<string> | undefined> => readFile(file, "utf8").then((t) => new Set(t ? t.split("\0") : []), () => undefined);
+
+/** Every text file of `dir` in UTF-8; the ones that were not, by their paths in it. Reading them all once also leaves them in the disk's cache for the first search. */
+export async function toUtf8(dir: string): Promise<string[]> {
   const files: string[] = [];
   const folders = [dir];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop())
@@ -43,7 +48,10 @@ export async function toUtf8(dir: string): Promise<number> {
       else if (e.isFile()) files.push(join(folder, e.name));
     }
   const big: string[] = [];
-  let changed = 0;
+  const changed: string[] = [];
+  const put = async (file: string) => {
+    if (await convert(file)) changed.push(relative(dir, file).split(sep).join("/"));
+  };
   let at = 0;
   const work = async () => {
     while (at < files.length) {
@@ -51,11 +59,11 @@ export async function toUtf8(dir: string): Promise<number> {
       const { size } = await stat(file);
       if (size > BIG) {
         if (size <= FILE_MAX) big.push(file);
-      } else if (await convert(file)) changed++;
+      } else await put(file);
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
   // The big ones one at a time: each is held whole.
-  for (const file of big) if (await convert(file)) changed++;
+  for (const file of big) await put(file);
   return changed;
 }

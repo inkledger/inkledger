@@ -9,7 +9,7 @@ import { createReadings, queueFor, HEAVY_WAITING, OPEN_EACH, ReadingStopped, RUN
 // api/code/reading.test.ts, with the server's side.
 const COMMIT = "a".repeat(40);
 const source = (id: number): ReadSource => ({ key: `${id}.1.${"0".repeat(12)}`, folder: `repo${id}`, aliases: [], pinnedCommit: null, deny: [], rulesId: rulesIdOf([]) });
-const grep = (pattern: string): CodeCall => ({ tool: "grep", args: { pattern, output_mode: "content", "-i": false, "-n": true, literal: false, multiline: false, offset: 0 } });
+const grep = (pattern: string): CodeCall => ({ tool: "grep", args: { pattern, output_mode: "content", "-i": false, "-n": true, literal: false, multiline: false, "-o": false, offset: 0 } });
 const settled = () => new Promise<void>((r) => setImmediate(r));
 
 type Run = { unit: Unit; what: string; signal: AbortSignal; answer: (text: string) => void; end: (e: unknown) => void };

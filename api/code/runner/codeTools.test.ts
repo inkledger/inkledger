@@ -191,7 +191,7 @@ describe("files", { timeout: 60_000 }, () => {
     const files = join(base, "large");
     mkdirSync(files);
     writeFileSync(join(files, "big.txt"), `${"x".repeat(99)}\n`.repeat(400_000));
-    const place = { files, denied: () => false } as unknown as Place;
+    const place = { files, windows: async () => undefined, denied: () => false } as unknown as Place;
     const big = async (f: object) => {
       const found = await read(place, { files: [{ file_path: "big.txt", ...f }] }, NOTHING_MISSING, new AbortController().signal);
       if (found.kind !== "read") throw new Error(found.kind);
@@ -354,7 +354,7 @@ describe("history", { timeout: 60_000 }, () => {
     expect(error).toBe(false);
     expect(text).toContain("/inkledger/lib  util, again");
     expect(await run("log --format=%s src/util.ts", [shop, lib])).toContain("not in this answer: /inkledger/shop: src/util.ts: neither a revision nor a path");
-    expect((await ask("git", { command: "log --branches" })).text.match(/not used here/g)).toHaveLength(1);
+    expect((await ask("git", { command: "log --graph" })).text.match(/not used here/g)).toHaveLength(1);
   });
 });
 
@@ -385,6 +385,44 @@ it("a folder left out is left out whichever way its accent is written there", { 
   const log = (await ask("git", { command: "log -p" }, [accents])).text;
   expect(log).toContain("two");
   expect(log).not.toContain("APART_SECRET");
+});
+
+// A copy is all in UTF-8: an answer that depends on it says how the files are in the repository.
+describe("how the files are written in the repository", { timeout: 60_000 }, () => {
+  let mixed: Repo;
+  beforeAll(async () => {
+    const h = host("mixed", 0);
+    h.put("old/a.txt", Buffer.from("citt\xe0, citt\xe0\r\nplain\r\n", "latin1"));
+    h.put("old/b.txt", Buffer.from("perch\xe9 citt\xe0\n", "latin1"));
+    h.put("new.txt", "città\nplain\n");
+    h.commit("one");
+    mixed = { id: 12, folder: "mixed", url: "file://" + h.dir, deny: [] };
+    await copied(shop, lib, mixed);
+  });
+  const grep = async (args: Record<string, unknown>) => (await ask("grep", args, [mixed])).text;
+
+  it("grep for an accent says it, whatever part is shown", async () => {
+    const note = "[files are searched here as UTF-8, whatever they are in the repository: there 2 of these 3 files are in Windows-1252 (Latin-1), the rest in UTF-8]";
+    for (const more of [{}, { output_mode: "count" }, { output_mode: "content" }, { output_mode: "content", head_limit: 1 }]) expect(await grep({ pattern: "città", ...more })).toContain(note);
+    expect(await grep({ pattern: "citt\\xe0" })).toContain(note);
+    expect(await grep({ pattern: "perché", path: "/inkledger/mixed/old" })).toContain("there 1 of these 1 file is in Windows-1252");
+  });
+  it("an empty answer to a search for bytes says that bytes aren't looked for", async () => {
+    const text = await grep({ pattern: "citt(?-u:\\xe0)" });
+    expect(text).toContain("Nothing found");
+    expect(text).toContain("a byte of another encoding isn't");
+  });
+  it("nothing of it where it makes no difference", async () => expect(await grep({ pattern: "plain", output_mode: "content" })).not.toContain("UTF-8"));
+  it("read says it of the file", async () => {
+    const { text } = await ask("read", { files: [{ file_path: "/inkledger/mixed/old/a.txt" }, { file_path: "/inkledger/mixed/new.txt" }] }, [mixed]);
+    expect(text).toContain("a.txt (lines 1-2 of 2; in Windows-1252 in the repository, shown in UTF-8)");
+    expect(text).toContain("new.txt (lines 1-2 of 2)");
+  });
+  it("-o: only what matches, each on its line, and the lines counted as ever", async () => {
+    expect(body(await grep({ pattern: "c\\w+|pl", output_mode: "content", "-o": true, "-C": 1, path: "/inkledger/mixed/old/a.txt" }))).toBe("/inkledger/mixed/old/a.txt\n1:città\n1:città\n2:pl");
+    expect(body(await grep({ pattern: "tà\\r?\\npl", output_mode: "content", "-o": true, multiline: true, path: "/inkledger/mixed/new.txt" }))).toBe("/inkledger/mixed/new.txt\n1:tà\npl");
+    expect(await grep({ pattern: "citt.", output_mode: "content", "-o": true, "-n": false, head_limit: 1 })).toContain("matching lines 1-1 of 3");
+  });
 });
 
 // On a checkout a pipe counts; here the answer does.

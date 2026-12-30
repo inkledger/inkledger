@@ -44,11 +44,23 @@ function leftOut(u: Unit, m: Missing, about: About): string[] {
   ];
 }
 
+/** The copies are in one encoding: said when what was looked for is written differently in another. */
+function encodings(parts: readonly Of<"files">[]): string[] {
+  if (parts.every((p) => p.found.windows === undefined)) return [];
+  const say = "files are searched here as UTF-8, whatever they are in the repository";
+  const all = parts.reduce((n, p) => n + p.found.total.files, 0);
+  const windows = parts.reduce<number | null>((n, p) => (n === null || p.found.windows === null ? null : n + (p.found.windows ?? 0)), 0);
+  if (all === 0) return [`${say}: an accent is found in any of them, a byte of another encoding isn't`];
+  return [windows === null ? say : `${say}: there ${windows} of these ${many(all, "file")} ${windows === 1 ? "is" : "are"} in Windows-1252 (Latin-1), the rest in UTF-8`];
+}
+
 /** How to go on, when a page isn't all. */
 const pageNote = (what: string, from: number, shown: number, total: number): string[] =>
   shown === 0 && total > 0 ? [`${what}: ${total} in all, none from offset ${from}`] : from + shown < total ? [`${what} ${from + 1}-${from + shown} of ${total}: offset ${from + shown} for the next ones`] : from > 0 ? [`${what} ${from + 1}-${from + shown} of ${total}, the last ones`] : [];
 
 const numbered = (l: FoundLine) => `${l.n}${l.match ? ":" : "-"}${l.text}`;
+/** A line as it is shown: itself, or what matched in it, each on a line of its own. */
+const shownAs = (l: FoundLine, numbers: boolean): string[] => (l.only?.map((text) => ({ ...l, text })) ?? [l]).map((x) => (numbers ? numbered(x) : x.text));
 
 function contents(call: Extract<CodeCall, { tool: "grep" }>, parts: readonly Of<"files">[]): Answer {
   const { offset, head_limit, "-n": numbers } = call.args;
@@ -71,7 +83,7 @@ function contents(call: Extract<CodeCall, { tool: "grep" }>, parts: readonly Of<
       const matches = f.lines.filter((l) => l.match).slice(Math.max(0, offset - first), end - first);
       shown += matches.length;
       const lines = matches.length === f.matches ? f.lines : near(f.lines, matches, before, after);
-      const text = lines.map((l, i) => `${i > 0 && before + after > 0 && l.n > lines[i - 1].n + 1 ? "--\n" : ""}${numbers ? numbered(l) : l.text}`);
+      const text = lines.flatMap((l, i) => (l.only?.length === 0 ? [] : [`${i > 0 && before + after > 0 && l.n > lines[i - 1].n + 1 ? "--\n" : ""}${shownAs(l, numbers).join("\n")}`]));
       out.push(`${at(unit)(f.path)}\n${text.join("\n")}`);
     }
     seen = base + found.total.lines;
@@ -222,6 +234,7 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const top = [...answer.page, ...right.flatMap(({ unit, result }) => (result.found?.totals ?? []).map((n) => n(at(unit))))];
   const notes = [
     ...top,
+    ...encodings(listed),
     ...right.flatMap(({ unit, result }) => (result.found?.notes ?? []).map((n) => `${right.length > 1 ? `${at(unit)("")}: ` : ""}${n(at(unit))}`)),
     ...(answer.body.includes(PLACEHOLDER) ? [`${PLACEHOLDER}…] stands for a content never read here`] : []),
     ...(wrong.length ? [`not in this answer: ${failures(wrong, true).join("; ")}`] : []),

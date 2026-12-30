@@ -19,13 +19,14 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { keyedLock } from "../../lib/locks";
+import { LruCache } from "../../lib/lruCache";
 import { rulesIdOf, sourceKeyOf } from "../tools";
 import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, reachOf, refsOf, updateArchive } from "./archive";
 import { deniedBy, GitFailure, sweepGit, type Git } from "./git";
 import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 import { ReadingStopped, type Located } from "./readings";
-import { toUtf8 } from "./utf8";
+import { keepList, listOf, toUtf8 } from "./utf8";
 
 /** Looks at one repository are at least this far apart, however often the server asks. */
 const LOOK_MS = 90_000;
@@ -96,6 +97,8 @@ export type Place = {
   files: string;
   /** The history, a bare repository without the contents never read (archive.ts) */
   archive: string;
+  /** The files that aren't in UTF-8 in the repository; undefined: not known of this copy */
+  windows: () => Promise<ReadonlySet<string> | undefined>;
   /** Whether a path (its segments) is kept from whoever reads */
   denied: (parts: readonly string[]) => boolean;
   git: Pick<Git, "readHistory" | "started">;
@@ -142,6 +145,8 @@ export function createLibrary(o: LibraryOptions) {
   const work = new Set<Promise<void>>();
   const underway = new Set<string>();
   const inTurn = createSlots(placesOn(CORES).fetches);
+  /** Which files of a copy aren't in UTF-8 in the repository: of the copies read lately, and as many paths of them all. */
+  const windows = new LruCache<string, ReadonlySet<string>>({ maxEntries: 200, maxSize: 200_000, sizeOf: (s) => 1 + s.size });
   /** Archives are made one at a time: each reads a whole history. */
   const building = createSlots(1);
   let used = 0;
@@ -157,6 +162,8 @@ export function createLibrary(o: LibraryOptions) {
   const dirOf = (folder: string) => join(code, folder);
   const historyOf = (folder: string) => join(code, folder, "repo.git");
   const filesAt = (folder: string, commit: string, rules: string) => join(code, folder, "files", `${commit}-${rules}`);
+  /** Which of its files were not in UTF-8 */
+  const encodingsAt = (folder: string, commit: string, rules: string) => join(code, folder, "encodings", `${commit}-${rules}`);
   const archiveAt = (folder: string, name: string) => join(code, folder, "archive", name);
   const there = (path: string) => !going.has(path) && existsSync(path);
   /** One an older version of this program made is as if it weren't there: it is made again. */
@@ -253,6 +260,9 @@ export function createLibrary(o: LibraryOptions) {
     await rm(gone, { recursive: true, force: true });
     return true;
   }
+  async function discardFiles(folder: string, c: { commit: string; rules: string }): Promise<void> {
+    if (await discard(filesAt(folder, c.commit, c.rules))) await rm(encodingsAt(folder, c.commit, c.rules), { force: true });
+  }
   /** A repository closed to everyone, with all it has here. */
   async function forget(folder: string): Promise<void> {
     if (readNow(folder) || (await stateOf(folder)).closedAt === null || !(await discard(dirOf(folder)))) return;
@@ -279,7 +289,7 @@ export function createLibrary(o: LibraryOptions) {
       if (existsSync(historyOf(folder))) await o.git.take(historyOf(folder), null, Object.keys(kept));
       for (const commit of await readdir(join(dirOf(folder), "used")).catch(() => [] as string[])) if (!Object.hasOwn(kept, commit)) await rm(join(dirOf(folder), "used", commit), { force: true });
     }
-    for (const c of await copiesOf(folder)) if (c.rules !== ready.rulesId || !Object.hasOwn(kept, c.commit)) await discard(filesAt(folder, c.commit, c.rules));
+    for (const c of await copiesOf(folder)) if (c.rules !== ready.rulesId || !Object.hasOwn(kept, c.commit)) await discardFiles(folder, c);
     const archives = new Set([ready.archive, ...Object.values(kept).map((v) => archiveOf(ready, v))]);
     for (const name of await readdir(join(dirOf(folder), "archive")).catch(() => [] as string[])) if (!archives.has(name)) await discard(archiveAt(folder, name));
   }
@@ -307,7 +317,7 @@ export function createLibrary(o: LibraryOptions) {
         // It may have come back into use since the list was made.
         const s = await stateOf(x.folder);
         if (x.commit === s.ready?.commit) return;
-        for (const c of await copiesOf(x.folder)) if (c.commit === x.commit) await discard(filesAt(x.folder, c.commit, c.rules));
+        for (const c of await copiesOf(x.folder)) if (c.commit === x.commit) await discardFiles(x.folder, c);
         const own = Object.hasOwn(s.versions, x.commit) ? s.versions[x.commit].own : null;
         if (own) await discard(archiveAt(x.folder, own));
       };
@@ -413,7 +423,9 @@ export function createLibrary(o: LibraryOptions) {
     await rm(part, { recursive: true, force: true });
     try {
       await o.git.filesOf(historyOf(folder), commit, part, deny);
-      await toUtf8(part);
+      const changed = await toUtf8(part);
+      await mkdir(join(dirOf(folder), "encodings"), { recursive: true });
+      await keepList(encodingsAt(folder, commit, rules), changed);
       await rename(part, filesAt(folder, commit, rules));
     } finally {
       await rm(part, { recursive: true, force: true });
@@ -725,7 +737,7 @@ export function createLibrary(o: LibraryOptions) {
     const release = hold([files, archive]);
     try {
       const denied = deniedBy(source.deny);
-      return await fn({ source, at, files, archive, denied: (parts) => denied(parts.join("/")), git: o.git });
+      return await fn({ source, at, files, archive, windows: () => windows.load(files, () => listOf(encodingsAt(at.key, at.readCommit, at.rulesId))), denied: (parts) => denied(parts.join("/")), git: o.git });
     } finally {
       release();
     }

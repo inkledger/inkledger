@@ -88,6 +88,7 @@ export const codeCallSchemas = {
       "-C": int(0, 100_000).optional(),
       literal: flag.default(false),
       multiline: flag.default(false),
+      "-o": flag.default(false),
       ...manyFrom,
     }),
   ),

@@ -31,7 +31,7 @@ export type Missing = {
 };
 export const NOTHING_MISSING: Missing = { submodules: [], links: [], denied: 0, pointers: [] };
 
-export type FoundLine = { n: number; match: boolean; text: string };
+export type FoundLine = { n: number; match: boolean; text: string; /** What matched in it, when only that is asked */ only?: string[] };
 export type FoundFile = { path: string; /** Matching lines */ matches: number; lines: FoundLine[]; /** Not text: its lines aren't shown */ binary: boolean };
 export type Commit = {
   hash: string;
@@ -50,7 +50,7 @@ export type Found = {
   /** What it adds up to: said before a long answer too */
   totals?: Said[];
 } & (
-  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number }; /** Every file there is, when only a page of them is in `files` */ paths?: string[] }
+  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number }; /** Every file there is, when only a page of them is in `files` */ paths?: string[]; /** Asked with an accent or a byte: how many of all these aren't in UTF-8 in the repository; null: not known */ windows?: number | null }
   | { kind: "read"; files: { text: Said; submodule: Submodule | null; error: boolean }[] }
   | { kind: "commits"; commits: Commit[]; page: { skip: number; limit: number | null }; /** From the first one on: how many were asked for, and how many there are */ oldest?: { asked: number; of: number }; /** There are more than these */ more: boolean; reverse: boolean; /** One line each */ short: boolean }
   | { kind: "authors"; authors: Author[]; page: { numbered: boolean; summary: boolean; /** Not by author */ grouped: boolean } }

@@ -74,6 +74,8 @@ const shows = (option: string): Option => plain(option, changed);
 const listed = (o: GitAsk): void => void (o.changes = true);
 const noop: Option = { value: "none", take: () => undefined };
 const EMAILS = "email addresses are never shown: (email) stands for each";
+/** Of what shows a name beside its address. */
+const named: Option = { value: "none", take: (o) => void o.notes.add("authors are shown by name: email addresses never are") };
 const REFS = "no other branch and no tag is kept here, so none is named beside a commit";
 /** With an optional number, a percentage among them (-M90%). */
 const scored = (name: string, option: string): Option => ({
@@ -231,6 +233,8 @@ const diffOptions: Record<string, Option> = {
   },
   "--no-abbrev": noop,
   "--no-color": noop,
+  // The hashes of contents would tell the ones never read.
+  "--raw": { value: "none", take: (o) => (o.options.push("--name-status"), listed(o), o.notes.add("--raw is given as --name-status: hashes of contents are never shown")) },
 };
 diffOptions["--unified"] = diffOptions["-U"];
 
@@ -247,6 +251,8 @@ const formatOptions: Record<string, Option> = {
   "--pretty": { value: "may", take: formatted },
   "--abbrev-commit": { value: "none", take: (o) => (o.format = o.format.map((p) => ("field" in p && p.field === "H" ? { ...p, field: "h" } : p))) },
   "--date": date,
+  "--decorate": { value: "may", take: (o) => void o.notes.add(REFS) },
+  "--no-decorate": noop,
   "-m": plain("-m", listed),
   "-c": shows("-c"),
   "--cc": shows("--cc"),
@@ -264,6 +270,7 @@ const ignoreCase: Option = { value: "none", take: (o) => (o.patterns.ignoreCase 
 const syntax = (s: GitAsk["patterns"]["syntax"]): Option => ({ value: "none", take: (o) => (o.patterns.syntax = s) });
 const since: Option = { value: "needs", take: (o, v) => o.options.push(`--since=${when("--since", v, false)}`) };
 const until: Option = { value: "needs", take: (o, v) => o.options.push(`--until=${when("--until", v, true)}`) };
+const everyBranch: Option = { value: "none", take: (o) => (o.everyBranch = true) };
 /** Which commits. */
 const walkOptions: Record<string, Option> = {
   "--grep": { value: "needs", take: (o, v) => o.greps.push(v) },
@@ -286,7 +293,9 @@ const walkOptions: Record<string, Option> = {
   "--full-history": plain("--full-history"),
   "--max-parents": { value: "needs", take: (o, v) => o.options.push(`--max-parents=${number("--max-parents", v)}`) },
   "--min-parents": { value: "needs", take: (o, v) => o.options.push(`--min-parents=${number("--min-parents", v)}`) },
-  "--all": { value: "none", take: (o) => (o.everyBranch = true) },
+  "--all": everyBranch,
+  "--branches": everyBranch,
+  "--remotes": everyBranch,
 };
 
 const lineRange: Option = {
@@ -330,13 +339,14 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
     "--oldest": { value: "needs", take: (o, v) => (o.oldest = number("--oldest", v)) },
     "--follow": plain("--follow", (o) => (o.follow = true)),
     "--reverse": { value: "none", take: (o) => (o.reverse = true) },
+    "--no-walk": plain("--no-walk"),
     "--topo-order": plain("--topo-order"),
     "--date-order": plain("--date-order"),
     "--author-date-order": plain("--author-date-order"),
   },
   show: { ...diffOptions, ...formatOptions },
   diff: { ...diffOptions, "-R": plain("-R") },
-  blame: { "-L": blameRange, "-w": plain("-w"), "-M": scored("-M", "-M"), "-C": scored("-C", "-C"), "--first-parent": plain("--first-parent"), "--date": { value: "needs", take: (o, v) => (o.time = !/^(?:short|format)/.test(dated(v))) } },
+  blame: { "-L": blameRange, "-e": named, "--show-email": named, "-w": plain("-w"), "-M": scored("-M", "-M"), "-C": scored("-C", "-C"), "--first-parent": plain("--first-parent"), "--date": { value: "needs", take: (o, v) => (o.time = !/^(?:short|format)/.test(dated(v))) } },
   "rev-list": { ...walkOptions, "--count": { value: "none", take: (o) => (o.count = true) }, "-n": count("-n"), "--max-count": count("--max-count") },
   shortlog: {
     ...walkOptions,
@@ -344,6 +354,8 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
     "--summary": { value: "none", take: (o) => (o.summary = true) },
     "-n": { value: "none", take: (o) => (o.numbered = true) },
     "--numbered": { value: "none", take: (o) => (o.numbered = true) },
+    "-e": named,
+    "--email": named,
     "--group": grouped,
     "--date": date,
   },
@@ -351,20 +363,13 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
 
 /** Why some that are asked for often aren't there. */
 const WHY: Readonly<Record<string, string>> = {
-  "--branches": "one branch of each repository is kept here",
-  "--remotes": "one branch of each repository is kept here",
   "--tags": "no tags are kept here",
-  "--decorate": "no other branches or tags are kept here",
   "--graph": "the commits are given one after the other: %p in --format gives their parents",
   "--cached": "there is no working copy here: compare two commits",
   "--staged": "there is no working copy here: compare two commits",
-  "-e": "email addresses are never shown",
-  "--email": "email addresses are never shown",
-  "--show-email": "email addresses are never shown",
   "--color": "the answer has no colours",
   "-a": "a file that isn't text isn't shown as text",
   "--text": "a file that isn't text isn't shown as text",
-  "--raw": "use --name-status, --numstat or -p",
 };
 
 const refused = (command: GitCommand, option: string): ToolError => {

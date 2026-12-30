@@ -91,10 +91,22 @@ export async function glob(place: Place, a: CodeCallArgs["glob"], missing: Missi
 
 type RgText = { text?: string; bytes?: string };
 const rgText = (t: RgText | undefined): string => (t?.text !== undefined ? t.text : t?.bytes !== undefined ? decode(Buffer.from(t.bytes, "base64")) : "");
-type RgEvent = { type: string; data?: { path?: RgText; lines?: RgText; line_number?: number; binary_offset?: number | null } };
+type RgEvent = { type: string; data?: { path?: RgText; lines?: RgText; submatches?: { match?: RgText; start?: number }[]; line_number?: number; binary_offset?: number | null } };
+
+/** What matched in each line of an event, in the line it begins in. */
+function onlyIn(e: RgEvent, lines: readonly string[]): string[][] {
+  const only = lines.map((): string[] => []);
+  let line = 0;
+  let end = Buffer.byteLength(lines[0]) + 1;
+  for (const m of e.data?.submatches ?? []) {
+    while ((m.start ?? 0) >= end && line < lines.length - 1) end += Buffer.byteLength(lines[++line]) + 1;
+    only[line].push(rgText(m.match).replace(/\r?\n$/, ""));
+  }
+  return only;
+}
 
 /** The matching lines of a search, each file's with the ones around them. */
-async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, spend: Spend, skipped: ReturnType<typeof passedOver>): Promise<FoundFile[]> {
+async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, spend: Spend, skipped: ReturnType<typeof passedOver>, only: boolean): Promise<FoundFile[]> {
   const files: FoundFile[] = [];
   let lines: FoundLine[] = [];
   await rgLines(place.files, ["--json", ...how, ...where], signal, "\n", (piece) => {
@@ -105,9 +117,11 @@ async function linesOf(place: Place, how: readonly string[], where: readonly str
       spend(text.length);
       // One match may be several lines.
       let n = e.data?.line_number ?? 0;
-      for (const l of text.split("\n")) {
+      const all = text.split("\n");
+      const matched = only ? onlyIn(e, all) : null;
+      for (const [i, l] of all.entries()) {
         spend(LINE_COST);
-        lines.push({ n: n++, match: e.type === "match", text: l.replace(/\r$/, "") });
+        lines.push({ n: n++, match: e.type === "match", text: matched ? "" : l.replace(/\r$/, ""), ...(matched ? { only: matched[i] } : {}) });
       }
     } else if (e.type === "end") {
       const parts = splitPath(rgText(e.data?.path));
@@ -120,6 +134,9 @@ async function linesOf(place: Place, how: readonly string[], where: readonly str
   return files;
 }
 
+/** A pattern whose answer depends on how a file is written: a character past ASCII, or a byte by its number. */
+const PAST_ASCII = /[^\0-\x7f]|\\[xuU]|\(\?[a-zR]*-[a-zR]*u/;
+
 export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missing, signal: AbortSignal): Promise<Found> {
   const rel = placed(place, a.path ?? "");
   const away = elsewhere(missing, rel);
@@ -127,16 +144,23 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
   await there(place, rel, missing);
   const where = [...(a.glob ? [`--glob=${a.glob}`] : []), ...(a.type ? [`--type=${a.type}`] : []), ...start(rel)];
   const what = [...(a.literal ? ["--fixed-strings"] : []), ...(a.multiline ? ["--multiline", "--multiline-dotall"] : []), a["-i"] ? "--ignore-case" : "--case-sensitive", `--regexp=${a.pattern}`];
-  const [before, after] = [a["-B"] ?? a["-C"] ?? 0, a["-A"] ?? a["-C"] ?? 0];
+  // Only what matches is shown: nothing around it, as grep does.
+  const only = a["-o"];
+  const [before, after] = only ? [0, 0] : [a["-B"] ?? a["-C"] ?? 0, a["-A"] ?? a["-C"] ?? 0];
   const how = [...(before ? [`--before-context=${before}`] : []), ...(after ? [`--after-context=${after}`] : []), ...what];
   const rest = { notes: [], missing: missingIn(missing, rel) };
   const sum = (files: readonly FoundFile[]) => files.reduce((n, f) => n + f.matches, 0);
   const spend = budget();
   const skipped = passedOver(place, missing);
   const need = a.head_limit ?? 0;
+  const asWritten = async (paths: readonly string[]) => {
+    if (!PAST_ASCII.test(a.pattern)) return {};
+    const windows = await place.windows();
+    return { windows: windows ? paths.filter((p) => windows.has(p)).length : null };
+  };
   if (a.output_mode === "content" && (need === 0 || a.multiline)) {
-    const files = inOrder(await linesOf(place, how, where, signal, spend, skipped));
-    return { kind: "files", files, total: { files: files.length, lines: sum(files) }, ...rest };
+    const files = inOrder(await linesOf(place, how, where, signal, spend, skipped, only));
+    return { kind: "files", files, total: { files: files.length, lines: sum(files) }, ...(await asWritten(files.map((f) => f.path))), ...rest };
   }
   const all: FoundFile[] = [];
   await rgLines(place.files, ["--count", "--with-filename", "--null", ...what, ...where], signal, "\n", (piece) => {
@@ -147,7 +171,8 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
     all.push({ path: parts.join("/"), matches: Number(piece.subarray(cut + 1).toString("latin1")) || 0, lines: [], binary: false });
   });
   inOrder(all);
-  if (a.output_mode !== "content") return { kind: "files", files: all, total: { files: all.length, lines: sum(all) }, ...rest };
+  const written = await asWritten(all.map((f) => f.path));
+  if (a.output_mode !== "content") return { kind: "files", files: all, total: { files: all.length, lines: sum(all) }, ...written, ...rest };
   // Only the files the page falls in are read again for their lines.
   const files: FoundFile[] = [];
   let at = 0;
@@ -157,9 +182,9 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
       next.push(`./${all[at].path}`);
       lines += all[at].matches;
     }
-    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, spend, skipped)));
+    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, spend, skipped, only)));
   }
-  return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...(at < all.length ? { paths: all.map((f) => f.path) } : {}), ...rest };
+  return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...(at < all.length ? { paths: all.map((f) => f.path) } : {}), ...written, ...rest };
 }
 
 /** The lines of a folder: what is in it, folders first, as a file tree shows them. */
@@ -252,7 +277,8 @@ async function readOne(place: Place, f: CodeCallArgs["read"]["files"][number], m
   if (from > total) throw new ToolError((at) => `${at(rel)}: ${total} lines, none from ${from}`);
   const text = lines.map((l, i) => `${from + i}\t${l}`).join("\n");
   const pointer = missing.pointers.includes(rel) ? ": a Git LFS pointer, the content itself is not kept here" : "";
-  return { text: (at) => `${at(rel)} (lines ${from}-${from + lines.length - 1} of ${total}${pointer})\n${text}`, chars: text.length };
+  const windows = (await place.windows())?.has(rel) ? "; in Windows-1252 in the repository, shown in UTF-8" : "";
+  return { text: (at) => `${at(rel)} (lines ${from}-${from + lines.length - 1} of ${total}${pointer}${windows})\n${text}`, chars: text.length };
 }
 
 /** Every file asked, one after the other; one that can't be read says why in its place. */
