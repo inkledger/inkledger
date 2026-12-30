@@ -89,6 +89,39 @@ describe("options", () => {
   it.each(["%ae", "%aE", "%al", "%aL", "%ce", "%cE", "%cl", "%cL"])("%s is an address: never shown", (f) => expect(why(`log --format='%h ${f}'`)).toContain("email"));
   it.each(["%d", "%D", "%N", "%GG", "%(trailers)", "%(describe)", "%x00", "%w(10)", "%+b", "%-b", "%<|(20)%an", "%m", "%gE", "%e"])("%s isn't one this reads", (f) => expect(why(`log --format='${f}'`)).toMatch(/--format/));
 
+  it.each([
+    "log -E --author='((a{1,200}){1,200}){1,50}'",
+    "log -E --grep='(((a{1,100}){1,100}){1,100}){1,100}'",
+    "log --grep='\\(\\(a\\{1,200\\}\\)\\{1,200\\}\\)\\{9\\}'",
+    "log --grep='a\\{9\\}' -E --author='(a{99}){99}'",
+    "log -G '(x{300}){300}'",
+    "log -G '(x{99,}){99}'",
+    `log -G '${"(".repeat(40)}a${"+)".repeat(40)}'`,
+    "log -G 'a{32767}'",
+    "log -G '[]{}]{9999}'",
+    "log -G 'a{99}{99}'",
+    "log -L ':\\(a\\{99\\}\\)\\{99\\}:a.ts'",
+    "blame -L ':\\(a\\{99\\}\\)\\{99\\}' a.ts",
+    "blame -L '/\\(a\\{99\\}\\)\\{99\\}/' a.ts",
+    "shortlog -E --author='(a{99}){99}'",
+  ])("a pattern git would need gigabytes for: %s", (line) => expect(why(line)).toMatch(/^(--author|--grep|-G|-L): .*repeats.*write/));
+
+  it.each(["log -G '(a.*)(b.*)\\2'", "log --grep='\\(a*\\)\\1'", "blame -L ':\\(a*\\)\\1' a.ts"])("nor what a group found, again: %s", (line) => expect(why(line)).toContain("write the text itself"));
+
+  it.each([
+    "log -E --author='[a-z.]{2,40}@example'",
+    "log --author='a{99}{99}'",
+    "log --grep='((a{99}){99}){99}'",
+    "log -F -E -F --grep='((a{99}){99}){99}'",
+    "log -G '^[0-9a-f]{40}$'",
+    "log -G 'function \\w+\\([^)]{0,200}\\)'",
+    "log -G '(\\w+\\.)+(get|set)[A-Z]\\w+ *= *(new +)?'",
+    "log -G '[{][^}]{1,300}[}]'",
+    "log -G '(\\d{1,3}\\.){3}\\d{1,3}'",
+    "log -S '((a{99}){99}){99}'",
+    "blame -L ':main' a.ts",
+  ])("one a person writes: %s", (line) => expect(why(line)).toMatch(/^taken/));
+
   it("a format as its pieces", () => {
     expect(piecesOf("%h%x09%<(10)%aN%n100%%")).toEqual([{ field: "h", pad: 0 }, { text: "\t" }, { field: "an", pad: 10 }, { text: "\n" }, { text: "100" }, { text: "%" }]);
     expect(readGit("log --abbrev-commit --format='%H'").format).toEqual([{ field: "h", pad: 0 }]);

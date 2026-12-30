@@ -5,6 +5,7 @@
 import { wordsOf } from "../gitWords";
 import { PAGE } from "./compose";
 import { ToolError } from "./found";
+import { checkPattern } from "./patterns";
 
 export const GIT_COMMANDS = ["log", "show", "diff", "blame", "shortlog"] as const;
 export type GitCommand = (typeof GIT_COMMANDS)[number];
@@ -367,7 +368,19 @@ export function readGit(line: string): GitAsk {
     }
   }
   for (const then of late) then();
+  checkPatterns(o);
   return o;
+}
+
+/** The patterns git's regex is given, each by the syntax git reads it with: which one is known only at the end. */
+function checkPatterns(o: GitAsk): void {
+  if (o.patterns.syntax !== "fixed") {
+    const extended = o.patterns.syntax === "extended";
+    for (const g of o.greps) checkPattern("--grep", g, extended);
+    for (const x of o.options) if (x.startsWith("--author=")) checkPattern("--author", x.slice("--author=".length), extended);
+  }
+  if (o.search?.letter === "G") checkPattern("-G", o.search.text, true);
+  for (const { range } of o.ranges) if (/^[:/]/.test(range)) checkPattern("-L", range, false);
 }
 
 const HISTORY = /^(?:[0-9a-f]{4,64}|HEAD|@)(?:[~^]\d*)*$|\.\./i;
