@@ -202,8 +202,9 @@ user's issues on that server and, when the user allows it, write their plans and
 - **Reading code** (`code_tools.rs`, `code_reading.rs`, `clones.rs`, `skills.rs`): `inkledger mcp` offers
   `code_sources`, `code_glob`, `code_grep`, `code_read` and `code_git` over the server's repositories, as far
   as the linked person may read them, and serves three skills (`src-tauri/skills/`). It answers several calls
-  at once. A clone found around the folder the agent started in is read there; only the repository's id goes
-  to the server. See [work/reference-code.md](work/reference-code.md).
+  at once. A clone found around the folder the agent started in is read there while it has the server's commit; only
+  the repository's id goes to the server. Servers are asked what they offer all at once, and one that is
+  silent hides nothing of the others. See [work/reference-code.md](work/reference-code.md).
 - Which servers can be linked: one over HTTPS, or one on this computer over http. A server on the
   office network over HTTPS (`https://<name or IP>:3443`, the Docker stack's local CA) links once
   that CA is installed in the system ([https.md](https.md#trusting-the-ca-on-other-machines)): the app

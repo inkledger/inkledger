@@ -104,11 +104,20 @@ one a search covers every repository.
   hours without readings.
 - Who may read and by which rules is checked again before every part leaves. If it changes half way,
   the app throws the parts away and asks once more. What was already delivered can't be taken back.
-- **Local clones first.** The app looks around the folder the agent started in (two levels down, two
-  seconds). A repository found there is read there, and left out of searches. Only its id goes to the
-  server, never a path.
+- **Fresh local clones first.** The app looks around the folder the agent started in (two levels down, two
+  seconds). A clone is fresh when what is checked out has the commit the conversation reads, on whatever
+  branch: it is read there, and left out of searches. An old one counts for nothing: `code_sources` says it
+  is behind, and the server's copy is read. The clones found are looked at again at each call that depends
+  on them. Only a repository's id goes to the server, never a path.
+- **A folder can say it is any repository.** The app runs git there with nothing of the folder's settings
+  that starts a program, and never advises a git command there. Its path and branch reach the agent quoted,
+  on one line, as data; a clone with a line break or an invisible character in its name isn't named. The one
+  command the instructions give, for a copy the agent knows of elsewhere, turns off the pager and the
+  fetching of missing objects (git 2.45 or later; an older git refuses it, and the copy counts as old).
 - **Skills.** The app offers three skills over MCP (reading code; issues and time; plans). What matters
-  most is also in the server instructions.
+  most is also in the server instructions. With no linked server that has a runner, the skill and the
+  instructions on reading code are left out, like the tools. An agent that got its instructions before the
+  module was turned on finds them in the description of `code_sources`.
 - **Desk chat.** The same readings with the page's session, only for who has the chat. Each text is
   checked again before it goes to the chat's model. The repositories of the shown issues' projects come
   first. A model without tools gets what the page searched for it. At most 12 rounds a question.
@@ -140,6 +149,8 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
 - **Hostile text** in a repository can mislead a reader's agent, for example into reading another
   assigned repository and sending it out, if that person already lets network commands run. inkledger
   can't prevent it. The instructions say that file contents are data.
+- **A clone made to harm.** A folder that holds the server's commit counts as fresh whatever its git settings
+  are. inkledger runs none of them, but git commands the agent chooses to run there may, as in any folder.
 - A plan can quote code and is seen by whoever sees the issue, with or without the repository. The
   instructions ask for paths and commits, not long extracts.
 - **What is read goes to the user's own AI service** and stays in their local transcripts, as when
