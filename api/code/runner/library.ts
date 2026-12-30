@@ -23,6 +23,7 @@ import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, refsOf, u
 import { find, grep, ls, read, ToolError } from "./files";
 import { deniedPath, GitFailure, sweepGit, TIP, type Git } from "./git";
 import { blame, diff, log, show, type History } from "./history";
+import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 import { ReadingStopped, type Located } from "./readings";
 import { toUtf8 } from "./utf8";
@@ -45,7 +46,7 @@ const BROKEN_MAX = 2;
 /** Files a copy may have. */
 const FILES_MAX = 500_000;
 /** Long answers held in memory, all together (chars). */
-const LONG_CHARS = 64 * 1024 * 1024;
+const LONG_CHARS = 16 * 1024 * 1024;
 const GIT_MS = 60_000;
 const GB = 1024 ** 3;
 
@@ -104,7 +105,7 @@ export type Place = {
 };
 
 const du = (dir: string): Promise<number> =>
-  new Promise((resolve) => execFile("du", ["-sk", "--", dir], { encoding: "utf8", maxBuffer: 1024 * 1024 }, (_err, out) => resolve(Number(/^(\d+)/.exec(String(out))?.[1] ?? 0) * 1024)));
+  new Promise((resolve) => void givesWay(execFile("du", ["-sk", "--", dir], { encoding: "utf8", maxBuffer: 1024 * 1024 }, (_err, out) => resolve(Number(/^(\d+)/.exec(String(out))?.[1] ?? 0) * 1024))));
 
 const every = (look: () => void): (() => void) => {
   const timer = setInterval(look, WATCH_MS);
@@ -143,10 +144,10 @@ export function createLibrary(o: LibraryOptions) {
   const promised = new Map<string, number>();
   const work = new Set<Promise<void>>();
   const underway = new Set<string>();
-  const inTurn = createSlots(o.parallel ?? 2);
+  const inTurn = createSlots(o.parallel ?? placesOn(CORES).fetches);
   /** Archives are made one at a time: each reads a whole history. */
   const building = createSlots(1);
-  const reading = createSlots(6);
+  const reading = createSlots(placesOn(CORES).short);
   let used = 0;
   let measured = false;
   let full = false;

@@ -100,8 +100,8 @@ export function createRunnerApp(o: RunnerAppOptions) {
       ? createReadings({
           locate: library.locate,
           run: (unit, signal) => library.reads(unit.source, unit.at, (place) => tools.run(place, unit.call, signal)),
-          compose: tools.compose,
-          weight: tools.weight,
+          compose: (call, results) => tools.compose(call, results),
+          weight: (call) => tools.weight(call),
           queue: o.queue,
           holdMs: o.holdMs,
         })

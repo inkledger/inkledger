@@ -12,6 +12,7 @@ import { join, relative } from "node:path";
 import { denyGlob, expandBraces, pathDenied } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
+import { CORES, givesWay, MB, MEMORY_MB, placesOn } from "./machine";
 import type { RepoTestAnswer, RunnerRepo } from "./protocol";
 
 /** Always left out of a checkout, whatever the scope says: what would configure an agent reading it. */
@@ -131,25 +132,26 @@ export function createGit(o: GitOptions) {
     "-c", "filter.lfs.process=",
     "-c", "filter.lfs.required=false",
     "-c", "advice.detachedHead=false",
+    "-c", `core.deltaBaseCacheLimit=${MEMORY_MB.unpacked}m`,
   ];
 
   /** Everything git is doing now: stopped with the runner. */
   const underWay = new Set<ChildProcess>();
   const followed = (child: ChildProcess): ChildProcess => {
-    underWay.add(child);
+    underWay.add(givesWay(child));
     const over = () => underWay.delete(child);
     child.on("close", over).on("error", over);
     return child;
   };
 
-  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal): Promise<string> =>
+  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal, maxBuffer = 256 * MB): Promise<string> =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason as Error);
       const child = followed(
         execFile(
           "git",
           [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
-          { env, timeout: within, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" },
+          { env, timeout: within, maxBuffer, encoding: "utf8" },
           (err, stdout, stderr) => {
             signal?.removeEventListener("abort", stop);
             if (!err) return resolve(String(stdout));
@@ -322,9 +324,9 @@ export function createGit(o: GitOptions) {
     await sweep(dir, deny);
   }
 
-  /** A git command that only reads a history: no key, no network, no pager, no program of the repository's own. */
+  /** A git command that only reads a history: no key, no network, no pager, no program of the repository's own. Its output is held whole, so no longer than an answer may be. */
   const readHistory = (history: string, args: readonly string[], within: number): Promise<string> =>
-    git(["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--git-dir", history, ...args], { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, undefined, within);
+    git(["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--git-dir", history, ...args], { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, undefined, within, undefined, MEMORY_MB.answer * MB);
 
   /** A git command over a repository on this disk, started: no key, no network. Its output is read as it comes (archive.ts). */
   const started = (dir: string, args: readonly string[]): ChildProcess =>
@@ -343,8 +345,8 @@ export const TIP = "refs/inkledger/tip";
 const INCOMING = "refs/inkledger/incoming";
 const KEPT = "refs/inkledger/kept/";
 
-/** What git may take while it packs: a very big file goes in as it is, and few threads with a small window each. Not for commands that show a file: past that size git calls it binary. */
-export const PACKING = ["-c", "core.bigFileThreshold=64m", "-c", "pack.windowMemory=64m", "-c", "pack.deltaCacheSize=64m", "-c", "pack.threads=2"] as const;
+/** What git may take while it packs: a very big file goes in as it is, and a core is left free, each thread with a small window. Not for commands that show a file: past that size git calls it binary. */
+export const PACKING = ["-c", "core.bigFileThreshold=64m", "-c", `pack.windowMemory=${Math.min(64, Math.ceil(MEMORY_MB.packing / placesOn(CORES).threads))}m`, "-c", "pack.deltaCacheSize=64m", "-c", `pack.threads=${placesOn(CORES).threads}`] as const;
 
 /** What a git command cut off leaves in a repository, and would stop the next one: its locks, packs half written. Only while nothing writes there. */
 export async function sweepGit(dir: string): Promise<void> {

@@ -6,9 +6,9 @@
 // (queue.ts), and the time it may take starts when it does. What is kept in memory has a limit, for one
 // reader and for all: past it the oldest answers go, and are read again if anyone asks.
 import { createHash, randomBytes } from "node:crypto";
-import { cpus } from "node:os";
 import type { CodeSkip } from "@contracts/code";
 import { ANSWER_FORMAT, PART_CHARS, partOf, type CodeCall } from "../tools";
+import { CORES, MB, MEMORY_MB, placesOn } from "./machine";
 import { createQueue, type Lane, type Queue } from "./queue";
 import type { LeaveRequest, MoreRequest, ReadAnswer, ReadSource, RunnerReadRefusal, RunnerSourceRead } from "./protocol";
 
@@ -24,9 +24,9 @@ export const WAITING_MAX = 100;
 export const WAITING_EACH = 20;
 /** Chars: of one answer, of one reader's answers kept, and of all that is kept. */
 export type MemoryLimits = { answer: number; reader: number; all: number };
-const MEMORY: MemoryLimits = { answer: 50 * 1024 * 1024, reader: 100 * 1024 * 1024, all: 400 * 1024 * 1024 };
-/** Heavy ones have the processor's cores but two, for the rest of the runner. */
-export const queueFor = (cores: number): Queue => createQueue({ short: { places: 6, each: 2 }, heavy: { places: Math.max(2, cores - 2), each: 1 } });
+const MEMORY: MemoryLimits = { answer: MEMORY_MB.answer * MB, reader: MEMORY_MB.reader * MB, all: MEMORY_MB.kept * MB };
+/** As many places as the machine has room for (machine.ts); of one reader, two short ones and one heavy. */
+export const queueFor = (cores: number): Queue => createQueue({ short: { places: placesOn(cores).short, each: 2 }, heavy: { places: placesOn(cores).heavy, each: 1 } });
 
 /** The version of a repository a reading takes. */
 export type Located = { ok: true; at: RunnerSourceRead } | { ok: false; why: Extract<RunnerReadRefusal, "preparing" | "commitGone"> };
@@ -72,7 +72,7 @@ export function createReadings(o: ReadingsOptions) {
   const now = o.now ?? Date.now;
   const holdMs = o.holdMs ?? HOLD_MS;
   const memory = o.memory ?? MEMORY;
-  const queue = o.queue ?? queueFor(cpus().length);
+  const queue = o.queue ?? queueFor(CORES);
   const units = new Map<string, Shared>();
   const tickets = new Map<string, Ticket>();
   let quiet: (() => void)[] = [];
@@ -127,7 +127,7 @@ export function createReadings(o: ReadingsOptions) {
   const unitsOf = (t: Ticket): Shared[] => t.units.flatMap((k) => units.get(k) ?? []);
   /** None of what is left of it has begun: it waits its turn. */
   const waits = (t: Ticket): boolean => t.settledAt === null && unitsOf(t).every((u) => u.settledAt !== null || queue.waits(u.waiting));
-  /** The readings that go before this one, null when it is under way. */
+  /** The readings before this one, those that hold the places among them: null when it is under way itself. */
   function ahead(id: string, t: Ticket): number | null {
     if (!waits(t)) return null;
     const first = unitsOf(t).find((u) => queue.waits(u.waiting));

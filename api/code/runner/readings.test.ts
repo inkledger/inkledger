@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rulesIdOf, type CodeCall } from "../tools";
 import type { ReadSource } from "./protocol";
+import { placesOn } from "./machine";
 import { createQueue } from "./queue";
-import { createReadings, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
+import { createReadings, queueFor, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
 
 // Whose turn it is, for how long, and how much is kept: the rest of a reading's contract is in
 // api/code/reading.test.ts, with the server's side.
@@ -88,8 +89,25 @@ describe("whose turn it is", () => {
     const first = w.ask("eve", "a file");
     await settled();
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await last).toMatchObject({ status: "pending", ahead: 2 });
+    // Two under way, two waiting.
+    expect(await last).toMatchObject({ status: "pending", ahead: 4 });
     expect(await first).toMatchObject({ status: "pending", ahead: null });
+  });
+
+  it.each([
+    [2, { short: 4, heavy: 1, threads: 1, fetches: 1 }],
+    [4, { short: 6, heavy: 2, threads: 3, fetches: 2 }],
+    [8, { short: 6, heavy: 6, threads: 7, fetches: 2 }],
+  ])("has places for a machine of %i cores", async (cores, places) => {
+    expect(placesOn(cores)).toEqual(places);
+    const w = world({ queue: queueFor(cores) });
+    for (let i = 0; i < 9; i++) for (const what of ["heavy", "short"]) void w.ask(`reader${i}`, `${what} ${i}`);
+    const last = w.ask("last", "heavy last");
+    await settled();
+    expect(w.begun().filter((b) => b.startsWith("heavy"))).toHaveLength(places.heavy);
+    expect(w.begun().filter((b) => b.startsWith("short"))).toHaveLength(places.short);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await last).toMatchObject({ status: "pending", ahead: 9 });
   });
 
   it("counts none of the wait in the time a reading may take, and doesn't let it wait for ever", async () => {

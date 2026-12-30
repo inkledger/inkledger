@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGit, deniedPath, failureOf, sparsePatterns } from "./git";
+import { givesWay } from "./machine";
 import type { RunnerRepo } from "./protocol";
 
 // The runner's git against a real repository over file:// (a runner built for tests; jobs never
@@ -120,6 +121,20 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     const sshOnly = createGit({ root: join(base, "root4") });
     expect(await sshOnly.testAccess(repo())).toEqual({ ok: false, code: "repoUnreachable" });
     await expect(sshOnly.checkout(repo(), join(base, "run4"), [])).rejects.toThrow(/protocol not allowed/);
+  });
+
+  it("what git does gives way to the rest of the machine, the runner itself doesn't", async () => {
+    const own = getPriority();
+    const child = createGit({ root: join(base, "root5"), protocol: "file" }).started(join(src, ".git"), ["cat-file", "--batch"]);
+    const over = new Promise((r) => child.on("close", r));
+    // It waits for its input: still there to be asked.
+    expect(getPriority(child.pid)).toBe(Math.max(own, constants.priority.PRIORITY_BELOW_NORMAL));
+    child.stdin?.end();
+    await over;
+    expect(getPriority()).toBe(own);
+    // One that never started, or is over, is no failure.
+    expect(() => givesWay({ pid: undefined })).not.toThrow();
+    expect(() => givesWay({ pid: child.pid })).not.toThrow();
   });
 
   it("sparse patterns and the sweep read globs as the server does", () => {

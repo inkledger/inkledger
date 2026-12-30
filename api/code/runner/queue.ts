@@ -5,11 +5,12 @@
 export type Lane = "short" | "heavy";
 export type LaneLimits = { /** At once */ places: number; /** Of one reader */ each: number };
 
-type Job = { token: object; lane: Lane; readers: () => Iterable<string>; begin: (reader: string) => void };
+type Running = { token: object; reader: string };
+type Job = { token: object; lane: Lane; readers: () => Iterable<string>; begin: (place: Running) => void };
 
 export function createQueue(limits: Record<Lane, LaneLimits>) {
   const waiting: Job[] = [];
-  const running: Record<Lane, string[]> = { short: [], heavy: [] };
+  const running: Record<Lane, Running[]> = { short: [], heavy: [] };
 
   /** The next to go on a lane, and whose place it takes: a reading several wait for goes as soon as one of them may. */
   function next(lane: Lane): { job: Job; reader: string } | null {
@@ -18,7 +19,7 @@ export function createQueue(limits: Record<Lane, LaneLimits>) {
     for (const job of waiting) {
       if (job.lane !== lane) continue;
       for (const reader of job.readers()) {
-        const has = running[lane].filter((r) => r === reader).length;
+        const has = running[lane].filter((r) => r.reader === reader).length;
         if (has < limits[lane].each && (best === null || has < best.has)) best = { job, reader, has };
       }
     }
@@ -28,21 +29,22 @@ export function createQueue(limits: Record<Lane, LaneLimits>) {
   function advance(lane: Lane): void {
     for (let go = next(lane); go; go = next(lane)) {
       waiting.splice(waiting.indexOf(go.job), 1);
-      running[lane].push(go.reader);
-      go.job.begin(go.reader);
+      const place = { token: go.job.token, reader: go.reader };
+      running[lane].push(place);
+      go.job.begin(place);
     }
   }
 
   return {
     /** Runs `fn` when its turn comes; `signal` takes it out of the line (its reason is the answer). Once begun, its place is free when `fn` is over, whatever the signal says. */
     async run<T>(o: { token: object; lane: Lane; readers: () => Iterable<string>; signal: AbortSignal }, fn: () => Promise<T>): Promise<T> {
-      const reader = await new Promise<string>((begin, reject) => {
+      const place = await new Promise<Running>((begin, reject) => {
         if (o.signal.aborted) return reject(o.signal.reason as Error);
         const job: Job = {
           ...o,
-          begin: (r) => {
+          begin: (at) => {
             o.signal.removeEventListener("abort", out);
-            begin(r);
+            begin(at);
           },
         };
         const out = () => {
@@ -56,7 +58,7 @@ export function createQueue(limits: Record<Lane, LaneLimits>) {
       try {
         return await fn();
       } finally {
-        running[o.lane].splice(running[o.lane].indexOf(reader), 1);
+        running[o.lane].splice(running[o.lane].indexOf(place), 1);
         advance(o.lane);
       }
     },
@@ -66,10 +68,12 @@ export function createQueue(limits: Record<Lane, LaneLimits>) {
       advance("heavy");
     },
     waits: (token: object): boolean => waiting.some((j) => j.token === token),
-    /** What waits before this on its lane, or null when it doesn't wait. */
+    /** What is before this on its lane, under way or waiting, or null when it doesn't wait. */
     before(token: object): object[] | null {
       const at = waiting.findIndex((j) => j.token === token);
-      return at < 0 ? null : waiting.slice(0, at).flatMap((j) => (j.lane === waiting[at].lane ? [j.token] : []));
+      if (at < 0) return null;
+      const { lane } = waiting[at];
+      return [...running[lane].map((r) => r.token), ...waiting.slice(0, at).flatMap((j) => (j.lane === lane ? [j.token] : []))];
     },
   };
 }
