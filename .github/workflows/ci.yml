@@ -63,6 +63,9 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
       - run: pnpm check
+      # Unit tests search code with rg: the runner's image doesn't promise it.
+      - name: Install ripgrep
+        run: command -v rg || { sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ripgrep; }
       - run: pnpm test
       - run: pnpm build
       - run: pnpm test:smoke
