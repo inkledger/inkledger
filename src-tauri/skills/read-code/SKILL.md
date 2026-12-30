@@ -5,7 +5,7 @@ description: Answer a question about a project's code or its history from the re
 
 # Read the code inkledger keeps
 
-1. If you are in a checkout of the project, or the user points at local files, read those with your usual tools and stop here.
+1. If you are in a checkout of the project, or the user points at local files, read those with your usual tools, as long as they are fresh: `code_sources` says it under `here` (step 2). Fresh, they are all you need.
 2. If you were told at the start which repositories there are, go straight to the other tools. Otherwise call `code_sources`: it lists the repositories open to the user, each under `/inkledger/<repository>`, with the commit this conversation reads and the files left out (`excludes`, and `excludesToo` of one repository). Of such a file you can't say that it isn't there or never was: say it is left out.
    - A repository with a copy at hand (`here`) is read there when its `use` line says it is fresh, that is when it has the server's commit; where each copy is comes after the list. An old one is left as it is, and the server's is read. Don't fetch or pull in it.
    - None, or turned off: say why, as the answer does, and work with what the user has.
@@ -23,6 +23,6 @@ description: Answer a question about a project's code or its history from the re
 
 ## Long readings
 
-Give a wide search, or many large files, to a subagent and keep its conclusion with the paths and the commit. Of a long answer you get the beginning, its longest lines cut where it is marked, how much it adds up to and what it left out. Ask for less or for a page; when you need all of it, the same call with `whole: true`: your client may save it to a local file, to search there.
+Give a wide search, or many large files, to a subagent and keep its conclusion with the paths and the commit. A long answer says when it is only the beginning, and how to get the rest: never conclude from the beginning what holds for all of it.
 
 A conversation stays on the versions it began with. Move to the latest with `code_sources` and `latest: true` only when the user asks for it, and then read again what you rely on.

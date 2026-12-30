@@ -131,7 +131,7 @@ one a search covers every repository.
 - **Fresh local clones first.** The app looks around the folder the agent started in (two levels down, two
   seconds). A clone is fresh when what is checked out has the commit the conversation reads, on whatever
   branch: it is read there, and left out of searches. An old one counts for nothing: `code_sources` says it
-  is behind, and the server's copy is read. The clones found are looked at again at each call that depends
+  is behind, or on another branch, and the server's copy is read. The clones found are looked at again at each call that depends
   on them. Only a repository's id goes to the server, never a path.
 - **A folder can say it is any repository.** The app runs git there with nothing of the folder's settings
   that starts a program, and never advises a git command there. Its path and branch reach the agent quoted,

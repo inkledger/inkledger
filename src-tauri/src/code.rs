@@ -926,13 +926,13 @@ pub async fn code_git_show(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A fresh folder under the system's temp folder, removed at the end.
-    struct Temp(PathBuf);
+    pub(crate) struct Temp(pub(crate) PathBuf);
     impl Temp {
-        fn new(name: &str) -> Temp {
+        pub(crate) fn new(name: &str) -> Temp {
             let dir = std::env::temp_dir().join(format!("ikl-code-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();

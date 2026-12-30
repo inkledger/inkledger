@@ -38,6 +38,8 @@ pub enum State {
     Fresh,
     /// It doesn't: the server's is read
     Old,
+    /// It has the commit, but what is checked out left before it: the server's is read
+    Aside,
     /// The server has no version yet to compare it with
     Unready,
     /// It has the commit but another address (a fork, a history taken in): not taken for the repository
@@ -50,6 +52,7 @@ impl State {
         match self {
             State::Fresh => "Fresh: it has the server's commit. Read its files there, not the server's copy.",
             State::Old => "Old: it is behind, without the server's commit. Leave it as it is and read the server's copy.",
+            State::Aside => "Another branch: it has the server's commit, but not in the files checked out. Leave it as it is and read the server's copy.",
             State::Unready => "The server has no version ready yet to compare it with: ask the user before you rely on it.",
             State::Other => {
                 "It has the server's commit but another address, a fork perhaps: not taken for this repository. Ask the user if it matters."
@@ -198,8 +201,9 @@ fn matches(dir: &Path, wanted: &[Wanted]) -> Vec<Local> {
         let state = match commit {
             _ if !same && !alias() => commit.map(|_| State::Other)?,
             Some(c) if git(dir, &["merge-base", "--is-ancestor", c, "HEAD"]).is_some() => State::Fresh,
+            Some(_) => State::Aside,
             None if w.commit.is_none() => State::Unready,
-            _ => State::Old,
+            None => State::Old,
         };
         Some(Local { id: w.id, path: dir.to_path_buf(), branch: branch.clone(), commit: head.clone(), state })
     };
@@ -303,6 +307,7 @@ pub async fn again(dirs: Vec<PathBuf>, wanted: Vec<Wanted>) -> Vec<(PathBuf, Vec
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    pub(crate) use crate::code::tests::Temp;
 
     /// git as nobody's: no settings of this computer, so the same everywhere.
     pub(crate) fn run(dir: &Path, args: &[&str]) -> String {
@@ -334,22 +339,6 @@ pub(crate) mod tests {
         let mut git = Command::new("git");
         git.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
         git
-    }
-
-    /// A folder of its own, gone at the end.
-    pub(crate) struct Temp(pub PathBuf);
-    impl Temp {
-        pub(crate) fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("ikl-clones-{}-{name}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir.canonicalize().unwrap())
-        }
-    }
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     /// A repository with one commit: its hash.
@@ -470,12 +459,12 @@ pub(crate) mod tests {
         let mine = commit(&dir, "mine");
         assert_eq!(state(&first), State::Fresh, "the user's own work on top of it");
         run(&dir, &["checkout", "-q", "main"]);
-        assert_eq!(state(&mine), State::Old, "here, but not in the files");
+        assert_eq!(state(&mine), State::Aside, "here, but not in the files");
         commit(&dir, "after it");
         assert_eq!(state(&first), State::Fresh, "further on");
         run(&dir, &["replace", &mine, &first]);
         run(&dir, &["branch", "-q", "-D", "feature"]);
-        assert_eq!(state(&mine), State::Old, "a replacement stands for nothing");
+        assert_eq!(state(&mine), State::Aside, "a replacement stands for nothing");
         let unready = Wanted { commit: None, ..shop("") };
         assert_eq!(looked(&dir, &[unready]).clones[0].state, State::Unready);
     }

@@ -99,7 +99,7 @@ impl Room {
         match tool {
             // Files asked for by name are there to be read: as much as a reading tool gives at once.
             "read" => Room { most: 45_000, begins: 40_000, line: 2_000 },
-            _ => Room { most: 45_000, begins: 20_000, line: 500 },
+            _ => Room { most: 45_000, begins: 10_000, line: 500 },
         }
     }
 
@@ -126,7 +126,7 @@ impl Room {
             n => format!(" Lines past {} characters are cut where it is marked: {n} of them.", self.line),
         };
         if all.chars().count() <= self.most {
-            return Some((all.clone(), format!("LONG LINES CUT:{cuts} The same call with whole: true gives all of it.")));
+            return Some((all.clone(), format!("LONG LINES CUT:{cuts} The same call with whole: true gives all of it, which your client may put in a local file to search.")));
         }
         let end = all.char_indices().nth(self.begins).map_or(all.len(), |(i, _)| i);
         let cut = all[..end].rfind('\n').filter(|&i| i > end / 2).unwrap_or(end);

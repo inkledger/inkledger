@@ -277,7 +277,7 @@ pub struct JobRoot {
     pub path: String,
 }
 
-/// A run as the server's claim gives it (contracts/aiLocal.ts LocalJob).
+/// A run as the server's claim gives it (servers before 0.3.7).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
@@ -451,7 +451,7 @@ pub struct Skipped {
     pub reason: String,
 }
 
-/// A finished run, kept until the page has posted it (contracts/aiLocal.ts LocalOutcome).
+/// A finished run, kept until the page has posted it (servers before 0.3.7).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
@@ -1004,8 +1004,8 @@ mod tests {
         }
     }
 
-    /// The server's job and the page's outcome as contracts/aiLocal.ts has them: the same files are
-    /// read by api/ai/planning/local.test.ts, so a field renamed on either side fails both.
+    /// The server's job and the page's outcome as servers before 0.3.7 have them: no later one asks
+    /// for a run, so these files don't change any more.
     #[test]
     fn the_servers_job_is_read_and_the_outcome_written_as_the_contract_says() {
         let job: Job = serde_json::from_str(include_str!("ai_local/fixtures/job.json")).expect("the server's job");

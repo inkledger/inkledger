@@ -99,7 +99,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         if let (Some(all), Value::Object(more)) = (properties.as_object_mut(), own) {
             all.extend(more);
             if name != "code_sources" {
-                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning: your client may save it to a local file, to search there." }));
+                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning." }));
             }
         }
         json!({
@@ -113,8 +113,8 @@ pub fn tools(offer: Offer) -> Vec<Value> {
     let path = |what: &str| json!({ "type": "string", "description": what });
     let sources = tool(
         "code_sources",
-        "The repositories the user's inkledger server keeps for their agents: the path of each, its branch, the commit this conversation reads, its tracker projects, behind when its copy may lag, the files left out (excludes, and excludesToo of that one: they can't be found or read here, so finding none doesn't mean there is or was none), and the user's own copies at hand (here: which to read; where they are is after the list). When this server's instructions already list them, go straight to the other code tools: their answers name the commit read. Call it when they don't, or to ask what is left out. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
-        json!({ "latest": { "type": "boolean", "description": "Move to the latest versions." } }),
+        "The repositories the user's inkledger server keeps for their agents: the path of each, its branch, the commit this conversation reads, its tracker projects, behind when its copy may lag, the files left out (excludes, and excludesToo of that one: they can't be found or read here, so finding none doesn't mean there is or was none), and the user's own copies at hand (here: which to read; where they are is after the list). When this server's instructions already list them, go straight to the other code tools. Call it when they don't, or to ask what is left out. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
+        json!({ "latest": { "type": "boolean" } }),
         &[],
     );
     if offer < Offer::All {
@@ -189,8 +189,7 @@ fn folders(tool: &str, args: &Value) -> Option<Vec<String>> {
         },
         "git" => match text(args, "repo").trim() {
             // Paths written whole in the command, bare or after a revision.
-            "" => text(args, "command")
-                .split(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+            "" => written_paths(text(args, "command"))
                 .filter_map(|w| of(w.find(ROOT).filter(|&i| i == 0 || w[..i].ends_with(':')).map_or("", |i| &w[i..])))
                 .map(Some)
                 .collect(),
@@ -202,7 +201,25 @@ fn folders(tool: &str, args: &Value) -> Option<Vec<String>> {
     if asked.is_empty() {
         return None;
     }
-    asked.into_iter().collect()
+    // Each once, however many of its files are asked.
+    let mut all = asked.into_iter().collect::<Option<Vec<_>>>()?;
+    all.sort();
+    all.dedup();
+    Some(all)
+}
+
+/// The words of a git command that may be paths: not a text looked for, whatever it looks like.
+fn written_paths(command: &str) -> impl Iterator<Item = &str> {
+    let mut value = false;
+    let mut paths = false;
+    command.split(|c: char| c.is_whitespace() || c == '\'' || c == '"').filter(|w| !w.is_empty()).filter(move |w| {
+        let text = std::mem::replace(
+            &mut value,
+            !paths && ["-S", "-G", "--grep", "--author", "--format", "--pretty"].contains(&w.trim_end_matches('=')),
+        );
+        paths |= *w == "--" && !text;
+        !text
+    })
 }
 
 /// What the server's answer to code/sources lets this person read. None: it says nothing new (unreachable, or
@@ -1260,6 +1277,12 @@ pub(crate) mod tests {
         assert_eq!(of("git", json!({ "command": "log --oneline -- /inkledger/shop/src" })), shop);
         assert_eq!(of("git", json!({ "command": "show HEAD:/inkledger/shop/a" })), shop);
         assert_eq!(of("git", json!({ "command": "log --grep=not/inkledger/shop/a" })), None);
+        // Two files of one repository name it once.
+        assert_eq!(of("read", json!({ "files": [{ "file_path": "/inkledger/shop/a" }, { "file_path": "/inkledger/shop/b" }] })), shop);
+        assert_eq!(of("git", json!({ "command": "log -- /inkledger/shop/a /inkledger/shop/b" })), shop);
+        // A path that is searched for, not read.
+        assert_eq!(of("git", json!({ "command": "log -S '/inkledger/shop/a'" })), None);
+        assert_eq!(of("git", json!({ "command": "log --grep '/inkledger/shop/a' -- /inkledger/shop/b" })), shop);
     }
 
     #[test]
