@@ -88,7 +88,7 @@ export type CodeSource = {
   projects: string[];
   /** Where a clone of it comes from: how the app tells one on the reader's computer */
   remotes: { host: string; path: string }[];
-  /** The globs never read of it: files there are, that no answer shows */
+  /** The globs never read of it, its own and the ones of every repository: files there may be, that no answer shows */
   excludes: string[];
 };
 /** What a person's agents read: `on` as they chose it, the repositories open to them, and the runner. */

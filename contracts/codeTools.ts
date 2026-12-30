@@ -12,6 +12,15 @@ const PRIVATE_FILES = [".npmrc", ".netrc", ".pypirc", ".git-credentials", ".envr
 const PRIVATE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
 const ENV_EXAMPLES = [".env.example", ".env.sample", ".env.template"];
 
+/** What isPrivateName leaves out, as globs: told to a reader beside a repository's own, or a file not found reads as one that never was. */
+export const PRIVATE_GLOBS: readonly string[] = [
+  "**/.env",
+  "**/.env.*",
+  ...PRIVATE_DIRS.filter(d => ![".git", ".hg", ".svn"].includes(d)).map(d => `**/${d}/**`),
+  ...PRIVATE_FILES.map(f => `**/${f}`),
+  ...PRIVATE_EXTENSIONS.map(e => `**/*${e}`),
+];
+
 /**
  * A file or folder the model never sees: version control (the git tools read history),
  * and what usually holds secrets (.env files, keys, credentials). Examples stay readable.

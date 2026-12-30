@@ -7,6 +7,7 @@ import { parseCodeCall, rulesIdOf, sourceKeyOf, type CodeCallName } from "../too
 import { refsOf } from "./archive";
 import { proveArchive, RULES_TWO } from "./archiveProof";
 import { createCodeTools } from "./codeTools";
+import { compose, PAGE } from "./compose";
 import { createGit } from "./git";
 import { aliasOf, merged, nameOf, searchOf, withoutEmails, written } from "./history";
 import { read } from "./files";
@@ -172,7 +173,8 @@ describe("files", { timeout: 60_000 }, () => {
   });
 
   it.each([
-    ["/inkledger/shop/.env", "not there, or never read here"],
+    ["/inkledger/shop/.env", "never read here, by the rules code_sources shows, so this doesn't say whether there is or ever was one"],
+    ["/inkledger/shop/no/such.p12", "doesn't say whether there is or ever was one"],
     ["/inkledger/shop/none.txt", "not there, or never read here"],
     ["/inkledger/shop/../../etc/passwd", 'without ".."'],
     ["/inkledger/shop/logo.bin", "not a text file (10 bytes)"],
@@ -213,6 +215,10 @@ describe("history", { timeout: 60_000 }, () => {
     expect(body(all).split("\n")).toEqual(["/inkledger/shop  links", "/inkledger/shop  app renamed", "/inkledger/lib  util, again", "/inkledger/shop  second, APP-7", "/inkledger/lib  util, the first", "/inkledger/shop  first"]);
     expect(body(await run("log -n 2 --skip 1 --format=%s", [shop, lib]))).toBe("/inkledger/shop  app renamed\n/inkledger/lib  util, again");
     expect(body(await run("log -n 2 --reverse --format=%s", [shop, lib]))).toBe("/inkledger/shop  app renamed\n/inkledger/shop  links");
+    expect(body(await run("log --max-parents=0 --format=%s", [shop, lib]))).toBe("/inkledger/lib  util, the first\n/inkledger/shop  first");
+    const every = await run("log --all --format=%s", [shop, lib]);
+    expect(body(every)).toBe(body(all));
+    expect(every.match(/one branch of each repository is kept here/g)).toHaveLength(2);
     expect(body(await run("shortlog -sn", [shop, lib]))).toBe("     2\tAda Byron\n     2\tada\n     1\tBob\n     1\tCORP\\bob");
   });
 
@@ -334,8 +340,18 @@ describe("history", { timeout: 60_000 }, () => {
     expect(error).toBe(false);
     expect(text).toContain("/inkledger/lib  util, again");
     expect(await run("log --format=%s src/util.ts", [shop, lib])).toContain("not in this answer: /inkledger/shop: src/util.ts: neither a revision nor a path");
-    expect((await ask("git", { command: "log --all" })).text.match(/not used here/g)).toHaveLength(1);
+    expect((await ask("git", { command: "log --branches" })).text.match(/not used here/g)).toHaveLength(1);
   });
+});
+
+it("a long page of a history says that it is one before anything else: its end may never be seen", () => {
+  const commits = Array.from({ length: PAGE + 1 }, (_, i) => ({ at: PAGE - i, head: `commit number ${i}`, body: "" }));
+  const found = { kind: "commits", commits, more: true, page: { skip: 0, limit: null }, reverse: false, short: true, notes: [], missing: NOTHING_MISSING };
+  const parts = [{ unit: { source: { folder: "shop" } }, result: { text: "", error: false, found } }] as unknown as Parameters<typeof compose>[1];
+  const { text } = compose({ tool: "git", args: { command: "log --oneline" } }, parts, { every: false, linked: [] });
+  const note = `[commits 1-${PAGE}, the latest first; there are more: --skip=${PAGE} for the next ones, or -n for as many as you want]`;
+  expect(text.startsWith(`${note}\n\ncommit number 0\n`)).toBe(true);
+  expect(text.endsWith(`commit number ${PAGE - 1}\n\n${note}`)).toBe(true);
 });
 
 it("a folder left out is left out whichever way its accent is written there", { timeout: 60_000 }, async () => {

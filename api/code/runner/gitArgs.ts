@@ -43,6 +43,8 @@ export type GitAsk = {
   follow: boolean;
   numbered: boolean;
   summary: boolean;
+  /** Every branch was asked for: there is one here, and the answer says so */
+  everyBranch: boolean;
 };
 
 type Take = (o: GitAsk, value: string) => void;
@@ -240,6 +242,9 @@ const walkOptions: Record<string, Option> = {
   "--no-merges": plain("--no-merges"),
   "--first-parent": plain("--first-parent"),
   "--full-history": plain("--full-history"),
+  "--max-parents": { value: "needs", take: (o, v) => o.options.push(`--max-parents=${number("--max-parents", v)}`) },
+  "--min-parents": { value: "needs", take: (o, v) => o.options.push(`--min-parents=${number("--min-parents", v)}`) },
+  "--all": { value: "none", take: (o) => (o.everyBranch = true) },
 };
 
 const lineRange: Option = {
@@ -291,7 +296,6 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
 
 /** Why some that are asked for often aren't there. */
 const WHY: Readonly<Record<string, string>> = {
-  "--all": "one branch of each repository is kept here, and it is read whole already",
   "--branches": "one branch of each repository is kept here",
   "--remotes": "one branch of each repository is kept here",
   "--tags": "no tags are kept here",
@@ -320,7 +324,7 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.

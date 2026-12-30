@@ -7,6 +7,7 @@ import { createHmac } from "node:crypto";
 import { asc, eq, inArray, lt } from "drizzle-orm";
 import { aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, type User } from "@db/schema";
 import type { CodeReply, CodeSource, CodeSources } from "@contracts/code";
+import { PRIVATE_GLOBS } from "@contracts/codeTools";
 import { t } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { recordIn, type AuditRequest } from "../lib/audit";
@@ -48,7 +49,7 @@ export async function sourcesOf(user: Reader, now = new Date()): Promise<CodeSou
       behind: r.readyCommit !== null && r.copyError !== null,
       projects: [...new Set(links.filter((l) => l.id === r.id).map((l) => l.key))],
       remotes: [remoteOf(r.url)].filter((x) => x !== null),
-      excludes: deny,
+      excludes: [...deny, ...PRIVATE_GLOBS.filter((g) => !deny.includes(g) && !deny.includes(g.slice(3)))],
     }),
   );
   return { on: s?.on ?? true, runner, reason, message: reason === null ? null : t(SAID[reason]), signIn: s?.signIn.until ? { until: s.signIn.until.toISOString(), soon: s.signIn.soon } : null, repositories };

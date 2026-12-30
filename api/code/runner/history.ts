@@ -391,6 +391,7 @@ async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean
   }
   // Said every time, never only when one was left out: that would tell which addresses there are.
   if (a.greps.length > 0) notes.push(() => "email addresses in commit messages are never shown, so not searched either: --author finds a person by theirs");
+  if (a.everyBranch) notes.push(() => `one branch of each repository is kept here, ${r.place.at.branch} of this one: what is only on another isn't in this answer`);
   const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);
   if (empty) {
     notes.push(() => `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}`);

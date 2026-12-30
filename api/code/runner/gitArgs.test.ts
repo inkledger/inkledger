@@ -54,13 +54,14 @@ describe("options", () => {
     ["diff a1b2c3d..HEAD -- src", { before: ["a1b2c3d..HEAD"], after: ["src"] }],
     ["blame -L 10,+5 -w -M -C a.ts", { ranges: [{ range: "10,+5", path: "" }], options: ["-w", "-M", "-C"] }],
     ["shortlog -sn", { summary: true, numbered: true }],
+    ["log --all --max-parents=0", { everyBranch: true, options: ["--max-parents=0"] }],
     ["shortlog -s -n --no-merges", { summary: true, numbered: true, options: ["--no-merges"] }],
   ])("%s", (line, read) => expect(readGit(line)).toMatchObject(read));
 
   // Each goes round what is allowed in a way of its own.
   it.each([
     "log --output=x", "log --output x", "diff --output=x", "show -ox", "log --ext-diff", "log --textconv", "diff --no-index a b", "log --binary", "log -p -a", "log --text", "log --raw", "log --full-index",
-    "log --graph", "log --all", "log --branches", "log --decorate", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
+    "log --graph", "log --branches", "log --decorate", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
     "log --onel", "log --name-stat", "log --auth=x", "log --outpu=x", "log --invert-grep --grep=x", "log -O x", "log -Ox", "log --pickaxe-all -Sx", "log --pickaxe-regex -Sx", "log --find-object=abc1234", "log --notes", "log --submodule", "log -P --grep=x", "log --encoding=utf-8", "log --committer=x",
     "shortlog -e", "shortlog -sne", "shortlog --email", "shortlog --group=trailer:co-authored-by", "shortlog --format=%ae", "blame --contents x a.ts", "blame -e a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
   ])("refused by its name, with what can be used: %s", (line) => expect(why(line)).toMatch(/not used here.*you can use /s));

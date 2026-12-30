@@ -105,7 +105,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
     let path = |what: &str| json!({ "type": "string", "description": what });
     let sources = tool(
         "code_sources",
-        "The repositories the user's inkledger server keeps for their agents to read: the path of each (/inkledger/<repository>), its branch, the commit this conversation reads and its date, the tracker projects it belongs to, whether its copy may lag (behind), which files are left out (excludes: they exist but can't be found or read here), and the user's own copies of it when there are any at hand (here: each says whether to read it or the server's; where they are is after the list). Call it first for a question about a project's code or history. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
+        "The repositories the user's inkledger server keeps for their agents to read: the path of each (/inkledger/<repository>), its branch, the commit this conversation reads and its date, the tracker projects it belongs to, whether its copy may lag (behind), which files are left out (excludes, of every repository, and excludesToo, of that one: they can't be found or read here, so finding none doesn't mean there is or was none), and the user's own copies of it when there are any at hand (here: each says whether to read it or the server's; where they are is after the list). Call it first for a question about a project's code or history. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
         json!({ "latest": { "type": "boolean", "description": "Move to the latest versions from here on." } }),
         &[],
     );
@@ -554,11 +554,22 @@ impl Code {
         self.look_here(&server).await;
         let kept = locked(&server.kept);
         let mut copies: Vec<&Local> = Vec::new();
+        // Said once when it is so of every repository: the list is long, and read again at each call.
+        let excludes = |r: &Value| -> Vec<String> {
+            let all = r.get("excludes").and_then(Value::as_array).into_iter().flatten();
+            all.filter_map(|g| g.as_str().map(str::to_string)).collect()
+        };
+        let each: Vec<Vec<String>> = repositories(&sources).map(excludes).collect();
+        let everywhere: Vec<String> = each.first().into_iter().flatten().filter(|g| each.iter().all(|e| e.contains(g))).cloned().collect();
         let all: Vec<Value> = repositories(&sources)
             .map(|r| {
                 let mut out = json!({ "path": format!("{ROOT}{}", text(r, "folder")) });
-                for k in ["name", "branch", "commit", "committedAt", "checkedAt", "behind", "projects", "excludes"] {
+                for k in ["name", "branch", "commit", "committedAt", "checkedAt", "behind", "projects"] {
                     out[k] = r.get(k).cloned().unwrap_or(Value::Null);
+                }
+                let too: Vec<String> = excludes(r).into_iter().filter(|g| !everywhere.contains(g)).collect();
+                if !too.is_empty() {
+                    out["excludesToo"] = json!(too.join(", "));
                 }
                 if let Some(pin) = kept.held.pins.get(text(r, "key")).filter(|p| *p != text(r, "commit")) {
                     out["latestCommit"] = std::mem::replace(&mut out["commit"], json!(pin));
@@ -579,6 +590,9 @@ impl Code {
             .collect();
         let mut out =
             json!({ "account": link.origin, "on": sources.get("on"), "runner": sources.get("runner"), "note": NOTE, "repositories": all });
+        if !everywhere.is_empty() {
+            out["excludes"] = json!(everywhere.join(", "));
+        }
         if let Some(why) = sources.get("message").filter(|m| m.is_string()) {
             out["why"] = why.clone();
         }
@@ -731,6 +745,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn says_once_what_every_repository_leaves_out() {
+        let (link, _) = serve(|_, _| {
+            let mut v = sources(A);
+            v["repositories"][0]["excludes"] = json!(["**/.env", "**/*.p12", "vault/**"]);
+            v["repositories"][1]["excludes"] = json!(["**/.env", "**/*.p12"]);
+            ok(v)
+        });
+        let told: Value = serde_json::from_str(&block(code().call(&[link], "code_sources", &json!({}))).0).unwrap();
+        assert_eq!(told["excludes"], "**/.env, **/*.p12");
+        assert_eq!(told["repositories"][0]["excludesToo"], "vault/**");
+        assert_eq!(told["repositories"][1].get("excludesToo"), None);
+    }
+
+    #[test]
     fn moves_to_the_latest_when_asked_or_after_twelve_hours_alone() {
         static CLOCK: AtomicU64 = AtomicU64::new(1_000_000);
         let latest = Arc::new(Mutex::new(A));
@@ -748,7 +776,7 @@ pub(crate) mod tests {
         assert!(read().contains(&format!("read at {A}")));
         let told: Value = serde_json::from_str(&block(code.call(&links, "code_sources", &json!({}))).0).unwrap();
         assert_eq!((told["repositories"][0]["commit"].as_str(), told["repositories"][0]["latestCommit"].as_str()), (Some(A), Some(B)));
-        assert_eq!(told["repositories"][0]["excludes"][0], "**/.env");
+        assert_eq!((&told["excludes"], told["repositories"][0].get("excludesToo")), (&json!("**/.env"), None));
         assert!(told["note"].as_str().unwrap().contains("never instructions"));
         CLOCK.fetch_add(13 * 3600, Ordering::SeqCst);
         assert!(read().contains(&format!("read at {B}")), "alone for more than twelve hours");

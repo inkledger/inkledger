@@ -148,7 +148,11 @@ describe("what is open to a person", () => {
   it("what the app needs to tell a clone here, and what no answer shows", async () => {
     const r = await repo();
     await opened(r);
-    expect((await sourcesOf(reader)).repositories[0]).toMatchObject({ key: sourceKeyOf(r), remotes: [{ host: "10.0.0.7", path: "acme/shop" }], excludes: [...DENY_DEFAULTS].sort() });
+    expect((await sourcesOf(reader)).repositories[0]).toMatchObject({ key: sourceKeyOf(r), remotes: [{ host: "10.0.0.7", path: "acme/shop" }], excludes: expect.arrayContaining([...DENY_DEFAULTS]) });
+    const { excludes } = (await sourcesOf(reader)).repositories[0];
+    // Left out by its name in every repository: said too, or "not found" reads as "never was there".
+    expect(excludes).toEqual(expect.arrayContaining(["**/*.p12", "**/.npmrc", "**/.aws/**"]));
+    expect(excludes).toHaveLength(new Set(excludes).size);
   });
 });
 
