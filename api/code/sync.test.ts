@@ -166,6 +166,13 @@ describe("Update now", () => {
 });
 
 describe("a repository the runner would not take", () => {
+  it("why another couldn't be handed over is written though the runner doesn't answer", async () => {
+    const id = await repo({ host: "git.shop.example" });
+    useRunnerForTests(runner({ sync: () => Promise.reject(new RunnerUnavailable("unreachable")) }));
+    await expect(syncRound()).rejects.toThrow();
+    expect((await rowOf(id)).copy_error).toBe("unresolved");
+  });
+
   it("is said to have failed, and the others are written down all the same", async () => {
     const [bad, good] = [await repo(), await repo()];
     await syncRound();

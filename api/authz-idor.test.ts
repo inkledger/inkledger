@@ -127,6 +127,7 @@ const SKIPS: Record<string, string> = {
   "ai.scopes.upsert seen.repositoryIds": "the repositories the window showed, compared with the ones there are, manageServer (api/code/access.test.ts)",
   "ai.repos.create key": "the deploy key being made or pasted for a new repository, manageServer (no id of anyone's)",
   "ai.repos.create key.privateKey": "the pasted deploy key of a new repository, manageServer (no id of anyone's)",
+  "ai.repos.create key.repositoryId": "the repository whose deploy key is used here too: the server's, manageServer (api/code/repos/repoAccess.test.ts)",
   "ai.repos.rotateKey key": "the deploy key replacing a repository's, manageServer (no id of anyone's)",
   "ai.repos.update": "repositories are the server's, manageServer (the permission tests below; api/code/repos/repos.test.ts)",
   "ai.repos.rotateKey": "repositories are the server's, manageServer (the permission tests below; api/code/repos/repos.test.ts)",

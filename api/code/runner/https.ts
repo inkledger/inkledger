@@ -87,7 +87,16 @@ export type RunError = { message: string; killed: boolean; signal: NodeJS.Signal
 
 /** As `execFile`, with the secret waiting on descriptor 3 (execFile passes only three). */
 export function runWithSecret(args: readonly string[], o: { env: NodeJS.ProcessEnv; timeout: number; maxBuffer: number; secret: string }, done: (err: RunError | null, stdout: string, stderr: string) => void): ChildProcess {
-  const child = spawn("git", args, { env: o.env, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+  // A group of its own: what talks to the host is git's child, and one still waiting to connect doesn't notice that git is gone.
+  const child = spawn("git", args, { env: o.env, stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true });
+  child.kill = (signal = "SIGTERM") => {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return false;
+    try {
+      return process.kill(-child.pid, signal);
+    } catch {
+      return false;
+    }
+  };
   const said: { out: Buffer[]; err: Buffer[] } = { out: [], err: [] };
   let held = 0;
   let killed = false;

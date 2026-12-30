@@ -130,6 +130,9 @@ describe("a token or a password", () => {
     expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main" })).toEqual({ ok: false, problem: "access" });
     expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", key: token })).toMatchObject({ ok: true, publicKey: "" });
     expect(await row(id)).toMatchObject({ accessKind: "token", status: "new", sealedPrivateKey: "", publicKey: "", keyFingerprint: "", hostKey: null, hostKeyFingerprint: null });
+    // Another address, so another project: who reads it is to be chosen again.
+    expect(await row(id)).toMatchObject({ sourceVersion: 2, readersUrl: null });
+    expect((await view(id))?.readers).toEqual({ roleIds: [], teamIds: [] });
     const last = (await events()).slice(-2);
     expect(last.map((e) => e.action)).toEqual(["ai.repos.rotateKey", "ai.repos.update"]);
     expect(JSON.parse(last[0].after)).toMatchObject({ keySource: "token" });

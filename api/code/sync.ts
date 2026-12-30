@@ -115,10 +115,17 @@ export async function syncRound(now: readonly number[] = []): Promise<Round> {
     if (h.ok) repos.push(h.repo);
     else blocked.set(r.id, h.error);
   }
+  const writeDown = async (id: number, error: CopyError) => {
+    if (rows.find((r) => r.id === id)?.copyError !== error) await getDb().update(aiRepositories).set({ copyError: error }).where(eq(aiRepositories.id, id));
+  };
+  for (const [id, error] of blocked) await writeDown(id, error);
   const said = await runner.sync({ keep, repos, now: [...now] });
   // What the runner would not take of one repository: the others went on.
-  for (const id of said.refused ?? []) if (!blocked.has(id)) blocked.set(id, "failed");
-  for (const [id, error] of blocked) if (rows.find((r) => r.id === id)?.copyError !== error) await getDb().update(aiRepositories).set({ copyError: error }).where(eq(aiRepositories.id, id));
+  for (const id of said.refused ?? []) {
+    if (blocked.has(id)) continue;
+    blocked.set(id, "failed");
+    await writeDown(id, "failed");
+  }
   return { told: true, busy: await noteAll(said, blocked), blocked };
 }
 

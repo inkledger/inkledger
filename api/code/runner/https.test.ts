@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunnerApp } from "./app";
@@ -139,6 +140,38 @@ describe("git over HTTPS", { timeout: 60_000 }, () => {
   it("a host that isn't there: said (its name, that resolves to nothing, was never looked up either)", async () => {
     expect(await fresh().git.testAccess(remote({ port: 1, url: `https://${SIM_HOST}:1/team/shop.git` }))).toEqual({ ok: false, code: "repoUnreachable" });
     expect(sim.seen).toEqual([]);
+  });
+
+  it("a host that takes the call and says nothing: git is stopped with what it started, when told to and when its time is over", async () => {
+    let called: () => void = () => undefined;
+    const calls = new Set<Socket>();
+    const mute = createServer((s) => {
+      calls.add(s.on("error", () => undefined));
+      called();
+    });
+    await new Promise<void>((r) => mute.listen(0, "127.0.0.1", r));
+    const address = mute.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const url = `https://${SIM_HOST}:${port}/mute.git`;
+    const left = () => execFileSync("ps", ["axww"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").filter((l) => l.includes("remote-https") && l.includes(url));
+    try {
+      const { root, git } = fresh();
+      const abort = new AbortController();
+      let during = 0;
+      const onCall = new Promise<void>((r) => (called = r)).then(() => {
+        during = left().length;
+        abort.abort(new Error("told to stop"));
+      });
+      await expect(git.fetchHistory(remote({ url, port }), join(root, "history.git"), "main", 40_000, abort.signal)).rejects.toThrow("told to stop");
+      await onCall;
+      expect([during > 0, left()]).toEqual([true, []]);
+      expect(await createGit({ root, timeoutMs: 1_500 }).testAccess(remote({ url, port }))).toEqual({ ok: false, code: "repoUnreachable" });
+      expect(left()).toEqual([]);
+    } finally {
+      const closed = new Promise((r) => mute.close(r));
+      for (const s of calls) s.destroy();
+      await closed;
+    }
   });
 
   it("a history fetched over another address goes on over the one there is now", async () => {
