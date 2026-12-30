@@ -4,7 +4,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { buildArchive, placeholder, refsOf, updateArchive, type ArchiveGit, type Denied } from "./archive";
+import { buildArchive, refsOf, updateArchive, type ArchiveGit, type Denied } from "./archive";
 import { createGit, deniedPath } from "./git";
 
 export const RULES_ONE: readonly string[] = ["**/secrets/**", "vault"];
@@ -196,10 +196,17 @@ export async function proveArchive(base: string): Promise<Proof> {
         const m = /^\d+ blob ([0-9a-f]+)\t(.+)$/s.exec(line);
         if (m) all.set(m[1], (all.get(m[1]) ?? false) || !denied(m[2]));
       }
+    const standing = new Set<string>();
     for (const [h, may] of all) {
       const [read, bare, original] = await Promise.all([ask(archive, ["cat-file", "blob", h]), ask(archive, ["--no-replace-objects", "cat-file", "blob", h]), ask(full, ["cat-file", "blob", h])]);
       if (may && !(read.ok && read.bytes.equals(original.bytes))) say(`${when}: ${h} may be read and isn't as it was`);
-      if (!may && (bare.ok || read.bytes.toString() !== placeholder(h))) say(`${when}: ${h} may not be read and is there`);
+      if (may) continue;
+      const stands = read.bytes.toString();
+      if (bare.ok || !/^\[ikl-excluded:[0-9a-f]{12}\]\n$/.test(stands)) say(`${when}: ${h} may not be read and is there`);
+      // A short secret could be guessed from its hash: what stands for it says nothing of it, and is no other's.
+      if (stands.includes(h.slice(0, 7))) say(`${when}: what stands for ${h} gives its hash`);
+      if (standing.has(stands)) say(`${when}: two contents left out can't be told apart`);
+      standing.add(stands);
     }
     const refs = await refsOf(archive);
     const wanted = [...all].filter(([, may]) => !may).map(([h]) => h);

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseCodeCall, rulesIdOf, sourceKeyOf, type CodeCallName } from "../tools";
+import { refsOf } from "./archive";
 import { proveArchive, RULES_TWO } from "./archiveProof";
 import { createCodeTools } from "./codeTools";
 import { createGit } from "./git";
@@ -448,14 +449,26 @@ describe("the repository made to break the archive (archiveProof.ts)", { timeout
     ];
     const leaks: string[] = [];
     let answered = 0;
+    const source = sourceOf(hard);
+    const located = await library.locate(source);
+    if (!located.ok) throw new Error(located.why);
+    // Nor their hashes: a short secret could be guessed from them.
+    const out = await library.reads(source, located.at, async (place) => new Set([...((await refsOf(place.archive))?.excluded.keys() ?? [])].map((h) => h.slice(0, 7))));
+    expect(out.size).toBeGreaterThan(5);
+    let indexes = 0;
     for (const [tool, args] of asks) {
       const { text, error } = await ask(tool, args, [hard]);
       if (!error) answered++;
       // What was asked may be said back; what follows the word may not.
       const found = [...new Set(text.match(/SECRET_[A-Z_]+/g) ?? [])];
       if (found.length) leaks.push(`${tool} ${JSON.stringify(args)}: ${found.join(", ")}`);
+      const hashes = (text.match(/[0-9a-f]{7,64}/g) ?? []).filter((h) => out.has(h.slice(0, 7)) && !JSON.stringify(args).includes(h));
+      if (hashes.length) leaks.push(`${tool} ${JSON.stringify(args)}: the hash ${hashes[0]}`);
+      if (/^index [0-9a-f]{12}\.\.[0-9a-f]{12}/m.test(text)) indexes++;
     }
     expect(leaks).toEqual([]);
+    // The others keep theirs, as a clone has them.
+    expect(indexes).toBeGreaterThan(5);
     // Most of them do answer: it isn't that nothing works.
     expect(answered).toBeGreaterThan(asks.length / 2);
   });

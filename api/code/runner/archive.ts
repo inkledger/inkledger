@@ -3,10 +3,13 @@
 // trees and every file's content but the ones that only ever were under paths never read: those are not
 // there at all, so no git option can show them. In their place a replacement ref (git replace) leads to
 // a line that says so, and blame, -L or --follow go on working. Commits and hashes stay the original ones.
+//   That line says nothing of the content, nor of its hash: a short secret could be guessed from it, away
+// from here. What is left of it is in the hashes of the folders and commits above, which stay as a clone
+// has them: whoever knows all the rest of a folder could still try guesses against its hash (accepted).
 //   A content that is, or was, at one path that may be read stays: it can be read from there.
 // Made aside and renamed by whoever calls (library.ts); brought up to date in place, the refs last, so a
 // reading under way of an earlier commit never sees half of it.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -21,14 +24,16 @@ export type StartGit = (args: readonly string[]) => ChildProcess;
 export type Denied = (path: string) => boolean;
 
 /** Bump it when what an archive holds changes: the ones made before are made again. */
-export const ARCHIVE_VERSION = 1;
+export const ARCHIVE_VERSION = 2;
 /** Past this many packs it is made again rather than added to. */
 export const PACKS_MAX = 50;
 export const ARCHIVE_TIP = "refs/inkledger/tip";
 const REPLACE = "refs/replace/";
 
-/** What stands for a content that can't be read. */
-export const placeholder = (hash: string): string => `[ikl-excluded:${hash.slice(0, 12)}]\n`;
+/** What stands for a content that can't be read: by chance, one for each, so that two are still told apart. The refs remember which is whose. */
+const placeholder = (): string => `[ikl-excluded:${randomBytes(6).toString("hex")}]\n`;
+/** Contents left out, each with the hash of what stands for it. */
+type Excluded = ReadonlyMap<string, string>;
 
 export class ArchiveFailure extends Error {}
 
@@ -156,40 +161,40 @@ async function pack(full: StartGit, archive: string, range: readonly string[], c
 
 const blobHash = (text: string, like: string): string => createHash(like.length === 64 ? "sha256" : "sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
 
-/** The placeholders of these contents written into the archive. */
-async function writePlaceholders(read: StartGit, hashes: readonly string[]): Promise<void> {
-  if (hashes.length === 0) return;
+/** A placeholder for each of these contents written into the archive. */
+async function writePlaceholders(read: StartGit, hashes: readonly string[]): Promise<Excluded> {
+  const texts = hashes.map(placeholder);
+  const standing = new Map(hashes.map((h, i) => [h, blobHash(texts[i], h)]));
+  if (hashes.length === 0) return standing;
   const importing = read(["-c", "fastimport.unpackLimit=0", "fast-import", "--quiet", "--done"]);
   out(importing).resume();
   const done = ended(importing, "writing the placeholders");
   function* blobs() {
-    for (const h of hashes) {
-      const text = placeholder(h);
-      yield `blob\ndata ${Buffer.byteLength(text)}\n${text}\n`;
-    }
+    for (const text of texts) yield `blob\ndata ${Buffer.byteLength(text)}\n${text}\n`;
     yield "done\n";
   }
   await Promise.all([feed(importing, blobs()), done]);
+  return standing;
 }
 
 /** The archive's refs, all at once: its tip and what stands for each content left out. */
-async function writeRefs(archive: string, tip: string, excluded: ReadonlySet<string>): Promise<void> {
+async function writeRefs(archive: string, tip: string, excluded: Excluded): Promise<void> {
   const file = join(archive, "packed-refs");
-  const lines = [...excluded].sort().map((h) => `${blobHash(placeholder(h), h)} ${REPLACE}${h}\n`);
+  const lines = [...excluded].sort(([a], [b]) => (a < b ? -1 : 1)).map(([h, stands]) => `${stands} ${REPLACE}${h}\n`);
   await writeFile(`${file}.new`, `# pack-refs with: peeled fully-peeled sorted \n${tip} ${ARCHIVE_TIP}\n${lines.join("")}`);
   await rename(`${file}.new`, file);
 }
 
 /** The archive's refs as they are: null when there is none, or not one of ours. */
-export async function refsOf(archive: string): Promise<{ tip: string; excluded: Set<string> } | null> {
+export async function refsOf(archive: string): Promise<{ tip: string; excluded: Map<string, string> } | null> {
   const text = await readFile(join(archive, "packed-refs"), "utf8").catch(() => null);
   if (text === null) return null;
   let tip: string | null = null;
-  const excluded = new Set<string>();
+  const excluded = new Map<string, string>();
   for (const line of text.split("\n")) {
     const [hash, name] = line.split(" ");
     if (name === ARCHIVE_TIP) tip = hash;
-    else if (name?.startsWith(REPLACE)) excluded.add(name.slice(REPLACE.length));
+    else if (name?.startsWith(REPLACE)) excluded.set(name.slice(REPLACE.length), hash);
   }
   return tip === null ? null : { tip, excluded };
 }
@@ -204,12 +209,12 @@ async function held(read: StartGit): Promise<Set<string>> {
 }
 
 /** Nothing left out may be there, and nothing else may be missing: else the archive is not used. */
-function check(there: ReadonlySet<string>, wanted: ReadonlyMap<string, boolean>, excluded: ReadonlySet<string>, only: boolean): void {
+function check(there: ReadonlySet<string>, wanted: ReadonlyMap<string, boolean>, excluded: Excluded, only: boolean): void {
   const standing = new Set<string>();
-  for (const h of excluded) {
+  for (const [h, stands] of excluded) {
     if (there.has(h)) throw new ArchiveFailure("a content left out is in the archive");
-    if (!there.has(blobHash(placeholder(h), h))) throw new ArchiveFailure("a placeholder is missing");
-    if (only) standing.add(blobHash(placeholder(h), h));
+    if (!there.has(stands)) throw new ArchiveFailure("a placeholder is missing");
+    if (only) standing.add(stands);
   }
   for (const [h, kept] of wanted) if (kept ? !there.has(h) : !there.has(h) && !excluded.has(h)) throw new ArchiveFailure("a content is missing from the archive");
   if (only) for (const h of there) if (wanted.get(h) !== true && !standing.has(h)) throw new ArchiveFailure("a content nobody asked for is in the archive");
@@ -235,9 +240,8 @@ export async function buildArchive(git: ArchiveGit, archive: string, tip: string
   await writeFile(join(archive, "config"), `${config.trimEnd()}\n[core]\n\tabbrev = 12\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`);
   const contents = await contentsOf(git.full, [tip, ...also], denied);
   const kept = [...contents].flatMap(([h, may]) => (may ? [h] : []));
-  const excluded = new Set([...contents].flatMap(([h, may]) => (may ? [] : [h])));
   await pack(git.full, archive, [tip, ...also], kept);
-  await writePlaceholders(git.read, [...excluded]);
+  const excluded = await writePlaceholders(git.read, [...contents].flatMap(([h, may]) => (may ? [] : [h])));
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, false);
   check(await held(git.read), contents, excluded, true);
@@ -253,12 +257,11 @@ export async function updateArchive(git: ArchiveGit, archive: string, tip: strin
   const contents = await contentsOf(git.full, range, denied);
   const had = await held(git.read);
   const kept = [...contents].flatMap(([h, may]) => (may && !had.has(h) ? [h] : []));
-  const excluded = new Set(before.excluded);
+  const excluded = new Map(before.excluded);
   for (const h of kept) excluded.delete(h);
   const fresh = [...contents].flatMap(([h, may]) => (!may && !had.has(h) && !excluded.has(h) ? [h] : []));
-  for (const h of fresh) excluded.add(h);
   await pack(git.full, archive, range, kept);
-  await writePlaceholders(git.read, fresh);
+  for (const [h, stands] of await writePlaceholders(git.read, fresh)) excluded.set(h, stands);
   check(await held(git.read), contents, excluded, false);
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, true);

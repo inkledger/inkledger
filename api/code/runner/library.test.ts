@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readFile } from "node:fs/promises";
@@ -293,6 +293,25 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     expect(await readOf(w, source(r, { deny }))).toMatchObject({ commit: old.at.readCommit });
     expect(readdirSync(join(w.folder(), "archive"))).toHaveLength(1);
     expect(readdirSync(join(w.folder(), "files"))).toHaveLength(1);
+  });
+
+  it("reads nothing from an archive an older version of this program made: it is made again, the host not asked", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    rmSync(h.dir, { recursive: true });
+    const [now] = readdirSync(join(w.folder(), "archive"));
+    const before = now.replace(/^([0-9a-f]+)-\d+-/, "$1-1-");
+    expect(before).not.toBe(now);
+    renameSync(join(w.folder(), "archive", now), join(w.folder(), "archive", before));
+    const state = join(w.folder(), "state.json");
+    writeFileSync(state, readFileSync(state, "utf8").replaceAll(now, before));
+    const next = library({}, w.root);
+    expect(await readOf(next, source(r))).toBe("preparing");
+    await next.lib.settled();
+    expect(await readOf(next, source(r))).toMatchObject({ commit: h.first });
+    expect(readdirSync(join(w.folder(), "archive")).join()).not.toContain(before);
   });
 
   it("makes a copy again as soon as a request brings rules it hasn't seen", async () => {

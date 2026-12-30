@@ -25,19 +25,30 @@ export const withoutEmails = (text: string): string =>
 /** A name as it is; one that is an address is what comes before the "@". */
 export const nameOf = (name: string): string => withoutEmails(name) === name ? name : name.replace(/<?([^\s<>@]+)@[^\s<>]+>?/g, "$1");
 
-type Run = { place: Place; signal: AbortSignal; missing: Missing };
+type Run = { place: Place; signal: AbortSignal; missing: Missing; /** The hashes of the contents left out, as far as they are shown: never said, a short secret could be guessed from its own */ hidden: () => Promise<ReadonlySet<string>> };
+
+/** As much of a hash as git shows (archive.ts core.abbrev). */
+const SHOWN = 12;
+function hiddenIn(archive: string): Run["hidden"] {
+  let known: Promise<ReadonlySet<string>> | undefined;
+  return () => (known ??= refsOf(archive).then((refs) => new Set([...(refs?.excluded.keys() ?? [])].map((h) => h.slice(0, SHOWN)))));
+}
+/** Changes without the line that gives the hashes of a file before and after, where one is of a content left out. */
+const withoutHashes = (changes: string, hidden: ReadonlySet<string>): string =>
+  hidden.size === 0 ? changes : changes.replace(/^index ([0-9a-f,]+)\.\.([0-9a-f]+)(?: \d{6})?\n?/gm, (line, from: string, to: string) => ([...from.split(","), to].some((h) => hidden.has(h.slice(0, SHOWN))) ? "" : line));
 
 const start = (r: Run, args: readonly string[]) => r.place.git.started(r.place.archive, ["-c", "core.quotePath=false", "-c", "diff.renames=true", ...args]);
 
 /** git's own words about a command it could not carry out, without where the archive is. */
-const failed = (r: Run, said: string): ToolError => {
-  const words = said.split("\n").filter((l) => /^(fatal|error):/.test(l)).map((l) => l.replace(/^(fatal|error): */, ""));
+const failed = async (r: Run, said: string): Promise<ToolError> => {
+  const hidden = await r.hidden();
+  const words = said.split("\n").filter((l) => /^(fatal|error):/.test(l)).map((l) => l.replace(/^(fatal|error): */, "").replace(/[0-9a-f]{12,64}/g, (h) => (hidden.has(h.slice(0, SHOWN)) ? "a content never read here" : h)));
   return new ToolError(`git could not answer that: ${withoutEmails(words.join("; ").split(r.place.archive).join("")).slice(0, 500) || "it gave no reason"}`);
 };
 
 async function out(r: Run, args: readonly string[]): Promise<Buffer> {
   const { code, said, out: bytes } = await whole(start(r, args), r.signal);
-  if (code !== 0) throw failed(r, said);
+  if (code !== 0) throw await failed(r, said);
   return bytes;
 }
 const ask = async (r: Run, args: readonly string[]): Promise<string | null> => {
@@ -161,7 +172,7 @@ async function commits(r: Run, w: Walk, search: Walk["search"][number] | null, e
       return true;
     });
     if (enough) return;
-    if (code !== 0) throw failed(r, said);
+    if (code !== 0) throw await failed(r, said);
     if (begun) record(Buffer.concat(held));
   };
   if (search === null) return read([w.command]);
@@ -228,6 +239,7 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
   const left = await byAddress(r, a, w);
   // One for both lists: they are kept side by side.
   const spend = budget();
+  const hidden: ReadonlySet<string> = w.contentless ? new Set() : await r.hidden();
   const one = async (search: Walk["search"][number] | null) => {
     const found: Walked[] = [];
     let more = false;
@@ -238,7 +250,7 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
         more = true;
         return false;
       }
-      const text = decodeLines(body).replace(/^\n+/, "").trimEnd();
+      const text = withoutHashes(decodeLines(body), hidden).replace(/^\n+/, "").trimEnd();
       spend(EACH + text.length);
       const head = headOf(a.format, fields, spend);
       if (found.length >= (soft ?? 0)) page += head.length + text.length;
@@ -465,7 +477,7 @@ async function diff(r: Run, a: GitAsk): Promise<Found> {
     if (alone) notes.push(() => `compared with the version read, ${r.place.at.readCommit.slice(0, 12)} (there is no working copy here)`);
     between = alone ? [...revs, r.place.at.readCommit] : revs;
   }
-  const text = decodeLines(await out(r, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...a.options, ...between, ...specs(paths)])).trimEnd();
+  const text = withoutHashes(decodeLines(await out(r, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...a.options, ...between, ...specs(paths)])), await r.hidden()).trimEnd();
   const extra = await about(r, a, paths, false);
   return { kind: "text", text: () => text || "(no difference)", missing: extra.missing, notes };
 }
@@ -514,4 +526,4 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
   return { kind: "text", text: (name) => `${name(path)} at ${tip.slice(0, 12)} (lines ${first}-${now.line}, each group under the commit that last changed it)\n${lines.join("\n")}`, missing: extra.missing, notes: extra.notes };
 }
 
-export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog })[a.command]({ place, missing, signal }, a);
+export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog })[a.command]({ place, missing, signal, hidden: hiddenIn(place.archive) }, a);

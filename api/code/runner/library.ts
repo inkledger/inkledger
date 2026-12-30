@@ -157,7 +157,9 @@ export function createLibrary(o: LibraryOptions) {
   const filesAt = (folder: string, commit: string, rules: string) => join(code, folder, "files", `${commit}-${rules}`);
   const archiveAt = (folder: string, name: string) => join(code, folder, "archive", name);
   const there = (path: string) => !going.has(path) && existsSync(path);
-  const whole = (folder: string, r: Ready) => there(filesAt(folder, r.commit, r.rulesId)) && there(archiveAt(folder, r.archive));
+  /** One an older version of this program made is as if it weren't there: it is made again. */
+  const ofNow = (r: Ready) => r.archive.startsWith(`${r.rulesId}-${ARCHIVE_VERSION}-`);
+  const whole = (folder: string, r: Ready) => ofNow(r) && there(filesAt(folder, r.commit, r.rulesId)) && there(archiveAt(folder, r.archive));
 
   /** Work that goes on by itself: `settled` waits for it. */
   function goOn(what: string, fn: () => Promise<void>): void {
