@@ -295,7 +295,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       // The owners before the account's own row, the order every other change takes them in.
       if (turnsOff) await lockOwners(tx);
       let user = u;
-      let opened = f.active === true && u.disabledAt !== null;
+      let opened = false;
       if (Object.keys(values).length) [user] = await tx.update(users).set(values).where(eq(users.id, u.id)).returning();
       const link = and(eq(userIdentities.userId, u.id), eq(userIdentities.providerId, actor.provider.id));
       // A renamed account still waiting for its first sign-in waits under its new userName.
@@ -310,7 +310,7 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
         const moved = held.length ? await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held))).returning({ id: userIdentities.id }) : [];
         opened ||= moved.length > 0;
       }
-      if (opened) await assertMakerMayGive(tx, actor, await codeOpenersOf(user, tx), "This account");
+      if (opened || (f.active === true && user.disabledAt)) await assertMakerMayGive(tx, actor, await codeOpenersOf(user, tx), "This account");
       if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
