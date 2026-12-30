@@ -5,7 +5,7 @@
 // a run of minutes never waits on a silent connection.
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { CODE_CALLS, READ_REFUSALS, REPO_TOOLS, ticketSchema, type ReadVersion } from "../tools";
+import { CODE_CALLS, ticketSchema, type ReadVersion } from "../tools";
 import { CODE_SKIPS } from "@contracts/code";
 import type { LocalObserved } from "@contracts/aiLocal";
 
@@ -289,31 +289,6 @@ export type CopyState = {
 };
 export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean; /** Free on the disk (null: not known), and what is kept free: under it nothing new is made */ freeBytes: number | null; reserveBytes: number; /** Repositories whose part of the request wasn't valid: not looked at */ refused?: number[] };
 
-/** One tool over a repository's copy (api/code/tools.ts checks the arguments, here and on the server). */
-export const callRequestSchema = z.strictObject({
-  repo: repoRef,
-  /** The version to read, by its hash (or the start of it); null: the one ready */
-  commit: z
-    .string()
-    .regex(/^[0-9a-f]{7,64}$/i)
-    .nullable(),
-  deny: denySchema,
-  /** Which part of a long answer */
-  part: z.number().int().min(1).max(100_000),
-  tool: z.enum(REPO_TOOLS),
-  args: z.record(z.string(), z.unknown()),
-});
-export type CallRequest = z.infer<typeof callRequestSchema>;
-/** An answer asked for again by its ticket, with the repository it reads. */
-export const collectRequestSchema = z.strictObject({ repositoryId: z.number().int().positive(), ticket: ticketSchema });
-export type CollectRequest = z.infer<typeof collectRequestSchema>;
-export const toolAnswerSchema = z.union([
-  z.object({ ok: z.literal(false), code: z.literal("pending"), ticket: ticketSchema }),
-  z.object({ ok: z.literal(false), code: z.literal("ticketGone") }),
-  z.object({ ok: z.literal(true), version: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }), text: z.string(), part: z.number(), parts: z.number(), error: z.boolean() }),
-  z.object({ ok: z.literal(false), code: z.enum(READ_REFUSALS), current: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }).nullable() }),
-]);
-
 // --- reading over one or more repositories (docs/work/reference-code.md), protocol 4
 
 /** Who reads, as the runner tells one from another: never who they are. */
@@ -330,9 +305,14 @@ export const readSourceSchema = z.strictObject({
   pinnedCommit: commitHash.nullable(),
   deny: denySchema,
   rulesId,
+  /** Where it comes from: what the address of a submodule is relative to */
+  remote: z.strictObject({ host: z.string().max(253), path: z.string().max(600) }).nullable().optional(),
 });
 export type ReadSource = z.infer<typeof readSourceSchema>;
-export const readRequestSchema = z.strictObject({ reader, sources: z.array(readSourceSchema).min(1).max(500), /** None was named: one that can't be read is left out, and said */ every: z.boolean(), tool: z.enum(CODE_CALLS), args: z.record(z.string(), z.unknown()) });
+/** A repository open to the reader and where it comes from: a submodule is told by it. Said to this reader only. */
+const linkedSchema = z.strictObject({ folder: readSourceSchema.shape.folder, host: z.string().max(253), path: z.string().max(600) });
+export type Linked = z.infer<typeof linkedSchema>;
+export const readRequestSchema = z.strictObject({ reader, sources: z.array(readSourceSchema).min(1).max(500), linked: z.array(linkedSchema).max(5_000).optional(), /** None was named: one that can't be read is left out, and said */ every: z.boolean(), tool: z.enum(CODE_CALLS), args: z.record(z.string(), z.unknown()) });
 export type ReadRequest = z.infer<typeof readRequestSchema>;
 /** An answer, or its next part, by its ticket: with what is open to the reader now, and by which rules. */
 export const moreRequestSchema = z.strictObject({ reader, ticket: ticketSchema, part: z.number().int().min(1).max(1_000_000), open: z.array(z.strictObject({ key: sourceKey, rulesId })).max(5_000) });

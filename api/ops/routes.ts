@@ -96,7 +96,11 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
   const agentKey = openBearerKey(agentKeyUser);
   const readsCode = (path: string) => path.startsWith(`${AGENT_BASE}/code/`);
   app.use("/api/agent/*", limitRoute(() => limiters().agent, (c) => (readsCode(c.req.path) ? null : agentKey(c))));
-  app.use(`${AGENT_BASE}/code/*`, limitRoute(() => limiters().agentCode, agentKey));
+  const codeReader = async (c: Parameters<typeof agentKey>[0]): Promise<string | null> => {
+    const reader = await agentKeyUser(c.req.header("authorization")).catch(() => null);
+    return reader ? `u:${reader.user.id}` : agentKey(c);
+  };
+  app.use(`${AGENT_BASE}/code/*`, limitRoute(() => limiters().agentCode, codeReader));
 
   setGauges({
     pool: poolStats,

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createRunnerApp } from "./code/runner/app";
+import { createCodeTools } from "./code/runner/codeTools";
 import { createGit } from "./code/runner/git";
 import { createLibrary } from "./code/runner/library";
 import { proveArchive } from "./code/runner/archiveProof";
@@ -66,7 +67,7 @@ for (const dir of ["runs", "keys"]) {
 }
 if (inMemory) await rm(inMemory, { recursive: true, force: true });
 
-const { app, running, stop: finish, sweep } = createRunnerApp({ token, root, git, library, query, capacity, path, claudeApiUrl, executable });
+const { app, running, stop: finish, sweep } = createRunnerApp({ token, root, git, library, tools: createCodeTools(), query, capacity, path, claudeApiUrl, executable });
 const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}, ${capacity} job(s) at once`));
 
 setInterval(sweep, 60_000).unref();

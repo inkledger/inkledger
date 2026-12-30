@@ -29,8 +29,6 @@ const runner = (o: Partial<RunnerClient> = {}): RunnerClient => ({
   run: never,
   hostKeys: never,
   test: never,
-  call: never,
-  collect: never,
   read: never,
   more: never,
   leave: never,

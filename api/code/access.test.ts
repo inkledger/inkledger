@@ -55,14 +55,12 @@ const runner = (): RunnerClient => ({
   test: never,
   sync: never,
   copies: never,
-  collect: never,
-  read: never,
+  read: async (req) => {
+    calls.push(...req.sources);
+    return { status: "done", text: "x", part: 1, parts: 1, ticket: null, stamp: "s", error: false, skipped: [], sources: req.sources.map((s) => ({ key: s.key, branch: "main", readCommit: COMMIT, latestCommit: COMMIT, committedAt: "2026-12-30T08:00:00Z", rulesId: s.rulesId })) };
+  },
   more: never,
   leave: never,
-  call: async (req) => {
-    calls.push(req);
-    return { ok: true, text: "x", part: 1, parts: 1, error: false, version: { branch: "main", commit: COMMIT, committedAt: "2026-12-30T08:00:00Z" } };
-  },
 });
 
 async function repo(name = `Shop ${++n}`, url = URL_1): Promise<AiRepository> {
@@ -72,6 +70,8 @@ async function repo(name = `Shop ${++n}`, url = URL_1): Promise<AiRepository> {
 async function opened(r: AiRepository): Promise<void> {
   await as(admin).ai.repos.setAccess({ id: r.id, roleIds: [], teamIds: [team], seen: { url: r.url, sourceVersion: r.sourceVersion, roleIds: [], teamIds: [] } });
 }
+/** One of the tools over all that is open to them. */
+const look = (u: User) => readCode(u, { tool: "glob", args: { pattern: "**" }, pins: {}, seen: {}, local: [] });
 const names = async (u: User) => (await sourcesOf(u)).repositories.map((r) => r.name);
 const scope = async (projectKey: string, denyGlobs: string[], repositoryIds: number[]) => as(admin).ai.scopes.upsert({ trackerType: "jira", trackerBase: "https://jira.example.com", projectKey, denyGlobs, addendum: "", linkedProjects: [], repositoryIds });
 const ownDeny = async (id: number) => JSON.parse((await one<{ deny_globs: string | null }>("SELECT deny_globs FROM ai_repositories WHERE id = ?", id)).deny_globs ?? "null") as string[] | null;
@@ -117,7 +117,7 @@ describe("what is open to a person", () => {
     expect(await names(reader)).toEqual([r.name]);
     for (const bad of ["[", "{}", '["a", 1]', "null", null]) {
       await q("UPDATE ai_repositories SET deny_globs = ? WHERE id = ?", bad, r.id);
-      expect([bad, await names(reader), await code(readCode(reader, { repository: r.name, tool: "ls", args: { path: "" } }, { req: new Request("http://localhost/") }))]).toEqual([bad, [], "PRECONDITION_FAILED"]);
+      expect([bad, await names(reader), await look(reader)]).toMatchObject([bad, [], { status: "refused", code: "none" }]);
     }
     await q("UPDATE ai_repositories SET deny_globs = '[]', readers_url = ? WHERE id = ?", URL_2, r.id);
     expect(await names(reader)).toEqual([]);
@@ -253,7 +253,7 @@ describe("what is never read belongs to the repository", () => {
     expect(await ownDeny(r.id)).toEqual(["plans/**", "private/**"]);
     await scope("AAA", [], [r.id]);
     await scope("BBB", ["plans/**"], []);
-    await readCode(reader, { repository: r.name, tool: "ls", args: { path: "" } }, { req: new Request("http://localhost/") });
+    expect(await look(reader)).toMatchObject({ status: "done" });
     expect(calls[0].deny).toEqual(expect.arrayContaining(["plans/**", "private/**"]));
   });
 
@@ -298,7 +298,7 @@ describe("who saved last saw what there was", () => {
     const r = await repo();
     await scope("AAA", ["private/**"], [r.id]);
     await opened(r);
-    await readCode(reader, { repository: r.name, tool: "ls", args: { path: "" } }, { req: new Request("http://localhost/") });
+    expect(await look(reader)).toMatchObject({ status: "done" });
     await q("UPDATE ai_repositories SET ready_commit = ?, accepted_commit = ? WHERE id = ?", COMMIT, COMMIT, r.id);
     await as(admin).ai.repos.update({ id: r.id, name: r.name, url: URL_2, branch: "main" });
     expect(await names(reader)).toEqual([]);

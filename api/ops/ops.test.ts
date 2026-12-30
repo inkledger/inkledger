@@ -149,6 +149,10 @@ describe("routes", { timeout: 60_000 }, () => {
       const key = newAgentKey();
       await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'l', 1)", id, agentKeyHash(key));
       expect([await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.21"), await ask("/api/agent/v1/none", key, "198.51.100.23")]).toEqual([404, 404, 429]);
+      // Readings of repositories: one count for the person, whichever of their keys asks.
+      const other = newAgentKey();
+      await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'm', 1)", id, agentKeyHash(other));
+      expect([await ask("/api/agent/v1/code/none", key, "198.51.100.21"), await ask("/api/agent/v1/code/none", other, "198.51.100.21"), await ask("/api/agent/v1/code/none", other, "198.51.100.23")]).toEqual([404, 404, 429]);
     } finally {
       g.__iklLimiters = kept;
     }

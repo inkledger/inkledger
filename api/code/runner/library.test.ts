@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { createCodeTools } from "./codeTools";
 import { createGit } from "./git";
 import { createLibrary, KEEP_MS, type LibraryOptions } from "./library";
 import type { ReadSource, SyncRepo } from "./protocol";
@@ -18,6 +20,8 @@ vi.spyOn(console, "warn").mockImplementation(() => undefined);
 const MB = 1024 ** 2;
 const GB = 1024 ** 3;
 let made = 0;
+const tools = createCodeTools();
+const never = new AbortController().signal;
 
 /** A repository on its host, and what is done to it. */
 function host() {
@@ -71,10 +75,22 @@ function library(over: Partial<LibraryOptions> = {}, root = join(base, `root-${+
       await lib.settled();
       return (await lib.state()).repos;
     },
-    call: (r: SyncRepo, over: { commit?: string; deny?: string[] } = {}) => lib.call({ id: r.id, url: r.url, commit: over.commit ?? null, deny: over.deny ?? r.deny, part: 1 }, { tool: "read", args: { files: [{ path: "a.txt" }] } }),
+    /** a.txt as a reading gives it, or why there is none */
+    async call(r: SyncRepo, over: { commit?: string; deny?: string[] } = {}) {
+      const source = sourceOf(r, over);
+      const located = await lib.locate(source);
+      if (!located.ok) return located;
+      const { error, found } = await lib.reads(source, located.at, (place) => tools.run(place, { tool: "read", args: { files: [{ file_path: "a.txt" }] } }, never));
+      return { ok: !error, commit: located.at.readCommit, text: found?.kind === "read" ? found.files[0].text((p) => p) : "" };
+    },
     folder: () => join(code, readdirSync(code).find((n) => /^\d/.test(n)) ?? "none"),
   };
 }
+
+const sourceOf = (r: SyncRepo, over: { commit?: string; deny?: string[] } = {}): ReadSource => {
+  const deny = over.deny ?? r.deny;
+  return { key: sourceKeyOf({ id: r.id, url: r.url, sourceVersion: 1 }), folder: "shop", aliases: [], pinnedCommit: over.commit ?? null, deny, rulesId: rulesIdOf(deny) };
+};
 
 function gate() {
   let open: () => void = () => undefined;
@@ -125,7 +141,7 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     await lookedAt.opened;
     held.open();
     await w.lib.settled();
-    expect(await w.call(a)).toMatchObject({ ok: true, version: { commit: second } });
+    expect(await w.call(a)).toMatchObject({ ok: true, commit: second });
   });
 
   it("lets another repository in once one was closed to everyone", async () => {
@@ -161,7 +177,7 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     writeFileSync(join(w.folder(), "repo.git/HEAD"), "not a repository any more\n");
     const next = h.commit({ "a.txt": "two\n" });
     expect(await w.look(repo(1, h))).toMatchObject([{ error: "failed", ready: { commit: h.first } }]);
-    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, version: { commit: h.first } });
+    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, commit: h.first });
     await w.look(repo(1, h));
     expect(await w.look(repo(1, h))).toMatchObject([{ error: null, ready: { commit: next } }]);
   });
@@ -170,16 +186,22 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     const h = host();
     const held = gate();
     const w = library();
-    const slow = library({ git: { ...w.git, readHistory: async (...args) => (args[1].includes("log") ? (held.reached(), await held.opened) : undefined, w.git.readHistory(...args)) } }, w.root);
+    const slow = library({}, w.root);
     const r = repo(1, h);
     await slow.look(r);
-    const reading = slow.lib.call({ id: 1, url: r.url, commit: null, deny: [], part: 1 }, { tool: "log", args: { files: false, limit: 10, offset: 0 } });
+    const located = await slow.lib.locate(sourceOf(r));
+    if (!located.ok) throw new Error(located.why);
+    const reading = slow.lib.reads(sourceOf(r), located.at, async (place) => {
+      held.reached();
+      await held.opened;
+      return readFile(join(place.files, "a.txt"), "utf8");
+    });
     await held.arrived;
     await slow.lib.sync({ keep: [], repos: [], now: [] });
     await slow.lib.settled();
     held.open();
-    expect(await reading).toMatchObject({ ok: true, error: false, text: expect.stringContaining("first") });
-    expect(await slow.call(r)).toMatchObject({ ok: false, code: "preparing" });
+    expect(await reading).toBe("one\n");
+    expect(await slow.call(r)).toMatchObject({ ok: false, why: "preparing" });
     expect((await slow.lib.state()).repos).toEqual([]);
     slow.clock.now += KEEP_MS + 1;
     await slow.lib.sync({ keep: [], repos: [], now: [] });
@@ -192,7 +214,7 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     const w = library();
     await w.look(repo(1, h));
     expect(await w.call(repo(1, h))).toMatchObject({ ok: true });
-    expect(await w.call(repo(1, h), { deny: ["docs/**"] })).toMatchObject({ ok: false, code: "preparing" });
+    expect(await w.call(repo(1, h), { deny: ["docs/**"] })).toMatchObject({ ok: false, why: "preparing" });
     expect(await w.call(repo(1, h), { deny: ["docs/**"], commit: h.first })).toMatchObject({ ok: false });
   });
 
@@ -208,7 +230,7 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     free = 9 * GB;
     expect(await w.look(repo(1, h))).toMatchObject([{ error: "lowDisk", ready: { commit: h.first } }]);
     expect(fetched).toBe(1);
-    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, version: { commit: h.first } });
+    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, commit: h.first });
   });
 
   // --- by identity and by rules (what api/code/reading.ts asks)

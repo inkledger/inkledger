@@ -4,33 +4,22 @@
 // never read go with it as they are today, and the runner does the reading. The first reading of a
 // repository in a day is an audit event: who and which one, never at which commit or what was read.
 import { createHmac } from "node:crypto";
-import { TRPCError } from "@trpc/server";
 import { asc, eq, inArray, lt } from "drizzle-orm";
-import { aiProjectScopes, aiScopeRepositories, codeReads, type AiRepository, type User } from "@db/schema";
-import type { CodeSource, CodeSources } from "@contracts/code";
+import { aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, type User } from "@db/schema";
+import type { CodeReply, CodeSource, CodeSources } from "@contracts/code";
 import { t } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { recordIn, type AuditRequest } from "../lib/audit";
 import { derivedKeys } from "../lib/crypto";
 import { getDb } from "../queries/connection";
-import { openFor, readingState, refusalOf, standingOf, type Standing } from "./access";
-import { SAID, type ReadingDeps, type ReadingRunner } from "./reading";
-import { currentRunner, RunnerUnavailable, type CallAnswer, type RunnerClient } from "./runner/client";
-import { parseToolCall, sourceKeyOf, type ReadVersion, type RepoTool } from "./tools";
+import { openFor, readingState, refusalOf, standingOf } from "./access";
+import { leaveCodeAs, moreCodeAs, readCodeAs, SAID, type CodeAsk, type ReadingDeps, type ReadingRunner } from "./reading";
+import { currentRunner, RunnerUnavailable } from "./runner/client";
+import { remoteOf, sourceKeyOf } from "./tools";
 
 type Reader = Pick<User, "id">;
 
 const iso = (d: Date | null) => d?.toISOString() ?? null;
-
-/** Where a clone of it comes from: the host, and the path without its slash and ".git". */
-function remoteOf(url: string): { host: string; path: string }[] {
-  try {
-    const u = new URL(url);
-    return [{ host: u.hostname.toLowerCase(), path: decodeURIComponent(u.pathname).replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "") }];
-  } catch {
-    return [];
-  }
-}
 
 /** What a person's agents may read now, and why not when they can't. */
 export async function sourcesOf(user: Reader, now = new Date()): Promise<CodeSources> {
@@ -58,7 +47,7 @@ export async function sourcesOf(user: Reader, now = new Date()): Promise<CodeSou
       checkedAt: iso(r.checkedAt),
       behind: r.readyCommit !== null && r.copyError !== null,
       projects: [...new Set(links.filter((l) => l.id === r.id).map((l) => l.key))],
-      remotes: remoteOf(r.url),
+      remotes: [remoteOf(r.url)].filter((x) => x !== null),
       excludes: deny,
     }),
   );
@@ -85,73 +74,29 @@ export function readingFor(user: Reader, runner: ReadingRunner | null): ReadingD
       // Who and which repository: not from where, nor with which key (what the plan promises readers).
       await noteReadings({ req: new Request("http://inkledger/"), user: s.user }, read.map((r) => r.source));
     },
+    remotes: async (sources) => {
+      const rows = sources.length ? await getDb().select({ id: aiRepositories.id, url: aiRepositories.url }).from(aiRepositories).where(inArray(aiRepositories.id, sources.map((s) => s.id))) : [];
+      return new Map(rows.flatMap((r) => {
+        const remote = remoteOf(r.url);
+        return remote ? [[r.id, remote] as const] : [];
+      }));
+    },
     say: t,
   };
 }
 
-const refused = (message: string, code: "PRECONDITION_FAILED" | "NOT_FOUND" | "BAD_REQUEST" = "PRECONDITION_FAILED") => new TRPCError({ code, message });
-
-/** The repository a call names (its name, or its id), among the ones open to the reader; the only one when it names none. */
-function named(repos: readonly AiRepository[], asked: string | undefined): AiRepository {
-  const said = asked?.trim();
-  const found = said ? (repos.find((r) => r.name.toLowerCase() === said.toLowerCase()) ?? repos.find((r) => String(r.id) === said)) : repos.length === 1 ? repos[0] : undefined;
-  // One that isn't there and one not open to them read the same.
-  if (!found) throw refused(t("server.code.whichRepo", { names: repos.map((r) => r.name).join(", ") }), said ? "NOT_FOUND" : "BAD_REQUEST");
-  return found;
-}
-
-export type ReadInput = { repository?: string; commit?: string; /** Of a long answer (1 when left out) */ part?: number; tool: RepoTool; args: unknown };
-export type ReadResult =
-  | { status: "done"; repository: { id: number; name: string }; version: ReadVersion; text: string; part: number; parts: number; /** The call was wrong or can't be answered: `text` says why */ error: boolean }
-  /** Not ready yet: `ticket`, with the repository, collects it (collectCode) */
-  | { status: "pending"; repository: { id: number; name: string }; ticket: string };
-
-type OpenRepo = Standing["repos"][number];
-/** The repository a person may read now under that name, and the runner to read it with; refused with the reason else. */
-async function opened(user: Reader, repository: string | undefined): Promise<{ reader: User; repo: AiRepository; deny: OpenRepo["deny"]; runner: RunnerClient }> {
-  const [s, state] = await Promise.all([standingOf(user.id), readingState()]);
-  const reason = refusalOf(s, state);
-  if (reason !== null || !s) throw refused(t(SAID[reason ?? "none"]));
-  const repo = named(s.repos.map((r) => r.row), repository);
+/** One of the tools, as `user`. `gone`: whoever asked left; the runner then stops what only they waited for. */
+export function readCode(user: Reader, ask: CodeAsk, gone?: AbortSignal): Promise<CodeReply> {
   const runner = currentRunner();
-  if (!runner) throw refused(t(SAID.runnerOff));
-  return { reader: s.user, repo, deny: s.repos.find((r) => r.row === repo)?.deny ?? [], runner };
+  return readCodeAs(readingFor(user, runner && { read: (req) => runner.read(req, { signal: gone }), more: (req) => runner.more(req), leave: (req) => runner.leave(req) }), ask);
 }
-
-const unavailable = (e: unknown): never => {
-  if (e instanceof RunnerUnavailable) throw refused(t(SAID.runnerDown));
-  throw e;
-};
-
-/** What the runner answered, as whoever asked reads it. */
-async function told(user: User, repo: AiRepository, answer: CallAnswer, commit: string | null, audit: AuditRequest, now: Date): Promise<ReadResult> {
-  const repository = { id: repo.id, name: repo.name };
-  if (answer.ok) {
-    await noteReadings({ ...audit, user }, [repo], now);
-    return { status: "done", repository, version: answer.version, text: answer.text, part: answer.part, parts: answer.parts, error: answer.error };
-  }
-  if (answer.code === "pending") return { status: "pending", repository, ticket: answer.ticket };
-  if (answer.code === "ticketGone") throw refused(t("server.code.ticketGone"), "NOT_FOUND");
-  if (answer.code === "preparing") throw refused(t("server.code.preparing", { folder: repo.name }));
-  throw refused(t("server.code.commitGone", { commit: commit ?? "", current: answer.current?.commit ?? "" }));
-}
-
-/** One tool over a repository's copy, as `user`: refused with a reason, its answer with the version it was read from, or a ticket for it. */
-export async function readCode(user: Reader, input: ReadInput, audit: AuditRequest, now = new Date()): Promise<ReadResult> {
-  const { reader, repo, deny, runner } = await opened(user, input.repository);
-  const call = parseToolCall(input.tool, input.args);
-  if (!call.ok) throw refused(call.error, "BAD_REQUEST");
-  const commit = input.commit?.trim() || null;
-  if (commit !== null && !/^[0-9a-f]{7,64}$/i.test(commit)) throw refused(t("server.code.badCommit"), "BAD_REQUEST");
-  const answer = await runner.call({ repo: { id: repo.id, url: repo.url, sourceVersion: repo.sourceVersion }, commit, deny, part: input.part ?? 1, tool: call.call.tool, args: call.call.args }).catch(unavailable);
-  return told(reader, repo, answer, commit, audit, now);
-}
-
-/** An answer that wasn't ready, asked for again: whether they may read the repository is asked again too. */
-export async function collectCode(user: Reader, input: { repository: string; ticket: string }, audit: AuditRequest, now = new Date()): Promise<ReadResult> {
-  const { reader, repo, runner } = await opened(user, input.repository);
-  return told(reader, repo, await runner.collect({ repositoryId: repo.id, ticket: input.ticket }).catch(unavailable), null, audit, now);
-}
+/** An answer that wasn't ready, or its next part, by its ticket. */
+export const moreCode = (user: Reader, ask: { ticket: string; part: number }): Promise<CodeReply> => moreCodeAs(readingFor(user, currentRunner()), ask);
+/** `user` doesn't wait for it any more. A runner that isn't there has nothing to leave. */
+export const leaveCode = (user: Reader, ask: { ticket: string }): Promise<void> =>
+  leaveCodeAs(readingFor(user, currentRunner()), ask).catch((e: unknown) => {
+    if (!(e instanceof RunnerUnavailable)) throw e;
+  });
 
 /** The day's first reading of each repository, written down once whichever node answered, with its audit event: both or neither, and it fails when they can't be. */
 async function noteReadings(who: AuditRequest & { user: User }, read: readonly { id: number; name: string }[], now = new Date()): Promise<void> {

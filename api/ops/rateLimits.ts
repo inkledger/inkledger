@@ -27,7 +27,7 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     scim: createSharedLimiter("scim", l.scim, l.windowMs),
     /** The agent API (api/agent), per key (openBearerKey). */
     agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
-    /** The agent API's readings of repositories, per key: a bucket of their own, so they never use up the others'. */
+    /** The agent API's readings of repositories, per person whatever key they use: a bucket of their own, so they never use up the others'. */
     agentCode: createRateLimiter(l.agentCode, l.windowMs, { name: "agent_code" }),
     /** The agent API's writes (api/agent/work.ts), per key: a bucket of their own, apart from its reads. */
     agentWrite: createRateLimiter(l.agentWrite, l.windowMs, { name: "agent_write" }),

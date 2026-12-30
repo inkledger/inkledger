@@ -5,7 +5,7 @@
 // sent can't be taken back; nothing more follows it.
 import type { CodeRefusal, CodeReply, SourceRead } from "@contracts/code";
 import type { MessageKey } from "@contracts/i18n";
-import { foldersAsked, parseCodeCall, type CodeCallName } from "./tools";
+import { foldersAsked, parseCodeCall, type CodeCallName, type Remote } from "./tools";
 import type { MoreRequest, LeaveRequest, ReadAnswer, ReadRequest } from "./runner/protocol";
 
 /** A repository open to the reader, as it stands now. */
@@ -42,6 +42,8 @@ export type ReadingDeps = {
   runnerRefusal(e: unknown): Extract<CodeRefusal, "runnerDown" | "busy"> | null;
   /** The reading written down (audit); throws when it can't be */
   note(read: readonly { source: OpenSource; commit: string }[]): Promise<void>;
+  /** Where each comes from, by id: what tells a submodule. Without, none is told */
+  remotes?(sources: readonly OpenSource[]): Promise<ReadonlyMap<number, Remote>>;
   say: (key: MessageKey, params?: Record<string, string | number>) => string;
 };
 
@@ -153,12 +155,17 @@ export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeRepl
     sources = open.sources.filter((s) => !ask.local.includes(s.id));
     if (sources.length === 0) return refused("badCall", d.say("server.code.allLocal", { folders: local.map((s) => s.folder).join(", ") }));
   }
+  const remotes = await d.remotes?.(open.sources);
   const request: ReadRequest = {
     reader: d.reader,
     every: folders === null,
     tool: parsed.call.tool,
     args: parsed.call.args,
-    sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId })),
+    sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId, ...(remotes ? { remote: remotes.get(s.id) ?? null } : {}) })),
+    ...(remotes ? { linked: open.sources.flatMap((s) => {
+            const remote = remotes.get(s.id);
+            return remote ? [{ folder: s.folder, ...remote }] : [];
+          }) } : {}),
   };
   return asked(d, () => d.runner.read(request), { local, aliases, asked: folders?.join(", ") ?? "" });
 }

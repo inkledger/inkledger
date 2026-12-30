@@ -1,14 +1,13 @@
 // The code tools as they are asked (docs/work/reference-code.md): what an agent (over MCP) or the Desk's
 // chat may ask of a repository's copy on the server, checked by the server and again by the runner.
-// Read only, and closed: fixed operations with fixed options, never a command line. They work like
-// the ones a coding agent has on a checkout of its own (context lines, filters, pages, several files
-// at once), plus the repository's history. Pure: both the server and the runner load it.
+// Read only, and closed: a git command is read option by option (runner/gitArgs.ts), never run as it is
+// written. They work like the ones a coding agent has on a checkout of its own (context lines, filters,
+// pages, several files at once), plus the repository's history. Pure: both the server and the runner load it.
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CODE_ROOT } from "@contracts/code";
-
-export const REPO_TOOLS = ["ls", "find", "grep", "read", "log", "show", "blame", "diff"] as const;
-export type RepoTool = (typeof REPO_TOOLS)[number];
+import { globMatch } from "@contracts/codeTools";
+import { lineOf, pathsChanged, wordsOf } from "./gitWords";
 
 /**
  * How much of an answer comes at once (chars). Nothing is ever left out: a longer answer comes in parts,
@@ -17,8 +16,6 @@ export type RepoTool = (typeof REPO_TOOLS)[number];
  */
 export const PART_CHARS = 100_000;
 export const READ_FILES_MAX = 10;
-export const LOG_MAX = 200;
-export const HITS_MAX = 1_000;
 
 // Models send numbers and booleans as strings now and then: read them leniently.
 const int = (min: number, max: number) => z.preprocess((v) => (typeof v === "string" && v.trim() !== "" ? Number(v) : v), z.number().int().min(min).max(max));
@@ -30,86 +27,10 @@ const words = (max: number) =>
     .min(1)
     .max(max)
     .refine((s) => ![...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127), "one line, no control characters");
-const path = z.string().max(1_000);
-const page = { limit: int(1, HITS_MAX).optional(), offset: int(0, 1_000_000).default(0) };
-/** A commit by its hash (never a name an option could hide in), or a number of steps before one. */
-export const revision = z
-  .string()
-  .trim()
-  .regex(/^[0-9a-f]{7,64}(?:\^|~\d{1,4})?$/i, "a commit hash of 7 characters or more, optionally with ^ or ~n");
-const day = z
-  .string()
-  .trim()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, "a day as YYYY-MM-DD");
-
-export const repoToolSchemas = {
-  ls: z.strictObject({ path: path.default(""), depth: int(1, 4).default(1) }),
-  find: z.strictObject({ pattern: words(300), path: path.default(""), ...page }),
-  grep: z.strictObject({
-    pattern: words(500),
-    /** The pattern as it is written, not a regular expression */
-    literal: flag.default(false),
-    ignoreCase: flag.default(false),
-    path: path.default(""),
-    glob: words(300).optional(),
-    /** ripgrep's file types: ts, java, sql… */
-    type: z
-      .string()
-      .regex(/^[a-z0-9_-]{1,30}$/)
-      .optional(),
-    context: int(0, 20).default(0),
-    mode: z.enum(["content", "files", "count"]).default("content"),
-    ...page,
-  }),
-  read: z.strictObject({
-    files: z
-      .array(z.strictObject({ path: path.min(1), from: int(1, 10_000_000).optional(), to: int(1, 10_000_000).optional() }))
-      .min(1)
-      .max(READ_FILES_MAX),
-  }),
-  log: z.strictObject({
-    path: path.optional(),
-    /** Part of the author's name */
-    author: words(200).optional(),
-    since: day.optional(),
-    until: day.optional(),
-    /** Words in the commit message */
-    message: words(300).optional(),
-    /** Commits that added or removed this very text */
-    text: words(500).optional(),
-    /** The files each commit touched, too */
-    files: flag.default(false),
-    limit: int(1, LOG_MAX).default(30),
-    offset: int(0, 1_000_000).default(0),
-  }),
-  show: z.strictObject({ revision, path: path.optional(), patch: flag.default(true) }),
-  blame: z.strictObject({ path: path.min(1), from: int(1, 10_000_000).optional(), to: int(1, 10_000_000).optional() }),
-  diff: z.strictObject({ base: revision, head: revision.optional(), path: path.optional(), patch: flag.default(true) }),
-} satisfies Record<RepoTool, z.ZodType>;
-
-export type RepoToolArgs = { [K in RepoTool]: z.output<(typeof repoToolSchemas)[K]> };
-/** One call, its arguments read. */
-export type RepoToolCall = { [K in RepoTool]: { tool: K; args: RepoToolArgs[K] } }[RepoTool];
-
-/** A call's arguments checked, or why they can't be run (said back to whoever asked). */
-export function parseToolCall(tool: RepoTool, args: unknown): { ok: true; call: RepoToolCall } | { ok: false; error: string } {
-  const parsed = repoToolSchemas[tool].safeParse(args ?? {});
-  if (!parsed.success) return { ok: false, error: parsed.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; ") };
-  return { ok: true, call: { tool, args: parsed.data } as RepoToolCall };
-}
-
-/** Why a copy can't be read: no copy yet, or the commit asked is no longer kept. */
-export const READ_REFUSALS = ["preparing", "commitGone"] as const;
-export type ReadRefusal = (typeof READ_REFUSALS)[number];
-
 /** The version an answer was read from. */
 export type ReadVersion = { branch: string; commit: string; /** ISO */ committedAt: string };
 
-/** What a call answers. `error`: the call itself was wrong (a path that isn't there, a bad pattern): said to the model. */
-export type ToolAnswer = { ok: true; version: ReadVersion; text: string; /** Which part of the answer this is, of how many */ part: number; parts: number; error: boolean } | { ok: false; code: ReadRefusal; current: ReadVersion | null };
-
-/** Not ready yet: its ticket collects it later. */
-export type PendingAnswer = { ok: false; code: "pending"; ticket: string };
+/** What collects an answer that wasn't ready. */
 export const ticketSchema = z.string().regex(/^[\w-]{32}$/);
 
 /** One part of a text, cut between lines (inside one only when it is longer than a part by itself), and how many parts there are. */
@@ -118,13 +39,15 @@ export function partOf(text: string, part: number, size = PART_CHARS): { text: s
   while (text.length - cuts[cuts.length - 1] > size) {
     const from = cuts[cuts.length - 1];
     const line = text.lastIndexOf("\n", from + size - 1);
-    cuts.push(line > from ? line + 1 : from + size);
+    // Never between the two halves of a character.
+    const half = text.charCodeAt(from + size) >= 0xdc00 && text.charCodeAt(from + size) <= 0xdfff && size > 1 ? 1 : 0;
+    cuts.push(line >= from ? line + 1 : from + size - half);
   }
   const at = Math.min(Math.max(part, 1), cuts.length);
   return { text: text.slice(cuts[at - 1], cuts[at] ?? text.length), part: at, parts: cuts.length };
 }
 
-// --- the five tools (they take the place of the ones above): they work as the reader's own do on a checkout
+// --- the tools: they work as the reader's own do on a checkout
 
 export const CODE_CALLS = ["glob", "grep", "read", "git"] as const;
 export type CodeCallName = (typeof CODE_CALLS)[number];
@@ -189,12 +112,67 @@ export function parseCodeCall(tool: CodeCallName, args: unknown): { ok: true; ca
 /** The folder a path is in, or null for the root of them all. */
 export const folderOf = (path: string): string | null => path.trim().slice(CODE_ROOT.length).split("/")[0] || null;
 
+/** The paths of a git command written whole (/inkledger/<folder>/…, or after the ":" of a revision or a range of lines). */
+const WHOLE = new RegExp(`(^|:)${CODE_ROOT}([^/]+)(/|$)`);
+function foldersIn(command: string): string[] {
+  const said = wordsOf(command);
+  const found: string[] = [];
+  if (said.ok) pathsChanged(said.words, (w) => (found.push(...(WHOLE.exec(w)?.slice(2, 3) ?? [])), w));
+  return found.map((f) => CODE_ROOT + f);
+}
+
 /** The folders a call names; null: every repository. */
 export function foldersAsked(call: CodeCall): string[] | null {
-  const asked = call.tool === "read" ? call.args.files.map((f) => f.file_path) : call.tool === "git" ? (call.args.repo === undefined ? [] : [call.args.repo.startsWith(CODE_ROOT) ? call.args.repo : CODE_ROOT + call.args.repo]) : [call.args.path ?? ""];
+  const asked = call.tool === "read" ? call.args.files.map((f) => f.file_path) : call.tool === "git" ? (call.args.repo === undefined ? foldersIn(call.args.command) : [call.args.repo.startsWith(CODE_ROOT) ? call.args.repo : CODE_ROOT + call.args.repo]) : [call.args.path ?? ""];
   const folders = asked.map(folderOf);
   // A listing of the root names no repository; reading one asks for them all.
   return folders.length === 0 || folders.includes(null) ? null : [...new Set(folders.filter((f) => f !== null))];
+}
+
+/**
+ * A call as one repository is asked it: its paths from the repository's root ("" for the root), and nothing
+ * of the others, nor of which page is wanted of them all. So whoever asks the same of it shares its answer.
+ */
+export function callWithin(call: CodeCall, s: { folder: string; aliases: readonly string[] }): CodeCall {
+  const mine = (path: string) => [s.folder, ...s.aliases].includes(folderOf(path) ?? "");
+  const inside = (path: string | undefined) => (path !== undefined && mine(path) ? path.trim().slice(CODE_ROOT.length).split("/").slice(1).filter(Boolean).join("/") : "");
+  switch (call.tool) {
+    case "glob": {
+      // The pattern may be written whole too.
+      const [first, ...rest] = call.args.pattern.startsWith(CODE_ROOT) ? call.args.pattern.slice(CODE_ROOT.length).split("/") : [];
+      const here = first !== undefined && rest.length > 0 && [s.folder, ...s.aliases].some((f) => globMatch(first, f));
+      return { tool: "glob", args: { pattern: here ? `./${rest.join("/")}` : call.args.pattern, path: inside(call.args.path), offset: 0 } };
+    }
+    case "grep": {
+      const { head_limit, offset, ...args } = call.args;
+      const lines = args.output_mode === "content" && head_limit ? { head_limit: head_limit + offset } : {};
+      const [, folder, rest] = new RegExp(`^${CODE_ROOT}([^/]+)/(.+)$`).exec(args.glob ?? "") ?? [];
+      const glob = folder !== undefined && [s.folder, ...s.aliases].some((f) => globMatch(folder, f)) ? { glob: `/${rest}` } : {};
+      return { tool: "grep", args: { ...args, ...glob, path: inside(args.path), ...lines, offset: 0 } };
+    }
+    case "read":
+      return { tool: "read", args: { files: call.args.files.filter((f) => mine(f.file_path)).map((f) => ({ ...f, file_path: inside(f.file_path) })) } };
+    case "git": {
+      const said = wordsOf(call.args.command);
+      if (!said.ok) return { tool: "git", args: { command: call.args.command } };
+      const words = pathsChanged(said.words, (w) => {
+        const [found, before, folder] = WHOLE.exec(w) ?? [];
+        return found !== undefined && [s.folder, ...s.aliases].includes(folder) ? w.replace(found, before) || "." : w;
+      });
+      return { tool: "git", args: { command: lineOf(words) } };
+    }
+  }
+}
+
+/** Where a clone of it comes from: the host, and the path without its slash and ".git". Null: no address of a host's. */
+export type Remote = { host: string; path: string };
+export function remoteOf(url: string): Remote | null {
+  try {
+    const u = new URL(url);
+    return { host: u.hostname.toLowerCase(), path: decodeURIComponent(u.pathname).replace(/^\/+|\/+$/g, "").replace(/\.git$/, "") };
+  } catch {
+    return null;
+  }
 }
 
 /** Told apart by what is left out: bump it when the rules themselves change (git.ts deniedPath, contracts/codeTools.ts). */

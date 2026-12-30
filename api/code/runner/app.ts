@@ -11,13 +11,10 @@ import { Hono } from "hono";
 import { runAgent, type AgentQuery } from "./agent";
 import { GitFailure, type Git } from "./git";
 import type { Library, Place } from "./library";
-import { createPending } from "./pending";
 import type { Lane, Queue } from "./queue";
 import { createReadings, type ReadingsOptions, type UnitResult } from "./readings";
-import { parseCodeCall, parseToolCall, rulesIdOf, type CodeCall } from "../tools";
+import { parseCodeCall, rulesIdOf, type CodeCall } from "../tools";
 import {
-  callRequestSchema,
-  collectRequestSchema,
   hostKeyFingerprint,
   hostKeyLine,
   hostKeysRequestSchema,
@@ -33,7 +30,7 @@ import {
   type ScannedHostKey,
 } from "./protocol";
 
-/** What reads a repository for whoever asked (files.ts, history.ts): the one place the tools come in. */
+/** What reads a repository for whoever asked (codeTools.ts): the one place the tools come in. */
 export type CodeTools = {
   /** One tool over one repository, reading only what `place` gives; stops, git too, when the signal says so, and is over only then. A ReadingStopped is a refusal (readings.ts) */
   run(place: Place, call: CodeCall, signal: AbortSignal): Promise<UnitResult>;
@@ -49,7 +46,7 @@ export type RunnerAppOptions = {
   root: string;
   git: Git;
   query: AgentQuery;
-  /** How long a reading holds its request before it leaves a ticket (pending.ts) */
+  /** How long a reading holds its request before it leaves a ticket (readings.ts) */
   holdMs?: number;
   /** The copies people read (library.ts) */
   library?: Library;
@@ -93,14 +90,13 @@ export function createRunnerApp(o: RunnerAppOptions) {
   const capacity = o.capacity ?? 2;
   const path = o.path ?? process.env.PATH ?? "/usr/bin:/bin";
   let running = 0;
-  const pending = createPending({ holdMs: o.holdMs });
   const { library, tools } = o;
   const readings =
     library && tools
       ? createReadings({
           locate: library.locate,
           run: (unit, signal) => library.reads(unit.source, unit.at, (place) => tools.run(place, unit.call, signal)),
-          compose: (call, results) => tools.compose(call, results),
+          compose: (call, results, about) => tools.compose(call, results, about),
           weight: (call) => tools.weight(call),
           queue: o.queue,
           holdMs: o.holdMs,
@@ -116,7 +112,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
     if (!auth.startsWith("Bearer ") || !sameToken(auth.slice(7), o.token)) return c.json({ error: "unauthorized" }, 401);
     await next();
   });
-  const GOES_ON = new Set(["/health", "/code/state", "/code/more", "/code/leave", "/code/collect"]);
+  const GOES_ON = new Set(["/health", "/code/state", "/code/more", "/code/leave"]);
   app.use("*", async (c, next) => {
     if (stopping && !GOES_ON.has(c.req.path)) return c.json({ error: "busy" }, 503);
     if (!c.req.path.startsWith("/code/")) return next();
@@ -150,7 +146,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
     return c.json(await o.git.testAccess(req.data));
   });
 
-  // The copies people read: which there are (looked at in the background), how they stand, and one tool over one of them.
+  // The copies people read: which there are (looked at in the background), how they stand.
   app.post("/code/sync", async (c) => {
     const asked = parseSync(await c.req.json().catch(() => null));
     if (!asked || !o.library) return c.json({ error: "bad request" }, 400);
@@ -158,18 +154,6 @@ export function createRunnerApp(o: RunnerAppOptions) {
     return c.json({ ...(await o.library.sync(asked.req)), refused: asked.refused.map((r) => r.id) });
   });
   app.get("/code/state", async (c) => (o.library ? c.json(await o.library.state()) : c.json({ error: "bad request" }, 400)));
-  app.post("/code/call", async (c) => {
-    const req = callRequestSchema.safeParse(await c.req.json().catch(() => null));
-    const call = req.success ? parseToolCall(req.data.tool, req.data.args) : null;
-    if (!req.success || !call?.ok || !o.library) return c.json({ error: "bad request" }, 400);
-    return c.json(await pending.start(req.data.repo.id, o.library.call({ ...req.data.repo, commit: req.data.commit, deny: req.data.deny, part: req.data.part }, call.call)));
-  });
-  app.post("/code/collect", async (c) => {
-    const req = collectRequestSchema.safeParse(await c.req.json().catch(() => null));
-    if (!req.success) return c.json({ error: "bad request" }, 400);
-    return c.json((await pending.collect(req.data.repositoryId, req.data.ticket)) ?? { ok: false, code: "ticketGone" });
-  });
-
   // Reading over one or more repositories: a reading not ready while its request is held leaves a ticket.
   app.post("/code/read", async (c) => {
     const req = readRequestSchema.safeParse(await c.req.json().catch(() => null));

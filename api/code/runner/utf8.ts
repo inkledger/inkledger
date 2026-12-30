@@ -6,7 +6,7 @@ import { isUtf8 } from "node:buffer";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
-import { decode } from "./files";
+import { decode } from "./child";
 
 /** Past this a file is never read here (files.ts FILE_MAX). */
 const FILE_MAX = 100 * 1024 * 1024;

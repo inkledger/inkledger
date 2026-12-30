@@ -1,182 +1,469 @@
-// The history tools over a repository's bare copy (docs/work/reference-code.md): who changed what, and
-// when. Fixed git commands (git.ts readHistory: no key, no network, nothing of the repository's own
-// run), what was asked only as values. The history holds every file ever committed, those never read
-// too: a commit's files are always listed first, kept to the ones that may be read, and only those,
-// named one by one as literal paths, are ever asked for with their contents. Names, never emails.
-import { ToolError, placed, type Copy } from "./files";
-import type { Git } from "./git";
-import type { RepoToolArgs } from "../tools";
+// The git tool over one repository's archive (docs/work/reference-code.md): log, show, diff, blame and
+// shortlog, read by gitArgs.ts and written again here. The archive has no content that may not be read
+// (archive.ts), whatever is asked; what is refused here is so that the answer says why. Only commits the
+// version read comes from are found. git gives a commit's fields apart, between marks of this run: the
+// name of an author is shown as it is, an address never, a file's own lines are never touched.
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { refsOf } from "./archive";
+import { ANSWER_MAX, decode, decodeLines, follow, tooBig, whole } from "./child";
+import { PAGE, PAGE_CHARS } from "./compose";
+import { placed } from "./files";
+import { ToolError, type Author, type Commit, type Found, type Missing, type Said } from "./found";
+import type { Field, GitAsk, Piece } from "./gitArgs";
+import type { Place } from "./library";
+import { CORES } from "./machine";
+import { missingIn, submoduleAt } from "./missing";
+import { rgLines } from "./ripgrep";
 
-export type History = Copy & {
-  /** The bare repository */
-  history: string;
-  /** The commit read */
-  commit: string;
-  git: Pick<Git, "readHistory">;
-  /** Whether a commit may be shown: on the branch followed, or on the version read */
-  known: (commit: string) => Promise<boolean>;
+/** An address in a commit's words is a person's: left out, the name beside it stays. */
+export const withoutEmails = (text: string): string =>
+  text.includes("@") ? text.replace(/[ \t]*<[^<>\s@]+@[^<>\s]+>/g, "").replace(/(?<![\p{L}\p{N}._%+-])(?!git@)[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}])/gu, "(email)") : text;
+/** A name as it is; one that is an address is what comes before the "@". */
+export const nameOf = (name: string): string => withoutEmails(name) === name ? name : name.replace(/<?([^\s<>@]+)@[^\s<>]+>?/g, "$1");
+
+type Run = { place: Place; signal: AbortSignal; missing: Missing };
+
+const start = (r: Run, args: readonly string[]) => r.place.git.started(r.place.archive, ["-c", "core.quotePath=false", "-c", "diff.renames=true", ...args]);
+
+/** git's own words about a command it could not carry out, without where the archive is. */
+const failed = (r: Run, said: string): ToolError => {
+  const words = said.split("\n").filter((l) => /^(fatal|error):/.test(l)).map((l) => l.replace(/^(fatal|error): */, ""));
+  return new ToolError(`git could not answer that: ${withoutEmails(words.join("; ").split(r.place.archive).join("")).slice(0, 500) || "it gave no reason"}`);
 };
 
-const GIT_MS = 5 * 60_000;
-/** Paths given to git at once: a command line holds only so many. */
-const FILES_AT_ONCE = 200;
-
-const run = async (h: History, args: readonly string[]): Promise<string> => {
-  try {
-    return await h.git.readHistory(h.history, args, GIT_MS);
-  } catch (e) {
-    const killed = e instanceof Error && /ETIMEDOUT|SIGTERM|maxBuffer/i.test(e.message);
-    throw new ToolError(killed ? "too much to go through: narrow it with path, since or limit" : "git could not answer that");
-  }
+async function out(r: Run, args: readonly string[]): Promise<Buffer> {
+  const { code, said, out: bytes } = await whole(start(r, args), r.signal);
+  if (code !== 0) throw failed(r, said);
+  return bytes;
+}
+const ask = async (r: Run, args: readonly string[]): Promise<string | null> => {
+  const { code, out: bytes } = await whole(start(r, args), r.signal);
+  return code === 0 ? bytes.toString("utf8").trim() : null;
 };
 
-/** An address in a commit's words is a person's: left out (a name stays). */
-export const withoutEmails = (text: string): string => text.replace(/\s*<[^<>\s@]+@[^<>\s]+>/g, "").replace(/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, "(email)");
+// --- revisions and paths
+const HASH = /^[0-9a-f]{4,64}$/i;
+type Rev = { base: string; steps: string };
 
-async function resolved(h: History, rev: string): Promise<string> {
-  const commit = (await h.git.readHistory(h.history, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`], GIT_MS).catch(() => "")).trim();
-  if (!/^[0-9a-f]{40,64}$/.test(commit) || !(await h.known(commit))) throw new ToolError(`${rev}: no such commit on this branch`);
+/** A revision as it is written, or null when it isn't one of ours: a hash, HEAD, the branch's name, with ~n and ^n after it. */
+function revOf(r: Run, word: string): Rev | null {
+  const [, base, steps] = /^(.+?)((?:[~^]\d{0,6})*)$/.exec(word) ?? [];
+  if (base === undefined || steps === undefined) return null;
+  const { branch } = r.place.at;
+  if (base === "HEAD" || base === "@" || base === branch || base === `origin/${branch}`) return { base: r.place.at.readCommit, steps };
+  return HASH.test(base) ? { base: base.toLowerCase(), steps } : null;
+}
+
+/** The commit a revision is, one the version read comes from. */
+async function commitOf(r: Run, word: string): Promise<string> {
+  const rev = revOf(r, word);
+  const none = new ToolError(`${word}: not a commit of ${r.place.at.branch} up to the version this conversation reads (${r.place.at.readCommit.slice(0, 12)}). A revision is a commit's hash, HEAD or ${r.place.at.branch}, with ~n or ^n after it; the hash of a file or folder isn't one`);
+  if (!rev) throw none;
+  const commit = await ask(r, ["--no-replace-objects", "rev-parse", "--verify", "--quiet", `${rev.base}${rev.steps}^{commit}`]);
+  if (commit === null || !/^[0-9a-f]{40,64}$/.test(commit)) throw none;
+  if (commit !== r.place.at.readCommit && (await ask(r, ["--no-replace-objects", "merge-base", "--is-ancestor", commit, r.place.at.readCommit])) === null) throw none;
   return commit;
 }
 
-type Change = { status: string; path: string; from: string | null };
+type Object = { commit: string; path: string };
+type Asked = { /** Resolved, as git takes them */ revs: string[]; objects: Object[]; paths: string[] };
 
-/** git's `--name-status -z`: a status, then a path (two for a rename or a copy). */
-export function changesOf(fields: readonly string[]): Change[] {
-  const out: Change[] = [];
-  for (let i = 0; i < fields.length; ) {
-    const status = fields[i++];
-    if (!status) continue;
-    if (/^[RC]\d*$/.test(status)) {
-      const from = fields[i++] ?? "";
-      out.push({ status: status[0], path: fields[i++] ?? "", from });
-    } else out.push({ status: status[0], path: fields[i++] ?? "", from: null });
+/** The words of a command told apart: revisions first, then paths, as git does; after "--" only paths. */
+async function toldApart(r: Run, a: GitAsk): Promise<Asked> {
+  const revs: string[] = [];
+  const objects: Object[] = [];
+  const paths: string[] = [];
+  for (const word of a.before) {
+    if (paths.length > 0) {
+      paths.push(word);
+      continue;
+    }
+    const range = /^(.*?)(\.{2,3})(.*)$/.exec(word);
+    if (range && [range[1], range[3]].every((side) => side === "" || revOf(r, side))) {
+      const [from, to] = [await commitOf(r, range[1] || "HEAD"), await commitOf(r, range[3] || "HEAD")];
+      revs.push(`${from}${range[2]}${to}`);
+    } else if (word.startsWith("^") && revOf(r, word.slice(1))) revs.push(`^${await commitOf(r, word.slice(1))}`);
+    else if (word.startsWith(":")) throw new ToolError(`${word}: write plain paths, git's ":" forms aren't read here`);
+    else if (word.includes(":") && revOf(r, word.slice(0, word.indexOf(":")))) {
+      if (a.command !== "show" && a.command !== "diff") throw new ToolError(`${word}: a file at a revision goes with show or diff; for ${a.command}, the revision and then the path`);
+      const at = word.indexOf(":");
+      objects.push({ commit: await commitOf(r, word.slice(0, at)), path: placed(r.place, word.slice(at + 1)) });
+    } else if (revOf(r, word)) revs.push(await commitOf(r, word));
+    else if (a.command === "blame" || (await isThere(r, word))) paths.push(word);
+    else throw new ToolError(`${word}: neither a revision nor a path of the version read. Before a path that is no longer there write "--"; a revision is a commit's hash, HEAD or ${r.place.at.branch}, with ~n or ^n after it (no other branch and no tag is kept here)`);
+  }
+  return { revs, objects, paths: [...paths, ...a.after].map((p) => pathOf(r, p)) };
+}
+
+const WILD = /[*?[\]]/;
+const pathOf = (r: Run, path: string): string => {
+  if (path.startsWith(":")) throw new ToolError(`${path}: write plain paths, git's ":" forms aren't read here`);
+  return placed(r.place, path);
+};
+/** A path as git takes it: as it is written, or with git's own wildcards. */
+const spec = (path: string): string => (WILD.test(path) ? path : `:(literal)${path}`);
+const specs = (paths: readonly string[]): string[] => (paths.includes("") ? ["--"] : ["--", ...paths.map(spec)]);
+
+/** What is at a path of a commit: "blob", "tree", "commit" (a submodule), or null. */
+async function kindOf(r: Run, commit: string, path: string): Promise<{ kind: string; hash: string } | null> {
+  if (path === "") return { kind: "tree", hash: "" };
+  const [, kind, hash] = /^\d+ (\w+) ([0-9a-f]+)\t/.exec((await ask(r, ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", commit, "--", path])) ?? "") ?? [];
+  return kind === undefined ? null : { kind, hash };
+}
+const isThere = async (r: Run, word: string): Promise<boolean> => WILD.test(word) || (await kindOf(r, r.place.at.readCommit, pathOf(r, word))) !== null || submoduleAt(r.missing, pathOf(r, word)) !== null;
+
+// --- commits, as they come
+type Fields = Readonly<Record<string, string>>;
+type Walk = { command: "log" | "show"; options: readonly string[]; revs: readonly string[]; paths: readonly string[]; /** git's own placeholders wanted */ fields: readonly string[]; /** A text looked for, in each way it may be written in a file */ search: { option: string; bytes: Buffer }[]; /** No content is read: git may use its commit graph */ contentless: boolean };
+
+/**
+ * Commits one after the other: `each` says whether it wants more. A commit begins with a mark no file can
+ * know, then each field, closed by a NUL, then what changed.
+ */
+async function commits(r: Run, w: Walk, search: Walk["search"][number] | null, each: (f: Fields, body: Buffer) => boolean): Promise<void> {
+  const mark = Buffer.from(`\0${randomBytes(12).toString("hex")}\0`);
+  const format = `--format=tformat:%x00${mark.toString("latin1", 1, mark.length - 1)}%x00${w.fields.map((f) => `%${f}%x00`).join("")}`;
+  const args = [...w.options, "--no-color", "--no-ext-diff", "--no-textconv", "--no-decorate", format, ...w.revs, ...specs(w.paths)];
+  const before = w.contentless ? ["--no-replace-objects"] : [];
+  const record = (bytes: Buffer): boolean => {
+    const fields: Record<string, string> = {};
+    let at = 0;
+    for (const f of w.fields) {
+      const end = bytes.indexOf(0, at);
+      if (end < 0) throw new Error("a commit cut off");
+      fields[f] = decodeLines(bytes.subarray(at, end));
+      at = end + 1;
+    }
+    return each(fields, bytes.subarray(at));
+  };
+  const read = async (command: readonly string[]): Promise<void> => {
+    let held: Buffer[] = [];
+    let begun = false;
+    const { code, said, enough } = await follow(start(r, [...before, ...command, ...args]), r.signal, (chunk) => {
+      const tail = held.length ? Buffer.concat(held.slice(-2)).subarray(-(mark.length - 1)) : Buffer.alloc(0);
+      if (Buffer.concat([tail, chunk]).indexOf(mark) < 0) {
+        held.push(chunk);
+        if (held.length * 64 * 1024 > 2 * ANSWER_MAX) throw tooBig();
+        return true;
+      }
+      const all = Buffer.concat([...held, chunk]);
+      let from = 0;
+      for (let at = all.indexOf(mark); at >= 0; at = all.indexOf(mark, from)) {
+        if (begun && !record(all.subarray(from, at))) return false;
+        begun = true;
+        from = at + mark.length;
+      }
+      held = [Buffer.from(all.subarray(from))];
+      return true;
+    });
+    if (enough) return;
+    if (code !== 0) throw failed(r, said);
+    if (begun) record(Buffer.concat(held));
+  };
+  if (search === null) return read([w.command]);
+  if (search.bytes.every((b) => b < 128)) return read([w.command, search.option + search.bytes.toString("latin1")]);
+  // A program's arguments are UTF-8 here: other bytes reach git through a file of its own, as an alias.
+  const dir = await mkdtemp(join(tmpdir(), "ikl-search-"));
+  try {
+    const file = join(dir, "config");
+    await writeFile(file, aliasOf(w.command, search.option, search.bytes), { mode: 0o600 });
+    await read(["-c", `include.path=${file}`, "ikl-search"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** git's config with one alias, a command and one argument of any bytes: quoted once for git's alias (single quotes, nothing special inside), once for its config. */
+export function aliasOf(command: string, option: string, bytes: Buffer): Buffer {
+  const inner = Buffer.from(`${command} '${option}${bytes.toString("latin1").replaceAll("'", "'\\''")}'`, "latin1").toString("latin1");
+  return Buffer.from(`[alias]\n\tikl-search = "${inner.replace(/[\\"]/g, "\\$&")}"\n`, "latin1");
+}
+
+/** A character in the Windows encoding, by its code; undefined: not in it. */
+const windows = new Map(Array.from({ length: 256 }, (_, b) => [new TextDecoder("windows-1252").decode(Uint8Array.of(b)), b] as const));
+
+/** A text as files may have it written: UTF-8, and the Windows encoding older sources are in. */
+export function written(text: string): Buffer[] {
+  const utf8 = Buffer.from(text);
+  if (utf8.every((b) => b < 128)) return [utf8];
+  const bytes = [...text].map((c) => windows.get(c));
+  return bytes.every((b): b is number => b !== undefined) ? [utf8, Buffer.from(bytes)] : [utf8];
+}
+
+function searchOf(a: GitAsk, paths: readonly string[]): Walk["search"] {
+  if (!a.search) return [];
+  const { letter, text } = a.search;
+  // eslint-disable-next-line no-control-regex -- everything past ASCII
+  if (letter === "S" || /^[\x00-\x7f]*$/.test(text)) return written(text).map((bytes) => ({ option: `-${letter}`, bytes }));
+  if (paths.length === 0 || paths.includes("")) throw new ToolError(`-G with an accent goes through the whole history many times: add a file or a folder after "--", or use -S with the text as it is written`);
+  // git compares bytes: an accent in a [set] would be any of its own, and a * after it would repeat the last one.
+  if (/\[[^\]]*[^\x20-\x7e][^\]]*\]/.test(text)) throw new ToolError("-G: no accent inside [ ]: write (à|è) instead");
+  return written(text.replace(/[^\x20-\x7e]/gu, "($&)")).map((bytes) => ({ option: "-G", bytes }));
+}
+
+type Record_ = { hash: string; at: number; fields: Fields; body: string };
+
+/** Two lists of the same history in one, each commit once: where they don't say it themselves, the later one first. */
+export function merged<T extends { hash: string; at: number }>(a: readonly T[], b: readonly T[], both: (x: T, y: T) => T): T[] {
+  const inA = new Set(a.map((x) => x.hash));
+  const inB = new Set(b.map((x) => x.hash));
+  const out: T[] = [];
+  let [i, j] = [0, 0];
+  while (i < a.length || j < b.length) {
+    const [x, y] = [a.at(i), b.at(j)];
+    if (i < a.length && j < b.length && x && y && x.hash === y.hash) [out[out.length], i, j] = [both(x, y), i + 1, j + 1];
+    else if (i < a.length && x && (j >= b.length || !y || (!inB.has(x.hash) && (inA.has(y.hash) || x.at >= y.at)))) [out[out.length], i] = [x, i + 1];
+    else if (y) [out[out.length], j] = [y, j + 1];
+    else break;
   }
   return out;
 }
 
-const SAID: Readonly<Record<string, string>> = { A: "added", M: "changed", D: "deleted", R: "renamed", C: "copied", T: "type changed" };
-const readable = (h: Copy, c: Change) => !h.denied(c.path.split("/"));
-/** A change in words; the old name only when that one may be read too. */
-const changeLine = (h: Copy, c: Change) => `${SAID[c.status] ?? c.status} ${c.path}${c.from && !h.denied(c.from.split("/")) ? ` (was ${c.from})` : ""}`;
-
-/** Under a path asked: the file itself or anything in the folder. */
-const under = (rel: string | null) => (c: Change) => !rel || c.path === rel || c.path.startsWith(`${rel}/`) || c.from === rel;
-
-/** What changed between two commits (or in a first commit), kept to what may be read. */
-async function changes(h: History, base: string | null, head: string, rel: string | null): Promise<{ kept: Change[]; hidden: number }> {
-  const out = await run(h, ["diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", ...(base ? [base, head] : ["--root", head])]);
-  const all = changesOf(out.split("\0")).filter(under(rel));
-  const kept = all.filter((c) => readable(h, c));
-  return { kept, hidden: all.length - kept.length };
-}
-
-async function patchOf(h: History, base: string | null, head: string, files: readonly Change[]): Promise<string> {
-  const out: string[] = [];
-  for (let i = 0; i < files.length; i += FILES_AT_ONCE) {
-    // Both names of a rename, when both may be read: else git shows the file as new, from its own words only.
-    const names = files.slice(i, i + FILES_AT_ONCE).flatMap((c) => [c.path, ...(c.from && !h.denied(c.from.split("/")) ? [c.from] : [])]);
-    out.push(await run(h, ["diff-tree", "-r", "-M", "-p", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-color", ...(base ? [base, head] : ["--root", head]), "--", ...names]));
-  }
-  return out.join("");
-}
-
-/** The changed files, then what changed in them. */
-async function changesText(h: History, base: string | null, head: string, a: { path?: string; patch: boolean }): Promise<string> {
-  const rel = a.path ? placed(h, a.path).rel : null;
-  const { kept, hidden } = await changes(h, base, head, rel);
-  const list = kept.map((c) => changeLine(h, c));
-  if (hidden) list.push(`(${hidden} more not readable here)`);
-  const files = kept.length || hidden ? `Files (${kept.length}):\n${list.join("\n")}` : "No file changed.";
-  return a.patch && kept.length ? `${files}\n\n${await patchOf(h, base, head, kept)}` : files;
-}
-
-/** A commit begins with a record separator; its fields, and its files after them, are split by NUL. */
-const FORMAT = "--format=%x1e%H%x00%an%x00%aI%x00%s";
-
-export async function log(h: History, a: RepoToolArgs["log"]): Promise<string> {
-  const rel = a.path ? placed(h, a.path).rel : "";
-  // A file's own story goes on under its older names.
-  const isFile = rel !== "" && (await run(h, ["cat-file", "-t", `${h.commit}:${rel}`]).catch(() => "")).trim() === "blob";
-  const listing = a.files || a.text !== undefined;
-  const out = await run(h, [
-    "log",
-    FORMAT,
-    "-z",
-    "--no-color",
-    `--max-count=${a.limit + 1}`,
-    `--skip=${a.offset}`,
-    "--fixed-strings",
-    "--regexp-ignore-case",
-    ...(a.author ? [`--author=${a.author}`] : []),
-    ...(a.message ? [`--grep=${a.message}`] : []),
-    ...(a.since ? [`--since=${a.since}T00:00:00`] : []),
-    ...(a.until ? [`--until=${a.until}T23:59:59`] : []),
-    ...(a.text ? [`-S${a.text}`] : []),
-    ...(listing ? ["--name-status", "-M"] : []),
-    ...(isFile ? ["--follow"] : []),
-    h.commit,
-    ...(rel ? ["--", rel] : []),
-  ]);
-  const commits = out
-    .split("\x1e")
-    .filter((c) => /^[0-9a-f]{40,64}\0/.test(c))
-    .map((c) => {
-      const [hash, author, date, subject, ...rest] = c.split("\0");
-      return { hash, author, date, subject, changes: changesOf(rest.map((f) => f.replace(/^\n/, ""))) };
+/** The commits a command walks through, no more than `need` (and whether there are more). `soft`: past this many of them, enough is as much as a page. */
+async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Record_[]; more: boolean }> {
+  const one = async (search: Walk["search"][number] | null, most: number) => {
+    const found: Record_[] = [];
+    let more = false;
+    let chars = 0;
+    let page = 0;
+    await commits(r, w, search, (fields, body) => {
+      if (found.length >= most || (soft !== null && found.length > soft && page > PAGE_CHARS)) {
+        more = true;
+        return false;
+      }
+      const text = decodeLines(body).replace(/^\n+/, "").trimEnd();
+      const size = text.length + Object.values(fields).reduce((n, f) => n + f.length, 0);
+      chars += size;
+      if (found.length >= (soft ?? 0)) page += size;
+      if (chars > ANSWER_MAX) throw tooBig();
+      found.push({ hash: fields.H, at: Number(fields.ct), fields, body: text });
+      return true;
     });
-  const more = commits.length > a.limit;
-  const lines = commits.slice(0, a.limit).flatMap((c) => {
-    const kept = c.changes.filter((x) => readable(h, x));
-    // Text only ever in files not readable here: nothing says it was found.
-    if (a.text !== undefined && kept.length === 0) return [];
-    const head = `${c.hash.slice(0, 12)}  ${c.date.slice(0, 10)}  ${c.author}  ${withoutEmails(c.subject)}`;
-    return [head, ...(listing ? kept.map((x) => `    ${changeLine(h, x)}`) : [])];
-  });
-  if (!lines.length) return more ? `(nothing on this page: ask again with offset ${a.offset + a.limit})` : a.offset ? "(no more commits)" : "(no commit)";
-  return lines.join("\n") + (more ? `\n(more: ask again with offset ${a.offset + a.limit})` : "");
-}
-
-export async function show(h: History, a: RepoToolArgs["show"]): Promise<string> {
-  const commit = await resolved(h, a.revision);
-  const [hash, parents, author, date, body] = (await run(h, ["show", "-s", "--no-color", "--format=%H%x00%P%x00%an%x00%aI%x00%B", commit])).split("\0");
-  const [parent, ...others] = (parents ?? "").split(" ").filter(Boolean);
-  const head = [`commit ${hash}`, `Author: ${author}`, `Date: ${date}`, ...(others.length ? [`Merge: compared with its first parent, ${parent.slice(0, 12)}`] : []), "", withoutEmails((body ?? "").trim())].join("\n");
-  return `${head}\n\n${await changesText(h, parent ?? null, commit, a)}`;
-}
-
-export async function diff(h: History, a: RepoToolArgs["diff"]): Promise<string> {
-  const base = await resolved(h, a.base);
-  const head = a.head ? await resolved(h, a.head) : h.commit;
-  return `From ${base.slice(0, 12)} to ${head.slice(0, 12)}\n\n${await changesText(h, base, head, a)}`;
-}
-
-export async function blame(h: History, a: RepoToolArgs["blame"]): Promise<string> {
-  const { rel } = placed(h, a.path);
-  if ((await run(h, ["cat-file", "-t", `${h.commit}:${rel}`]).catch(() => "")).trim() !== "blob") throw new ToolError(`${rel || "/"}: not a file there, or not readable here`);
-  const from = a.from ?? 1;
-  if (a.to !== undefined && a.to < from) throw new ToolError(`"to" comes before "from"`);
-  const out = await h.git.readHistory(h.history, ["blame", "-w", "--porcelain", `-L${from},${a.to ?? ""}`, h.commit, "--", rel], GIT_MS).catch(() => {
-    throw new ToolError(`${rel}: no lines there (is it shorter than ${from} lines?)`);
-  });
-  const authors = new Map<string, { author: string; day: string }>();
-  const lines: string[] = [];
-  let at = { commit: "", line: 0 };
-  let author = "";
-  let last = "";
-  for (const l of out.split("\n")) {
-    const head = /^([0-9a-f]{40,64}) \d+ (\d+)/.exec(l);
-    if (head) at = { commit: head[1], line: Number(head[2]) };
-    else if (l.startsWith("author ")) author = l.slice(7);
-    else if (l.startsWith("author-time ")) authors.set(at.commit, { author, day: new Date(Number(l.slice(12)) * 1000).toISOString().slice(0, 10) });
-    else if (l.startsWith("\t")) {
-      const who = authors.get(at.commit);
-      // The commit said once for the lines in a row that come from it.
-      if (at.commit !== last) lines.push(`${at.commit.slice(0, 12)}  ${who?.day ?? ""}  ${who?.author ?? ""}`);
-      last = at.commit;
-      lines.push(`${String(at.line).padStart(6)}  ${l.slice(1).replace(/\r$/, "")}`);
-    }
+    return { found, more };
+  };
+  const both = async (most: number) => {
+    if (w.search.length < 2) return one(w.search.at(0) ?? null, most);
+    // One place holds both: at once only where there is a core for each.
+    const [first, second] = CORES > 2 ? await together(w.search.map((s) => one(s, most))) : [await one(w.search[0], most), await one(w.search[1], most)];
+    const all = merged(first.found, second.found, (x, y) => (x.body === y.body ? x : { ...x, body: [x.body, y.body].filter(Boolean).join("\n") }));
+    // Past the end of a list cut short, the other one alone would leave some out.
+    const last = [first, second].filter((l) => l.more).map((l) => l.found.at(-1)?.hash);
+    const end = Math.min(...last.map((h) => all.findIndex((c) => c.hash === h)), all.length - 1);
+    const kept = all.slice(0, Math.min(end + 1, most));
+    return { found: kept, more: last.length > 0 || kept.length < all.length };
+  };
+  if (a.greps.length === 0) return both(need);
+  // What git found by an address in a message isn't found: only the messages as they are shown are searched.
+  for (let most = need; ; most *= 4) {
+    const { found, more } = await both(most);
+    const kept = await stillFound(r, a, found);
+    if (kept.length >= need || !more) return { found: kept.slice(0, need), more: more || kept.length > need };
   }
-  const end = at.line;
-  return `${rel} (lines ${from}-${end}, each group under the commit that last changed it)\n${lines.join("\n")}`;
 }
+
+/** Two at once; when one fails both are over before it is said. */
+async function together<T>(all: readonly Promise<T>[]): Promise<T[]> {
+  const done = await Promise.allSettled(all);
+  return done.map((d) => {
+    if (d.status === "rejected") throw d.reason;
+    return d.value;
+  });
+}
+
+/** Those whose message, as it is shown, still has what was looked for. ripgrep's time grows with the text alone, whatever the pattern. */
+async function stillFound(r: Run, a: GitAsk, found: readonly Record_[]): Promise<Record_[]> {
+  const doubtful = found.filter((c) => withoutEmails(c.fields.B) !== c.fields.B);
+  if (doubtful.length === 0) return [...found];
+  const lines: { hash: string; text: string }[] = doubtful.flatMap((c) => withoutEmails(c.fields.B).split("\n").map((text) => ({ hash: c.hash, text: text.replace(/[\r\0]/g, " ") })));
+  const by: Set<string>[] = [];
+  for (const pattern of a.greps) {
+    const hits = new Set<string>();
+    const regex = a.patterns.syntax === "fixed" ? pattern : asRust(pattern, a.patterns.syntax === "extended");
+    await rgLines(r.place.files, ["--line-number", "--no-filename", "--text", "--only-matching", "--replace=", ...(a.patterns.syntax === "fixed" ? ["--fixed-strings"] : []), a.patterns.ignoreCase ? "--ignore-case" : "--case-sensitive", `--regexp=${regex}`, "--", "-"], r.signal, "\n", (piece) => {
+      const line = lines.at(Number.parseInt(piece.toString("latin1"), 10) - 1);
+      if (line) hits.add(line.hash);
+    }, lines.map((l) => `${l.text}\n`).join(""));
+    by.push(hits);
+  }
+  const has = (hash: string) => (a.patterns.all ? by.every((h) => h.has(hash)) : by.some((h) => h.has(hash)));
+  const doubt = new Set(doubtful.map((c) => c.hash));
+  return found.filter((c) => !doubt.has(c.hash) || has(c.hash));
+}
+
+/** A pattern of grep's as ripgrep writes it: in the basic syntax ( ) { } | + ? are themselves unless a backslash comes before. */
+export function asRust(pattern: string, extended: boolean): string {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "[") {
+      // A set goes as it is, its backslashes themselves; "]" may come first in it.
+      const end = /^\[\^?\]?(?:\[:\w+:\]|[^\]])*\]/.exec(pattern.slice(i))?.[0];
+      if (end === undefined) return pattern;
+      out += end.replace(/\\/g, "\\\\").replace(/^(\[\^?)\]/, "$1\\]");
+      i += end.length - 1;
+    } else if (ch === "\\") {
+      const next = pattern[++i] ?? "\\";
+      if (next === "<" || next === ">") out += "\\b";
+      else out += !extended && "(){}|+?".includes(next) ? next : /[\w\s]/.test(next) && !"bBwWsSdD".includes(next) ? next : `\\${next}`;
+    } else out += !extended && "(){}|+?".includes(ch) ? `\\${ch}` : ch;
+  }
+  return out;
+}
+
+// --- a commit as it is shown
+const NEEDS: Readonly<Record<"merge" | "message", string>> = { merge: "p", message: "B" };
+const asked = (f: Field): string => (f === "merge" || f === "message" ? NEEDS[f] : f);
+
+function shown(field: Field, f: Fields): string {
+  const v = f[asked(field)] ?? "";
+  if (field === "merge") return v.includes(" ") ? `Merge: ${v}\n` : "";
+  if (field === "message") return withoutEmails(v).trimEnd().split("\n").map((l) => (l ? `    ${l}` : "")).join("\n");
+  if (field === "an" || field === "cn") return nameOf(v);
+  return field === "s" || field === "b" || field === "B" ? withoutEmails(v).trimEnd() : v;
+}
+const padded = (text: string, pad: number) => (pad >= 0 ? text.padEnd(pad) : text.padStart(-pad));
+const headOf = (format: readonly Piece[], f: Fields): string => format.map((p) => ("text" in p ? p.text : padded(shown(p.field, f), p.pad))).join("").trimEnd();
+const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...(a.greps.length ? ["B"] : []), ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
+
+const grepOptions = (a: GitAsk): string[] => [
+  ...a.greps.map((g) => `--grep=${g}`),
+  ...(a.patterns.all ? ["--all-match"] : []),
+  ...(a.patterns.ignoreCase ? ["--regexp-ignore-case"] : []),
+  ...{ basic: [], extended: ["--extended-regexp"], fixed: ["--fixed-strings"] }[a.patterns.syntax],
+];
+
+// --- the commands
+/** What an answer about these paths leaves out, and why an empty one is empty. */
+async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean): Promise<{ missing: Missing; notes: Said[] }> {
+  const notes: Said[] = [];
+  if (a.search) {
+    const kept = (await refsOf(r.place.archive))?.excluded.size ?? 0;
+    if (kept > 0) notes.push(() => `${kept} content${kept === 1 ? "" : "s"} of this history ${kept === 1 ? "is" : "are"} never read here (code_sources says by which rules), so not searched either`);
+  }
+  const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);
+  if (empty) {
+    notes.push(() => `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}`);
+    for (const p of paths) if (!WILD.test(p) && !submoduleAt(r.missing, p) && (await kindOf(r, r.place.at.readCommit, p)) === null) notes.push((at) => `${at(p)} isn't in the version read, and no commit found touches it: check the path`);
+  }
+  return { missing: { ...missingIn(r.missing, "\0"), submodules: subs, denied: 0 }, notes };
+}
+
+async function log(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, paths } = await toldApart(r, a);
+  const ranges = a.ranges.map(({ range, path }) => `-L${range}:${pathOf(r, path)}`);
+  if (ranges.length && paths.length) throw new ToolError("-L names its file itself: no other path with it");
+  if (a.follow && (paths.length !== 1 || WILD.test(paths[0]))) throw new ToolError("--follow: one file, after --");
+  const search = searchOf(a, paths);
+  const need = a.skip + (a.limit ?? PAGE);
+  const contentless = !a.changes && !a.search && !a.follow;
+  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...grepOptions(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: fieldsOf(a), search, contentless };
+  const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
+  return { kind: "commits", commits: found.map((c): Commit => ({ hash: c.hash, at: c.at, head: headOf(a.format, c.fields), body: c.body })), page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, paths, found.length === 0)) };
+}
+
+async function shortlog(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, paths } = await toldApart(r, a);
+  const by = new Map<string, Author>();
+  const add = (f: Fields) => {
+    const name = nameOf(f.an);
+    const author = by.get(name) ?? { name, commits: 0, subjects: [] };
+    by.set(name, author);
+    author.commits++;
+    if (!a.summary) author.subjects.push(withoutEmails(f.s));
+  };
+  const w: Walk = { command: "log", options: [...a.options, ...grepOptions(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s", ...(a.greps.length ? ["B"] : [])], search: [], contentless: true };
+  if (a.greps.length) for (const c of (await walk(r, w, a, Number.MAX_SAFE_INTEGER, null)).found) add(c.fields);
+  else await commits(r, w, null, (f) => (add(f), true));
+  return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary }, ...(await about(r, a, paths, by.size === 0)) };
+}
+
+/** A file as it was at a commit. */
+async function fileAt(r: Run, { commit, path }: Object): Promise<Said> {
+  const here = await kindOf(r, commit, path);
+  const name = (at: (rel: string) => string) => `${at(path)} at ${commit.slice(0, 12)}`;
+  if (here === null) throw new ToolError((at) => `${name(at)}: not there`);
+  if (here.kind === "tree") throw new ToolError((at) => `${name(at)}: a folder. A revision and a path give a file; code_read gives a folder's list, as it is now`);
+  if (here.kind === "commit") throw new ToolError((at) => `${name(at)}: a submodule, at commit ${here.hash.slice(0, 12)} of another repository`);
+  const bytes = await out(r, ["cat-file", "blob", here.hash]);
+  if (bytes.subarray(0, 8_192).includes(0)) throw new ToolError((at) => `${name(at)}: not a text file (${bytes.length} bytes)`);
+  const text = decode(bytes);
+  return (at) => `${name(at)}\n${text}`;
+}
+
+async function show(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, objects, paths } = await toldApart(r, a);
+  if (objects.length) {
+    if (revs.length || paths.length) throw new ToolError("show: either commits, or files at a revision (<commit>:<path>), not both in a command");
+    const texts: Said[] = [];
+    for (const o of objects) texts.push(await fileAt(r, o));
+    return { kind: "text", text: (at) => texts.map((t) => t(at)).join("\n\n"), notes: [], missing: missingIn(r.missing, "\0") };
+  }
+  const w: Walk = { command: "show", options: a.options, revs: revs.length ? revs : [r.place.at.readCommit], paths, fields: fieldsOf(a), search: [], contentless: false };
+  const { found } = await walk(r, w, a, Number.MAX_SAFE_INTEGER, null);
+  const extra = await about(r, a, paths, false);
+  const silent = paths.length > 0 && found.every((c) => c.body === "");
+  return { kind: "commits", commits: found.map((c): Commit => ({ hash: c.hash, at: c.at, head: headOf(a.format, c.fields), body: c.body })), page: { skip: 0, limit: Number.POSITIVE_INFINITY }, more: false, reverse: false, short: a.short, missing: extra.missing, notes: [...extra.notes, ...(silent ? [() => "nothing changed there at these paths"] : [])] };
+}
+
+async function diff(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, objects, paths } = await toldApart(r, a);
+  const notes: Said[] = [];
+  let between: string[];
+  if (objects.length) {
+    if (objects.length !== 2 || revs.length || paths.length) throw new ToolError("diff: two files at a revision (<commit>:<path> <commit>:<path>), or two commits and the paths");
+    for (const o of objects) if ((await kindOf(r, o.commit, o.path))?.kind !== "blob") throw new ToolError((at) => `${at(o.path)} at ${o.commit.slice(0, 12)}: not a file there`);
+    between = objects.map((o) => `${o.commit}:${o.path}`);
+  } else {
+    if (revs.length === 0) throw new ToolError("diff: say which commits to compare (there is no working copy here): diff <from> <to>, or show <commit> for what one changed");
+    if (revs.length > 2 || (revs.length === 2 && revs.some((x) => /^\^|\.\./.test(x)))) throw new ToolError("diff: two commits, or one range");
+    const alone = revs.length === 1 && !revs[0].includes("..");
+    if (alone) notes.push(() => `compared with the version read, ${r.place.at.readCommit.slice(0, 12)} (there is no working copy here)`);
+    between = alone ? [...revs, r.place.at.readCommit] : revs;
+  }
+  const text = decodeLines(await out(r, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...a.options, ...between, ...specs(paths)])).trimEnd();
+  const extra = await about(r, a, paths, false);
+  return { kind: "text", text: () => text || "(no difference)", missing: extra.missing, notes };
+}
+
+async function blame(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, paths } = await toldApart(r, a);
+  if (paths.length !== 1 || revs.length > 1 || (revs.length === 1 && revs[0].startsWith("^"))) throw new ToolError("blame: one file, after a revision if not the version read: blame -L 10,40 <commit> -- src/a.ts");
+  const [path] = paths;
+  const at = revs.at(0) ?? r.place.at.readCommit;
+  const tip = at.split("..").at(-1) ?? at;
+  const here = await kindOf(r, tip, path);
+  if (here?.kind !== "blob") throw new ToolError((name) => `${name(path)}: ${here ? "not a file" : "not there"} at ${tip.slice(0, 12)}`);
+  const bytes = await out(r, ["blame", "--porcelain", ...a.options, ...a.ranges.map((x) => `-L${x.range}`), at, "--", path]);
+  const known = new Map<string, { author: string; day: string }>();
+  const lines: string[] = [];
+  let now = { commit: "", line: 0 };
+  let [author, from, last, first] = ["", path, "", 0];
+  for (let i = 0; i < bytes.length; ) {
+    const end = bytes.indexOf(10, i);
+    const line = bytes.subarray(i, end < 0 ? bytes.length : end);
+    i += line.length + 1;
+    if (line[0] === 9) {
+      const who = known.get(now.commit);
+      // The commit said once for the lines in a row that come from it.
+      const name = `${now.commit.slice(0, 12)}  ${who?.day ?? ""}  ${who?.author ?? ""}${from === path || r.place.denied(from.split("/")) ? "" : `  (${from})`}`;
+      if (name !== last) lines.push(name);
+      last = name;
+      first ||= now.line;
+      lines.push(`${now.line}\t${decode(line.subarray(1)).replace(/\r$/, "")}`);
+      continue;
+    }
+    const text = decode(line);
+    const head = /^([0-9a-f]{40,64}) \d+ (\d+)/.exec(text);
+    if (head) now = { commit: head[1], line: Number(head[2]) };
+    else if (text.startsWith("author ")) author = nameOf(text.slice(7));
+    else if (text.startsWith("author-time ")) known.set(now.commit, { author, day: new Date(Number(text.slice(12)) * 1000).toISOString().slice(0, 10) });
+    else if (text.startsWith("filename ")) from = text.slice(9);
+  }
+  const extra = await about(r, a, paths, false);
+  return { kind: "text", text: (name) => `${name(path)} at ${tip.slice(0, 12)} (lines ${first}-${now.line}, each group under the commit that last changed it)\n${lines.join("\n")}`, missing: extra.missing, notes: extra.notes };
+}
+
+export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog })[a.command]({ place, missing, signal }, a);

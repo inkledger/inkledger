@@ -4,5 +4,6 @@
 export { purgeCodeReads } from "./read";
 export { startCodeSync, kickCodeSync } from "./sync";
 export { runnerState } from "./runner/client";
-export { readingFor, sourcesOf } from "./read";
+export { leaveCode, moreCode, readCode, readingFor, sourcesOf } from "./read";
+export type { CodeAsk } from "./reading";
 export { setReadsRepositories } from "./access";

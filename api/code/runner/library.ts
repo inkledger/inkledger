@@ -17,12 +17,9 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { keyedLock } from "../../lib/locks";
-import type { ReadVersion, RepoToolCall, ToolAnswer } from "../tools";
-import { PART_CHARS, partOf, rulesIdOf, sourceKeyOf } from "../tools";
+import { rulesIdOf, sourceKeyOf } from "../tools";
 import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, refsOf, updateArchive } from "./archive";
-import { find, grep, ls, read, ToolError } from "./files";
-import { deniedPath, GitFailure, sweepGit, TIP, type Git } from "./git";
-import { blame, diff, log, show, type History } from "./history";
+import { deniedPath, GitFailure, sweepGit, type Git } from "./git";
 import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 import { ReadingStopped, type Located } from "./readings";
@@ -45,8 +42,6 @@ const WATCH_MS = 2_000;
 const BROKEN_MAX = 2;
 /** Files a copy may have. */
 const FILES_MAX = 500_000;
-/** Long answers held in memory, all together (chars). */
-const LONG_CHARS = 16 * 1024 * 1024;
 const GIT_MS = 60_000;
 const GB = 1024 ** 3;
 
@@ -147,7 +142,6 @@ export function createLibrary(o: LibraryOptions) {
   const inTurn = createSlots(o.parallel ?? placesOn(CORES).fetches);
   /** Archives are made one at a time: each reads a whole history. */
   const building = createSlots(1);
-  const reading = createSlots(placesOn(CORES).short);
   let used = 0;
   let measured = false;
   let full = false;
@@ -691,66 +685,6 @@ export function createLibrary(o: LibraryOptions) {
     }
   }
 
-  /** Long answers kept a while in memory, so their next parts aren't read again (a version never changes: neither do they). */
-  const long = new Map<string, string>();
-  let held = 0;
-  async function remembered(key: string, make: () => Promise<string>): Promise<string> {
-    const known = long.get(key);
-    if (known !== undefined) return known;
-    const text = await make();
-    // Two who asked the same at once: counted once.
-    if (!long.has(key) && text.length > PART_CHARS && text.length <= LONG_CHARS) {
-      long.set(key, text);
-      held += text.length;
-      // The oldest go first: a Map keeps the order they came in.
-      for (const [k, t] of long) {
-        if (held <= LONG_CHARS) break;
-        long.delete(k);
-        held -= t.length;
-      }
-    }
-    return text;
-  }
-
-  /** One of the older tools over a repository's copy: the version asked (a commit's hash or its start), else the one ready. */
-  async function call(r: { id: number; url: string; sourceVersion?: number; commit: string | null; deny: readonly string[]; part: number }, c: RepoToolCall): Promise<ToolAnswer> {
-    const [, , address] = folderOf(r).split(".");
-    // Asked without its version: the latest at that address.
-    const mine = (await folders()).filter((f) => f.startsWith(`${r.id}.`) && f.endsWith(`.${address}`)).sort((a, b) => Number(b.split(".")[1]) - Number(a.split(".")[1]));
-    const key = r.sourceVersion === undefined ? (mine[0] ?? folderOf(r)) : folderOf(r);
-    const { ready, versions } = await stateOf(key);
-    const current: ReadVersion | null = ready && { branch: ready.branch, commit: ready.commit, committedAt: ready.committedAt };
-    const asked = r.commit?.toLowerCase();
-    const found = asked === undefined ? [null] : Object.keys(versions).filter((v) => v.startsWith(asked));
-    const source: ReadSource = { key, folder: "repository", aliases: [], pinnedCommit: found.length === 1 ? found[0] : null, deny: [...r.deny], rulesId: rulesIdOf(r.deny) };
-    const located = await locate(source);
-    if (!located.ok) return { ok: false, code: located.why, current: located.why === "preparing" ? null : current };
-    if (found.length !== 1) return { ok: false, code: "commitGone", current };
-    const { at } = located;
-    const version: ReadVersion = { branch: at.branch, commit: at.readCommit, committedAt: at.committedAt };
-    try {
-      return await reads(source, at, async (place) => {
-        const h: History = {
-          dir: place.files,
-          denied: place.denied,
-          history: place.archive,
-          commit: at.readCommit,
-          git: o.git,
-          known: async (other) => {
-            for (const from of [TIP, at.readCommit]) if (await o.git.readHistory(place.archive, ["merge-base", "--is-ancestor", other, from], GIT_MS).then(() => true, () => false)) return true;
-            return false;
-          },
-        };
-        const text = await remembered(JSON.stringify([key, at.readCommit, at.rulesId, c]), () => reading(() => run(h, c)));
-        return { ok: true, version, ...partOf(text, r.part), error: false };
-      });
-    } catch (e) {
-      if (e instanceof ToolError) return { ok: true, version, text: e.message.slice(0, 4_000), part: 1, parts: 1, error: true };
-      if (e instanceof ReadingStopped) return { ok: false, code: e.code === "commitGone" ? "commitGone" : "preparing", current };
-      throw e;
-    }
-  }
-
   /** At start: what a stop left half made goes, and the locks git left, which would stop it for good. */
   async function clean(): Promise<void> {
     for (const name of await readdir(code).catch(() => [] as string[])) {
@@ -767,7 +701,6 @@ export function createLibrary(o: LibraryOptions) {
   return {
     sync,
     state: answer,
-    call,
     locate,
     reads,
     clean,
@@ -793,27 +726,6 @@ class OtherHistory extends Error {
   constructor(tip: string) {
     super("its branch has nothing in common with the copy ready: another project at that address?");
     this.tip = tip;
-  }
-}
-
-function run(h: History, c: RepoToolCall): Promise<string> {
-  switch (c.tool) {
-    case "ls":
-      return ls(h, c.args);
-    case "find":
-      return find(h, c.args);
-    case "grep":
-      return grep(h, c.args);
-    case "read":
-      return read(h, c.args);
-    case "log":
-      return log(h, c.args);
-    case "show":
-      return show(h, c.args);
-    case "blame":
-      return blame(h, c.args);
-    case "diff":
-      return diff(h, c.args);
   }
 }
 
