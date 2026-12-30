@@ -165,6 +165,17 @@ describe("globs read together", () => {
     for (const n of [matched, denied]) expect(n > 3_000 && n < 33_000, String(n)).toBe(true);
   });
 
+  it("an accent is the same however it is written, on either side", () => {
+    const [composed, apart] = ["donn\u00e9es", "donne\u0301es"];
+    for (const [rule, there] of [[composed, apart], [apart, composed]]) {
+      expect(pathDenied([there, "x.txt"], [`${rule}/**`])).toBe(true);
+      expect(pathDenied(["a", there], [rule])).toBe(true);
+      expect(globMatch(`**/${rule}/*.txt`, `a/${there}/x.txt`)).toBe(true);
+    }
+    expect(globMatch("donn?es", apart)).toBe(true);
+    expect(pathDenied(["donnees", "x.txt"], [`${composed}/**`])).toBe(false);
+  });
+
   it("any number of files, whatever is repeated in the glob", () => {
     // One step at a time for each file, these took minutes.
     const glob = "**/".repeat(98) + "zz";

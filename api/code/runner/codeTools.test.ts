@@ -334,6 +334,24 @@ describe("history", { timeout: 60_000 }, () => {
   });
 });
 
+it("a folder left out is left out whichever way its accent is written there", { timeout: 60_000 }, async () => {
+  const h = host("accents", 0);
+  h.put("a.txt", "x\n");
+  h.commit("one");
+  h.put("tmp", "APART_SECRET\n");
+  const blob = h.sh("hash-object", "-w", "tmp");
+  h.remove("tmp");
+  // Written apart, as a disk may have given it to git.
+  h.sh("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", `100644,${blob},donne\u0301es/x.txt`);
+  h.sh("commit", "-q", "-m", "two");
+  const accents: Repo = { id: 9, folder: "accents", url: "file://" + h.dir, deny: ["donn\u00e9es/**"] };
+  await copied(accents);
+  expect((await ask("grep", { pattern: "APART_SECRET", output_mode: "content" }, [accents])).text).toContain("Nothing found");
+  const log = (await ask("git", { command: "log -p" }, [accents])).text;
+  expect(log).toContain("two");
+  expect(log).not.toContain("APART_SECRET");
+});
+
 describe("what git is given", () => {
   it("bytes that aren't UTF-8 stay one argument, whatever is in them", { timeout: 60_000 }, () => {
     const dir = join(base, "hostile");

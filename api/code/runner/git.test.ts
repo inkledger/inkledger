@@ -145,6 +145,11 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     expect(deniedPath("dump.csv", ["{fixtures/**/*.sql,*.csv}"])).toBe(true);
     expect(deniedPath("fixtures/a/seed.sql", ["{fixtures/**/*.sql,*.csv}"])).toBe(true);
     expect(sparsePatterns(["secrets/**", "*.p12", "**/*.pem"])).toEqual(["/*", "!/secrets/**", "!*.p12", "!**/*.pem", "!.claude/**", "!.mcp.json", "!**/.claude/**", "!**/.mcp.json"].map((p) => (p === "!.claude/**" ? "!/.claude/**" : p)));
+    // An accent in each way a disk may have it, whichever the rule has: git compares bytes.
+    for (const rule of ["donn\u00e9es/**", "donne\u0301es/**"]) {
+      expect(sparsePatterns([rule]).filter((p) => p.includes("donn")).sort()).toEqual(["!/donne\u0301es/**", "!/donn\u00e9es/**"]);
+      expect(["donn\u00e9es/x", "donne\u0301es/x"].map((p) => deniedPath(p, [rule]))).toEqual([true, true]);
+    }
     expect(deniedPath("a/b/.env", [])).toBe(true);
     expect(deniedPath("a/b/.env.example", [])).toBe(false);
     expect(deniedPath("services/x/secrets/a.yml", ["services/*/secrets/**"])).toBe(true);

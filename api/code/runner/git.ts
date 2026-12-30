@@ -57,7 +57,8 @@ export function sparsePatterns(deny: readonly string[]): string[] {
     // A glob with a slash is from the repository's root; without, it matches the name anywhere (as globMatch reads it).
     // Sparse-checkout has no {a,b}: each alternative is a pattern of its own, rooted as the whole glob is.
     const rooted = glob.includes("/");
-    for (const alt of expandBraces(glob)) out.push("!" + (rooted && !alt.startsWith("**/") ? "/" + alt.replace(/^\/+/, "") : alt));
+    // git compares bytes: an accent goes in each way a disk may have it (the sweep takes what is still there).
+    for (const alt of expandBraces(glob)) for (const way of new Set([alt, alt.normalize("NFC"), alt.normalize("NFD")])) out.push("!" + (rooted && !way.startsWith("**/") ? "/" + way.replace(/^\/+/, "") : way));
   }
   return out;
 }

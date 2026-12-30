@@ -176,7 +176,7 @@ export function remoteOf(url: string): Remote | null {
 }
 
 /** Told apart by what is left out: bump it when the rules themselves change (git.ts deniedPath, contracts/codeTools.ts). */
-const RULES = 1;
+const RULES = 2;
 /** The rules in short: the same globs in any order give the same. */
 export const rulesIdOf = (deny: readonly string[]): string => createHash("sha256").update(JSON.stringify([RULES, [...new Set(deny.map((g) => g.trim()))].sort()])).digest("hex").slice(0, 12);
 

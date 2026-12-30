@@ -166,7 +166,7 @@ function machineOf(globs: readonly string[]): GlobMachine {
   const starts: number[] = [];
   const ends = new Set<number>();
   for (const glob of globs) {
-    const own = globSteps(glob);
+    const own = globSteps(composed(glob));
     if (!own) continue;
     const base = steps.length;
     starts.push(base);
@@ -206,6 +206,9 @@ function machineOf(globs: readonly string[]): GlobMachine {
     },
   };
 }
+
+/** One way of writing an accent, whichever a disk or a keyboard has. */
+const composed = (text: string): string => text.normalize("NFC");
 
 /** Kept by what made it: the same few are asked of every file of a repository. */
 function kept<T>(max: number, make: (key: string) => T): (key: string) => T {
@@ -254,7 +257,7 @@ const denyRule = kept(20, key => {
     for (const [i, part] of parts.entries()) {
       if (i > 0) path = rooted.next(path, "/");
       let name = bare.start();
-      const text = part;
+      const text = composed(part);
       for (let k = 0; k < text.length; k++) {
         path = rooted.next(path, text[k]);
         name = bare.next(name, text[k]);
@@ -268,12 +271,12 @@ const denyRule = kept(20, key => {
 /**
  * A glob over repository paths (`/` separated): `*` and `?` within a segment, `**` across
  * segments, `{a,b}` alternatives (nested too). Without a slash it matches the file name
- * anywhere. The same reading as glob_regex in src-tauri/src/code.rs. Every way through the glob
+ * anywhere. An accent is the same however it is written (NFC). The same reading as glob_regex in src-tauri/src/code.rs. Every way through the glob
  * is followed at once, so the time grows with its length times the path's, whatever it holds.
  */
 export function globMatch(glob: string, path: string): boolean {
   const machine = globMachine(glob);
-  const target = glob.includes("/") ? path : (path.split("/").pop() ?? path);
+  const target = composed(glob.includes("/") ? path : (path.split("/").pop() ?? path));
   let here = machine.start();
   for (let i = 0; i < target.length && here.places.length > 0; i++) here = machine.next(here, target[i]);
   return here.matches;
