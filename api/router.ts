@@ -34,7 +34,6 @@ import { mailsRouter } from "./routers/mails";
 import { egressRouter } from "./routers/egress";
 import { alertsRouter } from "./routers/alerts";
 import { plannedRouter } from "./routers/planned";
-import { projectPathsRouter } from "./routers/projectPaths";
 import { workspaceRouter } from "./routers/workspace";
 import { flowMapRouter } from "./routers/flowMap";
 import { plannerRouter } from "./routers/planner";
@@ -93,7 +92,6 @@ export const appRouter = createRouter({
   egress: egressRouter,
   alerts: alertsRouter,
   planned: plannedRouter,
-  projectPaths: projectPathsRouter,
   workspace: workspaceRouter,
   flowMap: flowMapRouter,
   planner: plannerRouter,

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, rmSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { analyzeCommand, analyzePrompt, isAgentCommand, isRepoPath, shellPath, shellWord } from "./analyze";
+import { analyzeCommand, analyzePrompt, isAgentCommand, shellWord } from "./analyze";
 
 /** What the shell makes of `word`: the exact text, printed back. */
 const through = (shell: string, word: string) => execFileSync(shell, ["-c", `printf %s ${word}`], { encoding: "utf8" });
@@ -17,15 +17,6 @@ const NASTY = [
 describe("analyze: a command copied, never run here", () => {
   it("any text is one word, given back exactly by sh, bash and zsh-like shells", () => {
     for (const text of NASTY) for (const shell of ["/bin/sh", "/bin/bash"]) expect(through(shell, shellWord(text))).toBe(text);
-  });
-
-  it("paths: spaces and quotes kept, ~/ still expanded", () => {
-    expect(through("/bin/sh", shellPath("/Users/me/My 'Apps'/app"))).toBe("/Users/me/My 'Apps'/app");
-    expect(through("/bin/sh", shellPath("~/code/app"))).toBe(`${process.env.HOME}/code/app`);
-    expect(isRepoPath("~/code/app")).toBe(true);
-    expect(isRepoPath("relative/path")).toBe(false);
-    expect(isRepoPath("/ok\n/rm")).toBe(false);
-    expect(isRepoPath("C:\\code")).toBe(false);
   });
 
   it("the whole command parses: the agent, then the prompt as one word whatever it holds; no folder, no path", () => {

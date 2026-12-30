@@ -523,7 +523,6 @@ export const server = {
     timelineTitle: "Timeline {period}",
   },
   projectPaths: {
-    badPath: "A repository path starts with / or ~/ and is one line.",
     badCommand: "The agent command is a program and its options (no ; & | $ ` or < >).",
   },
   workspace: {

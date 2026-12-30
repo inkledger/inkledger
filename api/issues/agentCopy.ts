@@ -1,9 +1,7 @@
 // An issue as an agent gets it (docs/work/ideas/issue-copy.md): header,
 // description, comments, attachments as signed links through this app. Shared by
-// issues.copyForAgent and the triage prompt (ideas.handoff). Issue planning
-// (api/ai/planning) takes it with attachments named only: no link is signed, no
-// origin needed, and its fingerprint says whether the issue's words changed.
-import { createHash } from "node:crypto";
+// issues.copyForAgent and the triage prompt (ideas.handoff). With attachments named
+// only, no link is signed and no origin needed.
 import { TRPCError } from "@trpc/server";
 import { issues, type Connection, type User } from "@db/schema";
 import { t } from "@contracts/i18n";
@@ -22,21 +20,10 @@ import { signShare } from "../lib/shareLinks";
 import { getSettings } from "../routers/settings";
 import { callMeta } from "../lib/callMeta";
 
-/**
- * `fingerprint`: a hash of the issue's own words (title, description, attachment names), not
- * its comments: what issue planning compares to decide whether a plan is still current.
- */
-export type AgentCopy = { markdown: string; expiresAt: Date; fingerprint: string };
+export type AgentCopy = { markdown: string; expiresAt: Date };
 
 /** Attachments as signed links on `origin` (valid `minutes`), or by name only (no link, no origin). */
 export type AgentCopyOptions = { connectionId?: number; depth?: number } & ({ attachments?: "links"; origin: string; minutes?: number } | { attachments: "names" });
-
-/** The hash of what an issue says, whatever copies it. */
-export function issueFingerprint(title: string, body: unknown, attachmentNames: readonly string[]): string {
-  return createHash("sha256")
-    .update(JSON.stringify([title, body ?? null, [...new Set(attachmentNames)].sort()]))
-    .digest("hex");
-}
 
 /** What the copy's header names, the issue's reference on its tracker, and its project as the connection knows it. */
 export type IssueHead = { key: string; remoteId: string; summary: string; status: string; issueType: string; url: string; containerId: number | null };
@@ -72,13 +59,12 @@ export async function issueHead(user: User, conn: Connection, key: string): Prom
 export async function agentCopy(
   user: User,
   issueKey: string,
-  /** `head`: the issue's issueHead on that same connection, when the caller has read it already. */
-  o: AgentCopyOptions & { head?: IssueHead },
+  o: AgentCopyOptions,
 ): Promise<AgentCopy> {
   const conn = await issueConnection(user.id, issueKey, o.connectionId);
   const b = boundTracker(conn);
   if (!b) throw notFound();
-  const head = o.head ?? (await issueHead(user, conn, issueKey));
+  const head = await issueHead(user, conn, issueKey);
   // The tracker's own key (an issue read live may be named in another case).
   const key = head.key;
   const names = o.attachments === "names";
@@ -120,5 +106,5 @@ export async function agentCopy(
     ? chronological.map((c, i) => ({ author: c.author.name || "—", created: c.createdAt, doc: commentDocs[i] }))
     : "unavailable";
   const markdown = issueMarkdown({ key, title: head.summary, url: head.url, status: head.status, type: head.issueType || null }, doc, attachments, o.depth, comments);
-  return { markdown, expiresAt: new Date(exp), fingerprint: issueFingerprint(head.summary, body, attachments.map((a) => a.name)) };
+  return { markdown, expiresAt: new Date(exp) };
 }

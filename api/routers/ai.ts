@@ -154,7 +154,7 @@ const isHttps = (k: KeyInput): k is HttpsSecret => k.kind === "token" || k.kind 
 const caInput = z.string().max(100_000).nullable();
 
 type RepoRefused = { ok: false; problem: AiRepoProblem; /** "linkBranch": the link read as an address, and the branches it can be */ link?: { url: string; branches: string[] }; /** "sharedKey": who else has the key */ sharedWith?: { id: number; name: string }[] };
-type RepoAnswer = { ok: true; id: number; publicKey: string; stoppedRuns?: number } | RepoRefused;
+type RepoAnswer = { ok: true; id: number; publicKey: string } | RepoRefused;
 
 /** A deploy key made here, the pasted one checked (OpenSSH, Ed25519, no passphrase), another repository's; or the token or password as given. */
 async function accessOf(input: KeyInput, name: string): Promise<{ ok: true; key: RepoAccessSecret } | RepoRefused> {
@@ -668,8 +668,7 @@ export const aiRouter = createRouter({
     /** A repository gone: the scopes no longer read it. */
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
-      // `stoppedRuns`: what the page reads of it; nothing runs on the server any more.
-      .mutation(async ({ ctx, input }): Promise<{ deleted: boolean; stoppedRuns?: number }> => {
+      .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         await deleteRepo(row.id);

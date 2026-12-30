@@ -785,7 +785,6 @@ const CASES: Case[] = [
   { proc: "clients.save", fields: ["containerIds"], call: (c, a) => c.clients.save({ name: "mine " + a.n, containerIds: [a.container] }), codes: ["BAD_REQUEST"] },
   { proc: "clients.delete", fields: ["id"], call: (c, a) => c.clients.delete({ id: a.client }) },
   { proc: "queries.delete", fields: ["id"], call: (c, a) => c.queries.delete({ id: a.query }) },
-  { proc: "projectPaths.save", fields: ["containerId"], call: (c, a) => c.projectPaths.save({ containerId: a.container, paths: [{ label: "x", path: "/tmp/x" }] }) },
 
   // Time sinks
   { proc: "sinks.targets", fields: ["id"], call: (c, a) => c.sinks.targets({ id: a.sink, query: "" }) },
@@ -1120,7 +1119,6 @@ const PERMISSION_OF: Record<string, Permission> = {
   "ai.scopes.upsert": "manageServer",
   "ai.scopes.delete": "manageServer",
   "aiPlanning.get": "useAi",
-  "aiPlanning.runs": "manageServer",
   "info.addHosts": "manageServer",
   "info.setAccess": "manageServer",
   "egress.list": "manageServer",

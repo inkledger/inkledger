@@ -6,19 +6,9 @@
 // closed by a line of the issue).
 import { dataBlock } from "./issueCopy";
 
-/** A path the command can `cd` into: absolute or from home, one line, no control characters. */
-export function isRepoPath(path: string): boolean {
-  return /^(\/|~\/)/.test(path) && path.length <= 1000 && ![...path].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
-}
-
 /** One shell word, taken literally by sh, bash and zsh: '…', each ' written '\''. */
 export function shellWord(text: string): string {
   return `'${text.replace(/'/g, `'\\''`)}'`;
-}
-
-/** A path as a shell word; `~/` stays outside the quotes, so the shell still expands it. */
-export function shellPath(path: string): string {
-  return path.startsWith("~/") ? `~/${shellWord(path.slice(2))}` : shellWord(path);
 }
 
 /** The agent command as written in the settings: a program and its options, one line. */

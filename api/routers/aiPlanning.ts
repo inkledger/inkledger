@@ -11,9 +11,6 @@ import { issueKeyInput } from "../lib/inputs";
 import { analysisView, anchorOf, doneRunsOf, issueRowOf, requesterNames } from "../ai/planning/store";
 
 export const aiPlanningRouter = createRouter({
-  // Empty: there are no runs to list any more. Kept while Settings › AI › Repositories still refreshes it.
-  runs: permProcedure("manageServer").query((): never[] => []),
-
   get: permProcedure("useAi")
     .input(z.strictObject({ issueKey: issueKeyInput, connectionId: z.number().int().positive().optional() }))
     .query(async ({ ctx, input }): Promise<AiPlanningState> => {

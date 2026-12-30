@@ -89,7 +89,7 @@ describe("the list", () => {
   });
   it("a project linked says its repositories by name", () => {
     queries["ai.repos.list"] = { data: [repo()] };
-    queries["ai.scopes.list"] = { data: [{ id: 1, trackerType: "jira", trackerBase: "https://jira.example.test", projectKey: "DEMO", denyGlobs: [], addendum: "", linkedProjects: [], repositoryIds: [1], dataSourceIds: [], updatedAt: NOW }] };
+    queries["ai.scopes.list"] = { data: [{ id: 1, trackerType: "jira", trackerBase: "https://jira.example.test", projectKey: "DEMO", denyGlobs: [], addendum: "", linkedProjects: [], repositoryIds: [1], updatedAt: NOW }] };
     queries["ai.scopes.candidates"] = { data: [{ trackerType: "jira", trackerBase: "https://jira.example.test", projectKey: "DEMO", projectName: "Demo" }] };
     expect(said(createElement(PlanningRepositories))).toContain("jira.example.test · Shop");
   });

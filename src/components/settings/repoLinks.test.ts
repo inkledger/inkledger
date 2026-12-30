@@ -3,7 +3,7 @@ import type { AiScopeView } from "@contracts/aiPlanning";
 import { linkInput, linkTargets } from "./repoLinks";
 
 const base = { trackerType: "jira", trackerBase: "https://jira.example.test" };
-const scope = (projectKey: string, repositoryIds: number[]): AiScopeView => ({ ...base, id: 1, projectKey, denyGlobs: ["config/**"], addendum: "House rules", linkedProjects: ["LIB"], repositoryIds, dataSourceIds: [9], updatedAt: 42 });
+const scope = (projectKey: string, repositoryIds: number[]): AiScopeView => ({ ...base, id: 1, projectKey, denyGlobs: ["config/**"], addendum: "House rules", linkedProjects: ["LIB"], repositoryIds, updatedAt: 42 });
 const candidate = (projectKey: string) => ({ ...base, projectKey, projectName: `Name of ${projectKey}` });
 
 describe("a project's link to its repositories", () => {

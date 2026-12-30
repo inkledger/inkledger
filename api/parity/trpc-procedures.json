@@ -192,10 +192,6 @@
     "type": "query"
   },
   {
-    "path": "aiPlanning.runs",
-    "type": "query"
-  },
-  {
     "path": "alerts.setWebhook",
     "type": "mutation"
   },
@@ -1597,14 +1593,6 @@
   },
   {
     "path": "planner.suppress",
-    "type": "mutation"
-  },
-  {
-    "path": "projectPaths.list",
-    "type": "query"
-  },
-  {
-    "path": "projectPaths.save",
     "type": "mutation"
   },
   {
