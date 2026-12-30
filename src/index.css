@@ -187,9 +187,11 @@
 @custom-variant forced (@media (forced-colors: active));
 /* Regions (docs/design-system.md §7.1): a block lays itself out by its own width. `region` makes an
    element the container; `@m:`, `@l:`, `@xl:` apply from 28, 56 and 80rem of it
-   (src/lib/layout/regions.ts; rem, so density moves them). `@max-l:`: below @l, a region stacked in
+   (src/lib/layout/regions.ts; rem, so density moves them). `@max-m:`: below @m, a choice whose labels
+   don't fit a row there stands in a column (connected-column). `@max-l:`: below @l, a region stacked in
    one column (a phone, a narrow pane), where a budget replaces the row's height; `@max-xl:` below @xl. */
 @custom-variant @m (@container region (min-width: 28rem));
+@custom-variant @max-m (@container region (max-width: 27.99rem));
 @custom-variant @l (@container region (min-width: 56rem));
 @custom-variant @xl (@container region (min-width: 80rem));
 @custom-variant @max-l (@container region (max-width: 55.99rem));
@@ -375,6 +377,32 @@
   & > :not(:last-child):not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
     border-start-end-radius: var(--radius-lg);
     border-end-end-radius: var(--radius-lg);
+  }
+}
+
+/* The same parts in a column (§4.6), where their labels don't fit one row of the region: equal widths,
+   round at the group's top and bottom, small corners between. Beside `connected`, behind @max-m: its
+   corners win by coming later. No curve in the padding: every label starts on one line. */
+@utility connected-column {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  & > :first-child:nth-child(n) {
+    --curve-s: 0px;
+    border-radius: calc(var(--h) / 2) calc(var(--h) / 2) var(--radius-inner) var(--radius-inner);
+  }
+  & > :last-child:nth-child(n) {
+    --curve-e: 0px;
+    border-radius: var(--radius-inner) var(--radius-inner) calc(var(--h) / 2) calc(var(--h) / 2);
+  }
+  & > :is([aria-checked="true"], [aria-pressed="true"]):nth-child(n) {
+    border-radius: calc(var(--h) / 2);
+  }
+  & > :first-child:not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
+    border-radius: calc(var(--h) / 2) calc(var(--h) / 2) var(--radius-lg) var(--radius-lg);
+  }
+  & > :last-child:not([aria-checked="true"], [aria-pressed="true"]):active:not(:disabled):nth-child(n) {
+    border-radius: var(--radius-lg) var(--radius-lg) calc(var(--h) / 2) calc(var(--h) / 2);
   }
 }
 

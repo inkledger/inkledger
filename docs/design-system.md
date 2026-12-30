@@ -214,6 +214,7 @@ Controls made of parts read as one control when the parts are separated by a sma
 
 **Connected button group** (`ButtonGroup`, `variant="connected"`): parts in a row with `gap: var(--group-gap)`; the first part's start corners and the last part's end corners are full, every other corner `--radius-inner`. A part keeps the control height (`h-control`) and the optical padding of §4.5; its icon follows the pill rule (§4.5, 2) at an outer end.
 - **Toggle group** (a choice of one: `SegmentedControl`): the chosen part becomes fully rounded (all four corners), so the choice reads by shape as well as fill. Its fill is the app's colour of a choice, `primary-soft` with `primary-strong` text and a ring of it (the sidebar's current page, a pressed chip: M3's selected container), in every look, high contrast included. In high contrast each connected part also has a border of its own (every control there has an edge); the gap still shows the canvas. A choice of one is always this group, never loose chips (Timesheet and Report's bucket or All).
+  - **In a column** (`stacks` on `SegmentedControl`): a choice whose labels don't fit one row of a phone stands in a column where its own room is under 28rem (`@max-m:`), every part as wide as the group and `--group-gap` apart, round at the group's top and bottom, the labels starting on one line. Never one option alone on a second row, and never a label cut or shortened to fit. Two or three short words need nothing: they stay a row.
 - **Filter chips** (independent toggles, several on at once: the Catalog's quick filters, the Issues filters, a layer): separate `ToggleChip`s with the row's gap, never connected. A pressed one shows a check in place of its leading icon (or before its label), so on never reads as hover, and never by colour alone. With a ground behind the parts (the group's own fill and border), the parts are inset concentrically: a pill in a pill (§4.5, 1).
 - **On press** the pressed part's inner corners morph towards full. Optionally it widens a little while its neighbours give the same width back, so the group's width never changes: no layout moves outside the group.
 
@@ -336,7 +337,7 @@ Before writing a component, look in `src/components/app/` and `src/components/ui
 | A list of like items (categories, an inbox) | `segmented` on the list, items with a fill or border of their own (§4.6) | Cards with gaps of their own, or a stack of shadows |
 | A small label | `Chip`: tone `neutral`, `info`, `success`, `warning` or `danger`; variant `soft` for alerts, `dot` for status in lists; `wrap` for a status sentence that may be longer than its box (it wraps inside it instead of running past it) | Coloured spans |
 | Something to know before going on (a copy that is behind, a choice that opens more) | `DotNote` (words with a dot of their tone, centred on the first line; `role="status"` when it appears by itself) | A coloured box, or colour alone |
-| Two to five exclusive choices | `SegmentedControl` (one radio group, arrows move) | A row of toggled buttons |
+| Two to five exclusive choices | `SegmentedControl` (one radio group, arrows move; `stacks` when its labels don't fit a phone's row, §4.6) | A row of toggled buttons |
 | Text typed in a field | `Input` / `Textarea` (their type is `text-field`: never under 16 px on a phone, where iOS would zoom in) | A field's own smaller text size |
 | A choice from a list | `Select` (Radix, themed) | `<select>` or `<datalist>` (they ignore the theme; datalist is refused) |
 | Picking an issue | `IssuePicker` | A custom search list |
@@ -392,6 +393,7 @@ Grounded in Material 3 (window classes, canonical layouts), Apple HIG (split vie
 
 **Container first: regions.** A block lays itself out by its own width, not the window's.
 - The sizes are in rem, so density moves them: `@s` < 28rem ≤ `@m` < 56rem ≤ `@l` < 80rem ≤ `@xl`. They are the same thresholds as a desk pane's.
+- `@max-m:` applies below `@m`, where a choice whose labels don't fit a row stands in a column (§4.6).
 - `@max-l:` applies below `@l`, where a row is stacked in one column. A list that fits a row's height there gets a count budget instead (My issues: two per column, then "Show all N →").
 - Viewport breakpoints are only for the shell (sidebar, phone tab bar).
 

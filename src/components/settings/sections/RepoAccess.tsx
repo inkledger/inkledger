@@ -49,7 +49,7 @@ export function AccessKindField({ kind, kinds = ACCESS_KINDS, onKind }: { kind: 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
       <span className="text-body-sm font-medium">{t("settings.ai.repos.access.label")}</span>
-      <SegmentedControl<AccessKind> label={t("settings.ai.repos.access.label")} value={kind} onChange={onKind} options={kinds.map(k => ({ value: k, label: t(`settings.ai.repos.access.${k}`) }))} />
+      <SegmentedControl<AccessKind> stacks label={t("settings.ai.repos.access.label")} value={kind} onChange={onKind} options={kinds.map(k => ({ value: k, label: t(`settings.ai.repos.access.${k}`) }))} />
       {kind === "password" ? <DotNote>{hint}</DotNote> : <p className="text-caption text-muted-foreground">{hint}</p>}
     </div>
   );
@@ -74,7 +74,7 @@ export function AccessFields({ draft, onDraft, shareable, refused }: { draft: Ac
     <>
       <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
         <span className="text-body-sm font-medium">{t("settings.ai.repos.access.source")}</span>
-        <SegmentedControl<KeySource> label={t("settings.ai.repos.access.source")} value={draft.source} onChange={source => set({ source })} options={sources.map(s => ({ value: s, label: t(`settings.ai.repos.access.${s}`) }))} />
+        <SegmentedControl<KeySource> stacks label={t("settings.ai.repos.access.source")} value={draft.source} onChange={source => set({ source })} options={sources.map(s => ({ value: s, label: t(`settings.ai.repos.access.${s}`) }))} />
         {draft.source === "generate" && <p className="text-caption text-muted-foreground">{t("settings.ai.repos.access.generateHint")}</p>}
       </div>
       {draft.source === "paste" && (

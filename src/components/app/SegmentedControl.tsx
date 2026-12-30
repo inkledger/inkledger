@@ -6,12 +6,15 @@ import type { FlowControlAttributes } from "@/lib/workspace/instrumentation";
 /**
  * Segmented control (radio group semantics, arrow-key navigable): connected parts (docs/design-system.md
  * §4.6), a 2 px gap between them, full outer ends, small inner corners, the chosen part fully round.
+ * `stacks`: labels too long for one row of a phone. Where its own room is narrow (below @m) the parts
+ * stand in a column, all as wide as the group, instead of leaving one alone on a second row.
  */
 export function SegmentedControl<T extends string>({
   value,
   onChange,
   options,
   label,
+  stacks = false,
   className,
 }: {
   value: T;
@@ -27,6 +30,7 @@ export function SegmentedControl<T extends string>({
   }[];
   /** Accessible name of the group */
   label: string;
+  stacks?: boolean;
   className?: string;
 }) {
   const hasValue = options.some(o => o.value === value);
@@ -36,7 +40,7 @@ export function SegmentedControl<T extends string>({
     // Roving tabindex: focus follows the selection, or it would stay on a -1 button.
     group.querySelectorAll<HTMLButtonElement>('[role="radio"]')[n]?.focus();
   };
-  return (
+  const group = (
     <div
       role="radiogroup"
       aria-label={label}
@@ -46,6 +50,7 @@ export function SegmentedControl<T extends string>({
         // Wraps on a narrow screen: every option stays on it, never cut off. Each part has the row's
         // control height (h-control) like the buttons beside it.
         "connected min-h-control max-w-full flex-wrap items-center",
+        stacks && "@max-m:connected-column @max-m:w-full",
         className
       )}
       onKeyDown={e => {
@@ -94,4 +99,5 @@ export function SegmentedControl<T extends string>({
       })}
     </div>
   );
+  return stacks ? <div className="region">{group}</div> : group;
 }

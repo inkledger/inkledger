@@ -336,8 +336,10 @@ export function scanGeometry() {
     // A round end (a pill, the outer end of a connected part) takes the curve's share: r·(1 − π/4).
     // A chosen part of a connected group is round but keeps its rest padding (no shift on a choice).
     const chosenPart = el.matches('[aria-checked="true"], [aria-pressed="true"]') && el.parentElement?.classList.contains("connected");
-    const roundStart = chosenPart ? el === el.parentElement.firstElementChild : Math.min(rad.tl, rad.bl) >= r.height / 2 - 0.5;
-    const roundEnd = chosenPart ? el === el.parentElement.lastElementChild : Math.min(rad.tr, rad.br) >= r.height / 2 - 0.5;
+    // In a column (connected-column) every part keeps the plain padding, so the labels start on one line.
+    const inColumn = !!el.parentElement?.classList.contains("connected") && getComputedStyle(el.parentElement).flexDirection === "column";
+    const roundStart = inColumn ? false : chosenPart ? el === el.parentElement.firstElementChild : Math.min(rad.tl, rad.bl) >= r.height / 2 - 0.5;
+    const roundEnd = inColumn ? false : chosenPart ? el === el.parentElement.lastElementChild : Math.min(rad.tr, rad.br) >= r.height / 2 - 0.5;
     const pill = roundStart && roundEnd;
     const curveOf = round => (round ? (r.height / 2) * (1 - Math.PI / 4) : 0);
     const glyphSpace = q => ((q.top - inner.top) + (inner.bottom - q.bottom)) / 2;
@@ -405,6 +407,7 @@ export function scanGeometry() {
   for (const group of root.querySelectorAll(".connected")) {
     if (!shown(group)) continue;
     const parts = kids(group);
+    const column = getComputedStyle(group).flexDirection === "column";
     parts.forEach((p, i) => {
       const r = p.getBoundingClientRect();
       const rad = radii(getComputedStyle(p), r);
@@ -414,6 +417,13 @@ export function scanGeometry() {
       const next = parts[i + 1]?.getBoundingClientRect();
       if (next && near(next.top, r.top, 2) && !near(next.left - r.right, 2)) problems.push("gap " + (next.left - r.right).toFixed(2));
       const startRound = i === 0 || chosen, endRound = i === parts.length - 1 || chosen;
+      if (column) {
+        if (next && (!near(next.top - r.bottom, 2) || !near(next.left, r.left) || !near(next.right, r.right))) problems.push("column gap " + (next.top - r.bottom).toFixed(2));
+        if (startRound ? Math.min(rad.tl, rad.tr) < full : !near(rad.tl, INNER) || !near(rad.tr, INNER)) problems.push("top corners " + rad.tl.toFixed(2));
+        if (endRound ? Math.min(rad.bl, rad.br) < full : !near(rad.bl, INNER) || !near(rad.br, INNER)) problems.push("bottom corners " + rad.bl.toFixed(2));
+        if (problems.length) found.push({ kind: "connected", sig: sig(p), path: path(p), text: label(p), detail: problems.join(", "), off: 1, box: box(r) });
+        return;
+      }
       if (startRound ? Math.min(rad.tl, rad.bl) < full : !near(rad.tl, INNER) || !near(rad.bl, INNER)) problems.push("start corners " + rad.tl.toFixed(2));
       if (endRound ? Math.min(rad.tr, rad.br) < full : !near(rad.tr, INNER) || !near(rad.br, INNER)) problems.push("end corners " + rad.tr.toFixed(2));
       if (problems.length) found.push({ kind: "connected", sig: sig(p), path: path(p), text: label(p), detail: problems.join(", "), off: 1, box: box(r) });

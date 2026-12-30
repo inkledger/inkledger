@@ -10,6 +10,7 @@ describe("the spatial system's region sizes", () => {
       expect(css).toContain(`@custom-variant @${name} (@container region (min-width: ${rem}rem));`);
     }
     // Below @l: the region stacked in one column.
+    expect(css).toContain(`@custom-variant @max-m (@container region (max-width: ${REGION_REM.m - 0.01}rem));`);
     expect(css).toContain(`@custom-variant @max-l (@container region (max-width: ${REGION_REM.l - 0.01}rem));`);
     expect([PANE_M_REM, PANE_L_REM]).toEqual([REGION_REM.m, REGION_REM.l]);
   });
