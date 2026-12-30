@@ -17,5 +17,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("timer") {
         std::process::exit(inkledger_lib::run_timer(std::env::args().skip(2).collect()));
     }
+    // Any other word is a command this version doesn't have; the app's own arguments start with a dash.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(word) = std::env::args().nth(1).filter(|a| !a.is_empty() && !a.starts_with('-')) {
+        std::process::exit(inkledger_lib::run_unknown(&word));
+    }
     inkledger_lib::run()
 }
