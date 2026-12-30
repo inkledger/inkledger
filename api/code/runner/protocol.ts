@@ -209,6 +209,8 @@ export const callRequestSchema = z.strictObject({
     .regex(/^[0-9a-f]{7,64}$/i)
     .nullable(),
   deny: denySchema,
+  /** Which part of a long answer */
+  part: z.number().int().min(1).max(100_000),
   tool: z.enum(REPO_TOOLS),
   args: z.record(z.string(), z.unknown()),
 });
@@ -219,7 +221,7 @@ export type CollectRequest = z.infer<typeof collectRequestSchema>;
 export const toolAnswerSchema = z.union([
   z.object({ ok: z.literal(false), code: z.literal("pending"), ticket: ticketSchema }),
   z.object({ ok: z.literal(false), code: z.literal("ticketGone") }),
-  z.object({ ok: z.literal(true), version: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }), text: z.string(), error: z.boolean() }),
+  z.object({ ok: z.literal(true), version: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }), text: z.string(), part: z.number(), parts: z.number(), error: z.boolean() }),
   z.object({ ok: z.literal(false), code: z.enum(READ_REFUSALS), current: z.object({ branch: z.string(), commit: z.string(), committedAt: z.string() }).nullable() }),
 ]);
 

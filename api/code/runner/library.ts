@@ -15,7 +15,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "n
 import { join } from "node:path";
 import { singleFlight } from "../../lib/locks";
 import type { ReadVersion, RepoToolCall, ToolAnswer } from "../tools";
-import { capAnswer } from "../tools";
+import { PART_CHARS, partOf } from "../tools";
 import { find, grep, ls, read, ToolError } from "./files";
 import { deniedPath, GitFailure, TIP, type Git } from "./git";
 import { blame, diff, log, show, type History } from "./history";
@@ -31,6 +31,8 @@ export const KEEP_MS = 24 * 3_600_000;
 export const FIRST_FETCH_MS = 30 * 60_000;
 /** A reading is written down at most this often. */
 const USED_EVERY_MS = 5 * 60_000;
+/** Long answers held in memory, all together (chars). */
+const LONG_CHARS = 64 * 1024 * 1024;
 
 type Ready = ReadVersion & { copy: string };
 type Stored = { print: string; ready: Ready | null; checkedAt: number | null; error: SyncError | null; failures: number; nextTryAt: number };
@@ -245,8 +247,28 @@ export function createLibrary(o: LibraryOptions) {
   }
 
   // --- reading
+  /** Long answers kept a while in memory, so their next parts aren't read again (a version never changes: neither do they). */
+  const long = new Map<string, string>();
+  let held = 0;
+  async function whole(key: string, make: () => Promise<string>): Promise<string> {
+    const known = long.get(key);
+    if (known !== undefined) return known;
+    const text = await make();
+    if (text.length > PART_CHARS && text.length <= LONG_CHARS) {
+      long.set(key, text);
+      held += text.length;
+      // The oldest go first: a Map keeps the order they came in.
+      for (const [k, t] of long) {
+        if (held <= LONG_CHARS) break;
+        long.delete(k);
+        held -= t.length;
+      }
+    }
+    return text;
+  }
+
   /** One tool over a repository's copy: the version asked (a commit's hash or its start), else the one ready. */
-  async function call(r: { id: number; url: string; commit: string | null; deny: readonly string[] }, c: RepoToolCall): Promise<ToolAnswer> {
+  async function call(r: { id: number; url: string; commit: string | null; deny: readonly string[]; part: number }, c: RepoToolCall): Promise<ToolAnswer> {
     const folder = folderName(r);
     const { ready } = await stateOf(folder);
     const current: ReadVersion | null = ready && { branch: ready.branch, commit: ready.commit, committedAt: ready.committedAt };
@@ -279,9 +301,10 @@ export function createLibrary(o: LibraryOptions) {
         },
       };
       try {
-        return { ok: true, version, text: await reading(() => run(h, c)), error: false };
+        const text = await whole(JSON.stringify([key, rules, c]), () => reading(() => run(h, c)));
+        return { ok: true, version, ...partOf(text, r.part), error: false };
       } catch (e) {
-        if (e instanceof ToolError) return { ok: true, version, text: capAnswer(e.message, "", 2_000), error: true };
+        if (e instanceof ToolError) return { ok: true, version, text: e.message.slice(0, 4_000), part: 1, parts: 1, error: true };
         throw e;
       }
     } finally {

@@ -5,7 +5,7 @@
 // named one by one as literal paths, are ever asked for with their contents. Names, never emails.
 import { ToolError, placed, type Copy } from "./files";
 import type { Git } from "./git";
-import { BLAME_LINES_MAX, capAnswer, type RepoToolArgs } from "../tools";
+import type { RepoToolArgs } from "../tools";
 
 export type History = Copy & {
   /** The bare repository */
@@ -18,7 +18,8 @@ export type History = Copy & {
 };
 
 const GIT_MS = 5 * 60_000;
-const FILES_SHOWN = 300;
+/** Paths given to git at once: a command line holds only so many. */
+const FILES_AT_ONCE = 200;
 
 const run = async (h: History, args: readonly string[]): Promise<string> => {
   try {
@@ -71,22 +72,23 @@ async function changes(h: History, base: string | null, head: string, rel: strin
 }
 
 async function patchOf(h: History, base: string | null, head: string, files: readonly Change[]): Promise<string> {
-  // Both names of a rename, when both may be read: else git shows the file as new, from its own words only.
-  const names = files.flatMap((c) => [c.path, ...(c.from && !h.denied(c.from.split("/")) ? [c.from] : [])]);
-  return run(h, ["diff-tree", "-r", "-M", "-p", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-color", ...(base ? [base, head] : ["--root", head]), "--", ...names]);
+  const out: string[] = [];
+  for (let i = 0; i < files.length; i += FILES_AT_ONCE) {
+    // Both names of a rename, when both may be read: else git shows the file as new, from its own words only.
+    const names = files.slice(i, i + FILES_AT_ONCE).flatMap((c) => [c.path, ...(c.from && !h.denied(c.from.split("/")) ? [c.from] : [])]);
+    out.push(await run(h, ["diff-tree", "-r", "-M", "-p", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-color", ...(base ? [base, head] : ["--root", head]), "--", ...names]));
+  }
+  return out.join("");
 }
 
 /** The changed files, then what changed in them. */
 async function changesText(h: History, base: string | null, head: string, a: { path?: string; patch: boolean }): Promise<string> {
   const rel = a.path ? placed(h, a.path).rel : null;
   const { kept, hidden } = await changes(h, base, head, rel);
-  const list = kept.slice(0, FILES_SHOWN).map((c) => changeLine(h, c));
-  if (kept.length > FILES_SHOWN) list.push(`(${kept.length - FILES_SHOWN} more files: name a folder with path)`);
+  const list = kept.map((c) => changeLine(h, c));
   if (hidden) list.push(`(${hidden} more not readable here)`);
-  const head_ = kept.length || hidden ? `Files (${kept.length}):\n${list.join("\n")}` : "No file changed.";
-  if (!a.patch || !kept.length) return head_;
-  if (kept.length > FILES_SHOWN) return `${head_}\n\n(too many files to show what changed in them: name a file or a folder with path)`;
-  return `${head_}\n\n${await patchOf(h, base, head, kept)}`;
+  const files = kept.length || hidden ? `Files (${kept.length}):\n${list.join("\n")}` : "No file changed.";
+  return a.patch && kept.length ? `${files}\n\n${await patchOf(h, base, head, kept)}` : files;
 }
 
 /** A commit begins with a record separator; its fields, and its files after them, are split by NUL. */
@@ -129,10 +131,10 @@ export async function log(h: History, a: RepoToolArgs["log"]): Promise<string> {
     // Text only ever in files not readable here: nothing says it was found.
     if (a.text !== undefined && kept.length === 0) return [];
     const head = `${c.hash.slice(0, 12)}  ${c.date.slice(0, 10)}  ${c.author}  ${withoutEmails(c.subject)}`;
-    return [head, ...(listing ? kept.slice(0, 50).map((x) => `    ${changeLine(h, x)}`) : []), ...(listing && kept.length > 50 ? [`    (${kept.length - 50} more files)`] : [])];
+    return [head, ...(listing ? kept.map((x) => `    ${changeLine(h, x)}`) : [])];
   });
   if (!lines.length) return more ? `(nothing on this page: ask again with offset ${a.offset + a.limit})` : a.offset ? "(no more commits)" : "(no commit)";
-  return capAnswer(lines.join("\n") + (more ? `\n(more: ask again with offset ${a.offset + a.limit})` : ""), "ask for fewer with limit, or go on with offset");
+  return lines.join("\n") + (more ? `\n(more: ask again with offset ${a.offset + a.limit})` : "");
 }
 
 export async function show(h: History, a: RepoToolArgs["show"]): Promise<string> {
@@ -140,22 +142,21 @@ export async function show(h: History, a: RepoToolArgs["show"]): Promise<string>
   const [hash, parents, author, date, body] = (await run(h, ["show", "-s", "--no-color", "--format=%H%x00%P%x00%an%x00%aI%x00%B", commit])).split("\0");
   const [parent, ...others] = (parents ?? "").split(" ").filter(Boolean);
   const head = [`commit ${hash}`, `Author: ${author}`, `Date: ${date}`, ...(others.length ? [`Merge: compared with its first parent, ${parent.slice(0, 12)}`] : []), "", withoutEmails((body ?? "").trim())].join("\n");
-  return capAnswer(`${head}\n\n${await changesText(h, parent ?? null, commit, a)}`, "name a file or a folder with path");
+  return `${head}\n\n${await changesText(h, parent ?? null, commit, a)}`;
 }
 
 export async function diff(h: History, a: RepoToolArgs["diff"]): Promise<string> {
   const base = await resolved(h, a.base);
   const head = a.head ? await resolved(h, a.head) : h.commit;
-  return capAnswer(`From ${base.slice(0, 12)} to ${head.slice(0, 12)}\n\n${await changesText(h, base, head, a)}`, "name a file or a folder with path");
+  return `From ${base.slice(0, 12)} to ${head.slice(0, 12)}\n\n${await changesText(h, base, head, a)}`;
 }
 
 export async function blame(h: History, a: RepoToolArgs["blame"]): Promise<string> {
   const { rel } = placed(h, a.path);
   if ((await run(h, ["cat-file", "-t", `${h.commit}:${rel}`]).catch(() => "")).trim() !== "blob") throw new ToolError(`${rel || "/"}: not a file there, or not readable here`);
   const from = a.from ?? 1;
-  const to = Math.min(a.to ?? from + BLAME_LINES_MAX - 1, from + BLAME_LINES_MAX - 1);
-  if (to < from) throw new ToolError(`"to" comes before "from"`);
-  const out = await h.git.readHistory(h.history, ["blame", "-w", "--porcelain", `-L${from},${to}`, h.commit, "--", rel], GIT_MS).catch(() => {
+  if (a.to !== undefined && a.to < from) throw new ToolError(`"to" comes before "from"`);
+  const out = await h.git.readHistory(h.history, ["blame", "-w", "--porcelain", `-L${from},${a.to ?? ""}`, h.commit, "--", rel], GIT_MS).catch(() => {
     throw new ToolError(`${rel}: no lines there (is it shorter than ${from} lines?)`);
   });
   const authors = new Map<string, { author: string; day: string }>();
@@ -173,9 +174,9 @@ export async function blame(h: History, a: RepoToolArgs["blame"]): Promise<strin
       // The commit said once for the lines in a row that come from it.
       if (at.commit !== last) lines.push(`${at.commit.slice(0, 12)}  ${who?.day ?? ""}  ${who?.author ?? ""}`);
       last = at.commit;
-      lines.push(`${String(at.line).padStart(6)}  ${l.slice(1).replace(/\r$/, "").slice(0, 500)}`);
+      lines.push(`${String(at.line).padStart(6)}  ${l.slice(1).replace(/\r$/, "")}`);
     }
   }
   const end = at.line;
-  return capAnswer(`${rel} (lines ${from}-${end}, each group under the commit that last changed it)\n${lines.join("\n")}${end === to && a.to === undefined ? `\n(there may be more: ask again from ${to + 1})` : ""}`, "ask for fewer lines with from and to");
+  return `${rel} (lines ${from}-${end}, each group under the commit that last changed it)\n${lines.join("\n")}`;
 }

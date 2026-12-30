@@ -8,7 +8,7 @@ import { startClaudeSim, type ClaudeSim } from "../../testing/claudeSim";
 import { createRunnerApp, type RunnerAppOptions } from "./app";
 import type { AgentQuery } from "./agent";
 import { createGit } from "./git";
-import type { RunnerEvent, RunnerJob } from "./protocol";
+import { RUNNER_PROTOCOL, type RunnerEvent, type RunnerJob } from "./protocol";
 
 // The runner end to end over HTTP (Hono's fetch, no port): the token checked, a job's repositories
 // checked out into a run folder that is gone afterwards, the agent's outcome streamed as JSON lines,
@@ -65,7 +65,7 @@ describe("the AI runner", { timeout: 60_000 }, () => {
     expect((await post(app, "/jobs", { ...job(), apiKey: "" })).status).toBe(400);
     expect((await post(app, "/jobs", { ...job(), extra: 1 })).status).toBe(400);
     const health = await app.fetch(new Request("http://runner/health", { headers: { authorization: `Bearer ${TOKEN}` } }));
-    expect(await health.json()).toEqual({ ok: true, protocol: 2, running: 0, capacity: 2 });
+    expect(await health.json()).toEqual({ ok: true, protocol: RUNNER_PROTOCOL, running: 0, capacity: 2 });
     // Databases: only the server's address over http(s), a run token, named sources.
     const data = { url: "http://inkledger:47823/api/ai/runs/11/db", token: "d".repeat(43), sources: [{ name: "Orders", rows: true }] };
     expect((await post(app, "/jobs", { ...job(), data: { ...data, token: "short" } })).status).toBe(400);

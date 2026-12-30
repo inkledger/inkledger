@@ -138,7 +138,7 @@ export function createGit(o: GitOptions) {
       const child = execFile(
         "git",
         [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
-        { env, timeout: within, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" },
+        { env, timeout: within, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" },
         (err, stdout, stderr) => (err ? reject(new GitFailure(failureOf(String(stderr) + " " + err.message), String(stderr) || err.message)) : resolve(String(stdout))),
       );
       if (input !== undefined) child.stdin?.end(input);

@@ -8,11 +8,13 @@ import { z } from "zod";
 export const REPO_TOOLS = ["ls", "find", "grep", "read", "log", "show", "blame", "diff"] as const;
 export type RepoTool = (typeof REPO_TOOLS)[number];
 
-/** Everything one answer says (chars): inside what a client takes from a tool, cut with how to go on. */
-export const ANSWER_CHARS = 60_000;
-export const READ_LINES_MAX = 2_000;
+/**
+ * How much of an answer comes at once (chars). Nothing is ever left out: a longer answer comes in parts,
+ * each saying which it is and how many there are (partOf), so whoever reads gets all of it, as from a
+ * checkout of their own. The app tells the client how long an answer may be (src-tauri/src/agent.rs).
+ */
+export const PART_CHARS = 100_000;
 export const READ_FILES_MAX = 10;
-export const BLAME_LINES_MAX = 500;
 export const LOG_MAX = 200;
 export const HITS_MAX = 1_000;
 
@@ -102,17 +104,20 @@ export type ReadRefusal = (typeof READ_REFUSALS)[number];
 export type ReadVersion = { branch: string; commit: string; /** ISO */ committedAt: string };
 
 /** What a call answers. `error`: the call itself was wrong (a path that isn't there, a bad pattern): said to the model. */
-export type ToolAnswer = { ok: true; version: ReadVersion; text: string; error: boolean } | { ok: false; code: ReadRefusal; current: ReadVersion | null };
+export type ToolAnswer = { ok: true; version: ReadVersion; text: string; /** Which part of the answer this is, of how many */ part: number; parts: number; error: boolean } | { ok: false; code: ReadRefusal; current: ReadVersion | null };
 
 /** Not ready yet: its ticket collects it later. */
 export type PendingAnswer = { ok: false; code: "pending"; ticket: string };
 export const ticketSchema = z.string().regex(/^[\w-]{32}$/);
 
-/** Text cut to what an answer holds, saying so and how to go on. */
-export function capAnswer(text: string, how: string, max = ANSWER_CHARS): string {
-  if (text.length <= max) return text;
-  const note = `\n\n(cut here, ${text.length - max} more characters: ${how})`;
-  const kept = text.slice(0, max - note.length);
-  const line = kept.lastIndexOf("\n");
-  return (line > max / 2 ? kept.slice(0, line) : kept) + note;
+/** One part of a text, cut between lines (inside one only when it is longer than a part by itself), and how many parts there are. */
+export function partOf(text: string, part: number, size = PART_CHARS): { text: string; part: number; parts: number } {
+  const cuts = [0];
+  while (text.length - cuts[cuts.length - 1] > size) {
+    const from = cuts[cuts.length - 1];
+    const line = text.lastIndexOf("\n", from + size - 1);
+    cuts.push(line > from ? line + 1 : from + size);
+  }
+  const at = Math.min(Math.max(part, 1), cuts.length);
+  return { text: text.slice(cuts[at - 1], cuts[at] ?? text.length), part: at, parts: cuts.length };
 }

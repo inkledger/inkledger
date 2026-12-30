@@ -114,7 +114,7 @@ export function createRunnerApp(o: RunnerAppOptions) {
     const req = callRequestSchema.safeParse(await c.req.json().catch(() => null));
     const call = req.success ? parseToolCall(req.data.tool, req.data.args) : null;
     if (!req.success || !call?.ok || !o.library) return c.json({ error: "bad request" }, 400);
-    return c.json(await pending.start(req.data.repo.id, o.library.call({ ...req.data.repo, commit: req.data.commit, deny: req.data.deny }, call.call)));
+    return c.json(await pending.start(req.data.repo.id, o.library.call({ ...req.data.repo, commit: req.data.commit, deny: req.data.deny, part: req.data.part }, call.call)));
   });
   app.post("/code/collect", async (c) => {
     const req = collectRequestSchema.safeParse(await c.req.json().catch(() => null));

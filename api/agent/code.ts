@@ -9,7 +9,7 @@ import { collectCode, readCode, sourcesOf } from "../code/read";
 import { REPO_TOOLS, ticketSchema } from "../code/tools";
 import { AGENT_BASE, agentWho, answer, asOwner, badBody, badInput, bodyOf } from "./http";
 
-const callBody = z.strictObject({ repository: z.string().max(200).optional(), commit: z.string().max(64).optional(), tool: z.enum(REPO_TOOLS), args: z.record(z.string(), z.unknown()).default({}) });
+const callBody = z.strictObject({ repository: z.string().max(200).optional(), commit: z.string().max(64).optional(), part: z.number().int().min(1).max(100_000).optional(), tool: z.enum(REPO_TOOLS), args: z.record(z.string(), z.unknown()).default({}) });
 const collectBody = z.strictObject({ repository: z.string().min(1).max(200), ticket: ticketSchema });
 
 export function registerAgentCodeRoutes(app: Hono<{ Bindings: HttpBindings }>): void {

@@ -62,9 +62,9 @@ function named(repos: readonly AiRepository[], asked: string | undefined): AiRep
   return found;
 }
 
-export type ReadInput = { repository?: string; commit?: string; tool: RepoTool; args: unknown };
+export type ReadInput = { repository?: string; commit?: string; /** Of a long answer (1 when left out) */ part?: number; tool: RepoTool; args: unknown };
 export type ReadResult =
-  | { status: "done"; repository: { id: number; name: string }; version: ReadVersion; text: string; /** The call was wrong or can't be answered: `text` says why */ error: boolean }
+  | { status: "done"; repository: { id: number; name: string }; version: ReadVersion; text: string; part: number; parts: number; /** The call was wrong or can't be answered: `text` says why */ error: boolean }
   /** Not ready yet: `ticket`, with the repository, collects it (collectCode) */
   | { status: "pending"; repository: { id: number; name: string }; ticket: string };
 
@@ -90,7 +90,7 @@ async function told(user: Reader, repo: AiRepository, answer: CallAnswer, commit
   const repository = { id: repo.id, name: repo.name };
   if (answer.ok) {
     await noteReading(user.id, repo, answer.version.commit, audit, now);
-    return { status: "done", repository, version: answer.version, text: answer.text, error: answer.error };
+    return { status: "done", repository, version: answer.version, text: answer.text, part: answer.part, parts: answer.parts, error: answer.error };
   }
   if (answer.code === "pending") return { status: "pending", repository, ticket: answer.ticket };
   if (answer.code === "ticketGone") throw refused(t("server.code.ticketGone"), "NOT_FOUND");
@@ -106,7 +106,7 @@ export async function readCode(user: Reader, input: ReadInput, audit: AuditReque
   const commit = input.commit?.trim() || null;
   if (commit !== null && !/^[0-9a-f]{7,64}$/i.test(commit)) throw refused(t("server.code.badCommit"), "BAD_REQUEST");
   const deny = (await denyOf([repo.id])).get(repo.id) ?? [];
-  const answer = await runner.call({ repo: { id: repo.id, url: repo.url }, commit, deny, tool: call.call.tool, args: call.call.args }).catch(unavailable);
+  const answer = await runner.call({ repo: { id: repo.id, url: repo.url }, commit, deny, part: input.part ?? 1, tool: call.call.tool, args: call.call.args }).catch(unavailable);
   return told(user, repo, answer, commit, audit, now);
 }
 

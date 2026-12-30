@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { globMatch, repoPathParts } from "@contracts/codeTools";
-import { capAnswer, READ_LINES_MAX, type RepoToolArgs } from "../tools";
+import type { RepoToolArgs } from "../tools";
 
 /** The call was wrong or finds nothing it can read: said to whoever asked, as the tool's answer. */
 export class ToolError extends Error {}
@@ -18,8 +18,9 @@ export type Copy = {
   denied: (parts: readonly string[]) => boolean;
 };
 
-const LINE_MAX = 500;
-const FILE_MAX = 10 * 1024 * 1024;
+/** A matching line as a search shows it: a longer one (minified code, data) is whole in the file, by read. */
+const LINE_MAX = 2_000;
+const FILE_MAX = 100 * 1024 * 1024;
 /** A search goes on past what a connection waits for (pending.ts), but not for ever. */
 const RG_MS = 5 * 60_000;
 
@@ -68,13 +69,13 @@ export async function ls(copy: Copy, a: RepoToolArgs["ls"]): Promise<string> {
     }
   };
   await walk(here.full, parts, 0);
-  return capAnswer(lines.join("\n") || "(empty folder)", "list a folder inside, or with a smaller depth");
+  return lines.join("\n") || "(empty folder)";
 }
 
 /** ripgrep in the copy, its output given in pieces to `take` until that says enough. Exit 1 is "nothing found". */
 function rg(copy: Copy, args: readonly string[], separator: string, take: (piece: Buffer) => boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn("rg", ["--no-config", "--no-messages", "--hidden", "--no-ignore", "--no-follow", "--max-filesize", "10M", ...args], {
+    const child = spawn("rg", ["--no-config", "--no-messages", "--hidden", "--no-ignore", "--no-follow", "--max-filesize", "100M", ...args], {
       cwd: copy.dir,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" },
       stdio: ["ignore", "pipe", "pipe"],
@@ -142,7 +143,7 @@ export async function find(copy: Copy, a: RepoToolArgs["find"]): Promise<string>
   });
   if (!found.length) return "(no file matches)";
   const page = inOrder(found).slice(a.offset, a.offset + (a.limit ?? 200));
-  return capAnswer(page.map((f) => f.path).join("\n") + pageNote(found.length, a.offset, page.length, "files"), "ask for fewer with limit");
+  return page.map((f) => f.path).join("\n") + pageNote(found.length, a.offset, page.length, "files");
 }
 
 type RgText = { text?: string; bytes?: string };
@@ -171,7 +172,7 @@ export async function grep(copy: Copy, a: RepoToolArgs["grep"]): Promise<string>
   if (a.mode !== "content") {
     const page = files.slice(a.offset, a.offset + (a.limit ?? 200));
     const lines = page.map((f) => (a.mode === "files" ? f.path : `${f.path}: ${f.lines}`));
-    return capAnswer(`${lines.join("\n")}${pageNote(files.length, a.offset, page.length, "files")}\n(${total} matching lines in all)`, "ask for fewer with limit");
+    return `${lines.join("\n")}${pageNote(files.length, a.offset, page.length, "files")}\n(${total} matching lines in all)`;
   }
   return linesOf(copy, files, total, how, a);
 }
@@ -221,7 +222,7 @@ async function linesOf(copy: Copy, files: readonly FileHits[], total: number, ho
       out.push(`${String(l.n).padStart(6)}${l.match ? ":" : "-"} ${l.text}`);
     });
   }
-  return capAnswer(`${out.join("\n")}\n${pageNote(total, a.offset, count, "matching lines")}`, "ask for fewer with limit, or go on with offset");
+  return `${out.join("\n")}\n${pageNote(total, a.offset, count, "matching lines")}`;
 }
 
 /** A file's lines, numbered. */
@@ -237,11 +238,9 @@ async function readOne(copy: Copy, f: RepoToolArgs["read"]["files"][number]): Pr
   if (!lines.length) return `${rel} (empty file)`;
   const from = f.from ?? 1;
   if (from > lines.length) throw new ToolError(`${rel}: ${lines.length} lines, none from ${from}`);
-  const to = Math.min(lines.length, f.to ?? from + READ_LINES_MAX - 1, from + READ_LINES_MAX - 1);
+  const to = Math.min(lines.length, f.to ?? lines.length);
   if (to < from) throw new ToolError(`${rel}: "to" comes before "from"`);
-  const head = `${rel} (lines ${from}-${to} of ${lines.length})`;
-  const body = lines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(6)}  ${l.length > 2_000 ? `${l.slice(0, 2_000)}… (${l.length - 2_000} more characters)` : l}`);
-  return [head, ...body, ...(to < lines.length && f.to === undefined ? [`(${lines.length - to} more lines: read from ${to + 1})`] : [])].join("\n");
+  return [`${rel} (lines ${from}-${to} of ${lines.length})`, ...lines.slice(from - 1, to).map((l, i) => `${String(from + i).padStart(6)}  ${l}`)].join("\n");
 }
 
 /** Every file asked, one after the other; one that can't be read says why in its place. */
@@ -258,7 +257,5 @@ export async function read(copy: Copy, a: RepoToolArgs["read"]): Promise<string>
     ),
   );
   if (each.every((x) => !x.ok)) throw new ToolError(each.map((x) => x.text).join("\n"));
-  // Shared out, so a long first file never hides the ones after it.
-  const share = Math.floor(60_000 / each.length);
-  return each.map((x) => capAnswer(x.text, "read fewer lines with from and to", share)).join("\n\n");
+  return each.map((x) => x.text).join("\n\n");
 }

@@ -10,6 +10,7 @@
 // carries none of the runner (no ai-runner.js, no Agent SDK).
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 const [image, serverImage] = process.argv.slice(2);
 if (!image) throw new Error("usage: node scripts/runner-image-check.mjs <runner image> [<server image>]");
@@ -19,6 +20,8 @@ const TOKEN = randomBytes(24).toString("hex");
 const API_KEY = "sk-ant-runner-check-key-" + randomBytes(4).toString("hex");
 
 const docker = (...a) => execFileSync("docker", a, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+/** The protocol this checkout's runner speaks (api/code/runner/protocol.ts). */
+const PROTOCOL = Number(/export const RUNNER_PROTOCOL = (\d+);/.exec(readFileSync(new URL("../api/code/runner/protocol.ts", import.meta.url), "utf8"))?.[1]);
 const quiet = (...a) => spawnSync("docker", a, { encoding: "utf8" });
 const ok = (cond, what, detail = "") => {
   if (!cond) throw new Error(`runner-image-check: ${what}${detail ? `\n${detail}` : ""}`);
@@ -112,7 +115,7 @@ try {
   ok(!/^(DATABASE_URL|SESSION_SECRET|CREDENTIALS_KEY|ANTHROPIC_API_KEY)=/m.test(env), "no server secret and no API key in its environment");
   ok((await fetch(base + "/health")).status === 401, "/health refused without the token");
   const health = await (await fetch(base + "/health", { headers: auth })).json();
-  ok(health.ok === true && health.protocol === 2, "/health with the token (protocol 2: database tools)", JSON.stringify(health));
+  ok(health.ok === true && health.protocol === PROTOCOL, `/health with the token (protocol ${PROTOCOL})`, JSON.stringify(health));
   const check = JSON.parse(docker("inspect", "-f", "{{json .Config.Healthcheck.Test}}", n.runner));
   ok(check[0] === "CMD-SHELL" && quiet("exec", n.runner, "sh", "-c", check[1]).status === 0, "the image's health check passes");
 
