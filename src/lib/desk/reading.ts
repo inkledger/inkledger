@@ -43,6 +43,7 @@ const SKIPPED: Record<Done["skipped"][number]["why"], string> = {
 export function cutTo(text: string, max: number, goesOn = false): string {
   if (text.length <= max && !goesOn) return text;
   const note = "\n(cut here, the answer goes on: ask for less, one folder, file or period, or go on from an offset)";
+  if (text.length + note.length <= max) return text + note;
   const room = Math.max(0, Math.min(text.length, max - note.length));
   const line = text.lastIndexOf("\n", room - 1);
   // Never between the two halves of a character.

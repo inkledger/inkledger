@@ -1,9 +1,9 @@
 // The Desk chat's agent loop (docs/work/desk.md, batch 4d, the Pi-style harness): one
-// state machine for the browser and the app; only the tool executors differ.
+// state machine; the tools are read by the server (reading.test.ts).
 import { describe, expect, it } from "vitest";
-import type { DeskChatEvent, DeskChatRequest, DeskChatToolCall } from "@contracts/deskChat";
-import { MAX_TOOL_ROUNDS } from "@contracts/codeTools";
-import { compactWire, extractQueries, formatExtracts, runAgent, type AgentEvent, type AgentWire } from "./agent";
+import { DESK_CHAT_ROUNDS, type DeskChatEvent, type DeskChatRequest, type DeskChatToolCall } from "@contracts/deskChat";
+import { compactWire, firstSearches, foundWithin, runAgent, searchedFor, type AgentEvent, type AgentWire } from "./agent";
+import type { Reading } from "./reading";
 
 const doc = { v: 1 as const, blocks: [] };
 const answer = (markdown: string): DeskChatEvent[] => [
@@ -29,11 +29,14 @@ const earlier = [
   { role: "user" as const, content: "Which one first?" },
   { role: "assistant" as const, content: "MAGA-400." },
 ];
-const base = { history: [], question: "Is MAGA-400 solved?", panes: [], tools: ["grep", "read", "git_log"] as const, repos: ["app"], issues: [{ key: "MAGA-400", title: "Stock goes below zero" }] };
+const base = { history: [], question: "Is MAGA-400 solved?", panes: [], tools: ["code_grep", "code_read", "code_git"] as const, repos: ["app"], issues: [{ key: "MAGA-400", title: "Stock goes below zero" }] };
+
+const MARK = { key: "1.1.0123456789ab", rulesId: "0123456789ab" };
+const came = (text: string, more: Partial<Reading> = {}): Reading => ({ ok: true, text, marks: [MARK], read: [], ...more });
 
 describe("runAgent", () => {
   it("a tool round: the call runs here, its result goes back, then the answer", async () => {
-    const s = server((_, n) => (n === 0 ? calls({ name: "grep", arguments: { repo: "app", query: "MAGA-400" } }) : answer("Solved in **MAGA-400**.")));
+    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "MAGA-400" } }) : answer("Solved in **MAGA-400**.")));
     const ran: DeskChatToolCall[] = [];
     const events: AgentEvent[] = [];
     const end = await runAgent(
@@ -42,46 +45,46 @@ describe("runAgent", () => {
         post: body => s.post(body),
         runTool: async call => {
           ran.push(call);
-          return { ok: true, text: "src/Stock.kt:12: // MAGA-400", brief: 'grep "MAGA-400" in app: 1 hit' };
+          return came("src/Stock.kt:12: // MAGA-400");
         },
       },
       e => events.push(e),
     );
     expect(end).toBe("done");
-    expect(ran).toEqual([{ name: "grep", arguments: { repo: "app", query: "MAGA-400" } }]);
+    expect(ran).toEqual([{ name: "code_grep", arguments: { pattern: "MAGA-400" } }]);
     expect(s.posted[1].messages.map(m => m.role)).toEqual(["user", "assistant", "user", "assistant", "tool"]);
-    expect(s.posted[1].messages[4]).toEqual({ role: "tool", name: "grep", content: "src/Stock.kt:12: // MAGA-400" });
-    expect(s.posted[0].tools).toEqual(["grep", "read", "git_log"]);
+    expect(s.posted[1].messages[4]).toEqual({ role: "tool", name: "code_grep", content: "src/Stock.kt:12: // MAGA-400", marks: [MARK] });
+    expect(s.posted[0].code?.tools).toEqual(["code_grep", "code_read", "code_git"]);
     expect(events.filter(e => e.type === "step").map(e => e.type === "step" && e.step.status)).toEqual(["running", "done"]);
     expect(events.at(-1)).toMatchObject({ type: "done", markdown: "Solved in **MAGA-400**." });
   });
 
   it("after the last round the model gets no tools and must answer", async () => {
-    const s = server((body, n) => (body.tools?.length ? calls({ name: "grep", arguments: { repo: "app", query: `q${n}` } }) : answer("Here is what I found.")));
-    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => ({ ok: true, text: "nothing", brief: "nothing" }) }, () => {});
+    const s = server((body, n) => (body.code?.tools.length ? calls({ name: "code_grep", arguments: { pattern: `q${n}` } }) : answer("Here is what I found.")));
+    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => came("nothing") }, () => {});
     expect(end).toBe("done");
-    expect(s.posted).toHaveLength(MAX_TOOL_ROUNDS + 1);
-    expect(s.posted.at(-1)?.tools).toEqual([]);
+    expect(s.posted).toHaveLength(DESK_CHAT_ROUNDS + 1);
+    expect(s.posted.at(-1)?.code?.tools).toEqual([]);
   });
 
   it("a model that keeps calling tools without any to call ends, never loops", async () => {
-    const s = server(() => calls({ name: "grep", arguments: { repo: "app", query: "x" } }));
+    const s = server(() => calls({ name: "code_grep", arguments: { pattern: "x" } }));
     const events: AgentEvent[] = [];
-    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => ({ ok: true, text: "x", brief: "x" }) }, e => events.push(e));
+    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => came("x") }, e => events.push(e));
     expect(end).toBe("error");
-    expect(s.posted.length).toBeLessThanOrEqual(MAX_TOOL_ROUNDS + 1);
+    expect(s.posted.length).toBeLessThanOrEqual(DESK_CHAT_ROUNDS + 1);
   });
 
   it("Stop between steps: no further round is asked", async () => {
     const stop = new AbortController();
-    const s = server(() => calls({ name: "grep", arguments: { repo: "app", query: "x" } }));
+    const s = server(() => calls({ name: "code_grep", arguments: { pattern: "x" } }));
     const end = await runAgent(
       { ...base, history: earlier, tools: [...base.tools], mode: "tools" },
       {
         post: body => s.post(body),
         runTool: async () => {
           stop.abort();
-          return { ok: true, text: "x", brief: "x" };
+          return came("x");
         },
       },
       () => {},
@@ -92,40 +95,44 @@ describe("runAgent", () => {
   });
 
   it("a tool that fails tells the model why; it isn't the end", async () => {
-    const s = server((_, n) => (n === 0 ? calls({ name: "read", arguments: { repo: "app", path: "../x" } }) : answer("ok")));
-    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => ({ ok: false, text: "error: the path leaves the repository", brief: "read ../x: refused" }) }, () => {});
+    const s = server((_, n) => (n === 0 ? calls({ name: "code_read", arguments: { file_path: "../x" } }) : answer("ok")));
+    const end = await runAgent({ ...base, tools: [...base.tools], mode: "tools" }, { post: body => s.post(body), runTool: async () => came("error: the path leaves the repository", { ok: false, marks: [] }) }, () => {});
     expect(end).toBe("done");
     expect(s.posted[1].messages[2]).toMatchObject({ role: "tool", content: "error: the path leaves the repository" });
   });
 
-  it("without tool support: extracts are gathered first and sent with the question", async () => {
-    const s = server(() => answer("From the extracts: solved."));
-    const asked: string[] = [];
+  it("without tool support: the loop searches first and sends what it found, with what it was read from", async () => {
+    const s = server(() => answer("From what was found: solved."));
+    const asked: DeskChatToolCall[] = [];
     await runAgent(
-      { ...base, tools: [...base.tools], mode: "extracts" },
+      { ...base, tools: [...base.tools], mode: "found" },
       {
         post: body => s.post(body),
         runTool: async call => {
-          asked.push(`${call.name}:${JSON.stringify(call.arguments)}`);
-          return call.name === "grep" && call.arguments.query === "MAGA-400"
-            ? { ok: true, text: "src/Stock.kt:12: // MAGA-400 stock", brief: "1 hit" }
-            : { ok: true, text: "(no match)", brief: "no match" };
+          asked.push(call);
+          return call.name === "code_grep" ? came("src/Stock.kt:12: // MAGA-400 stock") : came("error: not now", { ok: false, marks: [] });
         },
+        describe: call => call.name,
       },
       () => {},
     );
-    expect(asked[0]).toBe('grep:{"repo":"app","query":"MAGA-400"}');
-    expect(asked).toContain('git_log:{"repo":"app","grep":"MAGA-400","limit":5}');
+    expect(asked[0]).toEqual({ name: "code_grep", arguments: { pattern: "MAGA-400", "-i": true, output_mode: "content", head_limit: 20, path: "/inkledger/app/" } });
+    expect(asked[1]).toEqual({ name: "code_git", arguments: { command: "log -n 20 -i --grep='MAGA-400'", repo: "app" } });
     expect(s.posted).toHaveLength(1);
-    expect(s.posted[0].tools).toEqual([]);
-    expect(s.posted[0].extracts).toContain("src/Stock.kt:12: // MAGA-400 stock");
+    expect(s.posted[0].code).toEqual({ tools: [], found: [1, 2].map(() => ({ label: "code_grep", text: "src/Stock.kt:12: // MAGA-400 stock", marks: [MARK] })) });
+  });
+
+  it("the server is always told the page can have code read: with none in reach it says why", async () => {
+    const s = server(() => answer("I can't see the code."));
+    await runAgent({ ...base, tools: [], repos: [], mode: "none" }, { post: body => s.post(body), runTool: () => Promise.reject(new Error("not asked")) }, () => {});
+    expect(s.posted.map(b => b.code)).toEqual([{ tools: [] }]);
   });
 });
 
 describe("runAgent: a tool given up on", () => {
   it("is told to stop when it takes too long", async () => {
     let seen: AbortSignal | undefined;
-    const s = server((_, n) => (n === 0 ? calls({ name: "grep", arguments: { repo: "app", query: "MAGA-400" } }) : answer("Too slow to say.")));
+    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "MAGA-400" } }) : answer("Too slow to say.")));
     const end = await runAgent(
       { ...base, history: earlier, tools: [...base.tools], mode: "tools" },
       {
@@ -140,33 +147,28 @@ describe("runAgent: a tool given up on", () => {
     );
     expect(end).toBe("done");
     expect(seen?.aborted).toBe(true);
-    expect(s.posted[1].messages.at(-1)).toMatchObject({ role: "tool", content: "error: the tool took too long" });
+    expect(s.posted[1].messages.at(-1)).toMatchObject({ role: "tool", content: "error: the tool took too long: ask for less" });
   });
 });
 
 describe("runAgent: evidence first, also for a model with tools", () => {
   it("before the first round the loop itself searches the key and the title's words (code and commits), and sends the hits with the tools", async () => {
     const s = server(() => answer("Solved by 1a2b."));
-    const asked: string[] = [];
+    const asked: DeskChatToolCall[] = [];
     await runAgent(
       { ...base, tools: [...base.tools], mode: "tools" },
       {
         post: body => s.post(body),
         runTool: async call => {
-          asked.push(`${call.name}:${JSON.stringify(call.arguments)}`);
-          return call.name === "git_log" && call.arguments.grep === "stock"
-            ? { ok: true, text: "1a2b 2026-11-02 fix(stock): never below zero", brief: "1 commit" }
-            : { ok: true, text: "(no match)", brief: "no match", empty: true };
+          asked.push(call);
+          return came(call.name === "code_git" ? "1a2b 2026-11-02 fix(stock): never below zero" : "(no match)");
         },
       },
       () => {},
     );
-    expect(asked).toContain('grep:{"repo":"app","query":"MAGA-400"}');
-    expect(asked).toContain('git_log:{"repo":"app","grep":"MAGA-400","limit":5}');
-    // The title's words are looked for in commit messages too: a fix seldom names the key.
-    expect(asked.some(a => a.startsWith('git_log:{"repo":"app","grep":"stock"'))).toBe(true);
-    expect(s.posted[0].tools).toEqual(["grep", "read", "git_log"]);
-    expect(s.posted[0].extracts).toContain("fix(stock): never below zero");
+    expect(asked).toEqual(firstSearches(base.issues, base.repos));
+    expect(s.posted[0].code?.tools).toEqual(["code_grep", "code_read", "code_git"]);
+    expect(JSON.stringify(s.posted[0].code?.found)).toContain("fix(stock): never below zero");
   });
 
   it("a follow-up question doesn't search again", async () => {
@@ -174,7 +176,7 @@ describe("runAgent: evidence first, also for a model with tools", () => {
     const asked: string[] = [];
     await runAgent(
       { ...base, history: [{ role: "user", content: "Is MAGA-400 solved?" }, { role: "assistant", content: "Yes." }], tools: [...base.tools], mode: "tools" },
-      { post: body => s.post(body), runTool: async call => (asked.push(call.name), { ok: true, text: "x", brief: "x" }) },
+      { post: body => s.post(body), runTool: async call => (asked.push(call.name), came("x")) },
       () => {},
     );
     expect(asked).toEqual([]);
@@ -182,7 +184,7 @@ describe("runAgent: evidence first, also for a model with tools", () => {
 });
 
 describe("compactWire", () => {
-  const tool = (n: number, size: number): AgentWire => ({ role: "tool", name: "read", content: "x".repeat(size), brief: `read f${n}.kt lines 1–200` });
+  const tool = (n: number, size: number): AgentWire => ({ role: "tool", name: "code_read", content: "x".repeat(size), marks: [], brief: `read f${n}.kt lines 1–200` });
   it("under the budget nothing changes", () => {
     const wire: AgentWire[] = [{ role: "user", content: "q" }, tool(1, 100), tool(2, 100)];
     expect(compactWire(wire, 1_000, 2)).toEqual(wire);
@@ -199,7 +201,7 @@ describe("compactWire", () => {
   });
 
   it("the latest round's results all stay whole, however many: the model hasn't read them yet", () => {
-    const round: AgentWire = { role: "assistant", content: "", tool_calls: [1, 2, 3, 4, 5].map(n => ({ name: "read", arguments: { repo: "app", path: `f${n}.kt` } })) };
+    const round: AgentWire = { role: "assistant", content: "", tool_calls: [1, 2, 3, 4, 5].map(n => ({ name: "code_read", arguments: { file_path: `f${n}.kt` } })) };
     const wire: AgentWire[] = [{ role: "user", content: "q" }, round, ...[1, 2, 3, 4, 5].map(n => tool(n, 10_000))];
     expect(compactWire(wire).map(m => m.content.length)).toEqual([1, 0, 10_000, 10_000, 10_000, 10_000, 10_000]);
     // An earlier round's results still go first.
@@ -210,15 +212,31 @@ describe("compactWire", () => {
   });
 });
 
-describe("extracts", () => {
-  it("queries: each key, then the title's distinctive words", () => {
-    expect(extractQueries([{ key: "MAGA-400", title: "Inventario: la giacenza va sotto zero dopo il reso" }])).toEqual(["MAGA-400", "inventario", "giacenza"]);
+describe("what the loop searches by itself", () => {
+  it("each key, then the title's distinctive words", () => {
+    expect(searchedFor([{ key: "MAGA-400", title: "Inventario: la giacenza va sotto zero dopo il reso" }])).toEqual({ keys: ["MAGA-400"], words: ["inventario", "giacenza"] });
   });
 
-  it("formatted per query, capped", () => {
-    const md = formatExtracts([{ label: 'grep "MAGA-400" in app', text: "src/a.kt:1: MAGA-400" }, { label: "empty", text: "" }], 1_000);
-    expect(md).toContain('### grep "MAGA-400" in app\nsrc/a.kt:1: MAGA-400');
-    expect(md).not.toContain("empty");
-    expect(formatExtracts([{ label: "big", text: "y".repeat(5_000) }], 1_000).length).toBeLessThanOrEqual(1_000);
+  it("the repositories of the issues' projects, three at most; every one at once when none is linked", () => {
+    const issues = [{ key: "acme/web#1", title: "" }];
+    expect(firstSearches(issues, []).map(c => c.arguments)).toEqual([
+      { pattern: "acme/web#1", "-i": true, output_mode: "content", head_limit: 20 },
+      { command: "log -n 20 -i --grep='acme/web#1'" },
+    ]);
+    expect(new Set(firstSearches(issues, ["a", "b", "c", "d"]).map(c => c.arguments.repo ?? c.arguments.path))).toEqual(new Set(["/inkledger/a/", "a", "/inkledger/b/", "b", "/inkledger/c/", "c"]));
+  });
+
+  it("a key is looked for as it is written, never as a regular expression nor out of its quotes", () => {
+    const [grep, log] = firstSearches([{ key: "a.b/c(d)#1'--output=x", title: "" }], []);
+    expect(grep.arguments.pattern).toBe("a\\.b/c\\(d\\)#1'--output=x");
+    expect(log.arguments.command).toBe("log -n 20 -i --grep='a.b/c(d)#1--output=x'");
+  });
+
+  it("what was found is sent while there is room, the last cut and saying so, nothing over the cap", () => {
+    const item = (label: string, text: string) => ({ label, text, marks: [MARK] });
+    const kept = foundWithin([item("a", "x\n".repeat(200)), item("empty", " "), item("b", "y\n".repeat(2_000)), item("c", "z")], 2_000);
+    expect(kept.map(f => f.label)).toEqual(["a", "b"]);
+    expect(kept[1].text).toContain("cut here");
+    expect(kept.reduce((n, f) => n + f.label.length + f.text.length, 0)).toBeLessThanOrEqual(2_000);
   });
 });
