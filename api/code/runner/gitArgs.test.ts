@@ -39,7 +39,7 @@ describe("options", () => {
     ["log -S -p", { search: { letter: "S", text: "-p" }, options: [] }],
     ["log -G 'a.*b' -i", { search: { letter: "G", text: "a.*b" }, patterns: { ignoreCase: true, syntax: "basic", all: false } }],
     ["log --grep fix --grep=bug --all-match -E", { greps: ["fix", "bug"], patterns: { ignoreCase: false, syntax: "extended", all: true } }],
-    ["log --author ada --since 2026-09-01 --until=2026-09-30", { authors: ["ada"], options: ["--since=2026-09-01T00:00:00", "--until=2026-09-30T23:59:59"] }],
+    ["log --author ada --since 2026-09-01 --until=2026-09-30", { options: ["--author=ada", "--since=2026-09-01T00:00:00", "--until=2026-09-30T23:59:59"] }],
     ["log --since='2 weeks ago'", { options: ["--since=2 weeks ago"] }],
     ["log --oneline --name-only", { options: ["--name-only"], short: true, changes: true }],
     ["log --name-status --no-merges --first-parent", { options: ["--name-status", "--no-merges", "--first-parent"] }],

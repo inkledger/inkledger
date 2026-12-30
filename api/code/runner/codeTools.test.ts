@@ -209,9 +209,15 @@ describe("history", { timeout: 60_000 }, () => {
     expect(await run(`show ${at.two}`)).toContain("+// owner: ops@example.com");
     // Nor can one be looked for by the commits it finds.
     expect(await run("log --grep=ada@example --oneline")).toContain("Nothing found");
-    for (const by of ["ada@example", "example", "'<bob'"]) expect(await run(`log --oneline --author=${by}`)).toContain("Nothing found");
-    expect(await run("shortlog -s --author=example")).toContain("Nothing found");
-    expect(body(await run("log --author='^CORP' --author=byron -i --format=%s"))).toBe("second, APP-7\nfirst");
+    // An author is found by it, as git does, and it isn't shown.
+    for (const by of ["bob@example.com", "'<bob'"])
+      for (const command of [`log --author=${by} --format='%s|%an|%B'`, `log --author=${by} -s`, `log --author=${by} --format=fuller`, `shortlog --author=${by}`]) {
+        const found = await run(command);
+        expect(found).toContain("second, APP-7");
+        expect(found).toContain("CORP\\bob");
+        expect(found).not.toContain("example.com");
+      }
+    expect(body(await run("shortlog -s --author=bob@example.com", [shop, lib]))).toBe("     1\tBob\n     1\tCORP\\bob");
     expect(body(await run("log --grep='about it' --format=%s"))).toBe("first");
     expect(await run("shortlog")).not.toContain("example.com");
   });

@@ -224,13 +224,15 @@ export function merged<T extends { hash: string; at: number }>(a: readonly T[], 
 
 /** The commits a command walks through, no more than `need` (and whether there are more). `soft`: past this many of them, enough is as much as a page. */
 async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Walked[]; more: boolean }> {
-  const one = async (search: Walk["search"][number] | null, most: number) => {
+  const left = await byAddress(r, a, w);
+  const one = async (search: Walk["search"][number] | null) => {
     const found: Walked[] = [];
     let more = false;
     let chars = 0;
     let page = 0;
     await commits(r, w, search, (fields, body) => {
-      if (found.length >= most || (soft !== null && found.length > soft && page > PAGE_CHARS)) {
+      if (left?.(fields)) return true;
+      if (found.length >= need || (soft !== null && found.length > soft && page > PAGE_CHARS)) {
         more = true;
         return false;
       }
@@ -244,24 +246,15 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
     });
     return { found, more };
   };
-  const both = async (most: number) => {
-    if (w.search.length < 2) return one(w.search.at(0) ?? null, most);
-    // One place holds both: at once only where there is a core for each.
-    const [first, second] = CORES > 2 ? await together(w.search.map((s) => one(s, most))) : [await one(w.search[0], most), await one(w.search[1], most)];
-    const all = merged(first.found, second.found, (x, y) => (x.body === y.body ? x : { ...x, body: [x.body, y.body].filter(Boolean).join("\n") }));
-    // Past the end of a list cut short, the other one alone would leave some out.
-    const last = [first, second].filter((l) => l.more).map((l) => l.found.at(-1)?.hash);
-    const end = Math.min(...last.map((h) => all.findIndex((c) => c.hash === h)), all.length - 1);
-    const kept = all.slice(0, Math.min(end + 1, most));
-    return { found: kept, more: last.length > 0 || kept.length < all.length };
-  };
-  if (a.greps.length === 0 && a.authors.length === 0) return both(need);
-  // What git found by an address isn't found: only names and messages as they are shown are searched.
-  for (let most = need; ; most *= 4) {
-    const { found, more } = await both(most);
-    const kept = await stillFound(r, a, found);
-    if (kept.length >= need || !more) return { found: kept.slice(0, need), more: more || kept.length > need };
-  }
+  if (w.search.length < 2) return one(w.search.at(0) ?? null);
+  // One place holds both: at once only where there is a core for each.
+  const [first, second] = CORES > 2 ? await together(w.search.map((s) => one(s))) : [await one(w.search[0]), await one(w.search[1])];
+  const all = merged(first.found, second.found, (x, y) => (x.body === y.body ? x : { ...x, body: [x.body, y.body].filter(Boolean).join("\n") }));
+  // Past the end of a list cut short, the other one alone would leave some out.
+  const last = [first, second].filter((l) => l.more).map((l) => l.found.at(-1)?.hash);
+  const end = Math.min(...last.map((h) => all.findIndex((c) => c.hash === h)), all.length - 1);
+  const kept = all.slice(0, Math.min(end + 1, need));
+  return { found: kept, more: last.length > 0 || kept.length < all.length };
 }
 
 /** Two at once; when one fails both are over before it is said. */
@@ -290,17 +283,20 @@ async function having(r: Run, a: GitAsk, patterns: readonly string[], texts: Rea
   return out;
 }
 
-/** Those whose author's name and message, as they are shown, still have what was looked for. */
-async function stillFound(r: Run, a: GitAsk, found: readonly Walked[]): Promise<Walked[]> {
-  let kept = [...found];
-  if (a.authors.length && kept.length) {
-    const names = await having(r, a, a.authors, new Map(kept.map((c) => [c.fields.an, nameOf(c.fields.an)])));
-    kept = kept.filter((c) => names.some((n) => n.has(c.fields.an)));
-  }
-  const doubtful = new Map(a.greps.length ? kept.flatMap((c) => (withoutEmails(c.fields.B) === c.fields.B ? [] : [[c.hash, withoutEmails(c.fields.B)] as const])) : []);
-  if (doubtful.size === 0) return kept;
-  const by = await having(r, a, a.greps, doubtful);
-  return kept.filter((c) => !doubtful.has(c.hash) || (a.patterns.all ? by.every((h) => h.has(c.hash)) : by.some((h) => h.has(c.hash))));
+/**
+ * git looks in a message with the addresses in it. Which commits it finds only by one: those are not
+ * found here (null: none can be). Only messages are read, before what changed is.
+ */
+async function byAddress(r: Run, a: GitAsk, w: Walk): Promise<((f: Fields) => boolean) | null> {
+  if (a.greps.length === 0) return null;
+  const messages = new Map<string, string>();
+  await commits(r, { ...w, command: "log", options: filters(a), paths: [], fields: ["H", "B"], contentless: true }, null, (f) => {
+    const shown = withoutEmails(f.B);
+    if (shown !== f.B) messages.set(f.H, shown);
+    return true;
+  });
+  const by = await having(r, a, a.greps, messages);
+  return (f) => messages.has(f.H) && !(a.patterns.all ? by.every((m) => m.has(f.H)) : by.some((m) => m.has(f.H)));
 }
 
 /** A pattern of grep's as ripgrep writes it: in the basic syntax ( ) { } | + ? are themselves unless a backslash comes before. */
@@ -336,10 +332,10 @@ function shown(field: Field, f: Fields): string {
 }
 const padded = (text: string, pad: number) => (pad >= 0 ? text.padEnd(pad) : text.padStart(-pad));
 const headOf = (format: readonly Piece[], f: Fields): string => format.map((p) => ("text" in p ? p.text : padded(shown(p.field, f), p.pad))).join("").trimEnd();
-const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...(a.greps.length ? ["B"] : []), ...(a.authors.length ? ["an"] : []), ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
+const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
 
-const grepOptions = (a: GitAsk): string[] => [
-  ...a.authors.map((n) => `--author=${n}`),
+/** The options that look in a message. */
+const filters = (a: GitAsk): string[] => [
   ...a.greps.map((g) => `--grep=${g}`),
   ...(a.patterns.all ? ["--all-match"] : []),
   ...(a.patterns.ignoreCase ? ["--regexp-ignore-case"] : []),
@@ -370,7 +366,7 @@ async function log(r: Run, a: GitAsk): Promise<Found> {
   const search = searchOf(a, paths);
   const need = a.skip + (a.limit ?? PAGE);
   const contentless = !a.changes && !a.search && !a.follow;
-  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...grepOptions(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: fieldsOf(a), search, contentless };
+  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: fieldsOf(a), search, contentless };
   const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
   return { kind: "commits", commits: found.map((c): Commit => ({ hash: c.hash, at: c.at, head: headOf(a.format, c.fields), body: c.body })), page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, paths, found.length === 0)) };
 }
@@ -385,9 +381,9 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
     author.commits++;
     if (!a.summary) author.subjects.push(withoutEmails(f.s));
   };
-  const w: Walk = { command: "log", options: [...a.options, ...grepOptions(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s", ...(a.greps.length ? ["B"] : [])], search: [], contentless: true };
-  if (a.greps.length || a.authors.length) for (const c of (await walk(r, w, a, Number.MAX_SAFE_INTEGER, null)).found) add(c.fields);
-  else await commits(r, w, null, (f) => (add(f), true));
+  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s"], search: [], contentless: true };
+  const left = await byAddress(r, a, w);
+  await commits(r, w, null, (f) => (left?.(f) || add(f), true));
   return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary }, ...(await about(r, a, paths, by.size === 0)) };
 }
 

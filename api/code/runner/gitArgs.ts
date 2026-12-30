@@ -30,8 +30,6 @@ export type GitAsk = {
   search: { letter: "S" | "G"; text: string } | null;
   /** Patterns in the message */
   greps: string[];
-  /** Patterns in the author's name */
-  authors: string[];
   patterns: { ignoreCase: boolean; syntax: "basic" | "extended" | "fixed"; all: boolean };
   /** Of log: a range of a file's lines. Of blame: a range alone */
   ranges: { range: string; path: string }[];
@@ -230,7 +228,8 @@ const walkOptions: Record<string, Option> = {
   "--extended-regexp": syntax("extended"),
   "-F": syntax("fixed"),
   "--fixed-strings": syntax("fixed"),
-  "--author": { value: "needs", take: (o, v) => o.authors.push(v) },
+  // As git does: by the address too, which is never shown.
+  "--author": { value: "needs", take: (o, v) => o.options.push(`--author=${v}`) },
   "--since": since,
   "--after": since,
   "--until": until,
@@ -319,7 +318,7 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], authors: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.
