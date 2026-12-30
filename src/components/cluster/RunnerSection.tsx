@@ -5,14 +5,14 @@ import { Link } from "react-router";
 import type { CopiesStatus, RepositoryView } from "@contracts/code";
 import { trpc } from "@/lib/trpc";
 import { errorText } from "@/lib/errorText";
-import { dateFormat, t } from "@/i18n";
+import { t } from "@/i18n";
 import { Chip } from "@/components/app/Chip";
 import { ListRow } from "@/components/app/ListRow";
 import { Meter } from "@/components/app/Meter";
 import { PanelRow, PanelSection } from "@/components/app/Panel";
 import { ErrorState } from "@/components/app/States";
 import { Fact, Note } from "@/components/cluster/ClusterStatus";
-import { inGb, STATE_TONE } from "@/components/settings/repoCopy";
+import { inGb, readyAt, STATE_TONE } from "@/components/settings/repoCopy";
 import { Button } from "@/components/ui/button";
 import { CLUSTER_REFRESH_MS } from "./useClusterStatus";
 
@@ -45,8 +45,8 @@ function RunnerFigures({ status, repos }: { status: CopiesStatus; repos: readonl
   return (
     <>
       <p className="mb-3 text-body-sm text-muted-foreground">{t("pages.cluster.runner.text")}</p>
-      {runner !== "ok" && <Note tone={runner === "down" ? "danger" : "warning"}>{t(`pages.cluster.runner.${runner}Note`)}</Note>}
-      {full && <Note tone="warning">{t("pages.cluster.runner.fullNote")}</Note>}
+      {runner !== "ok" && <Note tone={runner === "down" ? "danger" : "warning"}>{t(`settings.ai.repos.copies.${runner}`)}</Note>}
+      {full && <Note tone="warning">{t("settings.ai.repos.copies.full")}</Note>}
       <dl className="region hairlines-y">
         <Fact term={t("pages.cluster.runner.state")}>
           <Chip variant="dot" tone={RUNNER_TONE[runner]}>
@@ -73,11 +73,7 @@ function RunnerFigures({ status, repos }: { status: CopiesStatus; repos: readonl
               <ListRow
                 wrap
                 title={r.name}
-                meta={
-                  r.copy.commit === null
-                    ? undefined
-                    : t("pages.cluster.runner.at", { branch: r.copy.branch ?? "", commit: r.copy.commit.slice(0, 10), date: r.copy.committedAt === null ? "" : dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(r.copy.committedAt) })
-                }
+                meta={r.copy.commit === null ? undefined : readyAt(r.copy)}
                 trail={
                   <Chip variant="dot" tone={STATE_TONE[r.state]}>
                     {t(`settings.ai.repos.state.${r.state}`)}

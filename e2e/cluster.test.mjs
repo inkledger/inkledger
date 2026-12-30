@@ -68,7 +68,7 @@ test("with a repositories runner: its state, the room it takes and the commit ea
       await runner.close();
       up = false;
       await page.reload();
-      await page.getByText(/nobody's agent can read the repositories now/).waitFor();
+      await page.getByText(/the copies can't be read or brought up to date now/).waitFor();
       await page.getByRole("list", { name: "Processes" }).waitFor();
     });
   } finally {
