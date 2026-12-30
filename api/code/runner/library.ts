@@ -26,7 +26,7 @@ import { deniedBy, GitFailure, sweepGit, type Git } from "./git";
 import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 import { ReadingStopped, type Located } from "./readings";
-import { keepList, listOf, toUtf8 } from "./utf8";
+import { keepNotUtf8, notUtf8In, toUtf8, type NotUtf8 } from "./utf8";
 
 /** Looks at one repository are at least this far apart, however often the server asks. */
 const LOOK_MS = 90_000;
@@ -98,7 +98,7 @@ export type Place = {
   /** The history, a bare repository without the contents never read (archive.ts) */
   archive: string;
   /** The files that aren't in UTF-8 in the repository; undefined: not known of this copy */
-  windows: () => Promise<ReadonlySet<string> | undefined>;
+  notUtf8: () => Promise<NotUtf8 | undefined>;
   /** Whether a path (its segments) is kept from whoever reads */
   denied: (parts: readonly string[]) => boolean;
   git: Pick<Git, "readHistory" | "started">;
@@ -146,7 +146,7 @@ export function createLibrary(o: LibraryOptions) {
   const underway = new Set<string>();
   const inTurn = createSlots(placesOn(CORES).fetches);
   /** Which files of a copy aren't in UTF-8 in the repository: of the copies read lately, and as many paths of them all. */
-  const windows = new LruCache<string, ReadonlySet<string>>({ maxEntries: 200, maxSize: 200_000, sizeOf: (s) => 1 + s.size });
+  const notUtf8 = new LruCache<string, NotUtf8>({ maxEntries: 200, maxSize: 200_000, sizeOf: (n) => 1 + n.windows.size + n.other.size });
   /** Archives are made one at a time: each reads a whole history. */
   const building = createSlots(1);
   let used = 0;
@@ -423,9 +423,9 @@ export function createLibrary(o: LibraryOptions) {
     await rm(part, { recursive: true, force: true });
     try {
       await o.git.filesOf(historyOf(folder), commit, part, deny);
-      const changed = await toUtf8(part);
+      const were = await toUtf8(part);
       await mkdir(join(dirOf(folder), "encodings"), { recursive: true });
-      await keepList(encodingsAt(folder, commit, rules), changed);
+      await keepNotUtf8(encodingsAt(folder, commit, rules), were);
       await rename(part, filesAt(folder, commit, rules));
     } finally {
       await rm(part, { recursive: true, force: true });
@@ -737,7 +737,7 @@ export function createLibrary(o: LibraryOptions) {
     const release = hold([files, archive]);
     try {
       const denied = deniedBy(source.deny);
-      return await fn({ source, at, files, archive, windows: () => windows.load(files, () => listOf(encodingsAt(at.key, at.readCommit, at.rulesId))), denied: (parts) => denied(parts.join("/")), git: o.git });
+      return await fn({ source, at, files, archive, notUtf8: () => notUtf8.load(files, () => notUtf8In(encodingsAt(at.key, at.readCommit, at.rulesId))), denied: (parts) => denied(parts.join("/")), git: o.git });
     } finally {
       release();
     }

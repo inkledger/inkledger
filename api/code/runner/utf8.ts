@@ -26,20 +26,29 @@ async function* pieces(bytes: Buffer): AsyncGenerator<string> {
   }
 }
 
-async function convert(file: string): Promise<boolean> {
+/** What a file was. "other": not text, in an encoding of two bytes a character, or too big to look at. */
+async function convert(file: string): Promise<"utf8" | "windows" | "other"> {
   const bytes = await readFile(file);
-  if (!isText(bytes) || isUtf8(bytes)) return false;
+  if (!isText(bytes)) return "other";
+  if (isUtf8(bytes)) return "utf8";
   await writeFile(file, bytes.length > PIECE ? pieces(bytes) : decode(bytes));
-  return true;
+  return "windows";
 }
 
-/** The files of a copy that were not in UTF-8, kept apart: what is read of the copy doesn't tell. */
-export const keepList = (file: string, changed: readonly string[]): Promise<void> => writeFile(file, changed.join("\0"));
+/** The files of a copy that were not in UTF-8, by their paths in it: the ones converted, and the ones left as they were. */
+export type NotUtf8 = { windows: ReadonlySet<string>; other: ReadonlySet<string> };
+/** Kept apart from the copy: what is read there doesn't tell. */
+export const keepNotUtf8 = (file: string, n: NotUtf8): Promise<void> => writeFile(file, JSON.stringify([[...n.windows], [...n.other]]));
 /** Undefined for a copy that has none. */
-export const listOf = (file: string): Promise<ReadonlySet<string> | undefined> => readFile(file, "utf8").then((t) => new Set(t ? t.split("\0") : []), () => undefined);
+export async function notUtf8In(file: string): Promise<NotUtf8 | undefined> {
+  const text = await readFile(file, "utf8").catch(() => null);
+  if (text === null) return undefined;
+  const [windows, other] = JSON.parse(text) as [string[], string[]];
+  return { windows: new Set(windows), other: new Set(other) };
+}
 
-/** Every text file of `dir` in UTF-8; the ones that were not, by their paths in it. Reading them all once also leaves them in the disk's cache for the first search. */
-export async function toUtf8(dir: string): Promise<string[]> {
+/** Every text file of `dir` in UTF-8; which ones were not. Reading them all once also leaves them in the disk's cache for the first search. */
+export async function toUtf8(dir: string): Promise<NotUtf8> {
   const files: string[] = [];
   const folders = [dir];
   for (let folder = folders.pop(); folder !== undefined; folder = folders.pop())
@@ -48,10 +57,8 @@ export async function toUtf8(dir: string): Promise<string[]> {
       else if (e.isFile()) files.push(join(folder, e.name));
     }
   const big: string[] = [];
-  const changed: string[] = [];
-  const put = async (file: string) => {
-    if (await convert(file)) changed.push(relative(dir, file).split(sep).join("/"));
-  };
+  const found = { utf8: new Set<string>(), windows: new Set<string>(), other: new Set<string>() };
+  const is = (what: keyof typeof found, file: string) => void found[what].add(relative(dir, file).split(sep).join("/"));
   let at = 0;
   const work = async () => {
     while (at < files.length) {
@@ -59,11 +66,12 @@ export async function toUtf8(dir: string): Promise<string[]> {
       const { size } = await stat(file);
       if (size > BIG) {
         if (size <= FILE_MAX) big.push(file);
-      } else await put(file);
+        else is("other", file);
+      } else is(await convert(file), file);
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
   // The big ones one at a time: each is held whole.
-  for (const file of big) await put(file);
-  return changed;
+  for (const file of big) is(await convert(file), file);
+  return found;
 }

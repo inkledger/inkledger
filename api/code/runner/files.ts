@@ -155,8 +155,9 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
   const need = a.head_limit ?? 0;
   const asWritten = async (paths: readonly string[]) => {
     if (!PAST_ASCII.test(a.pattern)) return {};
-    const windows = await place.windows();
-    return { windows: windows ? paths.filter((p) => windows.has(p)).length : null };
+    const known = await place.notUtf8();
+    const of = (set: ReadonlySet<string>) => paths.filter((p) => set.has(p)).length;
+    return { notUtf8: known ? { windows: of(known.windows), other: of(known.other) } : null };
   };
   if (a.output_mode === "content" && (need === 0 || a.multiline)) {
     const files = inOrder(await linesOf(place, how, where, signal, spend, skipped, only));
@@ -277,7 +278,7 @@ async function readOne(place: Place, f: CodeCallArgs["read"]["files"][number], m
   if (from > total) throw new ToolError((at) => `${at(rel)}: ${total} lines, none from ${from}`);
   const text = lines.map((l, i) => `${from + i}\t${l}`).join("\n");
   const pointer = missing.pointers.includes(rel) ? ": a Git LFS pointer, the content itself is not kept here" : "";
-  const windows = (await place.windows())?.has(rel) ? "; in Windows-1252 in the repository, shown in UTF-8" : "";
+  const windows = (await place.notUtf8())?.windows.has(rel) ? "; in Windows-1252 in the repository, shown in UTF-8" : "";
   return { text: (at) => `${at(rel)} (lines ${from}-${from + lines.length - 1} of ${total}${pointer}${windows})\n${text}`, chars: text.length };
 }
 

@@ -46,14 +46,16 @@ function leftOut(u: Unit, m: Missing, about: About): string[] {
 
 /** The copies are in one encoding: said when what was looked for is written differently in another. */
 function encodings(parts: readonly Of<"files">[]): string[] {
-  if (parts.every((p) => p.found.windows === undefined)) return [];
+  if (parts.every((p) => p.found.notUtf8 === undefined)) return [];
   const say = "files are searched here as UTF-8, whatever they are in the repository";
   const all = parts.reduce((n, p) => n + p.found.total.files, 0);
-  const windows = parts.reduce<number | null>((n, p) => (n === null || p.found.windows === null ? null : n + (p.found.windows ?? 0)), 0);
   if (all === 0) return [`${say}: an accent is found in any of them, a byte of another encoding isn't`];
-  if (windows === null) return [say];
-  const there = windows === all ? `${all === 1 ? "this file is" : `all these ${all} files are`} in Windows-1252 (Latin-1)` : `${windows} of these ${all} files ${windows === 1 ? "is" : "are"} in Windows-1252 (Latin-1), the rest in UTF-8 or not text`;
-  return [`${say}: there ${there}`];
+  const known = parts.flatMap((p) => p.found.notUtf8 ?? []);
+  if (known.length < parts.length) return [say];
+  const windows = known.reduce((n, k) => n + k.windows, 0);
+  const other = known.reduce((n, k) => n + k.other, 0);
+  const there = [[windows, "in Windows-1252 (Latin-1)"], [all - windows - other, "in UTF-8"], [other, "in neither (UTF-16, not text, or over 100 MB)"]] as const;
+  return [`${say}. There, of these ${many(all, "file")}: ${there.flatMap(([n, what]) => (n > 0 ? [`${n} ${what}`] : [])).join(", ")}`];
 }
 
 /** How to go on, when a page isn't all. */

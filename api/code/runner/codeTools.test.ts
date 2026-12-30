@@ -191,7 +191,7 @@ describe("files", { timeout: 60_000 }, () => {
     const files = join(base, "large");
     mkdirSync(files);
     writeFileSync(join(files, "big.txt"), `${"x".repeat(99)}\n`.repeat(400_000));
-    const place = { files, windows: async () => undefined, denied: () => false } as unknown as Place;
+    const place = { files, notUtf8: async () => undefined, denied: () => false } as unknown as Place;
     const big = async (f: object) => {
       const found = await read(place, { files: [{ file_path: "big.txt", ...f }] }, NOTHING_MISSING, new AbortController().signal);
       if (found.kind !== "read") throw new Error(found.kind);
@@ -404,10 +404,10 @@ describe("how the files are written in the repository", { timeout: 60_000 }, () 
   const grep = async (args: Record<string, unknown>) => (await ask("grep", args, [mixed])).text;
 
   it("grep for an accent says it, whatever part is shown", async () => {
-    const note = "[files are searched here as UTF-8, whatever they are in the repository: there 2 of these 4 files are in Windows-1252 (Latin-1), the rest in UTF-8 or not text]";
+    const note = "[files are searched here as UTF-8, whatever they are in the repository. There, of these 4 files: 2 in Windows-1252 (Latin-1), 1 in UTF-8, 1 in neither (UTF-16, not text, or over 100 MB)]";
     for (const more of [{}, { output_mode: "count" }, { output_mode: "content" }, { output_mode: "content", head_limit: 1 }]) expect(await grep({ pattern: "città", ...more })).toContain(note);
     expect(await grep({ pattern: "citt\\xe0" })).toContain(note);
-    expect(await grep({ pattern: "perché", path: "/inkledger/mixed/old" })).toContain("there this file is in Windows-1252 (Latin-1)]");
+    expect(await grep({ pattern: "perché", path: "/inkledger/mixed/old" })).toContain("of these 1 file: 1 in Windows-1252 (Latin-1)]");
   });
   it("an empty answer to a search for bytes says that bytes aren't looked for", async () => {
     const text = await grep({ pattern: "citt(?-u:\\xe0)" });

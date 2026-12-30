@@ -50,7 +50,7 @@ export type Found = {
   /** What it adds up to: said before a long answer too */
   totals?: Said[];
 } & (
-  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number }; /** Every file there is, when only a page of them is in `files` */ paths?: string[]; /** Asked with an accent or a byte: how many of all these aren't in UTF-8 in the repository; null: not known */ windows?: number | null }
+  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number }; /** Every file there is, when only a page of them is in `files` */ paths?: string[]; /** Asked with an accent or a byte: how many of all these aren't in UTF-8 in the repository; null: not known */ notUtf8?: { windows: number; other: number } | null }
   | { kind: "read"; files: { text: Said; submodule: Submodule | null; error: boolean }[] }
   | { kind: "commits"; commits: Commit[]; page: { skip: number; limit: number | null }; /** From the first one on: how many were asked for, and how many there are */ oldest?: { asked: number; of: number }; /** There are more than these */ more: boolean; reverse: boolean; /** One line each */ short: boolean }
   | { kind: "authors"; authors: Author[]; page: { numbered: boolean; summary: boolean; /** Not by author */ grouped: boolean } }
