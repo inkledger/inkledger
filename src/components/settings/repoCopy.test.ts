@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { COPY_ERRORS, REPO_STATES, type RepositoryView } from "@contracts/code";
 import { COPY, https, NOW, repo } from "@/lib/testing/repoFixture";
-import { accessSeenOf, faultOf, isConflict, mergedDeny, nextStep, refreshEvery, repoChanges, repoFacts, stateSays } from "./repoCopy";
+import { accessSeenOf, faultOf, isConflict, mergedDeny, nextStep, readyAt, refreshEvery, repoChanges, repoFacts, stateSays } from "./repoCopy";
 
 const DAY = 86_400_000;
 
@@ -55,6 +55,13 @@ describe("the state in words", () => {
         expect(said.length, `${state} ${error}`).toBeGreaterThan(10);
         expect(said, `${state} ${error}`).not.toMatch(/settings\.|\{|undefined|null/);
       }
+  });
+
+  it("the commit people read: the same words whether its date comes in ms or in ISO", () => {
+    const said = readyAt(COPY);
+    expect(said).toMatch(/^main at 9f2c4e1b7a, .*\d/);
+    expect(readyAt({ ...COPY, committedAt: new Date(COPY.committedAt).toISOString() })).toBe(said);
+    expect(stateSays(repo({ state: "ready", copy: COPY }), "ok").startsWith(said)).toBe(true);
   });
 
   it("behind: what is wrong, then what people read meanwhile", () => {

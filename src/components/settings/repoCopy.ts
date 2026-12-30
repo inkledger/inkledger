@@ -6,7 +6,7 @@ import type { Tone } from "@/lib/jira";
 import { mediumDate } from "@/lib/dates";
 import { dateFormat, numberFormat, t } from "@/i18n";
 
-const when = (ms: number) => dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(ms);
+const when = (ms: number | Date) => dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(ms);
 
 export const STATE_TONE: Readonly<Record<RepoState, Tone>> = {
   unassigned: "neutral",
@@ -18,8 +18,9 @@ export const STATE_TONE: Readonly<Record<RepoState, Tone>> = {
   ready: "success",
 };
 
-/** The commit people read, as a sentence says it. */
-const readyAt = (r: RepositoryView) => ({ branch: r.copy.branch ?? "", commit: (r.copy.commit ?? "").slice(0, 10), date: r.copy.committedAt === null ? "" : when(r.copy.committedAt) });
+/** The version of a copy people read: its branch, the commit and its date (ms, or ISO as an agent's sources have it). */
+export const readyAt = ({ branch, commit, committedAt }: { branch: string | null; commit: string | null; committedAt: number | string | null }): string =>
+  t("settings.ai.repos.says.ready", { branch: branch ?? "", commit: (commit ?? "").slice(0, 10), date: committedAt === null ? "" : when(new Date(committedAt)) });
 
 /** What went wrong last: of the copy, or of the access tried by hand while there is none. */
 export function faultOf(r: RepositoryView): CopyErrorCode | null {
@@ -64,10 +65,10 @@ export function stateSays(r: RepositoryView, runner: CopiesRunner): string {
   const says = (key: "unassigned" | "hostKey" | "history" | "confirm" | "waitingRunner" | "preparing" | "failed") => t(`settings.ai.repos.says.${key}`);
   const fault = faultOf(r);
   const wrong = fault === null || fault === "otherHistory" ? null : t(`settings.ai.repos.fault.${fault}`);
-  const ready = () => [t("settings.ai.repos.says.ready", readyAt(r)), r.copy.checkedAt === null ? null : t("settings.ai.repos.says.checked", { date: when(r.copy.checkedAt) })].filter(Boolean).join(" · ");
+  const ready = () => [readyAt(r.copy), r.copy.checkedAt === null ? null : t("settings.ai.repos.says.checked", { date: when(r.copy.checkedAt) })].filter(Boolean).join(" · ");
   if (r.state === "ready") return ready();
   if (r.state === "confirm") return nextStep(r, runner) === "history" ? says("history") : says("confirm");
-  if (r.state === "behind") return [wrong, t("settings.ai.repos.says.behind", readyAt(r))].filter(Boolean).join(" ");
+  if (r.state === "behind") return [wrong, t("settings.ai.repos.says.behind", { at: readyAt(r.copy) })].filter(Boolean).join(" ");
   if (r.state === "unassigned" || r.state === "preparing") return wrong ?? (nextStep(r, runner) === "hostKey" ? says("hostKey") : says(r.state));
   return [wrong, says(r.state)].filter(Boolean).join(" ");
 }

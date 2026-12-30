@@ -1299,7 +1299,6 @@ export const pagesRest = {
       ready: "Ready copies",
       readyValue: "{ready} of {total}",
       copies: "Copies",
-      at: "{branch} at {commit}, {date}",
       settings: "Repositories in Settings",
       more: "and {count} more there",
     },

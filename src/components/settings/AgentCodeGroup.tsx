@@ -2,13 +2,14 @@ import type { CodeSource, CodeSources } from "@contracts/code";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
 import { mediumDate } from "@/lib/dates";
+import { readyAt } from "@/components/settings/repoCopy";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
 import { DotNote } from "@/components/app/DotNote";
 import { ListRow } from "@/components/app/ListRow";
 import { ErrorState } from "@/components/app/States";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { dateFormat, t } from "@/i18n";
+import { t } from "@/i18n";
 
 /**
  * Settings › Agent access › inkledger's repositories (docs/work/reference-code.md): the reader's own
@@ -52,10 +53,7 @@ export function AgentCodeGroup() {
   );
 }
 
-const readAt = (r: CodeSource) =>
-  r.commit === null
-    ? t("settings.agents.code.preparing")
-    : t("settings.agents.code.at", { branch: r.branch ?? "", commit: r.commit.slice(0, 10), date: r.committedAt === null ? "" : dateFormat({ dateStyle: "medium", timeStyle: "short" }).format(new Date(r.committedAt)) });
+const readAt = (r: CodeSource) => (r.commit === null ? t("settings.agents.code.preparing") : readyAt(r));
 
 /** Why nothing can be read now, as the server says it, or until when it can; off by choice is said by the switch. */
 function WhyNot({ mine: { reason, message, signIn, on } }: { mine: CodeSources }) {

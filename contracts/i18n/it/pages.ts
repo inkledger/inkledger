@@ -2017,7 +2017,6 @@ export const pages: Shape<(typeof en)["pages"]> = {
       ready: "Copie pronte",
       readyValue: "{ready} di {total}",
       copies: "Copie",
-      at: "{branch} al commit {commit}, {date}",
       settings: "Repository in Impostazioni",
       more: "e altri {count} lì",
     },
