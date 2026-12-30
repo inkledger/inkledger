@@ -371,7 +371,7 @@ impl Code {
             let (path, body, ticket) = match next {
                 Next::Say(said, error) => {
                     let kept = locked(&server.kept);
-                    return Ok(match self.notice(&kept, &asked).filter(|_| !error) {
+                    return Ok(match self.notice(&kept, &asked).filter(|_| !error || asked.is_none()) {
                         Some(n) => (format!("{n}\n{said}"), error),
                         None => (said, error),
                     });
@@ -430,10 +430,11 @@ impl Code {
         }
     }
 
-    /// A repository asked for by name that the user has here: read all the same, and said.
+    /// The repositories of a call that the user has here, and how to read them there: one asked for by name is read
+    /// at the server all the same, a search of them all leaves them out.
     fn notice(&self, kept: &Kept, asked: &Option<Vec<String>>) -> Option<String> {
         let said: Vec<String> = repositories(&kept.sources)
-            .filter(|r| asked.as_ref().is_some_and(|a| a.iter().any(|f| f == text(r, "folder"))))
+            .filter(|r| asked.as_ref().is_none_or(|a| a.iter().any(|f| f == text(r, "folder"))))
             .filter_map(|r| {
                 Some(format!("The user has {} on this computer: {}", text(r, "folder"), kept.sure(r.get("id")?.as_u64())?.advice()))
             })
@@ -720,7 +721,15 @@ pub(crate) mod tests {
         use crate::clones::tests::{repo, Temp};
         let t = Temp::new("reads-here");
         let head = repo(&t.0.join("work/shop"), Some("git@git.example.com:team/shop.git"));
-        let (link, heard) = serve(move |path, body| ok(if path == "code/sources" { sources(&head) } else { done(body, &head) }));
+        let (link, heard) = serve(move |path, body| {
+            let mut v = if path == "code/sources" { sources(&head) } else { done(body, &head) };
+            if body["tool"] == "grep" {
+                (v["sources"], v["skipped"]) = (json!([]), json!([{ "folder": "shop", "why": "local" }]));
+            } else if body["tool"] == "glob" {
+                v = json!({ "status": "refused", "code": "badCall", "message": "all here", "forget": { "folders": [], "keys": [] } });
+            }
+            ok(v)
+        });
         let code = Code { folder: Some(t.0.clone()), ..code() };
         let links = [link];
         let (told, _) = block(code.call(&links, "code_sources", &json!({})));
@@ -730,7 +739,10 @@ pub(crate) mod tests {
         let (said, _) = block(code.call(&links, "code_read", &shop_file()));
         assert!(said.starts_with("The user has shop on this computer: use the files in "), "{said}");
         let (said, _) = block(code.call(&links, "code_grep", &json!({ "pattern": "x" })));
-        assert!(!said.contains("on this computer:"), "a search of them all leaves it out instead");
+        assert!(said.starts_with("The user has shop on this computer: use the files in "), "{said}");
+        assert!(said.contains("NOT searched: /inkledger/shop"), "{said}");
+        let (said, error) = block(code.call(&links, "code_glob", &json!({ "pattern": "x" })));
+        assert!(error && said.contains("use the files in ") && said.ends_with("all here"), "{said}");
         let heard = heard.lock().unwrap();
         let read: Vec<&Value> = heard.iter().filter(|(p, _)| p == "code/read").map(|(_, b)| b).collect();
         assert!(read.iter().all(|b| b["local"] == json!([1])));
