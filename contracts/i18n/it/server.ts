@@ -31,6 +31,7 @@ export const server: Shape<typeof en> = {
     moved: "{folder} ora è il nome di un altro repository. Quello che hai letto con quel nome in questa conversazione adesso è {now}. Indica quale intendi; per leggere l'altro, chiedi di nuovo.",
     sourceChanged: "{folder} ora porta a un progetto diverso da quello letto prima in questa conversazione: ciò che avevi letto non riguarda questo. Chiedi di nuovo per leggerlo.",
     signInAgain: "Il tuo accesso aziendale è troppo vecchio per leggere i repository: accedi di nuovo a inkledger, poi ripeti la richiesta.",
+    provisioningOff: "Il provisioning della tua azienda verso inkledger è spento, quindi il tuo account non può leggere i repository, e accedere di nuovo non basta: chiedi a un amministratore di riattivarlo.",
     versionGone: "La versione di {folder} che questa conversazione leggeva non è più conservata. Chiedi di nuovo per leggere l'ultima e ricontrolla ciò che avevi letto.",
     busy: "Ci sono troppe letture in attesa: riprova tra poco.",
     cancelled: "La lettura è stata annullata.",

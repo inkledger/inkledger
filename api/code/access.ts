@@ -3,9 +3,9 @@
 // neither unless their role or team is named. Asked at every reading, so a role, a team or an opening
 // taken away counts at once. A person may also turn it off for themselves (a developer working on
 // their own checkout): their agents are then told to read the files where they run.
-import { and, asc, eq, gte, inArray, isNull, max } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, max, ne, or } from "drizzle-orm";
 import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, users, type AiRepository, type User } from "@db/schema";
-import type { AccessSeen, CopiesStatus, RepoReaders } from "@contracts/code";
+import type { AccessSeen, CodeRefusal, CopiesStatus, RepoReaders } from "@contracts/code";
 import { breakGlassOwner, codeOpenersOf, codeOpenersOfAll, reposOpenedBy, userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { newAccountsGet } from "../sso/accounts";
@@ -26,28 +26,35 @@ const SIGN_IN_MS = 7 * 86_400_000;
 const SIGN_IN_WARN_MS = 2 * 86_400_000;
 
 /**
- * Until when a person's company sign-in lets them read: null when nothing has to be renewed (an account
- * of this server's, or one its provider still keeps through SCIM), "over" when it doesn't any more.
+ * The company accounts there are (or this one) whose provider still answers for them, each with its last
+ * sign-in: linked to a provider that is on, which has a token in use when SCIM keeps the account. The one
+ * condition for reading and for the count of readers; how old a sign-in may be is asked in signInOf alone.
  */
-async function signInOf(user: User, now: Date): Promise<Date | "over" | null> {
+async function companySignIns(userId?: number): Promise<Map<number, Date | null>> {
+  const rows = await getDb()
+    .select({ id: users.id, at: max(userIdentities.lastLoginAt) })
+    .from(users)
+    .innerJoin(userIdentities, eq(userIdentities.userId, users.id))
+    .innerJoin(identityProviders, and(eq(identityProviders.id, userIdentities.providerId), isNull(identityProviders.disabledAt)))
+    .leftJoin(scimTokens, and(eq(scimTokens.providerId, identityProviders.id), isNull(scimTokens.revokedAt)))
+    .where(and(userId === undefined ? undefined : eq(users.id, userId), or(ne(users.scimManaged, 1), isNotNull(scimTokens.id))))
+    .groupBy(users.id);
+  return new Map(rows.map((r) => [r.id, r.at]));
+}
+
+/** Why a company account reads nothing: a sign-in too old, or a provisioning that is off, which signing in again doesn't settle. */
+type SignInOver = Extract<CodeRefusal, "signInAgain" | "provisioningOff">;
+
+/**
+ * Until when a person's company sign-in lets them read: null when nothing has to be renewed (an account
+ * of this server's, or one its provider still keeps through SCIM), and why when it doesn't any more.
+ */
+async function signInOf(user: User, now: Date): Promise<Date | SignInOver | null> {
   if (user.authSource === "local") return null;
-  const mine = and(eq(userIdentities.userId, user.id), isNull(identityProviders.disabledAt));
-  if (user.scimManaged === 1) {
-    const [kept] = await getDb()
-      .select({ id: scimTokens.id })
-      .from(userIdentities)
-      .innerJoin(identityProviders, eq(identityProviders.id, userIdentities.providerId))
-      .innerJoin(scimTokens, and(eq(scimTokens.providerId, identityProviders.id), isNull(scimTokens.revokedAt)))
-      .where(mine)
-      .limit(1);
-    return kept ? null : "over";
-  }
-  const [last] = await getDb()
-    .select({ at: max(userIdentities.lastLoginAt) })
-    .from(userIdentities)
-    .innerJoin(identityProviders, eq(identityProviders.id, userIdentities.providerId))
-    .where(and(mine, gte(userIdentities.lastLoginAt, new Date(now.getTime() - SIGN_IN_MS))));
-  return last?.at ? new Date(last.at.getTime() + SIGN_IN_MS) : "over";
+  const mine = await companySignIns(user.id);
+  if (user.scimManaged === 1) return mine.has(user.id) ? null : "provisioningOff";
+  const last = mine.get(user.id);
+  return last && now.getTime() - last.getTime() <= SIGN_IN_MS ? new Date(last.getTime() + SIGN_IN_MS) : "signInAgain";
 }
 
 /** What a person may read as the database has it now: the one answer for every way in. */
@@ -55,7 +62,7 @@ export type Standing = {
   user: User;
   /** They want it (on unless they turned it off) */
   on: boolean;
-  signIn: { over: boolean; until: Date | null; soon: boolean };
+  signIn: { over: SignInOver | null; until: Date | null; soon: boolean };
   /** Open to them, by name, each with its folder and what is never read of it. One whose address changed, or whose exclusions can't be told, isn't here */
   repos: { row: AiRepository; folder: string; deny: string[] }[];
 };
@@ -79,7 +86,7 @@ export async function standingOf(userId: number, now = new Date()): Promise<Stan
     return deny === null || folder === undefined ? [] : [{ row, folder, deny }];
   });
   const ends = until instanceof Date ? until : null;
-  return { user, on, signIn: { over: until === "over", until: ends, soon: ends !== null && ends.getTime() - now.getTime() < SIGN_IN_WARN_MS }, repos };
+  return { user, on, signIn: { over: typeof until === "string" ? until : null, until: ends, soon: ends !== null && ends.getTime() - now.getTime() < SIGN_IN_WARN_MS }, repos };
 }
 
 const reads = new WeakMap<RunnerClient, { at: number; state: CopiesState }>();
@@ -102,7 +109,7 @@ const RUNNER_CODES = { off: "runnerOff", down: "runnerDown", outdated: "runnerOu
 export function refusalOf(s: Standing | null, runner: CopiesState): Extract<Opened, { ok: false }>["code"] | null {
   if (!s || s.repos.length === 0) return "none";
   if (!s.on) return "off";
-  if (s.signIn.over) return "signInAgain";
+  if (s.signIn.over) return s.signIn.over;
   return runner === "ok" ? null : RUNNER_CODES[runner];
 }
 
@@ -142,11 +149,12 @@ export async function accessByRepo(): Promise<Map<number, RepoAccess>> {
 /**
  * The accounts that can sign in, and so read: on, with a way in (one invited and not in yet has none), and
  * while single sign-on is enforced only a company's own, but for the break-glass owners (as their sessions
- * and agent keys, api/agent/keys.ts). A company sign-in grown old is renewed by signing in: it counts.
+ * and agent keys, api/agent/keys.ts). A company's own by the rule reading uses, but for how old the
+ * sign-in is: signing in renews it, so it counts.
  */
 async function whoCanSignIn(): Promise<User[]> {
-  const [on, enforced] = await Promise.all([getDb().select().from(users).where(isNull(users.disabledAt)), ssoEnforced()]);
-  return on.filter((u) => u.authSource !== "local" || (u.passwordHash !== null && (!enforced || breakGlassOwner(u))));
+  const [on, enforced, company] = await Promise.all([getDb().select().from(users).where(isNull(users.disabledAt)), ssoEnforced(), companySignIns()]);
+  return on.filter((u) => (u.authSource !== "local" ? company.has(u.id) : u.passwordHash !== null && (!enforced || breakGlassOwner(u))));
 }
 
 /**

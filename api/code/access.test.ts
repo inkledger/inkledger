@@ -191,11 +191,14 @@ describe("a company account", () => {
   it("kept by SCIM: while its provider is on and has a token that wasn't revoked", async () => {
     await opened(await repo());
     const { u, provider } = await company({ login: null, scim: true });
-    expect(await openFor(u, now)).toEqual({ ok: false, code: "signInAgain" });
+    expect(await openFor(u, now)).toEqual({ ok: false, code: "provisioningOff" });
     await q("INSERT INTO scim_tokens (provider_id, token_hash, created_at) VALUES (?, ?, 1)", provider, `h${provider}`);
     expect(await openFor(u, now)).toMatchObject({ ok: true });
     await q("UPDATE scim_tokens SET revoked_at = 1 WHERE provider_id = ?", provider);
-    expect(await openFor(u, now)).toEqual({ ok: false, code: "signInAgain" });
+    expect(await openFor(u, now)).toEqual({ ok: false, code: "provisioningOff" });
+    // Signing in again changes nothing: not what they are told, and no repository named.
+    await q("UPDATE user_identities SET last_login_at = ? WHERE user_id = ?", now.getTime(), u.id);
+    expect(await sourcesOf(u, now)).toMatchObject({ reason: "provisioningOff", message: expect.stringMatching(/provisioning.*administrator/), signIn: null, repositories: [] });
   });
 });
 

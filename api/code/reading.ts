@@ -18,7 +18,7 @@ export type OpenSource = {
   deny: string[];
   rulesId: string;
 };
-export type Opened = { ok: true; sources: OpenSource[] } | { ok: false; code: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "runnerOff" | "runnerDown" | "runnerOutdated"> };
+export type Opened = { ok: true; sources: OpenSource[] } | { ok: false; code: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "provisioningOff" | "runnerOff" | "runnerDown" | "runnerOutdated"> };
 
 /** What the app holds from the conversation so far, and what it reads by itself. */
 export type Held = {
@@ -53,6 +53,7 @@ export const SAID: Record<Exclude<CodeRefusal, "moved" | "sourceChanged" | "badC
   none: "server.code.none",
   off: "server.code.off",
   signInAgain: "server.code.signInAgain",
+  provisioningOff: "server.code.provisioningOff",
   preparing: "server.code.preparing",
   commitGone: "server.code.versionGone",
   busy: "server.code.busy",

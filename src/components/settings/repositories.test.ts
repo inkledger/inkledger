@@ -188,6 +188,11 @@ describe("what one's own agents read", () => {
     expect(mine({ signIn: { until: "2026-12-31T09:00:00Z", soon: true } })).toMatch(/until .*2026.*Sign in again with Example ID/);
     expect(mine({ signIn: { until: "2027-01-31T09:00:00Z", soon: false } })).not.toContain("Sign in again");
   });
+  it("a reason signing in again can't settle, or one this page doesn't know: as the server says it, with no way to sign in", () => {
+    const text = mine({ reason: "provisioningOff", message: "Ask an administrator.", repositories: [] });
+    expect(text).toContain("Ask an administrator.");
+    expect(text).not.toContain("Sign in again");
+  });
   it("the runner doesn't answer: why, as the server says it", () => {
     expect(mine({ runner: "down", reason: "runnerDown", message: "The runner doesn't answer." })).toContain("The runner doesn't answer.");
     expect(mine({ runner: "outdated", reason: "runnerOutdated", message: "The runner is older." })).toContain("The runner is older.");

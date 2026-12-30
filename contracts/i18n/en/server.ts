@@ -31,6 +31,7 @@ export const server = {
     moved: "{folder} is now the name of another repository. The one you read under that name in this conversation is now {now}. Say which one you mean; to read the other, ask again.",
     sourceChanged: "{folder} now leads to another project than the one you read before in this conversation: what you read then isn't of this one. Ask again to read it.",
     signInAgain: "Your company sign-in is too old to read the repositories: sign in to inkledger again, then ask once more.",
+    provisioningOff: "Your company's provisioning to inkledger is off, so your account can't read the repositories, and signing in again doesn't change it: ask an administrator to turn it on again.",
     versionGone: "The version of {folder} this conversation was reading is no longer kept. Ask again to read the latest, and check again what you read before.",
     busy: "Too many readings are waiting: try again in a moment.",
     cancelled: "The reading was cancelled.",

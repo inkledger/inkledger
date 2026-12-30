@@ -21,6 +21,15 @@ async function account(o: Partial<typeof import("@db/schema").users.$inferInsert
   const [u] = await getDb().insert(users).values({ username, displayName: username, passwordHash: "x", ...o }).returning();
   return u;
 }
+/** A company's sign-in: single sign-on (`enforced` or not), on or off. */
+const corp = async (o: { off?: boolean; enforced?: boolean } = {}) =>
+  (await one("INSERT INTO identity_providers (kind, name, enforced, disabled_at, created_at) VALUES ('oidc', 'Corp', ?, ?, 1) RETURNING id", o.enforced ? 1 : 0, o.off ? 1 : null)).id;
+/** An account of that company's, last signed in then. */
+async function employee(provider: number, o: { login?: Date; scim?: boolean } = {}): Promise<User> {
+  const u = await account({ roleId: member, passwordHash: null, authSource: o.scim ? "scim" : "sso", scimManaged: o.scim ? 1 : 0 });
+  await q("INSERT INTO user_identities (provider_id, user_id, subject, last_login_at, created_at) VALUES (?, ?, ?, ?, 1)", provider, u.id, `s${u.id}`, o.login?.getTime() ?? null);
+  return u;
+}
 /** As many as hold one of these, each once. */
 async function counted(roleIds: number[], teamIds: number[] = []): Promise<number> {
   const { people } = await readersToChoose();
@@ -74,7 +83,7 @@ describe("how many people a choice stands for", () => {
     await account({ roleId: member });
     await account({ roleId: member, disabledAt: new Date() });
     await account({ roleId: member, passwordHash: null });
-    await account({ roleId: member, passwordHash: null, authSource: "sso" });
+    await employee(await corp());
     expect(await counted([member])).toBe(2);
     expect(await everyone()).toBe(2);
   });
@@ -83,11 +92,29 @@ describe("how many people a choice stands for", () => {
     await account({ roleId: member });
     await account({ role: "admin" });
     await account({ role: "admin", breakGlass: 1 });
-    await account({ roleId: member, authSource: "sso", passwordHash: null });
-    await q("INSERT INTO identity_providers (kind, name, enforced, created_at) VALUES ('oidc', 'Corp', 1, 1)");
+    await employee(await corp({ enforced: true }));
     expect(await counted([member])).toBe(1);
     expect(await counted([owner])).toBe(1);
     expect(await everyone()).toBe(2);
+  });
+
+  it("a company's own: while its provider is on, and with a token in use for one SCIM keeps; an old sign-in counts", async () => {
+    const [on, off] = [await corp(), await corp({ off: true })];
+    await employee(on, { login: new Date(Date.now() - 30 * 86_400_000) });
+    await employee(off, { login: new Date() });
+    // Linked to no provider any more.
+    await account({ roleId: member, passwordHash: null, authSource: "sso" });
+    expect(await counted([member])).toBe(1);
+
+    const kept = await employee(on, { scim: true });
+    expect(await counted([member])).toBe(1);
+    await q("INSERT INTO scim_tokens (provider_id, token_hash, created_at) VALUES (?, 'k', 1), (?, 'l', 1)", on, on);
+    expect(await counted([member])).toBe(2);
+    // On two providers, and two tokens: still one person.
+    await q("INSERT INTO user_identities (provider_id, user_id, subject, created_at) VALUES (?, ?, 'other', 1)", await corp(), kept.id);
+    expect(await counted([member])).toBe(2);
+    await q("UPDATE scim_tokens SET revoked_at = 1");
+    expect(await counted([member])).toBe(1);
   });
 
   it("no name and no id of a person in the answer", async () => {
