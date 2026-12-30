@@ -354,8 +354,8 @@ test("assigning to a team: people with no address are said so, one company addre
       await dialog.getByRole("combobox", { name: "Team" }).click();
       await page.getByRole("option", { name: "Shop floor" }).click();
       // No addresses on their profiles: the names are labels, the fields empty, and the dialog says what is missing.
-      await dialog.getByText("Federico Sandri", { exact: true }).waitFor();
-      const federico = dialog.getByRole("textbox", { name: "Address for Federico Sandri" });
+      await dialog.getByText("Federico Esempio", { exact: true }).waitFor();
+      const federico = dialog.getByRole("textbox", { name: "Address for Federico Esempio" });
       assert.equal(await federico.inputValue(), "");
       assert.equal(await federico.getAttribute("aria-invalid"), "true");
       await dialog.locator("[data-dist-missing]").getByText(/^2 people have no email address yet/).waitFor();
@@ -365,7 +365,7 @@ test("assigning to a team: people with no address are said so, one company addre
       await dialog.getByRole("textbox", { name: /^Same address for everyone/ }).fill("licences@company.example");
       await dialog.getByRole("button", { name: "Use for all" }).click();
       assert.equal(await federico.inputValue(), "licences@company.example");
-      assert.equal(await dialog.getByRole("textbox", { name: "Address for Gianluca Basso" }).inputValue(), "licences@company.example");
+      assert.equal(await dialog.getByRole("textbox", { name: "Address for Gianluca Verdi" }).inputValue(), "licences@company.example");
       await dialog.locator("[data-dist-missing]").waitFor({ state: "detached" });
       await buy.click();
       await dialog.getByText("Pay each one", { exact: false }).waitFor();
@@ -379,7 +379,7 @@ test("assigning to a team: people with no address are said so, one company addre
     },
     async db => {
       const ids = [];
-      for (const name of ["Federico Sandri", "Gianluca Basso"]) {
+      for (const name of ["Federico Esempio", "Gianluca Verdi"]) {
         const [{ id }] = await db.q("INSERT INTO users (username, role, display_name, created_at) VALUES (?, 'member', ?, 1) RETURNING id", name.split(" ")[0].toLowerCase(), name);
         ids.push(id);
       }

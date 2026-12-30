@@ -17,8 +17,8 @@ export function EnforceSsoDialog({ open, people, onConfirm, onClose }: { open: b
         <AlertDialogHeader>
           <AlertDialogTitle>{t("settings.sso.enforceAskTitle")}</AlertDialogTitle>
           <AlertDialogDescription className="[overflow-wrap:anywhere]">{t("settings.sso.enforceStops", { count: people.length, names: namesList(people.map(personName), NAMED) })}</AlertDialogDescription>
+          <p className="text-body-sm text-muted-foreground">{t("settings.sso.enforceAgain")}</p>
         </AlertDialogHeader>
-        <p className="text-body-sm text-muted-foreground">{t("settings.sso.enforceAgain")}</p>
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
           <AlertDialogAction onClick={onConfirm}>{t("settings.sso.enforce")}</AlertDialogAction>

@@ -1,15 +1,15 @@
 // Dense demo data for the visual sweep (e2e/visual-sweep.test.mjs): many people with long names,
 // months with 100+ h, long issue titles, TODOs and ideas, so a layout that only fits sparse data shows.
 const PEOPLE = [
-  "Lorenzo Muscherà Bertolazzi", "Federico Sandri", "Ugochukwu Uzoamaka-Okonkwo", "Gianluca Basso", "Giovanni Mittone",
-  "Maria Antonietta Della Valle", "Chiara Lombardi", "Bartolomeo Castiglioni-Visconti", "Anna Rossi", "Teodoro Ferrante",
+  "Emanuele Verità Bertolazzi", "Federico Esempio", "Oluwaseun Adeyemi-Okonkwo", "Gianluca Verdi", "Giovanni Campione",
+  "Maria Antonietta Della Valle", "Chiara Lombardi", "Bartolomeo Castiglioni-Visconti", "Anna Rossi", "Teodoro Bianchi",
   "Valentina Esposito Marchetti", "Luca Neri",
 ];
 const TITLES = [
   "Aggiornare la sezione giacenze negative con il nuovo calcolo dei lotti e la riconciliazione notturna",
   "REST righe multiple per lotto",
   "Chiamata a un collega dall'app quando la consegna è in ritardo di oltre due ore rispetto alla finestra",
-  "Verifica abbigliamento ordine di vendita Macrì",
+  "Verifica formato della ricevuta di Città Alta",
   "Accorciare lo spazio tra le righe dei prodotti nella vista compatta del catalogo",
   "Migrazione del motore di ricerca a indici incrementali con fallback su scansione completa",
 ];
