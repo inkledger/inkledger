@@ -5,7 +5,9 @@
 import { randomBytes } from "node:crypto";
 import { and, eq, isNull, lt, or } from "drizzle-orm";
 import { agentKeys, users, type User } from "@db/schema";
+import { breakGlassOwner } from "../queries/accounts";
 import { getDb } from "../queries/connection";
+import { ssoEnforced } from "../sso/store";
 import { sha256Hex } from "../lib/hash";
 
 export const AGENT_KEY_PREFIX = "ikl_ag_";
@@ -35,7 +37,7 @@ export function scopesOf(text: string): AgentScope[] {
 export const agentKeyHash = (key: string) => sha256Hex(key);
 export const newAgentKey = () => `${AGENT_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
 
-/** The key's owner, its row and scopes, if the key opens: not revoked, account on, no password change pending. */
+/** The key's owner, its row and scopes, if the key opens: not revoked, account on, no password change pending, and, while single sign-on is enforced, an account whose session would count too (api/context.ts). */
 export async function agentKeyUser(authorization: string | null | undefined, now = Date.now()): Promise<{ user: User; keyId: number; scopes: AgentScope[] } | null> {
   const key = KEY_RE.exec(authorization ?? "")?.[1];
   if (!key) return null;
@@ -47,6 +49,7 @@ export async function agentKeyUser(authorization: string | null | undefined, now
     .where(and(eq(agentKeys.keyHash, agentKeyHash(key)), isNull(agentKeys.revokedAt), isNull(users.disabledAt)))
     .limit(1);
   if (!row || row.user.mustChangePassword) return null;
+  if (row.user.authSource === "local" && !breakGlassOwner(row.user) && (await ssoEnforced())) return null;
   // When it was last used, at most once a minute (Settings shows it).
   await db
     .update(agentKeys)

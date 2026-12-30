@@ -18,6 +18,7 @@ export const server: Shape<typeof en> = {
     canaryOffNoLink: "Apri il solito indirizzo del server principale.",
   },
   code: {
+    mayNotGive: "Questo accesso comprende repository che il tuo account non legge. Chiedi a chi gestisce il server.",
     noRunner: "Questo server non tiene copie dei repository: un amministratore configura il runner (docs/self-hosting.md).",
     runnerOutdated: "Il runner è più vecchio di questo server e non sa ancora leggere i repository: un amministratore lo aggiorna.",
     runnerDown: "Ora i repository non si possono leggere: il runner non risponde. Riprova tra un minuto.",
@@ -275,6 +276,8 @@ export const server: Shape<typeof en> = {
     jiraAccountInUse: "Questo account Jira è già collegato a un altro account inkledger.",
   },
   sso: {
+    ownerIdentity: "Ci sono account che accedono con questo provider: solo un proprietario può cambiare ciò che lo identifica.",
+    ownerScimToken: "Ci sono account che accedono con un provider di identità: solo un proprietario può creare un token SCIM.",
     useProvider: "Questo account accede con il single sign-on: usa il pulsante del provider nella pagina di accesso.",
     lastBreakGlass: "Il single sign-on è obbligatorio: almeno un proprietario deve mantenere l'accesso con password (break-glass).",
     passwordRefused: "Questo account accede tramite il suo provider di identità: qui non riceve una password.",

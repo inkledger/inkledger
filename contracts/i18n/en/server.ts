@@ -18,6 +18,7 @@ export const server = {
     canaryOffNoLink: "Open the main server's usual address.",
   },
   code: {
+    mayNotGive: "This access covers repositories your account doesn't read. Ask whoever manages the server.",
     noRunner: "This server keeps no copies of the repositories: an administrator sets up the runner (docs/self-hosting.md).",
     runnerOutdated: "The runner is older than this server and can't read repositories yet: an administrator updates it.",
     runnerDown: "The repositories can't be read now: the runner doesn't answer. Try again in a minute.",
@@ -275,6 +276,8 @@ export const server = {
     jiraAccountInUse: "This Jira account is already connected to another inkledger account.",
   },
   sso: {
+    ownerIdentity: "Accounts sign in through this provider: only an owner changes what it is known by.",
+    ownerScimToken: "Accounts sign in through an identity provider: only an owner makes a SCIM token.",
     useProvider: "This account signs in through single sign-on: use the provider's button on the sign-in page.",
     lastBreakGlass: "Single sign-on is enforced: at least one owner must keep password sign-in (break-glass).",
     passwordRefused: "This account signs in through its identity provider: it gets no password here.",

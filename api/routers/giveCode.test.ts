@@ -1,0 +1,201 @@
+// Who may let someone read a repository (docs/work/reference-code.md): whoever manages the server, or
+// reads it already. Every way an account gains a role, a team or someone else's sign-in is held to it,
+// and what tells an identity provider's people apart is an owner's to change once accounts hang on it.
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { User } from "@db/schema";
+
+process.env.DATABASE_URL = ":memory:";
+
+type Router = typeof import("../router").appRouter;
+const q = async <T = Record<string, unknown>>(text: string, ...params: unknown[]) => (await import("../queries/connection")).q<T>(text, ...params);
+let router: Router;
+let n = 0;
+
+async function account(o: Partial<typeof import("@db/schema").users.$inferInsert> = {}): Promise<User> {
+  const { getDb } = await import("../queries/connection");
+  const { users } = await import("@db/schema");
+  const username = `u${++n}`;
+  const [u] = await getDb().insert(users).values({ username, displayName: username, passwordHash: "x", ...o }).returning();
+  return u;
+}
+const as = (user: User) => router.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null });
+const said = (p: Promise<unknown>) =>
+  p.then(
+    () => "done",
+    (e: unknown) => (e instanceof Error && "code" in e ? `${String(e.code)}: ${e.message}` : String(e)),
+  );
+const REFUSED = "FORBIDDEN: This access covers repositories your account doesn't read. Ask whoever manages the server.";
+const permissions = (...p: string[]) => JSON.stringify(p);
+
+const role = async (key: string) => (await q<{ id: number }>("INSERT INTO roles (key, name, scope, permissions, system, created_at) VALUES (?, ?, 'server', '[]', 0, 1) RETURNING id", key, key))[0].id;
+const team = async (name: string, externalId: string | null = null) => (await q<{ id: number }>("INSERT INTO teams (name, external_id, created_at) VALUES (?, ?, 1) RETURNING id", name, externalId))[0].id;
+const join = (teamId: number, user: User) => q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", teamId, user.id);
+const inTeam = async (teamId: number) => (await q<{ user_id: number }>("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id", teamId)).map((r) => r.user_id);
+
+let owner: User;
+let readers: number;
+let readerRole: number;
+let plainTeam: number;
+
+beforeAll(async () => {
+  await (await import("../queries/connection")).resetDbForTests();
+  ({ appRouter: router } = await import("../router"));
+  owner = await account({ role: "admin", breakGlass: 1 });
+  readers = await team("Readers");
+  plainTeam = await team("Plain");
+  readerRole = await role("analyst");
+  const [{ id }] = await q<{ id: number }>(
+    "INSERT INTO ai_repositories (name, url, host, sealed_private_key, public_key, key_fingerprint, readers_url, deny_globs, created_at, updated_at) VALUES ('Shop', 'ssh://git@10.0.0.7:22/shop.git', '10.0.0.7', '', 'k', 'f', 'ssh://git@10.0.0.7:22/shop.git', '[]', 1, 1) RETURNING id",
+  );
+  await q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", id, readers);
+  await q("INSERT INTO code_repository_access (repository_id, role_id) VALUES (?, ?)", id, readerRole);
+});
+
+describe("a team that reads a repository", () => {
+  it("isn't joined, by oneself or another, through someone who only manages teams", async () => {
+    const lead = await account({ permissions: permissions("manageTeams") });
+    expect(await said(as(lead).teams.setMember({ teamId: readers, userId: lead.id, role: "member" }))).toBe(REFUSED);
+    expect(await said(as(lead).teams.setMember({ teamId: readers, userId: (await account()).id, role: "member" }))).toBe(REFUSED);
+    expect(await inTeam(readers)).toEqual([]);
+    expect(await said(as(lead).teams.setMember({ teamId: plainTeam, userId: lead.id, role: "member" }))).toBe("done");
+  });
+
+  it("is joined through whoever reads it already, or manages the server; leaving is free", async () => {
+    const reader = await account({ permissions: permissions("manageTeams") });
+    await join(readers, reader);
+    const admin = await account({ permissions: permissions("manageTeams", "manageServer") });
+    const [a, b] = [await account(), await account()];
+    expect(await said(as(reader).teams.setMember({ teamId: readers, userId: a.id, role: "member" }))).toBe("done");
+    expect(await said(as(admin).teams.setMember({ teamId: readers, userId: b.id, role: "member" }))).toBe("done");
+    const outsider = await account({ permissions: permissions("manageTeams") });
+    for (const u of [a, b, reader]) expect(await said(as(outsider).teams.removeMember({ teamId: readers, userId: u.id }))).toBe("done");
+  });
+});
+
+describe("accounts", () => {
+  let keeper: User;
+  beforeAll(async () => {
+    keeper = await account({ permissions: permissions("manageUsers") });
+  });
+  const base = { permissions: [], modules: [] };
+
+  it("an invite brings no role or team that reads one", async () => {
+    const invite = (o: object) => said(as(keeper).users.invite({ ...base, username: `i${++n}`, displayName: "I", ...o }));
+    expect(await invite({ roleId: readerRole })).toBe(REFUSED);
+    expect(await invite({ teams: [{ teamId: readers }] })).toBe(REFUSED);
+    expect(await invite({ teams: [{ teamId: plainTeam }] })).toBe("done");
+    expect(await q("SELECT 1 FROM users WHERE role_id = ?", readerRole)).toEqual([]);
+  });
+
+  it("a change of access gives none, keeps what was there, takes it away freely", async () => {
+    const who = await account();
+    const set = (o: object) => said(as(keeper).users.setAccess({ ...base, id: who.id, ...o }));
+    expect(await set({ roleId: readerRole })).toBe(REFUSED);
+    expect(await set({ teams: [{ teamId: readers }] })).toBe(REFUSED);
+    await q("UPDATE users SET role_id = ? WHERE id = ?", readerRole, who.id);
+    await join(readers, who);
+    expect(await set({ roleId: readerRole, teams: [{ teamId: readers }, { teamId: plainTeam }] })).toBe("done");
+    expect(await set({ roleId: null, teams: [] })).toBe("done");
+  });
+
+  it("nobody takes over an account that reads one: no reset, no new link, not turned on again", async () => {
+    const reader = await account();
+    await join(readers, reader);
+    expect(await said(as(keeper).users.resetPassword({ id: reader.id }))).toBe(REFUSED);
+    expect(await q("SELECT password_hash FROM users WHERE id = ?", reader.id)).toEqual([{ password_hash: "x" }]);
+    expect(await said(as(keeper).users.setDisabled({ id: reader.id, disabled: true }))).toBe("done");
+    expect(await said(as(keeper).users.setDisabled({ id: reader.id, disabled: false }))).toBe(REFUSED);
+    const waiting = await account({ passwordHash: null, roleId: readerRole });
+    expect(await said(as(keeper).users.reinvite({ id: waiting.id }))).toBe(REFUSED);
+    expect(await said(as(owner).users.resetPassword({ id: reader.id }))).toBe("done");
+  });
+
+  it("a link kept from before its account read one opens nothing", async () => {
+    const { createInvite, inviteUser } = await import("../queries/accounts");
+    const waiting = await account({ passwordHash: null });
+    const { token } = await createInvite(waiting.id, keeper.id);
+    expect((await inviteUser(token))?.user.id).toBe(waiting.id);
+    await join(readers, waiting);
+    expect(await inviteUser(token)).toBeNull();
+  });
+});
+
+describe("single sign-on", () => {
+  let itAdmin: User;
+  const provider = { kind: "oidc" as const, name: "Corp", issuer: "https://203.0.113.20", clientId: "c" };
+  const entry = (o: object) => [{ group: "all", permissions: [], teamIds: [], ...o }];
+  beforeAll(async () => {
+    itAdmin = await account({ permissions: permissions("manageAuth") });
+  });
+  // Each case its own provider and links.
+  beforeEach(() => q("DELETE FROM identity_providers"));
+
+  it("a group or the default access hands out no repository its author doesn't read", async () => {
+    const make = (o: object) => said(as(itAdmin).sso.createProvider({ ...provider, ...o }));
+    expect(await make({ groupMap: entry({ roleId: readerRole }) })).toBe(REFUSED);
+    expect(await make({ groupMap: entry({ teamIds: [readers] }) })).toBe(REFUSED);
+    expect(await make({ defaultAccess: { permissions: [], teamIds: [readers] } })).toBe(REFUSED);
+    expect(await make({ defaultAccess: { roleId: readerRole, permissions: [], teamIds: [] } })).toBe(REFUSED);
+    expect(await make({ groupMap: entry({ teamIds: [plainTeam] }) })).toBe("done");
+  });
+
+  it("one an owner mapped stays through a rename, and opens to nobody new", async () => {
+    const mapped = { ...provider, groupMap: entry({ teamIds: [readers] }) };
+    const { id } = await as(owner).sso.createProvider(mapped);
+    const update = (o: object) => said(as(itAdmin).sso.updateProvider({ ...mapped, id, ...o }));
+    expect(await update({ name: "Renamed" })).toBe("done");
+    expect(await update({ groupMap: [...mapped.groupMap, { group: "others", permissions: [], teamIds: [readers] }] })).toBe(REFUSED);
+    expect(await update({ jitEnabled: true })).toBe(REFUSED);
+    expect(await update({ claimMap: { groups: "department" } })).toBe(REFUSED);
+    expect(await update({ disabled: true })).toBe("done");
+    expect(await update({ disabled: false })).toBe(REFUSED);
+    expect(await update({ disabled: true, groupMap: [] })).toBe("done");
+  });
+
+  it("what tells its people apart is an owner's to change once accounts are linked", async () => {
+    const { id } = await as(owner).sso.createProvider(provider);
+    const update = (user: User, o: object) => said(as(user).sso.updateProvider({ ...provider, id, ...o }));
+    expect(await update(itAdmin, { issuer: "https://203.0.113.21" })).toBe("done");
+    expect(await update(itAdmin, {})).toBe("done");
+    // Waiting for its first sign-in counts: whoever runs the provider could be the first.
+    await q("INSERT INTO user_identities (provider_id, user_id, subject, created_at) VALUES (?, ?, 'scim-pending:a@corp.example', 1)", id, (await account({ authSource: "scim", scimManaged: 1 })).id);
+    const owners = "FORBIDDEN: Accounts sign in through this provider: only an owner changes what it is known by.";
+    for (const o of [{ issuer: "https://203.0.113.21" }, { clientId: "d" }, { tenantId: "t" }, { discoveryUrl: "https://203.0.113.21/x" }, { claimMap: { subject: "email" } }, { claimMap: { username: "nick" } }]) expect(await update(itAdmin, o)).toBe(owners);
+    expect(await update(itAdmin, { name: "Renamed", clientSecret: "new" })).toBe("done");
+    expect(await update(owner, { issuer: "https://203.0.113.21" })).toBe("done");
+  });
+
+  it("a SCIM token is an owner's to make once accounts are linked, and needs the repositories its groups read", async () => {
+    const { id } = await as(owner).sso.createProvider(provider);
+    const token = (user: User) => said(as(user).sso.createScimToken({ providerId: id, label: "" }));
+    expect(await token(itAdmin)).toBe("done");
+    // A team of the identity provider's that reads a repository: the token could put anyone in it.
+    const group = await team("Synced", "ext-1");
+    const [{ id: repo }] = await q<{ id: number }>("SELECT id FROM ai_repositories");
+    await q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", repo, group);
+    expect(await token(itAdmin)).toBe(REFUSED);
+    await q("DELETE FROM teams WHERE id = ?", group);
+    await q("INSERT INTO user_identities (provider_id, user_id, subject, created_at) VALUES (?, ?, 's1', 1)", id, (await account({ authSource: "sso" })).id);
+    expect(await token(itAdmin)).toBe("FORBIDDEN: Accounts sign in through an identity provider: only an owner makes a SCIM token.");
+    expect(await token(owner)).toBe("done");
+  });
+
+  it("enforced, a local account's agent keys stop as its sessions do; a break-glass owner's and the provider's people's don't", async () => {
+    const { agentKeyHash, agentKeyUser, newAgentKey } = await import("../agent/keys");
+    const { id } = await as(owner).sso.createProvider(provider);
+    const local = await account();
+    const keyOf = async (u: User) => {
+      const key = newAgentKey();
+      await q("INSERT INTO agent_keys (user_id, label, key_hash, scopes, created_at) VALUES (?, 'mac', ?, '[\"read\"]', 1)", u.id, agentKeyHash(key));
+      return async () => (await agentKeyUser(`Bearer ${key}`))?.user.id ?? null;
+    };
+    const company = await account({ authSource: "sso", passwordHash: null });
+    const [mine, theirs, glass] = [await keyOf(local), await keyOf(company), await keyOf(owner)];
+    expect(await mine()).toBe(local.id);
+    expect((await as(owner).sso.list()).agentKeysStopped).toEqual([{ id: local.id, username: local.username, displayName: local.displayName }]);
+    await as(owner).sso.setEnforced({ id, enforced: true });
+    expect([await mine(), await theirs(), await glass()]).toEqual([null, company.id, owner.id]);
+    await as(owner).sso.setEnforced({ id, enforced: false });
+    expect(await mine()).toBe(local.id);
+  });
+});

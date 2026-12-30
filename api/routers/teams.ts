@@ -8,6 +8,7 @@ import { roleAssignments, teamMembers, teams, users } from "@db/schema";
 import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb, uniqueViolation } from "../queries/connection";
+import { assertMayGiveCode } from "./giveCode";
 import { mayJoin, roleByKey, userById, within, type Account } from "../queries/accounts";
 
 const manage = permProcedure("manageTeams");
@@ -93,6 +94,7 @@ export const teamsRouter = createRouter({
       if (input.role === "lead" || was?.role === "lead") await assertMayLead(ctx.user, team.id);
       else if (!was && !(await mayJoin(ctx.user, [team.id], person.id))) throw notAllowed();
       await getDb().transaction(async (tx) => {
+        if (!was) await assertMayGiveCode(ctx.user, { roleIds: [], teamIds: [team.id] }, tx);
         await tx
           .insert(teamMembers)
           .values({ teamId: team.id, userId: person.id, role: input.role })

@@ -14,6 +14,7 @@ import { createRouter, permProcedure } from "../middleware";
 import { getDb } from "../queries/connection";
 import {
   can,
+  codeOpenersOf,
   createInvite,
   grantedOf,
   grantsOf,
@@ -47,6 +48,7 @@ import { erasedLabel } from "../lib/audit";
 import { eraseUser } from "../gdpr/erase";
 import { revokeAgentKeysOf } from "../agent/keys";
 import { assertFreeUsername, renameInput, renameValues, renameWrite } from "./auth";
+import { assertMayGiveCode } from "./giveCode";
 import { ssoEnforced } from "../sso/store";
 import { stopRunning } from "../ai/planning/inflight";
 
@@ -317,6 +319,7 @@ export const usersRouter = createRouter({
       const seats = await seatChanges([], want.owner ? [] : input.modules);
       const [made] = await withSeats(() => renameWrite(() =>
         getDb().transaction(async (tx) => {
+          await assertMayGiveCode(me, { roleIds: want.roleId === null ? [] : [want.roleId], teamIds: (want.teams ?? []).map((p) => p.teamId) }, tx);
           const out = await tx
             .insert(users)
             .values({ username, displayName: input.displayName, role: want.owner ? "admin" : "member", roleId: want.roleId, permissions: storedPermissions(input.permissions), moduleGrants: storedGrants(input.modules) })
@@ -341,6 +344,7 @@ export const usersRouter = createRouter({
     if (user.passwordHash) throw notAllowed();
     // One that signs in through single sign-on gets no password (nor anyone but break-glass while that is enforced).
     assertPasswordAllowed(user, await ssoEnforced());
+    await assertMayGiveCode(me, await codeOpenersOf(user));
     const { token, expiresAt } = await createInvite(user.id, me.id);
     ctx.audit.set({ target: userTarget(user), after: { username: user.username } });
     return { link: inviteLink(token), expiresAt };
@@ -359,6 +363,10 @@ export const usersRouter = createRouter({
     const seats = await seatChanges(grantsOf(user), want.owner ? [] : input.modules);
     const [updated] = await withSeats(() => writeAccount(ctx.user, user, !want.owner, async (db, me) => {
       assertWithin(me, want.granted);
+      // Only what is new to the account is given: the rest was there.
+      const had = await codeOpenersOf(user, db);
+      const newRole = want.roleId === null || had.roleIds.includes(want.roleId) ? [] : [want.roleId];
+      await assertMayGiveCode(me, { roleIds: newRole, teamIds: (want.teams ?? []).map((p) => p.teamId).filter((id) => !had.teamIds.includes(id)) }, db);
       const out = await db
         .update(users)
         .set({ role: want.owner ? "admin" : "member", roleId: want.roleId, permissions: storedPermissions(input.permissions), moduleGrants: storedGrants(input.modules) })
@@ -393,9 +401,11 @@ export const usersRouter = createRouter({
     assertPasswordAllowed(user, await ssoEnforced());
     const password = temporaryPassword();
     const passwordHash = await hashPassword(password);
-    const done = await writeAccount(ctx.user, user, false, (db, me) =>
-      db.update(users).set({ passwordHash, mustChangePassword: 1 }).where(asChecked(user, me)).returning({ id: users.id }),
-    );
+    const done = await writeAccount(ctx.user, user, false, async (db, me) => {
+      // Whoever resets it holds the password: they could sign in and read what it reads.
+      await assertMayGiveCode(me, await codeOpenersOf(user, db), db);
+      return db.update(users).set({ passwordHash, mustChangePassword: 1 }).where(asChecked(user, me)).returning({ id: users.id });
+    });
     if (done.length === 0) throw notAllowed();
     await signOutEverywhere(user.id);
     // Agent keys and links shared by whoever held the account stop too.
@@ -468,13 +478,15 @@ export const usersRouter = createRouter({
 
   setDisabled: manage.input(z.object({ id: z.number().int(), disabled: z.boolean() })).mutation(async ({ input, ctx }) => {
     const user = await target(input.id, ctx.user);
-    const [updated] = await writeAccount(ctx.user, user, input.disabled, (db, me) =>
-      db
+    const [updated] = await writeAccount(ctx.user, user, input.disabled, async (db, me) => {
+      // Turned off is free; on again gives it back what it reads.
+      if (!input.disabled) await assertMayGiveCode(me, await codeOpenersOf(user, db), db);
+      return db
         .update(users)
         .set({ disabledAt: input.disabled ? new Date() : null })
         .where(asChecked(user, me))
-        .returning(),
-    );
+        .returning();
+    });
     if (!updated) throw notAllowed();
     if (input.disabled) await signOutEverywhere(user.id);
     ctx.audit.set({ target: userTarget(updated), before: { username: user.username, disabled: Boolean(user.disabledAt) }, after: { username: updated.username, disabled: Boolean(updated.disabledAt) } });

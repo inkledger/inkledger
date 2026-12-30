@@ -4,8 +4,8 @@ import { randomBytes } from "node:crypto";
 import { sha256Hex } from "../lib/hash";
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
-import { invites, rememberedDevices, roleAssignments, roles, serverSettings, sessions, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { codeRepositoryAccess, invites, rememberedDevices, roleAssignments, roles, serverSettings, sessions, teamMembers, teams, users, type RoleRow, type User } from "@db/schema";
 import { DEFAULT_ADMIN, INVITE_DAYS, withImplied, OWNER_ONLY_PERMISSIONS, PERMISSIONS, type Permission, type Role, type RoleScope, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
 import { env } from "../lib/env";
@@ -225,6 +225,40 @@ export async function mayJoin(me: Account, teamIds: readonly number[], userId: n
   return !!lead && within(me, { owner: false, permissions: [], teams: led.map((r) => ({ teamId: r.teamId, permissions: lead.permissions })), modules: [] });
 }
 
+/** What a repository is opened to (docs/work/reference-code.md): roles of the whole server, teams. */
+export type CodeOpeners = { roleIds: readonly number[]; teamIds: readonly number[] };
+
+/** What opens repositories to a person: the roles they hold on the whole server (their account's own, never one meant for teams; those assigned without a team), and their teams. */
+export async function codeOpenersOf(user: Pick<User, "id" | "role" | "roleId">, db: Reader = getDb()): Promise<CodeOpeners> {
+  const assigned = await db.select({ id: roleAssignments.roleId }).from(roleAssignments).where(and(eq(roleAssignments.userId, user.id), isNull(roleAssignments.teamId)));
+  // users.role "admin" is the owner role (older rows, the first admin); role_id names it too.
+  const own = await db
+    .select({ id: roles.id })
+    .from(roles)
+    .where(and(eq(roles.scope, "server"), or(user.role === "admin" ? eq(roles.key, "owner") : undefined, eq(roles.id, user.roleId ?? 0))));
+  const places = await db.select({ id: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.userId, user.id));
+  return { roleIds: [...new Set([...assigned, ...own].map((r) => r.id))], teamIds: places.map((p) => p.id) };
+}
+
+/** The repositories any of these opens, whatever state each is in. */
+export async function reposOpenedBy(o: CodeOpeners, db: Reader = getDb()): Promise<number[]> {
+  const by = [...(o.roleIds.length ? [inArray(codeRepositoryAccess.roleId, [...o.roleIds])] : []), ...(o.teamIds.length ? [inArray(codeRepositoryAccess.teamId, [...o.teamIds])] : [])];
+  if (by.length === 0) return [];
+  return (await db.selectDistinct({ id: codeRepositoryAccess.repositoryId }).from(codeRepositoryAccess).where(or(...by))).map((r) => r.id);
+}
+
+/**
+ * `me` may hand someone these roles and teams, or the sign-in of an account that has them, as far as
+ * code goes: whoever manages the server, or reads every repository they open already.
+ */
+export async function mayGiveCode(me: Account, given: CodeOpeners, db: Reader = getDb()): Promise<boolean> {
+  if (can(me, "manageServer")) return true;
+  const opened = await reposOpenedBy(given, db);
+  if (opened.length === 0) return true;
+  const mine = new Set(await reposOpenedBy(await codeOpenersOf(me, db), db));
+  return opened.every((id) => mine.has(id));
+}
+
 export async function roleById(id: number, db: Reader = getDb()): Promise<RoleAccess | undefined> {
   return (await rolesById([id], db)).get(id);
 }
@@ -433,9 +467,9 @@ export async function inviteUser(token: string): Promise<{ inviteId: string; use
   if (!row) return null;
   const found = row.createdBy === null ? undefined : await userById(row.createdBy);
   const maker = found ? await withAccess(found) : null;
-  // Its maker must still be able to make it: on, managing accounts, holding what the account has.
+  // Its maker must still be able to make it: on, managing accounts, holding what the account has, reading the repositories it reads.
   // A maker gone (erased: created_by set null) vouches for nothing.
-  if (!maker || (maker.disabledAt || !can(maker, "manageUsers") || !within(maker, grantedOf(await withAccess(row.user))))) return null;
+  if (!maker || (maker.disabledAt || !can(maker, "manageUsers") || !within(maker, grantedOf(await withAccess(row.user))) || !(await mayGiveCode(maker, await codeOpenersOf(row.user))))) return null;
   return { inviteId: id, user: row.user };
 }
 
