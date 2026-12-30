@@ -151,7 +151,7 @@ export async function readersToChoose(): Promise<RepoReaders> {
 export async function copiesStatus(): Promise<CopiesStatus> {
   const runner = await readingState();
   const said = runner === "ok" ? await currentRunner()?.copies().catch(() => null) : null;
-  const otherHistory = (said?.repos ?? []).flatMap((r: { id: number; error: string | null; otherTip?: string | null }) => (r.error === "otherHistory" && r.otherTip ? [{ id: r.id, commit: r.otherTip }] : []));
+  const otherHistory = (said?.repos ?? []).flatMap((r) => (r.error === "otherHistory" && r.otherTip ? [{ id: r.id, commit: r.otherTip }] : []));
   return { runner: runner === "ok" && !said ? "down" : runner, usedBytes: said?.usedBytes ?? null, maxBytes: said?.maxBytes ?? null, full: said?.full ?? false, otherHistory };
 }
 

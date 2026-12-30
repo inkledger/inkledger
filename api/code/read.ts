@@ -143,7 +143,7 @@ export async function readCode(user: Reader, input: ReadInput, audit: AuditReque
   if (!call.ok) throw refused(call.error, "BAD_REQUEST");
   const commit = input.commit?.trim() || null;
   if (commit !== null && !/^[0-9a-f]{7,64}$/i.test(commit)) throw refused(t("server.code.badCommit"), "BAD_REQUEST");
-  const answer = await runner.call({ repo: { id: repo.id, url: repo.url }, commit, deny, part: input.part ?? 1, tool: call.call.tool, args: call.call.args }).catch(unavailable);
+  const answer = await runner.call({ repo: { id: repo.id, url: repo.url, sourceVersion: repo.sourceVersion }, commit, deny, part: input.part ?? 1, tool: call.call.tool, args: call.call.args }).catch(unavailable);
   return told(reader, repo, answer, commit, audit, now);
 }
 

@@ -20,16 +20,11 @@ import { currentRunner } from "./runner/client";
 import type { CopyState, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./runner/protocol";
 
 /** Why a repository can't be handed to the runner at all: said beside the runner's own reasons. */
-export type CopyError = SyncError | "lowDisk" | "tooBig" | "otherHistory" | "hostKeyMissing" | "keyUnreadable" | "host" | "unresolved";
+export type CopyError = SyncError | "hostKeyMissing" | "keyUnreadable" | "host" | "unresolved";
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 /** While the runner is at work, how often it is asked how it goes. */
 const FOLLOW_MS = 4_000;
-
-/** What a repository is to the runner: its address, which project that leads to, the tip accepted when its history changed. */
-type Identity = { sourceVersion: number; acceptedCommit: string | null };
-type SentRepo = SyncRepo & Identity;
-type SentRequest = Omit<SyncRequest, "keep" | "repos"> & { keep: (SyncRequest["keep"][number] & { sourceVersion: number; deny?: string[] })[]; repos: SentRepo[] };
 
 /**
  * The settings a look is made with, in short: what was said of others isn't about this repository any
@@ -48,7 +43,7 @@ export async function openRepos(): Promise<AiRepository[]> {
 }
 
 /** A repository as the runner needs it for a look, or why it can't be reached now. */
-async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo: SentRepo } | { ok: false; error: CopyError }> {
+async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo: SyncRepo } | { ok: false; error: CopyError }> {
   if (!r.hostKey) return { ok: false, error: "hostKeyMissing" };
   if (r.status === "hostKeyChanged") return { ok: false, error: "hostKey" };
   let ip: string | undefined;
@@ -110,8 +105,8 @@ export async function syncRound(now: readonly number[] = []): Promise<Round> {
   if (!runner || (await readingState()) !== "ok") return UNTOLD;
   // Open to someone at the address there is now: the copy of any other goes.
   const rows = (await openRepos()).filter((r) => r.readersUrl === r.url);
-  const repos: SentRepo[] = [];
-  const keep: SentRequest["keep"] = [];
+  const repos: SyncRepo[] = [];
+  const keep: SyncRequest["keep"] = [];
   const blocked = new Map<number, CopyError>();
   for (const r of rows) {
     const deny = rulesOf(r);
@@ -123,8 +118,7 @@ export async function syncRound(now: readonly number[] = []): Promise<Round> {
     else blocked.set(r.id, h.error);
   }
   for (const [id, error] of blocked) if (rows.find((r) => r.id === id)?.copyError !== error) await getDb().update(aiRepositories).set({ copyError: error }).where(eq(aiRepositories.id, id));
-  const request: SentRequest = { keep, repos, now: [...now] };
-  return { told: true, busy: await noteAll(await runner.sync(request), blocked), blocked };
+  return { told: true, busy: await noteAll(await runner.sync({ keep, repos, now: [...now] }), blocked), blocked };
 }
 
 async function noteAll(said: SyncAnswer, blocked: Blocked): Promise<boolean> {

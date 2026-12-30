@@ -31,14 +31,17 @@ const runner = (o: Partial<RunnerClient> = {}): RunnerClient => ({
   test: never,
   call: never,
   collect: never,
-  copies: async () => ({ repos: said, usedBytes: 0, maxBytes: 1, full: false }),
+  read: never,
+  more: never,
+  leave: never,
+  copies: async () => ({ repos: said, usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 }),
   sync: async (req) => {
     sent.push(req);
-    return { repos: said, usedBytes: 0, maxBytes: 1, full: false };
+    return { repos: said, usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 };
   },
   ...o,
 });
-const state = (id: number, print: string, o: Partial<CopyState> = {}): CopyState => ({ id, folder: "f", print, busy: false, ready: { branch: "main", commit: COMMIT, committedAt: "2026-12-30T08:00:00Z" }, checkedAt: 5, error: null, ...o });
+const state = (id: number, print: string, o: Partial<CopyState> = {}): CopyState => ({ id, folder: "f", print, busy: false, ready: { branch: "main", commit: COMMIT, committedAt: "2026-12-30T08:00:00Z" }, checkedAt: 5, error: null, otherTip: null, ...o });
 
 async function repo(o: Record<string, unknown> = {}): Promise<number> {
   const row = await store.createRepo({ name: `Shop ${++made}`, address: parseSshAddress(URL), branch: "main", key: generateDeployKey("k"), createdBy: admin });
@@ -142,7 +145,7 @@ describe("Update now", () => {
     await there;
     kickCodeSync(id);
     there = next();
-    calls[0].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false });
+    calls[0].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 });
     await there;
     expect(calls[1].req.now).toEqual([id]);
     // Down now: the round fails, and what was asked with it isn't forgotten.
@@ -153,11 +156,11 @@ describe("Update now", () => {
     expect(calls[2].req.now).toEqual([id]);
     kickCodeSync();
     there = next();
-    calls[2].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false });
+    calls[2].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 });
     await there;
     expect(calls[3].req.now).toEqual([]);
     const stopped = stop();
-    calls[3].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false });
+    calls[3].answer({ repos: [], usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 });
     await stopped;
   });
 });

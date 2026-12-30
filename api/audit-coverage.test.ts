@@ -124,6 +124,8 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "ai.repos.test": { input: () => ({ id: 999_999 }) },
   "ai.repos.refresh": { input: () => ({ id: 999_999 }) },
   "ai.repos.setAccess": { input: () => ({ id: 999_999, roleIds: [], teamIds: [] }) },
+  "ai.repos.setDeny": { input: () => ({ id: 999_999, seen: null, deny: ["secrets/**"] }) },
+  "ai.repos.acceptHistory": { input: () => ({ id: 999_999, same: true, commit: "a".repeat(40), seen: { url: "ssh://git@10.0.0.7:22/shop.git", sourceVersion: 1 } }) },
   "ai.dataSources.create": {
     input: () => ({ name: "orders", host: "10.0.0.9", port: 5432, database: "orders", login: "planner", password: "SECRET-db-password", sslMode: "verify-full", caCert: null, allowTables: [], denyTables: [], maskedColumns: [], rowsEnabled: false, rowCap: 100, statementTimeoutMs: 5_000 }),
   },

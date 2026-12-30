@@ -56,6 +56,9 @@ const runner = (): RunnerClient => ({
   sync: never,
   copies: never,
   collect: never,
+  read: never,
+  more: never,
+  leave: never,
   call: async (req) => {
     calls.push(req);
     return { ok: true, text: "x", part: 1, parts: 1, error: false, version: { branch: "main", commit: COMMIT, committedAt: "2026-12-30T08:00:00Z" } };
