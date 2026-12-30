@@ -72,7 +72,10 @@ async function prove(): Promise<void> {
     same("an edit and readers from the same window", await wins(ChangedMeanwhile, store.updateRepo(edited, { name: edited.name, address: url2, branch: "main", seen: mark }), chosen()), 1);
     const gone = await repo(`Gone ${i}`);
     const goneMark = await store.markNow(gone);
-    same("a removal and an edit from the same window", await wins(ChangedMeanwhile, store.deleteRepo(gone.id, goneMark), store.updateRepo(gone, { name: gone.name, address: url2, branch: "main", seen: goneMark }).catch((e: unknown) => Promise.reject(e instanceof RepoGone ? new ChangedMeanwhile() : e))), 1);
+    const editGone = store.updateRepo(gone, { name: gone.name, address: url2, branch: "main", seen: goneMark }).catch((e: unknown) => {
+      throw e instanceof RepoGone ? new ChangedMeanwhile() : e;
+    });
+    same("a removal and an edit from the same window", await wins(ChangedMeanwhile, store.deleteRepo(gone.id, goneMark), editGone), 1);
 
     // One deploy key in three repositories, replaced everywhere from two of them at once: all with one new key.
     const key = generateDeployKey("shared");
