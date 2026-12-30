@@ -71,7 +71,7 @@ function composeChecks() {
     ok(Object.keys(runner.environment ?? {}).every((k) => sizes.includes(k)), `${file}: no other variable given to the runner`, JSON.stringify(runner.environment));
     ok(!runner.ports?.length, `${file}: no port of the runner on the host`);
     ok(Object.keys(runner.networks ?? {}).join() === "ai" && !Object.keys(cfg.services.db.networks ?? {}).includes("ai") && Object.keys(cfg.services.inkledger.networks ?? {}).includes("ai"), `${file}: the runner on its own network, with the app and without the database`);
-    ok(runner.profiles?.includes("ai") && runner.volumes?.some((v) => v.target === "/app/ai-repos" && v.source === "inkledger-ai-repos"), `${file}: behind the "ai" profile, its mirrors in a volume of their own`);
+    ok(runner.profiles?.includes("ai") && runner.volumes?.some((v) => v.target === "/app/ai-repos" && v.source === "inkledger-ai-repos"), `${file}: behind the "ai" profile, its copies in a volume of their own`);
   }
 }
 

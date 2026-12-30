@@ -53,7 +53,7 @@ const git = createGit({ root, keysDir: inMemory });
 const library = createLibrary({ root, git, maxBytes: gb("AI_REPOS_MAX_GB", 20, 0.1), maxRepoBytes: gb("AI_REPO_MAX_GB", 8, 0.1), reserveBytes: gb("AI_REPOS_RESERVE_GB", 10, 0) });
 await library.clean();
 
-// What was left behind when the runner stopped mid-way: keys go, and the folders of a run of before 0.3.7.
+// What was left behind when the runner stopped mid-way: keys go, and the folders of a run of before 0.3.7 (their mirrors: library.clean).
 for (const dir of ["runs", "keys"]) {
   for (const entry of await readdir(join(root, dir)).catch(() => [])) await rm(join(root, dir, entry), { recursive: true, force: true });
 }

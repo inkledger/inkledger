@@ -690,6 +690,8 @@ export function createLibrary(o: LibraryOptions) {
 
   /** At start: what a stop left half made goes, and the locks git left, which would stop it for good. */
   async function clean(): Promise<void> {
+    // Before 0.3.7 runs had their own full copies here: nothing reads or counts them now. Not waited for.
+    goOn("removing old mirrors", () => rm(join(o.root, "mirrors"), { recursive: true, force: true }));
     for (const name of await readdir(code).catch(() => [] as string[])) {
       // Folders named before a repository had an identity: made again under it.
       if (/^\.(gone|part)-/.test(name) || /^\d+-[0-9a-f]{12}$/.test(name)) await rm(join(code, name), { recursive: true, force: true });

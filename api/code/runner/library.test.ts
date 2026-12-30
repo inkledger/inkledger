@@ -478,4 +478,13 @@ describe("the copies people read", { timeout: 60_000 }, () => {
     // The same row and address under another version is another project's copy.
     expect(await readOf(after, source({ ...r, sourceVersion: 4 }))).toBe("preparing");
   });
+
+  it("removes the mirrors of a runner from before 0.3.7", async () => {
+    const before = library();
+    mkdirSync(join(before.root, "mirrors", "1.git"), { recursive: true });
+    writeFileSync(join(before.root, "mirrors", "1.git", "HEAD"), "ref: refs/heads/main\n");
+    await before.lib.clean();
+    await before.lib.settled();
+    expect(existsSync(join(before.root, "mirrors"))).toBe(false);
+  });
 });
