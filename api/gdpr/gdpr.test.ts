@@ -595,3 +595,29 @@ describe("erasing a renamed person", () => {
     expect(JSON.stringify(await q("SELECT actor_label, before, after FROM audit_events"))).not.toMatch(/cidold|Cid Old Name/i);
   });
 });
+
+describe("erasing someone whose plans a colleague brought together", () => {
+  it("leaves the colleague's plan whole, and what it was made from", async () => {
+    const [eve, max] = [await account("planner", "Planner Example", "member"), await account("merger", "Merger Other", "member")];
+    const plan = async (by: number, number: number, revisionOf: string | null = null) =>
+      (await one<{ id: string }>("INSERT INTO issue_work (tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, plan_text, revision_of, created_at, updated_at) VALUES ('jira', 'https://jira.example', 'APP-9-id', 'APP-9', 'plan', ?, ?, 'approved', ?, ?, 1, 1) RETURNING id", number, by, `plan ${number}`, revisionOf)).id;
+    const [first, second] = [await plan(eve, 1), await plan(eve, 2)];
+    const merged = await plan(max, 3);
+    const revised = await plan(max, 4, first);
+    for (const source of [first, second]) await q("INSERT INTO issue_work_merges (plan_id, source_id) VALUES (?, ?)", merged, source);
+    const maxs = () => q("SELECT * FROM issue_work WHERE author_id = ? ORDER BY number", max);
+    const links = () => q("SELECT * FROM issue_work_merges WHERE plan_id = ? ORDER BY source_id", merged);
+    const before = [await maxs(), await links()];
+    expect(before.map((rows) => rows.length)).toEqual([2, 2]);
+
+    await (await callerOf(rootId)).users.erase({ id: eve, confirmUsername: "planner" });
+
+    expect([await maxs(), await links()]).toEqual(before);
+    expect(await q("SELECT revision_of FROM issue_work WHERE id = ?", revised)).toEqual([{ revision_of: first }]);
+    // Hers are still there to be read beside it, with no name on them.
+    expect(await q("SELECT id, author_id, plan_text FROM issue_work WHERE id = ANY(?) ORDER BY number", [first, second])).toEqual([
+      { id: first, author_id: null, plan_text: "plan 1" },
+      { id: second, author_id: null, plan_text: "plan 2" },
+    ]);
+  });
+});
