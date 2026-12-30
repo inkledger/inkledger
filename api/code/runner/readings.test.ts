@@ -172,6 +172,24 @@ describe("whose turn it is", () => {
     expect(w.begun()).toEqual(["heavy 0", "a file"]);
   });
 
+  it("one reader alone never fills the line for the heavy ones: the others still have their turn", async () => {
+    const w = world({ queue: queueFor(2) });
+    const asks = Array.from({ length: HEAVY_WAITING + 1 }, (_, i) => w.ask("ada", `heavy ${i}`));
+    await settled();
+    const bob = w.ask("bob", "heavy too");
+    await settled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await bob).toMatchObject({ status: "pending" });
+    const answers = await Promise.all(asks);
+    // One under way, a few in line, and the rest told why, them alone.
+    expect(answers.filter((a) => a.status === "pending").length).toBeLessThan(HEAVY_WAITING / 3);
+    expect(answers.at(-1)).toMatchObject({ status: "refused", code: "busy", detail: expect.stringContaining("of yours") });
+    // A short one of theirs goes all the same.
+    void w.ask("ada", "a file");
+    await settled();
+    expect(w.begun()).toEqual(["heavy 0", "a file"]);
+  });
+
   it("takes out of the line, never begun, one whoever asked left before having its ticket", async () => {
     const w = world();
     void w.ask("ada", "heavy 1");

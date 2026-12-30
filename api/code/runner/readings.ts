@@ -25,6 +25,8 @@ export const WAITING_MAX = 100;
 export const WAITING_EACH = 20;
 /** Heavy ones in line for each place: a history search takes about half a minute, and past these the last would wait in vain (WAIT_MS). */
 export const HEAVY_WAITING = 20;
+/** Of one reader, far fewer: nobody fills that line alone. */
+export const HEAVY_WAITING_EACH = 3;
 /** Chars: of one answer, of one reader's answers kept, and of all that is kept. */
 export type MemoryLimits = { answer: number; reader: number; all: number };
 const MEMORY: MemoryLimits = { answer: MEMORY_MB.answer * MB, reader: MEMORY_MB.reader * MB, all: MEMORY_MB.kept * MB };
@@ -261,6 +263,8 @@ export function createReadings(o: ReadingsOptions) {
       // Decided once for all of it, before any of it is begun.
       if (asked.some((u) => (known(u)?.settledAt ?? null) === null)) {
         const line = [...tickets.values()].filter(waits);
+        if (lane === "heavy" && line.filter((t) => t.lane === "heavy" && t.reader === req.reader).length >= HEAVY_WAITING_EACH)
+          return { status: "refused", code: "busy", key: null, detail: `${HEAVY_WAITING_EACH} long searches of yours (-S, -G, or the changes of many commits) are waiting their turn already: wait for the answer to one of them, or cancel it, then ask this one` };
         if (lane === "heavy" && line.filter((t) => t.lane === "heavy").length >= HEAVY_WAITING * queue.places("heavy")) return { status: "refused", code: "busy", key: null, detail: null };
         if (line.length >= WAITING_MAX || line.filter((t) => t.reader === req.reader).length >= WAITING_EACH) return { status: "refused", code: "busy", key: null, detail: null };
       }

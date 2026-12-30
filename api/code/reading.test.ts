@@ -102,6 +102,17 @@ const cases: Record<string, { exchanges: Exchange[]; app: { pins: Record<string,
 const kept = (name: string, exchanges: Exchange[], held: Partial<Pick<CodeAsk, "pins" | "seen">> = {}) => (cases[name] = { exchanges, app: { pins: held.pins ?? {}, seen: held.seen ?? {} } });
 
 describe("a reading, from the server to the runner and back", () => {
+  it("tells a reader at their own limit which it is, and everyone else that the runner is", async () => {
+    const w = world([repo(1, "Shop")]);
+    w.letIn("ada", 1);
+    const busy = (detail: string | null) => {
+      const as = w.as("ada");
+      return readCodeAs({ ...as, runner: { ...as.runner, read: async () => ({ status: "refused", code: "busy", key: null, detail }) } }, grep("/inkledger/shop"));
+    };
+    expect(await busy("3 of yours are waiting")).toMatchObject({ status: "refused", code: "busy", message: "3 of yours are waiting" });
+    expect(await busy(null)).toMatchObject({ status: "refused", code: "busy", message: t("server.code.busy") });
+  });
+
   it("says of a repository not open to the reader what it says of one that isn't there", async () => {
     const w = world([repo(1, "Shop"), repo(2, "Payroll")]);
     w.letIn("ada", 1);

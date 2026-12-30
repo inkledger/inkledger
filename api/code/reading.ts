@@ -105,6 +105,8 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly 
     const about = answer.key === null ? undefined : by.get(answer.key);
     if (answer.code === "badCall") return refused("badCall", answer.detail ?? "");
     if (answer.code === "tooBig") return refused("tooBig", tooBig(d.say, answer.detail));
+    // At the reader's own limit, not everyone's: the runner says which.
+    if (answer.code === "busy" && answer.detail !== null) return refused("busy", answer.detail);
     return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? o.asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
   }
   const read = answer.sources.flatMap((s) => {
