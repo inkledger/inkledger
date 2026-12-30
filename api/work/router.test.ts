@@ -130,11 +130,13 @@ describe("moving and removing a plan teammates' rows point at", () => {
     await expect(bob.c.work.remove({ id: plan.item.id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(await q("SELECT * FROM issue_work WHERE id IN (?, ?) ORDER BY kind", plan.item.id, resolution.item.id)).toEqual(before);
     expect(await eventsSince(mark, "work.plan.status")).toEqual([]);
-    // The resolution itself may move: its link to the plan is cut (on its own row: no other row changes).
+    // The resolution itself may move: its link to the plan is cut, and the plan is open again, told to its author.
     mark = await lastId();
     await ann.c.work.move({ id: resolution.item.id, issueKey: "APP-3" });
     expect(await q("SELECT plan_id FROM issue_work WHERE id = ?", resolution.item.id)).toEqual([{ plan_id: null }]);
-    expect(await eventsSince(mark, "work.plan.status")).toEqual([]);
+    const reopened = await eventsSince(mark, "work.plan.status");
+    expect(reopened).toEqual([expect.objectContaining({ actor_user_id: ann.id, target_id: plan.item.id, target_owner_user_id: bob.id })]);
+    expect(JSON.parse(reopened[0].after ?? "{}")).toMatchObject({ change: "restored", status: "approved", implemented: false, by: "work.move" });
   });
 });
 

@@ -318,6 +318,99 @@ describe("moving and removing: what opens again", () => {
   });
 });
 
+describe("a plan and the resolutions that close it", () => {
+  const resolutionsOn = (a: ReturnType<typeof anchor>) => q("SELECT id FROM issue_work WHERE issue_key = ? AND kind = 'resolution'", a.issueKey);
+  const shown = async (who: Who, id: string) => {
+    const v = await who.c.work.item({ id });
+    return [v.status, v.hasResolution];
+  };
+
+  it("refuses to close a colleague's plan its author hasn't approved, writing nothing", async () => {
+    const a = await issue();
+    const draft = await plan(ann, a, "draft", { pending: true });
+    await expect(resolve(bob, a, "r1", draft.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED", message: expect.stringContaining("without the plan") });
+    expect(await resolutionsOn(a)).toEqual([]);
+    expect(await row(draft.id)).toMatchObject({ status: "pending", implemented: false });
+    // As the message says: without the plan it is saved, and the draft stays its author's to remove.
+    expect((await resolve(bob, a, "r1")).row.planId).toBeNull();
+    await remove(ann.id, draft.id, at(++clock));
+    expect(await row(draft.id)).toBeUndefined();
+  });
+
+  it("a colleague's approved plan is resolved by naming it, and open again once that resolution is removed", async () => {
+    const a = await issue();
+    const hers = await plan(ann, a, "approved");
+    const r = await resolve(bob, a, "s1", hers.id);
+    expect(await row(hers.id)).toMatchObject({ status: "done", implemented: true });
+    await expect(remove(ann.id, hers.id, at(++clock))).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const out = await remove(bob.id, r.row.id, at(++clock));
+    expect(out.effects).toEqual([expect.objectContaining({ id: hers.id, authorId: ann.id, change: "restored", status: "approved", implemented: false })]);
+    expect(out.reopened).toEqual([hers.id]);
+    expect(await row(hers.id)).toMatchObject({ status: "approved", implemented: false });
+    // Waiting again, so a resolution that names no plan finds it.
+    expect((await resolve(ann, a, "s2")).row.planId).toBe(hers.id);
+  });
+
+  it("stays done while another resolution covers it, then its author can remove it", async () => {
+    const a = await issue();
+    const hers = await plan(ann, a, "twice");
+    const [mine, his] = [await resolve(ann, a, "t1", hers.id), await resolve(bob, a, "t2", hers.id)];
+    expect((await remove(ann.id, mine.row.id, at(++clock))).effects).toEqual([]);
+    expect(await row(hers.id)).toMatchObject({ status: "done", implemented: true });
+    await remove(bob.id, his.row.id, at(++clock));
+    expect(await row(hers.id)).toMatchObject({ status: "approved", implemented: false });
+    await remove(ann.id, hers.id, at(++clock));
+    expect(await row(hers.id)).toBeUndefined();
+  });
+
+  it("opens again when the resolution moves to another issue", async () => {
+    const [a, b] = [await issue(), await issue()];
+    const hers = await plan(ann, a, "left behind");
+    const r = await resolve(bob, a, "u1", hers.id);
+    expect((await move(bob.id, r.row.id, b, at(++clock))).row.planId).toBeNull();
+    expect(await row(hers.id)).toMatchObject({ status: "approved", implemented: false });
+  });
+
+  it("one's own plan resolved before it was approved shows done, and waits for approval again after", async () => {
+    const a = await issue();
+    const draft = await plan(ann, a, "own draft", { pending: true });
+    await ann.c.work.update({ id: draft.id, questions: { add: [{ text: "Which way?" }] } });
+    const r = await resolve(ann, a, "v1");
+    expect(r.row.planId).toBe(draft.id);
+    expect(await shown(ann, draft.id)).toEqual(["done", true]);
+    const listed = async (status: "done" | "pending") => (await listWork(ann.id, { status, kinds: ["plan"] })).rows.map((p) => p.id).includes(draft.id);
+    expect([await listed("done"), await listed("pending")]).toEqual([true, false]);
+    expect((await ann.c.work.answers({ planId: draft.id })).plans).toMatchObject([{ status: "done" }]);
+    // Not approved by its author yet: a colleague still can't close it.
+    await expect(resolve(bob, a, "v2", draft.id)).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await remove(ann.id, r.row.id, at(++clock));
+    expect(await shown(ann, draft.id)).toEqual(["pending", false]);
+    expect([await listed("done"), await listed("pending")]).toEqual([false, true]);
+  });
+
+  it("approved while resolved, it goes back to approved", async () => {
+    const a = await issue();
+    const draft = await plan(ann, a, "approved later", { pending: true });
+    const r = await resolve(ann, a, "w1");
+    await plan(ann, a, "approved later");
+    expect(await shown(ann, draft.id)).toEqual(["done", true]);
+    await remove(ann.id, r.row.id, at(++clock));
+    expect(await shown(ann, draft.id)).toEqual(["approved", false]);
+  });
+
+  it("a superseded plan stays superseded, and is approved, not done, once nothing supersedes it", async () => {
+    const a = await issue();
+    const old = await plan(ann, a, "old");
+    const r = await resolve(ann, a, "x1", old.id);
+    const next = await plan(ann, a, "next");
+    await classify(ann.id, next.id, { revisionOf: old.id }, at(++clock));
+    await remove(ann.id, r.row.id, at(++clock));
+    expect(await row(old.id)).toMatchObject({ status: "superseded", implemented: false });
+    await classify(ann.id, next.id, { relation: "new" }, at(++clock));
+    expect(await row(old.id)).toMatchObject({ status: "approved", implemented: false });
+  });
+});
+
 describe("importing beside the app's own links", () => {
   const item = (n: number, o: Record<string, unknown> = {}) => ({ kind: "plan" as const, originalNumber: n, status: "approved" as const, implemented: false, relation: "unclassified" as const, topic: "", tags: [], summary: "", revisionReason: "", planText: `Plan ${n}`, sections: {}, updates: [], commits: [], createdAt: "2026-03-01T10:00:00.000Z", ...o });
   const run = (a: ReturnType<typeof anchor>, ...items: ReturnType<typeof item>[]) => importWork(ann.id, a, { items }, at(++clock));
@@ -356,6 +449,22 @@ describe("importing beside the app's own links", () => {
     await resolve(ann, a, "n1", p1);
     expect(await run(a, item(1))).toMatchObject({ unchanged: 1 });
     expect(await row(p1)).toMatchObject({ status: "done", implemented: true });
+  });
+
+  it("opens a plan again when the notes take its resolution away", async () => {
+    const a = await issue();
+    const resolution = (o: Record<string, unknown> = {}) => ({ kind: "resolution" as const, originalNumber: 1, status: "done" as const, implemented: true, relation: "new" as const, revisionReason: "", planText: "", topic: "", tags: [], summary: "", sections: {}, updates: [], commits: [], createdAt: "2026-03-02T10:00:00.000Z", ...o });
+    const notes = (...items: Parameters<typeof importWork>[2]["items"]) => importWork(ann.id, a, { items }, at(++clock));
+    const [p1, p2] = (await notes(item(1), item(2), resolution({ planOriginal: 1 }))).items.map((i) => i.id);
+    // More commits told in the app: the plan is done.
+    await resolve(ann, a, "o1", p1);
+    expect(await row(p1)).toMatchObject({ status: "done", implemented: true });
+    // The notes say it was the other plan, naming the first or not.
+    await notes(item(2), resolution({ planOriginal: 2 }));
+    expect(await row(p1)).toMatchObject({ status: "approved", implemented: false });
+    await resolve(ann, a, "o2", p2);
+    await notes(item(1), item(2), resolution({ planOriginal: 1 }));
+    expect(await row(p2)).toMatchObject({ status: "approved", implemented: false });
   });
 
   it("skips other words for a plan merged, or revised by someone else, and says so", async () => {

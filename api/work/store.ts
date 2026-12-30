@@ -35,7 +35,7 @@ import { baseFolder, repoIdentity } from "@contracts/repo";
 import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { badMerge, broughtIn, coveredPlans, isMerged, lockLinks, planLinks, reaches, type PlanLinks } from "./coverage";
-import { authorNames, commitsOf, questionsOf, sectionsOf, updatesOf } from "./view";
+import { authorNames, commitsOf, questionsOf, sectionsOf, statusOf, updatesOf } from "./view";
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
 
 type Db = ReturnType<typeof getDb>;
@@ -116,6 +116,7 @@ const questionGone = () => new TRPCError({ code: "NOT_FOUND", message: t("server
 const badMergeInto = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badMergeInto") });
 /** What was read before the locks changed hands or issue meanwhile: nothing is written, the caller reads again. */
 export const changedMeanwhile = () => new TRPCError({ code: "CONFLICT", message: t("server.work.changedMeanwhile") });
+const notApproved = () => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.work.planNotApproved") });
 const hasResolutionError = () => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.work.planHasResolution") });
 
 /** The row read again under its lock (FOR UPDATE), for a read-modify-write of its JSON lists. */
@@ -205,7 +206,9 @@ async function showing(userId: number, status: ShownStatus): Promise<SQL> {
     .where(and(eq(issueWork.kind, "plan"), visibleTo(userId)));
   // One parameter however many they are.
   const covered = sql`${issueWork.id} IN (SELECT value::uuid FROM json_array_elements_text(${JSON.stringify(broughtIn(await planLinks(db, anchors)))}::json))`;
-  return (status === "covered" ? and(ne(issueWork.status, "superseded"), covered) : and(eq(issueWork.status, status), not(covered))) as SQL;
+  // As statusOf (view.ts) tells it.
+  const told = sql`CASE WHEN ${issueWork.status} = 'pending' AND ${issueWork.implemented} THEN 'done' ELSE ${issueWork.status} END = ${status}`;
+  return (status === "covered" ? and(ne(issueWork.status, "superseded"), covered) : and(told, not(covered))) as SQL;
 }
 
 /** A page of the plans and resolutions `userId` may see across issues, newest change first, and (first page only) their authors. */
@@ -279,10 +282,27 @@ const effectOf = (r: IssueWork, change: SideChange, patch: { status?: WorkStatus
   authorId: r.authorId,
   issueKey: r.issueKey,
   number: r.number,
-  status: patch.status ?? (r.status as WorkStatus),
+  status: patch.status ?? statusOf(r),
   implemented: patch.implemented ?? r.implemented,
   change,
 });
+
+/**
+ * These plans, which a resolution has just left, as they were before it (markImplemented undone): done
+ * goes back to approved, a status kept meanwhile (superseded, not approved yet) stays. One another
+ * resolution is of (anyone's) is left alone. Run holding the issue's links.
+ */
+export async function reopenPlans(tx: Tx, ids: readonly string[], now: Date): Promise<SideEffect[]> {
+  const effects: SideEffect[] = [];
+  for (const id of [...new Set(ids)].sort()) {
+    const plan = await locked(tx, id);
+    if (!plan.implemented || (await resolutionOf(tx, id))) continue;
+    const status: WorkStatus = plan.status === "done" ? "approved" : (plan.status as WorkStatus);
+    await tx.update(issueWork).set({ status, implemented: false, updatedAt: now }).where(eq(issueWork.id, id));
+    effects.push(effectOf(plan, "restored", { status, implemented: false }));
+  }
+  return effects;
+}
 
 /** The plan `row` revised stops being superseded by it (status back to done or approved). */
 async function undoRevision(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> {
@@ -295,12 +315,16 @@ async function undoRevision(tx: Tx, row: IssueWork, now: Date): Promise<SideEffe
 }
 
 /**
- * Every link of `row` cut, as when it leaves its issue: the plan it revised restored, revisions of
- * it unclassified, resolutions of it planless, out of the plans it merged or was merged in (those
+ * Every link of `row` cut, as when it leaves its issue: the plan it revised restored, the plan it
+ * resolved open again (unless another resolution is of it), revisions of it unclassified, resolutions of it planless, out of the plans it merged or was merged in (those
  * keep their words). Returns the rows touched besides it. Run holding the issue's links (lockLinks).
  */
 async function detach(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> {
   const restored = await undoRevision(tx, row, now);
+  if (row.planId) {
+    await tx.update(issueWork).set({ planId: null, updatedAt: now }).where(eq(issueWork.id, row.id));
+    restored.push(...(await reopenPlans(tx, [row.planId], now)));
+  }
   const revisions = await tx.update(issueWork).set({ revisionOf: null, relation: "unclassified", updatedAt: now }).where(eq(issueWork.revisionOf, row.id)).returning();
   const resolutions = await tx.update(issueWork).set({ planId: null, updatedAt: now }).where(eq(issueWork.planId, row.id)).returning();
   const cut = await tx.delete(issueWorkMerges).where(or(eq(issueWorkMerges.planId, row.id), eq(issueWorkMerges.sourceId, row.id))).returning();
@@ -451,7 +475,7 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
     if (same) {
       const joined = merge !== null && (await joinSources(tx, same, merge.sources, merge.links));
       const approve = same.status === "pending" && !input.pending;
-      const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}), ...(joined && same.relation === "unclassified" ? { relation: "new" } : {}) };
+      const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: restoredStatus(same) } : {}), ...(joined && same.relation === "unclassified" ? { relation: "new" } : {}) };
       if (!joined && !differs(same, patch)) return { outcome: "unchanged", row: same };
       const [row] = await tx
         .update(issueWork)
@@ -629,12 +653,15 @@ async function keepOpenOnPlan(tx: Tx, planId: string, ids: readonly string[] | u
   return true;
 }
 
-/** The plan a resolution implements is done (a superseded one stays superseded, marked implemented). */
+/**
+ * The plan a resolution implements is done: one superseded, or not approved yet, keeps that status and is
+ * marked implemented (so reopenPlans knows what it was, and statusOf tells the second as done).
+ */
 async function markImplemented(tx: Tx, plan: IssueWork, now: Date): Promise<SideEffect | null> {
-  const status: WorkStatus = plan.status === "superseded" ? "superseded" : "done";
+  const status: WorkStatus = plan.status === "superseded" || plan.status === "pending" ? plan.status : "done";
   if (plan.status === status && plan.implemented) return null;
   await tx.update(issueWork).set({ status, implemented: true, updatedAt: now }).where(eq(issueWork.id, plan.id));
-  return effectOf(plan, "implemented", { status, implemented: true });
+  return effectOf(plan, "implemented", { status: statusOf({ status, implemented: true }), implemented: true });
 }
 
 /** The plans a resolution could be of, named with their ids: the caller says which. */
@@ -697,7 +724,8 @@ async function planToResolve(tx: Tx, userId: number, anchor: WorkAnchor): Promis
 /**
  * A resolution of the caller's: of the given plan, else the one planToResolve finds, else planless.
  * Their resolution of that plan already there gets the commits it hadn't (a dated update entry), else
- * a new one is numbered; the plan becomes done.
+ * a new one is numbered; the plan becomes done. A colleague's plan its author hasn't approved is never
+ * closed (PRECONDITION_FAILED).
  */
 export async function saveResolution(userId: number, anchor: WorkAnchor, input: SaveResolutionInput, now = new Date()): Promise<Saved & { plan: IssueWork | null; effects: SideEffect[] }> {
   for (const s of Object.values(input.sections ?? {})) assertText(s);
@@ -711,6 +739,7 @@ export async function saveResolution(userId: number, anchor: WorkAnchor, input: 
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${["work-resolution", anchor.trackerType, anchor.trackerBase, anchor.remoteId, anchor.issueKey, userId].join("|")}))`);
     await lockLinks(tx, anchor);
     const plan = asked ? await unmoved(tx, asked) : await planToResolve(tx, userId, anchor);
+    if (plan && plan.authorId !== userId && plan.status === "pending") throw notApproved();
     // Which of the plan's questions stay open is the plan's author's to say.
     if (input.keepOpen !== undefined) {
       if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenNoPlan") });

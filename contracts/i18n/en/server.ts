@@ -158,6 +158,7 @@ export const server = {
     questionNotFound: "That question is gone from this plan or resolution.",
     tooManyQuestions: "A plan or resolution can hold at most {max} questions.",
     planHasResolution: "This plan has a resolution: it can't be removed or moved to another issue.",
+    planNotApproved: "The plan's author hasn't approved it yet, so your resolution can't close it. Save the resolution without the plan, or on a plan of your own.",
     keepOpenUnknown: "These questions aren't on this plan: {ids}.",
     keepOpenPlanOnly: "Only a plan's questions can be kept open after its resolution.",
     keepOpenNoPlan: "Keeping questions open needs the plan this resolution implements.",

@@ -158,6 +158,7 @@ export const server: Shape<typeof en> = {
     questionNotFound: "Quella domanda non c'è più in questo piano o risoluzione.",
     tooManyQuestions: "Un piano o una risoluzione può avere al massimo {max} domande.",
     planHasResolution: "Questo piano ha una risoluzione: non si può rimuovere né spostare su un'altra issue.",
+    planNotApproved: "L'autore del piano non l'ha ancora approvato, quindi la tua risoluzione non può chiuderlo. Salva la risoluzione senza il piano, o su un tuo piano.",
     keepOpenUnknown: "Queste domande non sono di questo piano: {ids}.",
     keepOpenPlanOnly: "Solo le domande di un piano possono restare aperte dopo la sua risoluzione.",
     keepOpenNoPlan: "Per lasciare aperte delle domande serve il piano che questa risoluzione implementa.",

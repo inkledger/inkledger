@@ -17,7 +17,7 @@ import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
 import { anchorIs } from "./anchor";
 import { lockLinks, planLinks, reaches } from "./coverage";
-import { hashOf, normalize, NUMBER_ATTEMPTS, type WorkAnchor } from "./store";
+import { hashOf, normalize, NUMBER_ATTEMPTS, reopenPlans, type WorkAnchor } from "./store";
 import { answerText, commitSchema, line, longText, questionText, sectionsSchema, short, tagsSchema, updateEntrySchema } from "./schema";
 import { mergeImported, parseQuestions } from "./questions";
 
@@ -222,7 +222,11 @@ async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pic
   const merged = new Set(matched.length ? (await tx.select({ id: issueWorkMerges.sourceId }).from(issueWorkMerges).where(inArray(issueWorkMerges.sourceId, matched))).map((m) => m.id) : []);
 
   const revised = new Set(rows.flatMap((r) => (r.revisionOf && r.authorId !== userId ? [r.revisionOf] : [])));
-  const resolved = new Set(rows.flatMap((r) => (r.kind === "resolution" && r.planId ? [r.planId] : [])));
+  // The plans the resolutions already here are of once the notes are read (they may name another plan, or none).
+  const named = new Map(kept.flatMap((i) => (i.kind === "resolution" ? [[mine.get(slot(i.kind, i.originalNumber))?.id, linked(i, i.planOriginal)] as const] : [])));
+  const planOf = (r: IssueWork) => (named.has(r.id) ? named.get(r.id) : r.planId);
+  const resolved = new Set(rows.flatMap((r) => (r.kind === "resolution" ? [planOf(r)] : [])));
+  const left = rows.flatMap((r) => (r.planId && planOf(r) !== r.planId ? [r.planId] : []));
   const revisedBy = new Map(rows.map((r) => [r.id, r.revisionOf]));
 
   /** What the item makes of its row, but for what the app decided since: its revision, and that it is done or superseded. */
@@ -267,6 +271,10 @@ async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pic
     if (fields.length > 0) await tx.update(issueWork).set({ ...want, ...(created.has(key) ? {} : { updatedAt: now }) }).where(eq(issueWork.id, row.id));
     items.push({ kind: item.kind, originalNumber: item.originalNumber, outcome, id: row.id, number: row.number });
   }
+
+  // A plan its resolution left takes what the notes say of it; one they don't tell is as it was before.
+  const read = new Set(items.map((i) => i.id));
+  await reopenPlans(tx, left.filter((id) => !read.has(id)), now);
 
   // With the revisions and merges already saved, the ones added here close no circle: else nothing is written.
   const all = added.length ? await planLinks(tx, [anchor]) : null;

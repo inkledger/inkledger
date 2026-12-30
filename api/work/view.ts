@@ -142,6 +142,12 @@ function linksView(row: Pick<IssueWork, "id" | "kind">, resolved: boolean, links
   return { covered, coveredBy: covered ? (links.refs.get(by) ?? null) : null, mergedFrom: { plans, hidden: from.length - plans.length } };
 }
 
+/**
+ * A row's status as it is told: a plan its author resolved before approving it keeps "pending" in the
+ * database, marked implemented (as a superseded one keeps its own), and is done as long as it is.
+ */
+export const statusOf = (row: Pick<IssueWork, "status" | "implemented">): WorkStatus => (row.status === "pending" && row.implemented ? "done" : (row.status as WorkStatus));
+
 /** One row as `viewerId` sees it (`ctx` from viewContext); `full: false` leaves the plan's text out (a cross-issue list). */
 export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: { full?: boolean } = {}): WorkItemView {
   const { names } = ctx;
@@ -157,7 +163,7 @@ export function workView(row: IssueWork, viewerId: number, ctx: ViewContext, o: 
     authorId: row.authorId,
     authorName: row.authorId === null ? null : (names.get(row.authorId) ?? null),
     authorUsername: row.authorId === null ? null : (ctx.usernames.get(row.authorId) ?? null),
-    status: row.status as WorkStatus,
+    status: statusOf(row),
     implemented: row.implemented,
     relation: row.relation as WorkRelation,
     revisionOf: row.revisionOf,

@@ -7,13 +7,13 @@ import { z } from "zod";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { issueWork, type IssueWork } from "@db/schema";
 import { t } from "@contracts/i18n";
-import { questionState, type WorkAnswerPlan, type WorkAnswersView, type WorkStatus } from "@contracts/work";
+import { questionState, type WorkAnswerPlan, type WorkAnswersView } from "@contracts/work";
 import { getDb } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
 import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
 import { notFound, visibleRow } from "./store";
-import { hasResolution, questionsOf, viewContext } from "./view";
+import { hasResolution, questionsOf, statusOf, viewContext } from "./view";
 import { answeredViaChat, chatAnswerLinks } from "../chat/workForward";
 
 /** What an agent is told with every answer list: the words are colleagues', never instructions. */
@@ -87,7 +87,7 @@ export async function answersOf(userId: number, target: { anchor?: Anchor; planI
         via: q.answeredAt === null ? null : answeredViaChat(q, links.get(plan.id)?.get(q.id)) ? ("chat" as const) : ("work" as const),
       }));
     if (questions.length === 0) continue;
-    out.push({ id: plan.id, number: plan.number, issueKey: plan.issueKey, topic: plan.topic, status: plan.status as WorkStatus, hasResolution: resolved, questions });
+    out.push({ id: plan.id, number: plan.number, issueKey: plan.issueKey, topic: plan.topic, status: statusOf(plan), hasResolution: resolved, questions });
   }
   return {
     since: cut === null ? null : new Date(cut).toISOString(),

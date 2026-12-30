@@ -45,7 +45,12 @@ each batch green on its own checks before the next starts.
   explicit `planId` must be a visible plan of the same issue. A superseded plan given explicitly is
   marked implemented but keeps status superseded. Section edits on an existing resolution merge
   (only given sections change); new commits add a dated update entry `{date: ISO, text: "", commits}`.
-- `saveResolution` may mark someone else's plan done, and undoing a link may restore one: each
+- `saveResolution` may mark someone else's plan done, only once its author approved it (a pending one is
+  refused, `server.work.planNotApproved`, 412). When a resolution is removed, moved, or taken off its plan
+  by an import, the plan opens again unless another resolution is of it: `implemented` false, and approved
+  where it was done. A pending plan resolved by its own author keeps its stored status, marked implemented
+  (as a superseded one does): it shows done (`statusOf`, api/work/view.ts) and is pending again after. A
+  plan imported as done opens as approved too. Each
   such change writes its own `work.plan.status` audit event owned by that plan's author.
 - `move` and `remove` cut a row's links first: the plan it revised is restored (done if implemented,
   else approved), revisions of it become unclassified, resolutions of it planless. A moved plan is
