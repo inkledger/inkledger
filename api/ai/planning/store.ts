@@ -75,18 +75,10 @@ export async function tellAnalysis(run: Pick<AiAnalysis, "id" | "trackerType" | 
   for (const id of ids) publish(id, { type: "analysis", id: run.id, issueKey: run.issueKey, status: run.status as AnalysisStatus, payMode: run.payMode as PayMode });
 }
 
-/**
- * Tells every viewer's open pages (and the requester's) that an issue's planning changed. A chat
- * turn that ended also lands in its thread (its reply, or why there is none): once, whoever tells.
- */
-export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy" | "trigger" | "chatThreadId">): Promise<void> {
+/** Tells every viewer's open pages (and the requester's) that an issue's planning changed. */
+export async function tellViewers(run: Pick<AiAnalysis, "id" | "trackerType" | "trackerBase" | "issueRemoteId" | "issueKey" | "status" | "payMode" | "requestedBy">): Promise<void> {
   if (run.status !== "running") dropProgress(run.id);
   await tellAnalysis(run);
-  if (run.trigger === "chat" && run.chatThreadId !== null) {
-    const { landTurn, tellBusy } = await import("../../chat/ai");
-    if (ACTIVE_STATUSES.includes(run.status as never)) await tellBusy(run.chatThreadId);
-    else await landTurn(run.id);
-  }
 }
 
 export type EnqueueOutcome =

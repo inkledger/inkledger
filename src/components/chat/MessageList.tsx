@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUpRight, Bot, Clock, CornerUpLeft, Download, FileText, Link2, MessageSquareQuote, MoreHorizontal, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Clock, CornerUpLeft, Download, FileText, Link2, MessageSquareQuote, MoreHorizontal, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { addDays, dayKey, formatDuration, parseDayKey } from "@contracts/time";
 import { CHAT_REACTIONS, type ChatFileView, type ChatMemberView, type ChatMessageView, type ChatReaction, type ChatRef, type ChatThreadView } from "@contracts/chat";
@@ -26,7 +26,7 @@ import { chatFileUrl, nameIn, namesList } from "./chatText";
 import { invalidateChats } from "./chatLive";
 import type { PendingMessage, ThreadMessages } from "./useThreadMessages";
 import { AiAvatar } from "./ChatAi";
-import { aiSystemText, mayAskAi, useChatAiAllowed } from "./chatAiText";
+import { aiSystemText } from "./chatAiText";
 import { WorkCard } from "./WorkCard";
 
 /** Lines of one author within this long read as one group (one name, one avatar). */
@@ -559,22 +559,13 @@ function MessageActions({ m, thread, self, mine, onReply, onEdit }: { m: ChatMes
     onSuccess: () => toast.success(t("pages.chat.messages.filesPublished")),
     onError: (e) => toastError(e),
   });
-  const utils = trpc.useUtils();
-  const ask = trpc.chat.aiAsk.useMutation({
-    onSuccess: () => {
-      toast.success(t("pages.chat.ai.asked"));
-      void invalidateChats(utils, thread.id);
-    },
-    onError: (e) => toastError(e),
-  });
-  const mayAsk = mayAskAi(useChatAiAllowed(), m, self, thread);
   const [confirm, setConfirm] = useState(false);
   if (m.deleted) return <span />;
   const link = () => {
     const url = new URL(`/notifications?tab=chat&thread=${thread.id}&msg=${m.id}`, location.origin).href;
     void navigator.clipboard?.writeText(url).then(() => toast.success(t("pages.chat.messages.linkCopied")));
   };
-  // The AI's lines are never published: its words are its host's turn, not anyone's comment.
+  // The AI's lines are never published: its words were never anyone's comment.
   const canPublish = m.ai === null && !m.jiraCommentId && !!m.body.trim() && thread.issue.connectionId !== null;
   return (
     <span className="flex items-start">
@@ -614,12 +605,6 @@ function MessageActions({ m, thread, self, mine, onReply, onEdit }: { m: ChatMes
             <DropdownMenuItem disabled={publishFiles.isPending} onSelect={() => publishFiles.mutate({ messageId: m.id })}>
               <Paperclip className="h-4 w-4" />
               {t("pages.chat.messages.publishFiles")}
-            </DropdownMenuItem>
-          )}
-          {mayAsk && (
-            <DropdownMenuItem disabled={ask.isPending || thread.ai?.busy} onSelect={() => ask.mutate({ threadId: thread.id, messageId: m.id })}>
-              <Bot className="h-4 w-4" />
-              {t("pages.chat.ai.ask")}
             </DropdownMenuItem>
           )}
           {mine && (

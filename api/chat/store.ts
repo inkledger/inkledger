@@ -4,7 +4,7 @@
 import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, exists, gt, inArray, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { aiAnalyses, chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, connections, issues, users, type ChatThread, type Connection, type User } from "@db/schema";
+import { chatFiles, chatMembers, chatMessages, chatReactions, chatThreads, connections, issues, users, type ChatThread, type Connection, type User } from "@db/schema";
 import { CHAT_MEMBERS_MAX, CHAT_PAGE, CHAT_SEARCH_MAX, CHAT_THREADS_PAGE, chatPreview, isChatReaction } from "@contracts/chat";
 import type { ChatChange } from "@contracts/liveEvents";
 import type {
@@ -256,7 +256,7 @@ export async function addMembers(userId: number, threadId: number, userIds: numb
 
 /** Out of a thread: it no longer reaches them. The last one out takes it (and its files) away. */
 export async function leave(userId: number, threadId: number, origin?: string): Promise<void> {
-  const { thread } = await memberOf(userId, threadId);
+  await memberOf(userId, threadId);
   const before = await activeMemberIds(threadId);
   const gone = await getDb().transaction(async (tx) => {
     // One leave at a time per thread: two last members leaving together see each other go, and the last one takes it away.
@@ -272,14 +272,11 @@ export async function leave(userId: number, threadId: number, origin?: string): 
     return false;
   });
   if (gone) {
-    // The last one out (decided under the lock): the AI's turns for the thread end, then the thread (and its files) goes.
-    if (thread.aiSince) await (await import("./ai")).endTurns(threadId);
+    // The last one out (decided under the lock): the thread (and its files) goes.
     await getDb().delete(chatThreads).where(eq(chatThreads.id, threadId));
   }
   // The one who left is told too (their other tabs drop it); the rest see the line.
   await tell(threadId, gone ? "gone" : "members", userId, { origin, to: before });
-  // The AI's code host left: the AI leaves with them (it works with their code and settings only).
-  if (!gone && thread.aiHostId === userId) await (await import("./ai")).hostLeft(threadId, userId);
 }
 
 // ---------------------------------------------------------------------------
@@ -517,23 +514,12 @@ function lastLines(ids: number[]) {
 async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connection | null): Promise<ChatThreadView[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.thread.id);
-  const withAi = rows.filter((r) => r.thread.aiSince !== null).map((r) => r.thread.id);
-  const [members, issuesOf, lasts, busy] = await Promise.all([
+  const [members, issuesOf, lasts] = await Promise.all([
     membersOfThreads(ids),
     issueViews(userId, rows.map((r) => r.thread), knownConn),
     lastLines(ids),
-    // A turn waiting or under way in a thread the AI is in.
-    withAi.length
-      ? getDb()
-          .select({ threadId: aiAnalyses.chatThreadId, status: aiAnalyses.status, payMode: aiAnalyses.payMode })
-          .from(aiAnalyses)
-          .where(and(inArray(aiAnalyses.chatThreadId, withAi), inArray(aiAnalyses.status, ["queued", "running"])))
-      : Promise.resolve([]),
   ]);
   const lastOf = new Map(lasts.map((l) => [l.threadId, l]));
-  const busyIn = new Set(busy.map((b) => b.threadId));
-  // Queued for a desktop (local mode): it waits for the host's app to pick it up, not for a server.
-  const waitingIn = new Set(busy.filter((b) => b.status === "queued" && b.payMode === "localClaude").map((b) => b.threadId));
   const reader = lasts.some((l) => l.authorKind === "ai") ? await readsAi(userId) : false;
   return rows.map((r) => {
     const l = lastOf.get(r.thread.id);
@@ -559,7 +545,6 @@ async function threadViews(userId: number, rows: ThreadRow[], knownConn?: Connec
       archived: r.archivedAt !== null,
       lastMessageAt: r.thread.lastMessageAt.getTime(),
       createdAt: r.thread.createdAt.getTime(),
-      ai: r.thread.aiSince ? { since: r.thread.aiSince.getTime(), hostId: r.thread.aiHostId, busy: busyIn.has(r.thread.id), waiting: waitingIn.has(r.thread.id) } : null,
     };
   });
 }

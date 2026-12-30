@@ -1,11 +1,11 @@
-// The AI in an issue chat in words (docs/work/ai-layer.md §8b): its events, why a member can't
-// host it, why a turn failed, and a list's last line when the AI wrote it (withheld or not).
+// The AI's lines in older chats, in words: its events, why a turn failed, and a list's last line
+// when the AI wrote it (withheld or not).
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMemberView, ChatThreadView } from "@contracts/chat";
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: null }) }));
 
-const { aiSystemText, aiTurnText, failedText, hostProblemText, mayAskAi, mayBringAi } = await import("./chatAiText");
+const { aiSystemText, failedText } = await import("./chatAiText");
 const { lastLine } = await import("./chatText");
 
 const member = (userId: number, name: string): ChatMemberView => ({ userId, name, avatarUrl: null, role: userId === 1 ? "owner" : "member", lastReadId: 0, left: false });
@@ -32,38 +32,8 @@ describe("the AI's events", () => {
     expect(failedText("something new")).toBe("something went wrong");
   });
 
-  it("why a member can't host it, for every reason the server gives, and an unknown one", () => {
-    for (const p of ["notMember", "noIssue", "ownKey", "off", "forbidden", "notAllowed", "noCredential", "noProvider", "noDesktop", "noScope", "optedOut", "budget"]) expect(hostProblemText(p)).not.toMatch(/^pages\./);
-    expect(hostProblemText("ownKey")).toBe("would pay with their own key: only they can choose themselves");
-    expect(hostProblemText("later")).toBe("can't host it now");
-    expect(hostProblemText(null)).toBe("can't host it now");
-  });
-});
-
-describe("who may bring it in and ask it", () => {
-  const here = { ai: { since: 1, hostId: 1, busy: false, waiting: false } };
-  const own = { kind: "text" as const, body: "Why?", ai: null, authorId: 2, deleted: false };
-  it("only with the AI in chats in one's AI settings (useAi alone isn't enough: the server says the same)", () => {
-    expect(mayBringAi(true, { ai: null })).toBe(true);
-    expect(mayBringAi(false, { ai: null })).toBe(false);
-    expect(mayBringAi(true, here)).toBe(false);
-    expect(mayAskAi(true, own, 2, here)).toBe(true);
-    expect(mayAskAi(false, own, 2, here)).toBe(false);
-  });
-  it("about one's own words only, with the AI here and a host", () => {
-    expect(mayAskAi(true, own, 3, here)).toBe(false);
-    expect(mayAskAi(true, { ...own, deleted: true }, 2, here)).toBe(false);
-    expect(mayAskAi(true, { ...own, body: "  " }, 2, here)).toBe(false);
-    expect(mayAskAi(true, { ...own, kind: "system" }, 2, here)).toBe(false);
-    expect(mayAskAi(true, { ...own, ai: { kind: "reply", version: 2, askedBy: 2 } }, 2, here)).toBe(false);
-    expect(mayAskAi(true, own, 2, { ai: null })).toBe(false);
-    expect(mayAskAi(true, own, 2, { ai: { ...here.ai, hostId: null } })).toBe(false);
-  });
-  it("what it is doing: answering, or waiting for its host's desktop (the reader's or someone's)", () => {
-    expect(aiTurnText({ members, ai: here.ai }, 2)).toBe("");
-    expect(aiTurnText({ members, ai: { ...here.ai, busy: true } }, 2)).toBe("The AI is answering…");
-    expect(aiTurnText({ members, ai: { ...here.ai, busy: true, waiting: true } }, 2)).toBe("The question waits for Ann's desktop app to pick it up…");
-    expect(aiTurnText({ members, ai: { ...here.ai, busy: true, waiting: true } }, 1)).toBe("The question waits for your desktop app to pick it up…");
+  it("a turn refused about its host says why, for every reason the server gave", () => {
+    for (const p of ["off", "forbidden", "notAllowed", "noCredential", "noProvider", "noDesktop", "noScope", "optedOut", "budget"]) expect(failedText(p)).not.toMatch(/^pages\./);
   });
 });
 

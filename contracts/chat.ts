@@ -89,9 +89,10 @@ export type ChatSystemEvent =
   | { kind: "published"; messageId: number; files?: true };
 
 /**
- * What a line the AI wrote says (docs/work/ai-layer.md §8b). Its events (joined, a new code host,
- * left, a turn that failed) are system lines, by whoever did it; its words (the plan's open
- * questions, a reply) are text lines without an author, drawn as plain text, never as Markdown.
+ * What a line the AI wrote says, in the chats that had it (before 0.3.7; stored ones are only read).
+ * Its events (joined, a new code host, left, a turn that failed) are system lines, by whoever did it;
+ * its words (the plan's open questions, a reply) are text lines without an author, drawn as plain
+ * text, never as Markdown.
  */
 export type ChatAiLine =
   | { kind: "joined"; host: number | null }
@@ -103,18 +104,6 @@ export type ChatAiLine =
 
 /** An AI line as a member reads it: withheld (no words) from members who don't use AI. */
 export type ChatAiView = ChatAiLine | { kind: "withheld" };
-
-/**
- * The AI in a thread: since when, whose code and settings it works with, whether a turn is under way
- * (`busy`), and whether that turn still waits for the host's desktop app to pick it up (`waiting`).
- */
-export type ChatAiPresence = { since: number; hostId: number | null; busy: boolean; waiting: boolean };
-
-/** A member as a code host: ready, or why not (an AI refusal, or the issue not in their catalogue). */
-export type ChatAiHost = { userId: number; name: string; ready: boolean; problem: string | null };
-
-/** AI turns one thread may ask for in a day. */
-export const CHAT_AI_TURNS_PER_DAY = 20;
 
 /** Why a teammate can't be asked into a thread (null: they can). */
 export type ChatIneligible = "noConnection" | "disabled";
@@ -167,8 +156,6 @@ export type ChatThreadView = {
   archived: boolean;
   lastMessageAt: number;
   createdAt: number;
-  /** The AI taking part (null: it doesn't) */
-  ai: ChatAiPresence | null;
 };
 
 /** A file in a message. */

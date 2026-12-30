@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CHAT_BODY_MAX, CHAT_FILES_PER_MESSAGE, CHAT_FILTERS, CHAT_KEEP_MAX, CHAT_MEMBERS_MAX, CHAT_REACTIONS, CHAT_SEARCH_MIN, CHAT_THREAD_STATES } from "@contracts/chat";
 import { chatSendRefs } from "@contracts/chatSchemas";
 import { WORK_LINE_MAX, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX } from "@contracts/work";
-import { createRouter, permProcedure, protectedProcedure } from "../middleware";
+import { createRouter, protectedProcedure } from "../middleware";
 import { issueKeyInput } from "../lib/inputs";
 import { record } from "../lib/audit";
 import { publishEphemeral } from "../lib/userEvents";
@@ -30,7 +30,6 @@ import {
   typingTargets,
   unreadCount,
 } from "../chat/store";
-import { ask as aiAsk, hostsOf, join as aiJoin, leaveAi, setHost as aiSetHost } from "../chat/ai";
 import { answerWork, forwardWork, workCards } from "../chat/workForward";
 
 const id = z.number().int().positive();
@@ -165,42 +164,6 @@ export const chatRouter = createRouter({
 
   /** What the badges count. */
   unreadCount: protectedProcedure.query(({ ctx }) => unreadCount(ctx.user.id)),
-
-  /** The thread's members as the AI's code host: who could host it now, and why the others can't (docs/work/ai-layer.md §8b). */
-  aiHosts: permProcedure("useAi")
-    .input(z.object({ threadId: id }))
-    .query(({ ctx, input }) => hostsOf(ctx.user, input.threadId)),
-
-  /** The AI into the chat, working with a member's code and AI settings (the opener's by default). */
-  aiJoin: permProcedure("useAi")
-    .input(z.object({ threadId: id, hostId: id.optional() }))
-    .mutation(async ({ ctx, input }) => {
-      const out = await aiJoin(ctx.user, input.threadId, input.hostId, ctx.clientId);
-      ctx.audit.set({ target: { type: "chat_thread", id: input.threadId }, after: { hostId: out.hostId } });
-      return out;
-    }),
-
-  /** Another member as the AI's code host. */
-  aiHost: permProcedure("useAi")
-    .input(z.object({ threadId: id, hostId: id }))
-    .mutation(async ({ ctx, input }) => {
-      await aiSetHost(ctx.user, input.threadId, input.hostId, ctx.clientId);
-      ctx.audit.set({ target: { type: "chat_thread", id: input.threadId }, after: { hostId: input.hostId } });
-    }),
-
-  /** The AI out of the chat: any member may send it away, whether or not they use AI. */
-  aiLeave: protectedProcedure.input(z.object({ threadId: id })).mutation(async ({ ctx, input }) => {
-    if (await leaveAi(ctx.user.id, input.threadId, ctx.clientId)) void record(ctx, "chat.aiLeave", { target: { type: "chat_thread", id: input.threadId } });
-  }),
-
-  /** The AI asked about one of the caller's own messages: a turn for the code host, answered in the thread. */
-  aiAsk: permProcedure("useAi")
-    .input(z.object({ threadId: id, messageId: id }))
-    .mutation(async ({ ctx, input }) => {
-      const out = await aiAsk(ctx.user, input.threadId, input.messageId);
-      ctx.audit.set({ target: { type: "chat_thread", id: input.threadId }, after: { runId: out.id } });
-      return out;
-    }),
 
   /**
    * A plan's open questions (some, or all) into a chat the caller is in, as a card (api/chat/workForward.ts):
