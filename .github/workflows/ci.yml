@@ -553,7 +553,9 @@ jobs:
     steps: *publish-steps
 
   deploy:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Only where a self-hosted runner deploys (repository variable INKLEDGER_DEPLOY=1): without one the job
+    # would wait in the queue for a day. A server installed from a package is updated by hand.
+    if: startsWith(github.ref, 'refs/tags/v') && vars.INKLEDGER_DEPLOY == '1'
     needs: [release, image]
     runs-on: [self-hosted, inkledger]
     environment: production

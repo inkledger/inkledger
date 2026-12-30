@@ -33,7 +33,7 @@ The `deploy` job requires:
 - a GitHub `production` environment and an Actions variable `INKLEDGER_ENV_FILE` containing the absolute path of `.env.inkledger` outside the runner checkout;
 - the backup directory in `INKLEDGER_BACKUP_DIR`, or its default `~/Backups/inkledger`.
 
-Only tag workflows reach this runner; pull requests run on GitHub-hosted runners. Production deployments are serialized and are not cancelled by another release. The previous image and database dump remain available for recovery.
+The deploy job runs only where the repository variable `INKLEDGER_DEPLOY` is `1`: set it once the runner is ready. Only tag workflows reach this runner; pull requests run on GitHub-hosted runners. Production deployments are serialized and are not cancelled by another release. The previous image and database dump remain available for recovery.
 
 ## HTTPS and the certificate
 
