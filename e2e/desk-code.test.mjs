@@ -3,46 +3,30 @@
 // an answer was read from, and what it says when nothing can be read.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { AXE, settled, withApp, inLook } from "./harness.mjs";
+import { AXE, settled, inLook } from "./harness.mjs";
+import { seedRepo, withRunner } from "./fixtures/codeRunner.mjs";
 
-const TOKEN = "e2e-runner-token";
 const TIP = "a".repeat(40);
 const LATER = "b".repeat(40);
 
-/** A runner with one file in every repository, its branch at `state.tip`; it keeps what it was asked. */
-async function standInRunner() {
-  const state = { tip: TIP, asked: [], left: [] };
-  const server = createServer(async (req, res) => {
-    let raw = "";
-    for await (const chunk of req) raw += chunk;
-    const send = (status, body) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(401, {});
-    if (req.url === "/health") return send(200, { ok: true, protocol: 4, running: 0, capacity: 1 });
-    if (req.url === "/code/leave") {
-      state.left.push(JSON.parse(raw).ticket);
-      return send(200, { ok: true });
-    }
-    if (req.url !== "/code/read") return send(404, {});
-    const ask = JSON.parse(raw);
-    state.asked.push(ask);
-    const commit = s => s.pinnedCommit ?? state.tip;
-    send(200, {
+/** One file in every repository, whose branch moves while the first question is being answered. */
+function oneFile() {
+  let tip = TIP;
+  return ask => {
+    const latest = tip;
+    tip = LATER;
+    return {
       status: "done",
       text: ask.tool === "git" ? "(no commit)" : ask.sources.map(s => `/inkledger/${s.folder}/src/Stock.kt:2: // DEMO-101 stock never goes below zero`).join("\n"),
       part: 1,
       parts: 1,
       ticket: null,
       stamp: "s",
-      sources: ask.sources.map(s => ({ key: s.key, branch: "main", readCommit: commit(s), committedAt: "2026-12-30T08:00:00Z", latestCommit: state.tip, rulesId: s.rulesId })),
+      sources: ask.sources.map(s => ({ key: s.key, branch: "main", readCommit: s.pinnedCommit ?? latest, committedAt: "2026-12-30T08:00:00Z", latestCommit: latest, rulesId: s.rulesId })),
       skipped: [],
       error: false,
-    });
-    // The branch moves while the question is being answered.
-    state.tip = LATER;
-  });
-  await new Promise(done => server.listen(0, "127.0.0.1", done));
-  return { state, env: { AI_RUNNER_URL: `http://127.0.0.1:${server.address().port}`, AI_RUNNER_TOKEN: TOKEN }, close: () => new Promise(done => server.close(done)) };
+    };
+  };
 }
 
 /** The desk with these issues, in the project SHOP; repositories by name, open to Mario or not, linked to SHOP or not. */
@@ -58,13 +42,8 @@ const seed = (keys, repos) => async db => {
   await db.q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, 1, 'member')", team.id);
   const [scope] = await db.q("INSERT INTO ai_project_scopes (tracker_type, tracker_base, project_key, created_at, updated_at) VALUES ('jira', 'https://jira.example.it', 'SHOP', 1, 1) RETURNING id");
   for (const { name, open = true, linked = false } of repos) {
-    const url = `ssh://git@git.example.com/acme/${name}.git`;
-    const [repo] = await db.q(
-      "INSERT INTO ai_repositories (name, url, host, port, public_key, key_fingerprint, sealed_private_key, deny_globs, readers_url, ready_commit, ready_branch, ready_at, created_at, updated_at) VALUES (?, ?, 'git.example.com', 22, 'k', 'f', 'x', '[]', ?, ?, 'main', 1, 1, 1) RETURNING id",
-      name, url, url, TIP,
-    );
-    if (open) await db.q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", repo.id, team.id);
-    if (linked) await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?)", scope.id, repo.id);
+    const id = await seedRepo(db, { name, teams: open ? [team.id] : [], commit: TIP });
+    if (linked) await db.q("INSERT INTO ai_scope_repositories (scope_id, repository_id) VALUES (?, ?)", scope.id, id);
   }
 };
 
@@ -95,18 +74,12 @@ async function openChat(page, base, key) {
   return page.locator("[data-desk-chat]");
 }
 
-/** With a runner of its own, stopped after. */
-async function withRunner(opts, body) {
-  const runner = await standInRunner();
-  try {
-    await withApp({ viewport: { width: 1280, height: 800 }, ...opts, env: { OLLAMA_SIMULATOR: "1", ...opts.env, ...runner.env } }, app => body({ ...app, runner }));
-  } finally {
-    await runner.close();
-  }
-}
+const withCode = ({ env, ...opts }, body) => withRunner({ viewport: { width: 1280, height: 800 }, runner: { idle: true, read: oneFile() }, env: { OLLAMA_SIMULATOR: "1", ...env }, ...opts }, body);
+/** What the runner was asked to read. */
+const readings = runner => runner.asked.filter(a => a.path === "/code/read").map(a => a.body);
 
 test("desk chat with code: the issues' repositories are named, read at one commit for the question, and the answer says where from", () =>
-  withRunner({ seed: seed(["DEMO-101", "DEMO-102"], [{ name: "shop", linked: true }, { name: "tools" }, { name: "payroll", open: false }]) }, async ({ page, base, runner }) => {
+  withCode({ seed: seed(["DEMO-101", "DEMO-102"], [{ name: "shop", linked: true }, { name: "tools" }, { name: "payroll", open: false }]) }, async ({ page, base, runner }) => {
     const bodies = [];
     page.on("request", req => req.url().endsWith("/api/desk/chat") && bodies.push(req.postDataJSON()));
     const panel = await openChat(page, base, "DEMO-102");
@@ -122,8 +95,8 @@ test("desk chat with code: the issues' repositories are named, read at one commi
     assert.equal((await answer.locator("[data-chat-step] summary").first().textContent()).trim(), "Searching “DEMO-101|DEMO-102” in shop");
     // One commit, though the branch moved after the first reading.
     assert.deepEqual(await answer.locator("[data-chat-read] li").allTextContents(), [`shop · main · commit ${TIP.slice(0, 12)}`]);
-    assert.deepEqual([...new Set(runner.state.asked.slice(1).flatMap(r => r.sources.map(s => s.pinnedCommit)))], [TIP]);
-    assert.ok(runner.state.asked.every(r => r.sources.every(s => s.folder === "shop")), "never the one not open");
+    assert.deepEqual([...new Set(readings(runner).slice(1).flatMap(r => r.sources.map(s => s.pinnedCommit)))], [TIP]);
+    assert.ok(readings(runner).every(r => r.sources.every(s => s.folder === "shop")), "never the one not open");
     // The page holds what each text was read from, and nothing of this computer.
     assert.ok(bodies.at(-1).messages.at(-1).marks.length === 1 && !("repos" in bodies[0]) && !("extracts" in bodies[0]));
     await answer.locator("[data-chat-step] summary").last().click();
@@ -137,7 +110,7 @@ test("desk chat with code: the issues' repositories are named, read at one commi
   }));
 
 test("desk chat with code on a phone: no repository linked, all of them counted, nothing past the edge", () =>
-  withRunner({ viewport: { width: 320, height: 640 }, seed: seed(["DEMO-101"], Array.from({ length: 9 }, (_, i) => ({ name: `a-repository-with-a-rather-long-name-${i + 1}` }))) }, async ({ page, base }) => {
+  withCode({ viewport: { width: 320, height: 640 }, seed: seed(["DEMO-101"], Array.from({ length: 9 }, (_, i) => ({ name: `a-repository-with-a-rather-long-name-${i + 1}` }))) }, async ({ page, base }) => {
     await page.goto(base + "/issues/desk");
     await page.getByRole("button", { name: "Ask AI" }).click();
     const panel = page.locator("[data-desk-chat]");
@@ -155,7 +128,7 @@ test("desk chat with code on a phone: no repository linked, all of them counted,
   }));
 
 test("desk chat with a model that can't call tools: the page searches first and sends what it found", () =>
-  withRunner({ env: { OLLAMA_SIMULATOR: "notools" }, seed: seed(["DEMO-101"], [{ name: "shop", linked: true }]) }, async ({ page, base }) => {
+  withCode({ env: { OLLAMA_SIMULATOR: "notools" }, seed: seed(["DEMO-101"], [{ name: "shop", linked: true }]) }, async ({ page, base }) => {
     const panel = await openChat(page, base, "DEMO-101");
     await panel.getByText(/This model can't use tools/).waitFor();
     await panel.getByRole("button", { name: "What should I do first?" }).click();
@@ -166,7 +139,7 @@ test("desk chat with a model that can't call tools: the page searches first and 
   }));
 
 test("desk chat where nothing may be read: it says why, names nothing, and still answers on the issues", () =>
-  withRunner({ seed: seed(["DEMO-101"], [{ name: "payroll", open: false, linked: true }]) }, async ({ page, base, runner }) => {
+  withCode({ seed: seed(["DEMO-101"], [{ name: "payroll", open: false, linked: true }]) }, async ({ page, base, runner }) => {
     const panel = await openChat(page, base, "DEMO-101");
     await panel.getByText("The chat answers on the issues only: no repository is open to you. An administrator opens them in Settings → Repositories.").waitFor();
     assert.ok(!(await panel.textContent()).includes("payroll"));
@@ -174,5 +147,5 @@ test("desk chat where nothing may be read: it says why, names nothing, and still
     await panel.getByRole("button", { name: "Compare these issues" }).click();
     await panel.locator('[data-chat-answer="done"]').waitFor({ timeout: 20_000 });
     assert.equal(await panel.locator("[data-chat-step]").count(), 0);
-    assert.deepEqual(runner.state.asked, []);
+    assert.deepEqual(readings(runner), []);
   }));

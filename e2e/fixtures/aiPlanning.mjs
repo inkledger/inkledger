@@ -7,7 +7,7 @@
 // The repositories people's agents read (docs/work/reference-code.md) in the states a copy has today, as
 // the runner of `repoRunner` reports them: start it with the server, or they all wait for one.
 import { sealedFor } from "../harness.mjs";
-import { codeRunner, COMMIT, FINGERPRINT, HOST_KEY } from "./codeRunner.mjs";
+import { codeRunner, COMMIT, COMMITTED, FINGERPRINT, HOST_KEY } from "./codeRunner.mjs";
 
 const BASE = "https://jira.example.it";
 
@@ -99,8 +99,6 @@ const REPOS = {
   confirm: `https://${HOST}/archivio/documenti.git`,
   unassigned: `https://${HOST}/acme/mobile.git`,
 };
-/** The branch's last commit in every copy the runner reports. */
-const COMMITTED = "2026-12-29T09:00:00.000Z";
 
 /** The runner these repositories were seeded for: what it finds at each address is what their rows say already. */
 export async function repoRunner() {

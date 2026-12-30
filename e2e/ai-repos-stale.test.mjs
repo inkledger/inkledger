@@ -2,14 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { answered, atRest, until, withApp } from "./harness.mjs";
+import { addOverHttps, manage, openRepos } from "./fixtures/repoSettings.mjs";
 
-const TITLE = "Repositories on the server";
-const TOKEN = "not-a-real-token-0001";
 const SHOTS = process.env.SHOTS;
-const manage = async (page, group, name, item) => {
-  await group.getByRole("button", { name: `Manage the repository ${name}` }).click();
-  await page.getByRole("menuitem", { name: item }).click();
-};
 
 for (const [view, colorScheme] of [[{ width: 1280, height: 900 }, "dark"], [{ width: 320, height: 640 }, "light"]])
   test(`a window older than the repository it edits, at ${view.width}, ${colorScheme}`, () =>
@@ -20,18 +15,8 @@ for (const [view, colorScheme] of [[{ width: 1280, height: 900 }, "dark"], [{ wi
         await (SHOTS ? page.screenshot({ path: `${SHOTS}/${name}-${view.width}.png` }) : undefined);
       };
       await page.emulateMedia({ colorScheme });
-      await page.goto(base + "/settings/repositories");
-      const group = page.getByRole("region", { name: TITLE });
-      await group.getByText("No repository yet").waitFor();
-      await atRest(page);
-      await group.getByRole("button", { name: "Add a repository" }).click();
-      const add = page.getByRole("dialog", { name: "Add a repository" });
-      await add.getByRole("radio", { name: "HTTPS token" }).click();
-      await add.getByLabel("Address").fill("https://10.0.0.7/team/shop.git");
-      await add.getByLabel("Name", { exact: true }).fill("Shop");
-      await add.getByLabel("Token", { exact: true }).fill(TOKEN);
-      await add.getByRole("button", { name: "Add", exact: true }).click();
-      await add.waitFor({ state: "detached" });
+      const group = await openRepos(page, base);
+      await addOverHttps(page, group, "Shop");
       await atRest(page);
       const row = async () => (await db.q("SELECT name, url, branch, sealed_secret FROM ai_repositories"))[0];
 

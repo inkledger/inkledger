@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { answered, atRest, withApp } from "./harness.mjs";
-import { codeRunner, COMMIT } from "./fixtures/codeRunner.mjs";
+import { COMMIT, seedRepo, withRunner } from "./fixtures/codeRunner.mjs";
 
 /** The newest migration this build ships, as the page names it. */
 const newest = JSON.parse(readFileSync(new URL("../drizzle/meta/_journal.json", import.meta.url), "utf8")).entries.at(-1).tag.replace(/^\d{4}_/, "").replace(/_/g, " ");
@@ -48,33 +48,19 @@ test("an admin: one process running the jobs, no canary, and the page in the men
     await page.getByRole("heading", { level: 1, name: "Cluster" }).waitFor();
   }));
 
-test("with a repositories runner: its state, the room it takes and the commit each copy is at; silent, it is said", async () => {
-  const runner = await codeRunner();
-  const url = "https://git.example.test/team/shop.git";
-  const seed = db =>
-    db.q(
-      "WITH r AS (INSERT INTO ai_repositories (name, url, host, port, access_kind, public_key, key_fingerprint, sealed_private_key, deny_globs, readers_url, ready_commit, ready_branch, ready_at, checked_at, created_at, updated_at) VALUES ('Shop', ?, 'git.example.test', 443, 'token', '', '', 'stand-in', '[]', ?, ?, 'main', 1, 1, 1, 1) RETURNING id) INSERT INTO code_repository_access (repository_id, role_id) SELECT r.id, (SELECT min(id) FROM roles) FROM r",
-      url, url, COMMIT,
-    );
-  let up = true;
-  try {
-    await withApp({ env: runner.env, seed }, async ({ page, base }) => {
-      await page.goto(base + "/cluster");
-      await page.getByRole("heading", { name: "Repositories runner" }).waitFor();
-      await page.getByText("Answering", { exact: true }).waitFor();
-      await page.getByText("2.0 GB of 20.0 GB").waitFor();
-      await page.getByRole("list", { name: "Copies" }).getByText(new RegExp(`main at ${COMMIT.slice(0, 10)}`)).waitFor();
-      // It stops answering: said, and the rest of the page stays.
-      await runner.close();
-      up = false;
-      await page.reload();
-      await page.getByText(/the copies can't be read or brought up to date now/).waitFor();
-      await page.getByRole("list", { name: "Processes" }).waitFor();
-    });
-  } finally {
-    if (up) await runner.close();
-  }
-});
+test("with a repositories runner: its state, the room it takes and the commit each copy is at; silent, it is said", () =>
+  withRunner({ seed: db => seedRepo(db, { name: "Shop", url: "https://git.example.test/team/shop.git", roles: ["owner"], commit: COMMIT }) }, async ({ page, base, runner }) => {
+    await page.goto(base + "/cluster");
+    await page.getByRole("heading", { name: "Repositories runner" }).waitFor();
+    await page.getByText("Answering", { exact: true }).waitFor();
+    await page.getByText("2.0 GB of 20.0 GB").waitFor();
+    await page.getByRole("list", { name: "Copies" }).getByText(new RegExp(`main at ${COMMIT.slice(0, 10)}`)).waitFor();
+    // It stops answering: said, and the rest of the page stays.
+    await runner.close();
+    await page.reload();
+    await page.getByText(/the copies can't be read or brought up to date now/).waitFor();
+    await page.getByRole("list", { name: "Processes" }).waitFor();
+  }));
 
 test("without manageServer: the page says so, its data is refused, Settings has no Cluster", () =>
   withApp({ seed: (db) => db.q("UPDATE users SET role = 'member', role_id = NULL, permissions = '[]' WHERE id = 1") }, async ({ page, base }) => {
