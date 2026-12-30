@@ -1255,8 +1255,6 @@ export const pagesRest = {
       holder: "The background jobs run on {who}, renewed {time} ago.",
       noHolder: "No worker runs the background jobs: sync and backups wait.",
       holderLost: "The worker {who} stopped renewing {time} ago: another one takes the jobs over within 90 seconds.",
-      planning: "Issue planning",
-      planningValue: "{running} running · {queued} waiting",
       backup: "Backups",
       backupOff: "Off",
       backupNever: "None yet",
