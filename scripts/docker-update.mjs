@@ -265,7 +265,7 @@ if (withRunner) {
       spawnSync("docker", ["logs", "--tail", "40", RUNNER], { stdio: "inherit" });
     } else console.error("↩ Rehearsing the AI runner's rollback (the new image was healthy)");
     if (!previousRunner) {
-      console.error(`✗ No previous AI runner image to go back to: it is left as it is (the app is updated; issue planning paid with a key waits).`);
+      console.error(`✗ No previous AI runner image to go back to: it is left as it is (the app is updated; reading code waits).`);
       process.exit(1);
     }
     run("docker", ["tag", `${RUNNER_IMAGE}:prev`, `${RUNNER_IMAGE}:latest`]);

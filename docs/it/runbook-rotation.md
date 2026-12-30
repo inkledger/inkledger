@@ -37,6 +37,7 @@ A change to the environment file needs the container to be recreated (`docker co
    `docker exec <db-container> pg_dump -U <db-user> -Fc <db-name> > before-rotation.dump`
 2. Store the current values of `SESSION_SECRET`, `CREDENTIALS_KEY` and `CREDENTIALS_KEY_OLD` with that backup. A backup holds sealed values: restoring it later needs the keys that were in use when it was taken.
 3. Run `keys-status` and keep the output as the baseline. Note any "unreadable" values: they are not caused by the rotation.
+4. While the server is back on 0.3.6 after running 0.3.7, don't rotate `CREDENTIALS_KEY`: 0.3.6 doesn't know the HTTPS repositories' tokens (`ai_repositories.sealed_secret`), so its `reseal` leaves them on the old key. A token sealed with a key that was dropped must be typed again.
 
 ## Procedure A: first CREDENTIALS_KEY (the server has none yet)
 

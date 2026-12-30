@@ -65,7 +65,7 @@ services:
       timeout: 3s
       retries: 20
 
-  # The one process running background jobs (sync, purges, backups, issue planning). It starts
+  # The one process running background jobs (sync, purges, backups). It starts
   # first: it migrates the database and makes instance.key before any replica reads them.
   inkledger-worker:
     <<: *app
