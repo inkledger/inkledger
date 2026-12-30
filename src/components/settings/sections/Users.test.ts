@@ -31,4 +31,18 @@ describe("the accounts list", () => {
     expect(html).toContain("Luca Bianchi");
     expect(html).toContain("out of date");
   });
+
+  // It read "Member", which is a role: a repository opened to it is not open to them.
+  it("an account with no role reads No role, with what it was given beside it", () => {
+    const account = { id: 2, username: "lbianchi", displayName: "Luca Bianchi", role: "member", roleId: null, permissions: [], granted: [], modules: [], teams: [], connections: 0, pending: false, disabled: false, breakGlass: false, authSource: "local" };
+    queries["roles.list"] = { data: [{ id: 5, key: "member", name: "Member", system: true, scope: "server", permissions: [] }] };
+    queries["users.list"] = { data: [account] };
+    expect(draw()).toContain("No role");
+    expect(draw()).not.toMatch(/>[^<]*Member/);
+    queries["users.list"] = { data: [{ ...account, granted: ["useAi"] }] };
+    expect(draw()).toMatch(/No role, [^<]+/);
+    queries["users.list"] = { data: [{ ...account, roleId: 5 }] };
+    expect(draw()).toMatch(/>[^<]*Member/);
+    expect(draw()).not.toContain("No role");
+  });
 });

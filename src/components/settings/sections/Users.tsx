@@ -214,7 +214,8 @@ function accessLine(u: Account, roles: RoleView[]): string {
   const role = roles.find(r => r.id === u.roleId);
   if (u.role === "admin") return t("settings.users.admin");
   const own = u.granted.map(p => t(`settings.users.permission.${p}`));
-  return [role ? roleLabel(role) : null, ...own].filter(Boolean).join(", ") || t("settings.users.member");
+  // Never "Member" for want of a role: that is one, and what is opened to it isn't open to them.
+  return [u.roleId === null ? t("settings.users.noRole") : role ? roleLabel(role) : null, ...own].filter(Boolean).join(", ");
 }
 
 const absolute = (path: string) => new URL(path, window.location.origin).toString();
