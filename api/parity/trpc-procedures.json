@@ -88,10 +88,6 @@
     "type": "mutation"
   },
   {
-    "path": "ai.me.setPrefs",
-    "type": "mutation"
-  },
-  {
     "path": "ai.orgKeys.delete",
     "type": "mutation"
   },

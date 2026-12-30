@@ -29,9 +29,9 @@ async function account(o: { role?: "admin" | "member"; permissions?: string[]; r
   return { id, c: appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null, deviceId: `dev-${id}` }) };
 }
 
-const off = { allowed: false, modes: [] as ("org" | "personal" | "localClaude" | "localModel")[] };
-const features = (over: Record<string, { allowed: boolean; modes: ("org" | "personal" | "localClaude" | "localModel")[] }> = {}) => ({
-  tidy: off, summary: off, idea: off, planner: off, deskChat: off, planning: off, chatAgent: off, ...over,
+const off = { allowed: false, modes: [] as ("personal" | "localModel")[] };
+const features = (over: Record<string, { allowed: boolean; modes: ("personal" | "localModel")[] }> = {}) => ({
+  tidy: off, summary: off, idea: off, planner: off, deskChat: off, ...over,
 });
 
 beforeAll(async () => {
@@ -39,25 +39,19 @@ beforeAll(async () => {
 });
 
 describe("ai.policies", () => {
-  it("upsert within the table: the organisation's key refused for a note, an idea, the planner, the Desk's chat; allowed for planning and the chat agent", async () => {
+  it("upsert: a way the policy grants, set whole; the ways and features of an older version are refused", async () => {
     const owner = await account({ role: "admin" });
     const tom = await account({ permissions: ["useAi"] });
-    for (const f of ["tidy", "summary", "idea", "planner", "deskChat"]) {
-      await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["org"], features: features({ [f]: { allowed: true, modes: ["org"] } }), planningTrigger: "manual" }), f).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    }
+    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["org"] as never, features: features() })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: [], features: { ...features(), planning: off } as never })).rejects.toMatchObject({ code: "BAD_REQUEST" });
     // A mode the policy itself doesn't grant, or a feature allowed with no way to pay.
-    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: [], features: features({ tidy: { allowed: true, modes: ["localModel"] } }), planningTrigger: "manual" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: features({ tidy: { allowed: true, modes: [] } }), planningTrigger: "manual" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: { ...features(), tidy: { allowed: true, modes: ["simulator"] } } as never, planningTrigger: "manual" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
-    const saved = await owner.c.ai.policies.upsert({
-      target: { userId: tom.id },
-      modes: ["org", "localModel"],
-      features: features({ tidy: { allowed: true, modes: ["localModel"] }, planning: { allowed: true, modes: ["org"] }, chatAgent: { allowed: true, modes: ["org"] } }),
-      planningTrigger: "auto",
-    });
-    expect(saved).toMatchObject({ userId: tom.id, roleId: null, modes: ["org", "localModel"], planningTrigger: "auto", features: { tidy: { allowed: true, modes: ["localModel"] }, planning: { allowed: true, modes: ["org"] } } });
+    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: [], features: features({ tidy: { allowed: true, modes: ["localModel"] } }) })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: features({ tidy: { allowed: true, modes: [] } }) })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: { ...features(), tidy: { allowed: true, modes: ["simulator"] } } as never })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const saved = await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal", "localModel"], features: features({ tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: true, modes: ["personal"] } }) });
+    expect(saved).toMatchObject({ userId: tom.id, roleId: null, modes: ["personal", "localModel"], features: { tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: true, modes: ["personal"] } } });
     // Upsert again: one row, changed.
-    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: features({ idea: { allowed: true, modes: ["localModel"] } }), planningTrigger: "manual" });
+    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: features({ idea: { allowed: true, modes: ["localModel"] } }) });
     const mine = (await owner.c.ai.policies.list()).filter((p) => p.userId === tom.id);
     expect(mine).toHaveLength(1);
     expect(mine[0].features.tidy.allowed).toBe(false);
@@ -67,7 +61,26 @@ describe("ai.policies", () => {
     await owner.c.ai.policies.delete({ id: mine[0].id });
     expect((await tom.c.ai.status()).features.idea).toEqual({ refusal: "notAllowed" });
     await expect(owner.c.ai.policies.delete({ id: mine[0].id })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(owner.c.ai.policies.upsert({ target: { roleId: 999_999 }, modes: [], features: features(), planningTrigger: "manual" })).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(owner.c.ai.policies.upsert({ target: { roleId: 999_999 }, modes: [], features: features() })).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("saving keeps what this version doesn't know, on the row itself: a server rolled back reads it again", async () => {
+    const owner = await account({ role: "admin" });
+    const tom = await account({ permissions: ["useAi"] });
+    const before = { tidy: { allowed: true, modes: ["localModel"] }, planning: { allowed: true, modes: ["org"] }, chatAgent: { allowed: true, modes: ["localClaude"] }, invented: { kept: true } };
+    await q(
+      `INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, budgets, updated_at) VALUES (?, '["org","localClaude","localModel"]', ?, 'auto', '{"runsPerDay":3}', 1)`,
+      tom.id,
+      JSON.stringify(before),
+    );
+    const stored = async () => (await q<{ modes: string; features: string; planning_trigger: string; budgets: string | null }>("SELECT modes, features, planning_trigger, budgets FROM ai_user_policies WHERE user_id = ?", tom.id))[0];
+    env.ollamaSimulator = "1";
+    expect((await tom.c.ai.status()).features.tidy).toMatchObject({ payMode: "simulator" });
+    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["localModel"], features: features({ idea: { allowed: true, modes: ["localModel"] } }) });
+    const after = await stored();
+    expect(JSON.parse(after.modes)).toEqual(["localModel", "org", "localClaude"]);
+    expect(JSON.parse(after.features)).toMatchObject({ tidy: off, idea: { allowed: true, modes: ["localModel"] }, planning: before.planning, chatAgent: before.chatAgent, invented: before.invented });
+    expect(after).toMatchObject({ planning_trigger: "auto", budgets: '{"runsPerDay":3}' });
   });
 
   it("the seeded role rows are listed; only an owner changes the owners' (their role, or an owner's account)", async () => {
@@ -76,7 +89,7 @@ describe("ai.policies", () => {
     expect(list.filter((p) => p.roleKey !== null).map((p) => p.roleKey)).toEqual(["owner", "it-admin"]);
     const ownerRole = list.find((p) => p.roleKey === "owner");
     const root = await account({ role: "admin" });
-    const body = { modes: ["localModel" as const], features: features({ tidy: { allowed: true, modes: ["localModel"] } }), planningTrigger: "manual" as const };
+    const body = { modes: ["localModel" as const], features: features({ tidy: { allowed: true, modes: ["localModel"] } }) };
     await expect(it_.c.ai.policies.upsert({ target: { roleId: ownerRole!.roleId! }, ...body })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(it_.c.ai.policies.upsert({ target: { userId: root.id }, ...body })).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(it_.c.ai.policies.delete({ id: ownerRole!.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -130,9 +143,7 @@ describe("ai.admin", () => {
 describe("ai.me", () => {
   it("the caller's own settings and policy; without useAi refused", async () => {
     const owner = await account({ role: "admin" });
-    expect(await owner.c.ai.me.get()).toMatchObject({ autoPlanOptOut: false, localSeenAt: null, localVersion: null, policySource: "owner" });
-    await owner.c.ai.me.setPrefs({ autoPlanOptOut: true });
-    expect(await owner.c.ai.me.get()).toMatchObject({ autoPlanOptOut: true });
+    expect(await owner.c.ai.me.get()).toMatchObject({ policySource: "owner" });
     const plain = await account();
     await expect(plain.c.ai.me.get()).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect((await plain.c.ai.status()).features.deskChat).toEqual({ refusal: "forbidden" });

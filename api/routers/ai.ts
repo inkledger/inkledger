@@ -9,7 +9,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiRepository } from "@db/schema";
 import type { AiRepoProblem, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
-import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
+import { AI_FEATURES, POLICY_PAY_MODES, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb, type Tx } from "../queries/connection";
@@ -17,7 +17,7 @@ import { roleAccess } from "../queries/accounts";
 import { recordIn } from "../lib/audit";
 import { setServerSetting } from "../lib/serverSettings";
 import { aiStatusFor, refusalError } from "../ai/registry";
-import { policyOf, readPolicy } from "../ai/policy";
+import { policyOf, readPolicy, storePolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
 import { testClaudeKey } from "../ai/providers/claude";
 import { apiKeySchema, deleteOrgKey, last4, removePersonalKey, setPersonalKey, storedOrgKeys } from "../ai/keys";
@@ -46,19 +46,17 @@ const policyInput = z.strictObject({
   target: z.union([z.strictObject({ roleId: z.number().int().positive() }), z.strictObject({ userId: z.number().int().positive() })]),
   modes: z.array(mode).max(POLICY_PAY_MODES.length),
   features: z.strictObject(featuresShape),
-  planningTrigger: z.enum(["auto", "manual"]),
-  budgets: z.record(z.string().trim().min(1).max(40), z.number().int().nonnegative().max(1_000_000_000_000)).nullable().default(null),
 });
 
 const policyInvalid = () => new TRPCError({ code: "BAD_REQUEST", message: tr("server.ai.policyInvalid") });
 const notFound = () => new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.policyGone") });
 const ownersOnly = () => new TRPCError({ code: "FORBIDDEN", message: tr("server.auth.notAllowed") });
 
-/** Each feature's modes within the combination table and the policy's own: never the organisation's key for a note, an idea, the planner or the Desk's chat. */
+/** Each feature's modes within the policy's own, and a feature allowed has one. */
 function assertCombinations(input: z.infer<typeof policyInput>) {
   for (const f of AI_FEATURES) {
     const p = input.features[f];
-    if (p.modes.some((m) => !combinationAllowed(f, m) || !input.modes.includes(m))) throw policyInvalid();
+    if (p.modes.some((m) => !input.modes.includes(m))) throw policyInvalid();
     if (p.allowed && p.modes.length === 0) throw policyInvalid();
   }
 }
@@ -318,29 +316,26 @@ export const aiRouter = createRouter({
   policies: createRouter({
     list: permProcedure("manageUsers").query(() => policyRows()),
 
-    /** A role's or a person's policy, set whole. Only an owner changes the owners'. */
+    /** A role's or a person's policy, set whole (what this version doesn't know stays: storePolicy). Only an owner changes the owners'. */
     upsert: permProcedure("manageUsers")
       .input(policyInput)
       .mutation(async ({ ctx, input }) => {
         assertCombinations(input);
         const target = "roleId" in input.target ? { roleId: input.target.roleId, userId: null } : { roleId: null, userId: input.target.userId };
         if ((await ownersTarget(target)) && !ctx.user.access.owner) throw ownersOnly();
-        const values = {
-          modes: JSON.stringify(POLICY_PAY_MODES.filter((m) => input.modes.includes(m))),
-          features: JSON.stringify(input.features),
-          planningTrigger: input.planningTrigger,
-          budgets: input.budgets ? JSON.stringify(input.budgets) : null,
-          updatedBy: ctx.user.id,
-          updatedAt: new Date(),
-        };
-        const [row] = await getDb()
-          .insert(aiUserPolicies)
-          .values({ ...target, ...values })
-          .onConflictDoUpdate({ target: target.roleId !== null ? aiUserPolicies.roleId : aiUserPolicies.userId, set: values })
-          .returning();
+        const column = target.roleId !== null ? aiUserPolicies.roleId : aiUserPolicies.userId;
+        const [row] = await getDb().transaction(async (tx) => {
+          const [before] = await tx.select().from(aiUserPolicies).where(eq(column, target.roleId ?? target.userId)).for("update");
+          const values = { ...storePolicy(before, input), updatedBy: ctx.user.id, updatedAt: new Date() };
+          return tx
+            .insert(aiUserPolicies)
+            .values({ ...target, ...values })
+            .onConflictDoUpdate({ target: column, set: values })
+            .returning();
+        });
         ctx.audit.set({
           target: { type: "aiPolicy", id: row.id, ownerUserId: target.userId ?? undefined },
-          after: { roleId: target.roleId, userId: target.userId, modes: input.modes, features: auditedFeatures(input.features), planningTrigger: input.planningTrigger, budgets: input.budgets },
+          after: { roleId: target.roleId, userId: target.userId, modes: input.modes, features: auditedFeatures(input.features) },
         });
         return (await policyRows()).find((r) => r.id === row.id) ?? null;
       }),
@@ -714,9 +709,6 @@ export const aiRouter = createRouter({
         monthUsageOf(ctx.user.id),
       ]);
       return {
-        autoPlanOptOut: s?.autoPlanOptOut ?? false,
-        localSeenAt: s?.localSeenAt?.getTime() ?? null,
-        localVersion: s?.localVersion ?? null,
         policy,
         policySource: source,
         personalKey: s?.sealedKey && s.keyLast4 ? { last4: s.keyLast4, verifiedAt: s.keyVerifiedAt?.getTime() ?? null } : null,
@@ -749,19 +741,6 @@ export const aiRouter = createRouter({
       ctx.audit.set({ target: { type: "aiSettings", id: ctx.user.id, ownerUserId: ctx.user.id }, before: { last4: was }, after: { removed: was !== null } });
       return { removed: was !== null };
     }),
-
-    /** The caller declines automatic planning on assignment (meaningful when their policy says "auto"). */
-    setPrefs: permProcedure("useAi")
-      .input(z.strictObject({ autoPlanOptOut: z.boolean() }))
-      .mutation(async ({ ctx, input }) => {
-        const now = new Date();
-        await getDb()
-          .insert(aiUserSettings)
-          .values({ userId: ctx.user.id, autoPlanOptOut: input.autoPlanOptOut, updatedAt: now })
-          .onConflictDoUpdate({ target: aiUserSettings.userId, set: { autoPlanOptOut: input.autoPlanOptOut, updatedAt: now } });
-        ctx.audit.set({ target: { type: "aiSettings", id: ctx.user.id, ownerUserId: ctx.user.id }, after: { autoPlanOptOut: input.autoPlanOptOut } });
-        return { autoPlanOptOut: input.autoPlanOptOut };
-      }),
 
   }),
 });

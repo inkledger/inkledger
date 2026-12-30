@@ -108,9 +108,8 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   "cluster.setCanary": { input: () => ({ enabled: true }) },
   "ai.admin.setProviders": { input: () => ({ ollama: { enabled: true, url: "http://192.168.1.40:11434/SECRET-path", model: "m" } }) },
   "ai.admin.testOllama": { input: () => ({ url: "https://203.0.113.10/SECRET-path" }) },
-  "ai.policies.upsert": { input: ({ member }) => ({ target: { userId: member }, modes: ["localModel"], features: { tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: false, modes: [] }, idea: { allowed: false, modes: [] }, planner: { allowed: false, modes: [] }, deskChat: { allowed: false, modes: [] }, planning: { allowed: false, modes: [] }, chatAgent: { allowed: false, modes: [] } }, planningTrigger: "manual" }) },
+  "ai.policies.upsert": { input: ({ member }) => ({ target: { userId: member }, modes: ["localModel"], features: { tidy: { allowed: true, modes: ["localModel"] }, summary: { allowed: false, modes: [] }, idea: { allowed: false, modes: [] }, planner: { allowed: false, modes: [] }, deskChat: { allowed: false, modes: [] } } }) },
   "ai.policies.delete": { input: () => ({ id: 999_999 }) },
-  "ai.me.setPrefs": { input: () => ({ autoPlanOptOut: true }) },
   // Claude keys: only their last four characters, never the key
   "ai.me.setKey": { input: () => ({ key: "sk-ant-api03-SECRET-0000000000wxyz" }) },
   "ai.me.removeKey": { input: () => undefined },

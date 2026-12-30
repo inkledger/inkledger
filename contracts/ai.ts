@@ -4,7 +4,7 @@
 // types only (no zod on the client).
 
 /** Everything in inkledger that calls a model. */
-export const AI_FEATURES = ["tidy", "summary", "idea", "planner", "deskChat", "planning", "chatAgent"] as const;
+export const AI_FEATURES = ["tidy", "summary", "idea", "planner", "deskChat"] as const;
 export type AiFeature = (typeof AI_FEATURES)[number];
 
 /** One value per feature, each made by `make`: every feature named, so a new one doesn't compile until it is here. */
@@ -14,20 +14,18 @@ export const perFeature = <T>(make: (feature: AiFeature) => T): Record<AiFeature
   idea: make("idea"),
   planner: make("planner"),
   deskChat: make("deskChat"),
-  planning: make("planning"),
-  chatAgent: make("chatAgent"),
 });
 
 /**
- * How a run is executed and paid: the organisation's key (issue planning and the chat
- * agent), the user's own API key, the user's own Claude Code on their desktop, a local
- * model, or the simulator (tests).
+ * How a run is executed and paid: the user's own API key, a local model, or the simulator
+ * (tests); the organisation's key and the user's own Claude Code paid for analyses before
+ * 0.3.7, and stored records still name them.
  */
 export const PAY_MODES = ["org", "personal", "localClaude", "localModel", "simulator"] as const;
 export type PayMode = (typeof PAY_MODES)[number];
 
 /** The pay modes a policy may grant (the simulator is the tests', never granted). */
-export const POLICY_PAY_MODES = ["org", "personal", "localClaude", "localModel"] as const;
+export const POLICY_PAY_MODES = ["personal", "localModel"] as const;
 export type PolicyPayMode = (typeof POLICY_PAY_MODES)[number];
 
 /** Why a feature can't run now: one list for every surface. */
@@ -37,39 +35,13 @@ export type AiRefusal = (typeof AI_REFUSALS)[number];
 /** Who serves a run: a local model, the simulator, Claude through the API (a personal or the organisation's key), or the person's own Claude Code (local mode). */
 export type ProviderId = "ollama" | "simulator" | "claude" | "claudeCode";
 
-/**
- * The allowed combinations (§0), enforced when a policy is saved and again when a run is
- * resolved: the organisation's key serves issue planning and the chat agent only (D1),
- * never a note, an idea, the planner or the Desk's chat.
- */
-export const PAY_MODES_FOR: Readonly<Record<AiFeature, readonly PolicyPayMode[]>> = {
-  tidy: ["personal", "localModel"],
-  summary: ["personal", "localModel"],
-  idea: ["personal", "localModel"],
-  planner: ["personal", "localModel"],
-  deskChat: ["personal", "localModel"],
-  planning: ["org", "personal", "localClaude"],
-  chatAgent: ["org", "personal", "localClaude"],
-};
-
-/** Whether `mode` may ever serve `feature` (the combination table). */
-export const combinationAllowed = (feature: AiFeature, mode: PayMode): boolean => (PAY_MODES_FOR[feature] as readonly string[]).includes(mode);
-
 /** One feature in a policy: allowed or not, and how it may be paid. */
 export type AiFeaturePolicy = { allowed: boolean; modes: PolicyPayMode[] };
-
-/** When issue planning starts: on assignment, or by hand. */
-export type PlanningTrigger = "auto" | "manual";
-
-/** Caps a policy sets over the server's (batch 5 reads them); a name per cap, a number each. */
-export type AiBudgets = Record<string, number>;
 
 /** What a person may use and how: from their own row, their roles' rows, or the owner's default. */
 export type AiPolicy = {
   modes: PolicyPayMode[];
   features: Record<AiFeature, AiFeaturePolicy>;
-  planningTrigger: PlanningTrigger;
-  budgets: AiBudgets | null;
 };
 
 /** Where an effective policy comes from. */
@@ -134,9 +106,6 @@ export type AiAdminView = {
 
 /** ai.me.get: the caller's own AI settings and the policy in effect. */
 export type AiMe = {
-  autoPlanOptOut: boolean;
-  localSeenAt: number | null;
-  localVersion: string | null;
   policy: AiPolicy | null;
   policySource: AiPolicySource;
   /** The caller's own Claude API key: its last four characters and when it last answered a test. */

@@ -65,13 +65,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
-  "ai.me.setPrefs": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
   "ai.orgKeys.delete": {
     "auditor": "deny",
     "it-admin": "allow",

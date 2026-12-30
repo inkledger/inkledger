@@ -25,9 +25,9 @@ async function account(o: { role?: "admin" | "member"; permissions?: string[] } 
   return { id, c: appRouter.createCaller({ req: new Request("http://localhost/"), resHeaders: new Headers(), user, sessionId: null, deviceId: `dev-${id}` }) };
 }
 
-const off = { allowed: false, modes: [] as ("org" | "personal" | "localClaude" | "localModel")[] };
-const features = (over: Record<string, { allowed: boolean; modes: ("org" | "personal" | "localClaude" | "localModel")[] }> = {}) => ({
-  tidy: off, summary: off, idea: off, planner: off, deskChat: off, planning: off, chatAgent: off, ...over,
+const off = { allowed: false, modes: [] as ("personal" | "localModel")[] };
+const features = (over: Record<string, { allowed: boolean; modes: ("personal" | "localModel")[] }> = {}) => ({
+  tidy: off, summary: off, idea: off, planner: off, deskChat: off, ...over,
 });
 
 let owner: { id: number; c: Caller };
@@ -56,7 +56,7 @@ describe("a person's own key", () => {
     // No policy allowing "personal": refused before any call.
     await expect(tom.c.ai.me.setKey({ key: KEY })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(sim.requests).toHaveLength(0);
-    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal"], features: features({ tidy: { allowed: true, modes: ["personal"] } }), planningTrigger: "manual" });
+    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal"], features: features({ tidy: { allowed: true, modes: ["personal"] } }) });
     expect(await tom.c.ai.me.setKey({ key: "sk-ant-api03-wrong-key-000000000000nope" })).toEqual({ ok: false, kind: "auth" });
     expect((await tom.c.ai.me.get()).personalKey).toBeNull();
     expect(await tom.c.ai.me.setKey({ key: KEY })).toEqual({ ok: true });
@@ -128,7 +128,7 @@ describe("keys with the server's AI switch off", () => {
   it("nothing is tried against Anthropic: a key set is refused as off, and the refusal carries its mark", async () => {
     vi.stubGlobal("fetch", sim.fetch);
     const tom = await account({ permissions: ["useAi"] });
-    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal"], features: features({ tidy: { allowed: true, modes: ["personal"] } }), planningTrigger: "manual" });
+    await owner.c.ai.policies.upsert({ target: { userId: tom.id }, modes: ["personal"], features: features({ tidy: { allowed: true, modes: ["personal"] } }) });
     await claudeOn(true);
     sim.reset();
     await owner.c.ai.admin.setSwitch({ enabled: false });

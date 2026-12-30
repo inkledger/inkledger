@@ -103,29 +103,16 @@ describe("the layout planner", () => {
 describe("Settings › AI", () => {
   it("My AI: one plain line per feature, with the next step where it doesn't run", () => {
     permissions = ["useAi"];
-    queries["ai.status"] = { data: status({ deskChat: { refusal: "notAllowed" }, planning: { refusal: "notAllowed" }, chatAgent: { refusal: "notAllowed" } }) };
-    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none", personalKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } } };
+    queries["ai.status"] = { data: status({ deskChat: { refusal: "notAllowed" } }) };
+    queries["ai.me.get"] = { data: { policy: null, policySource: "none", personalKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } } };
     const html = renderToString(createElement(AiSection));
     expect(html).toContain("Note tidy — local model");
     expect(html).toContain("Desk chat — not enabled: ask an administrator");
-    expect(html).toContain("Issue planning — not enabled: ask an administrator");
-    expect(html).toContain("AI in the issue chat — not enabled: ask an administrator");
+    expect(html).not.toMatch(/Issue planning|AI in the issue chat/);
     expect(html).not.toContain("not available yet");
     // Not an administrator: neither the server's switch nor the policies.
     expect(html).not.toContain("AI on this server");
     expect(html).not.toContain("Policies");
-    expect(html).not.toContain("Issue planning scopes");
-  });
-
-  it("issue planning in words: run by the simulator, or waiting for the desktop app", () => {
-    permissions = ["useAi"];
-    queries["ai.me.get"] = { data: { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy: null, policySource: "none", personalKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } } };
-    queries["ai.status"] = { data: status({ planning: { payMode: "simulator", provider: "simulator", leavesNetwork: false } }) };
-    expect(renderToString(createElement(AiSection))).toContain("Issue planning — simulator (tests)");
-    queries["ai.status"] = { data: status({ planning: { payMode: "localClaude", provider: "claudeCode", leavesNetwork: true } }) };
-    expect(renderToString(createElement(AiSection))).toContain("Issue planning — with your own Claude Code on this computer (desktop app); the issue and its code are read by Claude (Anthropic)");
-    queries["ai.status"] = { data: status({ planning: { refusal: "noDesktop" } }) };
-    expect(renderToString(createElement(AiSection))).toContain("Issue planning — needs the desktop app with Claude Code: not seen yet");
   });
 
   it("an administrator without useAi: the switch and the local model, no My AI", () => {
@@ -147,8 +134,8 @@ describe("Settings › AI", () => {
   it("My AI with a policy that lets the person pay: their key (only its last four characters), what they used", () => {
     permissions = ["useAi"];
     allowed = ["tidy"];
-    const policy = { modes: ["personal"], features: perFeature(f => (f === "tidy" ? { allowed: true, modes: ["personal"] } : { allowed: false, modes: [] })), planningTrigger: "manual", budgets: null };
-    const me = { autoPlanOptOut: false, localSeenAt: null, localVersion: null, policy, policySource: "user", personalKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } };
+    const policy = { modes: ["personal"], features: perFeature(f => (f === "tidy" ? { allowed: true, modes: ["personal"] } : { allowed: false, modes: [] })) };
+    const me = { policy, policySource: "user", personalKey: null, usage: { month: "2026-12", runs: 0, byPayer: [] } };
     queries["ai.status"] = { data: status({ tidy: { refusal: "noCredential" } }) };
     queries["ai.me.get"] = { data: me };
     let html = renderToString(createElement(AiSection));

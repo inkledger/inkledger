@@ -1111,7 +1111,6 @@ const PERMISSION_OF: Record<string, Permission> = {
   "ai.policies.upsert": "manageUsers",
   "ai.policies.delete": "manageUsers",
   "ai.me.get": "useAi",
-  "ai.me.setPrefs": "useAi",
   "ai.me.setKey": "useAi",
   "ai.me.removeKey": "useAi",
   "ai.scopes.list": "manageServer",

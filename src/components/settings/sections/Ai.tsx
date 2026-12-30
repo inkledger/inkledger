@@ -2,7 +2,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "../../../../api/router";
-import { AI_FEATURES, PAY_MODES_FOR, POLICY_PAY_MODES, perFeature, type AiFeature, type AiFeatureStatus, type AiPolicyRow, type OllamaProblem, type PlanningTrigger, type PolicyPayMode } from "@contracts/ai";
+import { AI_FEATURES, POLICY_PAY_MODES, perFeature, type AiFeature, type AiFeatureStatus, type AiPolicyRow, type OllamaProblem, type PolicyPayMode } from "@contracts/ai";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useAiEnabled, useAiStatus } from "@/hooks/useAi";
@@ -14,7 +14,6 @@ import { ClaudeForm, MyUsage, PersonalKey } from "@/components/settings/sections
 import { roleLabel } from "@/components/settings/roleLabel";
 import { FormError } from "@/components/auth/AuthShell";
 import { ListRow } from "@/components/app/ListRow";
-import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { ErrorState } from "@/components/app/States";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { Button } from "@/components/ui/button";
@@ -41,24 +40,12 @@ type Outputs = inferRouterOutputs<AppRouter>;
 type RoleView = Outputs["roles"]["list"][number];
 type Person = Outputs["users"]["list"][number];
 
-/**
- * Whether a way of paying runs for a feature in this version: the local model; Claude Code on the
- * person's computer (issue planning); a personal key for everything but issue planning. The others
- * (a key paying for issue planning, which needs the runner) can be granted now and work once it lands.
- */
-const operational = (feature: AiFeature, mode: PolicyPayMode): boolean => mode === "localModel" || mode === "localClaude" || (mode === "personal" && !runsAsPlanning(feature));
-
-/** The chat agent's turns run as issue planning does (an analysis that also answers in the chat). */
-const runsAsPlanning = (feature: AiFeature) => feature === "planning" || feature === "chatAgent";
-
 /** What a feature runs on for the caller now, in words, or why not with the next step. */
-function featureState(feature: AiFeature, state: AiFeatureStatus | undefined, ownKeyAllowed: boolean): string {
+function featureState(state: AiFeatureStatus | undefined, ownKeyAllowed: boolean): string {
   if (!state) return t("settings.ai.unknown");
-  // Issue planning says where it runs and who reads the issue then (Claude, outside this network).
-  if ("payMode" in state) return runsAsPlanning(feature) ? t(`settings.ai.planningVia.${state.payMode}`) : t(`settings.ai.via.${state.payMode}`);
-  if (runsAsPlanning(feature) && (state.refusal === "noDesktop" || state.refusal === "noProvider")) return t(`settings.ai.planningRefusal.${state.refusal}`);
+  if ("payMode" in state) return t(`settings.ai.via.${state.payMode}`);
   // What is missing is the person's own key, which they add just below.
-  if (state.refusal === "noCredential" && !runsAsPlanning(feature) && ownKeyAllowed) return t("settings.ai.refusalNoKey");
+  if (state.refusal === "noCredential" && ownKeyAllowed) return t("settings.ai.refusalNoKey");
   return t(`settings.ai.refusal.${state.refusal}`);
 }
 
@@ -94,20 +81,12 @@ export default function AiSection() {
   );
 }
 
-/** "My AI": one plain line per feature, and the opt-out of automatic planning where the policy plans on assignment. */
+/** "My AI": one plain line per feature, their own key, and what they used. */
 function MyAi() {
   const status = useAiStatus();
   const me = trpc.ai.me.get.useQuery(undefined, { staleTime: 60_000 });
   const refresh = useRefreshAi();
-  const prefs = trpc.ai.me.setPrefs.useMutation({
-    onSuccess: () => {
-      toast.success(t("settings.ai.optOutSaved"));
-      refresh();
-    },
-    onError: e => toastError(e),
-  });
   const policy = me.data?.policy ?? null;
-  const autoPlanning = policy !== null && policy.features.planning.allowed && policy.planningTrigger === "auto";
   const ownKeyAllowed = policy?.modes.includes("personal") ?? false;
   return (
     <SettingsGroup id="ai-me" title={t("settings.ai.meTitle")} description={t("settings.ai.meText")} keywords={t("settings.categories.ai.keywords")}>
@@ -117,20 +96,10 @@ function MyAi() {
         <ul className="hairlines-y" aria-label={t("settings.ai.meTitle")}>
           {AI_FEATURES.map(f => (
             <li key={f} className="py-2 text-body-sm [overflow-wrap:anywhere]">
-              {t("settings.ai.line", { feature: t(`settings.ai.features.${f}`), state: featureState(f, status.data?.features[f], ownKeyAllowed) })}
+              {t("settings.ai.line", { feature: t(`settings.ai.features.${f}`), state: featureState(status.data?.features[f], ownKeyAllowed) })}
             </li>
           ))}
         </ul>
-      )}
-      {autoPlanning && me.data && (
-        <SettingsRow inline label={t("settings.ai.optOut")} hint={t("settings.ai.optOutHint")} className="mt-4 border-t pt-4">
-          <Switch
-            aria-label={t("settings.ai.optOut")}
-            checked={!me.data.autoPlanOptOut}
-            disabled={prefs.isPending}
-            onCheckedChange={on => prefs.mutate({ autoPlanOptOut: !on })}
-          />
-        </SettingsRow>
       )}
       {me.data && ownKeyAllowed && <PersonalKey key={me.data.personalKey?.last4 ?? "none"} me={me.data} onChanged={refresh} />}
       {me.data && <MyUsage me={me.data} />}
@@ -469,13 +438,9 @@ function Policies() {
 const chosenOf = (policy: AiPolicyRow | undefined): Record<AiFeature, PolicyPayMode[]> =>
   perFeature(f => (policy && policy.features[f].allowed ? policy.features[f].modes : []));
 
-/**
- * One policy: per feature, the ways it may run, only those the combination table allows
- * (contracts/ai.ts); a way that doesn't run in this version yet says so. A feature with none is off.
- */
+/** One policy: per feature, the ways it may run. A feature with none is off. */
 function PolicyEditor({ editing, people, personName, onClose, onSaved }: { editing: Editing; people: Person[]; personName: (p: Person) => string; onClose: () => void; onSaved: () => void }) {
   const [chosen, setChosen] = useState(() => chosenOf(editing.policy));
-  const [trigger, setTrigger] = useState<PlanningTrigger>(editing.policy?.planningTrigger ?? "manual");
   const [personId, setPersonId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const guard = useDirtyClose(onClose);
@@ -501,8 +466,6 @@ function PolicyEditor({ editing, people, personName, onClose, onSaved }: { editi
       target,
       modes: POLICY_PAY_MODES.filter(m => AI_FEATURES.some(f => chosen[f].includes(m))),
       features: perFeature(f => ({ allowed: chosen[f].length > 0, modes: chosen[f] })),
-      planningTrigger: trigger,
-      budgets: editing.policy?.budgets ?? null,
     });
   };
   return (
@@ -541,33 +504,12 @@ function PolicyEditor({ editing, people, personName, onClose, onSaved }: { editi
             {AI_FEATURES.map(f => (
               <fieldset key={f} className="grid gap-1.5">
                 <legend className="mb-1 text-body-sm font-medium">{t(`settings.ai.features.${f}`)}</legend>
-                {PAY_MODES_FOR[f].map(m => (
+                {POLICY_PAY_MODES.map(m => (
                   <label key={m} className="flex items-start gap-2 text-body-sm">
                     <Checkbox className="icon-first-line" checked={chosen[f].includes(m)} onCheckedChange={on => toggle(f, m, on === true)} />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">
-                      {t(`settings.ai.modeNames.${m}`)}
-                      {!operational(f, m) && <span className="block text-caption text-muted-foreground">{t("settings.ai.notOperational")}</span>}
-                    </span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{t(`settings.ai.modeNames.${m}`)}</span>
                   </label>
                 ))}
-                {f === "planning" && (
-                  <div className="mt-1 grid gap-1.5">
-                    <span className="text-caption text-muted-foreground">{t("settings.ai.trigger")}</span>
-                    <SegmentedControl<PlanningTrigger>
-                      label={t("settings.ai.trigger")}
-                      value={trigger}
-                      onChange={v => {
-                        guard.markDirty(true);
-                        setTrigger(v);
-                      }}
-                      options={[
-                        { value: "manual", label: t("settings.ai.triggerManual") },
-                        { value: "auto", label: t("settings.ai.triggerAuto") },
-                      ]}
-                      className="flex-wrap"
-                    />
-                  </div>
-                )}
               </fieldset>
             ))}
           </div>

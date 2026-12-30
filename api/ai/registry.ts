@@ -6,8 +6,8 @@
 import { TRPCError } from "@trpc/server";
 import { t } from "@contracts/i18n";
 import { perFeature, type AiAccess, type ClaudeSettings, type AiFeature, type AiFeatureStatus, type AiRefusal, type AiStatus, type PayMode, type ProviderId } from "@contracts/ai";
-import { and, eq, sql } from "drizzle-orm";
-import { aiOrgKeyUsers, aiOrgKeys, aiUserSettings, users, type User } from "@db/schema";
+import { eq, sql } from "drizzle-orm";
+import { aiUserSettings, users, type User } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { env } from "../lib/env";
 import { holds, userById, withAccess, type Account } from "../queries/accounts";
@@ -16,12 +16,11 @@ import { policyOf } from "./policy";
 import { claudeProviderFor } from "./providers/claude";
 import { ollamaProviderFor, ollamaRefusal } from "./providers/ollama";
 import { simulatorProvider } from "./providers/simulator";
-import { featureGranted, resolveAi, servedLocally, type AiPerson, type AiState, type Resolution } from "./resolve";
+import { featureGranted, resolveAi, type AiPerson, type AiState } from "./resolve";
 import { AiOffCause } from "./off";
 import { aiEnabled, effectiveClaude, effectiveOllama, storedProviders, type OllamaConfig } from "./settings";
 import { AiError, type AiProvider, type AiUsage } from "./types";
 import { recordUsage } from "./usage";
-import { currentRunner } from "../code/runner/client";
 
 /** A feature that runs now (its provider, who pays), or why not. */
 export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { ok: false; refusal: AiRefusal };
@@ -29,15 +28,14 @@ export type AiChoice = { ok: true; provider: AiProvider; payMode: PayMode } | { 
 /** The server's state now, and the Ollama and Claude settings in effect. */
 export type LoadedAi = { state: AiState; ollama: OllamaConfig; claude: ClaudeSettings };
 
-/** The server's state now. A runner set up (AI_RUNNER_URL and its token) lets issue planning be paid with a key; one that is down only delays those runs. */
-export async function loadAiState(o: { localModel?: boolean } = {}): Promise<LoadedAi> {
+/** The server's state now. */
+export async function loadAiState(): Promise<LoadedAi> {
   const [enabled, stored] = await Promise.all([aiEnabled(), storedProviders()]);
   const ollama = effectiveOllama(stored);
   const claude = effectiveClaude(stored);
   const simulator = env.ollamaSimulator !== null;
-  // The local model's address is looked up only when it may serve what is asked (`localModel: false`: it never does).
-  const refusal = simulator || o.localModel === false ? null : await ollamaRefusal({ url: ollama.url, allowPublic: ollama.allowPublic, simulator: env.ollamaSimulator });
-  return { state: { enabled, ollama: { enabled: ollama.enabled, refusal }, claude: { enabled: claude.enabled }, runner: currentRunner() !== null, simulator }, ollama, claude };
+  const refusal = simulator ? null : await ollamaRefusal({ url: ollama.url, allowPublic: ollama.allowPublic, simulator: env.ollamaSimulator });
+  return { state: { enabled, ollama: { enabled: ollama.enabled, refusal }, claude: { enabled: claude.enabled }, simulator }, ollama, claude };
 }
 
 const isAccount = (who: User | Account): who is Account => "access" in who;
@@ -51,31 +49,21 @@ async function accountOf(who: User | Account | number): Promise<Account | null> 
   return isAccount(who) ? who : withAccess(who);
 }
 
-const NOBODY: AiPerson = { useAi: false, policy: null, desktopSeen: false, personalKey: false, orgKey: false };
+const NOBODY: AiPerson = { useAi: false, policy: null, personalKey: false };
 
-/**
- * The person's side of a decision: the permission, then the policy, whether their desktop was
- * seen, whether they keep a key of their own and have an organisation key on (read only with the
- * permission, in one query besides the policy's).
- */
+/** The person's side of a decision: the permission, then the policy and whether they keep a key of their own (read only with the permission). */
 async function personOf(user: Account): Promise<AiPerson> {
   if (!holds(user, "useAi")) return NOBODY;
   const [{ policy }, [row]] = await Promise.all([
     policyOf(user),
     getDb()
-      .select({
-        localSeenAt: aiUserSettings.localSeenAt,
-        personalKey: sql<boolean>`${aiUserSettings.sealedKey} is not null`.mapWith(Boolean),
-        orgKeyId: aiOrgKeys.id,
-      })
+      .select({ personalKey: sql<boolean>`${aiUserSettings.sealedKey} is not null`.mapWith(Boolean) })
       .from(users)
       .leftJoin(aiUserSettings, eq(aiUserSettings.userId, users.id))
-      .leftJoin(aiOrgKeyUsers, eq(aiOrgKeyUsers.userId, users.id))
-      .leftJoin(aiOrgKeys, and(eq(aiOrgKeys.id, aiOrgKeyUsers.orgKeyId), eq(aiOrgKeys.disabled, false)))
       .where(eq(users.id, user.id))
       .limit(1),
   ]);
-  return { useAi: true, policy, desktopSeen: Boolean(row?.localSeenAt), personalKey: Boolean(row?.personalKey), orgKey: row?.orgKeyId != null };
+  return { useAi: true, policy, personalKey: Boolean(row?.personalKey) };
 }
 
 type Metered = { userId: number; feature: AiFeature; paidBy: PayMode };
@@ -112,10 +100,7 @@ export function metered(provider: AiProvider, m: Metered): AiProvider {
   };
 }
 
-/**
- * A feature called here, in this process: its provider. Issue planning (on a desktop or a runner)
- * isn't (resolutionFor); the organisation's key is never used here.
- */
+/** A feature asked for: its provider, or why not. */
 async function chosen(feature: AiFeature, person: AiPerson, loaded: LoadedAi, userId: number): Promise<AiChoice> {
   const r = resolveAi(feature, person, loaded.state);
   if (!r.ok) return r;
@@ -128,14 +113,6 @@ async function chosen(feature: AiFeature, person: AiPerson, loaded: LoadedAi, us
   return { ok: true, payMode: "personal", provider: metered(claudeProviderFor({ key, model: loaded.claude.model, effort: loaded.claude.effort }), { userId, feature, paidBy: "personal" }) };
 }
 
-/** How `feature` would run for this person now (pay mode and who serves it), or why not: issue planning asks this. */
-export async function resolutionFor(who: User | Account | number, feature: AiFeature, loadedAi?: LoadedAi): Promise<Resolution> {
-  const user = await accountOf(who);
-  if (!user) return { ok: false, refusal: "forbidden" };
-  const [person, loaded] = await Promise.all([personOf(user), loadedAi ?? loadAiState({ localModel: servedLocally(feature) })]);
-  return resolveAi(feature, person, loaded.state);
-}
-
 /** Whether `feature` runs for this person now, through which provider, paid how. */
 export async function aiFor(who: User | Account | number, feature: AiFeature): Promise<AiChoice> {
   const user = await accountOf(who);
@@ -144,8 +121,8 @@ export async function aiFor(who: User | Account | number, feature: AiFeature): P
   return chosen(feature, person, loaded, user.id);
 }
 
-/** Whether what a provider reads leaves the network: to Anthropic, for Claude in either form. */
-export const leavesNetwork = (provider: ProviderId): boolean => provider === "claude" || provider === "claudeCode";
+/** Whether what a provider reads leaves the network: to Anthropic, for Claude. */
+export const leavesNetwork = (provider: ProviderId): boolean => provider === "claude";
 
 /** Every feature for this person (ai.status): who pays and which provider, or why not, and whether what it reads leaves the network. */
 export async function aiStatusFor(who: User | Account): Promise<AiStatus> {
@@ -154,7 +131,6 @@ export async function aiStatusFor(who: User | Account): Promise<AiStatus> {
   return {
     features: perFeature((f): AiFeatureStatus => {
       const r = resolveAi(f, person, loaded.state);
-      // Claude, through the API or Claude Code on the person's desktop, sends what it reads to Anthropic.
       return r.ok ? { payMode: r.payMode, provider: r.provider, leavesNetwork: leavesNetwork(r.provider) } : { refusal: r.refusal };
     }),
   };
@@ -164,11 +140,6 @@ export async function aiStatusFor(who: User | Account): Promise<AiStatus> {
 export async function aiAccessOf(user: Account): Promise<AiAccess> {
   const [person, enabled] = await Promise.all([personOf(user), aiEnabled()]);
   return { enabled, features: perFeature((f) => enabled && featureGranted(person, f)) };
-}
-
-/** Whether the account's own permission and policy have `feature`, the server's switch aside (what publishing an analysis already made asks, which calls no model). */
-export async function aiGrantedTo(user: Account, feature: AiFeature): Promise<boolean> {
-  return featureGranted(await personOf(user), feature);
 }
 
 /** A refusal as an error the page shows: no permission is FORBIDDEN, anything else "can't run now" in its words. */
