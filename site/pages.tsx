@@ -169,12 +169,11 @@ export const claude: Page = {
       <p>Built and tested against simulators, being tried on real work before we call them done:</p>
       <ul>
         <li>Tracking an agent's working time on its issue, and telling your time apart from Claude's.</li>
-        <li>AI issue planning on your own computer, or on a runner paid with an organisation key.</li>
-        <li>The AI in an issue's team chat.</li>
+        <li>Asking your own agent about the code in your server's repositories, without cloning them.</li>
       </ul>
       <h2>Where your data goes</h2>
       <p>
-        inkledger runs on your server. The agent runs on your computer with your Claude account, and reads only what its key's scopes allow; what it sends to Anthropic is what
+        inkledger runs on your server. The agent runs on your computer with your Claude account, and reads only what its key's scopes allow (and, of the code, the repositories an admin opened to you); what it sends to Anthropic is what
         Claude Code sends. The server itself calls Anthropic only if an admin turns Claude on in Settings › AI (off by default).
       </p>
       <p className="more">

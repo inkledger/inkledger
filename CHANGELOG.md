@@ -4,6 +4,53 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+Your own coding agent reads the server's repositories, plans are kept per author, and inkledger no longer runs
+analyses of its own.
+
+### Before you update
+- To let people read code, turn the runner on: `sh install.sh --enable-code` from a release package (see
+  docs/self-hosting.md#ai-runner for the other ways). A runner already running is updated with the app. Without a
+  runner, everything else works.
+- Choose who reads each repository (Settings › Repositories › Who reads it). Until then nobody does, the owner
+  neither. Agent keys already linked read them without a new consent.
+- Agents need the updated desktop app to read code.
+- While single sign-on is enforced, agent keys of password accounts now stop (break-glass owners aside): their
+  agents' timers and writes stop too.
+- Single sign-on without SCIM: code is readable only within 7 days of the last company sign-in.
+- Claude keys of the organisation and passwords of analysis databases are no longer used. They stay sealed in the
+  database: revoke them where they were issued.
+- Going back to 0.3.6 takes the app and the runner together. Repositories reached over HTTPS don't work there,
+  plans are not shown as covered, and analyses that were waiting stay cancelled.
+
+### Added
+- Repositories: the server keeps a read-only copy of each, at the branch's last commit and with its history. An
+  administrator opens each one to roles or teams, and sets the paths never read of it.
+- Repositories: reached with an SSH deploy key (one key may serve several), an HTTPS token, or a user and password,
+  with a certificate of your own for an internal host.
+- Coding agents: five read-only tools to find, search and read files and history across the repositories open to
+  you (code_sources, code_glob, code_grep, code_read, code_git). A repository you have cloned near the agent's
+  folder is read there instead. You can turn it off for yourself (Settings › Agent access).
+- Coding agents: skills served by inkledger (reading code; issues and time; plans).
+- Notes › Work: plans by author, one plan merged from several (yours and colleagues'), and "covered" plans.
+- Audit: the first time a day a person reads a repository: who and which one, never what.
+
+### Changed
+- Issues: "Analyse" copies a command that names no folder. Your agent reads the issue and the code with
+  inkledger's tools, or the files where you start it.
+- Desk: the chat reads the server's repositories open to you, not folders of your computer.
+- Plans: revising a colleague's plan no longer replaces it. A resolution without a plan named asks which one when
+  it can't tell.
+- Access: a role, team, invitation, password reset, sign-on map or SCIM token that opens a repository can be given
+  only by someone who reads it or manages the server. With linked accounts, only an owner changes a sign-on
+  provider's identity or makes a SCIM token.
+
+### Removed
+- AI analyses run by inkledger, on the server or your computer, by hand or on assignment, and publishing them.
+  Analyses already made stay readable on the issue.
+- The AI in an issue's chat. What it wrote stays.
+- Databases for analyses, organisation keys and their spending caps.
+- The folders of your computer in Settings › Repositories.
+
 ## 0.3.6 — 2026-12-29
 
 Questionnaires on issues, links to an issue that open for a colleague too, and agents that can read an issue's
