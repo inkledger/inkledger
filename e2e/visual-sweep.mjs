@@ -44,6 +44,17 @@ export const PAGES = [
   ["feedback-detail", "/feedback/1?scope=all"],
   ["dialog-feedback", "/", async page => { await page.keyboard.press(`${MOD}+k`); await page.locator('[role="dialog"]').first().waitFor(); await page.keyboard.type("Invia feedback"); await page.keyboard.press("Enter"); await page.getByRole("dialog", { name: /^(Invia feedback|Send feedback)$/ }).waitFor(); }],
   ...SETTINGS.map(s => [`settings-${s}`, `/settings/${s}`]),
+  // The issue's old analyses (e2e/fixtures/aiPlanning.mjs), the newest with its parts open.
+  ["issue-ai-planning", "/issues/LONG-1000", async page => {
+    const section = page.getByRole("region", { name: /^(Pianificazione AI|AI planning)$/ });
+    await section.scrollIntoViewIfNeeded();
+    // Each one opened leaves the closed ones: always the first of those left.
+    const folded = section.locator('button[aria-expanded="false"]');
+    for (let n = await folded.count(); n > 0; n--) await folded.first().click();
+    await section.scrollIntoViewIfNeeded();
+    // The pointer off the last fold it opened: a hovered row is drawn filled, not as it rests.
+    await page.mouse.move(0, 0);
+  }],
   ["settings-ai-repos", "/settings/repositories", async page => { await page.locator("#ai-repos").scrollIntoViewIfNeeded(); }],
   ["dialog-ai-repo", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Aggiungi un repository|Add a repository)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["dialog-ai-repo-key", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Gestisci il repository|Manage the repository) Servizio/ }).click(); await page.getByRole("menuitem", { name: /^(Chiave pubblica…|Public key…)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
