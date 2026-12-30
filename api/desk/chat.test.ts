@@ -559,6 +559,8 @@ describe("the desk's chat", () => {
       await (await import("../code")).setReadsRepositories(user.id, true);
       await q("DELETE FROM team_members WHERE user_id = ?", user.id);
       expect(await code()).toMatchObject({ reason: "none", repositories: [] });
+      useRunnerForTests(null);
+      expect(await code(), "the module is off, whatever is open").toMatchObject({ reason: "runnerOff", repositories: [] });
       useRunnerForTests(undefined);
     });
   });

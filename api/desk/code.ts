@@ -70,7 +70,9 @@ export async function openNow(user: Pick<User, "id">): Promise<(marks: readonly 
 
 /** The repositories the chat may read for these projects' issues, the linked ones first, or why none now. */
 export async function deskRepos(user: Pick<User, "id">, projectKeys: readonly string[]): Promise<{ reason: Awaited<ReturnType<typeof sourcesOf>>["reason"]; message: string | null; repositories: DeskRepo[] }> {
-  const { reason, message, repositories } = await sourcesOf(user);
+  const { runner, reason, message, repositories } = await sourcesOf(user);
+  // The module is off, whatever is open to them: the page says nothing of code.
+  if (runner === "off") return { reason: "runnerOff", message, repositories: [] };
   if (reason !== null) return { reason, message, repositories: [] };
   const repos = repositories.map((r): DeskRepo => ({ key: r.key, name: r.name, folder: r.folder, branch: r.branch, commit: r.commit, linked: r.projects.some((p) => projectKeys.includes(p)) }));
   return { reason, message, repositories: [...repos.filter((r) => r.linked), ...repos.filter((r) => !r.linked)] };

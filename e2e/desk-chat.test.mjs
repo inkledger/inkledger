@@ -44,6 +44,8 @@ test("desk chat: opened beside the desk with its issues as chips; a suggestion s
     await panel.waitFor();
     // The issues shown, not the parked one.
     assert.deepEqual(await chips(page), ["DEMO-101", "DEMO-102"]);
+    // No runner on this server: nothing speaks of code (the chips and this come with one answer).
+    assert.equal(await chat(page).locator("[data-chat-code]").count(), 0);
     // The desk stays beside it, in use.
     const desk = await page.locator('[data-desk-pane="1:DEMO-102"]').boundingBox();
     const side = await panel.boundingBox();
