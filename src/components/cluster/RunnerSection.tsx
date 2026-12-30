@@ -45,8 +45,8 @@ function RunnerFigures({ status, repos }: { status: CopiesStatus; repos: readonl
   return (
     <>
       <p className="mb-3 text-body-sm text-muted-foreground">{t("pages.cluster.runner.text")}</p>
-      {runner !== "ok" && <Note tone={runner === "down" ? "danger" : "warning"}>{t(`pages.cluster.runner.${runner}Note`)}</Note>}
-      {full && <Note tone="warning">{t("pages.cluster.runner.fullNote")}</Note>}
+      {runner !== "ok" && <Note tone={runner === "down" ? "danger" : "warning"}>{t(`settings.ai.repos.copies.${runner}`)}</Note>}
+      {full && <Note tone="warning">{t("settings.ai.repos.copies.full")}</Note>}
       <dl className="region hairlines-y">
         <Fact term={t("pages.cluster.runner.state")}>
           <Chip variant="dot" tone={RUNNER_TONE[runner]}>

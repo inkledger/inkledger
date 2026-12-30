@@ -218,6 +218,6 @@ describe("the runner on the Cluster page", () => {
   });
   it("not answering: what it means, without failing the page", () => {
     queries["ai.repos.copies"] = { data: status({ runner: "down", usedBytes: null, maxBytes: null }) };
-    expect(runner()).toContain("nobody's agent can read the repositories now");
+    expect(runner()).toContain("the copies can't be read or brought up to date now");
   });
 });
