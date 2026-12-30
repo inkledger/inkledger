@@ -1,7 +1,7 @@
 // Issue work's inputs, checked on the server (contracts/work.ts holds the plain types the page reads).
 import { z } from "zod";
 import { t } from "@contracts/i18n";
-import { ASSESSMENT_VERDICTS, RESOLUTION_SECTIONS, WORK_BATCH_MAX, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_MERGE_MAX, WORK_MERGE_MIN, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, WORK_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
+import { ASSESSMENT_VERDICTS, RESOLUTION_SECTIONS, WORK_BATCH_MAX, WORK_COMMITS_MAX, WORK_KINDS, WORK_LINE_MAX, WORK_MERGE_MAX, WORK_MERGE_MIN, WORK_QUESTION_ID_RE, WORK_QUESTIONS_MAX, WORK_RELATED_MAX, SHOWN_STATUSES, WORK_TAG_MAX, WORK_TAG_RE, WORK_TAGS_MAX, WORK_TEXT_MAX, WORK_UPDATES_MAX } from "@contracts/work";
 import { SITUATIONS } from "@contracts/statusPolicies";
 import { issueKeyInput } from "../lib/inputs";
 
@@ -60,20 +60,29 @@ export const saveAssessmentInput = z.strictObject({
   session: sessionSchema.optional(),
 });
 
-export const savePlanInput = z.strictObject({
-  ...issueRef,
-  text: longText,
-  sourceId: short.optional(),
-  pending: z.boolean().optional(),
-  session: sessionSchema.optional(),
-  /** The plans (anyone's the caller sees, on this issue) this one brings together, each once */
-  mergedFrom: z
-    .array(workId)
-    .min(WORK_MERGE_MIN)
-    .max(WORK_MERGE_MAX)
-    .refine((ids) => new Set(ids).size === ids.length, { error: () => t("server.work.badMerge") })
-    .optional(),
-});
+/** Told on the field it is about, so an agent reads which one is missing. */
+const needs = (path: string) => ({ path: [path], error: () => t("server.work.mergeIntoNeeds") });
+
+export const savePlanInput = z
+  .strictObject({
+    ...issueRef,
+    /** Left out only with mergeInto: that plan's words stay */
+    text: longText.optional(),
+    sourceId: short.optional(),
+    pending: z.boolean().optional(),
+    session: sessionSchema.optional(),
+    /** The plans (anyone's the caller sees, on this issue) this one brings together, each once */
+    mergedFrom: z
+      .array(workId)
+      .min(WORK_MERGE_MIN)
+      .max(WORK_MERGE_MAX)
+      .refine((ids) => new Set(ids).size === ids.length, { error: () => t("server.work.badMerge") })
+      .optional(),
+    /** The caller's own open plan that already holds the merged text (a plan hook saved it): it takes the links */
+    mergeInto: workId.optional(),
+  })
+  .refine((p) => p.text !== undefined || p.mergeInto !== undefined, needs("text"))
+  .refine((p) => p.mergeInto === undefined || p.mergedFrom !== undefined, needs("mergedFrom"));
 
 export const classifyInput = z.union([z.strictObject({ id: workId, relation: z.literal("new") }), z.strictObject({ id: workId, revisionOf: workId })]);
 
@@ -112,7 +121,8 @@ export const setIssueInput = z.strictObject({ ...issueRef, description: longText
 export const listInput = z
   .strictObject({
     authorId: z.number().int().positive().optional(),
-    status: z.enum(WORK_STATUSES).optional(),
+    /** As the rows show it (contracts/work.ts shownStatus): "covered" too, and a covered plan is no longer "approved" */
+    status: z.enum(SHOWN_STATUSES).optional(),
     tag: tag.optional(),
     teamId: z.number().int().positive().optional(),
     cursor: z.string().max(100).optional(),

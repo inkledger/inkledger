@@ -6,6 +6,11 @@
 // two requests can wait on each other): the write lease (writeLease.ts), then
 // the outbox lock (sync/outboxLocks.ts), then the user's timer lock
 // (routers/timers.ts), then a decision's row (decisions/store.ts).
+//
+// Issue work (api/work) has an order of its own and holds none of those: the author's lock on the issue
+// (store.ts: one save of a plan, or of a resolution, at a time), then the links of that one issue
+// (coverage.ts lockLinks: every write that adds, cuts or reads links to decide), then rows. Never the
+// links of two issues: a move holds those of the issue it leaves.
 import { sql } from "drizzle-orm";
 import type { Db } from "./connection";
 

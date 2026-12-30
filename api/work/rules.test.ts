@@ -226,7 +226,7 @@ describe("saving a resolution", () => {
 });
 
 describe("classifying, editing, moving, removing", () => {
-  it("a revision supersedes the plan it revises (anyone's, implemented kept); saying it again undoes the link", async () => {
+  it("a revision supersedes a plan of its author's own (implemented kept), a teammate's stays as it is; saying it again undoes the link", async () => {
     const ann = await person("Ann");
     const bob = await person("Bob");
     const conns = [await connect(ann.id), await connect(bob.id)];
@@ -237,20 +237,26 @@ describe("classifying, editing, moving, removing", () => {
     const old = await savePlan(ann.id, a, { text: "old way" }, at(1));
     await saveResolution(ann.id, a, { commits: [] }, at(2));
     const other = await savePlan(ann.id, a, { text: "other way" }, at(3));
-    const rev = await savePlan(bob.id, a, { text: "new way" }, at(4));
+    const his = await savePlan(bob.id, a, { text: "Bob's way" }, at(3));
+    const rev = await savePlan(ann.id, a, { text: "new way" }, at(4));
 
-    const out = await classify(bob.id, rev.row.id, { revisionOf: old.row.id }, at(5));
+    // A teammate's: linked only, nothing of theirs changes.
+    const theirs = await row(his.row.id);
+    expect(await classify(ann.id, rev.row.id, { revisionOf: his.row.id }, at(4))).toMatchObject({ row: { relation: "revision", revisionOf: his.row.id }, effects: [] });
+    expect(await row(his.row.id)).toEqual(theirs);
+
+    const out = await classify(ann.id, rev.row.id, { revisionOf: old.row.id }, at(5));
     expect(out.row).toMatchObject({ relation: "revision", revisionOf: old.row.id });
     expect(out.effects).toEqual([expect.objectContaining({ id: old.row.id, authorId: ann.id, status: "superseded", implemented: true })]);
     expect(await row(old.row.id)).toMatchObject({ status: "superseded", implemented: true, superseded_by: rev.row.id });
 
     // Now a revision of the other plan: the first is done again (it was implemented), the other superseded.
-    await classify(bob.id, rev.row.id, { revisionOf: other.row.id }, at(6));
+    await classify(ann.id, rev.row.id, { revisionOf: other.row.id }, at(6));
     expect(await row(old.row.id)).toMatchObject({ status: "done", implemented: true, superseded_by: null });
     expect(await row(other.row.id)).toMatchObject({ status: "superseded", superseded_by: rev.row.id });
 
     // New after all: nothing superseded, the other plan approved again.
-    expect((await classify(bob.id, rev.row.id, { relation: "new" }, at(7))).row).toMatchObject({ relation: "new", revisionOf: null });
+    expect((await classify(ann.id, rev.row.id, { relation: "new" }, at(7))).row).toMatchObject({ relation: "new", revisionOf: null });
     expect(await row(other.row.id)).toMatchObject({ status: "approved", superseded_by: null });
   });
 

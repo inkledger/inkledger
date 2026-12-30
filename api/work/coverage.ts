@@ -79,6 +79,9 @@ export function coveredPlans(links: PlanLinks): Map<string, string | null> {
   return covered;
 }
 
+/** The plans shown as covered: brought in by another, without a resolution of their own. */
+export const broughtIn = (links: PlanLinks): string[] => [...coveredPlans(links)].flatMap(([id, by]) => (by === null ? [] : [id]));
+
 /** Whether `id` is among what `from` was made from, however many steps away (or is `from`). */
 export function reaches(links: PlanLinks, from: string, id: string): boolean {
   const seen = new Set([from]);
@@ -89,7 +92,12 @@ export function reaches(links: PlanLinks, from: string, id: string): boolean {
   return false;
 }
 
-/** Holds the links of an issue's plans: two changes to them take turns, so neither closes a circle the other can't see. */
+/**
+ * Holds the links of an issue's plans to the end of the transaction: changes to them, and what is
+ * decided by reading them (the plan a resolution is of, a number), take turns, so neither closes a
+ * circle the other can't see. Taken by every write but a row's own words and answers, after the
+ * author's lock and before any row (api/queries/locks.ts).
+ */
 export const lockLinks = (tx: Tx, anchor: Anchor): Promise<void> => xactLock(tx, `work-links:${anchorKey(anchor)}`);
 
 /** The plan is brought together with others by some plan (anyone's). */

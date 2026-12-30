@@ -5,7 +5,7 @@
 // row, but for answering its questions (anyone who sees it). Every mutation writes its audit event
 // here (permProcedure's middleware doesn't run): ids, keys and outcomes only, never a plan's words.
 import { TRPCError } from "@trpc/server";
-import type { WorkAnswersView, WorkIssueView, WorkItemView, WorkListPage, WorkTagView, WorkTreeView } from "@contracts/work";
+import type { WorkAnswersView, WorkIssueView, WorkItemView, WorkListPage, WorkReopened, WorkTagView, WorkTreeView } from "@contracts/work";
 import { t as tr } from "@contracts/i18n";
 import type { IssueWork } from "@db/schema";
 import { createRouter, protectedProcedure } from "../middleware";
@@ -16,7 +16,7 @@ import { getDb } from "../queries/connection";
 import { addTag, answerQuestion, classify, issueWorkOf, listWork, move, remove, saveAssessment, saveResolution, savePlan, setIssue, tagsOf, update, visibleRow, type SideEffect, type WorkAnchor } from "../work/store";
 import { workTree } from "../work/tree";
 import { importInput, importWork } from "../work/import";
-import { issueInfoView, viewContext, workView, workViews } from "../work/view";
+import { issueInfoView, planRefs, viewContext, workView, workViews } from "../work/view";
 import { answersInput, answersOf } from "../work/answers";
 import { answerQuestionInput, classifyInput, issueViewInput, itemInput, listInput, moveInput, removeInput, saveAssessmentInput, saveResolutionInput, savePlanInput, setIssueInput, tagAddInput, treeInput, updateInput } from "../work/schema";
 
@@ -139,21 +139,21 @@ export const workRouter = createRouter({
     return { outcome: out.outcome, item: workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)) };
   }),
 
-  /** One's own plan or resolution moved to another issue the caller holds. */
-  move: protectedProcedure.input(moveInput).mutation(async ({ ctx, input }) => {
+  /** One's own plan or resolution moved to another issue the caller holds; `reopened`: the plans of the one it leaves open again without it. */
+  move: protectedProcedure.input(moveInput).mutation(async ({ ctx, input }): Promise<WorkItemView & WorkReopened> => {
     const to = await workAnchorOf(ctx.user.id, input);
     const out = await move(ctx.user.id, input.id, to);
     await record(ctx, "work.move", { target: target(out.row), after: { from: out.from.issueKey, to: to.issueKey, number: out.row.number, detached: out.effects.length } });
     await recordEffects(ctx, "work.move", out.effects, ctx.user.id);
-    return workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id));
+    return { ...workView(out.row, ctx.user.id, await ctxOf(out.row, ctx.user.id)), reopened: await planRefs(out.reopened, ctx.user.id) };
   }),
 
-  /** One's own plan or resolution removed. */
-  remove: protectedProcedure.input(removeInput).mutation(async ({ ctx, input }) => {
+  /** One's own plan or resolution removed; `reopened` as for a move. */
+  remove: protectedProcedure.input(removeInput).mutation(async ({ ctx, input }): Promise<{ removed: true } & WorkReopened> => {
     const out = await remove(ctx.user.id, input.id);
     await record(ctx, "work.remove", { target: target(out.row), after: { issueKey: out.row.issueKey, kind: out.row.kind, number: out.row.number, detached: out.effects.length } });
     await recordEffects(ctx, "work.remove", out.effects, ctx.user.id);
-    return { removed: true };
+    return { removed: true, reopened: await planRefs(out.reopened, ctx.user.id) };
   }),
 
   /** What the team knows of an issue: its description, related issues, whether it was verified. */

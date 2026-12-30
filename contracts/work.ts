@@ -16,6 +16,15 @@ export const DEFAULT_WORK_KINDS: readonly WorkKind[] = ["plan", "resolution"];
 export const WORK_STATUSES = ["pending", "approved", "done", "superseded"] as const;
 export type WorkStatus = (typeof WORK_STATUSES)[number];
 
+/**
+ * What a row shows for its status, in this order: its own, or "covered" for a plan with nothing left to
+ * do because a resolved plan revises it or brings it in (computed on read, never stored nor written).
+ */
+export const SHOWN_STATUSES = ["pending", "approved", "covered", "done", "superseded"] as const;
+export type ShownStatus = (typeof SHOWN_STATUSES)[number];
+/** The one rule for it: labels, filters, groups and order all read this. */
+export const shownStatus = (row: { status: WorkStatus; covered: boolean }): ShownStatus => (row.covered && row.status !== "superseded" ? "covered" : row.status);
+
 /** How a plan relates to the issue's earlier ones: its first, a revision of one, or not said yet. */
 export const WORK_RELATIONS = ["new", "revision", "unclassified"] as const;
 export type WorkRelation = (typeof WORK_RELATIONS)[number];
@@ -189,6 +198,12 @@ export type WorkIssueInfo = {
 
 /** An issue's work: what is known of it, its plans and resolutions (oldest first), where it stands. */
 export type WorkIssueView = { info: WorkIssueInfo; items: WorkItemView[]; state: IssueState };
+
+/**
+ * What moving or removing a row answers besides the row: the plans of the issue it leaves, among those
+ * the caller sees, that are open again (nothing supersedes or covers them any more).
+ */
+export type WorkReopened = { reopened: WorkPlanRef[] };
 
 /** A page of plans and resolutions across issues, newest change first; the authors of them all come with the first page only. */
 export type WorkListPage = { items: WorkItemView[]; nextCursor: string | null; authors: { id: number; name: string }[] };

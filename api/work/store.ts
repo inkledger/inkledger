@@ -6,11 +6,12 @@
 // ai_analyses are, resolved from the caller's own catalogue by the router (never the tracker).
 import { createHash } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { issueWork, issueWorkIssues, issueWorkMerges, issueWorkRemoved, issueWorkTags, teamMembers, teams, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { t } from "@contracts/i18n";
 import {
   DEFAULT_WORK_KINDS,
+  WORK_MERGE_MAX,
   WORK_PAGE_SIZE,
   WORK_TAG_MAX,
   WORK_TAG_RE,
@@ -21,6 +22,7 @@ import {
   type ResolutionSections,
   type WorkCommit,
   type WorkKind,
+  type ShownStatus,
   type WorkOutcome,
   type WorkRelation,
   type WorkStatus,
@@ -32,7 +34,7 @@ import { xactLock } from "../queries/locks";
 import { baseFolder, repoIdentity } from "@contracts/repo";
 import { anchorIs, sameAnchor, type Anchor } from "./anchor";
 import { visibleTo } from "./access";
-import { badMerge, coveredPlans, isMerged, lockLinks, planLinks, reaches } from "./coverage";
+import { badMerge, broughtIn, coveredPlans, isMerged, lockLinks, planLinks, reaches, type PlanLinks } from "./coverage";
 import { authorNames, commitsOf, questionsOf, sectionsOf, updatesOf } from "./view";
 import { answerIn, applyQuestionOps, keepOpenIn, type QuestionOps } from "./questions";
 
@@ -111,6 +113,9 @@ export const notFound = () => new TRPCError({ code: "NOT_FOUND", message: t("ser
 const notAuthor = () => new TRPCError({ code: "FORBIDDEN", message: t("server.work.notAuthor") });
 const badRevision = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badRevision") });
 const questionGone = () => new TRPCError({ code: "NOT_FOUND", message: t("server.work.questionNotFound") });
+const badMergeInto = () => new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badMergeInto") });
+/** What was read before the locks changed hands or issue meanwhile: nothing is written, the caller reads again. */
+export const changedMeanwhile = () => new TRPCError({ code: "CONFLICT", message: t("server.work.changedMeanwhile") });
 const hasResolutionError = () => new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.work.planHasResolution") });
 
 /** The row read again under its lock (FOR UPDATE), for a read-modify-write of its JSON lists. */
@@ -118,6 +123,20 @@ async function locked(tx: Tx, id: string): Promise<IssueWork> {
   const [row] = await tx.select().from(issueWork).where(eq(issueWork.id, id)).for("update");
   if (!row) throw notFound();
   return row;
+}
+
+/** `was`, read again and held to the end: CONFLICT when it is another's or on another issue by now. Run holding the links of the issue it was on. */
+async function unmoved(tx: Tx, was: IssueWork): Promise<IssueWork> {
+  const row = await locked(tx, was.id);
+  if (row.authorId !== was.authorId || !sameAnchor(row, was)) throw changedMeanwhile();
+  return row;
+}
+
+/** A row of `userId`'s own, held with its issue's links (api/queries/locks.ts says the order). */
+async function heldRow(tx: Tx, userId: number, id: string): Promise<IssueWork> {
+  const was = await ownRow(tx, userId, id);
+  await lockLinks(tx, was);
+  return unmoved(tx, was);
 }
 
 /** A plan some resolution implements (anyone's, whether the caller sees it or not). */
@@ -165,7 +184,7 @@ export async function issueWorkOf(userId: number, anchor: Anchor, kinds: readonl
   return { info, items: items.filter((r) => kinds.includes(r.kind as WorkKind)), state: issueState(items, covered) };
 }
 
-export type ListFilter = { authorId?: number; status?: WorkStatus; tag?: string; teamId?: number; cursor?: string; kinds?: readonly WorkKind[]; batch?: string };
+export type ListFilter = { authorId?: number; status?: ShownStatus; tag?: string; teamId?: number; cursor?: string; kinds?: readonly WorkKind[]; batch?: string };
 
 /** A cursor: the last row's change time and id. */
 const cursorOf = (r: Pick<IssueWork, "updatedAt" | "id">) => `${r.updatedAt.getTime()}_${r.id}`;
@@ -176,13 +195,26 @@ function afterCursor(cursor: string): SQL | undefined {
   return or(lt(issueWork.updatedAt, at), and(eq(issueWork.updatedAt, at), lt(issueWork.id, m[2])));
 }
 
+/** Rows that show `status` (contracts/work.ts shownStatus), covered plans read over the issues of the plans `userId` sees. */
+async function showing(userId: number, status: ShownStatus): Promise<SQL> {
+  if (status === "superseded") return eq(issueWork.status, status);
+  const db = getDb();
+  const anchors = await db
+    .selectDistinct({ trackerType: issueWork.trackerType, trackerBase: issueWork.trackerBase, remoteId: issueWork.remoteId })
+    .from(issueWork)
+    .where(and(eq(issueWork.kind, "plan"), visibleTo(userId)));
+  // One parameter however many they are.
+  const covered = sql`${issueWork.id} IN (SELECT value::uuid FROM json_array_elements_text(${JSON.stringify(broughtIn(await planLinks(db, anchors)))}::json))`;
+  return (status === "covered" ? and(ne(issueWork.status, "superseded"), covered) : and(eq(issueWork.status, status), not(covered))) as SQL;
+}
+
 /** A page of the plans and resolutions `userId` may see across issues, newest change first, and (first page only) their authors. */
 export async function listWork(userId: number, f: ListFilter): Promise<{ rows: IssueWork[]; nextCursor: string | null; authorIds: number[] }> {
   const visible = and(visibleTo(userId), inArray(issueWork.kind, [...(f.kinds ?? DEFAULT_WORK_KINDS)])) as SQL;
   const parts: SQL[] = [visible];
   if (f.batch !== undefined) parts.push(sql`lower(${issueWork.batch}) = lower(${f.batch.trim()})`);
   if (f.authorId !== undefined) parts.push(eq(issueWork.authorId, f.authorId));
-  if (f.status) parts.push(eq(issueWork.status, f.status));
+  if (f.status) parts.push(await showing(userId, f.status));
   if (f.tag) parts.push(sql`${issueWork.tags}::jsonb ? ${f.tag}`);
   if (f.teamId !== undefined) parts.push(inArray(issueWork.authorId, getDb().select({ id: teamMembers.userId }).from(teamMembers).where(eq(teamMembers.teamId, f.teamId))));
   const after = f.cursor ? afterCursor(f.cursor) : undefined;
@@ -218,11 +250,14 @@ export const numbering = {
   },
 };
 
-/** `write` run in a transaction with the next number of a kind on an issue, again if it was taken meanwhile. */
-async function numbered<T>(anchor: Anchor, kind: WorkKind, write: (tx: Tx, number: number) => Promise<T>): Promise<T> {
+/** `write` run in a transaction, the locks `hold` takes first and then the next number of a kind on an issue; again if another save took it. */
+async function numbered<H, T>(anchor: Anchor, kind: WorkKind, hold: (tx: Tx) => Promise<H>, write: (tx: Tx, number: number, held: H) => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await getDb().transaction(async (tx) => write(tx, await numbering.next(tx, anchor, kind)));
+      return await getDb().transaction(async (tx) => {
+        const held = await hold(tx);
+        return write(tx, await numbering.next(tx, anchor, kind), held);
+      });
     } catch (e) {
       if (!uniqueViolation(e)) throw e;
       if (attempt >= NUMBER_ATTEMPTS) throw new TRPCError({ code: "CONFLICT", message: t("server.work.busy"), cause: e });
@@ -274,15 +309,34 @@ async function detach(tx: Tx, row: IssueWork, now: Date): Promise<SideEffect[]> 
   return [...restored, ...[...revisions, ...resolutions, ...merged].map((r) => effectOf(r, "unlinked"))];
 }
 
+/** The plans of an issue `userId` sees that are open: not superseded, not covered. */
+async function openPlans(tx: Tx, userId: number, anchor: Anchor): Promise<Set<string>> {
+  const rows = await tx
+    .select({ id: issueWork.id })
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), ne(issueWork.status, "superseded"), visibleTo(userId)));
+  const covered = coveredPlans(await planLinks(tx, [anchor]));
+  return new Set(rows.map((r) => r.id).filter((id) => !covered.has(id)));
+}
+
+/** `change` made, and the plans of `anchor` (but `row`) that `userId` sees open again after it. */
+async function reopening<T>(tx: Tx, userId: number, row: IssueWork, change: () => Promise<T>): Promise<{ out: T; reopened: string[] }> {
+  const before = await openPlans(tx, userId, row);
+  const out = await change();
+  const after = await openPlans(tx, userId, row);
+  return { out, reopened: [...after].filter((id) => id !== row.id && !before.has(id)) };
+}
+
 // ---------------------------------------------------------------------------
 // Plans.
 
 export type SessionInput = { id?: string; title?: string; project?: string; repo?: string };
-export type SavePlanInput = { text: string; sourceId?: string; pending?: boolean; session?: SessionInput; mergedFrom?: string[] };
+/** `text` left out only with `mergeInto`, which comes with `mergedFrom` (schema.ts savePlanInput). */
+export type SavePlanInput = { text?: string; sourceId?: string; pending?: boolean; session?: SessionInput; mergedFrom?: string[]; mergeInto?: string };
 export type Saved = { outcome: WorkOutcome; row: IssueWork };
 
 /** The session fields a save sets (the ones it was given). */
-function sessionPatch(input: SavePlanInput): Partial<Pick<IssueWork, "sessionId" | "sessionTitle" | "project" | "repo" | "sourceId">> {
+function sessionPatch(input: Pick<SavePlanInput, "session" | "sourceId">): Partial<Pick<IssueWork, "sessionId" | "sessionTitle" | "project" | "repo" | "sourceId">> {
   // A remote that doesn't read as one stores none: never an address as given (it may hold a token). The
   // folder and its repository go together: a new folder without one drops the old one (a viewer who
   // reaches the old repository must not see the new folder by it).
@@ -312,47 +366,90 @@ async function mergeSources(tx: Tx, userId: number, anchor: WorkAnchor, ids: rea
   return rows.map((r) => r.id);
 }
 
+/** Not superseded, and no resolution of its own. */
+const isOpen = (row: IssueWork, links: PlanLinks) => row.status !== "superseded" && !links.implemented.has(row.id);
+
+/** The caller's own open plan of this issue that `mergeInto` names: never one of those it brings together. */
+async function mergeTarget(tx: Tx, userId: number, anchor: WorkAnchor, id: string, sources: readonly string[], links: PlanLinks): Promise<IssueWork> {
+  const row = await ownRow(tx, userId, id);
+  if (row.kind !== "plan" || !sameAnchor(row, anchor)) throw notFound();
+  if (sources.includes(row.id) || !isOpen(row, links)) throw badMergeInto();
+  return row;
+}
+
+/** `row` brings these together too, never made from itself, however many steps away. Whether that is new. */
+async function joinSources(tx: Tx, row: IssueWork, sources: readonly string[], links: PlanLinks): Promise<boolean> {
+  const had = links.sources.get(row.id) ?? [];
+  const added = sources.filter((id) => !had.includes(id));
+  if (added.length === 0) return false;
+  if (had.length + added.length > WORK_MERGE_MAX || added.some((id) => reaches(links, id, row.id))) throw badMerge();
+  await tx.insert(issueWorkMerges).values(added.map((sourceId) => ({ planId: row.id, sourceId })));
+  return true;
+}
+
+/**
+ * The caller's own plan another text is of, for a plain save: their latest from the same source, not
+ * resolved. One they superseded themselves is history: the text is a plan of its own.
+ */
+async function sameSource(tx: Tx, mine: readonly IssueWork[], sourceId: string | undefined): Promise<IssueWork | null> {
+  const row = sourceId === undefined ? undefined : mine.find((r) => r.sourceId === sourceId);
+  if (!row || (await resolutionOf(tx, row.id))) return null;
+  return mine.some((r) => r.revisionOf === row.id) ? null : row;
+}
+
+/** Others built on the plan as it reads: a merged plan was written from it, or someone else's revises it. */
+async function builtOn(tx: Tx, row: IssueWork): Promise<boolean> {
+  if (await isMerged(tx, row.id)) return true;
+  const [other] = await tx
+    .select({ id: issueWork.id })
+    .from(issueWork)
+    .where(and(eq(issueWork.revisionOf, row.id), or(isNull(issueWork.authorId), ne(issueWork.authorId, row.authorId ?? 0))))
+    .limit(1);
+  return other !== undefined;
+}
+
 /**
  * A plan saved by `userId` on an issue. Only their own plans there count: the same text again is
- * unchanged (a pending one approved by a save that isn't pending); the same source as their latest
- * plan, not yet resolved, is that plan rewritten; anything else is a new plan, numbered after
- * everyone's. The same text by someone else is a new plan of the caller's.
+ * unchanged (a pending one approved by a save that isn't pending); another text from the same source as
+ * a plan of theirs, not yet resolved, is that plan rewritten; anything else is a new plan, numbered
+ * after everyone's. The same text by someone else is a new plan of the caller's.
  *
- * A plan already brought into a merged one is never rewritten (the merged plan was written from its
- * words): another text of it is a new plan, its revision.
+ * A plan others built on (merged, or revised by someone else) is never rewritten: another text of it
+ * is a new plan, its revision.
  *
- * With `mergedFrom`, the plan brings those together and they stay as they are, whoever wrote them.
- * It is never one of them rewritten: the caller's own open plan with the same text (a plan hook saved
- * it a moment before) takes the links, else it is a new plan.
+ * With `mergedFrom`, the plan brings those together and they stay as they are, whoever wrote them. It
+ * is never one of them rewritten: it is `mergeInto` when given (its words kept without a text), the
+ * caller's own open plan with the same text (a plan hook saved it a moment before), their own open
+ * merge of exactly those plans (the words corrected), else a new plan.
  */
 export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePlanInput, now = new Date()): Promise<Saved> {
-  assertText(input.text);
-  const text = normalize(input.text);
-  const hash = hashOf(text);
+  if (input.text !== undefined) assertText(input.text);
   const session = sessionPatch(input);
-  return numbered(anchor, "plan", async (tx, number): Promise<Saved> => {
+  const hold = async (tx: Tx) => {
     // One save at a time per author and issue: the same plan sent twice at once is found by the second.
     await xactLock(tx, `work-plan:${JSON.stringify([anchor.trackerType, anchor.trackerBase, anchor.remoteId, userId])}`);
-    if (input.mergedFrom) await lockLinks(tx, anchor);
+    await lockLinks(tx, anchor);
+  };
+  return numbered(anchor, "plan", hold, async (tx, number): Promise<Saved> => {
     const mine = await tx
       .select()
       .from(issueWork)
       .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), eq(issueWork.authorId, userId)))
       .orderBy(desc(issueWork.number));
 
-    const sources = input.mergedFrom ? await mergeSources(tx, userId, anchor, input.mergedFrom) : null;
-    const links = sources ? await planLinks(tx, [anchor]) : null;
-    // Merged: a plan with these words takes the links while it is open; one that has them all is the same save again.
-    const has = (r: IssueWork) => links !== null && sources !== null && sources.every((id) => links.sources.get(r.id)?.includes(id));
-    const open = (r: IssueWork) => r.status !== "superseded" && !links?.implemented.has(r.id);
-    const same = mine.find((r) => r.hash === hash && (sources === null || (!sources.includes(r.id) && (has(r) || open(r)))));
+    const merge = input.mergedFrom ? { sources: await mergeSources(tx, userId, anchor, input.mergedFrom), links: await planLinks(tx, [anchor]) } : null;
+    const into = merge && input.mergeInto !== undefined ? await mergeTarget(tx, userId, anchor, input.mergeInto, merge.sources, merge.links) : null;
+    const given = input.text ?? into?.planText;
+    // The schema refuses it first: a text is left out only with mergeInto.
+    if (given === undefined) throw badMergeInto();
+    const text = normalize(given);
+    const hash = hashOf(text);
+
+    const has = (r: IssueWork) => merge !== null && merge.sources.every((id) => merge.links.sources.get(r.id)?.includes(id));
+    const fits = (r: IssueWork) => merge === null || (!merge.sources.includes(r.id) && (has(r) || isOpen(r, merge.links)));
+    const same = (into ? [into] : mine).find((r) => r.hash === hash && fits(r));
     if (same) {
-      const joined = sources !== null && !has(same);
-      if (joined) {
-        // Never made from itself, however many steps away.
-        if (links && sources.some((id) => reaches(links, id, same.id))) throw badMerge();
-        await tx.insert(issueWorkMerges).values(sources.map((sourceId) => ({ planId: same.id, sourceId }))).onConflictDoNothing();
-      }
+      const joined = merge !== null && (await joinSources(tx, same, merge.sources, merge.links));
       const approve = same.status === "pending" && !input.pending;
       const patch: Partial<IssueWork> = { ...session, ...(approve ? { status: "approved" } : {}), ...(joined && same.relation === "unclassified" ? { relation: "new" } : {}) };
       if (!joined && !differs(same, patch)) return { outcome: "unchanged", row: same };
@@ -364,17 +461,16 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
       return { outcome: approve || joined ? "updated" : "unchanged", row };
     }
 
-    const latest = mine.at(0);
-    const again = sources === null && input.sourceId !== undefined && latest !== undefined && latest.sourceId === input.sourceId && !(await resolutionOf(tx, latest.id)) ? latest : null;
-    // Held first: a merge that is reading its words is waited for, and seen.
-    const revised = again && (await isMerged(tx, (await locked(tx, again.id)).id)) ? again : null;
+    const exactly = (r: IssueWork) => merge !== null && has(r) && merge.links.sources.get(r.id)?.length === merge.sources.length && isOpen(r, merge.links);
+    const again = into ?? (merge ? (mine.find(exactly) ?? null) : await sameSource(tx, mine, input.sourceId));
+    const revised = again && (await builtOn(tx, again)) ? again : null;
     if (again && !revised) {
-      const latest = again;
-      const approve = latest.status === "pending" && !input.pending;
+      const joined = merge !== null && (await joinSources(tx, again, merge.sources, merge.links));
+      const approve = again.status === "pending" && !input.pending;
       const [row] = await tx
         .update(issueWork)
-        .set({ planText: text, hash, ...session, ...(approve ? { status: "approved" } : {}), updatedAt: now })
-        .where(eq(issueWork.id, latest.id))
+        .set({ planText: text, hash, ...session, ...(approve ? { status: "approved" } : {}), ...(joined && again.relation === "unclassified" ? { relation: "new" } : {}), updatedAt: now })
+        .where(eq(issueWork.id, again.id))
         .returning();
       return { outcome: "updated", row };
     }
@@ -395,7 +491,7 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
         number,
         authorId: userId,
         status: input.pending ? "pending" : "approved",
-        relation: revised ? "revision" : sources || !first ? "new" : "unclassified",
+        relation: revised ? "revision" : merge || !first ? "new" : "unclassified",
         revisionOf: revised?.id ?? null,
         planText: text,
         hash,
@@ -408,7 +504,7 @@ export async function savePlan(userId: number, anchor: WorkAnchor, input: SavePl
         updatedAt: now,
       })
       .returning();
-    if (sources) await tx.insert(issueWorkMerges).values(sources.map((sourceId) => ({ planId: inserted.id, sourceId })));
+    if (merge) await joinSources(tx, inserted, merge.sources, merge.links);
     if (revised) await tx.update(issueWork).set({ supersededBy: inserted.id, status: "superseded", updatedAt: now }).where(eq(issueWork.id, revised.id));
     return { outcome: "created", row: inserted };
   });
@@ -423,15 +519,12 @@ export type ClassifyInput = { relation: "new" } | { revisionOf: string };
  */
 export async function classify(userId: number, id: string, input: ClassifyInput, now = new Date()): Promise<{ row: IssueWork; effects: SideEffect[] }> {
   return getDb().transaction(async (tx) => {
-    const at = await ownRow(tx, userId, id);
-    if (at.kind !== "plan") throw badRevision();
-    await lockLinks(tx, anchorOfRow(at));
-    // Read again holding the links: another save may have changed them meanwhile.
-    const row = await ownRow(tx, userId, id);
+    const row = await heldRow(tx, userId, id);
+    if (row.kind !== "plan") throw badRevision();
     let other: IssueWork | null = null;
     if ("revisionOf" in input) {
       other = await visibleRow(tx, userId, input.revisionOf);
-      if (other.kind !== "plan" || other.id === row.id || !sameAnchor(other, row) || reaches(await planLinks(tx, [anchorOfRow(row)]), other.id, row.id)) throw badRevision();
+      if (other.kind !== "plan" || other.id === row.id || !sameAnchor(other, row) || reaches(await planLinks(tx, [row]), other.id, row.id)) throw badRevision();
     }
     const effects = await undoRevision(tx, row, now);
     let relation: WorkRelation = "new";
@@ -545,67 +638,87 @@ async function markImplemented(tx: Tx, plan: IssueWork, now: Date): Promise<Side
 }
 
 /** The plans a resolution could be of, named with their ids: the caller says which. */
-async function choosePlan(plans: readonly IssueWork[]): Promise<TRPCError> {
-  const names = await authorNames(plans.map((p) => p.authorId));
+async function choosePlan(tx: Tx, plans: readonly IssueWork[]): Promise<TRPCError> {
+  const names = await authorNames(plans.map((p) => p.authorId), tx);
   const said = [...plans].sort((a, b) => a.number - b.number).map((p) => t("server.work.planChoice", { n: p.number, author: (p.authorId !== null && names.get(p.authorId)) || t("server.work.formerMember"), id: p.id }));
   return new TRPCError({ code: "BAD_REQUEST", message: t("server.work.choosePlan", { plans: said.join("; ") }) });
 }
 
 /**
- * The plan a resolution is of when it names none, among the plans the caller sees that still wait for
- * one (not superseded, no resolution, not covered): their own latest, else the only one there is. Said
- * back to be chosen when it would be a guess: theirs is part of a plan still open that revises or
- * merges it, or there are several, all someone else's. With none waiting, the plan their latest
- * resolution is of, or their latest one, or the issue's latest: more commits for work already told.
+ * The plan a resolution is of when it names none, among the issue's plans the caller sees (one of
+ * theirs or a colleague's is waiting: approved, not superseded, not covered). In order:
+ * 1. their own latest waiting, when newer than the plan they last resolved;
+ * 2. the plan of their latest resolution: more commits for work already told;
+ * 3. they have plans, none waiting: their latest;
+ * 4. they have none: the only one waiting, a former member's too;
+ * 5. none.
+ * Where it would be a guess the plans are said back to be chosen: theirs is part of a plan still open
+ * (1), a colleague's waits beside theirs (3), several wait (4). A colleague's plan not approved yet is
+ * never picked, nor is one that waits while the caller's own work is what the commits are about.
  */
-async function planToResolve(userId: number, anchor: WorkAnchor): Promise<IssueWork | null> {
-  const db = getDb();
-  const [rows, links] = await Promise.all([
-    db
-      .select()
-      .from(issueWork)
-      .where(and(anchorIs(anchor), inArray(issueWork.kind, ["plan", "resolution"]), visibleTo(userId)))
-      .orderBy(desc(issueWork.number)),
-    planLinks(db, [anchor]),
-  ]);
-  const plans = rows.filter((r) => r.kind === "plan" && r.status !== "superseded");
+async function planToResolve(tx: Tx, userId: number, anchor: WorkAnchor): Promise<IssueWork | null> {
+  const plans = await tx
+    .select()
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "plan"), visibleTo(userId)))
+    .orderBy(desc(issueWork.number));
+  const links = await planLinks(tx, [anchor]);
   const covered = coveredPlans(links);
-  const waiting = plans.filter((p) => !covered.has(p.id));
+  const open = plans.filter((p) => p.status !== "superseded" && !covered.has(p.id));
+  const waiting = open.filter((p) => p.status === "approved");
+  const theirs = waiting.filter((p) => p.authorId !== userId);
+
+  // Theirs whether they still see that plan or not: the resolution is their own.
+  const [told] = await tx
+    .select({ planId: issueWork.planId })
+    .from(issueWork)
+    .where(and(anchorIs(anchor), eq(issueWork.kind, "resolution"), eq(issueWork.authorId, userId), isNotNull(issueWork.planId)))
+    .orderBy(desc(issueWork.number))
+    .limit(1);
+  const last = told?.planId ? await locked(tx, told.planId) : null;
+
   const own = waiting.find((p) => p.authorId === userId);
-  if (own) {
-    const over = waiting.filter((p) => p.id !== own.id && reaches(links, p.id, own.id));
-    if (over.length) throw await choosePlan([own, ...over]);
+  if (own && (!last || own.number > last.number)) {
+    const over = open.filter((p) => p.id !== own.id && reaches(links, p.id, own.id));
+    if (over.length) throw await choosePlan(tx, [own, ...over]);
     return own;
   }
-  if (waiting.length > 1) throw await choosePlan(waiting);
-  if (waiting.length === 1) return waiting[0];
-  const told = rows.find((r) => r.kind === "resolution" && r.authorId === userId && r.planId !== null);
-  return rows.find((r) => r.kind === "plan" && r.id === told?.planId) ?? plans.find((p) => p.authorId === userId) ?? plans.at(0) ?? null;
+  if (last) return last;
+  const mine = plans.filter((p) => p.authorId === userId);
+  const latest = mine.find((p) => p.status !== "superseded") ?? mine.at(0);
+  if (latest) {
+    if (theirs.length) throw await choosePlan(tx, [latest, ...theirs]);
+    return latest;
+  }
+  if (theirs.length > 1) throw await choosePlan(tx, theirs);
+  return theirs.at(0) ?? null;
 }
 
 /**
- * A resolution of the caller's: of the given plan, else the one planToResolve finds, else planless. Their resolution of that plan already there gets the commits it
- * hadn't (a dated update entry), else a new one is numbered; the plan becomes done.
+ * A resolution of the caller's: of the given plan, else the one planToResolve finds, else planless.
+ * Their resolution of that plan already there gets the commits it hadn't (a dated update entry), else
+ * a new one is numbered; the plan becomes done.
  */
 export async function saveResolution(userId: number, anchor: WorkAnchor, input: SaveResolutionInput, now = new Date()): Promise<Saved & { plan: IssueWork | null; effects: SideEffect[] }> {
   for (const s of Object.values(input.sections ?? {})) assertText(s);
-  let plan: IssueWork | null = null;
-  if (input.planId !== undefined) {
-    plan = await visibleRow(getDb(), userId, input.planId);
-    if (plan.kind !== "plan" || !sameAnchor(plan, anchor)) throw notFound();
-  } else {
-    plan = await planToResolve(userId, anchor);
-  }
-  // Which of the plan's questions stay open is the plan's author's to say.
-  if (input.keepOpen !== undefined) {
-    if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenNoPlan") });
-    if (plan.authorId !== userId) throw new TRPCError({ code: "FORBIDDEN", message: t("server.work.keepOpenNotAuthor") });
-  }
+  const asked = input.planId !== undefined ? await visibleRow(getDb(), userId, input.planId) : null;
+  if (asked && (asked.kind !== "plan" || !sameAnchor(asked, anchor))) throw notFound();
   // Everything below runs in one transaction under a lock on (issue, author): two saves of the same
   // person's resolution (two sessions, a retried request) take turns, so the second one reads what the
-  // first wrote (no lost commits) and finds its resolution instead of creating a twin.
-  return numbered(anchor, "resolution", async (tx, number) => {
+  // first wrote (no lost commits) and finds its resolution instead of creating a twin. The plan is
+  // chosen, or read again, holding the issue's links: one replaced or moved meanwhile is seen.
+  const hold = async (tx: Tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${["work-resolution", anchor.trackerType, anchor.trackerBase, anchor.remoteId, anchor.issueKey, userId].join("|")}))`);
+    await lockLinks(tx, anchor);
+    const plan = asked ? await unmoved(tx, asked) : await planToResolve(tx, userId, anchor);
+    // Which of the plan's questions stay open is the plan's author's to say.
+    if (input.keepOpen !== undefined) {
+      if (!plan) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.keepOpenNoPlan") });
+      if (plan.authorId !== userId) throw new TRPCError({ code: "FORBIDDEN", message: t("server.work.keepOpenNotAuthor") });
+    }
+    return plan;
+  };
+  return numbered(anchor, "resolution", hold, async (tx, number, plan) => {
     const [existing] = await tx
       .select()
       .from(issueWork)
@@ -660,56 +773,62 @@ export async function saveResolution(userId: number, anchor: WorkAnchor, input: 
 /**
  * The caller's own plan or resolution moved to another issue (they hold), numbered there. Its links
  * are cut first (they were about the issue it leaves). A plan with a resolution stays
- * (PRECONDITION_FAILED): the resolution is about this issue.
+ * (PRECONDITION_FAILED): the resolution is about this issue. `reopened`: the plans of the issue it
+ * leaves, among those the caller sees, open again without it.
  */
-export async function move(userId: number, id: string, target: WorkAnchor, now = new Date()): Promise<{ row: IssueWork; from: WorkAnchor; effects: SideEffect[] }> {
-  const row = await ownRow(getDb(), userId, id);
-  const from = anchorOfRow(row);
-  if (sameAnchor(row, target)) return { row, from, effects: [] };
-  if (row.kind === "assessment" && (await assessmentOf(getDb(), target, row.authorId, row.batch ?? ""))) throw assessmentThere();
-  return numbered(target, row.kind as WorkKind, async (tx, number) => {
+export async function move(userId: number, id: string, target: WorkAnchor, now = new Date()): Promise<{ row: IssueWork; from: WorkAnchor; effects: SideEffect[]; reopened: string[] }> {
+  const was = await ownRow(getDb(), userId, id);
+  const from = anchorOfRow(was);
+  if (sameAnchor(was, target)) return { row: was, from, effects: [], reopened: [] };
+  if (was.kind === "assessment" && (await assessmentOf(getDb(), target, was.authorId, was.batch ?? ""))) throw assessmentThere();
+  const hold = async (tx: Tx) => {
     await lockLinks(tx, from);
-    await assertNoResolution(tx, await locked(tx, row.id));
-    const effects = await detach(tx, row, now);
-    let relation = row.relation;
-    if (row.kind === "plan") {
-      const [first] = await tx
-        .select({ id: issueWork.id })
-        .from(issueWork)
-        .where(and(anchorIs(target), eq(issueWork.kind, "plan")))
-        .limit(1);
-      relation = first ? "unclassified" : "new";
-    }
-    const [saved] = await tx
-      .update(issueWork)
-      .set({
-        trackerType: target.trackerType,
-        trackerBase: target.trackerBase,
-        remoteId: target.remoteId,
-        issueKey: target.issueKey,
-        number,
-        relation,
-        revisionOf: null,
-        supersededBy: null,
-        planId: null,
-        status: row.status === "superseded" ? restoredStatus(row) : row.status,
-        updatedAt: now,
-      })
-      .where(eq(issueWork.id, row.id))
-      .returning();
-    return { row: saved, from, effects };
+    return unmoved(tx, was);
+  };
+  return numbered(target, was.kind as WorkKind, hold, async (tx, number, row) => {
+    await assertNoResolution(tx, row);
+    const { out, reopened } = await reopening(tx, userId, row, async () => {
+      const effects = await detach(tx, row, now);
+      let relation = row.relation;
+      if (row.kind === "plan") {
+        const [first] = await tx
+          .select({ id: issueWork.id })
+          .from(issueWork)
+          .where(and(anchorIs(target), eq(issueWork.kind, "plan")))
+          .limit(1);
+        relation = first ? "unclassified" : "new";
+      }
+      const [saved] = await tx
+        .update(issueWork)
+        .set({
+          trackerType: target.trackerType,
+          trackerBase: target.trackerBase,
+          remoteId: target.remoteId,
+          issueKey: target.issueKey,
+          number,
+          relation,
+          revisionOf: null,
+          supersededBy: null,
+          planId: null,
+          status: row.status === "superseded" ? restoredStatus(row) : row.status,
+          updatedAt: now,
+        })
+        .where(eq(issueWork.id, row.id))
+        .returning();
+      return { row: saved, from, effects };
+    });
+    return { ...out, reopened };
   });
 }
 
 /**
  * The caller's own plan or resolution removed, its links cut first. A plan with a resolution
  * (anyone's) stays (PRECONDITION_FAILED). One that came from an import leaves a mark
- * (issue_work_removed), so importing the same notes again skips it.
+ * (issue_work_removed), so importing the same notes again skips it. `reopened` as for a move.
  */
-export async function remove(userId: number, id: string, now = new Date()): Promise<{ row: IssueWork; effects: SideEffect[] }> {
+export async function remove(userId: number, id: string, now = new Date()): Promise<{ row: IssueWork; effects: SideEffect[]; reopened: string[] }> {
   return getDb().transaction(async (tx) => {
-    await lockLinks(tx, anchorOfRow(await ownRow(tx, userId, id)));
-    const row = await locked(tx, id);
+    const row = await heldRow(tx, userId, id);
     await assertNoResolution(tx, row);
     if (row.originalNumber !== null) {
       await tx
@@ -717,9 +836,12 @@ export async function remove(userId: number, id: string, now = new Date()): Prom
         .values({ userId, trackerType: row.trackerType, trackerBase: row.trackerBase, remoteId: row.remoteId, kind: row.kind, originalNumber: row.originalNumber, removedAt: now })
         .onConflictDoNothing();
     }
-    const effects = await detach(tx, row, now);
-    await tx.delete(issueWork).where(eq(issueWork.id, row.id));
-    return { row, effects };
+    const { out, reopened } = await reopening(tx, userId, row, async () => {
+      const effects = await detach(tx, row, now);
+      await tx.delete(issueWork).where(eq(issueWork.id, row.id));
+      return effects;
+    });
+    return { row, effects: out, reopened };
   });
 }
 
@@ -756,7 +878,7 @@ export async function saveAssessment(userId: number, anchor: WorkAnchor, input: 
     sections,
     ...(input.topic !== undefined ? { topic: input.topic } : {}),
     ...(input.tags !== undefined ? { tags: JSON.stringify(input.tags) } : {}),
-    ...sessionPatch({ text: "", session: input.session }),
+    ...sessionPatch({ session: input.session }),
   });
   for (let attempt = 1; ; attempt++) {
     const existing = await assessmentOf(getDb(), anchor, userId, batch);
@@ -771,7 +893,7 @@ export async function saveAssessment(userId: number, anchor: WorkAnchor, input: 
       return { outcome: "updated", row: saved };
     }
     try {
-      const row = await numbered(anchor, "assessment", async (tx, number) => {
+      const row = await numbered(anchor, "assessment", async () => undefined, async (tx, number) => {
         const [saved] = await tx
           .insert(issueWork)
           .values({ ...anchor, kind: "assessment", number, authorId: userId, status: "done", relation: "new", batch, ...fields(), createdAt: now, updatedAt: now })

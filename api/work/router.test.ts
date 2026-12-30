@@ -94,18 +94,17 @@ describe("auditing issue work", () => {
     expect(JSON.parse((await eventsSince(mark, "work.savePlan"))[0].after ?? "{}")).toMatchObject({ outcome: "unchanged", issueKey: "APP-3" });
   });
 
-  it("superseding a teammate's plan, or implementing it, is recorded against its author", async () => {
+  it("revising a teammate's plan changes nothing of theirs; implementing it is recorded against its author", async () => {
     const hers = await ann.c.work.savePlan({ issueKey: "APP-2", text: "Ann's way" });
     const his = await bob.c.work.savePlan({ issueKey: "APP-2", text: "Bob's way" });
     let mark = await lastId();
     await bob.c.work.classify({ id: his.item.id, revisionOf: hers.item.id });
-    expect(await eventsSince(mark, "work.plan.status")).toEqual([expect.objectContaining({ actor_user_id: bob.id, target_id: hers.item.id, target_owner_user_id: ann.id })]);
-    expect(JSON.parse((await eventsSince(mark, "work.plan.status"))[0].after ?? "{}")).toMatchObject({ status: "superseded", by: "work.classify" });
-    mark = await lastId();
     await bob.c.work.classify({ id: his.item.id, relation: "new" });
-    expect(JSON.parse((await eventsSince(mark, "work.plan.status"))[0].after ?? "{}")).toMatchObject({ status: "approved" });
+    expect(await eventsSince(mark, "work.plan.status")).toEqual([]);
+    expect((await ann.c.work.item({ id: hers.item.id })).status).toBe("approved");
     mark = await lastId();
     await bob.c.work.saveResolution({ issueKey: "APP-2", planId: hers.item.id, commits: [] });
+    expect(await eventsSince(mark, "work.plan.status")).toEqual([expect.objectContaining({ actor_user_id: bob.id, target_id: hers.item.id, target_owner_user_id: ann.id })]);
     expect(JSON.parse((await eventsSince(mark, "work.plan.status"))[0].after ?? "{}")).toMatchObject({ status: "done", implemented: true, by: "work.saveResolution" });
   });
 });
@@ -113,13 +112,14 @@ describe("auditing issue work", () => {
 describe("moving and removing a plan teammates' rows point at", () => {
   it("records each row of someone else's that it changed against its author", async () => {
     const hers = await ann.c.work.savePlan({ issueKey: "APP-1", text: "Ann's base" });
-    const his = await bob.c.work.savePlan({ issueKey: "APP-1", text: "Bob's revision" });
-    await bob.c.work.classify({ id: his.item.id, revisionOf: hers.item.id });
+    const his = await bob.c.work.savePlan({ issueKey: "APP-1", text: "Bob's base" });
+    await ann.c.work.classify({ id: hers.item.id, revisionOf: his.item.id });
     let mark = await lastId();
     await bob.c.work.remove({ id: his.item.id });
-    const restored = await eventsSince(mark, "work.plan.status");
-    expect(restored).toEqual([expect.objectContaining({ actor_user_id: bob.id, target_id: hers.item.id, target_owner_user_id: ann.id })]);
-    expect(JSON.parse(restored[0].after ?? "{}")).toMatchObject({ change: "restored", status: "approved", by: "work.remove" });
+    const unlinked = await eventsSince(mark, "work.plan.status");
+    expect(unlinked).toEqual([expect.objectContaining({ actor_user_id: bob.id, target_id: hers.item.id, target_owner_user_id: ann.id })]);
+    expect(JSON.parse(unlinked[0].after ?? "{}")).toMatchObject({ change: "unlinked", status: "approved", by: "work.remove" });
+    expect(await ann.c.work.item({ id: hers.item.id })).toMatchObject({ relation: "unclassified", revisionOf: null });
 
     // A plan a colleague's resolution implements is neither moved nor removed (412), nothing changed.
     const plan = await bob.c.work.savePlan({ issueKey: "APP-1", text: "Bob's next" });

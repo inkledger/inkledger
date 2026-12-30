@@ -4,7 +4,8 @@
 // changed only when its content differs; a new one keeps its original number when free there,
 // else takes the next. Links (what a plan revises, which plan a resolution implements) are given
 // as original numbers and resolved among the import and the caller's own rows of the issue only:
-// an import never changes anyone else's row. One transaction per call (all or nothing), retried
+// an import never changes anyone else's row. What was decided in the app stays: a revision said there,
+// a plan resolved or superseded there. One transaction per call (all or nothing), retried
 // as numbering is when another save took a number meanwhile.
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import { RESOLUTION_SECTIONS, WORK_COMMITS_MAX, WORK_KINDS, WORK_QUESTIONS_MAX, 
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { issueKeyInput } from "../lib/inputs";
 import { anchorIs } from "./anchor";
+import { lockLinks, planLinks, reaches } from "./coverage";
 import { hashOf, normalize, NUMBER_ATTEMPTS, type WorkAnchor } from "./store";
 import { answerText, commitSchema, line, longText, questionText, sectionsSchema, short, tagsSchema, updateEntrySchema } from "./schema";
 import { mergeImported, parseQuestions } from "./questions";
@@ -62,9 +64,10 @@ export type ImportInput = z.infer<typeof importInput>;
 export type ImportedItem = { kind: WorkKind; originalNumber: number; outcome: WorkOutcome; id: string; number: number };
 /**
  * An item left as it is: the caller removed it from inkledger once (issue_work_removed: never brought
- * back), or its plan's text changed after a merged plan was written from it (issue_work_merges).
+ * back), or its plan's text changed after others built on it: a merged plan was written from it
+ * (issue_work_merges), or someone else's plan revises it.
  */
-export type SkippedItem = { kind: WorkKind; originalNumber: number; reason: "removed" | "merged" };
+export type SkippedItem = { kind: WorkKind; originalNumber: number; reason: "removed" | "merged" | "revised" };
 export type ImportResult = { items: ImportedItem[]; skippedItems: SkippedItem[]; issue: WorkOutcome | null; created: number; updated: number; unchanged: number; skipped: number };
 
 /** A JSON value with its keys sorted: two texts of the same value compare equal. */
@@ -165,6 +168,8 @@ function issuePatch(had: IssueWorkIssue | undefined, given: NonNullable<ImportIn
 }
 
 async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pick<ImportInput, "issue" | "items">, now: Date): Promise<ImportResult> {
+  // The links first, then the rows (api/queries/locks.ts).
+  await lockLinks(tx, anchor);
   // Held (FOR UPDATE) to the end: a teammate's answer to a question can't land between this read and the merge.
   const rows = await tx.select().from(issueWork).where(anchorIs(anchor)).orderBy(asc(issueWork.id)).for("update");
   const mine = new Map(rows.filter((r) => r.authorId === userId && r.originalNumber !== null).map((r) => [slot(r.kind, r.originalNumber!), r]));
@@ -212,32 +217,60 @@ async function importOnce(tx: Tx, userId: number, anchor: WorkAnchor, input: Pic
     return by ? (ids.get(slot("plan", by.originalNumber)) ?? null) : null;
   };
 
-  // The caller's plans a merged plan was written from (the rows are held: no merge starts meanwhile).
+  // The caller's plans others built on: a merged plan was written from them, or someone else's revises them.
   const matched = [...mine.values()].filter((r) => r.kind === "plan").map((r) => r.id);
   const merged = new Set(matched.length ? (await tx.select({ id: issueWorkMerges.sourceId }).from(issueWorkMerges).where(inArray(issueWorkMerges.sourceId, matched))).map((m) => m.id) : []);
 
+  const revised = new Set(rows.flatMap((r) => (r.revisionOf && r.authorId !== userId ? [r.revisionOf] : [])));
+  const resolved = new Set(rows.flatMap((r) => (r.kind === "resolution" && r.planId ? [r.planId] : [])));
+  const revisedBy = new Map(rows.map((r) => [r.id, r.revisionOf]));
+
+  /** What the item makes of its row, but for what the app decided since: its revision, and that it is done or superseded. */
+  const contentFor = (item: ImportItem, row: IssueWork, revisionOf: string | null): Content => {
+    const want = contentOf(item);
+    if (item.kind !== "plan") return want;
+    const told = item.revisionOfOriginal !== undefined && !skippedKeys.has(slot("plan", item.revisionOfOriginal));
+    const keepRelation = (revisionOf !== null && !told) || (want.relation === "unclassified" && row.relation !== "unclassified");
+    const superseded = row.status === "superseded" && row.supersededBy !== null && revisedBy.get(row.supersededBy) === row.id;
+    const done = resolved.has(row.id) && row.implemented;
+    return {
+      ...want,
+      ...(keepRelation ? { relation: row.relation as ImportItem["relation"] } : {}),
+      ...(superseded ? { status: "superseded" as const } : done && want.status !== "superseded" ? { status: row.status as ImportItem["status"] } : {}),
+      ...(done ? { implemented: true } : {}),
+    };
+  };
+
   // Second pass: content and links compared with what each row holds.
   const items: ImportedItem[] = [];
+  const added: { id: string; from: string }[] = [];
   for (const item of kept) {
     const key = slot(item.kind, item.originalNumber);
     const row = inserted.get(key) ?? mine.get(key)!;
-    if (merged.has(row.id) && contentOf(item).hash !== row.hash) {
-      skippedItems.push({ kind: item.kind, originalNumber: item.originalNumber, reason: "merged" });
+    if ((merged.has(row.id) || revised.has(row.id)) && contentOf(item).hash !== row.hash) {
+      skippedItems.push({ kind: item.kind, originalNumber: item.originalNumber, reason: merged.has(row.id) ? "merged" : "revised" });
       continue;
     }
+    const told = item.kind === "plan" ? linked(item, item.revisionOfOriginal) : null;
+    if (told && row.revisionOf === null) added.push({ id: row.id, from: told });
     const links: Links = {
-      revisionOf: item.kind === "plan" ? linked(item, item.revisionOfOriginal) : null,
+      // Added when the notes tell it, never taken away nor changed once there: it may be the app's.
+      revisionOf: row.revisionOf ?? told,
       planId: item.kind === "resolution" ? linked(item, item.planOriginal) : null,
       supersededBy: supersededBy(item) ?? (created.has(key) ? null : row.supersededBy),
     };
     // Questions only when the item gives them, merged with the row's (their ids and answers kept).
     const questions = item.questions === undefined ? {} : { questions: JSON.stringify(mergeImported(parseQuestions(row.questions), item.questions, userId, new Date(item.createdAt).getTime(), now)) };
-    const want = { ...contentOf(item), ...links, ...questions };
+    const want = { ...contentFor(item, row, links.revisionOf), ...links, ...questions };
     const fields = changedFields(row, want);
     const outcome: WorkOutcome = created.has(key) ? "created" : fields.length > 0 ? "updated" : "unchanged";
     if (fields.length > 0) await tx.update(issueWork).set({ ...want, ...(created.has(key) ? {} : { updatedAt: now }) }).where(eq(issueWork.id, row.id));
     items.push({ kind: item.kind, originalNumber: item.originalNumber, outcome, id: row.id, number: row.number });
   }
+
+  // With the revisions and merges already saved, the ones added here close no circle: else nothing is written.
+  const all = added.length ? await planLinks(tx, [anchor]) : null;
+  if (all && added.some((l) => reaches(all, l.from, l.id))) throw new TRPCError({ code: "BAD_REQUEST", message: t("server.work.badRevision") });
 
   let issue: WorkOutcome | null = null;
   if (input.issue) {

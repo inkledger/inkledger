@@ -3,7 +3,7 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { issueWork, users, type IssueWork, type IssueWorkIssue } from "@db/schema";
 import { ASSESSMENT_SECTIONS, questionState, RESOLUTION_SECTIONS, type WorkSections, type WorkCommit, type WorkIssueInfo, type WorkItemView, type WorkKind, type WorkPlanRef, type WorkQuestion, type WorkQuestionView, type WorkRelation, type WorkStatus, type WorkUpdate } from "@contracts/work";
-import { getDb } from "../queries/connection";
+import { getDb, type DbOrTx } from "../queries/connection";
 import { folderFor, reposReachedBy, sessionFor, visibleTo } from "./access";
 import { coveredPlans, planLinks } from "./coverage";
 import { isRecord, parseQuestions, questionPeople } from "./questions";
@@ -51,10 +51,10 @@ export function sectionsOf(row: Pick<IssueWork, "sections"> & Partial<Pick<Issue
 /** The people rows name: their names (display name, else username) and the usernames they have. */
 export type People = { names: Map<number, string>; usernames: Map<number, string> };
 
-export async function authorPeople(ids: readonly (number | null)[]): Promise<People> {
+export async function authorPeople(ids: readonly (number | null)[], db: DbOrTx = getDb()): Promise<People> {
   const wanted = [...new Set(ids.filter((id): id is number => id !== null))];
   if (wanted.length === 0) return { names: new Map(), usernames: new Map() };
-  const rows = await getDb().select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, wanted));
+  const rows = await db.select({ id: users.id, name: users.displayName, username: users.username }).from(users).where(inArray(users.id, wanted));
   return {
     names: new Map(rows.map((u) => [u.id, u.name || u.username || ""])),
     usernames: new Map(rows.flatMap((u): [number, string][] => (u.username ? [[u.id, u.username]] : []))),
@@ -62,7 +62,7 @@ export async function authorPeople(ids: readonly (number | null)[]): Promise<Peo
 }
 
 /** The names of rows' authors (display name, else username). */
-export const authorNames = async (ids: readonly (number | null)[]): Promise<Map<number, string>> => (await authorPeople(ids)).names;
+export const authorNames = async (ids: readonly (number | null)[], db?: DbOrTx): Promise<Map<number, string>> => (await authorPeople(ids, db)).names;
 
 /**
  * The plans among `ids` that some resolution implements (anyone's, seen by the caller or not: a
@@ -84,19 +84,27 @@ export async function resolvedPlans(ids: readonly string[]): Promise<Set<string>
  */
 export type LinkContext = { covered: ReadonlyMap<string, string | null>; sources: ReadonlyMap<string, readonly string[]>; refs: ReadonlyMap<string, WorkPlanRef> };
 
+/** The plans among `ids` that `viewerId` may be told of, by id. */
+async function refsFor(ids: readonly string[], viewerId: number): Promise<Map<string, WorkPlanRef>> {
+  if (ids.length === 0) return new Map();
+  const seen = await getDb()
+    .select({ id: issueWork.id, number: issueWork.number, authorId: issueWork.authorId, name: users.displayName, username: users.username })
+    .from(issueWork)
+    .leftJoin(users, eq(users.id, issueWork.authorId))
+    .where(and(inArray(issueWork.id, [...ids]), visibleTo(viewerId)));
+  return new Map(seen.map((r) => [r.id, { id: r.id, number: r.number, authorId: r.authorId, authorName: r.authorId === null ? null : r.name || r.username || "" }]));
+}
+
+/** These plans as a view names them, by number. */
+export const planRefs = async (ids: readonly string[], viewerId: number): Promise<WorkPlanRef[]> => [...(await refsFor(ids, viewerId)).values()].sort((a, b) => a.number - b.number);
+
 /** The links around `rows`, for `viewerId` (none given: no other plan is named). */
 export async function linkContext(rows: readonly Pick<IssueWork, "id" | "kind" | "trackerType" | "trackerBase" | "remoteId">[], viewerId?: number): Promise<LinkContext> {
   const plans = rows.filter((r) => r.kind === "plan");
   const links = await planLinks(getDb(), plans);
   const covered = coveredPlans(links);
   const named = [...new Set(plans.flatMap((r) => [covered.get(r.id) ?? null, ...(links.sources.get(r.id) ?? [])]).filter((id): id is string => id !== null))];
-  if (viewerId === undefined || named.length === 0) return { covered, sources: links.sources, refs: new Map() };
-  const seen = await getDb()
-    .select({ id: issueWork.id, number: issueWork.number, authorId: issueWork.authorId, name: users.displayName, username: users.username })
-    .from(issueWork)
-    .leftJoin(users, eq(users.id, issueWork.authorId))
-    .where(and(inArray(issueWork.id, named), visibleTo(viewerId)));
-  return { covered, sources: links.sources, refs: new Map(seen.map((r) => [r.id, { id: r.id, number: r.number, authorId: r.authorId, authorName: r.authorId === null ? null : r.name || r.username || "" }])) };
+  return { covered, sources: links.sources, refs: viewerId === undefined ? new Map() : await refsFor(named, viewerId) };
 }
 
 /**
