@@ -395,6 +395,8 @@ describe("how the files are written in the repository", { timeout: 60_000 }, () 
     h.put("old/a.txt", Buffer.from("citt\xe0, citt\xe0\r\nplain\r\n", "latin1"));
     h.put("old/b.txt", Buffer.from("perch\xe9 citt\xe0\n", "latin1"));
     h.put("new.txt", "città\nplain\n");
+    // Not text, with those bytes in it by chance.
+    h.put("logo.png", Buffer.concat([Buffer.from([0x89, 0, 1]), Buffer.from("\ncittà\n")]));
     h.commit("one");
     mixed = { id: 12, folder: "mixed", url: "file://" + h.dir, deny: [] };
     await copied(shop, lib, mixed);
@@ -402,10 +404,10 @@ describe("how the files are written in the repository", { timeout: 60_000 }, () 
   const grep = async (args: Record<string, unknown>) => (await ask("grep", args, [mixed])).text;
 
   it("grep for an accent says it, whatever part is shown", async () => {
-    const note = "[files are searched here as UTF-8, whatever they are in the repository: there 2 of these 3 files are in Windows-1252 (Latin-1), the rest in UTF-8]";
+    const note = "[files are searched here as UTF-8, whatever they are in the repository: there 2 of these 4 files are in Windows-1252 (Latin-1), the rest in UTF-8 or not text]";
     for (const more of [{}, { output_mode: "count" }, { output_mode: "content" }, { output_mode: "content", head_limit: 1 }]) expect(await grep({ pattern: "città", ...more })).toContain(note);
     expect(await grep({ pattern: "citt\\xe0" })).toContain(note);
-    expect(await grep({ pattern: "perché", path: "/inkledger/mixed/old" })).toContain("there 1 of these 1 file is in Windows-1252");
+    expect(await grep({ pattern: "perché", path: "/inkledger/mixed/old" })).toContain("there this file is in Windows-1252 (Latin-1)]");
   });
   it("an empty answer to a search for bytes says that bytes aren't looked for", async () => {
     const text = await grep({ pattern: "citt(?-u:\\xe0)" });
@@ -421,7 +423,7 @@ describe("how the files are written in the repository", { timeout: 60_000 }, () 
   it("-o: only what matches, each on its line, and the lines counted as ever", async () => {
     expect(body(await grep({ pattern: "c\\w+|pl", output_mode: "content", "-o": true, "-C": 1, path: "/inkledger/mixed/old/a.txt" }))).toBe("/inkledger/mixed/old/a.txt\n1:città\n1:città\n2:pl");
     expect(body(await grep({ pattern: "tà\\r?\\npl", output_mode: "content", "-o": true, multiline: true, path: "/inkledger/mixed/new.txt" }))).toBe("/inkledger/mixed/new.txt\n1:tà\npl");
-    expect(await grep({ pattern: "citt.", output_mode: "content", "-o": true, "-n": false, head_limit: 1 })).toContain("matching lines 1-1 of 3");
+    expect(await grep({ pattern: "citt.", output_mode: "content", "-o": true, "-n": false, head_limit: 1 })).toContain("matching lines 1-1 of 4");
   });
 });
 

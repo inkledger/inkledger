@@ -51,7 +51,9 @@ function encodings(parts: readonly Of<"files">[]): string[] {
   const all = parts.reduce((n, p) => n + p.found.total.files, 0);
   const windows = parts.reduce<number | null>((n, p) => (n === null || p.found.windows === null ? null : n + (p.found.windows ?? 0)), 0);
   if (all === 0) return [`${say}: an accent is found in any of them, a byte of another encoding isn't`];
-  return [windows === null ? say : `${say}: there ${windows} of these ${many(all, "file")} ${windows === 1 ? "is" : "are"} in Windows-1252 (Latin-1), the rest in UTF-8`];
+  if (windows === null) return [say];
+  const there = windows === all ? `${all === 1 ? "this file is" : `all these ${all} files are`} in Windows-1252 (Latin-1)` : `${windows} of these ${all} files ${windows === 1 ? "is" : "are"} in Windows-1252 (Latin-1), the rest in UTF-8 or not text`;
+  return [`${say}: there ${there}`];
 }
 
 /** How to go on, when a page isn't all. */
