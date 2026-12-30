@@ -141,16 +141,15 @@ test("an issue not in the catalogue is copied for an agent too, its links workin
   }
 });
 
-test("Analyse on an issue not in the catalogue, its project's repositories known", async () => {
+test("Analyse on an issue not in the catalogue", async () => {
   const jira = await fakeJira();
   try {
     await withApp(
       {
         seed: async db => {
           await db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url);
-          // DEMO is a project the connection knows (DEMO-101 is in it), with a repository set.
-          const [c] = await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, '10000', 'DEMO', 'Demo', 1) ON CONFLICT (connection_id, remote_id) DO UPDATE SET key = 'DEMO' RETURNING id");
-          await db.q("INSERT INTO container_paths (user_id, container_id, label, path, position) VALUES (1, ?, 'demo', '~/code/demo', 0)", c.id);
+          // DEMO is a project the connection knows (DEMO-101 is in it).
+          await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, '10000', 'DEMO', 'Demo', 1) ON CONFLICT (connection_id, remote_id) DO UPDATE SET key = 'DEMO'");
         },
       },
       async ({ page, base, db }) => {
@@ -159,10 +158,10 @@ test("Analyse on an issue not in the catalogue, its project's repositories known
         await page.getByRole("heading", { name: /Someone else's report/ }).first().waitFor();
         await page.getByText("Not in catalog").first().waitFor();
         await page.getByRole("button", { name: "More actions on DEMO-202" }).click();
-        await page.getByRole("menuitem", { name: "Analyse in the code (1 repositories)" }).click();
+        await page.getByRole("menuitem", { name: "Analyse with your agent" }).click();
         await page.getByText("Command copied: paste it in a terminal").waitFor();
         const cmd = await page.evaluate(() => navigator.clipboard.readText());
-        assert.match(cmd, /^cd ~\/'code\/demo' && claude 'Analyse the issue below/);
+        assert.match(cmd, /^claude '/);
         assert.match(cmd, /## DEMO-202: Someone else/);
         assert.deepEqual(await db.q("SELECT key FROM issues WHERE key = 'DEMO-202'"), []);
       }
@@ -212,34 +211,26 @@ test("branch name and commit message: from the menu and with b / m, the key firs
     assert.equal(await read(), "DEMO-101 Test task number 1");
   }));
 
-test("Analyse: with the project's repositories set, the issue's menu copies a terminal command, the issue its last word", async () => {
+test("Analyse: the issue's menu copies a terminal command that starts the agent wherever the person is, the issue its last word", async () => {
   const jira = await fakeJira();
   try {
     await withApp(
       {
         seed: async db => {
           await db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url);
-          const [c] = await db.q("INSERT INTO containers (connection_id, remote_id, key, name, created_at) VALUES (1, 'demo', 'DEMOX', 'Demo code', 1) ON CONFLICT DO NOTHING RETURNING id");
-          await db.q("UPDATE issues SET container_id = ? WHERE key = 'DEMO-101'", c.id);
         },
       },
-      async ({ page, base, db }) => {
+      async ({ page, base }) => {
         await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
-        // Settings → Repositories: the project's folders.
-        await page.goto(`${base}/settings/repositories`);
-        await page.getByRole("button", { name: /^Add a path to DEMOX/ }).click();
-        await page.getByRole("textbox", { name: /^Path 1 of DEMOX/ }).fill("~/code/demo app");
-        await page.getByRole("textbox", { name: /^Name of path 1 of DEMOX/ }).click();
-        await until(() => db.q("SELECT path FROM container_paths"), rows => rows.length > 0, { timeout: 5_000 });
-        assert.deepEqual(await db.q("SELECT label, path FROM container_paths"), [{ label: "app", path: "~/code/demo app" }]);
         // The issue's menu: Analyse.
         await page.goto(`${base}/issues/DEMO-101`);
         await page.getByRole("heading", { name: /Test task number 1/ }).first().waitFor();
         await page.getByRole("button", { name: "More actions on DEMO-101" }).click();
-        await page.getByRole("menuitem", { name: "Analyse in the code (1 repositories)" }).click();
+        await page.getByRole("menuitem", { name: "Analyse with your agent" }).click();
         await page.getByText("Command copied: paste it in a terminal").waitFor();
         const cmd = await page.evaluate(() => navigator.clipboard.readText());
-        assert.match(cmd, /^cd ~\/'code\/demo app' && claude 'Analyse the issue below against the code in these repositories:\n- app: ~\/code\/demo app\n/);
+        assert.match(cmd, /^claude '/);
+        assert.doesNotMatch(cmd, /~\//);
         assert.match(cmd, /# DEMO-101: Test task number 1/);
         assert.ok(cmd.endsWith("'"), "the prompt is the last, quoted word");
       }

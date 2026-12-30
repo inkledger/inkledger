@@ -322,7 +322,7 @@ function CodeRow({ code }: { code: CodeReach }) {
           {more > 0 && <li className="text-caption text-muted-foreground">{t("pages.deskChat.code.more", { count: more })}</li>}
         </ul>
       )}
-      <p className={cn("text-caption text-muted-foreground", code.mode !== "none" ? "basis-full" : "min-w-0 flex-1 [overflow-wrap:anywhere]")} data-chat-mode>
+      <p className="basis-full text-caption text-muted-foreground [overflow-wrap:anywhere]" data-chat-mode>
         {line}
       </p>
     </div>

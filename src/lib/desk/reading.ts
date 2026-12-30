@@ -84,7 +84,7 @@ export function createReader(ask: Send = send): (call: DeskChatToolCall, signal?
 
   return async (call, signal) => {
     /** What the runner holds for this reading: let go whatever way it ends. */
-    let held: string | null = null;
+    let held: string | undefined;
     try {
       for (let again = false; ; again = true) {
         let { reply, marks } = await ask(DESK_CODE_PATHS.read, { tool: call.name, args: call.arguments, pins: Object.fromEntries(pins), seen: Object.fromEntries(seen) }, signal);
@@ -92,7 +92,7 @@ export function createReader(ask: Send = send): (call: DeskChatToolCall, signal?
           held = reply.ticket;
           ({ reply, marks } = await ask(DESK_CODE_PATHS.more, { ticket: held, part: 1 }, signal));
         }
-        held = reply.status === "done" ? reply.ticket : null;
+        held = reply.status === "done" ? (reply.ticket ?? undefined) : undefined;
         if (reply.status === "done") {
           remember(reply);
           return { ok: !reply.error, text: said(reply), marks, read: reply.sources.map(({ folder, branch, readCommit }) => ({ folder, branch, readCommit })) };
@@ -106,7 +106,7 @@ export function createReader(ask: Send = send): (call: DeskChatToolCall, signal?
         if (again) return { ok: false, text: "error: what may be read is changing right now: ask again in a moment", marks: [], read: [] };
       }
     } finally {
-      if (held !== null) void ask(DESK_CODE_PATHS.leave, { ticket: held }).catch(() => undefined);
+      if (held !== undefined) void ask(DESK_CODE_PATHS.leave, { ticket: held }).catch(() => undefined);
     }
   };
 }
