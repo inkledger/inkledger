@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkItemView, WorkQuestionView, WorkTreeIssue, WorkTreeView } from "@contracts/work";
-import { buildWorkTree, flatten, folderName, keptItems, latestPlan, linksOf, locate, noteTarget, openQuestionGroups, pathTo, questionCount, toCheck, type WorkFilters, type WorkLabels } from "./workTreeModel";
+import { buildWorkTree, byAuthor, flatten, folderName, keptItems, latestPlan, linksOf, locate, noteTarget, openQuestionGroups, pathTo, questionCount, toCheck, type WorkFilters, type WorkLabels } from "./workTreeModel";
 
 const labels: WorkLabels = { plan: n => `plan ${n}`, resolution: n => `resolution ${n}`, assessment: n => `assessment ${n}`, noBatch: "no batch", issueNote: "issue note", formerMember: "former" };
 const none: WorkFilters = { view: "all", author: null, status: null, tag: null, team: null, q: "" };
@@ -93,6 +93,23 @@ describe("Notes › Work's tree", () => {
     expect(keptItems(tree, app1, { ...none, q: "cache" }, labels).map(i => i.id)).toEqual([p2.id]);
     expect(keptItems(tree, app1, { ...none, q: "slow bob" }, labels).map(i => i.id)).toEqual([r1.id, p2.id]);
     expect(buildWorkTree(tree, { ...none, q: "nothing like it" }, labels)).toEqual([]);
+  });
+
+  it("a covered plan is filtered as covered, not by the status it was left with; a superseded one stays superseded", () => {
+    const [open, covered, old] = [item({ number: 1 }), item({ number: 2, covered: true }), item({ number: 3, covered: true, status: "superseded" })];
+    const app = issue({ issueKey: "APP-5", items: [open, covered, old] });
+    const kept = (status: WorkFilters["status"]) => keptItems(tree, app, { ...none, status }, labels).map(i => i.number);
+    expect([kept("approved"), kept("covered"), kept("superseded")]).toEqual([[1], [2], [3]]);
+  });
+
+  it("groups rows by who wrote them: the reader first, then by name, whoever left last", () => {
+    const rows = [item({ number: 1, authorId: null, authorName: null }), item({ number: 2, authorId: 3, authorName: "Marco" }), item({ number: 3, authorId: 1 }), item({ number: 4, authorId: 2, authorName: "Bob" }), item({ kind: "resolution", number: 1, authorId: 3, authorName: "Marco" }), item({ number: 5, authorId: null, authorName: null })];
+    expect(byAuthor(rows, 3).map(g => [g.name, g.items.map(i => `${i.kind} ${i.number}`)])).toEqual([
+      ["Marco", ["plan 2", "resolution 1"]],
+      ["Ann", ["plan 3"]],
+      ["Bob", ["plan 4"]],
+      [null, ["plan 1", "plan 5"]],
+    ]);
   });
 
   it("finds where a row is, and the folders to open to reveal it", () => {

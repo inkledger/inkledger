@@ -4,7 +4,8 @@
 // view, Open/Resolved scope or filters (the server already left out what the caller may not see).
 import {
   ISSUE_STATES,
-  WORK_STATUSES,
+  SHOWN_STATUSES,
+  shownStatus,
   type WorkItemView,
   type WorkTreeIssue,
   type WorkTreeView,
@@ -193,7 +194,7 @@ export function sortValue(
       return item ? -1 : (issue.verifiedAt ?? -1);
     case "state":
       return item
-        ? WORK_STATUSES.indexOf(item.status)
+        ? SHOWN_STATUSES.indexOf(shownStatus(item))
         : ISSUE_STATES.indexOf(issue.state) - ISSUE_STATES.length;
     case "trackerStatus":
       return item ? "" : (issue.trackerStatus ?? "");
@@ -275,7 +276,7 @@ function groupValue(row: TableRow, by: GroupBy, labels: WorkLabels): string {
     case "state":
       return row.issue.state;
     case "status":
-      return row.item?.status ?? "";
+      return row.item ? shownStatus(row.item) : "";
     case "author":
       return row.item ? authorOf(row.item, labels) : "";
     case "none":
@@ -298,7 +299,7 @@ function groupOrder(
       : by === "state"
         ? ISSUE_STATES.indexOf(v as (typeof ISSUE_STATES)[number])
         : by === "status"
-          ? WORK_STATUSES.indexOf(v as (typeof WORK_STATUSES)[number])
+          ? SHOWN_STATUSES.indexOf(v as (typeof SHOWN_STATUSES)[number])
           : 0;
   if (by === "author")
     return (

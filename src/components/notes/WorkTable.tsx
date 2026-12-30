@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { BadgeCheck } from "lucide-react";
-import type { WorkItemView } from "@contracts/work";
+import type { ShownStatus, WorkItemView } from "@contracts/work";
 import { Chip } from "@/components/app/Chip";
 import { CopyButton } from "@/components/app/CopyButton";
 import {
@@ -64,7 +64,7 @@ function groupLabel(group: TableGroup): string {
       );
     case "status":
       return t(
-        `pages.notes.work.statuses.${group.value as "pending" | "approved" | "done" | "superseded"}`
+        `pages.notes.work.statuses.${group.value as ShownStatus}`
       );
     default:
       return group.value;

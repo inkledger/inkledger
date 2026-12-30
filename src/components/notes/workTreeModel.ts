@@ -1,7 +1,7 @@
 // Notes › Work's tree (docs/work/issue-work.md, batch 4), pure: the issues of work.tree as the vault's
 // folders ("KEY Summary", the issue note, then "plan N" and "resolution N"), narrowed by the page's
 // view, filters and search, and the links between a plan, its revisions and its resolutions.
-import { questionState, type IssueState, type WorkFolder, type WorkItemView, type WorkQuestionView, type WorkStatus, type WorkTreeIssue, type WorkTreeView } from "@contracts/work";
+import { questionState, shownStatus, type IssueState, type ShownStatus, type WorkFolder, type WorkItemView, type WorkQuestionView, type WorkTreeIssue, type WorkTreeView } from "@contracts/work";
 import { baseFolder } from "@contracts/repo";
 
 export const WORK_VIEWS = ["mine", "all", "check", "questions", "author", "plans", "resolutions", "batches"] as const;
@@ -14,7 +14,8 @@ export type WorkScope = (typeof WORK_SCOPES)[number];
 export type WorkFilters = {
   view: WorkView;
   author: number | null;
-  status: WorkStatus | null;
+  /** As the rows show it: "covered" apart from "approved" */
+  status: ShownStatus | null;
   tag: string | null;
   team: number | null;
   q: string;
@@ -113,7 +114,7 @@ export function keptItems(tree: Pick<WorkTreeView, "teams">, issue: WorkTreeIssu
     if (f.view === "check" && !toCheck(issue, item)) return false;
     if (f.view === "questions" && listedQuestions(item, f.closed === true).length === 0) return false;
     if (f.author !== null && item.authorId !== f.author) return false;
-    if (f.status !== null && item.status !== f.status) return false;
+    if (f.status !== null && shownStatus(item) !== f.status) return false;
     if (f.tag !== null && !item.tags.includes(f.tag)) return false;
     // A team not among the caller's (a stale link) keeps nothing.
     if (f.team !== null && (!team || item.authorId === null || !team.memberIds.includes(item.authorId))) return false;
@@ -290,4 +291,4 @@ export const latestPlan = (items: readonly WorkItemView[]): WorkItemView | null 
 
 /** Tones of the chips: a state and a status read the same everywhere. */
 export const STATE_TONE: Record<IssueState, "neutral" | "info" | "success" | "warning"> = { none: "neutral", inProgress: "info", resolved: "success", reopened: "warning" };
-export const STATUS_TONE: Record<WorkStatus, "neutral" | "info" | "success" | "warning"> = { pending: "warning", approved: "info", done: "success", superseded: "neutral" };
+export const STATUS_TONE: Record<ShownStatus, "neutral" | "info" | "success" | "warning"> = { pending: "warning", approved: "info", covered: "success", done: "success", superseded: "neutral" };

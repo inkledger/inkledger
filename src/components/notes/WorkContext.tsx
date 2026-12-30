@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { ExternalLink, FolderGit2 } from "lucide-react";
-import type { WorkFolder, WorkItemView, WorkTreeIssue } from "@contracts/work";
+import { shownStatus, type WorkFolder, type WorkItemView, type WorkTreeIssue } from "@contracts/work";
 import { safeExternalUrl } from "@contracts/links";
 import { Chip } from "@/components/app/Chip";
 import { issuePath } from "@/lib/issues";
@@ -27,15 +27,10 @@ export function FolderChip({ folder, className }: { folder: WorkFolder | null | 
  * ("Covered by plan 3"; without the number when the reader doesn't see that plan).
  */
 export function StatusChip({ item }: { item: Pick<WorkItemView, "status" | "covered" | "coveredBy"> }) {
-  if (item.covered && item.status !== "superseded")
-    return (
-      <Chip variant="dot" tone="success">
-        {item.coveredBy ? t("pages.notes.work.coveredBy", { n: item.coveredBy.number }) : t("pages.notes.work.covered")}
-      </Chip>
-    );
+  const status = shownStatus(item);
   return (
-    <Chip variant="dot" tone={STATUS_TONE[item.status]}>
-      {t(`pages.notes.work.statuses.${item.status}`)}
+    <Chip variant="dot" tone={STATUS_TONE[status]}>
+      {status === "covered" && item.coveredBy ? t("pages.notes.work.coveredBy", { n: item.coveredBy.number }) : t(`pages.notes.work.statuses.${status}`)}
     </Chip>
   );
 }

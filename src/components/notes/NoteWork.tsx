@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useBack } from "@/hooks/useNavHistory";
 import { ChevronLeft, Search } from "lucide-react";
-import { WORK_KINDS, WORK_STATUSES, WORK_TREE_MAX, type WorkStatus } from "@contracts/work";
+import { SHOWN_STATUSES, WORK_KINDS, WORK_TREE_MAX, type ShownStatus } from "@contracts/work";
 import { trpc } from "@/lib/trpc";
 import { useAuth } from "@/hooks/useAuth";
 import { useUrlFields } from "@/hooks/useUrlState";
@@ -35,11 +35,11 @@ const ANY = "any";
 const LAYOUTS = ["tree", "table"] as const;
 type Layout = (typeof LAYOUTS)[number];
 
-const fields: Fields<{ view: WorkView; state: WorkScope; author: number; status: WorkStatus | ""; tag: string; team: number; q: string; sel: string; closed: "" | "1"; layout: Layout; table: WorkTableName; sort: string }> = {
+const fields: Fields<{ view: WorkView; state: WorkScope; author: number; status: ShownStatus | ""; tag: string; team: number; q: string; sel: string; closed: "" | "1"; layout: Layout; table: WorkTableName; sort: string }> = {
   view: { key: "view", fallback: "mine", codec: oneOf(WORK_VIEWS) },
   state: { key: "state", fallback: "open", codec: oneOf(WORK_SCOPES) },
   author: { key: "author", fallback: 0, codec: int },
-  status: { key: "status", fallback: "", codec: oneOf(["", ...WORK_STATUSES]) },
+  status: { key: "status", fallback: "", codec: oneOf(["", ...SHOWN_STATUSES]) },
   tag: { key: "tag", fallback: "", codec: text },
   team: { key: "team", fallback: 0, codec: int },
   q: { key: "q", fallback: "", codec: text },
@@ -225,13 +225,13 @@ export function NoteWork() {
                 {url.author > 0 && !(data?.authors ?? []).some(a => a.id === url.author) && <SelectItem value={String(url.author)}>{t("pages.notes.work.formerMember")}</SelectItem>}
               </SelectContent>
             </Select>
-            <Select value={url.status || ANY} onValueChange={v => setUrl({ status: pick(v) as WorkStatus | "" })}>
+            <Select value={url.status || ANY} onValueChange={v => setUrl({ status: pick(v) as ShownStatus | "" })}>
               <SelectTrigger className="w-auto min-w-32 max-w-full" aria-label={t("pages.notes.work.status")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ANY}>{t("pages.notes.work.anyStatus")}</SelectItem>
-                {WORK_STATUSES.map(s => (
+                {SHOWN_STATUSES.map(s => (
                   <SelectItem key={s} value={s}>
                     {t(`pages.notes.work.statuses.${s}`)}
                   </SelectItem>

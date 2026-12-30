@@ -23,7 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/useAuth";
-import { folderLabel, folderName, itemLabel, linksOf, noteTarget, STATE_TONE } from "./workTreeModel";
+import { byAuthor, folderLabel, folderName, itemLabel, linksOf, noteTarget, STATE_TONE } from "./workTreeModel";
 import { FolderChip, IssueKeyLink, StatusChip, TrackerLink } from "./WorkContext";
 import { mergedText, workLabels } from "./workLabels";
 import { RemovePlanButton } from "./RemovePlanButton";
@@ -415,7 +415,7 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
   const resolutions = issue.items.length - plans;
   const description = info.data?.info.description ?? "";
   const related = info.data?.info.related ?? [];
-  const rows = [...issue.items].sort((a, b) => (a.kind === b.kind ? a.number - b.number : a.kind === "plan" ? -1 : 1));
+  const me = useAuth().user?.id ?? null;
   // Where its work was written, once each (the ones the caller may see).
   const folders = [...new Map(issue.items.flatMap(i => (i.folder && folderLabel(i.folder) ? [[i.folder.repo ?? folderLabel(i.folder), i.folder] as const] : []))).values()];
   return (
@@ -494,19 +494,31 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
         </Block>
       )}
       <Block title={t("pages.notes.work.tree")}>
-        <ul className="grid gap-1">
-          {rows.map(row => (
-            <li key={row.id} className="flex flex-wrap items-center gap-2">
-              <RowLink item={row} select={select} />
-              <StatusChip item={row} />
-              {row.summary && (
-                <div className="min-w-0 basis-full text-muted-foreground">
-                  <Markdown text={row.summary} />
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
+        {byAuthor(issue.items, me).map(group => {
+          const name = group.name ?? t("pages.notes.work.formerMember");
+          return (
+            <section key={group.authorId ?? "none"} aria-label={t("pages.notes.work.workOf", { name })} className="grid min-w-0 gap-1">
+              <h4 className="text-caption font-medium text-muted-foreground [overflow-wrap:anywhere]">{name}</h4>
+              <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
+                {group.items.map(row => {
+                  const merged = mergedText(row);
+                  return (
+                    <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-2">
+                      <RowLink item={row} select={select} />
+                      <StatusChip item={row} />
+                      {merged && <p className="min-w-0 basis-full text-caption text-muted-foreground [overflow-wrap:anywhere]">{merged}</p>}
+                      {row.summary && (
+                        <div className="min-w-0 basis-full text-muted-foreground">
+                          <Markdown text={row.summary} />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          );
+        })}
       </Block>
     </article>
   );

@@ -5,6 +5,7 @@ import type { WorkItemView } from "@contracts/work";
 import { trpc } from "@/lib/trpc";
 import { toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
+import { planNames } from "./workLabels";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -20,15 +21,15 @@ import {
 /**
  * Its author's "Remove plan", asked first. A plan a resolution implements stays (the server refuses
  * it too, 412, even for a resolution the author can't see): the button is off and says why when one
- * shows. Removed, the issue's note is shown (`done`).
+ * shows. Removed, the issue's note is shown (`done`), and the plans open again without it are named.
  */
 export function RemovePlanButton({ item, label, resolved, done }: { item: WorkItemView; label: string; resolved: boolean; done: () => void }) {
   const [open, setOpen] = useState(false);
   const whyId = useId();
   const utils = trpc.useUtils();
   const remove = trpc.work.remove.useMutation({
-    onSuccess: async () => {
-      toast.success(t("pages.notes.work.planRemoved", { plan: label }));
+    onSuccess: async ({ reopened }) => {
+      toast.success(t("pages.notes.work.planRemoved", { plan: label }), reopened.length ? { description: t("pages.notes.work.plansReopened", { plans: planNames(reopened).join(", ") }) } : undefined);
       done();
       utils.work.item.setData({ id: item.id }, undefined);
       await Promise.all([utils.work.tree.invalidate(), utils.work.issue.invalidate()]);

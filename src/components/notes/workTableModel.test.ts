@@ -194,6 +194,19 @@ describe("Notes › Work's tables (the vault's Base views)", () => {
     ).toBe(true);
   });
 
+  it("Covered plans are a group of their own, between the approved and the done ones, and sort there", () => {
+    const rows = [item({ number: 1, status: "done" }), item({ number: 2, covered: true }), item({ number: 3 })];
+    const one = { ...tree, issues: [issue({ issueKey: "APP-7", items: rows })] };
+    expect(shape(workTable(one, "plans", DEFAULT_SORT, labels))).toEqual([
+      ["approved", ["APP-7 plan 3"]],
+      ["covered", ["APP-7 plan 2"]],
+      ["done", ["APP-7 plan 1"]],
+    ]);
+    const at = (n: number) => sortValue({ id: rows[n].id, issue: one.issues[0], item: rows[n] }, "state", labels) as number;
+    expect(at(2)).toBeLessThan(at(1));
+    expect(at(1)).toBeLessThan(at(0));
+  });
+
   it("By author: plans grouped by author username, a former member last", () => {
     expect(shape(workTable(tree, "authors", DEFAULT_SORT, labels))).toEqual([
       ["ann", ["APP-2 plan 1", "APP-4 plan 3", "APP-10 plan 1"]],

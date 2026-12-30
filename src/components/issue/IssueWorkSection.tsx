@@ -1,6 +1,6 @@
 import { Link } from "react-router";
 import { Info, MessageCircleQuestion } from "lucide-react";
-import type { WorkItemView } from "@contracts/work";
+import { shownStatus, type WorkItemView } from "@contracts/work";
 import { trpc } from "@/lib/trpc";
 import { t } from "@/i18n";
 import { PanelSection } from "@/components/app/Panel";
@@ -71,7 +71,7 @@ export function IssueWorkSection({ issueKey, connectionId, lazy = false }: { iss
               <Info aria-hidden className="icon-first-line h-3.5 w-3.5 shrink-0" />
               {t("pages.notes.work.latest", { label: itemLabel(latest, labels), author: latest.authorName ?? t("pages.notes.work.formerMember") })}
             </p>
-            <p className="text-body-sm [overflow-wrap:anywhere]">{latest.summary || latest.topic || t(`pages.notes.work.statuses.${latest.status}`)}</p>
+            <p className="text-body-sm [overflow-wrap:anywhere]">{latest.summary || latest.topic || t(`pages.notes.work.statuses.${shownStatus(latest)}`)}</p>
           </div>
         )}
         {byAuthor(work.items, me).map(group => {

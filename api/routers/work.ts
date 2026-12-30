@@ -149,7 +149,7 @@ export const workRouter = createRouter({
   }),
 
   /** One's own plan or resolution removed; `reopened` as for a move. */
-  remove: protectedProcedure.input(removeInput).mutation(async ({ ctx, input }): Promise<{ removed: true } & WorkReopened> => {
+  remove: protectedProcedure.input(removeInput).mutation(async ({ ctx, input }): Promise<{ removed: boolean } & WorkReopened> => {
     const out = await remove(ctx.user.id, input.id);
     await record(ctx, "work.remove", { target: target(out.row), after: { issueKey: out.row.issueKey, kind: out.row.kind, number: out.row.number, detached: out.effects.length } });
     await recordEffects(ctx, "work.remove", out.effects, ctx.user.id);

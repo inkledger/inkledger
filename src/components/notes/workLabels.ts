@@ -1,4 +1,4 @@
-import type { WorkItemView } from "@contracts/work";
+import type { WorkItemView, WorkPlanRef } from "@contracts/work";
 import { t } from "@/i18n";
 import type { WorkLabels } from "./workTreeModel";
 
@@ -12,11 +12,14 @@ export const workLabels = (): WorkLabels => ({
   formerMember: t("pages.notes.work.formerMember"),
 });
 
-/** What a merged plan brings together, in words: "Brings together: plan 1 by Anna, plan 3 by Marco, 1 more". Null for any other row. */
+/** Plans named with who wrote them: "no. 1 by Anna, no. 3 by Marco". */
+export const planNames = (plans: readonly WorkPlanRef[]): string[] => plans.map(p => t("pages.notes.work.planBy", { n: p.number, author: p.authorName ?? t("pages.notes.work.formerMember") }));
+
+/** What a merged plan brings together, in words: "Merges: no. 1 by Anna, no. 3 by Marco, 1 you can't see". Null for any other row. */
 export function mergedText(item: Pick<WorkItemView, "mergedFrom">): string | null {
   const { plans, hidden } = item.mergedFrom;
   if (plans.length + hidden === 0) return null;
-  const said = plans.map(p => t("pages.notes.work.planBy", { n: p.number, author: p.authorName ?? t("pages.notes.work.formerMember") }));
+  const said = planNames(plans);
   if (hidden > 0) said.push(t("pages.notes.work.mergedHidden", { count: hidden }));
   return t("pages.notes.work.mergedFrom", { plans: said.join(", ") });
 }
