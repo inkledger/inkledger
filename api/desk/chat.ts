@@ -1,8 +1,9 @@
 // The Desk's chat (docs/work/desk.md, batches 4c and 4d): a conversation with the local
 // model about the issues shown on the desk. The context is built here from the issues'
 // agent copies (the user's own only); the conversation itself lives in the page.
-// The code is never read here: the model asks for tools, this route hands the calls to
-// the page, which runs them on the user's machine and posts again with the results.
+// The code isn't read here: the model asks for tools, this route hands the calls to the page,
+// which has them read (code.ts) and posts again with the results. Whether those may still be
+// shown to the model is asked again right before each round goes to it.
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { streamSSE, type SSEStreamingApi } from "hono/streaming";
@@ -11,8 +12,24 @@ import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { containers, issues, type User } from "@db/schema";
 import { DESK_MAX_PANES, deskIssues, deskPaneSchema, emptySlotSchema, type DeskPane, type ReadableSlot } from "@contracts/desk";
-import { DESK_CHAT_KEPT_TURNS, DESK_CHAT_PATH, DESK_CHAT_REACH_PATH, DESK_CHAT_TURN_CHARS, type DeskChatIssue, type DeskChatReach, type DeskChatToolCall, type DeskChatWire } from "@contracts/deskChat";
-import { CODE_TOOLS, EXTRACTS_CHARS, MAX_TOOL_ROUNDS, TOOL_RESULT_CHARS, type CodeToolName } from "@contracts/codeTools";
+import {
+  DESK_CHAT_KEPT_TURNS,
+  DESK_CHAT_PATH,
+  DESK_CHAT_REACH_PATH,
+  DESK_CHAT_ROUNDS,
+  DESK_CHAT_TURN_CHARS,
+  DESK_CODE_CHARS,
+  DESK_CODE_TOOLS,
+  DESK_FOUND_CHARS,
+  DESK_FOUND_MAX,
+  type DeskChatIssue,
+  type DeskChatReach,
+  type DeskChatToolCall,
+  type DeskChatWire,
+  type DeskCodeTool,
+} from "@contracts/deskChat";
+import { CODE_ROOT } from "@contracts/code";
+import { CODE_TOOLS } from "@contracts/codeTools";
 import { issueMarkdown } from "@contracts/issueCopy";
 import { emptyDoc } from "@contracts/richtext";
 import { t } from "@contracts/i18n";
@@ -26,8 +43,8 @@ import { agentCopy } from "../issues/agentCopy";
 import { toolCallsInText, withoutThinking } from "../ai/providers/ollama";
 import { aiErrorText, aiFor, refusalText, type AiChoice } from "../ai/registry";
 import { AiError, type AiToolCall, type AiWireMessage } from "../ai/types";
-import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, type DeskChatCode } from "../ai/prompts/deskChat";
-import { pathsOf } from "../routers/projectPaths";
+import { deskChatSystem, deskChatTools, languageReminder, NO_STEPS_LEFT, WITHHELD, type DeskChatCode } from "../ai/prompts/deskChat";
+import { deskRepos, marksSchema, openNow } from "./code";
 import { createRateLimiter } from "../lib/security";
 import { isShuttingDown } from "../lib/shutdown";
 import { keepAlive } from "../lib/sse";
@@ -36,7 +53,7 @@ import { keepAlive } from "../lib/sse";
 const ISSUE_CHARS = 8_000;
 /** Six issues at their longest, the instructions and a few turns (tokens). */
 const NUM_CTX = 24_576;
-/** With code: the issues, the tool rounds (compacted by the page) or the extracts (tokens). */
+/** With code: the issues, the tool rounds (compacted by the page) or what it found (tokens). */
 const NUM_CTX_CODE = 32_768;
 /** The turns sent back: the latest ones (an older question falls out first). */
 const KEPT_TURNS = DESK_CHAT_KEPT_TURNS;
@@ -53,8 +70,8 @@ const CONTEXT_MS = 120_000;
 
 /** A person asks a few questions a minute; a loop is stopped. */
 const limiter = createRateLimiter(12, 60_000);
-/** Each question may take up to MAX_TOOL_ROUNDS rounds: counted apart, still bounded. */
-const roundLimiter = createRateLimiter(12 * MAX_TOOL_ROUNDS, 60_000);
+/** Each question may take up to DESK_CHAT_ROUNDS rounds: counted apart, still bounded. */
+const roundLimiter = createRateLimiter(12 * DESK_CHAT_ROUNDS, 60_000);
 /** Answers being written for one user at once (a few tabs). */
 const STREAMS_PER_USER = 3;
 const streams = new Map<number, number>();
@@ -149,13 +166,14 @@ const plain = (text: string) => text.replace(/[*_`[\]<>\\]/g, "");
 /**
  * The simulator's model (OLLAMA_SIMULATOR) with code in reach: a scripted round. Tools
  * offered and none run yet: it greps the first repository for the first key; with a
- * result (or extracts) it answers citing the result's first line.
+ * result (or what the page found) it answers citing its first line.
  */
 function simulatedCode(context: readonly DeskChatIssue[], current: readonly DeskChatWire[], code: DeskChatCode): string | AiToolCall[] | null {
   const key = context[0]?.key ?? "";
   const results = current.filter(m => m.role === "tool");
-  if (code.mode === "tools" && code.tools.includes("grep") && code.repos.length && !results.length) return [{ name: "grep", arguments: { repo: code.repos[0], query: key } }];
-  const found = results.length ? results[results.length - 1].content : code.mode === "extracts" ? code.extracts : null;
+  if (code.mode === "tools" && code.tools.includes("code_grep") && code.repos.length && !results.length)
+    return [{ name: "code_grep", arguments: { pattern: key, path: `${CODE_ROOT}${code.repos[0].folder}/`, output_mode: "content" } }];
+  const found = results.length ? results[results.length - 1].content : code.mode === "found" ? code.found : null;
   if (found === null) return null;
   const line = found.split("\n").find(l => l.trim() && !l.startsWith("#")) ?? "(nothing)";
   return [
@@ -165,31 +183,53 @@ function simulatedCode(context: readonly DeskChatIssue[], current: readonly Desk
     "",
     `- ${plain(line).slice(0, 200)}`,
     "",
-    "Every line above comes from your code, read on your machine.",
+    "Every line above comes from the repositories this server keeps.",
   ].join("\n");
 }
 
-const label = z
-  .string()
-  .trim()
-  .min(1)
-  .max(80)
-  .refine(s => !/[\\/]/.test(s) && !s.startsWith("~"));
-const toolCall = z.object({ name: z.enum(CODE_TOOLS), arguments: z.record(z.string(), z.unknown()) }).refine(c => JSON.stringify(c.arguments).length <= CALL_CHARS);
+/** The tools a page opened before 0.3.7 ran on the person's computer: its rounds are read, and left out (ownRounds). */
+const toolName = z.enum([...DESK_CODE_TOOLS, ...CODE_TOOLS]);
+const toolCall = z.object({ name: toolName, arguments: z.record(z.string(), z.unknown()) }).refine(c => JSON.stringify(c.arguments).length <= CALL_CHARS);
 const wire = z.discriminatedUnion("role", [
   z.object({ role: z.literal("user"), content: z.string().trim().min(1).max(TURN_CHARS) }),
   z.object({ role: z.literal("assistant"), content: z.string().max(TURN_CHARS), tool_calls: z.array(toolCall).min(1).max(CALLS_PER_ROUND).optional() }),
-  z.object({ role: z.literal("tool"), name: z.enum(CODE_TOOLS), content: z.string().max(TOOL_RESULT_CHARS) }),
+  z.object({ role: z.literal("tool"), name: toolName, content: z.string().max(DESK_CODE_CHARS), marks: marksSchema.optional() }),
 ]);
+type SentWire = z.output<typeof wire>;
 const requestSchema = z
   .object({
     panes: z.array(z.union([deskPaneSchema, emptySlotSchema])).max(20),
     messages: z.preprocess(trimEarlier, z.array(wire).min(1).max(200)),
-    tools: z.array(z.enum(CODE_TOOLS)).max(CODE_TOOLS.length).optional(),
-    repos: z.array(label).max(20).optional(),
-    extracts: z.string().max(EXTRACTS_CHARS).optional(),
+    // Left out by an older page, whose own `tools`, `repos` and `extracts` say nothing here.
+    code: z
+      .object({
+        tools: z.array(z.enum(DESK_CODE_TOOLS)).max(DESK_CODE_TOOLS.length),
+        found: z.array(z.object({ label: z.string().max(400), text: z.string().max(DESK_FOUND_CHARS), marks: marksSchema })).max(DESK_FOUND_MAX).optional(),
+      })
+      .optional(),
   })
-  .refine(b => wellFormed(b.messages));
+  .refine(b => wellFormed(b.messages) && (b.code?.found ?? []).reduce((n, f) => n + f.label.length + f.text.length, 0) <= DESK_FOUND_CHARS);
+
+const isDeskTool = (name: string): name is DeskCodeTool => (DESK_CODE_TOOLS as readonly string[]).includes(name);
+/**
+ * The conversation with only the rounds this server read: one of an older page (its tools ran on the
+ * person's computer, and its results don't say what they were read from) is left out whole.
+ */
+function ownRounds(messages: readonly SentWire[]): DeskChatWire[] {
+  const out: DeskChatWire[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role === "tool") continue;
+    if (m.role === "user" || !m.tool_calls) {
+      out.push({ role: m.role, content: m.content });
+      continue;
+    }
+    const calls = m.tool_calls.flatMap((c): DeskChatToolCall[] => (isDeskTool(c.name) ? [{ name: c.name, arguments: c.arguments }] : []));
+    const results = messages.slice(i + 1, i + 1 + m.tool_calls.length).flatMap((r): DeskChatWire[] => (r.role === "tool" && isDeskTool(r.name) && r.marks ? [{ role: "tool", name: r.name, content: r.content, marks: r.marks }] : []));
+    if (calls.length === m.tool_calls.length && results.length === calls.length) out.push({ role: "assistant", content: m.content, tool_calls: calls }, ...results);
+  }
+  return out;
+}
 
 const weight = (m: unknown): number => {
   if (typeof m !== "object" || m === null) return 0;
@@ -229,9 +269,9 @@ function trimEarlier(raw: unknown): unknown {
 /**
  * A conversation that can be sent: it ends with a question or a tool result; an answer
  * says something or calls tools; each call has exactly its result, right after it; the
- * current question took MAX_TOOL_ROUNDS rounds at most; the whole is bounded.
+ * current question took DESK_CHAT_ROUNDS rounds at most; the whole is bounded.
  */
-function wellFormed(messages: readonly DeskChatWire[]): boolean {
+function wellFormed(messages: readonly SentWire[]): boolean {
   const last = messages[messages.length - 1];
   if (last?.role !== "user" && last?.role !== "tool") return false;
   if (messages.reduce((n, m) => n + m.content.length + (m.role === "assistant" && m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0) > TOTAL_CHARS) return false;
@@ -248,13 +288,13 @@ function wellFormed(messages: readonly DeskChatWire[]): boolean {
       }
     }
   }
-  return owed === 0 && rounds(currentQuestion(messages)) <= MAX_TOOL_ROUNDS;
+  return owed === 0 && rounds(currentQuestion(messages)) <= DESK_CHAT_ROUNDS;
 }
 
-const lastQuestionAt = (messages: readonly DeskChatWire[]) => messages.map(m => m.role).lastIndexOf("user");
+const lastQuestionAt = (messages: readonly { role: string }[]) => messages.map(m => m.role).lastIndexOf("user");
 /** The last question and its tool rounds. */
-const currentQuestion = (messages: readonly DeskChatWire[]) => messages.slice(Math.max(0, lastQuestionAt(messages)));
-const rounds = (current: readonly DeskChatWire[]) => current.filter(m => m.role === "assistant" && m.tool_calls).length;
+const currentQuestion = <M extends { role: string }>(messages: readonly M[]): M[] => messages.slice(Math.max(0, lastQuestionAt(messages)));
+const rounds = (current: readonly SentWire[]) => current.filter(m => m.role === "assistant" && m.tool_calls).length;
 
 /** The turns sent to the model: the latest earlier ones (questions and answers alone), then the current question whole. */
 function keptMessages(messages: readonly DeskChatWire[]): DeskChatWire[] {
@@ -286,11 +326,10 @@ async function roundContext(user: User, desk: { panes: readonly ReadableSlot[] }
   return value;
 }
 
-/** What the chat can reach for the issues shown: their projects' repository paths, and the model. */
-async function deskChatReach(user: User, ai: AiChoice, panes: readonly ReadableSlot[]): Promise<DeskChatReach> {
+/** The user's own issues among these panes, and their projects. */
+async function shownIssues(user: User, panes: readonly ReadableSlot[]) {
   const shown = deskIssues({ panes }).slice(0, DESK_MAX_PANES);
-  const model = { on: ai.ok, tools: ai.ok && (await ai.provider.tools()) };
-  if (!shown.length) return { model, projects: [], issues: [] };
+  if (!shown.length) return { projects: [], issues: [] };
   const rows = await getDb()
     .select({ connectionId: issues.connectionId, key: issues.key, summary: issues.summary, containerId: issues.containerId })
     .from(issues)
@@ -304,24 +343,55 @@ async function deskChatReach(user: User, ai: AiChoice, panes: readonly ReadableS
         .where(and(inArray(containers.id, ids), isNotNull(containers.key)))
         .orderBy(asc(containers.key))
     : [];
+  return { projects, issues: mine.map(r => ({ key: r.key, title: r.summary })) };
+}
+
+/** What the chat can reach for the issues shown: the repositories open to the person, and the model. */
+async function deskChatReach(user: User, ai: AiChoice, panes: readonly ReadableSlot[]): Promise<DeskChatReach> {
+  const [tools, shown] = await Promise.all([ai.ok && ai.provider.tools(), shownIssues(user, panes)]);
   return {
-    model,
-    projects: await Promise.all(projects.map(async p => ({ containerId: p.id, key: p.key, name: p.name, repos: await pathsOf(user.id, p.id) }))),
-    issues: mine.map(r => ({ key: r.key, title: r.summary })),
+    model: { on: ai.ok, tools },
+    projects: shown.projects.map(p => ({ containerId: p.id, key: p.key, name: p.name, repos: [] })),
+    issues: shown.issues,
+    code: await deskRepos(user, shown.projects.map(p => p.key)),
   };
 }
 
 /**
- * POST /api/desk/chat `{ panes, messages, tools?, repos?, extracts? }`: the answer to the
+ * The code this round goes to the model with, and the conversation, as they may be shown now: a text
+ * from a repository no longer open to the person, or by other rules, is withheld. Asked right before
+ * the model is, whatever was open when the text was read.
+ */
+async function codeNow(user: User, body: { panes: readonly ReadableSlot[]; code?: NonNullable<z.output<typeof requestSchema>["code"]> }, messages: readonly DeskChatWire[], stepsLeft: boolean) {
+  const { projects } = body.code ? await shownIssues(user, body.panes) : { projects: [] };
+  const [reach, open] = await Promise.all([body.code ? deskRepos(user, projects.map(p => p.key)) : null, openNow(user)]);
+  const shown = messages.map(m => (m.role === "tool" && !open(m.marks) ? { ...m, content: WITHHELD } : m));
+  const readable = reach?.reason === null;
+  const offered: DeskCodeTool[] = stepsLeft && readable ? [...new Set(body.code?.tools ?? [])] : [];
+  const found = (body.code?.found ?? [])
+    .filter(f => readable && f.text.trim() && open(f.marks))
+    .map(f => `### ${f.label}\n${f.text.trim()}`)
+    .join("\n\n");
+  const code: DeskChatCode =
+    offered.length || (readable && rounds(messages) > 0)
+      ? { mode: "tools", tools: offered, repos: reach?.repositories ?? [], ...(found ? { found } : {}) }
+      : found
+        ? { mode: "found", found }
+        : { mode: "none", why: reach?.message };
+  return { messages: shown, offered, code };
+}
+
+/**
+ * POST /api/desk/chat `{ panes, messages, code? }`: the answer to the
  * conversation's last question (or tool result) as server-sent events: `context` (the
  * issues read), `delta` (each piece written) and now and then `draft` (the answer so far
  * as a document), then `done` (the whole answer, also as a document to draw), or
- * `tool_calls` (the tools the model wants run: the page runs them and asks again), or
+ * `tool_calls` (what the model wants read: the page has it read and asks again), or
  * `error`. The model off: a single `off` event, never an error. The client gone, the
  * request to the model is aborted.
  *
- * POST /api/desk/chat/reach `{ panes }`: the projects of the issues shown with their
- * repository paths, and whether the model is on and can call tools.
+ * POST /api/desk/chat/reach `{ panes }`: the projects of the issues shown, the repositories
+ * open to the person (or why none), and whether the model is on and can call tools.
  */
 export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
   app.post(DESK_CHAT_REACH_PATH, async c => {
@@ -344,10 +414,10 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
     const parsed = requestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: t("server.deskChat.invalid") }, 400);
     const body = parsed.data;
-    const messages = keptMessages(body.messages);
+    const messages = keptMessages(ownRounds(body.messages));
     const current = currentQuestion(messages);
     // A round only when this server asked for its tools; else it is counted as a question.
-    const isRound = current.some(m => m.role === "tool") && takeRound(user.id);
+    const isRound = currentQuestion(body.messages).some(m => m.role === "tool") && takeRound(user.id);
     const wait = (isRound ? roundLimiter : limiter).hit(String(user.id));
     if (wait > 0) return c.json({ error: t("server.deskChat.tooMany", { count: wait }) }, 429);
     c.header("Cache-Control", "no-store");
@@ -363,22 +433,8 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
       if (e instanceof TRPCError && e.code === "NOT_FOUND") return c.json({ error: e.message }, 404);
       throw e;
     }
-    const stepsLeft = rounds(current) < MAX_TOOL_ROUNDS;
-    const offered: CodeToolName[] = stepsLeft && body.repos?.length ? [...new Set(body.tools ?? [])] : [];
-    const code: DeskChatCode = offered.length
-      ? { mode: "tools", tools: offered, repos: body.repos ?? [], extracts: body.extracts }
-      : body.extracts?.trim()
-        ? { mode: "extracts", extracts: body.extracts }
-        : rounds(current) > 0
-          ? { mode: "tools", tools: [], repos: body.repos ?? [] }
-          : { mode: "none" };
+    const stepsLeft = rounds(current) < DESK_CHAT_ROUNDS;
     const locale = currentLocale();
-    const prompt: AiWireMessage[] = [
-      { role: "system", content: deskChatSystem(context.markdown, context.issues.map(i => i.key), code, locale) },
-      ...messages.map(toOllama),
-      ...(stepsLeft ? [] : [{ role: "system" as const, content: NO_STEPS_LEFT }]),
-      { role: "system", content: languageReminder(locale) },
-    ];
     const question = current[0]?.role === "user" ? current[0].content : "";
     // Counted with no wait in between: two requests can't both take the last place.
     if ((streams.get(user.id) ?? 0) >= STREAMS_PER_USER) return c.json({ error: t("server.deskChat.tooMany", { count: 5 }) }, 429);
@@ -400,12 +456,20 @@ export function registerDeskChatRoutes(app: Hono<{ Bindings: HttpBindings }>) {
       let drawnAt = 0;
       const calls: DeskChatToolCall[] = [];
       try {
+        const now = await codeNow(user, body, messages, stepsLeft);
+        const { offered, code } = now;
+        const prompt: AiWireMessage[] = [
+          { role: "system", content: deskChatSystem(context.markdown, context.issues.map(i => i.key), code, locale) },
+          ...now.messages.map(toOllama),
+          ...(stepsLeft ? [] : [{ role: "system" as const, content: NO_STEPS_LEFT }]),
+          { role: "system", content: languageReminder(locale) },
+        ];
         const pieces = provider.streamChat(prompt, {
           signal: upstream.signal,
           numCtx: code.mode === "none" ? NUM_CTX : NUM_CTX_CODE,
           numPredict: 2_000,
           tools: offered.length ? deskChatTools(offered) : undefined,
-          simulated: simulatedCode(context.issues, current, code) ?? simulatedAnswer(context.issues, question),
+          simulated: simulatedCode(context.issues, currentQuestion(now.messages), code) ?? simulatedAnswer(context.issues, question),
         });
         // Only the tools offered, a few a round: anything else the model invents is dropped.
         const take = (asked: readonly AiToolCall[]) => {

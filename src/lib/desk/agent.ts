@@ -1,31 +1,44 @@
-import type { DeskChatEvent, DeskChatIssue, DeskChatRequest, DeskChatToolCall, DeskChatWire } from "@contracts/deskChat";
+import {
+  DESK_CHAT_ROUNDS,
+  DESK_FOUND_CHARS,
+  type DeskChatEvent,
+  type DeskChatIssue,
+  type DeskChatRequest,
+  type DeskChatToolCall,
+  type DeskChatWire,
+  type DeskCodeTool,
+  type DeskFound,
+} from "@contracts/deskChat";
+import { CODE_ROOT } from "@contracts/code";
 import type { ReadableSlot } from "@contracts/desk";
 import type { RichDoc } from "@contracts/richtext";
-import { EXTRACTS_CHARS, MAX_TOOL_ROUNDS, TOOL_RESULT_CHARS, capText, type CodeToolName } from "@contracts/codeTools";
 import { randomUUID } from "@/lib/randomId";
+import { cutTo, type ReadAt, type Reading } from "./reading";
 
 /**
  * The Desk chat's agent loop (docs/work/desk.md, batch 4d: a Pi-style native harness). One
- * small state machine for the browser and the app: ask the server, which asks the model;
- * when the model wants tools, run them here (`runTool`: the app's Rust commands or a
- * connected folder), append the results and ask again; at most MAX_TOOL_ROUNDS rounds, then
+ * small state machine: ask the server, which asks the model; when the model wants tools,
+ * have them read (`runTool`: the server's copies of the repositories open to the person,
+ * reading.ts), append the results and ask again; at most DESK_CHAT_ROUNDS rounds, then
  * the model gets no tools and must answer. Old tool results are compacted to one line each
  * when the conversation nears its budget. With a model that can't call tools, the loop
- * searches the code itself first and sends the extracts with the question.
+ * searches the code itself first and sends what it found with the question.
  */
 
 /** A message of the loop: a tool result also keeps its one-line summary, for compaction. */
-export type AgentWire = DeskChatWire | { role: "tool"; name: CodeToolName; content: string; brief: string };
+export type AgentWire = DeskChatWire | (Extract<DeskChatWire, { role: "tool" }> & { brief: string });
 
 /** A tool step as the conversation shows it. */
 export type AgentStep = {
   id: string;
   call: DeskChatToolCall;
   status: "running" | "done" | "failed";
-  /** One line: what was asked and what came ("grep "MAGA-400" in app: 3 hits"). */
+  /** One line: what was asked. */
   brief: string;
   /** What the model read (empty while running). */
   text: string;
+  /** The repositories it was read from, each at its commit. */
+  read: ReadAt[];
 };
 
 export type AgentEvent =
@@ -40,11 +53,9 @@ export type AgentEvent =
   | { type: "error"; message: string }
   | { type: "off"; message: string };
 
-export type ToolRun = { ok: boolean; text: string; brief: string; /** Nothing found (left out of extracts). */ empty?: boolean };
-
 export type AgentDeps = {
   post: (body: DeskChatRequest, signal?: AbortSignal) => AsyncIterable<DeskChatEvent>;
-  runTool: (call: DeskChatToolCall, signal?: AbortSignal) => Promise<ToolRun>;
+  runTool: (call: DeskChatToolCall, signal?: AbortSignal) => Promise<Reading>;
   /** A tool that takes longer is given up on (the model is told). */
   toolTimeoutMs?: number;
   /** Shown while a step runs: its one-line description. */
@@ -56,14 +67,14 @@ export type AgentInput = {
   history: DeskChatWire[];
   question: string;
   panes: readonly ReadableSlot[];
-  /** The tools the page can run now. */
-  tools: CodeToolName[];
-  /** The repositories in reach, by label. */
+  /** The tools the model may use now. */
+  tools: DeskCodeTool[];
+  /** The folders of the repositories of these issues' projects: searched first (none: all of them). */
   repos: string[];
-  /** The issues shown, for the extracts' queries. */
+  /** The issues shown, for what the loop searches by itself. */
   issues: { key: string; title: string }[];
   /** The model calls tools; the page searches for it (a model without tools); no code in reach. */
-  mode: "tools" | "extracts" | "none";
+  mode: "tools" | "found" | "none";
 };
 
 export type AgentEnd = "done" | "stopped" | "error" | "off";
@@ -72,10 +83,12 @@ export type AgentEnd = "done" | "stopped" | "error" | "off";
 export const KEEP_WHOLE = 3;
 /** The current question's rounds, in characters, before old results are compacted. */
 export const COMPACT_BUDGET = 40_000;
-const TOOL_TIMEOUT_MS = 30_000;
-/** Queries and repositories the extracts search, at most. */
-const EXTRACT_QUERIES = 8;
-const EXTRACT_REPOS = 3;
+/** A search through a whole history may wait its turn on the server. */
+const TOOL_TIMEOUT_MS = 120_000;
+/** Words and repositories the loop searches by itself, at most, and the hits it takes of each search. */
+const SEARCHED_WORDS = 8;
+const SEARCHED_REPOS = 3;
+const SEARCHED_HITS = 20;
 
 const size = (m: AgentWire) => m.content.length + (m.role === "assistant" && m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 
@@ -100,38 +113,55 @@ export function compactWire(wire: readonly AgentWire[], budget = COMPACT_BUDGET,
 }
 
 /** The wire as the server takes it (summaries stay here). */
-const toRequest = (wire: readonly AgentWire[]): DeskChatWire[] => wire.map(m => (m.role === "tool" ? { role: "tool", name: m.name, content: m.content } : m));
+const toRequest = (wire: readonly AgentWire[]): DeskChatWire[] => wire.map(m => (m.role === "tool" ? { role: "tool", name: m.name, content: m.content, marks: m.marks } : m));
 
 const STOP_WORDS = new Set(
   "about above after again against because before being below between could doesn should their there these those through under until where which while would with without dalla dalle della delle degli dello nella nelle negli sulla sulle quando quello questa questo sono come anche ancora dopo prima senza tutti tutte"
     .split(" "),
 );
 
-/** What the extracts look for: each issue's key, then two distinctive words of its title. */
-export function extractQueries(issues: readonly { key: string; title: string }[]): string[] {
-  const out: string[] = [];
-  const add = (q: string) => !out.includes(q) && out.push(q);
-  for (const issue of issues) {
-    add(issue.key);
-    const words = (issue.title.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter(w => w.length >= 5 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
-    [...new Set(words)]
+/** What the loop looks for by itself: each issue's key, and two distinctive words of its title. */
+export function searchedFor(issues: readonly { key: string; title: string }[]): { keys: string[]; words: string[] } {
+  const keys = [...new Set(issues.map(i => i.key))].slice(0, SEARCHED_WORDS);
+  const words = issues.flatMap(issue => {
+    const said = (issue.title.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []).filter(w => w.length >= 5 && !STOP_WORDS.has(w) && !/^\d+$/.test(w));
+    return [...new Set(said)]
       .map((w, i) => ({ w, i }))
       .sort((a, b) => b.w.length - a.w.length || a.i - b.i)
       .slice(0, 2)
-      .forEach(({ w }) => add(w));
-  }
-  return out.slice(0, EXTRACT_QUERIES);
+      .map(({ w }) => w);
+  });
+  return { keys, words: [...new Set(words)].slice(0, Math.max(0, SEARCHED_WORDS - keys.length)) };
 }
 
-/** The extracts as one Markdown block: each search under its own heading, empty ones left out, capped. */
-export function formatExtracts(items: readonly { label: string; text: string }[], cap = EXTRACTS_CHARS): string {
-  return capText(
-    items
-      .filter(i => i.text.trim())
-      .map(i => `### ${i.label}\n${i.text.trim()}`)
-      .join("\n\n"),
-    cap,
+/** The searches the loop makes by itself: the keys, then the words, in the files and in the commits' messages (a fix seldom names the key). */
+export function firstSearches(issues: readonly { key: string; title: string }[], repos: readonly string[]): DeskChatToolCall[] {
+  const { keys, words } = searchedFor(issues);
+  const plain = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
+  // One line for git's own words: a key or a title's word holds no quote.
+  const inLog = (list: readonly string[]) => `log -n ${SEARCHED_HITS} -i ${list.map(w => `--grep='${w.replace(/['\\]/g, "")}'`).join(" ")}`;
+  const scopes = repos.length ? repos.slice(0, SEARCHED_REPOS) : [null];
+  return scopes.flatMap(repo =>
+    [keys, words]
+      .filter(list => list.length > 0)
+      .flatMap((list): DeskChatToolCall[] => [
+        { name: "code_grep", arguments: { pattern: list.map(plain).join("|"), "-i": true, output_mode: "content", head_limit: SEARCHED_HITS, ...(repo === null ? {} : { path: `${CODE_ROOT}${repo}/` }) } },
+        { name: "code_git", arguments: { command: inLog(list), ...(repo === null ? {} : { repo }) } },
+      ]),
   );
+}
+
+/** What was found, as it is sent: each search as it came while there is room, the last one cut. */
+export function foundWithin(items: readonly DeskFound[], cap = DESK_FOUND_CHARS): DeskFound[] {
+  let room = cap;
+  return items.flatMap(({ label, text, marks }) => {
+    const left = room - label.length;
+    // Too little to say anything.
+    if (!text.trim() || left < 200) return [];
+    const cut = cutTo(text.trim(), left);
+    room = left - cut.length;
+    return [{ label, text: cut, marks }];
+  });
 }
 
 class Stopped extends Error {}
@@ -141,11 +171,12 @@ export async function runAgent(input: AgentInput, deps: AgentDeps, emit: (e: Age
   const check = () => {
     if (signal?.aborted) throw new Stopped();
   };
-  const step = async (call: DeskChatToolCall): Promise<ToolRun> => {
-    const s: AgentStep = { id: randomUUID(), call, status: "running", brief: deps.describe?.(call) ?? call.name, text: "" };
+  const step = async (call: DeskChatToolCall): Promise<Reading & { brief: string }> => {
+    const s: AgentStep = { id: randomUUID(), call, status: "running", brief: deps.describe?.(call) ?? call.name, text: "", read: [] };
     emit({ type: "step", step: s });
-    let run: ToolRun;
-    if (!input.tools.includes(call.name)) run = { ok: false, text: `error: ${call.name} can't be used here`, brief: `${call.name}: not available` };
+    const failed = (why: string): Reading => ({ ok: false, text: `error: ${why}`, marks: [], read: [] });
+    let run: Reading;
+    if (!input.tools.includes(call.name)) run = failed(`${call.name} can't be used here`);
     else {
       let timer: ReturnType<typeof setTimeout> | undefined;
       // A tool given up on is told to stop too (Stop stops it as well).
@@ -153,62 +184,47 @@ export async function runAgent(input: AgentInput, deps: AgentDeps, emit: (e: Age
       const stopOwn = () => own.abort();
       signal?.addEventListener("abort", stopOwn, { once: true });
       if (signal?.aborted) own.abort();
-      const late = new Promise<ToolRun>(resolve => {
+      const late = new Promise<Reading>(resolve => {
         timer = setTimeout(() => {
           own.abort();
-          resolve({ ok: false, text: "error: the tool took too long", brief: `${s.brief}: too slow` });
+          resolve(failed("the tool took too long: ask for less"));
         }, deps.toolTimeoutMs ?? TOOL_TIMEOUT_MS);
       });
       try {
         run = await Promise.race([deps.runTool(call, own.signal), late]);
       } catch (e) {
         if (signal?.aborted) throw new Stopped();
-        run = { ok: false, text: `error: ${e instanceof Error ? e.message : String(e)}`, brief: `${s.brief}: failed` };
+        run = failed(e instanceof Error ? e.message : String(e));
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", stopOwn);
       }
     }
-    const text = capText(run.text, TOOL_RESULT_CHARS);
-    emit({ type: "step", step: { ...s, status: run.ok ? "done" : "failed", brief: run.brief, text } });
+    emit({ type: "step", step: { ...s, status: run.ok ? "done" : "failed", text: run.text, read: run.read } });
     check();
-    return { ...run, text };
+    return { ...run, brief: s.brief };
   };
 
   try {
-    let extracts: string | undefined;
+    let found: DeskFound[] = [];
     // Evidence first: the loop searches before the model does, for a model without tools
     // and, on a conversation's first question, for one with tools too (small models start
     // from facts instead of guessing, seen with real ones).
-    if (input.mode === "extracts" || (input.mode === "tools" && input.history.length === 0)) {
-      const found: { label: string; text: string }[] = [];
-      const queries = extractQueries(input.issues);
-      for (const repo of input.repos.slice(0, EXTRACT_REPOS)) {
-        for (const query of queries) {
-          if (!input.tools.includes("grep")) break;
-          const run = await step({ name: "grep", arguments: { repo, query } });
-          if (run.ok && !run.empty) found.push({ label: `grep "${query}" in ${repo}`, text: run.text });
-        }
-        if (input.tools.includes("git_log")) {
-          for (const issue of input.issues) {
-            const run = await step({ name: "git_log", arguments: { repo, grep: issue.key, limit: 5 } });
-            if (run.ok && !run.empty) found.push({ label: `commits mentioning ${issue.key} in ${repo}`, text: run.text });
-          }
-          // A fix seldom names the key: the title's words in commit messages too.
-          for (const word of queries.filter(q => !input.issues.some(i => i.key === q))) {
-            const run = await step({ name: "git_log", arguments: { repo, grep: word, limit: 5 } });
-            if (run.ok && !run.empty) found.push({ label: `commits with "${word}" in ${repo}`, text: run.text });
-          }
-        }
+    if (input.mode === "found" || (input.mode === "tools" && input.history.length === 0)) {
+      const came: DeskFound[] = [];
+      for (const call of firstSearches(input.issues, input.repos)) {
+        if (!input.tools.includes(call.name)) continue;
+        const run = await step(call);
+        if (run.ok) came.push({ label: run.brief.slice(0, 300), text: run.text, marks: run.marks });
       }
-      extracts = formatExtracts(found);
+      found = foundWithin(came);
     }
 
     let wire: AgentWire[] = [...input.history, { role: "user", content: input.question }];
     for (let round = 0; ; round++) {
       check();
-      const offered = input.mode === "tools" && round < MAX_TOOL_ROUNDS ? input.tools : [];
-      const body: DeskChatRequest = { panes: input.panes, messages: toRequest(compactWire(wire)), tools: offered, repos: input.repos, ...(extracts ? { extracts } : {}) };
+      const offered = input.mode === "tools" && round < DESK_CHAT_ROUNDS ? input.tools : [];
+      const body: DeskChatRequest = { panes: input.panes, messages: toRequest(compactWire(wire)), code: { tools: offered, ...(found.length ? { found } : {}) } };
       let text = "";
       let calls: DeskChatToolCall[] | null = null;
       let ended = false;
@@ -242,7 +258,7 @@ export async function runAgent(input: AgentInput, deps: AgentDeps, emit: (e: Age
       wire = [...wire, { role: "assistant", content: text, tool_calls: calls }];
       for (const call of calls) {
         const run = await step(call);
-        wire = [...wire, { role: "tool", name: call.name, content: run.text, brief: run.brief }];
+        wire = [...wire, { role: "tool", name: call.name, content: run.text, marks: run.marks, brief: run.brief }];
       }
     }
   } catch (e) {

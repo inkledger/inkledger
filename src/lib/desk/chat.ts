@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { DESK_CHAT_KEPT_TURNS, DESK_CHAT_PATH, DESK_CHAT_TURN_CHARS, type DeskChatEvent, type DeskChatIssue, type DeskChatRequest, type DeskChatWire } from "@contracts/deskChat";
+import { DESK_CHAT_KEPT_TURNS, DESK_CHAT_PATH, DESK_CHAT_TURN_CHARS, type DeskChatEvent, type DeskChatIssue, type DeskChatRequest, type DeskChatWire, type DeskCodeTool } from "@contracts/deskChat";
 import type { ReadableSlot } from "@contracts/desk";
 import type { RichDoc } from "@contracts/richtext";
-import type { CodeToolName } from "@contracts/codeTools";
 import { currentLocale, t } from "@/i18n";
 import { randomUUID } from "@/lib/randomId";
 import { runAgent, type AgentStep } from "./agent";
-import { describeCall, runCodeTool, type Repo } from "./code";
+import { describeCall } from "./code";
+import { createReader } from "./reading";
 import { onSessionEnd } from "@/lib/accountData";
 
 /**
@@ -40,8 +40,8 @@ export type ChatState = {
   finished: { id: string; text: string } | null;
 };
 
-/** The code a question can reach (code.ts), as the loop needs it. */
-export type ChatCode = { mode: "tools" | "extracts" | "none"; tools: CodeToolName[]; repos: Repo[]; issues: { key: string; title: string }[] };
+/** The code a question can reach (code.ts), as the loop needs it; `repos`: the folders searched first. */
+export type ChatCode = { mode: "tools" | "found" | "none"; tools: DeskCodeTool[]; repos: string[]; issues: { key: string; title: string }[] };
 
 const EMPTY: ChatState = { messages: [], context: null, off: false, finished: null };
 let state = EMPTY;
@@ -133,8 +133,8 @@ export async function ask(question: string, panes: readonly ReadableSlot[], code
   const fail = (message: string) => patch(answer.id, m => ({ ...m, text: message || t("pages.deskChat.failed"), status: "error" }));
   try {
     const end = await runAgent(
-      { history, question: text, panes, tools: code.tools, repos: code.repos.map(r => r.label), issues: code.issues, mode: code.mode },
-      { post, runTool: (call, signal) => runCodeTool(call, code.repos, signal), describe: describeCall },
+      { history, question: text, panes, tools: code.tools, repos: code.repos, issues: code.issues, mode: code.mode },
+      { post, runTool: createReader(), describe: describeCall },
       e => {
         // Stopped, or a new chat since: what this answer still sends goes nowhere.
         if (controller.signal.aborted) return;
