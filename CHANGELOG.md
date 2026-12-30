@@ -52,6 +52,9 @@ analyses of its own.
 - Databases for analyses, organisation keys and their spending caps.
 - The folders of your computer in Settings › Repositories.
 
+### Fixed
+- Notes › Work: with scrollbars always shown, the table's are in view and in reach again.
+
 ## 0.3.6 — 2026-12-29
 
 Questionnaires on issues, links to an issue that open for a colleague too, and agents that can read an issue's
