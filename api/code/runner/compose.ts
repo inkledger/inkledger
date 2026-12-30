@@ -7,6 +7,7 @@ import type { Author, Commit, Found, FoundFile, FoundLine, Missing, Submodule } 
 import { joined } from "./budget";
 import type { About, Unit, UnitResult } from "./readings";
 import { MB } from "./machine";
+import { byFolder, MANY } from "./totals";
 
 /** Commits of a log that says no number, and how much of what they changed: the rest is a page further (history.ts). */
 export const PAGE = 1_000;
@@ -18,8 +19,8 @@ const NAMED = 20;
 
 type Part = { unit: Unit; result: UnitResult };
 type Of<K extends Found["kind"]> = { unit: Unit; found: Extract<Found, { kind: K }> };
-/** `page`: that it is one, and how to go on. */
-type Answer = { body: string; empty: boolean; page: string[]; notes: string[] };
+/** `page`: that it is one, and how to go on; and what it all adds up to. */
+type Answer = { body: string; empty: boolean; page: string[] };
 
 const at = (u: Unit) => (rel: string) => `${CODE_ROOT}${u.source.folder}${rel ? `/${rel}` : ""}`;
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
@@ -74,7 +75,8 @@ function contents(call: Extract<CodeCall, { tool: "grep" }>, parts: readonly Of<
     }
     seen = base + found.total.lines;
   }
-  return { body: joined(out, "\n\n"), empty: seen === 0, page: pageNote("matching lines", offset, shown, seen), notes: [] };
+  const total = seen >= MANY ? [`${many(seen, "matching line")} in ${many(parts.reduce((n, p) => n + p.found.total.files, 0), "file")}`] : [];
+  return { body: joined(out, "\n\n"), empty: seen === 0, page: [...pageNote("matching lines", offset, shown, seen), ...total] };
 }
 
 /** The lines around the matches of a page. Both lists go up. */
@@ -94,7 +96,8 @@ function files(call: CodeCall, parts: readonly Of<"files">[]): Answer {
   const all = parts.flatMap(({ unit, found }) => found.files.map((f: FoundFile) => `${at(unit)(f.path)}${counted ? `:${f.matches}` : ""}`));
   const page = all.slice(offset, limit ? offset + limit : undefined);
   const lines = parts.reduce((n, p) => n + p.found.total.lines, 0);
-  return { body: joined(page, "\n"), empty: all.length === 0, page: pageNote("files", offset, page.length, all.length), notes: [...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : [])] };
+  const total = byFolder(parts.flatMap(({ unit, found }) => found.files.map((f) => at(unit)(f.path))));
+  return { body: joined(page, "\n"), empty: all.length === 0, page: [...pageNote("files", offset, page.length, all.length), ...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : []), ...(total ? [total] : [])] };
 }
 
 /** Each file in the order it was asked. */
@@ -160,11 +163,12 @@ function commits(parts: readonly Of<"commits">[], named: boolean): Answer {
   });
   const cut = page.limit === null && rest ? [`commits ${page.skip + 1}-${next}, the latest first${reverse ? " (shown the other way round)" : ""}; there are more: --skip=${next} for the next ones, or -n for as many as you want`] : [];
   const past = shown.length === 0 && page.skip > 0 && all.length > 0 ? [`${many(all.length, "commit")} in all, none after ${page.skip}`] : [];
-  return { body: joined(texts, short ? "\n" : "\n\n"), empty: all.length === 0, page: [...cut, ...past], notes: [] };
+  const total = !rest && page.skip === 0 && all.length >= MANY ? [`${many(all.length, "commit")} in all`] : [];
+  return { body: joined(texts, short ? "\n" : "\n\n"), empty: all.length === 0, page: [...cut, ...past, ...total] };
 }
 
 function authors(parts: readonly Of<"authors">[]): Answer {
-  const { numbered: byNumber, summary } = parts[0].found.page;
+  const { numbered: byNumber, summary, grouped } = parts[0].found.page;
   const by = new Map<string, Author>();
   for (const { found } of parts)
     for (const a of found.authors) {
@@ -173,7 +177,12 @@ function authors(parts: readonly Of<"authors">[]): Answer {
     }
   const all = [...by.values()].sort((x, y) => (byNumber ? y.commits - x.commits : 0) || (x.name < y.name ? -1 : 1));
   const body = summary ? joined(all.map((a) => `${String(a.commits).padStart(6)}\t${a.name}`), "\n") : joined(all.flatMap((a, i) => [`${i > 0 ? "\n" : ""}${a.name} (${a.commits}):`, ...a.subjects.map((s) => `      ${s}`)]), "\n");
-  return { body, empty: all.length === 0, page: [], notes: [] };
+  return { body, empty: all.length === 0, page: all.length > 1 ? [`${many(all.reduce((n, a) => n + a.commits, 0), "commit")} in all, ${grouped ? many(all.length, "group") : many(all.length, "author")}`] : [] };
+}
+
+function counts(parts: readonly Of<"count">[]): Answer {
+  const all = parts.reduce((n, p) => n + p.found.commits, 0);
+  return { body: parts.length === 1 ? String(all) : [...parts.map(({ unit, found }) => `${String(found.commits).padStart(6)}\t${at(unit)("")}`), `${String(all).padStart(6)}\tin all`].join("\n"), empty: false, page: [] };
 }
 
 const ofKind = <K extends Found["kind"]>(kind: K, parts: readonly Part[]): Of<K>[] =>
@@ -196,11 +205,11 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const wrong = parts.filter((p) => p.result.error);
   const right = parts.filter((p) => !p.result.error);
   if (right.length === 0) return { text: failures(wrong, about.every).join("\n"), error: true };
-  const [listed, history, people, said] = [ofKind("files", right), ofKind("commits", right), ofKind("authors", right), ofKind("text", right)];
-  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, results.length > 1) : people.length ? authors(people) : { body: joined(said.map((s) => s.found.text(at(s.unit))), "\n\n"), empty: said.length === 0, page: [], notes: [] };
+  const [listed, history, people, counted, said] = [ofKind("files", right), ofKind("commits", right), ofKind("authors", right), ofKind("count", right), ofKind("text", right)];
+  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, results.length > 1) : people.length ? authors(people) : counted.length ? counts(counted) : { body: joined(said.map((s) => s.found.text(at(s.unit))), "\n\n"), empty: said.length === 0, page: [] };
+  const top = [...answer.page, ...right.flatMap(({ unit, result }) => (result.found?.totals ?? []).map((n) => n(at(unit))))];
   const notes = [
-    ...answer.page,
-    ...answer.notes,
+    ...top,
     ...right.flatMap(({ unit, result }) => (result.found?.notes ?? []).map((n) => `${right.length > 1 ? `${at(unit)("")}: ` : ""}${n(at(unit))}`)),
     ...(answer.body.includes("[ikl-excluded:") ? ["[ikl-excluded:…] stands for a content never read here"] : []),
     ...(wrong.length ? [`not in this answer: ${failures(wrong, true).join("; ")}`] : []),
@@ -209,6 +218,6 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const nothing = answer.empty ? [`Nothing found in ${some(right.map((p) => at(p.unit)("")))}, at the version${right.length > 1 ? "s" : ""} read.`] : [];
   const foot = [...notes, ...missing.map((m) => `not gone through: ${m}`)].map((n) => `[${n}]`);
   // A long answer is kept in a file by the agent, which sees how it begins and searches the rest: that it is a page is said there too.
-  const head = answer.body.length > LONG ? answer.page.map((n) => `[${n}]`) : [];
+  const head = answer.body.length > LONG ? top.map((n) => `[${n}]`) : [];
   return { text: [head.join("\n"), answer.body || nothing.join(""), foot.join("\n")].filter(Boolean).join("\n\n"), error: false };
 }

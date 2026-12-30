@@ -22,6 +22,8 @@ function charsOf(f: Found): number {
       return f.commits.reduce((n, c) => n + EACH + c.head.length + c.body.length, 0);
     case "authors":
       return f.authors.reduce((n, a) => n + EACH + a.name.length + a.subjects.reduce((m, s) => m + s.length + LINE_COST, 0), 0);
+    case "count":
+      return 0;
     case "text":
       return f.text((rel) => rel).length;
   }

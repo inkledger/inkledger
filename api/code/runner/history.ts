@@ -18,6 +18,7 @@ import type { Place } from "./library";
 import { CORES, searchCacheOn } from "./machine";
 import { missingIn, submoduleAt } from "./missing";
 import { rgLines } from "./ripgrep";
+import { byFolder, filesIn } from "./totals";
 
 // Each is looked for once from where a run of its characters begins, never again from inside it: a message
 // may be a hundred thousand spaces, and the whole runner waits.
@@ -117,9 +118,9 @@ const WILD = /[*?[\]]/;
  * It tells which commits there are, by whom, and at most the names of the files they touched: as true of a
  * file never read as of any other (without a path the same log names it), and nothing of what is in it.
  */
-const listsOnly = (a: GitAsk): boolean => (a.command === "log" || a.command === "shortlog") && !a.contents && !a.search && !a.follow && a.ranges.length === 0;
+const listsOnly = (a: GitAsk): boolean => (a.command === "log" || a.command === "shortlog" || a.command === "rev-list") && !a.contents && !a.search && !a.follow && a.ranges.length === 0;
 const pathOf = (r: Run, path: string, listed = false): string => {
-  if (path.startsWith(":")) throw new ToolError(`${path}: write plain paths, git's ":" forms aren't read here`);
+  if (path.startsWith(":")) throw new ToolError(`${path}: write plain paths, git's ":" forms aren't read here (for both cases of a letter, a path for each)`);
   return placed(r.place, path, listed);
 };
 /** A path as git takes it: as it is written, or with git's own wildcards. */
@@ -376,7 +377,8 @@ function headOf(format: readonly Piece[], f: Fields, spend: Spend): string {
   }
   return pieces.join("").trimEnd();
 }
-const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
+const fieldsIn = (format: readonly Piece[]): string[] => format.flatMap((p) => ("field" in p ? [asked(p.field)] : []));
+const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...fieldsIn(a.format)])];
 
 /** The options that look in a message. */
 const filters = (a: GitAsk): string[] => [
@@ -387,9 +389,23 @@ const filters = (a: GitAsk): string[] => [
 ];
 
 // --- the commands
+/** Options that leave commits out by themselves, whatever is looked for in the others. */
+const FEWER = /^--(?:since|until|author|merges|no-merges|first-parent|max-parents|min-parents|diff-filter)\b/;
+/** Whether every commit there is was looked at, so that finding none means there is none. */
+const wholeHistory = (r: Run, a: GitAsk, revs: readonly string[]): boolean => a.limit !== 0 && !a.options.some((o) => FEWER.test(o)) && (a.everyBranch ? !revs.some((x) => /^\^|\.\./.test(x)) : revs.every((x) => x === r.place.at.readCommit));
+/** Where a walk begins: the version read when nothing else is said, or when every branch is asked for. */
+const walked = (r: Run, a: GitAsk, revs: readonly string[]): readonly string[] => (!a.everyBranch && revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs]);
+
+/** Whether lines are counted, one of the contents left out among them: its placeholder is a line. */
+async function countsLeftOut(r: Run, a: GitAsk, changes: readonly string[]): Promise<boolean> {
+  if (!a.options.some((o) => /^--(?:stat|numstat|shortstat|dirstat)/.test(o)) || ((await refsOf(r.place.archive))?.excluded.size ?? 0) === 0) return false;
+  return changes.some((c) => c !== "" && (filesIn(c, a.options)?.some((p) => r.place.denied(p.split("/"))) ?? true));
+}
+
 /** What an answer about these paths leaves out, and why an empty one is empty. */
-async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean): Promise<{ missing: Missing; notes: Said[] }> {
-  const notes: Said[] = [];
+async function about(r: Run, a: GitAsk, { revs, paths }: Pick<Asked, "revs" | "paths">, empty: boolean, changes: readonly string[] = []): Promise<{ missing: Missing; notes: Said[] }> {
+  const notes: Said[] = [...a.notes].map((n) => () => n);
+  if (await countsLeftOut(r, a, changes)) notes.push(() => "a content never read here counts as one line in these numbers, whatever its length");
   if (a.search) {
     const kept = (await refsOf(r.place.archive))?.excluded.size ?? 0;
     if (kept > 0) notes.push(() => `${kept} content${kept === 1 ? "" : "s"} of this history ${kept === 1 ? "is" : "are"} never read here (code_sources says by which rules), so not searched either`);
@@ -400,8 +416,9 @@ async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean
   for (const p of paths) if (p !== "" && r.place.denied(p.split("/"))) notes.push((at) => `${at(p)}: its contents are never read here, by the rules code_sources shows: only which commits touched it`);
   const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);
   if (empty) {
-    notes.push(() => `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}`);
-    for (const p of paths) if (!WILD.test(p) && !submoduleAt(r.missing, p) && (await kindOf(r, r.place.at.readCommit, p)) === null) notes.push((at) => `${at(p)} isn't in the version read, and no commit found touches it: check the path`);
+    const all = wholeHistory(r, a, revs);
+    notes.push(() => (all ? `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}` : "looked only at the commits this command asks for (its revisions, dates, authors, number), not at the whole history: without them it looks at all of it"));
+    for (const p of paths) if (!WILD.test(p) && !submoduleAt(r.missing, p) && (await kindOf(r, r.place.at.readCommit, p)) === null) notes.push((at) => `${at(p)} isn't in the version read${all ? ", and no commit touches it: check the path" : ""}`);
   }
   return { missing: { ...missingIn(r.missing, "\0"), submodules: subs, denied: 0 }, notes };
 }
@@ -414,9 +431,20 @@ async function log(r: Run, a: GitAsk): Promise<Found> {
   const search = searchOf(a, paths);
   const need = a.skip + (a.limit ?? PAGE);
   const contentless = !a.changes && !a.search && !a.follow;
-  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: fieldsOf(a), search, contentless };
+  const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: walked(r, a, revs), paths, fields: fieldsOf(a), search, contentless };
   const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
-  return { kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, paths, found.length === 0)) };
+  return { kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, { revs, paths }, found.length === 0, found.map((c) => c.body))) };
+}
+
+/** How many commits, as git rev-list --count. */
+async function revList(r: Run, a: GitAsk): Promise<Found> {
+  const { revs, paths } = await toldApart(r, a);
+  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: ["H"], search: [], contentless: true };
+  const left = await byAddress(r, a, w);
+  let n = 0;
+  const most = a.limit ?? Number.POSITIVE_INFINITY;
+  if (most > 0) await commits(r, w, null, (f) => (left?.(f) ? true : ++n < most));
+  return { kind: "count", commits: n, ...(await about(r, a, { revs, paths }, n === 0)) };
 }
 
 async function shortlog(r: Run, a: GitAsk): Promise<Found> {
@@ -424,7 +452,7 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
   const by = new Map<string, Author>();
   const spend = budget();
   const add = (f: Fields) => {
-    const name = nameOf(f.an);
+    const name = a.group ? headOf(a.group, f, spend) : nameOf(f.an);
     let author = by.get(name);
     if (!author) {
       spend(EACH + name.length);
@@ -436,10 +464,10 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
     spend(LINE_COST + subject.length);
     author.subjects.push(subject);
   };
-  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s"], search: [], contentless: true };
+  const w: Walk = { command: "log", options: [...a.options, ...filters(a)], revs: walked(r, a, revs), paths, fields: [...new Set(["H", "an", "s", ...fieldsIn(a.group ?? [])])], search: [], contentless: true };
   const left = await byAddress(r, a, w);
   await commits(r, w, null, (f) => (left?.(f) || add(f), true));
-  return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary }, ...(await about(r, a, paths, by.size === 0)) };
+  return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary, grouped: a.group !== null }, ...(await about(r, a, { revs, paths }, by.size === 0)) };
 }
 
 /** A file as it was at a commit. */
@@ -456,6 +484,12 @@ async function fileAt(r: Run, { commit, path }: FileAt, spend: Spend): Promise<S
   return (at) => `${name(at)}\n${text}`;
 }
 
+/** How many files changed, and in which folders. */
+function totalsOf(changes: string, a: GitAsk): Said[] {
+  const said = byFolder(filesIn(changes, a.options) ?? [], "changed file");
+  return said === null ? [] : [() => said];
+}
+
 async function show(r: Run, a: GitAsk): Promise<Found> {
   const { revs, objects, paths } = await toldApart(r, a);
   if (objects.length) {
@@ -467,9 +501,10 @@ async function show(r: Run, a: GitAsk): Promise<Found> {
   }
   const w: Walk = { command: "show", options: a.options, revs: revs.length ? revs : [r.place.at.readCommit], paths, fields: fieldsOf(a), search: [], contentless: false };
   const { found } = await walk(r, w, a, Number.MAX_SAFE_INTEGER, null);
-  const extra = await about(r, a, paths, false);
+  const extra = await about(r, a, { revs, paths }, false, found.map((c) => c.body));
+  const totals = found.length === 1 ? totalsOf(found[0].body, a) : [];
   const silent = paths.length > 0 && found.every((c) => c.body === "");
-  return { kind: "commits", commits: found, page: { skip: 0, limit: Number.POSITIVE_INFINITY }, more: false, reverse: false, short: a.short, missing: extra.missing, notes: [...extra.notes, ...(silent ? [() => "nothing changed there at these paths"] : [])] };
+  return { kind: "commits", commits: found, page: { skip: 0, limit: Number.POSITIVE_INFINITY }, more: false, reverse: false, short: a.short, totals, missing: extra.missing, notes: [...extra.notes, ...(silent ? [() => "nothing changed there at these paths"] : [])] };
 }
 
 async function diff(r: Run, a: GitAsk): Promise<Found> {
@@ -488,8 +523,15 @@ async function diff(r: Run, a: GitAsk): Promise<Found> {
     between = alone ? [...revs, r.place.at.readCommit] : revs;
   }
   const text = withoutHashes(decodeLines(await out(r, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", ...a.options, ...between, ...specs(paths)])), await r.hidden()).trimEnd();
-  const extra = await about(r, a, paths, false);
-  return { kind: "text", text: () => text || "(no difference)", missing: extra.missing, notes };
+  const extra = await about(r, a, { revs, paths }, false, [text]);
+  return { kind: "text", text: () => text || "(no difference)", totals: totalsOf(text, a), missing: extra.missing, notes: [...notes, ...extra.notes] };
+}
+
+/** A time as git's iso: on the clock of whoever made it. */
+function clockOf(seconds: number, zone: string): string {
+  const [, sign, hours, minutes] = /^([+-])(\d{2})(\d{2})$/.exec(zone) ?? [];
+  const ahead = (sign === "-" ? -60 : 60) * (Number(hours ?? 0) * 60 + Number(minutes ?? 0));
+  return `${new Date((seconds + ahead) * 1000).toISOString().slice(0, 19).replace("T", " ")} ${sign === undefined ? "+0000" : zone}`;
 }
 
 async function blame(r: Run, a: GitAsk): Promise<Found> {
@@ -510,6 +552,7 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
     lines.push(line);
   };
   let now = { commit: "", line: 0 };
+  let when = 0;
   let [author, from, last, first] = ["", path, "", 0];
   for (let i = 0; i < bytes.length; ) {
     const end = bytes.indexOf(10, i);
@@ -529,11 +572,12 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
     const head = /^([0-9a-f]{40,64}) \d+ (\d+)/.exec(text);
     if (head) now = { commit: head[1], line: Number(head[2]) };
     else if (text.startsWith("author ")) author = nameOf(text.slice(7));
-    else if (text.startsWith("author-time ")) known.set(now.commit, { author, day: new Date(Number(text.slice(12)) * 1000).toISOString().slice(0, 10) });
+    else if (text.startsWith("author-time ")) when = Number(text.slice(12));
+    else if (text.startsWith("author-tz ")) known.set(now.commit, { author, day: a.time ? clockOf(when, text.slice(10)) : new Date(when * 1000).toISOString().slice(0, 10) });
     else if (text.startsWith("filename ")) from = text.slice(9);
   }
-  const extra = await about(r, a, paths, false);
+  const extra = await about(r, a, { revs, paths }, false);
   return { kind: "text", text: (name) => `${name(path)} at ${tip.slice(0, 12)} (lines ${first}-${now.line}, each group under the commit that last changed it)\n${lines.join("\n")}`, missing: extra.missing, notes: extra.notes };
 }
 
-export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog })[a.command]({ place, missing, signal, hidden: hiddenIn(place.archive) }, a);
+export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog, "rev-list": revList })[a.command]({ place, missing, signal, hidden: hiddenIn(place.archive) }, a);

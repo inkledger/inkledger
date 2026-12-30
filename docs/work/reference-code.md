@@ -91,18 +91,23 @@ stay the original ones. Every object of the archive is checked before it is used
 
 ## Reading
 Five MCP tools, read only: `code_sources`, `code_glob`, `code_grep`, `code_read` (up to 10 files),
-`code_git` (`log`, `show`, `diff`, `blame`, `shortlog`). Paths are `/inkledger/<repository>/…`; without
+`code_git` (`log`, `show`, `diff`, `blame`, `shortlog`, `rev-list --count`). Paths are `/inkledger/<repository>/…`; without
 one a search covers every repository.
 
 - **Why MCP tools and not a command.** A shell command on server folders that don't exist on the
   computer breaks on `cd`, loops and `xargs`. The tools mirror the agent's own. The shell stays on the
   user's computer and the server runs no shell.
 - A git command is split on spaces and quotes only, read option by option, and rebuilt. No pipes.
+- **An answer counts.** On a checkout a pipe counts what a command lists; here nothing does, and a list read
+  only to be counted is most of what a question costs. So a long answer says how many there are in all and in
+  which folders, whatever part of it was asked (`api/code/runner/totals.ts`), and git counts commits by author,
+  month or any format (`shortlog --group`). An option of git's that is refused costs a whole step: one asked for
+  often is taken, or answered with what stands in its place (`%ae` gives "(email)").
 - Authors are shown by name; addresses never are. `--author` matches as git does, by address too.
   `--grep` doesn't find a message that matches only by an address in it.
 - Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,
   submodules (and which repository they are), links, Git LFS files. A false "not found" is worse than
-  an error: a path hidden by its name answers that this says nothing of whether there is or ever was one,
+  an error: one that looked only at some commits says so, never that it saw the whole history; a path hidden by its name answers that this says nothing of whether there is or ever was one,
   and `code_sources` lists every name and extension left out, not only the repository's globs. Which commits
   touched such a path is told when asked (`log`, `shortlog`, `--name-status`): a log without a path names it
   anyway. Anything with contents in it (`-p`, `--stat`, `-S`, `-L`, `--follow`, `show`, `blame`) is refused.
@@ -127,6 +132,8 @@ one a search covers every repository.
   on one line, as data; a clone with a line break or an invisible character in its name isn't named. The one
   command the instructions give, for a copy the agent knows of elsewhere, turns off the pager and the
   fetching of missing objects (git 2.45 or later; an older git refuses it, and the copy counts as old).
+- The agent is told at the start which repositories there are, so a question begins with a search: not when
+  there are copies at hand here, several servers, or too many to fit. Then `code_sources` is its first call.
 - **Skills.** The app offers three skills over MCP (reading code; issues and time; plans). What matters
   most is also in the server instructions. With no linked server that has a runner, the skill and the
   instructions on reading code are left out, like the tools. An agent that got its instructions before the

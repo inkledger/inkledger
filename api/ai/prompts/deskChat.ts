@@ -12,7 +12,7 @@ const TOOL_LINES: Record<DeskCodeTool, string> = {
   code_glob: "find files whose path matches a glob (e.g. **/*Inventory*)",
   code_grep: "search files with a regular expression; ask for output_mode \"content\" to see the lines with their numbers",
   code_read: "read a file's lines (offset is the first line, limit how many), or list a folder",
-  code_git: "one read-only git command: log, show, diff, blame or shortlog, with git's own options (e.g. log -n 5 -i --grep=APP)",
+  code_git: "one read-only git command: log, show, diff, blame, shortlog or rev-list --count, with git's own options (e.g. log -n 5 -i --grep=APP)",
 };
 
 // A plain string type: older Ollama versions refuse a list of types.
@@ -35,7 +35,7 @@ const PARAMETERS: Record<DeskCodeTool, { properties: Record<string, unknown>; re
     required: ["pattern"],
   },
   code_read: { properties: { file_path: path("The file"), offset: integer("First line (1 is the first)"), limit: integer("How many lines") }, required: ["file_path"] },
-  code_git: { properties: { command: { type: "string", description: "The command, without the word git" }, repo: { type: "string", description: "The repository's name in the list; none: every repository (log and shortlog only)" } }, required: ["command"] },
+  code_git: { properties: { command: { type: "string", description: "The command, without the word git" }, repo: { type: "string", description: "The repository's name in the list; none: every repository (log, shortlog and rev-list only)" } }, required: ["command"] },
 };
 
 /** The tools offered to the model, in Ollama's shape; the repositories are context, not schema. */

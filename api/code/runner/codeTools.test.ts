@@ -387,6 +387,91 @@ it("a folder left out is left out whichever way its accent is written there", { 
   expect(log).not.toContain("APART_SECRET");
 });
 
+// On a checkout a pipe counts; here the answer does.
+describe("what a long answer adds up to", { timeout: 60_000 }, () => {
+  let many: Repo;
+  let big = "";
+  beforeAll(async () => {
+    const h = host("many", 0);
+    h.put("a.txt", "x\n");
+    h.put(".env", "TOKEN=LONG_SECRET\nb\nc\nd\n");
+    const first = h.commit("start");
+    for (let i = 0; i < 24; i++) h.put(`${i < 15 ? "web/src" : "api"}/f${i}.ts`, "needle\nneedle\n");
+    h.put("root.ts", "needle\n");
+    h.put(".env", "TOKEN=LONG_SECRET\nb\nc\ne\n");
+    big = h.commit("many files", { name: "Bob", email: "bob@example.com" });
+    for (let i = 0; i < 20; i++) {
+      h.put("a.txt", `x${i}\n`);
+      h.commit(`step ${i}`, { name: i % 2 ? "Bob" : "Ada Byron", email: "someone@example.com" });
+    }
+    many = { id: 9, folder: "many", url: "file://" + h.dir, deny: [] };
+    at.start = first;
+    await copied(shop, lib, many);
+  }, 60_000);
+  const of = (command: string) => run(command, [many]);
+
+  it.each(["--numstat", "--stat", "--name-only", "--name-status", "-p", ""])("show %s: how many files, and in which folders", async (option) => {
+    expect(await of(`show ${option} ${big}`)).toContain("[26 changed files in all: web/ 15, api/ 9, in no folder 2]");
+  });
+
+  it("diff too, and not when the list was cut", async () => {
+    expect(await of(`diff --name-only ${at.start} ${big}`)).toContain("[26 changed files in all: web/ 15");
+    expect(await of(`show --stat --stat-count=3 ${big}`)).not.toContain("changed files in all");
+    expect(await of("show --stat HEAD")).not.toContain("in all");
+  });
+
+  it("files found and lines that match, whichever page is shown", async () => {
+    const inMany = { path: "/inkledger/many" };
+    expect((await ask("glob", { pattern: "**/*.ts", limit: 1, ...inMany }, [many])).text).toContain("25 files in all, in /inkledger/many/: web/ 15, api/ 9, in no folder 1");
+    expect((await ask("grep", { pattern: "needle", head_limit: 1, ...inMany }, [many])).text).toContain("25 files in all");
+    expect((await ask("grep", { pattern: "needle", head_limit: 1, output_mode: "content", ...inMany }, [many])).text).toContain("[49 matching lines in 25 files]");
+    expect((await ask("grep", { pattern: "needle", head_limit: 1, output_mode: "count", ...inMany }, [many])).text).toContain("[49 matching lines in 25 files]");
+  });
+
+  it("rev-list --count: as git's, of one repository or of each", async () => {
+    expect(await of("rev-list --count HEAD")).toBe("22");
+    expect(await of("rev-list --count --author=Bob HEAD -- a.txt")).toBe("10");
+    expect(await of("rev-list --count -n 5 HEAD")).toBe("5");
+    expect(await of("rev-list --count HEAD~3..HEAD")).toBe("3");
+    expect(body(await of("rev-list --count HEAD -- .env"))).toBe("2");
+    expect(await run("rev-list --count HEAD", [many, lib])).toBe("     2\t/inkledger/lib\n    22\t/inkledger/many\n    24\tin all");
+    // Nothing is told of an address by a number either.
+    expect(body(await run("rev-list --count --grep=ada@example HEAD"))).toBe("0");
+  });
+
+  it("commits counted: all of a log, by author, by month", async () => {
+    expect(await of("log --oneline")).toContain("[22 commits in all]");
+    expect(await of("log --oneline -n 3")).not.toContain("in all");
+    expect(await of("shortlog -sn")).toBe("    11\tAda Byron\n    11\tBob\n\n[22 commits in all, 2 authors]");
+    expect(body(await of("shortlog -s --group=format:%cd --date=format:%Y-%m"))).toBe("    22\t2026-03");
+    expect(await of("shortlog -s --group=format:%ae")).toMatch(/^ {4}22\t\(email\)\n\n\[email addresses are never shown/);
+  });
+
+  it("a content left out counts as the line that stands for it: said", async () => {
+    for (const command of [`show --numstat ${big}`, `show --shortstat ${big}`, `diff --stat ${at.start} ${big}`, "log --stat"]) expect(await of(command)).toContain("counts as one line in these numbers");
+    expect(await of("show --stat HEAD")).not.toContain("counts as one line");
+  });
+
+  it("nothing found among some commits is never said of the whole history", async () => {
+    for (const command of ["log -S needle HEAD~3..HEAD", "log -S needle --since=2027-01-01", "log -S needle --author=nobody", "log -n 0", "log --oneline HEAD~3..HEAD -- gone.ts"]) {
+      const text = await of(command);
+      expect(text).toContain("looked only at the commits this command asks for");
+      expect(text).not.toMatch(/whole history of|no commit touches it/);
+    }
+    expect(await of("log -S nowhere-at-all")).toContain("looked at the whole history of main");
+    expect(await of("log -S nowhere-at-all HEAD")).toContain("looked at the whole history of main");
+  });
+
+  it("every branch, and an old commit: all there is, as git does", async () => {
+    expect(await of(`log --all --oneline ${at.start}`)).toContain("[22 commits in all]");
+    expect(await of(`rev-list --count --all ${at.start}`)).toMatch(/^22\n/);
+  });
+
+  it("blame with its times, on the clock of who wrote it", async () => {
+    expect(await of("blame --date=iso -- root.ts")).toMatch(/2026-03-01 00:20:00 \+0000 {2}Bob/);
+  });
+});
+
 describe("what git is given", () => {
   it("bytes that aren't UTF-8 stay one argument, whatever is in them", { timeout: 60_000 }, () => {
     const dir = join(base, "hostile");

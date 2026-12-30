@@ -55,6 +55,11 @@ describe("options", () => {
     ["blame -L 10,+5 -w -M -C a.ts", { ranges: [{ range: "10,+5", path: "" }], options: ["-w", "-M", "-C"] }],
     ["shortlog -sn", { summary: true, numbered: true }],
     ["log --all --max-parents=0", { everyBranch: true, options: ["--max-parents=0"] }],
+    ["log --date=format:%Y-%m --submodule=short --no-abbrev", { options: ["--date=format:%Y-%m"] }],
+    ["show --stat --stat-count=40 --dirstat=files,0", { options: ["--stat=10000,9900", "--stat-graph-width=20", "--stat-count=40", "--dirstat=files,0"], contents: true }],
+    ["shortlog -s --group=format:%cd --date=format:%Y-%m", { summary: true, group: [{ field: "cd", pad: 0 }], options: ["--date=format:%Y-%m"] }],
+    ["rev-list --count --no-merges HEAD -- src", { command: "rev-list", count: true, options: ["--no-merges"], before: ["HEAD"], after: ["src"] }],
+    ["blame --date=iso a.ts", { time: true, options: [] }],
     ["shortlog -s -n --no-merges", { summary: true, numbered: true, options: ["--no-merges"] }],
   ])("%s", (line, read) => expect(readGit(line)).toMatchObject(read));
 
@@ -62,8 +67,8 @@ describe("options", () => {
   it.each([
     "log --output=x", "log --output x", "diff --output=x", "show -ox", "log --ext-diff", "log --textconv", "diff --no-index a b", "log --binary", "log -p -a", "log --text", "log --raw", "log --full-index",
     "log --graph", "log --branches", "log --decorate", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
-    "log --onel", "log --name-stat", "log --auth=x", "log --outpu=x", "log --invert-grep --grep=x", "log -O x", "log -Ox", "log --pickaxe-all -Sx", "log --pickaxe-regex -Sx", "log --find-object=abc1234", "log --notes", "log --submodule", "log -P --grep=x", "log --encoding=utf-8", "log --committer=x",
-    "shortlog -e", "shortlog -sne", "shortlog --email", "shortlog --group=trailer:co-authored-by", "shortlog --format=%ae", "blame --contents x a.ts", "blame -e a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
+    "log --onel", "log --name-stat", "log --auth=x", "log --outpu=x", "log --invert-grep --grep=x", "log -O x", "log -Ox", "log --pickaxe-all -Sx", "log --pickaxe-regex -Sx", "log --find-object=abc1234", "log --notes", "log -P --grep=x", "log --encoding=utf-8", "log --committer=x",
+    "shortlog -e", "shortlog -sne", "shortlog --email", "shortlog --format=%ae", "blame --contents x a.ts", "blame -e a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
   ])("refused by its name, with what can be used: %s", (line) => expect(why(line)).toMatch(/not used here.*you can use /s));
 
   it.each([
@@ -85,10 +90,26 @@ describe("options", () => {
     ["log -L nonsense", "lines of a file"],
     ["log -L '/x/,/y/:a.ts'", "lines of a file"],
     ["log -Sa -Gb", "one -S or -G"],
+    ["log --date=format:%999999Y", "not"],
+    ["log --date=format:%Y%n", "not"],
+    ["log --submodule=x", "short"],
+    ["log --raw", "--name-status, --numstat or -p"],
+    ["show --dirstat=files,--output=x", "--dirstat"],
+    ["show --stat-count=x", "a number"],
+    ["shortlog --group=trailer:co-authored-by", "--group: author, committer or a format"],
+    ["shortlog --group=author --group=committer", "one --group"],
+    ["rev-list HEAD", "only with --count"],
+    ["rev-list --count --objects HEAD", "not used here"],
+    ["blame --date=x a.ts", "--date"],
   ])("%s", (line, said) => expect(why(line)).toContain(said));
 
-  it.each(["%ae", "%aE", "%al", "%aL", "%ce", "%cE", "%cl", "%cL"])("%s is an address: never shown", (f) => expect(why(`log --format='%h ${f}'`)).toContain("email"));
-  it.each(["%d", "%D", "%N", "%GG", "%(trailers)", "%(describe)", "%x00", "%w(10)", "%+b", "%-b", "%<|(20)%an", "%m", "%gE", "%e"])("%s isn't one this reads", (f) => expect(why(`log --format='${f}'`)).toMatch(/--format/));
+  it.each(["%ae", "%aE", "%al", "%aL", "%ce", "%cE", "%cl", "%cL"])("%s is an address: never shown, and said", (f) => {
+    const read = readGit(`log --format='%h ${f}'`);
+    expect(read.format).toEqual([{ field: "h", pad: 0 }, { text: " " }, { text: "(email)" }]);
+    expect([...read.notes].join()).toContain("never shown");
+  });
+  it("%d names nothing: no other branch is kept here", () => expect([...readGit("log --format='%h%d'").notes].join()).toContain("no other branch"));
+  it.each(["%N", "%GG", "%(trailers)", "%(describe)", "%x00", "%w(10)", "%+b", "%-b", "%<|(20)%an", "%m", "%gE", "%e"])("%s isn't one this reads", (f) => expect(why(`log --format='${f}'`)).toMatch(/--format/));
 
   it.each([
     "log -E --author='((a{1,200}){1,200}){1,50}'",

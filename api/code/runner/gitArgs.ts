@@ -7,7 +7,7 @@ import { PAGE } from "./compose";
 import { ToolError } from "./found";
 import { checkPattern } from "./patterns";
 
-export const GIT_COMMANDS = ["log", "show", "diff", "blame", "shortlog"] as const;
+export const GIT_COMMANDS = ["log", "show", "diff", "blame", "shortlog", "rev-list"] as const;
 export type GitCommand = (typeof GIT_COMMANDS)[number];
 
 /** A piece of a commit as it is shown: words, or a field of git's. */
@@ -47,6 +47,14 @@ export type GitAsk = {
   summary: boolean;
   /** Every branch was asked for: there is one here, and the answer says so */
   everyBranch: boolean;
+  /** Of shortlog: what its groups are named by. None: the author */
+  group: Piece[] | null;
+  /** Of rev-list: how many, the one thing it is used for here */
+  count: boolean;
+  /** Of blame: the time beside the day */
+  time: boolean;
+  /** Taken, but not as git does it: what the answer says of it */
+  notes: Set<string>;
 };
 
 type Take = (o: GitAsk, value: string) => void;
@@ -63,6 +71,8 @@ const shows = (option: string): Option => plain(option, changed);
 /** Which files changed, and how: nothing of what is in them. */
 const listed = (o: GitAsk): void => void (o.changes = true);
 const noop: Option = { value: "none", take: () => undefined };
+const EMAILS = "email addresses are never shown: (email) stands for each";
+const REFS = "no other branch and no tag is kept here, so none is named beside a commit";
 /** With an optional number, a percentage among them (-M90%). */
 const scored = (name: string, option: string): Option => ({
   value: "may",
@@ -92,7 +102,7 @@ const PRESETS: Readonly<Record<string, string>> = {
   reference: "%h (%s, %as)",
 };
 
-/** A format as its pieces; what would give an address, or cut something, is refused by name. */
+/** A format as its pieces, an address as "(email)"; what would cut something is refused by name. */
 export function piecesOf(format: string): Piece[] {
   const out: Piece[] = [];
   let pad = 0;
@@ -121,7 +131,10 @@ export function piecesOf(format: string): Piece[] {
     else {
       // The names a .mailmap gives are found by address: the ones in the commit are shown.
       const field = name === "aN" ? "an" : name === "cN" ? "cn" : name;
-      if (/^[ac][eElL]$/.test(field)) throw refuse(whole, "is an email address, and those are never shown");
+      if (/^[ac][eElL]$/.test(field) || field === "d" || field === "D") {
+        say(field.length === 2 ? "(email)" : "");
+        continue;
+      }
       if (!isField(field)) throw refuse(whole, "isn't one this reads");
       out.push({ field, pad });
       pad = 0;
@@ -139,8 +152,14 @@ const formatted: Take = (o, v) => {
   }
   const written = /^(?:t?format:)([^]*)$/.exec(name)?.[1] ?? (name.includes("%") ? name : null);
   if (written === null) throw new ToolError(`--format: "${name}" isn't one this reads. Use ${Object.keys(PRESETS).join(", ")}, or one of your own such as '%h %an %as %s'`);
-  o.format = piecesOf(written);
+  o.format = said(o, written);
   o.short = true;
+};
+/** A format of the reader's own, with what the answer says of it. */
+const said = (o: GitAsk, format: string): Piece[] => {
+  if (/%[ac][eElL]/.test(format)) o.notes.add(EMAILS);
+  if (/%[dD]/.test(format)) o.notes.add(REFS);
+  return piecesOf(format);
 };
 
 const DIFF_FILTER = /^[ACDMRTXBacdmrtxb]{1,16}$/;
@@ -192,23 +211,40 @@ const diffOptions: Record<string, Option> = {
       listed(o);
     },
   },
+  "--stat-count": { value: "needs", take: (o, v) => (o.options.push(`--stat-count=${number("--stat-count", v)}`), changed(o)) },
+  "--dirstat": {
+    value: "may",
+    take: (o, v) => {
+      if (!/^(?:(?:files|changes|lines|cumulative|noncumulative|\d{1,3}(?:\.\d{1,3})?)(?:,(?!$)|$))*$/.test(v)) throw new ToolError(`--dirstat: files, changes or lines, cumulative, a least percentage, not "${v}"`);
+      o.options.push(v ? `--dirstat=${v}` : "--dirstat");
+      changed(o);
+    },
+  },
+  // Shown as git does by itself: the commit before and after. What is in one is another repository's.
+  "--submodule": {
+    value: "may",
+    take: (_, v) => {
+      if (!["", "short", "log", "diff"].includes(v)) throw new ToolError(`--submodule: short, not "${v}"`);
+    },
+  },
+  "--no-abbrev": noop,
   "--no-color": noop,
 };
 diffOptions["--unified"] = diffOptions["-U"];
 
 const DATES = ["short", "iso", "iso8601", "iso-strict", "iso8601-strict", "relative", "local", "human", "rfc", "rfc2822", "raw", "unix", "default"];
+/** One git gives, or a pattern of its own of days and hours (format:%Y-%m). */
+function dated(v: string): string {
+  if (!DATES.includes(v) && !/^format(?:-local)?:(?:%[YmdHMSjaAbBVGuwyeFTRZzIpUWCDh%]|[\w :/.,+-]){1,60}$/.test(v)) throw new ToolError(`--date: ${DATES.join(", ")}, or a pattern such as format:%Y-%m, not "${v}"`);
+  return v;
+}
+const date: Option = { value: "needs", take: (o, v) => o.options.push(`--date=${dated(v)}`) };
 const formatOptions: Record<string, Option> = {
   "--oneline": { value: "none", take: (o) => ((o.format = piecesOf("%h %s")), (o.short = true)) },
   "--format": { value: "needs", take: formatted },
   "--pretty": { value: "may", take: formatted },
   "--abbrev-commit": { value: "none", take: (o) => (o.format = o.format.map((p) => ("field" in p && p.field === "H" ? { ...p, field: "h" } : p))) },
-  "--date": {
-    value: "needs",
-    take: (o, v) => {
-      if (!DATES.includes(v)) throw new ToolError(`--date: ${DATES.join(", ")}, not "${v}"`);
-      o.options.push(`--date=${v}`);
-    },
-  },
+  "--date": date,
   "-m": plain("-m", listed),
   "-c": shows("-c"),
   "--cc": shows("--cc"),
@@ -267,6 +303,15 @@ const blameRange: Option = {
     o.ranges.push({ range: v, path: "" });
   },
 };
+const grouped: Option = {
+  value: "needs",
+  take: (o, v) => {
+    if (o.group) throw new ToolError("one --group in a command");
+    const format = v === "author" ? "%an" : v === "committer" ? "%cn" : (/^format:([^]+)$/.exec(v)?.[1] ?? (v.includes("%") ? v : null));
+    if (format === null) throw new ToolError(`--group: author, committer or a format such as format:%as, not "${v}"`);
+    o.group = said(o, format);
+  },
+};
 const count = (name: string): Option => ({ value: "needs", take: (o, v) => (o.limit = number(name, v)) });
 
 const OPTIONS: Record<GitCommand, Record<string, Option>> = {
@@ -288,13 +333,16 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
   },
   show: { ...diffOptions, ...formatOptions },
   diff: { ...diffOptions, "-R": plain("-R") },
-  blame: { "-L": blameRange, "-w": plain("-w"), "-M": scored("-M", "-M"), "-C": scored("-C", "-C"), "--first-parent": plain("--first-parent") },
+  blame: { "-L": blameRange, "-w": plain("-w"), "-M": scored("-M", "-M"), "-C": scored("-C", "-C"), "--first-parent": plain("--first-parent"), "--date": { value: "needs", take: (o, v) => (o.time = !/^(?:short|format)/.test(dated(v))) } },
+  "rev-list": { ...walkOptions, "--count": { value: "none", take: (o) => (o.count = true) }, "-n": count("-n"), "--max-count": count("--max-count") },
   shortlog: {
     ...walkOptions,
     "-s": { value: "none", take: (o) => (o.summary = true) },
     "--summary": { value: "none", take: (o) => (o.summary = true) },
     "-n": { value: "none", take: (o) => (o.numbered = true) },
     "--numbered": { value: "none", take: (o) => (o.numbered = true) },
+    "--group": grouped,
+    "--date": date,
   },
 };
 
@@ -313,6 +361,7 @@ const WHY: Readonly<Record<string, string>> = {
   "--color": "the answer has no colours",
   "-a": "a file that isn't text isn't shown as text",
   "--text": "a file that isn't text isn't shown as text",
+  "--raw": "use --name-status, --numstat or -p",
 };
 
 const refused = (command: GitCommand, option: string): ToolError => {
@@ -328,7 +377,7 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", contents: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", contents: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false, group: null, count: false, time: false, notes: new Set() };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.
@@ -376,6 +425,7 @@ export function readGit(line: string): GitAsk {
     }
   }
   for (const then of late) then();
+  if (command === "rev-list" && !o.count) throw new ToolError("rev-list: only with --count here, for how many there are. For the commits themselves: log --format=%H");
   checkPatterns(o);
   return o;
 }
