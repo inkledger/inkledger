@@ -9,7 +9,7 @@ import { t } from "@contracts/i18n";
 import { createRouter, permProcedure } from "../middleware";
 import { getDb, uniqueViolation } from "../queries/connection";
 import { assertMayGiveCode } from "./giveCode";
-import { mayJoin, roleByKey, userById, within, type Account } from "../queries/accounts";
+import { mayJoin, roleByKey, userById, within, type Account, type Reader } from "../queries/accounts";
 
 const manage = permProcedure("manageTeams");
 
@@ -28,8 +28,8 @@ async function teamOf(id: number) {
 }
 
 /** `me` may make someone this team's lead: it holds what a lead holds there. */
-async function assertMayLead(me: Account, teamId: number) {
-  const lead = await roleByKey("team-lead");
+async function assertMayLead(me: Account, teamId: number, db?: Reader) {
+  const lead = await roleByKey("team-lead", db);
   if (!lead || !within(me, { owner: false, permissions: [], teams: [{ teamId, permissions: lead.permissions }], modules: [] })) throw notAllowed();
 }
 
@@ -89,19 +89,21 @@ export const teamsRouter = createRouter({
       const person = await userById(input.userId);
       if (!person) throw new TRPCError({ code: "NOT_FOUND" });
       const lead = await roleByKey("team-lead");
-      const [was] = await getDb().select({ role: teamMembers.role }).from(teamMembers).where(and(eq(teamMembers.teamId, team.id), eq(teamMembers.userId, person.id)));
-      // Making or unmaking a lead changes what someone may read: held to the guard both ways.
-      if (input.role === "lead" || was?.role === "lead") await assertMayLead(ctx.user, team.id);
-      else if (!was && !(await mayJoin(ctx.user, [team.id], person.id))) throw notAllowed();
-      await getDb().transaction(async (tx) => {
+      const was = await getDb().transaction(async (tx) => {
+        // Their place held before anything is decided: someone taking them out meanwhile was first, and this puts them in anew.
+        const [was] = await tx.select({ role: teamMembers.role }).from(teamMembers).where(and(eq(teamMembers.teamId, team.id), eq(teamMembers.userId, person.id))).for("update");
+        // Making or unmaking a lead changes what someone may read: held to the guard both ways.
+        if (input.role === "lead" || was?.role === "lead") await assertMayLead(ctx.user, team.id, tx);
+        else if (!was && !(await mayJoin(ctx.user, [team.id], person.id, tx))) throw notAllowed();
         if (!was) await assertMayGiveCode(ctx.user, { roleIds: [], teamIds: [team.id] }, tx);
         await tx
           .insert(teamMembers)
           .values({ teamId: team.id, userId: person.id, role: input.role })
           .onConflictDoUpdate({ target: [teamMembers.teamId, teamMembers.userId], set: { role: input.role } });
-        if (!lead) return;
+        if (!lead) return was;
         await tx.delete(roleAssignments).where(and(eq(roleAssignments.userId, person.id), eq(roleAssignments.roleId, lead.id), eq(roleAssignments.teamId, team.id)));
         if (input.role === "lead") await tx.insert(roleAssignments).values({ userId: person.id, roleId: lead.id, teamId: team.id });
+        return was;
       });
       ctx.audit.set({ target: teamTarget(team), before: was ? { team: team.name, username: person.username, role: was.role } : null, after: { team: team.name, username: person.username, role: input.role } });
       return { ok: true };

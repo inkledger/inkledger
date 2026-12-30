@@ -4,7 +4,7 @@
 // the team report's, routers/team.ts, behind viewTeamTime).
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, notInArray, sql } from "drizzle-orm";
 import { connections, roleAssignments, settings, teamMembers, teams, users, type User } from "@db/schema";
 import { PERMISSIONS, type TeamRole } from "@contracts/accounts";
 import { moduleIdSchema } from "@contracts/modulesSchema";
@@ -180,13 +180,19 @@ async function wanted(input: AccessInput, current?: Account): Promise<Wanted> {
   };
 }
 
-/** The account's teams as wanted: its places, and the team-lead role in each team it leads. */
+/**
+ * The account's teams as wanted: its places, and the team-lead role in each team it leads. A place that
+ * stays keeps its row: a removal waiting for it then takes it away, instead of finding another one there.
+ */
 async function writeTeams(db: Tx, userId: number, places: { teamId: number; lead: boolean }[]) {
   const lead = await roleByKey("team-lead", db);
-  await db.delete(teamMembers).where(eq(teamMembers.userId, userId));
+  await db.delete(teamMembers).where(and(eq(teamMembers.userId, userId), places.length ? notInArray(teamMembers.teamId, places.map((p) => p.teamId)) : undefined));
   if (lead) await db.delete(roleAssignments).where(and(eq(roleAssignments.userId, userId), eq(roleAssignments.roleId, lead.id), isNotNull(roleAssignments.teamId)));
   if (places.length === 0) return;
-  await db.insert(teamMembers).values(places.map((p) => ({ teamId: p.teamId, userId, role: p.lead ? "lead" : "member" })));
+  await db
+    .insert(teamMembers)
+    .values(places.map((p) => ({ teamId: p.teamId, userId, role: p.lead ? "lead" : "member" })))
+    .onConflictDoUpdate({ target: [teamMembers.teamId, teamMembers.userId], set: { role: sql`excluded.role` } });
   const leads = places.filter((p) => p.lead);
   if (lead && leads.length > 0) await db.insert(roleAssignments).values(leads.map((p) => ({ userId, roleId: lead.id, teamId: p.teamId })));
 }
@@ -357,16 +363,18 @@ export const usersRouter = createRouter({
     assertWithin(ctx.user, want.granted);
     if (!want.owner) await assertSeats(user.id, grantsOf(user), input.modules);
     const before = await placesOf(user.id);
-    const joining = (want.teams ?? []).filter((p) => !before.some((b) => b.teamId === p.teamId)).map((p) => p.teamId);
-    if (!(await mayJoin(ctx.user, joining, user.id))) throw notAllowed();
     // Each module given takes a free licence of it, each one taken frees it (one licence, one person).
     const seats = await seatChanges(grantsOf(user), want.owner ? [] : input.modules);
     const [updated] = await withSeats(() => writeAccount(ctx.user, user, !want.owner, async (db, me) => {
       assertWithin(me, want.granted);
+      // Its places held before anything is decided: one being taken away meanwhile is given anew.
+      await db.select({ id: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.userId, user.id)).orderBy(asc(teamMembers.teamId)).for("update");
       // Only what is new to the account is given: the rest was there.
       const had = await codeOpenersOf(user, db);
       const newRole = want.roleId === null || had.roleIds.includes(want.roleId) ? [] : [want.roleId];
-      await assertMayGiveCode(me, { roleIds: newRole, teamIds: (want.teams ?? []).map((p) => p.teamId).filter((id) => !had.teamIds.includes(id)) }, db);
+      const joining = (want.teams ?? []).map((p) => p.teamId).filter((id) => !had.teamIds.includes(id));
+      if (!(await mayJoin(me, joining, user.id, db))) throw notAllowed();
+      await assertMayGiveCode(me, { roleIds: newRole, teamIds: joining }, db);
       const out = await db
         .update(users)
         .set({ role: want.owner ? "admin" : "member", roleId: want.roleId, permissions: storedPermissions(input.permissions), moduleGrants: storedGrants(input.modules) })
