@@ -7,7 +7,7 @@ description: Answer a question about a project's code or its history from the re
 
 1. If you are in a checkout of the project, or the user points at local files, read those with your usual tools and stop here.
 2. Call `code_sources`. It lists the repositories open to the user, each under `/inkledger/<repository>`, with the commit this conversation reads and the files left out (`excludes`).
-   - A repository with a clone at hand (`here`) is read there, the way its `use` line says. When the clone is behind or on another branch, run `git fetch` and read the remote branch it names.
+   - A repository with a copy at hand (`here`) is read there when its `use` line says it is fresh, that is when it has the server's commit. An old one is left as it is, and the server's is read. Don't fetch or pull in it.
    - None, or turned off: say why, as the answer does, and work with what the user has.
 3. Search first, then read. `code_grep` and `code_glob` take the paths under `/inkledger/`; without a path they search every repository. `code_read` takes up to 10 files at once: ask for them together.
 4. For the history use `code_git` with one git command: `log`, `show`, `diff`, `blame` or `shortlog`. There is no pipe. `log -S'text'` finds when a text came or went; `log --follow -- <file>` follows a renamed file.
