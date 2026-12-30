@@ -406,6 +406,17 @@ exports[`redaction > every action, fed its own fields and every secret: only its
     ],
     "redacted": 17,
   },
+  "ai.repos.acceptHistory": {
+    "kept": [
+      "commit",
+      "name",
+      "roleIds",
+      "same",
+      "stoppedRuns",
+      "teamIds",
+    ],
+    "redacted": 17,
+  },
   "ai.repos.create": {
     "kept": [
       "branch",
@@ -460,9 +471,19 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "ai.repos.setAccess": {
     "kept": [
+      "denyGlobs",
       "name",
       "roleIds",
       "teamIds",
+    ],
+    "redacted": 17,
+  },
+  "ai.repos.setDeny": {
+    "kept": [
+      "added",
+      "name",
+      "problem",
+      "removed",
     ],
     "redacted": 17,
   },
@@ -481,7 +502,9 @@ exports[`redaction > every action, fed its own fields and every secret: only its
       "name",
       "port",
       "problem",
+      "roleIds",
       "stoppedRuns",
+      "teamIds",
     ],
     "redacted": 17,
   },
@@ -741,7 +764,6 @@ exports[`redaction > every action, fed its own fields and every secret: only its
   },
   "code.read": {
     "kept": [
-      "commit",
       "name",
     ],
     "redacted": 17,
