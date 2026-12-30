@@ -226,6 +226,38 @@ test("the issue page's Work section links to Notes › Work", { timeout: 600_000
   });
 });
 
+test("the issue page's Work: plans under their author, mine first, and what a merged plan covers", { timeout: 600_000 }, async () => {
+  const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
+  const MINE = "00000000-0000-4000-8000-000000000041";
+  const MERGED = "00000000-0000-4000-8000-000000000042";
+  const seed = async db => {
+    await seedWork(cookies)(db);
+    const now = Date.now();
+    const row = (id, kind, number, author, status, planId = null) =>
+      db.q(
+        `INSERT INTO issue_work (id, tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, implemented, relation, plan_id, topic, tags, summary, plan_text, sections, questions, created_at, updated_at)
+         SELECT ?, 'jira', base_url, 'DEMO-104', 'DEMO-104', ?, ?, ?, ?, ?, 'new', ?, '', '[]', ?, 'Plan', '{}', '[]', ?, ? FROM connections WHERE id = 1`,
+        id, kind, number, author, status, status === "done", planId, `Import, take ${number}`, now - 1000 + number, now,
+      );
+    await row(MINE, "plan", 2, 1, "approved");
+    await row(MERGED, "plan", 3, 1, "done");
+    await db.q("INSERT INTO issue_work_merges (plan_id, source_id) VALUES (?, ?), (?, ?)", MERGED, P3, MERGED, MINE);
+    await row("00000000-0000-4000-8000-000000000043", "resolution", 1, 1, "done", MERGED);
+  };
+  await withApp({ seed }, async ({ page, base }) => {
+    await page.goto(base + "/issues/DEMO-104");
+    const section = page.getByRole("region", { name: "Work", exact: true });
+    const mine = section.getByRole("region", { name: "Work by Mario Rossi" });
+    const hers = section.getByRole("region", { name: "Work by Giulia Bianchi" });
+    await mine.getByRole("link", { name: "Plan 3 in Notes › Work" }).waitFor();
+    assert.deepEqual(await section.getByRole("heading", { level: 4 }).allTextContents(), ["Mario Rossi", "Giulia Bianchi"]);
+    await mine.getByText("Merges: no. 1 by Giulia Bianchi, no. 2 by Mario Rossi").waitFor();
+    // Both sources have nothing left to do: the merge was resolved.
+    await hers.getByText("Covered by plan 3").waitFor();
+    await mine.getByText("Covered by plan 3").waitFor();
+  });
+});
+
 test("Notes › Work on a phone: the tree, then the pane with a way back, nothing sideways at 320 px", { timeout: 600_000 }, async () => {
   const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
   await withApp({ seed: seedWork(cookies), viewport: { width: 320, height: 720 } }, async ({ page, base }) => {
