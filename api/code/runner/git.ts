@@ -4,7 +4,7 @@
 // global config, no hooks, no symlinks, no submodules or LFS, one protocol (ssh; file only on a runner
 // built for tests, never from a job). ssh reads no config and no agent, takes only the job's deploy key,
 // and trusts only the host key the administrator pinned, at the address the server checked.
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
@@ -294,7 +294,11 @@ export function createGit(o: GitOptions) {
   const readHistory = (history: string, args: readonly string[], within: number): Promise<string> =>
     git(["--no-pager", "--no-optional-locks", "--literal-pathspecs", "--git-dir", history, ...args], { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, undefined, within);
 
-  return { checkout, testAccess, mirrorOf, tip, fetchHistory, filesOf, readHistory };
+  /** A git command over a repository on this disk, started: no key, no network. Its output is read as it comes (archive.ts). */
+  const started = (dir: string, args: readonly string[]): ChildProcess =>
+    spawn("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+
+  return { checkout, testAccess, mirrorOf, tip, fetchHistory, filesOf, readHistory, started };
 }
 
 /** Where a history keeps the last commit fetched. */

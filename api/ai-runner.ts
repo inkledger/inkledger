@@ -17,6 +17,14 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createRunnerApp } from "./code/runner/app";
 import { createGit } from "./code/runner/git";
 import { createLibrary } from "./code/runner/library";
+import { proveArchive } from "./code/runner/archiveProof";
+
+// `prove-archive <folder>`: whether this machine's git keeps what the archive people read promises
+// (scripts/runner-image-check.mjs, inside the image). Nothing is served.
+if (process.argv[2] === "prove-archive") {
+  console.log(JSON.stringify(await proveArchive(process.argv[3] ?? "/tmp/archive-proof")));
+  process.exit(0);
+}
 
 const token = (process.env.AI_RUNNER_TOKEN ?? "").trim();
 if (token.length < 32) {

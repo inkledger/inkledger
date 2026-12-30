@@ -7,7 +7,8 @@
 // another deploy key → repoAuth), and one job end to end: the repository checked out over ssh with
 // the paths denied never fetched, Claude Code started (the musl binary) with the job's key and
 // refused by the stand-in → credential, the run folder and keys gone after. With a server image: it
-// carries none of the runner (no ai-runner.js, no Agent SDK).
+// carries none of the runner (no ai-runner.js, no Agent SDK). Last, the archive people read history from
+// holds with the image's own git what archive.test.ts asks of this machine's (api/code/runner/archiveProof.ts).
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -164,6 +165,9 @@ try {
   const denied = docker("exec", "-u", "git", n.git, "git", "-C", "/srv/git/shop.git", "rev-parse", "HEAD:secrets/db.yml");
   const present = docker("exec", n.runner, "sh", "-c", "for m in /app/ai-repos/mirrors/*.git; do git -C \"$m\" cat-file --batch-all-objects --batch-check='%(objectname)'; done");
   ok(present.length > 0 && !present.includes(denied), "the denied file's content never fetched into the mirror");
+
+  const proved = JSON.parse(docker("exec", n.runner, "node", "dist/ai-runner.js", "prove-archive", "/tmp/proof"));
+  ok(proved.problems.length === 0 && proved.commands > 300, `nothing that may not be read comes out of the archive (${proved.git}, ${proved.commands} commands)`, proved.problems.join("\n"));
 
   if (serverImage) {
     const server = quiet("run", "--rm", "--entrypoint", "sh", serverImage, "-c", "test ! -e dist/ai-runner.js && test ! -e node_modules/@anthropic-ai/claude-agent-sdk");
