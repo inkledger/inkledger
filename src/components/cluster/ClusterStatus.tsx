@@ -5,6 +5,7 @@ import { t } from "@/i18n";
 import { dayAndTime } from "@/lib/dates";
 import { toastError } from "@/lib/errorText";
 import { Chip, Dot } from "@/components/app/Chip";
+import { DotNote } from "@/components/app/DotNote";
 import { ListRow } from "@/components/app/ListRow";
 import { StatStrip, type StatItem } from "@/components/app/StatStrip";
 import { SettingsRow } from "@/components/settings/SettingsGroup";
@@ -56,10 +57,9 @@ export function ClusterFigures({ s }: { s: ClusterSnapshot }) {
 /** A note over a block: what needs a look, in words (never by colour alone). */
 export function Note({ tone, children }: { tone: "warning" | "danger"; children: ReactNode }) {
   return (
-    <p role="status" className="mb-3 flex items-start gap-2 text-body-sm">
-      <Dot tone={tone} className="icon-first-line" />
-      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-    </p>
+    <DotNote tone={tone} role="status" className="mb-3">
+      {children}
+    </DotNote>
   );
 }
 

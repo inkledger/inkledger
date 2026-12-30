@@ -9,9 +9,10 @@ import { errorText } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { FormError } from "@/components/auth/AuthShell";
 import { useDirtyClose } from "@/components/app/DirtyClose";
+import { DotNote } from "@/components/app/DotNote";
 import { isConflict } from "@/components/settings/repoCopy";
 import { addressFor, addressMove, caOf, emptyAccess, fieldOf, keyOf, readAddress, refusedField, type AccessDraft, type CaDraft, type Refused } from "@/components/settings/repoForm";
-import { AccessFields, AccessKindField, CaField, RepoFormField, Warned } from "@/components/settings/sections/RepoAccess";
+import { AccessFields, AccessKindField, CaField, RepoFormField } from "@/components/settings/sections/RepoAccess";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -173,15 +174,15 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
               <RepoFormField field="name" label={t("settings.ai.repos.form.name")} hint={t("settings.ai.repos.form.nameHint")} refused={refused}>
                 {d => <Input {...d} autoComplete="off" maxLength={80} value={name} onChange={e => typed(setName)(e.target.value)} />}
               </RepoFormField>
-              {again && <Warned>{t("settings.ai.repos.access.again")}</Warned>}
+              {again && <DotNote>{t("settings.ai.repos.access.again")}</DotNote>}
               {needsAccess ? (
                 <AccessFields draft={access} onDraft={typed(setAccess)} shareable={withKey(all, repo?.id)} refused={refused} />
               ) : (
                 <p className="text-caption text-muted-foreground">{t(`settings.ai.repos.access.kept.${access.kind}`)}</p>
               )}
               {https && <CaField draft={ca} onDraft={typed(setCa)} kept={repo?.certificates ?? []} now={now} refused={refused} />}
-              {loses && <Warned>{t("settings.ai.repos.form.moved")}</Warned>}
-              {repo && !https && move === "host" && <Warned>{t("settings.ai.repos.form.movedHost")}</Warned>}
+              {loses && <DotNote>{t("settings.ai.repos.form.moved")}</DotNote>}
+              {repo && !https && move === "host" && <DotNote>{t("settings.ai.repos.form.movedHost")}</DotNote>}
             </div>
             <FormError message={refused?.field === null ? refused.text : null} />
             <DialogFooter>

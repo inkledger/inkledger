@@ -11,7 +11,7 @@ import { accessSeenOf, isConflict } from "@/components/settings/repoCopy";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { ErrorState } from "@/components/app/States";
-import { Warned } from "@/components/settings/sections/RepoAccess";
+import { DotNote } from "@/components/app/DotNote";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -41,9 +41,9 @@ export function ReadersChoice({ choices, picked, onPicked }: { choices: Choices;
       {someone && (
         <section aria-label={t("settings.ai.repos.readers.before")} className="grid gap-2 border-t pt-4">
           <h3 className="text-body-sm font-medium">{t("settings.ai.repos.readers.before")}</h3>
-          {everyRole && <Warned>{t("settings.ai.repos.readers.everyRole")}</Warned>}
-          <Warned>{t("settings.ai.repos.readers.byName")}</Warned>
-          <Warned>{t("settings.ai.repos.readers.influence")}</Warned>
+          {everyRole && <DotNote>{t("settings.ai.repos.readers.everyRole")}</DotNote>}
+          <DotNote>{t("settings.ai.repos.readers.byName")}</DotNote>
+          <DotNote>{t("settings.ai.repos.readers.influence")}</DotNote>
         </section>
       )}
     </div>

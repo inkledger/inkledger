@@ -58,7 +58,7 @@ export function RepoRow({ repo, runner, now, looking, onAction }: { repo: Reposi
   return (
     <ActionRow
       className="items-start py-3 max-sm:grid-cols-1"
-      actionsClassName="flex-wrap max-sm:justify-start"
+      actionsClassName="flex-wrap max-sm:justify-end"
       actions={
         <>
           {step && (
@@ -188,7 +188,7 @@ export function PlanningRepositories() {
       {opened?.kind === "freshKey" && <PublicKeyDialog name={opened.name} publicKey={opened.publicKey} fresh onClose={close} onNext={fresh && (() => setOpened({ kind: "freshHost", id: fresh.id, name: fresh.name, host: fresh.host }))} />}
       {opened?.kind === "hostKey" && <HostKeyDialog repo={opened.repo} onClose={close} onPinned={saved} />}
       {opened?.kind === "freshHost" && <HostKeyDialog repo={opened} onClose={close} onPinned={saved} />}
-      {opened?.kind === "history" && <HistoryDialog repo={opened.repo} commit={copies.data?.otherHistory.find(h => h.id === opened.repo.id)?.commit ?? null} onClose={close} onSaved={saved} />}
+      {opened?.kind === "history" && <HistoryDialog repo={opened.repo} onClose={close} onSaved={saved} />}
       {opened?.kind === "readers" && <ReadersDialog repo={opened.repo} onClose={close} onSaved={saved} />}
       {opened?.kind === "exclusions" && <ExclusionsDialog repo={opened.repo} onClose={close} onSaved={saved} />}
       {opened?.kind === "remove" && <RemoveRepo repo={opened.repo} onClose={close} onRemoved={saved} />}

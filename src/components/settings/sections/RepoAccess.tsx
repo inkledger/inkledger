@@ -6,7 +6,7 @@ import { ACCESS_KINDS, type AccessKind, type RepoCertificate, type RepositoryVie
 import { mediumDate } from "@/lib/dates";
 import { t } from "@/i18n";
 import { ActionRow } from "@/components/app/ActionRow";
-import { Dot } from "@/components/app/Chip";
+import { DotNote } from "@/components/app/DotNote";
 import { SegmentedControl } from "@/components/app/SegmentedControl";
 import type { AccessDraft, CaDraft, KeySource, Refused, RepoField } from "@/components/settings/repoForm";
 import { Button } from "@/components/ui/button";
@@ -40,16 +40,6 @@ export function RepoFormField({ field, label, hint, refused, children }: { field
   );
 }
 
-/** Something to know before going on, never by colour alone. */
-export function Warned({ children }: { children: ReactNode }) {
-  return (
-    <p className="flex items-start gap-2 text-body-sm">
-      <Dot tone="warning" className="icon-first-line" />
-      <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-    </p>
-  );
-}
-
 // What a pasted key starts with; spelt in parts (no whole private-key header in the repository).
 const KEY_PLACEHOLDER = `-----BEGIN ${["OPENSSH", "PRIVATE", "KEY"].join(" ")}-----`;
 
@@ -60,7 +50,7 @@ export function AccessKindField({ kind, kinds = ACCESS_KINDS, onKind }: { kind: 
     <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
       <span className="text-body-sm font-medium">{t("settings.ai.repos.access.label")}</span>
       <SegmentedControl<AccessKind> label={t("settings.ai.repos.access.label")} value={kind} onChange={onKind} options={kinds.map(k => ({ value: k, label: t(`settings.ai.repos.access.${k}`) }))} />
-      {kind === "password" ? <Warned>{hint}</Warned> : <p className="text-caption text-muted-foreground">{hint}</p>}
+      {kind === "password" ? <DotNote>{hint}</DotNote> : <p className="text-caption text-muted-foreground">{hint}</p>}
     </div>
   );
 }

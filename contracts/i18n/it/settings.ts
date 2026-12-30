@@ -2057,7 +2057,7 @@ export const settings: Shape<typeof en> = {
       step: {
         hostKey: "Conferma la chiave dell'host…",
         readers: "Scegli chi lo legge…",
-        history: "Stesso progetto?…",
+        history: "Controlla la storia…",
         publicKey: "Mostra la chiave pubblica…",
         access: "Inserisci di nuovo l'accesso…",
         edit: "Correggilo…",
@@ -2206,6 +2206,7 @@ export const settings: Shape<typeof en> = {
         confirmed: "Chiave dell'host fidata",
       },
       history: {
+        asking: "Controllo dove porta ora il suo branch…",
         title: "«{name}» è ancora lo stesso progetto?",
         text: "Il suo branch ora porta a {commit}, che non ha nulla in comune con la copia che si legge. Succede quando la storia è stata riscritta, o quando un altro progetto ha preso questo indirizzo.",
         same: "Stesso progetto: si legge la storia nuova, con gli stessi lettori e le stesse esclusioni.",
@@ -2245,7 +2246,7 @@ export const settings: Shape<typeof en> = {
         save: "Salva",
         saved: "Salvato: si prepara una nuova copia senza questi percorsi",
         removeTitle: { one: "Rendere leggibile questo percorso?", other: "Rendere leggibili questi {count} percorsi?" },
-        removeText: "Diventano leggibili, nei file e in tutta la storia, per chiunque legga «{name}».",
+        removeText: "Ciò che indicano diventa leggibile, nei file e in tutta la storia, per chiunque legga «{name}».",
         removeList: "Percorsi che diventano leggibili",
         removeSave: "Rendi leggibili",
         merged: "Nel frattempo qualcuno ha cambiato questi percorsi e non è stato salvato nulla. Questo è l'elenco di adesso, con i percorsi che avevi aggiunto: controlla, poi salva di nuovo.",
@@ -2486,7 +2487,6 @@ export const settings: Shape<typeof en> = {
       keywords: "codice repository repo git storia commit branch leggere claude mcp analista",
       on: "Usa i repository di inkledger",
       onHint: "Spento, il tuo agente legge solo i file della cartella in cui lo avvii: è la scelta per lavorare sulla tua copia.",
-      notNow: "Ora non si possono leggere: il runner del server non è disponibile.",
       nobody: "Nessuno è ancora aperto a te. Chi gestisce il server li apre a ruoli e team in Impostazioni › Repository.",
       signInAgain: "Il tuo accesso aziendale è troppo vecchio per leggerli: accedi di nuovo e il tuo agente li legge subito.",
       signInSoon: "Si possono leggere fino al {date}: poi serve di nuovo l'accesso aziendale.",

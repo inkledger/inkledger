@@ -38,7 +38,7 @@ describe("a repository's row", () => {
 
   it.each([
     ["unassigned", {}, "Choose who reads it…"],
-    ["confirm", { copy: { ...COPY, error: "otherHistory" as const } }, "Same project?…"],
+    ["confirm", { copy: { ...COPY, error: "otherHistory" as const } }, "Check the history…"],
     ["waitingRunner", {}, null],
     ["preparing", {}, null],
     ["behind", { copy: { ...COPY, error: "repoUnreachable" as const } }, "Update now"],
@@ -47,7 +47,7 @@ describe("a repository's row", () => {
   ] as const)("%s: its name, its state and its one next step", (state, over, step) => {
     const text = row(repo({ state, ...over }));
     expect(text).toContain("Shop");
-    const buttons = text.match(/\|(Confirm the host key…|Choose who reads it…|Same project\?…|Show the public key…|Enter the access again…|Correct it…|Update now)\|/g) ?? [];
+    const buttons = text.match(/\|(Confirm the host key…|Choose who reads it…|Check the history…|Show the public key…|Enter the access again…|Correct it…|Update now)\|/g) ?? [];
     expect(buttons.map(b => b.replaceAll("|", ""))).toEqual(step === null ? [] : [step]);
   });
 
@@ -164,8 +164,8 @@ describe("what one's own agents read", () => {
     expect(mine({ signIn: { until: "2026-12-31T09:00:00Z", soon: true } })).toMatch(/until .*2026.*Sign in again with Example ID/);
     expect(mine({ signIn: { until: "2027-01-31T09:00:00Z", soon: false } })).not.toContain("Sign in again");
   });
-  it("the runner doesn't answer: they can't be read now", () => {
-    expect(mine({ runner: "down", reason: "runnerDown" })).toContain("can't be read right now");
+  it("the runner doesn't answer: why, as the server says it", () => {
+    expect(mine({ runner: "down", reason: "runnerDown", message: "The runner doesn't answer." })).toContain("The runner doesn't answer.");
   });
 });
 

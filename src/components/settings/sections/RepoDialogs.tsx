@@ -1,6 +1,6 @@
 // Settings › Repository, for administrators: the public half of a deploy key, the host's key to trust,
 // the question on a branch whose history is another now, and a repository removed.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { RepositoryView } from "@contracts/code";
 import { trpc } from "@/lib/trpc";
@@ -14,6 +14,7 @@ import { ErrorState } from "@/components/app/States";
 import { isConflict } from "@/components/settings/repoCopy";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
@@ -125,51 +126,71 @@ export function HostKeyDialog({ repo, onClose, onPinned }: { repo: Pick<Reposito
 }
 
 /** The branch has nothing in common with the copy people read: the same project with a new history, or another one. */
-export function HistoryDialog({ repo, commit, onClose, onSaved }: { repo: RepositoryView; /** Where the branch leads now; null: nothing to confirm any more */ commit: string | null; onClose: () => void; onSaved: () => void }) {
+export function HistoryDialog({ repo, onClose, onSaved }: { repo: RepositoryView; onClose: () => void; onSaved: () => void }) {
+  // Where the branch leads is asked again as this opens: what the page last heard may be older than the row that asks.
+  const now = trpc.ai.repos.copies.useQuery(undefined, { refetchOnMount: "always" });
+  const known = now.isFetchedAfterMount && now.data;
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto" aria-busy={!known && !now.error}>
+        <DialogHeader>
+          <DialogTitle>{t("settings.ai.repos.history.title", { name: repo.name })}</DialogTitle>
+          {!known && <DialogDescription>{t("settings.ai.repos.history.asking")}</DialogDescription>}
+        </DialogHeader>
+        {known ? (
+          <HistoryQuestion repo={repo} leadsTo={known.otherHistory.find(h => h.id === repo.id)?.commit ?? null} onClose={onClose} onSaved={onSaved} />
+        ) : now.error ? (
+          <ErrorState message={errorText(now.error)} onRetry={() => void now.refetch()} />
+        ) : (
+          <Skeleton className="h-24" />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function HistoryQuestion({ repo, leadsTo, onClose, onSaved }: { repo: RepositoryView; /** null: nothing to confirm any more */ leadsTo: string | null; onClose: () => void; onSaved: () => void }) {
+  // The commit the question was asked on, answered as it was read: never one that changed under the click.
+  const [commit] = useState(leadsTo);
   const accept = trpc.ai.repos.acceptHistory.useMutation({
     onSuccess: r => {
       toast.success(t(r.accepted ? "settings.ai.repos.history.accepted" : "settings.ai.repos.history.refused"));
       onSaved();
     },
   });
-  // What the question was opened on: the list behind it refreshes itself.
-  const answer = (same: boolean) => commit && accept.mutate({ id: repo.id, same, commit, seen: { url: repo.url, sourceVersion: repo.sourceVersion } });
-  const gone = commit === null || isConflict(accept.error);
-  return (
-    <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{t("settings.ai.repos.history.title", { name: repo.name })}</DialogTitle>
-          <DialogDescription>{gone ? t("settings.ai.repos.history.gone") : t("settings.ai.repos.history.text", { commit: commit.slice(0, 10) })}</DialogDescription>
-        </DialogHeader>
-        {!gone && (
-          <ul className="grid list-disc gap-2 pl-5 text-body-sm">
-            <li>{t("settings.ai.repos.history.same")}</li>
-            <li>{t("settings.ai.repos.history.other")}</li>
-          </ul>
-        )}
-        <FormError message={!gone && accept.error ? errorText(accept.error) : null} />
+  if (commit === null || isConflict(accept.error))
+    return (
+      <>
+        <DialogDescription>{t("settings.ai.repos.history.gone")}</DialogDescription>
         <DialogFooter>
-          {gone ? (
-            <Button variant="outline" onClick={onSaved}>
-              {t("common.close")}
-            </Button>
-          ) : (
-            <>
-              <Button variant="ghost" onClick={onClose}>
-                {t("common.cancel")}
-              </Button>
-              <Button variant="outline" disabled={accept.isPending} onClick={() => answer(false)}>
-                {t("settings.ai.repos.history.otherSave")}
-              </Button>
-              <Button disabled={accept.isPending} onClick={() => answer(true)}>
-                {t("settings.ai.repos.history.sameSave")}
-              </Button>
-            </>
-          )}
+          <Button variant="outline" onClick={onSaved}>
+            {t("common.close")}
+          </Button>
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+      </>
+    );
+  const answer = (same: boolean) => accept.mutate({ id: repo.id, same, commit, seen: { url: repo.url, sourceVersion: repo.sourceVersion } });
+  return (
+    <>
+      <DialogDescription>{t("settings.ai.repos.history.text", { commit: commit.slice(0, 10) })}</DialogDescription>
+      <ul className="grid list-disc gap-2 pl-5 text-body-sm">
+        <li>{t("settings.ai.repos.history.same")}</li>
+        <li>{t("settings.ai.repos.history.other")}</li>
+      </ul>
+      <FormError message={accept.error ? errorText(accept.error) : null} />
+      <DialogFooter>
+        <Button variant="ghost" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        {/* Neither answer is the default: only who knows the project can say. */}
+        <Button variant="outline" disabled={accept.isPending} onClick={() => answer(false)}>
+          {t("settings.ai.repos.history.otherSave")}
+        </Button>
+        <Button variant="outline" disabled={accept.isPending} onClick={() => answer(true)}>
+          {t("settings.ai.repos.history.sameSave")}
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 

@@ -1930,7 +1930,7 @@ export const settings = {
       step: {
         hostKey: "Confirm the host key…",
         readers: "Choose who reads it…",
-        history: "Same project?…",
+        history: "Check the history…",
         publicKey: "Show the public key…",
         access: "Enter the access again…",
         edit: "Correct it…",
@@ -2079,6 +2079,7 @@ export const settings = {
         confirmed: "Host key trusted",
       },
       history: {
+        asking: "Looking at where its branch leads now…",
         title: "Is “{name}” still the same project?",
         text: "Its branch now leads to {commit}, which has nothing in common with the copy people read. It happens when the history was rewritten, or when another project took this address.",
         same: "Same project: people read the new history, with the same readers and exclusions.",
@@ -2118,7 +2119,7 @@ export const settings = {
         save: "Save",
         saved: "Saved: a new copy is made with these paths left out",
         removeTitle: { one: "Make this path readable?", other: "Make these {count} paths readable?" },
-        removeText: "They become readable, in files and in the whole history, for everyone who reads “{name}”.",
+        removeText: "What is matched becomes readable, in files and in the whole history, for everyone who reads “{name}”.",
         removeList: "Paths that become readable",
         removeSave: "Make readable",
         merged: "Someone changed these paths meanwhile and nothing was saved. This is the list as it is now, with the paths you had added: look at it, then save again.",
@@ -2359,7 +2360,6 @@ export const settings = {
       keywords: "code repository repositories git history commit branch read claude mcp analyst",
       on: "Use inkledger's repositories",
       onHint: "Off, your agent reads only the files in the folder where you start it: the choice for working on your own checkout.",
-      notNow: "They can't be read right now: the server's runner isn't available.",
       nobody: "None is open to you yet. Whoever manages the server opens them to roles and teams in Settings › Repositories.",
       signInAgain: "Your company sign-in is too old to read them: sign in again and your agent reads them at once.",
       signInSoon: "They can be read until {date}: then your company sign-in is asked again.",
