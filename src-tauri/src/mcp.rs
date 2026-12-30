@@ -28,6 +28,9 @@ const SUBSCRIPTION: &str = "io.modelcontextprotocol/subscriptionId";
 const LIST_TTL_MS: u64 = 60_000;
 /// How long a list waits for the servers to say what they offer: later, the agent is told the tools changed.
 const LIST_WAIT: Duration = Duration::from_secs(3);
+/// The longest message Claude Code takes from a server is 16 MiB: at a longer one it closes the connection, and the
+/// conversation loses every tool (measured with 2.1.358). Some room is left for what goes around the text.
+const MESSAGE_MAX: usize = 16 * 1024 * 1024 - 64 * 1024;
 /// How long the calls still open have to end once the agent is gone.
 const LAST_WAIT: Duration = Duration::from_secs(5);
 
@@ -80,6 +83,20 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A line for the agent, or the end.
 type Line = Option<Value>;
+
+/// A text one message can hold, or why none of it is given: never a part of it as if it were all.
+fn fitting(text: String, is_error: bool) -> (String, bool) {
+    // As it is sent: a line break takes two characters there. Only a text that might be over is written out to be measured.
+    if text.len() <= MESSAGE_MAX / 6 {
+        return (text, is_error);
+    }
+    let long = serde_json::to_string(&text).map_or(usize::MAX, |s| s.len());
+    if long <= MESSAGE_MAX {
+        return (text, is_error);
+    }
+    let size = long.div_ceil(1024 * 1024);
+    (format!("Nothing given: that answer is {size} MB, and one message to a coding agent holds 16. Ask for less at a time: a folder, a file, a period, fewer commits (-n, then --skip), or a page (offset, with limit or head_limit)."), true)
+}
 
 pub(crate) struct Mcp {
     out: std::sync::mpsc::Sender<Line>,
@@ -197,6 +214,7 @@ impl Mcp {
         if listed {
             self.refresh(&links, Duration::ZERO).await;
         }
+        let (text, is_error) = fitting(text, is_error);
         json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
     }
 
@@ -571,6 +589,18 @@ pub(crate) mod tests {
         assert_eq!(code_tools_in(&next(&said)), 5);
         drop(to);
         end.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_no_message_can_hold_is_refused_whole() {
+        let long = |s: &str, bytes: usize| s.repeat(bytes / s.len());
+        let given = |text: String| fitting(text.clone(), false) == (text, false);
+        assert!(given(long("x", MESSAGE_MAX - 2)), "its two quotes fit too");
+        assert!(!given(long("x", MESSAGE_MAX)));
+        assert!(given(long("\n", MESSAGE_MAX / 2 - 1)));
+        let (why, error) = fitting(long("\n", MESSAGE_MAX / 2 + 1), false);
+        assert!(error && why.starts_with("Nothing given: that answer is 16 MB") && why.len() < 400, "{why}");
+        assert!(!given(long("\u{1}", MESSAGE_MAX / 6 + 1)), "six characters each");
     }
 
     #[test]

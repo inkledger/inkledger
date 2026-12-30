@@ -101,7 +101,8 @@ one a search covers every repository.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins
   before the model sees them; Claude Code saves a very long one to a local file. A log with no number of
   commits comes a page at a time and says so, before a long page as well as after it: of an answer kept in a
-  file the model sees how it begins. Over 32 MB an answer is refused.
+  file the model sees how it begins. An answer over 32 MB is refused by the runner, and one over 16 MB by the app:
+  Claude Code closes the connection at a longer message, and the conversation would lose every tool.
 - The conversation keeps one commit per repository. `code_sources` with `latest: true` moves on, or 12
   hours without readings.
 - Who may read and by which rules is checked again before every part leaves. If it changes half way,
