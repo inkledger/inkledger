@@ -50,9 +50,9 @@ export type Found = {
   /** What it adds up to: said before a long answer too */
   totals?: Said[];
 } & (
-  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number } }
+  | { kind: "files"; files: FoundFile[]; /** Files and matching lines there are, those not brought here included */ total: { files: number; lines: number }; /** Every file there is, when only a page of them is in `files` */ paths?: string[] }
   | { kind: "read"; files: { text: Said; submodule: Submodule | null; error: boolean }[] }
-  | { kind: "commits"; commits: Commit[]; page: { skip: number; limit: number | null }; /** There are more than these */ more: boolean; reverse: boolean; /** One line each */ short: boolean }
+  | { kind: "commits"; commits: Commit[]; page: { skip: number; limit: number | null }; /** From the first one on: how many were asked for, and how many there are */ oldest?: { asked: number; of: number }; /** There are more than these */ more: boolean; reverse: boolean; /** One line each */ short: boolean }
   | { kind: "authors"; authors: Author[]; page: { numbered: boolean; summary: boolean; /** Not by author */ grouped: boolean } }
   | { kind: "count"; commits: number }
   | { kind: "text"; text: Said }

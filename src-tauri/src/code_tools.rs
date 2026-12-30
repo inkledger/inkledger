@@ -79,6 +79,9 @@ pub struct Code {
     folder: Option<PathBuf>,
     pause: Duration,
     now: fn() -> SystemTime,
+    /// The calls whose answer came by its beginning: `whole` is for them alone. Asked for at once, a long answer
+    /// ends in a file on this computer, where its totals aren't seen
+    begun: Mutex<BTreeSet<String>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,7 +102,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         if let (Some(all), Value::Object(more)) = (properties.as_object_mut(), own) {
             all.extend(more);
             if name != "code_sources" {
-                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning." }));
+                all.insert("whole".into(), json!({ "type": "boolean", "description": "Only after an answer that gave its beginning: the same call again, for all of it." }));
             }
         }
         json!({
@@ -135,7 +138,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         ),
         tool(
             "code_grep",
-            "Searches the files of inkledger's repositories, as Grep does on a checkout (ripgrep). A long answer says the totals (lines, files, files by folder) whatever head_limit is: for how many there are, head_limit 1 is enough.",
+            "Searches the files of inkledger's repositories, as Grep does on a checkout (ripgrep). A long answer says the totals (lines, files, files by kind and by folder) whatever head_limit is: head_limit 1 is enough to count, and says nothing of the files it doesn't show.",
             json!({
                 "pattern": { "type": "string" },
                 "path": path("A file or folder, /inkledger/<repository>/… Left out: every repository."),
@@ -168,7 +171,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         ),
         tool(
             "code_git",
-            "One git command on the history of a repository of inkledger's: log, show, diff, blame, shortlog or rev-list --count, with git's own options (log --oneline -20 -- src/a.ts, log -S'text', blame -L 10,40 src/a.ts). No pipe: to count, rev-list --count, shortlog -sn, or shortlog -s --group=format:%cd --date=format:%Y-%m; show and diff --numstat say how many files changed, by folder. Paths are from the repository's root.",
+            "One git command on the history of a repository of inkledger's: log, show, diff, blame, shortlog or rev-list --count, with git's own options (log --oneline -20 -- src/a.ts, log -S'text', blame -L 10,40 src/a.ts). No pipe: for the first commits and how many there are, log --oldest=1 with any filter; to count, rev-list --count, shortlog -sn, or shortlog -s --group=format:%cd --date=format:%Y-%m; show and diff --numstat say how many files changed, by kind and by folder. Paths are from the repository's root.",
             json!({
                 "command": { "type": "string", "description": "Without the word git." },
                 "repo": path("The repository's name. Left out: log, shortlog and rev-list read every one.")
@@ -303,7 +306,7 @@ impl Kept {
 
 impl Code {
     pub fn new(folder: Option<PathBuf>) -> Self {
-        Self { servers: Mutex::default(), folder, pause: PAUSE, now: SystemTime::now }
+        Self { servers: Mutex::default(), folder, pause: PAUSE, now: SystemTime::now, begun: Mutex::default() }
     }
 
     fn server(&self, origin: &str) -> Arc<Server> {
@@ -502,6 +505,8 @@ impl Code {
             () = cancelled() => return Ok(stopped()),
         };
         let mut epoch = locked(&server.kept).epoch;
+        let call = json!([link.origin, tool, args]).to_string();
+        let whole = whole && locked(&self.begun).contains(&call);
         let fresh = || Reading::of(tool, whole);
         let mut reading = fresh();
         let mut next = Next::Start;
@@ -513,6 +518,9 @@ impl Code {
             let begun = matches!(next, Next::More { part, .. } if part > 1);
             let (path, body, ticket) = match next {
                 Next::Say(said, error) => {
+                    if reading.begins() {
+                        locked(&self.begun).insert(call);
+                    }
                     let here = match &asked {
                         None => locked(&server.kept).called(local),
                         Some(_) if error => Vec::new(),
@@ -817,6 +825,27 @@ pub(crate) mod tests {
         assert!(read.iter().all(|b| b["pins"]["1.1.x"] == A));
         assert_eq!(read[0]["args"].get("account"), None, "the server's tools know no account");
         assert!(read.iter().any(|b| b["tool"] == "read") && read.iter().any(|b| b["tool"] == "grep"));
+    }
+
+    #[test]
+    fn all_of_a_long_answer_only_after_its_beginning() {
+        let (link, _) = serve(|path, body| match path {
+            "code/sources" => ok(sources(A)),
+            _ => {
+                let mut v = done(body, A);
+                v["text"] = json!("a line of the answer\n".repeat(4_000));
+                ok(v)
+            }
+        });
+        let (code, links) = (code(), [link]);
+        let ask = |command: &str, whole: Value| {
+            let said = block(code.call(&links, "code_git", &json!({ "command": command, "whole": whole }))).0;
+            said.starts_with("ONLY THE BEGINNING")
+        };
+        assert!(ask("log --oneline", json!(true)), "its totals are seen first");
+        assert!(ask("log --stat", json!("true")), "another call");
+        assert!(!ask("log --oneline", json!("true")));
+        assert!(ask("log --oneline", json!(false)));
     }
 
     #[test]

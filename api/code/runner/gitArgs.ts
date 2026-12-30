@@ -28,6 +28,8 @@ export type GitAsk = {
   limit: number | null;
   skip: number;
   reverse: boolean;
+  /** Ours: this many from the first one, and how many there are. With git it takes a pipe (log --reverse | head) */
+  oldest: number | null;
   /** A text added or removed (-S), or a pattern in the lines changed (-G) */
   search: { letter: "S" | "G"; text: string } | null;
   /** Patterns in the message */
@@ -325,6 +327,7 @@ const OPTIONS: Record<GitCommand, Record<string, Option>> = {
     "-n": count("-n"),
     "--max-count": count("--max-count"),
     "--skip": { value: "needs", take: (o, v) => (o.skip = number("--skip", v)) },
+    "--oldest": { value: "needs", take: (o, v) => (o.oldest = number("--oldest", v)) },
     "--follow": plain("--follow", (o) => (o.follow = true)),
     "--reverse": { value: "none", take: (o) => (o.reverse = true) },
     "--topo-order": plain("--topo-order"),
@@ -377,7 +380,7 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", contents: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false, group: null, count: false, time: false, notes: new Set() };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, oldest: null, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", contents: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false, group: null, count: false, time: false, notes: new Set() };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.
@@ -426,6 +429,7 @@ export function readGit(line: string): GitAsk {
   }
   for (const then of late) then();
   if (command === "rev-list" && !o.count) throw new ToolError("rev-list: only with --count here, for how many there are. For the commits themselves: log --format=%H");
+  if (o.oldest !== null && (o.limit !== null || o.skip > 0)) throw new ToolError("--oldest: by itself, without -n or --skip");
   checkPatterns(o);
   return o;
 }
@@ -457,7 +461,7 @@ export function isHeavy(o: GitAsk): boolean {
   const paths = [...o.before.filter((w) => !HISTORY.test(w)), ...o.after, ...o.ranges.map((r) => r.path)];
   if (paths.length > 0 && paths.every(isFile)) return false;
   // Without a number, a page of them is gone through.
-  return (o.limit ?? PAGE) + o.skip > (copies ? FEW : PAGE);
+  return o.oldest !== null || (o.limit ?? PAGE) + o.skip > (copies ? FEW : PAGE);
 }
 /** Commits for which every file is looked at, for a copy, as fast as a file is read. */
 const FEW = 50;

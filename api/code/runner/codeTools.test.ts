@@ -411,21 +411,47 @@ describe("what a long answer adds up to", { timeout: 60_000 }, () => {
   const of = (command: string) => run(command, [many]);
 
   it.each(["--numstat", "--stat", "--name-only", "--name-status", "-p", ""])("show %s: how many files, and in which folders", async (option) => {
-    expect(await of(`show ${option} ${big}`)).toContain("[26 changed files in all: web/ 15, api/ 9, in no folder 2]");
+    expect(await of(`show ${option} ${big}`)).toContain("[26 changed files in all (25 .ts, 1 without an extension): web/ 15, api/ 9, in no folder 2]");
   });
 
   it("diff too, and not when the list was cut", async () => {
-    expect(await of(`diff --name-only ${at.start} ${big}`)).toContain("[26 changed files in all: web/ 15");
+    expect(await of(`diff --name-only ${at.start} ${big}`)).toContain("[26 changed files in all (25 .ts, 1 without an extension): web/ 15");
     expect(await of(`show --stat --stat-count=3 ${big}`)).not.toContain("changed files in all");
     expect(await of("show --stat HEAD")).not.toContain("in all");
   });
 
   it("files found and lines that match, whichever page is shown", async () => {
     const inMany = { path: "/inkledger/many" };
-    expect((await ask("glob", { pattern: "**/*.ts", limit: 1, ...inMany }, [many])).text).toContain("25 files in all, in /inkledger/many/: web/ 15, api/ 9, in no folder 1");
+    expect((await ask("glob", { pattern: "**/*.ts", limit: 1, ...inMany }, [many])).text).toContain("[25 files in all (all .ts), in /inkledger/many/: web/ 15, api/ 9, in no folder 1]");
     expect((await ask("grep", { pattern: "needle", head_limit: 1, ...inMany }, [many])).text).toContain("25 files in all");
-    expect((await ask("grep", { pattern: "needle", head_limit: 1, output_mode: "content", ...inMany }, [many])).text).toContain("[49 matching lines in 25 files]");
+    expect((await ask("grep", { pattern: "needle", head_limit: 1, output_mode: "content", ...inMany }, [many])).text).toContain("[49 matching lines in 25 files]\n[25 files in all (all .ts), in");
     expect((await ask("grep", { pattern: "needle", head_limit: 1, output_mode: "count", ...inMany }, [many])).text).toContain("[49 matching lines in 25 files]");
+  });
+
+  it("of which kinds: said even of a few files, when a page leaves some out", async () => {
+    const few = { path: "/inkledger/shop", pattern: "**/*" };
+    const all = await ask("glob", few);
+    const page = await ask("glob", { ...few, limit: 1 });
+    expect(all.text).not.toContain("in all");
+    expect(page.text).toMatch(/\[\d+ files in all \(\d+ \.\w+, .*\d+ \.\w+/);
+  });
+
+  it("log --oldest: the first commits, and how many there are", async () => {
+    expect(await of("log --oldest=1 --format=%s")).toBe("start\n\n[22 commits in all, this is the first]");
+    expect(body(await of("log --oldest=2 --format=%s -- a.txt"))).toBe("start\nstep 0");
+    expect(await of("log --oldest=2 --format=%s --author=Bob -- a.txt")).toContain("[10 commits in all, these are the first 2, the oldest at the top]");
+    expect(await of("log --oldest=1 --format=%s -S needle")).toContain("many files\n\n[1 commit in all, this is the first]");
+    expect(await of("log --oldest=1 --name-only --format=%s -- web")).toContain("many files\nweb/src/f0.ts\n");
+    expect(await of("log --oldest=1 --format=%s --grep=nobody-wrote-this")).toMatch(/^Nothing found/);
+    // Of several repositories, the first of them all.
+    const both = await run("log --oldest=1 --format=%s", [many, lib]);
+    expect(both).toContain("[24 commits in all, this is the first]");
+    await expect(of("log --oldest=1 -n 3")).resolves.toContain("--oldest: by itself");
+  });
+
+  it("-n and --reverse: the latest ones, and says so", async () => {
+    expect(await of("log -n 1 --reverse --format=%s")).toBe("step 19\n\n[these are the latest 1 the other way round, and there are older ones: the first of all are log --oldest=1]");
+    expect(await of("log -n 99 --reverse --format=%s -- a.txt")).not.toContain("--oldest");
   });
 
   it("rev-list --count: as git's, of one repository or of each", async () => {

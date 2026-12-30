@@ -102,9 +102,10 @@ one a search covers every repository.
   user's computer and the server runs no shell.
 - A git command is split on spaces and quotes only, read option by option, and rebuilt. No pipes.
 - **An answer counts.** On a checkout a pipe counts what a command lists; here nothing does, and a list read
-  only to be counted is most of what a question costs. So a long answer says how many there are in all and in
+  only to be counted is most of what a question costs. So a long answer says how many there are in all, of which kinds and in
   which folders, whatever part of it was asked (`api/code/runner/totals.ts`), and git counts commits by author,
-  month or any format (`shortlog --group`). An option of git's that is refused costs a whole step: one asked for
+  month or any format (`shortlog --group`). `log --oldest=N` is ours: the first commits, and how many
+  there are, which git gives only through a pipe. An option of git's that is refused costs a whole step: one asked for
   often is taken, or answered with what stands in its place (`%ae` gives "(email)").
 - Authors are shown by name; addresses never are. `--author` matches as git does, by address too.
   `--grep` doesn't find a message that matches only by an address in it.
@@ -119,7 +120,8 @@ one a search covers every repository.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins.
   Past 45,000 characters, all that Claude Code shows, the model gets how the answer begins, its totals and
   what it left out, told that it is the beginning, with its longest lines (a minified file's) cut where it is
-  marked; the same call with `whole: true` gives all of it. The
+  marked; the same call again with `whole: true` gives all of it (only then: asked for at once it would end in
+  the file below, its totals unseen). The
   client's own way with a long answer is a file it shows nothing of and tells the model to read whole: it cost
   twenty times the same question on a checkout. A log with no number of commits comes a page at a time and says
   so, before a long page as well as after it. An answer over 32 MB is refused by the runner, and one over 16 MB by the app:

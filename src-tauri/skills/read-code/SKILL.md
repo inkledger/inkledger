@@ -11,7 +11,7 @@ description: Answer a question about a project's code or its history from the re
    - None, or turned off: say why, as the answer does, and work with what the user has.
 3. Search first, then read. `code_grep` and `code_glob` take the paths under `/inkledger/`; without a path they search every repository. `code_read` takes up to 10 files at once: ask for them together.
 4. For the history use `code_git` with one git command: `log`, `show`, `diff`, `blame`, `shortlog` or `rev-list --count`. There is no pipe. `log -S'text'` finds when a text came or went; `log --follow -- <file>` follows a renamed file.
-5. Don't list to count. A long answer says how many there are in all, and in which folders, whatever part of it you ask: `head_limit: 1` is enough. `rev-list --count` counts commits, `shortlog -sn` by author, `shortlog -s --group=format:%cd --date=format:%Y-%m` by month.
+5. Don't list to count. A long answer says how many there are in all, of which kinds and in which folders, whatever part of it you ask: `head_limit: 1` is enough, but it says nothing of the files it doesn't show. `log --oldest=1` gives the first commit and how many there are, with any filter; `rev-list --count` counts commits, `shortlog -sn` by author, `shortlog -s --group=format:%cd --date=format:%Y-%m` by month.
 6. Those paths exist only for these tools. The shell can't open them.
 
 ## What to say

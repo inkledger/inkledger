@@ -71,6 +71,7 @@ pub struct Reading {
     stamp: Option<String>,
     again: bool,
     room: Room,
+    begins: bool,
 }
 
 /// How much of an answer Claude is given at once (characters). Past what a message to it may hold, Claude Code
@@ -152,6 +153,11 @@ impl Reading {
         Reading { room: if whole { Room::default() } else { Room::of(tool) }, ..Self::default() }
     }
 
+    /// Whether what was said is only how the answer begins.
+    pub fn begins(&self) -> bool {
+        self.begins
+    }
+
     /// The server's answer to what was last asked.
     pub fn take(&mut self, reply: &Value, held: &mut Held) -> Next {
         match text(reply, "/status") {
@@ -198,7 +204,10 @@ impl Reading {
         let error = reply.get("error").and_then(Value::as_bool) == Some(true);
         Next::Say(
             match self.room.beginning(&whole).filter(|_| !error) {
-                Some((begins, note)) => format!("{note}\n{}\n{note}", said(reply, &begins, error)),
+                Some((begins, note)) => {
+                    self.begins = true;
+                    format!("{note}\n{}\n{note}", said(reply, &begins, error))
+                }
                 None => said(reply, &whole, error),
             },
             error,

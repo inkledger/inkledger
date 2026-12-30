@@ -76,8 +76,10 @@ function contents(call: Extract<CodeCall, { tool: "grep" }>, parts: readonly Of<
     }
     seen = base + found.total.lines;
   }
+  // Of a page, which files the rest is in: the ones shown may all be alike.
+  const where = shown < seen ? byFolder(parts.flatMap(({ unit, found }) => (found.paths ?? found.files.map((f) => f.path)).map(at(unit))), true) : null;
   const total = seen >= MANY ? [`${many(seen, "matching line")} in ${many(parts.reduce((n, p) => n + p.found.total.files, 0), "file")}`] : [];
-  return { body: joined(out, "\n\n"), empty: seen === 0, page: [...pageNote("matching lines", offset, shown, seen), ...total] };
+  return { body: joined(out, "\n\n"), empty: seen === 0, page: [...pageNote("matching lines", offset, shown, seen), ...total, ...(where ? [where] : [])] };
 }
 
 /** The lines around the matches of a page. Both lists go up. */
@@ -97,7 +99,7 @@ function files(call: CodeCall, parts: readonly Of<"files">[]): Answer {
   const all = parts.flatMap(({ unit, found }) => found.files.map((f) => ({ path: at(unit)(f.path), matches: f.matches })));
   const page = all.slice(offset, limit ? offset + limit : undefined).map((f) => `${f.path}${counted ? `:${f.matches}` : ""}`);
   const lines = parts.reduce((n, p) => n + p.found.total.lines, 0);
-  const total = byFolder(all.map((f) => f.path));
+  const total = byFolder(all.map((f) => f.path), page.length < all.length);
   return { body: joined(page, "\n"), empty: all.length === 0, page: [...pageNote("files", offset, page.length, all.length), ...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : []), ...(total ? [total] : [])] };
 }
 
@@ -148,8 +150,19 @@ function together(parts: readonly Of<"commits">[]): { all: { unit: Unit; commit:
 
 /** `named`: each says which repository it is of. */
 function commits(parts: readonly Of<"commits">[], named: boolean): Answer {
-  const { page, reverse, short } = parts[0].found;
+  const { page, reverse, short, oldest } = parts[0].found;
   const { all, more } = together(parts);
+  const textsOf = (shown: typeof all) =>
+    shown.map(({ unit, commit }) => {
+      const name = named ? `${CODE_ROOT}${unit.source.folder}${short ? "  " : "\n"}` : "";
+      return `${name}${commit.head}${commit.body ? `${short ? "\n" : "\n\n"}${commit.body}` : ""}`;
+    });
+  const between = short ? "\n" : "\n\n";
+  if (oldest) {
+    const first = all.slice(Math.max(0, all.length - oldest.asked)).reverse();
+    const of = parts.reduce((n, p) => n + (p.found.oldest?.of ?? 0), 0);
+    return { body: joined(textsOf(first), between), empty: of === 0, page: of > 0 ? [`${many(of, "commit")} in all, ${first.length === 1 ? "this is the first" : `these are the first ${first.length}, the oldest at the top`}`] : [] };
+  }
   let shown = all.slice(page.skip, page.skip + (page.limit ?? PAGE));
   if (page.limit === null) {
     let chars = 0;
@@ -158,14 +171,12 @@ function commits(parts: readonly Of<"commits">[], named: boolean): Answer {
   }
   const next = page.skip + shown.length;
   const rest = more || next < all.length;
-  const texts = (reverse ? [...shown].reverse() : shown).map(({ unit, commit }) => {
-    const name = named ? `${CODE_ROOT}${unit.source.folder}${short ? "  " : "\n"}` : "";
-    return `${name}${commit.head}${commit.body ? `${short ? "\n" : "\n\n"}${commit.body}` : ""}`;
-  });
   const cut = page.limit === null && rest ? [`commits ${page.skip + 1}-${next}, the latest first${reverse ? " (shown the other way round)" : ""}; there are more: --skip=${next} for the next ones, or -n for as many as you want`] : [];
   const past = shown.length === 0 && page.skip > 0 && all.length > 0 ? [`${many(all.length, "commit")} in all, none after ${page.skip}`] : [];
   const total = !rest && page.skip === 0 && all.length >= MANY ? [`${many(all.length, "commit")} in all`] : [];
-  return { body: joined(texts, short ? "\n" : "\n\n"), empty: all.length === 0, page: [...cut, ...past, ...total] };
+  // As git has it, and easily taken for the first ones.
+  const latest = page.limit !== null && page.limit > 0 && reverse && rest ? [`these are the latest ${shown.length} the other way round, and there are older ones: the first of all are log --oldest=${page.limit}`] : [];
+  return { body: joined(textsOf(reverse ? [...shown].reverse() : shown), between), empty: all.length === 0, page: [...cut, ...latest, ...past, ...total] };
 }
 
 function authors(parts: readonly Of<"authors">[]): Answer {

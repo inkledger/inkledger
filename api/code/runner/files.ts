@@ -159,7 +159,7 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
     }
     files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, spend, skipped)));
   }
-  return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...rest };
+  return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...(at < all.length ? { paths: all.map((f) => f.path) } : {}), ...rest };
 }
 
 /** The lines of a folder: what is in it, folders first, as a file tree shows them. */

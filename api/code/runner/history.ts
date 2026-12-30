@@ -248,12 +248,31 @@ export function merged<T extends { hash: string; at: number }>(a: readonly T[], 
 }
 
 /** The commits a command walks through, no more than `need` (and whether there are more). `soft`: past this many of them, enough is as much as a page. */
-async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Walked[]; more: boolean }> {
+async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Walked[]; more: boolean; /** With --oldest: how many there are */ of: number }> {
   const left = await byAddress(r, a, w);
   // One for both lists: they are kept side by side.
   const spend = budget();
   const hidden: ReadonlySet<string> = w.contentless ? new Set() : await r.hidden();
+  const all = new Set<string>();
+  /** Every commit is gone through and the last ones are kept: only they take memory. */
+  const oldest = async (search: Walk["search"][number] | null, most: number) => {
+    const found: Walked[] = [];
+    let size = 0;
+    const sizeOf = (c: Walked) => EACH + c.head.length + c.body.length;
+    await commits(r, w, search, (fields, body) => {
+      if (left?.(fields)) return true;
+      all.add(fields.H);
+      const commit = { hash: fields.H, at: Number(fields.ct), head: headOf(a.format, fields, budget()), body: withoutHashes(decodeLines(body), hidden).replace(/^\n+/, "").trimEnd() };
+      found.push(commit);
+      size += sizeOf(commit);
+      for (const gone of found.splice(0, found.length - most)) size -= sizeOf(gone);
+      if (size > ANSWER_MAX) throw tooBig();
+      return true;
+    });
+    return { found, more: false };
+  };
   const one = async (search: Walk["search"][number] | null) => {
+    if (a.oldest !== null) return oldest(search, a.oldest);
     const found: Walked[] = [];
     let more = false;
     let page = 0;
@@ -272,15 +291,16 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
     });
     return { found, more };
   };
-  if (w.search.length < 2) return one(w.search.at(0) ?? null);
+  if (w.search.length < 2) return { ...(await one(w.search.at(0) ?? null)), of: all.size };
   // One place holds both: at once only where there is a core for each.
   const [first, second] = CORES > 2 ? await together(w.search.map((s) => one(s))) : [await one(w.search[0]), await one(w.search[1])];
-  const all = merged(first.found, second.found, (x, y) => (x.body === y.body ? x : { ...x, body: [x.body, y.body].filter(Boolean).join("\n") }));
+  const both = merged(first.found, second.found, (x, y) => (x.body === y.body ? x : { ...x, body: [x.body, y.body].filter(Boolean).join("\n") }));
   // Past the end of a list cut short, the other one alone would leave some out.
   const last = [first, second].filter((l) => l.more).map((l) => l.found.at(-1)?.hash);
-  const end = Math.min(...last.map((h) => all.findIndex((c) => c.hash === h)), all.length - 1);
-  const kept = all.slice(0, Math.min(end + 1, need));
-  return { found: kept, more: last.length > 0 || kept.length < all.length };
+  const end = Math.min(...last.map((h) => both.findIndex((c) => c.hash === h)), both.length - 1);
+  if (a.oldest !== null) return { found: both.slice(Math.max(0, both.length - a.oldest)), more: false, of: all.size };
+  const kept = both.slice(0, Math.min(end + 1, need));
+  return { found: kept, more: last.length > 0 || kept.length < both.length, of: all.size };
 }
 
 /** Two at once; when one fails both are over before it is said. */
@@ -437,8 +457,8 @@ async function log(r: Run, a: GitAsk): Promise<Found> {
   const need = a.skip + (a.limit ?? PAGE);
   const contentless = !a.changes && !a.search && !a.follow;
   const w: Walk = { command: "log", options: [...a.options, ...ranges, ...filters(a)], revs: walked(r, a, revs), paths, fields: fieldsOf(a), search, contentless, touched: touchedBy(a, paths) };
-  const { found, more } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
-  return { totals: ofPaths(w.touched, TOUCHED_MAX), kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, more, reverse: a.reverse, short: a.short, ...(await about(r, a, { revs, paths }, found.length === 0, found.map((c) => c.body))) };
+  const { found, more, of } = await walk(r, w, a, need, a.limit === null ? a.skip : null);
+  return { totals: ofPaths(w.touched, TOUCHED_MAX), kind: "commits", commits: found, page: { skip: a.skip, limit: a.limit }, ...(a.oldest === null ? {} : { oldest: { asked: a.oldest, of } }), more, reverse: a.reverse, short: a.short, ...(await about(r, a, { revs, paths }, found.length === 0, found.map((c) => c.body))) };
 }
 
 /** How many commits, as git rev-list --count. */
@@ -491,7 +511,7 @@ async function fileAt(r: Run, { commit, path }: FileAt, spend: Spend): Promise<S
 
 /** How many files changed, and in which folders. */
 function totalsOf(changes: string, a: GitAsk): Said[] {
-  const said = byFolder(filesIn(changes, a.options) ?? [], "changed file");
+  const said = byFolder(filesIn(changes, a.options) ?? [], false, "changed file");
   return said === null ? [] : [() => said];
 }
 
