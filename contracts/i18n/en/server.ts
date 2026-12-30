@@ -36,6 +36,8 @@ export const server = {
     cancelled: "The reading was cancelled.",
     timedOut: "That took too long: ask for less (a folder, a file, a period).",
     tooBig: "That answer is too big: ask for less (a folder, a file, a period).",
+    tooBigOf: "That answer is {size} MB, more than one may be: ask for less (a folder, a file, a period, fewer commits).",
+    tooBigOver: "That answer is over {size} MB, the most one may be, and was stopped there: ask for less (a folder, a file, a period, fewer commits).",
     auditUnavailable: "The reading couldn't be written down, so it isn't shown: try again in a moment.",
     allLocal: "You have all of these repositories on this computer ({folders}): read the local files.",
   },

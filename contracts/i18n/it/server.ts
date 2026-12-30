@@ -36,6 +36,8 @@ export const server: Shape<typeof en> = {
     cancelled: "La lettura è stata annullata.",
     timedOut: "Ci è voluto troppo tempo: chiedi di meno (una cartella, un file, un periodo).",
     tooBig: "La risposta è troppo grande: chiedi di meno (una cartella, un file, un periodo).",
+    tooBigOf: "La risposta è di {size} MB, più di quanto una possa essere: chiedi di meno (una cartella, un file, un periodo, meno commit).",
+    tooBigOver: "La risposta supera i {size} MB, il massimo per una sola, e lì è stata fermata: chiedi di meno (una cartella, un file, un periodo, meno commit).",
     auditUnavailable: "Non è stato possibile registrare la lettura, quindi non viene mostrata: riprova tra poco.",
     allLocal: "Hai tutti questi repository su questo computer ({folders}): leggi i file locali.",
   },

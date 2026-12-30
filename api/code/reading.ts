@@ -68,6 +68,12 @@ export const SAID: Record<Exclude<CodeRefusal, "moved" | "sourceChanged" | "badC
 
 const refused = (code: CodeRefusal, message: string, forget: { folders?: string[]; keys?: string[] } = {}): CodeReply => ({ status: "refused", code, message, forget: { folders: forget.folders ?? [], keys: forget.keys ?? [] } });
 
+/** How big it was, or past how much it was stopped ("> 32 MB"), as the runner says it. */
+function tooBig(say: ReadingDeps["say"], detail: string | null): string {
+  const [, over, size] = /^(> )?(\d+) MB$/.exec(detail ?? "") ?? [];
+  return size === undefined ? say(SAID.tooBig) : say(over ? "server.code.tooBigOver" : "server.code.tooBigOf", { size });
+}
+
 type Named = { ok: true; sources: OpenSource[]; aliases: Map<string, string> } | { ok: false; reply: CodeReply };
 
 /** The repositories these folders are: a name that meant another one in this conversation is never read in silence. */
@@ -98,6 +104,7 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly 
   if (answer.status === "refused") {
     const about = answer.key === null ? undefined : by.get(answer.key);
     if (answer.code === "badCall") return refused("badCall", answer.detail ?? "");
+    if (answer.code === "tooBig") return refused("tooBig", tooBig(d.say, answer.detail));
     return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? o.asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
   }
   const read = answer.sources.flatMap((s) => {

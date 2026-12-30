@@ -7,7 +7,8 @@ import { MB, MEMORY_MB, wasCut } from "./machine";
 import { ReadingStopped } from "./readings";
 
 export const ANSWER_MAX = MEMORY_MB.answer * MB;
-export const tooBig = (): ReadingStopped => new ReadingStopped("tooBig", `${MEMORY_MB.answer} MB`);
+/** Stopped before its end: how big all of it is isn't known. */
+export const tooBig = (): ReadingStopped => new ReadingStopped("tooBig", `> ${MEMORY_MB.answer} MB`);
 
 /** `take` is given each piece of the output, and says whether it wants more. Resolves with how the program ended (null: stopped here). */
 export function follow(child: ChildProcess, signal: AbortSignal, take: (piece: Buffer) => boolean, input?: string): Promise<{ code: number | null; said: string; enough: boolean }> {

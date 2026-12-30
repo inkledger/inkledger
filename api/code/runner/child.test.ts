@@ -19,7 +19,7 @@ describe("a program read as it goes", () => {
 
   it("stopped while it writes more than an answer may be, or once there is enough", async () => {
     const endless = spawn("yes");
-    await expect(whole(endless, never)).rejects.toMatchObject({ code: "tooBig" });
+    await expect(whole(endless, never)).rejects.toMatchObject({ code: "tooBig", message: "> 32 MB" });
     expect(endless.signalCode).toBe("SIGKILL");
     expect(await follow(spawn("yes"), never, () => false)).toMatchObject({ enough: true, code: null });
   });

@@ -158,6 +158,19 @@ describe("a reading, from the server to the runner and back", () => {
     expect(w.state.noted).toEqual([]);
   });
 
+  it("says how big an answer too big was, or past what it was stopped", async () => {
+    const w = world([repo(1, "Shop")]);
+    w.letIn("ada", 1);
+    const said = async (detail: string | null) => {
+      const read = async () => ({ status: "refused" as const, code: "tooBig" as const, key: null, detail });
+      const reply = await readCodeAs(w.as("ada", { runner: { read, more: read, leave: async () => undefined } }), grep("/inkledger/shop"));
+      return reply.status === "refused" ? reply.message : reply.status;
+    };
+    expect(await said("41 MB")).toBe(t("server.code.tooBigOf", { size: "41" }));
+    expect(await said("> 32 MB")).toBe(t("server.code.tooBigOver", { size: "32" }));
+    expect(await said(null)).toBe(t("server.code.tooBig"));
+  });
+
   it("stops git when the last one waiting leaves, and tells whoever left nothing", async () => {
     const w = world([repo(1, "Shop")]);
     w.letIn("ada", 1);
