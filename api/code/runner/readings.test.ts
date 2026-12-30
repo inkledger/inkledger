@@ -3,7 +3,7 @@ import { rulesIdOf, type CodeCall } from "../tools";
 import type { ReadSource } from "./protocol";
 import { placesOn } from "./machine";
 import { createQueue } from "./queue";
-import { createReadings, queueFor, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
+import { createReadings, queueFor, HEAVY_WAITING, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
 
 // Whose turn it is, for how long, and how much is kept: the rest of a reading's contract is in
 // api/code/reading.test.ts, with the server's side.
@@ -148,6 +148,16 @@ describe("whose turn it is", () => {
     expect(await w.ask("eve", "hello")).toMatchObject({ status: "refused", code: "busy" });
   });
 
+  it("refuses a heavy one sooner, when the line for their places is longer than anyone would wait; a short one still goes", async () => {
+    const w = world({ queue: queueFor(2) });
+    for (let i = 0; i <= HEAVY_WAITING; i++) void w.ask(`reader${i}`, `heavy ${i}`);
+    await settled();
+    expect(await w.ask("eve", "heavy last")).toMatchObject({ status: "refused", code: "busy" });
+    void w.ask("eve", "a file");
+    await settled();
+    expect(w.begun()).toEqual(["heavy 0", "a file"]);
+  });
+
   it("takes out of the line, never begun, one whoever asked left before having its ticket", async () => {
     const w = world();
     void w.ask("ada", "heavy 1");
@@ -195,7 +205,7 @@ describe("what is kept in memory", () => {
 
   it("refuses an answer past what one may be, of one repository or of several together", async () => {
     const w = wide({ run: async (u) => ({ text: ".".repeat(u.call.tool === "grep" && u.call.args.pattern === "long" ? 61 : 40), error: false }) });
-    expect(await w.ask("ada", "long")).toMatchObject({ status: "refused", code: "tooBig" });
+    expect(await w.ask("ada", "long")).toMatchObject({ status: "refused", code: "tooBig", detail: "1 MB" });
     expect(await w.ask("ada", "each fine", [1, 2])).toMatchObject({ status: "refused", code: "tooBig" });
   });
 });

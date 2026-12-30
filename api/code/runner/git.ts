@@ -37,6 +37,8 @@ export function failureOf(stderr: string): GitFailureCode {
   if (/Connection refused|Connection timed out|timed out|No route to host|Network is unreachable|Could not resolve|Connection closed by|kex_exchange_identification/i.test(stderr)) return "repoUnreachable";
   if (/Permission denied|Could not read from remote repository|access denied|not authorized|repository not found/i.test(stderr)) return "repoAuth";
   if (/couldn't find remote ref|Remote branch .* not found|not our ref|invalid refspec/i.test(stderr)) return "repoRef";
+  // Cut off on the way; not when it is the repository here that can't be read or written, whatever git says after that.
+  if (/hung up unexpectedly|early EOF|unexpected disconnect|Connection reset|Broken pipe/i.test(stderr) && !/corrupt|bad object|not a git repository|inflate|unable to (write|create|read)|No space left/i.test(stderr)) return "repoUnreachable";
   return "git";
 }
 

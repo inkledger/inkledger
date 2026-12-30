@@ -88,40 +88,44 @@ function gate() {
 describe("the copies people read", { timeout: 60_000 }, () => {
   it("never deletes a copy that came back into use while room was being made", async () => {
     const [one, two] = [host(), host()];
-    const later = one.commit({ "a.txt": "two\n" });
-    one.sh("reset", "-q", "--hard", one.first);
     const held = gate();
     const lookedAt = gate();
     let full = false;
     let hold = false;
-    const w = library({
+    const w: ReturnType<typeof library> = library({
       maxBytes: 50 * MB,
       onLooked: (id) => id === 1 && full && lookedAt.open(),
       sizeOf: async (dir) => {
-        if (hold) {
+        if (dir !== w.code) return 1024;
+        // The first commit's files are gone, the second's are next on the list already made: held right there.
+        const files = readdirSync(w.code).filter((n) => n.startsWith("1")).flatMap((n) => readdirSync(join(w.code, n, "files")));
+        if (hold && !files.some((n) => n.startsWith(one.first))) {
           hold = false;
           held.reached();
           await held.opened;
         }
-        return dir.endsWith("code") && full ? 60 * MB : 1024;
+        return full ? 60 * MB : 1024;
       },
     });
     const [a, b] = [repo(1, one), repo(2, two)];
     const keep = [a, b].map((r) => ({ id: r.id, url: r.url }));
     await w.look(a);
     expect(await w.call(a)).toMatchObject({ ok: true });
-    one.sh("reset", "-q", "--hard", later);
+    w.clock.now += 1_000;
+    const second = one.commit({ "a.txt": "two\n" });
     await w.look(a);
-    // The second repository's look makes room, the first commit's copy among what can go, when the branch goes back to it.
+    expect(await w.call(a)).toMatchObject({ ok: true });
+    one.commit({ "a.txt": "three\n" });
+    await w.look(a);
     [full, hold] = [true, true];
     await w.lib.sync({ keep, repos: [b], now: [2] });
     await held.arrived;
-    one.sh("reset", "-q", "--hard", one.first);
+    one.sh("reset", "-q", "--hard", second);
     await w.lib.sync({ keep, repos: [a], now: [1] });
     await lookedAt.opened;
     held.open();
     await w.lib.settled();
-    expect(await w.call(a)).toMatchObject({ ok: true, version: { commit: one.first } });
+    expect(await w.call(a)).toMatchObject({ ok: true, version: { commit: second } });
   });
 
   it("lets another repository in once one was closed to everyone", async () => {

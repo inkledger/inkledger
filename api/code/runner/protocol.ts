@@ -297,7 +297,7 @@ export const readAnswerSchema = z.discriminatedUnion("status", [
   }),
   z.object({ status: z.literal("pending"), ticket: ticketSchema, ahead: z.number().int().nullable() }),
   z.object({ status: z.literal("changed") }),
-  z.object({ status: z.literal("refused"), code: z.enum(RUNNER_READ_REFUSALS), key: sourceKey.nullable(), /** Said to the model (badCall) */ detail: z.string().max(4_000).nullable() }),
+  z.object({ status: z.literal("refused"), code: z.enum(RUNNER_READ_REFUSALS), key: sourceKey.nullable(), /** Said to the model (badCall), or how big it was (tooBig) */ detail: z.string().max(4_000).nullable() }),
 ]);
 export type ReadAnswer = z.infer<typeof readAnswerSchema>;
 /** The first protocol with these: the server sends them only to a runner that says it. */

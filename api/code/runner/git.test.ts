@@ -155,5 +155,8 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     expect(failureOf("git@10.0.0.7: Permission denied (publickey).\nfatal: Could not read from remote repository.")).toBe("repoAuth");
     expect(failureOf("ssh: connect to host 10.0.0.7 port 22: Connection refused\nfatal: Could not read from remote repository.")).toBe("repoUnreachable");
     expect(failureOf("fatal: couldn't find remote ref refs/heads/nope")).toBe("repoRef");
+    expect(failureOf("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output")).toBe("repoUnreachable");
+    expect(failureOf("fatal: the remote end hung up unexpectedly")).toBe("repoUnreachable");
+    expect(failureOf("fatal: loose object is corrupt\nfatal: the remote end hung up unexpectedly")).toBe("git");
   });
 });

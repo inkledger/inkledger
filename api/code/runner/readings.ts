@@ -22,6 +22,8 @@ export const WAIT_MS = 10 * 60_000;
 /** Readings waiting their turn, all together and of one reader: past it, "try again soon". */
 export const WAITING_MAX = 100;
 export const WAITING_EACH = 20;
+/** Heavy ones in line for each place: a history search takes about half a minute, and past these the last would wait in vain (WAIT_MS). */
+export const HEAVY_WAITING = 20;
 /** Chars: of one answer, of one reader's answers kept, and of all that is kept. */
 export type MemoryLimits = { answer: number; reader: number; all: number };
 const MEMORY: MemoryLimits = { answer: MEMORY_MB.answer * MB, reader: MEMORY_MB.reader * MB, all: MEMORY_MB.kept * MB };
@@ -43,6 +45,8 @@ export class ReadingStopped extends Error {
   }
 }
 
+const tooBig = (text: string) => new ReadingStopped("tooBig", `${Math.ceil(text.length / MB)} MB`);
+
 export type ReadingsOptions = {
   locate(source: ReadSource): Promise<Located>;
   /** One tool over one repository; stops when the signal says so */
@@ -62,7 +66,7 @@ export type ReadingsOptions = {
 /** `waiting`: the tickets it was asked by, each with its reader. */
 type Shared = { unit: Unit; result: Promise<UnitResult>; abort: AbortController; waiting: Map<string, string>; settledAt: number | null; chars: number };
 type Whole = UnitResult & { sources: RunnerSourceRead[]; skipped: { key: string; why: CodeSkip }[] };
-type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units: string[]; answer: Promise<Whole>; settledAt: number | null; seenAt: number; left: boolean; /** Its answer, or a part of it, was given */ handed: boolean; chars: number };
+type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units: string[]; answer: Promise<Whole>; settledAt: number | null; seenAt: number; left: boolean; lane: Lane; /** Its answer, or a part of it, was given */ handed: boolean; chars: number };
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 24);
 /** The same reading of the same content: all that could make it differ. */
@@ -103,7 +107,7 @@ export function createReadings(o: ReadingsOptions) {
       const timer = stopIn(RUN_MS, "timedOut");
       try {
         const result = await o.run(unit, abort.signal);
-        if (result.text.length > memory.answer) throw new ReadingStopped("tooBig");
+        if (result.text.length > memory.answer) throw tooBig(result.text);
         return result;
       } finally {
         clearTimeout(timer);
@@ -211,7 +215,7 @@ export function createReadings(o: ReadingsOptions) {
       leaveUnits(id, t);
       hush();
       if (!(e instanceof ReadingStopped)) throw e;
-      return { status: "refused", code: e.code, key: null, detail: e.code === "badCall" ? e.message.slice(0, 4_000) : null };
+      return { status: "refused", code: e.code, key: null, detail: e.code === "badCall" || (e.code === "tooBig" && e.message !== e.code) ? e.message.slice(0, 4_000) : null };
     }
     t.seenAt = now();
     // They left while it was being read.
@@ -245,19 +249,21 @@ export function createReadings(o: ReadingsOptions) {
       const missing = found.flatMap(({ source, at }) => (at.ok ? [] : [{ key: source.key, why: at.why }]));
       if (missing.length > 0 && !req.every) return { status: "refused", code: missing[0].why, key: missing[0].key, detail: null };
       const asked = found.flatMap(({ source, at }): Unit[] => (at.ok ? [{ source, at: at.at, call }] : []));
+      const lane = o.weight?.(call) ?? "short";
       // Decided once for all of it, before any of it is begun.
       if (asked.some((u) => (known(u)?.settledAt ?? null) === null)) {
         const line = [...tickets.values()].filter(waits);
+        if (lane === "heavy" && line.filter((t) => t.lane === "heavy").length >= HEAVY_WAITING * queue.places("heavy")) return { status: "refused", code: "busy", key: null, detail: null };
         if (line.length >= WAITING_MAX || line.filter((t) => t.reader === req.reader).length >= WAITING_EACH) return { status: "refused", code: "busy", key: null, detail: null };
       }
       const id = (o.ticket ?? (() => randomBytes(24).toString("base64url")))();
       const mine = asked.map((u) => share(u, id, req.reader));
       const answer = Promise.all(mine.map(async (s) => ({ unit: s.unit, result: await s.result }))).then((results): Whole => {
         const all = results.length === 1 ? results[0].result : o.compose(call, results);
-        if (all.text.length > memory.answer) throw new ReadingStopped("tooBig");
+        if (all.text.length > memory.answer) throw tooBig(all.text);
         return { ...all, sources: mine.map((s) => s.unit.at), skipped: missing };
       });
-      const t: Ticket = { reader: req.reader, uses: mine.map((s) => ({ key: s.unit.at.key, rulesId: s.unit.at.rulesId })), units: mine.map((s) => unitKey(s.unit)), answer, settledAt: null, seenAt: now(), left: false, handed: false, chars: 0 };
+      const t: Ticket = { reader: req.reader, uses: mine.map((s) => ({ key: s.unit.at.key, rulesId: s.unit.at.rulesId })), units: mine.map((s) => unitKey(s.unit)), answer, settledAt: null, seenAt: now(), left: false, lane, handed: false, chars: 0 };
       tickets.set(id, t);
       answer.then(
         (whole) => {
