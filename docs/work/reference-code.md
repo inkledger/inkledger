@@ -110,8 +110,8 @@ one a search covers every repository.
   `--grep` doesn't find a message that matches only by an address in it.
 - Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,
   submodules (and which repository they are), links, Git LFS files. A false "not found" is worse than
-  an error: one that looked only at some commits says so, never that it saw the whole history; a path hidden by its name answers that this says nothing of whether there is or ever was one,
-  and `code_sources` lists every name and extension left out, not only the repository's globs. Which commits
+  an error: one that looked only at some commits says so, never that it saw the whole history; a path hidden
+  by its name answers that this says nothing of whether there is or ever was one, and `code_sources` lists every name and extension left out, not only the repository's globs. Which commits
   touched such a path is told when asked (`log`, `shortlog`, `--name-status`): a log without a path names it
   anyway. Anything with contents in it (`-p`, `--stat`, `-S`, `-L`, `--follow`, `show`, `blame`) is refused.
 - Whether the runner is there is asked before a reading, never once its answer is here: what a person may
@@ -131,8 +131,8 @@ one a search covers every repository.
 - **Fresh local clones first.** The app looks around the folder the agent started in (two levels down, two
   seconds). A clone is fresh when what is checked out has the commit the conversation reads, on whatever
   branch: it is read there, and left out of searches. An old one counts for nothing: `code_sources` says it
-  is behind, or on another branch, and the server's copy is read. The clones found are looked at again at each call that depends
-  on them. Only a repository's id goes to the server, never a path.
+  is behind, or on another branch, and the server's copy is read. The clones found are looked at again at
+  each call that depends on them. Only a repository's id goes to the server, never a path.
 - **A folder can say it is any repository.** The app runs git there with nothing of the folder's settings
   that starts a program, and never advises a git command there. Its path and branch reach the agent quoted,
   on one line, as data; a clone with a line break or an invisible character in its name isn't named. The one
