@@ -95,5 +95,11 @@ export function startsWhole(command: string, args: readonly string[], options: S
 
 /** The runner stops: so does whatever was under way. */
 export const stopStarted = (): void => {
-  for (const child of underWay) child.kill();
+  for (const child of underWay) {
+    cut.add(child);
+    child.kill();
+  }
 };
+const cut = new WeakSet<ChildProcess>();
+/** Whether it was stopped because the runner stops. */
+export const wasCut = (child: ChildProcess): boolean => cut.has(child);

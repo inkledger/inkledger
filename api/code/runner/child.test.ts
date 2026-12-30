@@ -76,7 +76,8 @@ describe("a program that starts another", () => {
   });
 
   it("is stopped with it when the runner stops", async () => {
-    await expect((await ended(() => (stopStarted(), true))).ending).resolves.toMatchObject({ code: null, enough: false });
+    // Said as whatever the runner no longer takes: to be asked again, not a failure of the program's.
+    await expect((await ended(() => (stopStarted(), true))).ending).rejects.toMatchObject({ code: "busy" });
   });
 
   it("is never told to stop once it is over: its number may be another's", async () => {

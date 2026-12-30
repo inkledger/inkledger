@@ -3,7 +3,7 @@
 // over only when the program is: its place in the queue is free only then.
 import type { ChildProcess } from "node:child_process";
 import { isUtf8 } from "node:buffer";
-import { MB, MEMORY_MB } from "./machine";
+import { MB, MEMORY_MB, wasCut } from "./machine";
 import { ReadingStopped } from "./readings";
 
 export const ANSWER_MAX = MEMORY_MB.answer * MB;
@@ -27,6 +27,8 @@ export function follow(child: ChildProcess, signal: AbortSignal, take: (piece: B
     child.on("close", (code) => {
       signal.removeEventListener("abort", left);
       if (failure) reject(failure);
+      // The runner stops: what it reads is asked again, as what it no longer takes is.
+      else if (code !== 0 && !enough && wasCut(child)) reject(new ReadingStopped("busy"));
       else resolve({ code, said, enough });
     });
     signal.addEventListener("abort", left, { once: true });
