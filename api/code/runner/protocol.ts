@@ -207,7 +207,7 @@ export type ReadSource = z.infer<typeof readSourceSchema>;
 /** A repository open to the reader and where it comes from: a submodule is told by it. Said to this reader only. */
 const linkedSchema = z.strictObject({ folder: readSourceSchema.shape.folder, host: z.string().max(253), path: z.string().max(600) });
 export type Linked = z.infer<typeof linkedSchema>;
-export const readRequestSchema = z.strictObject({ reader, sources: z.array(readSourceSchema).min(1).max(500), linked: z.array(linkedSchema).max(5_000).optional(), /** None was named: one that can't be read is left out, and said */ every: z.boolean(), tool: z.enum(CODE_CALLS), args: z.record(z.string(), z.unknown()) });
+export const readRequestSchema = z.strictObject({ reader, sources: z.array(readSourceSchema).min(1).max(500), linked: z.array(linkedSchema).max(5_000).optional(), /** None was named: one that can't be read is left out, and said */ every: z.boolean(), /** Left out because the reader has them on their computer: said in the answer, whoever collects it */ local: z.array(sourceKey).max(5_000).optional(), tool: z.enum(CODE_CALLS), args: z.record(z.string(), z.unknown()) });
 export type ReadRequest = z.infer<typeof readRequestSchema>;
 /** An answer, or its next part, by its ticket: with what is open to the reader now, and by which rules. */
 export const moreRequestSchema = z.strictObject({ reader, ticket: ticketSchema, part: z.number().int().min(1).max(1_000_000), open: z.array(z.strictObject({ key: sourceKey, rulesId })).max(5_000) });
@@ -229,6 +229,8 @@ export const readAnswerSchema = z.discriminatedUnion("status", [
     stamp: z.string(),
     sources: z.array(sourceReadSchema),
     skipped: z.array(z.object({ key: sourceKey, why: z.enum(CODE_SKIPS) })),
+    /** The names (ReadSource.aliases) it was asked by that aren't its folder any more */
+    renamed: z.array(z.object({ key: sourceKey, from: z.string() })).optional(),
     error: z.boolean(),
   }),
   z.object({ status: z.literal("pending"), ticket: ticketSchema, ahead: z.number().int().nullable() }),

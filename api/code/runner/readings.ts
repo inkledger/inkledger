@@ -74,7 +74,7 @@ export type ReadingsOptions = {
 
 /** `waiting`: the tickets it was asked by, each with its reader. */
 type Shared = { unit: Unit; result: Promise<UnitResult>; abort: AbortController; waiting: Map<string, string>; settledAt: number | null; chars: number };
-type Whole = UnitResult & { sources: RunnerSourceRead[]; skipped: { key: string; why: CodeSkip }[] };
+type Whole = UnitResult & { sources: RunnerSourceRead[]; skipped: { key: string; why: CodeSkip }[]; renamed: { key: string; from: string }[] };
 type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units: string[]; answer: Promise<Whole>; settledAt: number | null; seenAt: number; left: boolean; lane: Lane; /** Its answer, or a part of it, was given */ handed: boolean; chars: number; /** Its text is its one unit's own: counted there */ own: boolean };
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 24);
@@ -235,7 +235,7 @@ export function createReadings(o: ReadingsOptions) {
     const cut = partOf(whole.text, part, o.partChars ?? PART_CHARS);
     if (cut.parts === 1) tickets.delete(id);
     hush();
-    return { status: "done", ...cut, ticket: cut.parts > 1 ? id : null, stamp: digest([whole.sources, whole.skipped]), sources: whole.sources, skipped: whole.skipped, error: whole.error };
+    return { status: "done", ...cut, ticket: cut.parts > 1 ? id : null, stamp: digest([whole.sources, whole.skipped]), sources: whole.sources, skipped: whole.skipped, renamed: whole.renamed, error: whole.error };
   }
 
   function leave(req: LeaveRequest): void {
@@ -250,14 +250,17 @@ export function createReadings(o: ReadingsOptions) {
   return {
     /**
      * One tool over these repositories. `every`: none was named, so one that can't be read is left out,
-     * and said. `gone`: whoever asked no longer waits for this first answer; without its ticket they
-     * could not say so themselves, so they have left.
+     * and said, as the ones they have themselves (`local`) are. `gone`: whoever asked no longer waits for
+     * this first answer; without its ticket they could not say so themselves, so they have left.
      */
-    async start(req: { reader: string; sources: readonly ReadSource[]; every: boolean; linked?: readonly Linked[] }, call: CodeCall, gone?: AbortSignal): Promise<ReadAnswer> {
+    async start(req: { reader: string; sources: readonly ReadSource[]; every: boolean; local?: readonly string[]; linked?: readonly Linked[] }, call: CodeCall, gone?: AbortSignal): Promise<ReadAnswer> {
       sweep();
       const found = await Promise.all(req.sources.map(async (source) => ({ source, at: await o.locate(source) })));
       const missing = found.flatMap(({ source, at }) => (at.ok ? [] : [{ key: source.key, why: at.why }]));
       if (missing.length > 0 && !req.every) return { status: "refused", code: missing[0].why, key: missing[0].key, detail: null };
+      // Kept with the answer: it may be collected later, by its ticket, on another server.
+      const local = (req.local ?? []).map((key) => ({ key, why: "local" as const }));
+      const renamed = req.sources.flatMap((s) => s.aliases.map((from) => ({ key: s.key, from })));
       const asked = found.flatMap(({ source, at }): Unit[] => (at.ok ? [{ source, at: at.at, call: callWithin(call, source) }] : []));
       const lane = o.weight?.(call) ?? "short";
       // Decided once for all of it, before any of it is begun.
@@ -302,7 +305,7 @@ export function createReadings(o: ReadingsOptions) {
         const { text, error } = o.compose(call, results, { every: req.every, linked: req.linked ?? [] });
         if (text.length > memory.answer) throw tooBig(text.length);
         t.own = results.length === 1 && results[0].result.text === text;
-        return { text, error, sources: results.map((r) => r.unit.at), skipped: [...missing, ...all.flatMap(({ unit, result }) => (typeof result === "string" ? [{ key: unit.source.key, why: result }] : []))] };
+        return { text, error, sources: results.map((r) => r.unit.at), skipped: [...local, ...missing, ...all.flatMap(({ unit, result }) => (typeof result === "string" ? [{ key: unit.source.key, why: result }] : []))], renamed };
       });
       const t: Ticket = { reader: req.reader, uses: mine.map((s) => ({ key: s.unit.at.key, rulesId: s.unit.at.rulesId })), units: mine.map((s) => unitKey(s.unit)), answer, settledAt: null, seenAt: now(), left: false, lane, handed: false, chars: 0, own: false };
       tickets.set(id, t);

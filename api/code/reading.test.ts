@@ -230,6 +230,42 @@ describe("a reading, from the server to the runner and back", () => {
     }
   });
 
+  it("says what it left out and what is called otherwise now also when it is collected later, and with its last part", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const w = world([repo(1, "Shop"), repo(2, "Payroll")], { partChars: 10 });
+      w.letIn("ada", 1, 2);
+      /** Asked, waited for past the time held, then collected by its ticket: every answer in turn. */
+      const collected = async (ask: CodeAsk) => {
+        w.held(null);
+        const asking = readCodeAs(w.as("ada"), ask);
+        await settled();
+        await vi.advanceTimersByTimeAsync(60_000);
+        const pending = await asking;
+        if (pending.status !== "pending") throw new Error(`not pending: ${pending.status}`);
+        w.runs.at(-1)?.answer({ text: "first one\nsecond\n", error: false });
+        await settled();
+        const parts = [1, 2].map((part) => moreCodeAs(w.as("ada"), { ticket: pending.ticket, part }));
+        return [pending, ...(await Promise.all(parts))];
+      };
+      const [pending, first, last] = await collected(grep(undefined, { local: [1] }));
+      expect(first).toMatchObject({ status: "done", part: 1, parts: 2, skipped: [{ folder: "shop", why: "local" }] });
+      // The app says it from the last part it has.
+      expect(last).toMatchObject({ status: "done", part: 2, skipped: [{ folder: "shop", why: "local" }] });
+      kept("a long search without the repository on this computer", [
+        { ask: "start", part: 1, reply: pending },
+        { ask: "more", part: 1, reply: first },
+        { ask: "more", part: 2, reply: last },
+      ]);
+
+      const seen = { store: w.key(2) };
+      const [, , renamed] = await collected(grep(undefined, { args: { pattern: "y", path: "/inkledger/store" }, seen }));
+      expect(renamed).toMatchObject({ status: "done", part: 2, renamed: [{ from: "store", to: "payroll" }], skipped: [] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("throws away what was read by rules that changed while it waited, and reads again by the new ones", async () => {
     const w = world([repo(1, "Shop")]);
     w.letIn("ada", 1);

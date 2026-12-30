@@ -94,7 +94,7 @@ function named(folders: readonly string[], open: readonly OpenSource[], seen: He
 }
 
 /** What may leave of a runner's answer, now. */
-async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly OpenSource[]; aliases: ReadonlyMap<string, string>; asked: string }): Promise<CodeReply> {
+async function checked(d: ReadingDeps, answer: ReadAnswer, /** The folders it was asked of, for a refusal */ asked: string): Promise<CodeReply> {
   if (answer.status === "pending") return { status: "pending", ticket: answer.ticket, ahead: answer.ahead };
   if (answer.status === "changed") return { status: "changed" };
   // Asked again once the text is here, not when it was asked for.
@@ -107,7 +107,7 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly 
     if (answer.code === "tooBig") return refused("tooBig", tooBig(d.say, answer.detail));
     // At the reader's own limit, not everyone's: the runner says which.
     if (answer.code === "busy" && answer.detail !== null) return refused("busy", answer.detail);
-    return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? o.asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
+    return refused(answer.code, d.say(SAID[answer.code], { folder: about?.folder ?? asked }), answer.code === "commitGone" && answer.key !== null ? { keys: [answer.key] } : {});
   }
   const read = answer.sources.flatMap((s) => {
     const source = by.get(s.key);
@@ -127,13 +127,13 @@ async function checked(d: ReadingDeps, answer: ReadAnswer, o: { local: readonly 
     ticket: answer.ticket,
     stamp: answer.stamp,
     sources: read.map(({ source, at }): SourceRead => ({ key: at.key, folder: source.folder, branch: at.branch, readCommit: at.readCommit, committedAt: at.committedAt, latestCommit: at.latestCommit })),
-    skipped: [...o.local.map((s) => ({ folder: s.folder, why: "local" as const })), ...answer.skipped.map((s) => ({ folder: by.get(s.key)?.folder ?? "", why: s.why }))],
-    renamed: [...o.aliases].map(([from, to]) => ({ from, to })),
+    skipped: answer.skipped.map((s) => ({ folder: by.get(s.key)?.folder ?? "", why: s.why })),
+    renamed: (answer.renamed ?? []).map(({ key, from }) => ({ from, to: by.get(key)?.folder ?? "" })),
     error: answer.error,
   };
 }
 
-async function asked(d: ReadingDeps, ask: () => Promise<ReadAnswer>, o: Parameters<typeof checked>[2]): Promise<CodeReply> {
+async function answered(d: ReadingDeps, ask: () => Promise<ReadAnswer>, asked: string): Promise<CodeReply> {
   let answer: ReadAnswer;
   try {
     answer = await ask();
@@ -142,7 +142,7 @@ async function asked(d: ReadingDeps, ask: () => Promise<ReadAnswer>, o: Paramete
     if (code === null) throw e;
     return refused(code, d.say(SAID[code]));
   }
-  return checked(d, answer, o);
+  return checked(d, answer, asked);
 }
 
 /** They are about one commit or one file: over several repositories they mean nothing. */
@@ -172,6 +172,7 @@ export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeRepl
   const request: ReadRequest = {
     reader: d.reader,
     every: folders === null,
+    ...(local.length ? { local: local.map((s) => s.key) } : {}),
     tool: parsed.call.tool,
     args: parsed.call.args,
     sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId, ...(remotes ? { remote: remotes.get(s.id) ?? null } : {}) })),
@@ -180,14 +181,14 @@ export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeRepl
             return remote ? [{ folder: s.folder, ...remote }] : [];
           }) } : {}),
   };
-  return asked(d, () => d.runner.read(request), { local, aliases, asked: folders?.join(", ") ?? "" });
+  return answered(d, () => d.runner.read(request), folders?.join(", ") ?? "");
 }
 
 /** An answer that wasn't ready, or its next part. */
 export async function moreCodeAs(d: ReadingDeps, ask: { ticket: string; part: number }): Promise<CodeReply> {
   const open = await d.open();
   if (!open.ok) return refused(open.code, d.say(SAID[open.code]));
-  return asked(d, () => d.runner.more({ reader: d.reader, ticket: ask.ticket, part: ask.part, open: open.sources.map((s) => ({ key: s.key, rulesId: s.rulesId })) }), { local: [], aliases: new Map(), asked: "" });
+  return answered(d, () => d.runner.more({ reader: d.reader, ticket: ask.ticket, part: ask.part, open: open.sources.map((s) => ({ key: s.key, rulesId: s.rulesId })) }), "");
 }
 
 /** The reader doesn't wait for it any more. */

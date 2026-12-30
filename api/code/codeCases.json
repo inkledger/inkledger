@@ -241,6 +241,84 @@
     }
   },
   {
+    "name": "a long search without the repository on this computer",
+    "exchanges": [
+      {
+        "ask": "start",
+        "part": 1,
+        "reply": {
+          "status": "pending",
+          "ticket": "ticket-0000000000000000000000001",
+          "ahead": null
+        }
+      },
+      {
+        "ask": "more",
+        "part": 1,
+        "reply": {
+          "status": "done",
+          "text": "first one\n",
+          "part": 1,
+          "parts": 2,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "ce6da2b8aa8c35f9e9e48d03",
+          "sources": [
+            {
+              "key": "2.1.45e564ef714c",
+              "folder": "payroll",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [
+            {
+              "folder": "shop",
+              "why": "local"
+            }
+          ],
+          "renamed": [],
+          "error": false
+        }
+      },
+      {
+        "ask": "more",
+        "part": 2,
+        "reply": {
+          "status": "done",
+          "text": "second\n",
+          "part": 2,
+          "parts": 2,
+          "ticket": "ticket-0000000000000000000000001",
+          "stamp": "ce6da2b8aa8c35f9e9e48d03",
+          "sources": [
+            {
+              "key": "2.1.45e564ef714c",
+              "folder": "payroll",
+              "branch": "main",
+              "readCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "committedAt": "2026-12-30T08:00:00Z",
+              "latestCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }
+          ],
+          "skipped": [
+            {
+              "folder": "shop",
+              "why": "local"
+            }
+          ],
+          "renamed": [],
+          "error": false
+        }
+      }
+    ],
+    "app": {
+      "pins": {},
+      "seen": {}
+    }
+  },
+  {
     "name": "the rules changed while it waited",
     "exchanges": [
       {
