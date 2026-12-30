@@ -2,6 +2,10 @@
 
 > Progress file for the work described below (the approved plan, kept here so the work can resume in any session).
 
+**0.3.7:** server and desktop analyses, the AI in issue chats, the analysis databases, organisation keys and
+spending caps are removed (old analyses stay readable with `useAi`). The runner now reads repositories for
+people's own agents: [reference-code.md](reference-code.md). What follows about those parts is history.
+
 ## Batches and progress
 - [x] 0. Progress file (this document)
 - [x] 1. Provider layer (branch `feat/ai-layer`)

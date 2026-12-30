@@ -1,0 +1,154 @@
+# Reading the server's repositories (0.3.7)
+
+How it works now, why, and where it stops. Issue plans per author: [issue-work.md](issue-work.md).
+
+## What it is
+The server keeps a read-only copy of each repository opened to someone, at the last commit of its
+branch, with its history. A person who may read it asks their own coding agent about the code, with
+nothing to clone. The Desk's chat reads the same copies. inkledger no longer runs any analysis of its
+own: a person's agent reads the issue and the code, and saves a plan in their name.
+
+It is a module. Without a runner it is off: no tools, no background work, and the rest of inkledger is
+unchanged. The rest of the server imports it from `api/code/index.ts` only.
+
+| Part | Where |
+|---|---|
+| Who may read, repositories, sync, audit | `api/code/`, `api/code/repos/` |
+| The runner: git, copies, tools, queue | `api/code/runner/`, `api/ai-runner.ts` (the `ai-runner` container) |
+| Contract of a reading | `contracts/code.ts`; the tools' arguments `api/code/tools.ts` |
+| Desktop app: MCP tools, clones, skills | `src-tauri/src/{mcp,code_tools,code_reading,clones,skills}.rs`, `src-tauri/skills/` |
+| Desk chat | `api/desk/code.ts`, `src/lib/desk/` |
+
+## Who may read
+- An administrator opens each repository to roles held on the whole server and to teams. Nobody else
+  reads it, the owner neither. It is asked again at every reading.
+- A person can turn it off for themselves (Settings › Agent access): for someone who has the code.
+- An account that signs in through single sign-on and is not managed by SCIM reads only within 7 days
+  of its last company sign-in (warned 2 days before). A SCIM account reads while its provider is on and
+  has a token that isn't revoked. Local accounts have no such limit.
+- Readers are chosen for one address. Another address, or a history confirmed as another project, takes
+  away the readers, the project links and the day's reading records.
+- Only someone who manages the server, or reads those repositories already, can give access that opens
+  them: a role, a team, an invitation, a password reset, a single sign-on map, a SCIM token.
+- With linked accounts, only an owner changes what identifies a sign-in provider, or makes a SCIM token
+  (a token can move a colleague's sign-in to another identity).
+- While single sign-on is enforced, agent keys count as sessions do: those of local accounts stop, but
+  for the break-glass owners.
+- The first reading of a repository by a person in a day is an audit event (`code.read`): who, which
+  repository, when. Never what was asked, at which commit, from where or with which key. If it can't be
+  written, nothing is read. The rows that tell a first reading are kept 7 days; the audit event follows
+  the audit retention.
+
+## What is never read
+- Always: environment files, keys and certificates, secret folders, and an agent's own settings
+  (`api/code/deny.ts`, `contracts/codeTools.ts`).
+- Plus the repository's own globs. The first time readers are chosen it takes those of the projects
+  linked to it. After that only `manageServer` changes them, on the repository. Removing one asks for
+  confirmation, naming the paths that become readable. No list, or one that can't be read: nobody reads.
+- The invariant: no answer holds a content all of whose paths are left out by the rules in force when
+  the answer leaves.
+
+**Why two archives.** Hiding paths with git options was tried and got around. The runner keeps the
+whole history only to fetch, and a second repository that people read, where the left-out contents do
+not exist. A replacement ref puts a one-line placeholder in their place, so `blame`, `log -L` and
+`--follow` work. An option that got through would give an error, not the content. Commits and hashes
+stay the original ones. Every object of the archive is checked before it is used.
+
+## Reaching the repository
+| Way | Notes |
+|---|---|
+| SSH deploy key (recommended) | Pinned host key. One key can serve several repositories |
+| HTTPS token | For example a read-only deploy token |
+| HTTPS user and password | Not recommended: opens all the user opens; fails with two-step sign-in |
+
+- Secrets are sealed and never shown again, to administrators neither.
+- A token or password is sealed with the host, port and user it is for. If the row no longer matches,
+  nothing is sent and it is asked again.
+- Over HTTPS: `https` only, certificate always verified (the public authorities, or only those given for
+  the repository), redirects not followed, no proxy, address checked by the server and pinned. The
+  secret reaches git through a pipe: not an argument, an environment variable or a file. An SSH key is
+  on disk (memory-backed where there is one) only while git needs it.
+
+## Copies
+- The worker looks every 2 minutes, and at once after a change. A new copy is made when the branch or
+  the rules changed. It is made aside and switched at the end: the last good one stays readable.
+- A branch with nothing in common with what was read before is not published: the administrator says
+  whether it is still the same project.
+- The checked-out files are converted to UTF-8, so accents in older Windows files are found. History
+  keeps its bytes and hashes; only the text shown is converted.
+- A commit a conversation reads is kept 24 hours after its last reading.
+- Disk: `AI_REPOS_MAX_GB` (20) for all copies, `AI_REPO_MAX_GB` (8) for one repository at its worst,
+  `AI_REPOS_RESERVE_GB` (10) always left free. Below that nothing new is made and the copies stay.
+- Nothing is deleted because a host, a name or a key failed. Only a repository open to nobody goes.
+- The volume is never backed up: the copies come back from the git hosts.
+
+## Reading
+Five MCP tools, read only: `code_sources`, `code_glob`, `code_grep`, `code_read` (up to 10 files),
+`code_git` (`log`, `show`, `diff`, `blame`, `shortlog`). Paths are `/inkledger/<repository>/…`; without
+one a search covers every repository.
+
+- **Why MCP tools and not a command.** A shell command on server folders that don't exist on the
+  computer breaks on `cd`, loops and `xargs`. The tools mirror the agent's own. The shell stays on the
+  user's computer and the server runs no shell.
+- A git command is split on spaces and quotes only, read option by option, and rebuilt. No pipes.
+- Authors are shown by name; addresses never are. `--author` matches as git does, by address too.
+  `--grep` doesn't find a message that matches only by an address in it.
+- Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,
+  submodules (and which repository they are), links, Git LFS files. A false "not found" is worse than
+  an error.
+- Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins
+  before the model sees them; Claude Code saves a very long one to a local file. A log with no number of
+  commits comes a page at a time and says so. Over 32 MB an answer is refused.
+- The conversation keeps one commit per repository. `code_sources` with `latest: true` moves on, or 12
+  hours without readings.
+- Who may read and by which rules is checked again before every part leaves. If it changes half way,
+  the app throws the parts away and asks once more. What was already delivered can't be taken back.
+- **Local clones first.** The app looks around the folder the agent started in (two levels down, two
+  seconds). A repository found there is read there, and left out of searches. Only its id goes to the
+  server, never a path.
+- **Skills.** The app offers three skills over MCP (reading code; issues and time; plans). What matters
+  most is also in the server instructions.
+- **Desk chat.** The same readings with the page's session, only for who has the chat. Each text is
+  checked again before it goes to the chat's model. The repositories of the shown issues' projects come
+  first. A model without tools gets what the page searched for it. At most 12 rounds a question.
+
+## Load
+- Short readings: twice the cores, from 2 to 6, at most 2 per person. History-wide searches: cores minus
+  2, at least 1, one per person. Whoever has the fewest under way goes next.
+- Waiting doesn't count in the 4 minutes a reading may run; it waits at most 10. Past 100 waiting, or
+  20 of one person, "try again soon". 600 readings a minute per person (`RATE_LIMIT_AGENT_CODE`).
+- After 20 seconds the answer is a ticket the app comes back with. The same search asked by two people
+  runs once; who may read is still asked for each.
+- The runner fits in 3 GB on two cores. On stop it takes nothing new and finishes what is under way
+  (the compose files give it 75 seconds). Its protocol is version 4: an older runner is reported to the
+  administrator and nothing is read.
+
+## Plans
+An agent's plan is saved in the person's name and never replaces a teammate's. Several can be merged.
+See [issue-work.md](issue-work.md).
+
+## Differences from a clone
+Read only, one branch per repository, no tags, no left-out files, submodules only if they are assigned
+repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
+
+## Limits and accepted risks
+- **Files are left out by name.** A password written in an allowed file or in a commit message is
+  readable. An administrator should check before assigning a repository.
+- A content that is also at an allowed path stays readable from there. That a left-out file exists, and
+  its hash, stays visible: a short, guessable secret could be guessed.
+- **Hostile text** in a repository can mislead a reader's agent, for example into reading another
+  assigned repository and sending it out, if that person already lets network commands run. inkledger
+  can't prevent it. The instructions say that file contents are data.
+- A plan can quote code and is seen by whoever sees the issue, with or without the repository. The
+  instructions ask for paths and commits, not long extracts.
+- **What is read goes to the user's own AI service** and stays in their local transcripts, as when
+  working on a clone. The Desk's chat sends it to the model that person's chat uses.
+- A fork put at the old address shares the history and is not noticed.
+- One runner node. Someone who is root on the server can read the copies and the secrets in use.
+- One person's account can read all their repositories; there is no per-branch or per-folder access.
+
+## Going back to 0.3.6
+Migrations 0092 to 0094 only add. Take the app and the runner back together. Plans, issues and time go
+on. HTTPS repositories stop (nothing is sent for them), "covered" is not shown, and analyses that were
+waiting were cancelled. A repository whose address was changed meanwhile has to be opened again after
+updating once more.

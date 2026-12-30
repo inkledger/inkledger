@@ -1,5 +1,7 @@
 # Status: issue chat
 
+**0.3.7:** the AI is no longer in chats. The lines it wrote stay, read only.
+
 ## Goal and done criteria
 In-app chat between teammates about a tracker issue: 1:1 that can grow, a Chat tab in Notifications,
 a Chat section on the issue, Markdown, files, issue/worklog/comment cards, typing and read receipts,

@@ -37,9 +37,11 @@ each batch green on its own checks before the next starts.
   A plan is **covered** when a resolution implements it or a covered plan revises or merges it
   (`api/work/coverage.ts`, a fact of the plan); `issueState` counts a covered plan as closed, still over
   the rows the caller sees. Own questions of a covered plan stay open.
-- `saveResolution` without `planId` picks the caller's own latest plan still waiting, else the only one
-  waiting; a guess is refused with the plans' ids (`server.work.choosePlan`). With none waiting: the plan
-  of the caller's latest resolution, their latest plan, or the issue's latest. An
+- `saveResolution` without `planId` (`planToResolve`), in order: the caller's latest approved plan still
+  waiting, if newer than the one of their latest resolution (an open plan that revises or merges it: asked);
+  the plan of their latest resolution; with plans but none approved and waiting, ask if others' wait, else their
+  latest; with no plans, the only other person's plan waiting, or ask; else no plan. A guess is refused with the
+  plans' ids (`server.work.choosePlan`). An
   explicit `planId` must be a visible plan of the same issue. A superseded plan given explicitly is
   marked implemented but keeps status superseded. Section edits on an existing resolution merge
   (only given sections change); new commits add a dated update entry `{date: ISO, text: "", commits}`.

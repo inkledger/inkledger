@@ -18,6 +18,9 @@ and the `inkledger` plugin in the `inkledger/claude-plugins` marketplace (B5) wo
   supported (Credential Manager, `IKL_APP_BIN`: docs/native.md, Coding agents).
 
 ## Decisions
+- 0.3.7: `inkledger mcp` also reads the server's repositories and serves skills
+  ([reference-code.md](reference-code.md)). Reading code needs no new consent from a linked key. While single
+  sign-on is enforced, keys of password accounts stop, break-glass owners aside.
 - Agent key `ikl_ag_…`, hashed (agent_keys), per label (= linked origin): linking again replaces it.
 - Keys stop when revoked, when the account is off, while it must change its password, and on an
   admin's (or the CLI's) password reset.

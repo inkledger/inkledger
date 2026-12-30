@@ -30,9 +30,8 @@ flowchart LR
   S -. optional .-> OL[Ollama on your network]
   S -. optional .-> AN[Anthropic: Claude API]
   S -. optional .-> AR[AI runner container]
-  AR -. ssh .-> GH[Git hosts of the planned projects]
-  AR -.-> AN
-  S -. optional, read-only .-> AD[(Databases for issue planning)]
+  AR -. ssh or https .-> GH[Git hosts of the repositories]
+  S -.-> AG[Each reader's own coding agent]
   S -. optional .-> AW[Alert webhook / OTLP collector]
   S -. optional, encrypted .-> OS[Off-site backups: S3 bucket or restic repository]
 ```
@@ -57,7 +56,7 @@ Dotted lines are off until configured (or can be turned off): see [outbound.md](
 | Flow analysis (opt-in, per user) | `workspace_flow_*`, `workspace_*` | Yes | No | Raw events 30 days and aggregates 365 days by default (each user can change both); other workspace state is pruned by the same purge |
 | Module data | `module_storage`, `module_files`, `issue_closures`, `module_closure_claims` | Yes | No | Files not read for 30 days; the rest until deleted |
 | Webhook intake | `webhook_deliveries` | Possibly (tracker payload ids) | No | 2 days |
-| AI | `ai_analyses`, `ai_usage_daily`, `ai_user_policies`, `ai_user_settings`, `ai_org_keys`, `ai_org_key_users`, `ai_project_scopes`, `ai_repositories`, `ai_scope_repositories`, `ai_data_sources`, `ai_scope_data_sources` | Yes (who asked for or published a plan, usage per person; a plan can quote the issue and the code; in an issue chat, the AI's lines in `chat_messages` and since when it is there in `chat_threads`) | API keys, deploy keys and database passwords sealed; plans plain | Runs without a plan 30 days; plans replaced by a newer version 180 days (an issue's newest stays); a run waiting for a person's desktop 72 hours; usage 400 days; the rest until deleted |
+| AI and repositories | `ai_analyses` (made before 0.3.7), `ai_usage_daily`, `ai_user_policies`, `ai_user_settings`, `ai_repositories`, `code_repository_access`, `code_reads`, `ai_project_scopes`, `ai_scope_repositories`; unused since 0.3.7: `ai_org_keys`, `ai_org_key_users`, `ai_data_sources`, `ai_scope_data_sources` | Yes (who asked for or published a plan, usage per person, who read which repository on which day; a plan can quote the issue and the code; chat lines the AI wrote stay in `chat_messages`) | API keys, deploy keys, tokens, passwords of git hosts and the old database passwords sealed; plans plain | Old analyses without a plan 30 days; plans replaced by a newer version 180 days (an issue's newest stays); usage 400 days; `code_reads` 7 days (the audit event follows the audit retention); the rest until deleted |
 | Server settings | `server_settings`, `server_hosts`, `egress_hosts` | No (settings, host names and call counts only) | Secrets inside (alert webhook) sealed | Until changed |
 | Audit log | `audit_events` | Yes (actor, client address, hash of the User-Agent) | No; append-only and hash-chained | `audit.retentionDays`: 400 days by default, never under 90 ([audit.md](audit.md)) |
 
@@ -69,7 +68,7 @@ Files outside the database:
 | Off-site (S3 bucket or restic repository; opt-in) | Each dump and an archive of `/app/data` | Yes | S3: AES-256-GCM on the server with `BACKUP_KEY` (kept outside the database) before upload; restic: encrypted by restic with `RESTIC_PASSWORD`. Optional S3 Object Lock | The newest of the last `keepDaily` days, `keepWeekly` weeks, `keepMonthly` months |
 | `/app/data/audit` | Daily `audit-YYYY-MM-DD.jsonl` copy of the audit log, restore records | Yes | File permissions | Until you rotate or ship them |
 | `/app/data` | Module licence identity (`instance.key`), installed modules, downloads | No | File permissions | Until removed |
-| The AI runner's volume (`inkledger-ai-repos`; opt-in) | Mirrors of the repositories issue planning reads, without the paths never read where the git host allows it | No (code) | Its own container, not on the database's network; never backed up | Until the repository is removed |
+| The AI runner's volume (`inkledger-ai-repos`; opt-in) | Read-only copies of the repositories opened to someone: the whole history (only to fetch), a history without the never-read contents, and the files | Yes (commit authors, in the history) | Its own container, not on the database's network; never backed up | Until the repository is open to nobody, then a day |
 | HTTPS certificate folder | Local CA and server certificate | No | File permissions | Until renewed |
 
 Two copies matter for backups: the database dump holds everything above in the database, and `CREDENTIALS_KEY` is needed to open the sealed values; an off-site copy also needs `BACKUP_KEY` (or the restic password). Keep them apart ([../../SECURITY.md](../../SECURITY.md)).

@@ -101,7 +101,7 @@ On a Linux host the server can run as a small cluster behind nginx, with the com
 | Service | `INKLEDGER_ROLE` | What it does |
 | --- | --- | --- |
 | `db` | | Postgres, on `127.0.0.1:54330` of the host only (`INKLEDGER_DB_PORT`) |
-| `inkledger-worker` | `worker` | The one process running background jobs (sync, purges, backups and the drill, issue planning, renewals) and the AI runner's callback; it owns the database: migrations, data steps, the production mark. Starts first |
+| `inkledger-worker` | `worker` | The one process running background jobs (sync, purges, backups and the drill, the repository copies, renewals); it owns the database: migrations, data steps, the production mark. Starts first |
 | `inkledger-web-blue`, `inkledger-web-green` | `web` | The web replicas (`WEB_REPLICAS`, default 2), one colour in use at a time; no port on the host |
 | `inkledger-canary` | `canary` | Optional (profile `canary`): another build, of any commit, on the same database, on its own port. It writes to the trackers like prod, applies only migrations the running version can live with, never owns the database and runs no background job |
 | `nginx` | | TLS on `443` (prod) and `8443` (canary), `80` redirects to the HTTPS port; sticky sessions; build assets. Ports: `INKLEDGER_HTTP_PORT`, `INKLEDGER_HTTPS_PORT`, `INKLEDGER_CANARY_PORT`, on `INKLEDGER_BIND_IP` |
@@ -146,7 +146,7 @@ It needs Node 24, git and Docker, no `pnpm install`. It makes three files, reada
 
 **The Cluster page** (`/cluster`, for whoever holds `manageServer`; always in Settings › Cluster, and in the main menu for an administrator who turns that on there) shows the cluster as the database sees it, read again every 15 seconds:
 - **Processes**: every server process (web replicas, the worker, the canary, or the single process of role `all`) with its role, version and build, host and pid, how long it has been up and when it was last heard from. Each process writes its row in `server_processes` at start and every 15 seconds and deletes it at a clean stop; one silent for 45 seconds is flagged as silent (stopped without a word, or stuck), and every process deletes the rows silent for 10 minutes (about every 5 minutes, on its heartbeat). Times are on the database's clock, so hosts whose clocks disagree still agree. Reading the page writes nothing. Production's live processes on more than one version or build are told apart (a deploy under way, a replica left behind).
-- **Worker and jobs**: who holds the background jobs' lease and when it renewed it (a single process runs them itself), issue planning runs running and waiting, the last and next backup, the last sync pass and the streams failing.
+- **Worker and jobs**: who holds the background jobs' lease and when it renewed it (a single process runs them itself), the last and next backup, the last sync pass and the streams failing.
 - **Database**: the newest migrations applied, each compatible or breaking for the version before (the same registry the canary obeys), migrations of this build not applied yet, migrations a canary applied that this build doesn't know, the pool's connections in use, and whether every process listens to the live events.
 - **Canary**: its version and commit beside production's, and its switch. The commit comes from the image (`INKLEDGER_COMMIT`, set by `docker-update.mjs` and CI); a process of 0.3.1 writes no row, so production's version shows as unknown until it runs 0.3.2.
 
@@ -208,7 +208,6 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `INKLEDGER_ROLE` | `all` | What this process does: `all` (everything, one process per database), `worker` (background jobs, owns the database), `web` (requests only), `canary` (requests only, a newer build on production's database). Any other value stops the start. [Behind nginx](#behind-nginx-cluster) |
 | `PG_POOL_MAX` | `10` | Database connections per process (the cluster sets `5`: keep replicas × this under Postgres' limit) |
 | `SSO_ALLOW_LOCAL_IDP` | off | `1` lets single sign-on reach an identity provider on this machine over plain http (the tests' simulated one only; never in production) |
-| `AI_DATA_ALLOW_LOCAL` | off | `1` lets [databases for issue planning](#databases-for-issue-planning) be on this machine or inkledger's database server, never inkledger's own database (the tests' Postgres only; never in production) |
 | `PORT` | `3000` | Production port (Docker: `47823`) |
 | `INKLEDGER_ADMIN_PASSWORD` | prod: random, in `INITIAL_ADMIN_PASSWORD_PATH` (`data/initial-admin-password`, mode 0600); dev: `admin` | The first admin's password on a new server (it must be changed at the first sign-in) |
 | `SESSION_DAYS` | `30` | Lifetime of an unused session (sessions in use are renewed) |
@@ -242,9 +241,8 @@ From now on the Docker database is the only live copy. Development uses its own 
 | `AUDIT_DIR` | `data/audit` (Docker: `/app/data/audit`) | The audit log's daily JSONL copy ([docs/it/audit.md](it/audit.md)) |
 | `AUDIT_FILE_MIRROR` | on in production | Every audit event also written to that file (`0` turns it off; restores always write theirs) |
 | `TZ` | system | Time zone for days and weeks (Docker inherits the host's) |
-| `AI_RUNNER_URL`, `AI_RUNNER_TOKEN` | unset | The [AI runner](#ai-runner) and the token it answers to (at least 32 characters); unset, issue planning paid with a key can't run |
+| `AI_RUNNER_URL`, `AI_RUNNER_TOKEN` | unset | The [AI runner](#ai-runner) and the token it answers to (at least 32 characters); unset, no code is read |
 | `CLAUDE_API_URL` | `https://api.anthropic.com` | Where the app calls Claude for AI features paid with a person's own API key and to test a key; only once Claude is turned on in Settings › AI (off by default) |
-| `AI_RUNNER_CALLBACK_URL` | `http://127.0.0.1:PORT` | Where the AI runner reaches the app for an analysis's [database tools](#databases-for-issue-planning); the compose files set `http://inkledger:47823` (the app by name on the runner's network) |
 
 ### Connecting GitHub
 
@@ -283,51 +281,20 @@ From **Settings → Devices** you can add a phone or another computer. Use Tails
 
 ## AI runner
 
-Issue planning paid with an API key (an organisation key, or a person's own) runs in a container of its own, the AI runner (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). For each analysis it checks out the repositories set in Settings › Repository, over ssh with that repository's deploy key and its trusted host key, or over https with its token (or user and password) and, for an internal authority, its certificate, leaving out the paths the project's planning never reads; then it runs Claude Code, limited to reading those files, with the run's key. It holds none of the server's secrets (no database, no credentials key): the server sends it, per analysis, the key and the access to the repositories that analysis needs.
+The AI runner is a container of its own (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). It keeps a read-only copy of each repository set in Settings › Repositories and opened to someone, at its branch's last commit and with its history, and answers the readings people's coding agents and the Desk's chat ask for ([reading code](work/reference-code.md)). It fetches over ssh with the repository's deploy key and trusted host key, or over https with its token (or user and password) and, for an internal authority, its certificate. It runs no model and calls no AI service. It holds none of the server's secrets (no database, no credentials key): the server sends it what reaches each repository.
 
-To turn it on:
+To turn it on (from a release package: `install.sh --enable-code`, above):
 
 1. Make a token: `openssl rand -hex 32`.
 2. Put `AI_RUNNER_URL=http://ai-runner:47830` and `AI_RUNNER_TOKEN=<token>` in the app's env file (`.env.inkledger` for `deploy/staging.yml`, `.env.docker` for `docker-compose.yml`).
 3. Put `AI_RUNNER_TOKEN=<token>` alone in `.env.ai-runner` (`INKLEDGER_AI_RUNNER_ENV_FILE` names another path).
 4. `pnpm docker:update` builds and starts it after the app, and from then on updates it with the app; a runner that isn't healthy goes back to its previous image while the app stays updated (with `--cluster`, and from a package, the runner goes first and one that isn't healthy stops the whole update). With `docker-compose.yml`: `docker compose --profile ai up -d`.
 
-It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts, over ssh or https as each repository is set, and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
+It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts, over ssh or https as each repository is set. Its volume `inkledger-ai-repos` holds only the copies and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up.
 
-A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never sends the contents of the paths left out. One that doesn't is mirrored whole, outside every run's folder, and those paths are still never checked out.
+Then, in Settings › Repositories, add each repository and choose who reads it. Nobody reads one before that, the owner neither. Files are left out by name: a password written inside an allowed file or a commit message stays readable, and whoever can write in a repository can try to mislead the agent of whoever reads it.
 
-### Issue planning on a person's own computer
-
-Besides the runner, issue planning can run in the desktop app (macOS, Windows) on the computer of the person who asks, with the Claude Code they installed and signed in to themselves: it reads the folders set for the project in their Settings › Repository, under the same never-read paths, and the app sends back only the plan and the list of files read, which the server checks again. The server never holds that sign-in and sends nothing to Anthropic for such an analysis; what Claude Code sends goes from that computer under that person's own account and terms with Anthropic. Analyses run by the server itself (the runner) only ever use API keys.
-
-### The AI in an issue chat
-
-Experimental, and only for people whose AI policy has "AI in the issue chat". One of them brings the AI into a chat from its menu, choosing whose code and AI settings it works with (any member ready for it; a member who would pay with their own key only by choosing themselves). It posts the plan's open questions; a member asks it about one of their own messages, and its answer (a new version of the issue's plan, with a reply in the chat) runs exactly as issue planning does for that host: on the runner with a key, or on the host's own computer. A turn reads that chat only, since the AI joined; at most 20 turns per chat a day. Members who don't use AI see that it is there and wrote, never what, and can send it away.
-
-### Publishing a plan
-
-A plan is published by hand from the issue's AI planning section ("Publish…", with the comment shown first): it is written once, as a comment by the person who publishes it, through their own connection to the tracker. Its text is the plan in plain words: the model's text can't mention anyone, link anywhere, show an image or bring markup of its own. A read-only server (`PROVIDERS_READ_ONLY=1`) refuses it, and the plan stays publishable.
-
-### Databases for issue planning
-
-Settings › AI › Databases for issue planning (administrators) adds a PostgreSQL that analyses paid with a key may read. The app connects to it, never the runner, as a role made for it; the password is kept sealed like the other secrets. What keeps an analysis read-only is that role's grants: **Check the role** connects as it and refuses a role that, itself or through a role it can become, is a superuser, can create roles or databases, replicate, bypass row-level security, reach the server's files or programs, write any table or sequence, create in a schema or the database, run functions that reach outside the database (dblink, untrusted languages, the server's restricted functions) or use a foreign server. Until the check passes, and again after any change to where it is, its role or its lists, no analysis uses it.
-
-Analyses read only the schema unless rows are turned on. With rows on, each query is one statement, read-only, with the database's time and row limits, and the role must not be able to read the tables never shown or the hidden columns (grant column by column). The lists shape what analyses are shown; the grants decide what can be read. Make the role like this, changing the names:
-
-```sql
-CREATE ROLE inkledger_ai LOGIN PASSWORD '…' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-GRANT CONNECT ON DATABASE orders TO inkledger_ai;
--- rows on: only what analyses may read
-GRANT USAGE ON SCHEMA public TO inkledger_ai;
-GRANT SELECT ON public.orders TO inkledger_ai;
-GRANT SELECT (id, name) ON public.customers TO inkledger_ai;
--- before PostgreSQL 15
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-```
-
-The host follows a repository's rules: this network yes; loopback, link-local, the app's own services and inkledger's own database never.
-
-During an analysis, Claude Code on the runner has two tools for the project's databases: the schema (always) and a query (only for databases with rows on). Each call goes from the runner to the app (`POST /api/ai/runs/<run>/db` at `AI_RUNNER_CALLBACK_URL`) with a token made for that analysis alone, valid only while it runs; the app checks the role again on its first use in the analysis, reads through the sandbox and answers with text, so the runner never sees a database's address or password. An analysis reads only the databases its project had when it started, as they were then (editing or removing one stops the analyses reading it), one call at a time and at most 40. The runner must be at least as new as the app (`pnpm docker:update` updates both): an older one makes such analyses fail with "the AI runner is older than this server". Analyses on a person's own computer (Claude Code on their desktop) read no database.
+It is limited to 3 GB of memory. Disk: `AI_REPOS_MAX_GB` (20) for all the copies, `AI_REPO_MAX_GB` (8) for one repository while its next copy is made, `AI_REPOS_RESERVE_GB` (10) always left free. A volume of its own is a good idea. The app and the runner go together: an older runner reads nothing and is reported in the settings.
 
 ## Monitoring and alerts
 

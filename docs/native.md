@@ -179,32 +179,9 @@ with the build for its Mac.
   same at runtime, `grant_saved` in lib.rs) can call the commands listed there; the floating
   widget's window has its own, narrower `capabilities/widget.json`. Every new
   command called from the page must be added to `build.rs` and to `remote.json` (`pnpm test:e2e` checks this).
-- **Code for the Desk chat** (`src-tauri/src/code.rs`, macOS and Windows): the chat's local
-  model reads the repositories attached to a project (Settings → Repositories) through
-  read-only commands: `code_ls`, `code_find`, `code_grep`, `code_read`, `code_git_log`,
-  `code_git_show`. The server never reads them; the page runs each tool the model asks for
-  and sends back only the result.
-  - **Allow once:** a remote page could name any folder, so each repository root must first
-    be allowed in a native dialog (`code_allow_root`: NSAlert on macOS, a message box on
-    Windows; "Don't allow" is the default). The allowance is kept in the app's data
-    (`code-access.json`), per server origin. `code_roots` tells the page which roots are
-    allowed, and answers the same for every other folder, existing or not. The other
-    commands refuse a root that isn't allowed. A whole disk or the home folder itself can't
-    be allowed: only a project's folder.
-  - **Private files:** version control (`.git`, `.hg`, `.svn`) and what usually holds
-    secrets (`.env` files except `.env.example`/`.sample`/`.template`, `.pem`, `.key`,
-    `.p12`, `.pfx`, `.jks`, `.keystore`, `id_rsa` and the other SSH keys, `.npmrc`, `.netrc`,
-    `.pypirc`, `.git-credentials`, `.ssh`, `.aws`, `.gnupg`) are never listed, searched or
-    read, even through a link (`is_private`; the browser has the same rule, `isPrivateName`).
-    History comes from the git tools only.
-  - **Confined:** paths are relative to the root (Windows separators accepted); absolute
-    paths, drive letters, `~`, `..`, `:` and links that resolve outside the root are refused.
-    Walks never follow links and skip `.git`, `node_modules` and build output; binary and
-    files over 1 MB are not read. CRLF files read as lines.
-  - **Git** runs as the `git` program with fixed argument lists and no shell (`-C <root>`,
-    `--no-pager`, literal pathspecs, `--no-ext-diff --no-textconv`); commit ids are hex only;
-    output is capped and a call stops after 20 s. Without git the git tools are off.
-  - `~/` is the home folder (`HOME`, or `USERPROFILE` on Windows).
+- **Old Desk commands** (`src-tauri/src/code.rs`): the `code_*` commands the Desk chat used to read folders
+  of this computer stay one release for pages of an older server. The 0.3.7 page doesn't call them: the chat
+  reads the server's repositories ([work/reference-code.md](work/reference-code.md)).
 
 ### Coding agents (MCP, macOS and Windows)
 
@@ -222,6 +199,11 @@ user's issues on that server and, when the user allows it, write their plans and
   lists the linked servers, with whether writing was allowed, in `agent-links.json` in its data
   folder. **Link again** asks both questions again: the new key replaces (revokes) the old one, the
   way to allow or withdraw writing later. Settings lists each key with what it may do.
+- **Reading code** (`code_tools.rs`, `code_reading.rs`, `clones.rs`, `skills.rs`): `inkledger mcp` offers
+  `code_sources`, `code_glob`, `code_grep`, `code_read` and `code_git` over the server's repositories, as far
+  as the linked person may read them, and serves three skills (`src-tauri/skills/`). It answers several calls
+  at once. A clone found around the folder the agent started in is read there; only the repository's id goes
+  to the server. See [work/reference-code.md](work/reference-code.md).
 - Which servers can be linked: one over HTTPS, or one on this computer over http. A server on the
   office network over HTTPS (`https://<name or IP>:3443`, the Docker stack's local CA) links once
   that CA is installed in the system ([https.md](https.md#trusting-the-ca-on-other-machines)): the app
