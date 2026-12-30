@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import type { AiAnalysisView, AiPlanningState } from "@contracts/aiPlanning";
 import { fakeTrpc, fakeWindow, type FakeQuery } from "@/lib/testing/fakeTrpc";
 import { t } from "@/i18n";
-import { problemKey, refusedLines } from "./aiPlanningText";
+import { problemKey } from "./aiPlanningText";
 
 const queries: Record<string, FakeQuery> = {};
 vi.mock("@/lib/trpc", () => ({ trpc: fakeTrpc(queries) }));
@@ -58,12 +58,6 @@ describe("why a run ended without a plan", () => {
     expect(problemKey({ status: "cancelled", errorCode: "scopeGone" })).toBe("pages.aiPlanning.error.scopeGone");
     expect(problemKey({ status: "failed", errorCode: "somethingNew" })).toBe("pages.aiPlanning.error.unknown");
     expect(t(problemKey({ status: "failed", errorCode: "slow" }))).toBe("the model took too long to answer");
-  });
-
-  it("the lines of a list the server refused, from its fields", () => {
-    expect(refusedLines({ data: { fields: { "denyGlobs.2": "x", "denyGlobs.0": "x", addendum: "x" } } }, "denyGlobs")).toEqual([1, 3]);
-    expect(refusedLines({ data: { fields: { denyGlobs: "x" } } }, "denyGlobs")).toEqual([0]);
-    expect(refusedLines(new Error("no"), "denyGlobs")).toEqual([]);
   });
 });
 

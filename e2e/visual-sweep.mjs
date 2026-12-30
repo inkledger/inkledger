@@ -43,28 +43,9 @@ export const PAGES = [
   ["feedback-detail", "/feedback/1?scope=all"],
   ["dialog-feedback", "/", async page => { await page.keyboard.press(`${MOD}+k`); await page.locator('[role="dialog"]').first().waitFor(); await page.keyboard.type("Invia feedback"); await page.keyboard.press("Enter"); await page.getByRole("dialog", { name: /^(Invia feedback|Send feedback)$/ }).waitFor(); }],
   ...SETTINGS.map(s => [`settings-${s}`, `/settings/${s}`]),
-  // Issue planning (e2e/fixtures/aiPlanning.mjs): the issue's section with every part open, Settings › AI's scopes and runs, a scope's dialog.
-  ["issue-ai-planning", "/issues/LONG-1000", async page => {
-    const section = page.getByRole("region", { name: /^(Pianificazione AI|AI planning)$/ });
-    await section.scrollIntoViewIfNeeded();
-    // Each one opened leaves the closed ones: always the first of those left.
-    const folded = section.locator('button[aria-expanded="false"]');
-    for (let n = await folded.count(); n > 0; n--) await folded.first().click();
-    await section.scrollIntoViewIfNeeded();
-    // The pointer off the last fold it opened: a hovered row is drawn filled, not as it rests.
-    await page.mouse.move(0, 0);
-  }],
-  ["settings-ai-scopes", "/settings/ai", async page => { await page.locator("#ai-scopes").scrollIntoViewIfNeeded(); }],
-  ["settings-ai-runs", "/settings/ai", async page => { await page.locator("#ai-runs").scrollIntoViewIfNeeded(); }],
-  // Claude (batch 5): the organisation's keys and the caps, a key's dialogs (new, who it pays for).
-  ["settings-ai-keys", "/settings/ai", async page => { await page.locator("#ai-org-keys").scrollIntoViewIfNeeded(); }],
-  ["settings-ai-budgets", "/settings/ai", async page => { await page.locator("#ai-budgets").scrollIntoViewIfNeeded(); }],
-  ["dialog-ai-org-key", "/settings/ai", async page => { await page.locator("#ai-org-keys").getByRole("button", { name: /^(Aggiungi una chiave|Add a key)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
-  ["dialog-ai-org-key-assign", "/settings/ai", async page => { await page.locator("#ai-org-keys").getByRole("button", { name: /^(Gestisci la chiave|Manage the key) Squadra/ }).click(); await page.getByRole("menuitem", { name: /^(Per chi paga…|Who it pays for…)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["settings-ai-repos", "/settings/repositories", async page => { await page.locator("#ai-repos").scrollIntoViewIfNeeded(); }],
   ["dialog-ai-repo", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Aggiungi un repository|Add a repository)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["dialog-ai-repo-key", "/settings/repositories", async page => { await page.locator("#ai-repos").getByRole("button", { name: /^(Gestisci il repository|Manage the repository) Servizio/ }).click(); await page.getByRole("menuitem", { name: /^(Chiave pubblica…|Public key…)$/ }).click(); await page.locator('[role="dialog"]').first().waitFor(); }],
-  ["dialog-ai-scope", "/settings/ai", async page => { await page.locator("#ai-scopes").getByRole("button", { name: /^(Modifica la pianificazione di|Edit issue planning of) / }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
   ["settings-store-compact", "/settings/store", async page => { await page.getByRole("radio", { name: /^(Compatte|Compact)$/ }).click(); }],
   ["settings-store-sheet", "/settings/store", async page => { await page.locator('[data-store-item="tune"]').getByRole("button", { name: /^(Dettagli|Details)/ }).first().click(); await page.locator('[role="dialog"]').first().waitFor(); }],
 ];

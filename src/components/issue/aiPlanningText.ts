@@ -26,18 +26,3 @@ export const VERDICT_TONE: Readonly<Record<FeasibilityVerdict, Tone>> = { feasib
 /** Whether a run paid this way has the issue and its code read by Claude (Anthropic): outside this network. */
 export const readByClaude = (payMode: PayMode): boolean => payMode === "org" || payMode === "personal" || payMode === "localClaude";
 
-/** The server's refusal of a form, by field ("denyGlobs.2"): the 1-based lines of a list field it named. */
-export function refusedLines(e: unknown, field: string): number[] {
-  if (typeof e !== "object" || e === null || !("data" in e)) return [];
-  const data: unknown = e.data;
-  if (typeof data !== "object" || data === null || !("fields" in data)) return [];
-  const fields: unknown = data.fields;
-  if (typeof fields !== "object" || fields === null) return [];
-  const lines = Object.keys(fields).flatMap(k => {
-    const [name, index] = k.split(".");
-    if (name !== field) return [];
-    const n = Number(index);
-    return Number.isInteger(n) && n >= 0 ? [n + 1] : [0];
-  });
-  return [...new Set(lines)].sort((a, b) => a - b);
-}
