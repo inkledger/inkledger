@@ -2,16 +2,31 @@
 // repositories is as many searches of one, each a unit: two people asking the same at once share it,
 // and its result is kept a while. A unit never holds more than one repository's content, so sharing it
 // gives nobody what they may not read. A ticket is one reader's own: leaving, or losing a repository,
-// takes nothing from the others, and a unit nobody waits for any more is stopped.
+// takes nothing from the others, and a unit nobody waits for any more is stopped. Each waits its turn
+// (queue.ts), and the time it may take starts when it does. What is kept in memory has a limit, for one
+// reader and for all: past it the oldest answers go, and are read again if anyone asks.
 import { createHash, randomBytes } from "node:crypto";
+import { cpus } from "node:os";
 import type { CodeSkip } from "@contracts/code";
 import { ANSWER_FORMAT, PART_CHARS, partOf, type CodeCall } from "../tools";
+import { createQueue, type Lane, type Queue } from "./queue";
 import type { LeaveRequest, MoreRequest, ReadAnswer, ReadSource, RunnerReadRefusal, RunnerSourceRead } from "./protocol";
 
 export const HOLD_MS = 20_000;
 export const KEPT_MS = 10 * 60_000;
 /** A ticket nobody comes back for (the app closed): as if they had left. */
 export const FORGOTTEN_MS = 2 * 60_000;
+/** How long one may run, and how long it may wait its turn before that. */
+export const RUN_MS = 4 * 60_000;
+export const WAIT_MS = 10 * 60_000;
+/** Readings waiting their turn, all together and of one reader: past it, "try again soon". */
+export const WAITING_MAX = 100;
+export const WAITING_EACH = 20;
+/** Chars: of one answer, of one reader's answers kept, and of all that is kept. */
+export type MemoryLimits = { answer: number; reader: number; all: number };
+const MEMORY: MemoryLimits = { answer: 50 * 1024 * 1024, reader: 100 * 1024 * 1024, all: 400 * 1024 * 1024 };
+/** Heavy ones have the processor's cores but two, for the rest of the runner. */
+export const queueFor = (cores: number): Queue => createQueue({ short: { places: 6, each: 2 }, heavy: { places: Math.max(2, cores - 2), each: 1 } });
 
 /** The version of a repository a reading takes. */
 export type Located = { ok: true; at: RunnerSourceRead } | { ok: false; why: Extract<RunnerReadRefusal, "preparing" | "commitGone"> };
@@ -34,17 +49,20 @@ export type ReadingsOptions = {
   run(unit: Unit, signal: AbortSignal): Promise<UnitResult>;
   /** The answer of several repositories in one (order and limits over all of them) */
   compose(call: CodeCall, results: readonly { unit: Unit; result: UnitResult }[]): UnitResult;
-  /** Readings before this one, when it waits its turn */
-  ahead?: (unit: Unit) => number | null;
+  /** Whether it goes through a lot: those have places of their own */
+  weight?: (call: CodeCall) => Lane;
+  queue?: Queue;
+  memory?: MemoryLimits;
   holdMs?: number;
   partChars?: number;
   now?: () => number;
   ticket?: () => string;
 };
 
-type Shared = { unit: Unit; result: Promise<UnitResult>; abort: AbortController; waiting: Set<string>; settledAt: number | null };
+/** `waiting`: the tickets it was asked by, each with its reader. */
+type Shared = { unit: Unit; result: Promise<UnitResult>; abort: AbortController; waiting: Map<string, string>; settledAt: number | null; chars: number };
 type Whole = UnitResult & { sources: RunnerSourceRead[]; skipped: { key: string; why: CodeSkip }[] };
-type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units: string[]; answer: Promise<Whole>; settledAt: number | null; seenAt: number; left: boolean };
+type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units: string[]; answer: Promise<Whole>; settledAt: number | null; seenAt: number; left: boolean; /** Its answer, or a part of it, was given */ handed: boolean; chars: number };
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 24);
 /** The same reading of the same content: all that could make it differ. */
@@ -53,25 +71,107 @@ export const unitKey = (u: Unit): string => digest([u.at.key, u.at.readCommit, u
 export function createReadings(o: ReadingsOptions) {
   const now = o.now ?? Date.now;
   const holdMs = o.holdMs ?? HOLD_MS;
+  const memory = o.memory ?? MEMORY;
+  const queue = o.queue ?? queueFor(cpus().length);
   const units = new Map<string, Shared>();
   const tickets = new Map<string, Ticket>();
+  let quiet: (() => void)[] = [];
 
-  function share(unit: Unit, ticket: string): Shared {
-    const key = unitKey(unit);
-    const known = units.get(key);
-    if (known && !known.abort.signal.aborted) {
-      known.waiting.add(ticket);
-      return known;
+  const known = (unit: Unit): Shared | null => {
+    const u = units.get(unitKey(unit));
+    return u && !u.abort.signal.aborted ? u : null;
+  };
+
+  function share(unit: Unit, ticket: string, reader: string): Shared {
+    const there = known(unit);
+    if (there) {
+      there.waiting.set(ticket, reader);
+      queue.joined();
+      return there;
     }
+    const key = unitKey(unit);
     const abort = new AbortController();
-    const shared: Shared = { unit, abort, waiting: new Set([ticket]), settledAt: null, result: o.run(unit, abort.signal) };
+    const stopIn = (ms: number, why: RunnerReadRefusal) => {
+      const timer = setTimeout(() => abort.abort(new ReadingStopped(why)), ms);
+      timer.unref?.();
+      return timer;
+    };
+    const waiting = new Map([[ticket, reader]]);
+    const late = stopIn(WAIT_MS, "busy");
+    const ran = queue.run({ token: waiting, lane: o.weight?.(unit.call) ?? "short", readers: () => waiting.values(), signal: abort.signal }, async () => {
+      clearTimeout(late);
+      const timer = stopIn(RUN_MS, "timedOut");
+      try {
+        const result = await o.run(unit, abort.signal);
+        if (result.text.length > memory.answer) throw new ReadingStopped("tooBig");
+        return result;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    // Whoever waits is told at once that it was stopped; its place is free only when git is really over.
+    const stopped = new Promise<never>((_, reject) => abort.signal.addEventListener("abort", () => (clearTimeout(late), reject(abort.signal.reason as Error)), { once: true }));
+    const shared: Shared = { unit, abort, waiting, settledAt: null, chars: 0, result: Promise.race([ran, stopped]) };
     units.set(key, shared);
     shared.result.then(
-      () => (shared.settledAt = now()),
+      (result) => {
+        shared.settledAt = now();
+        shared.chars = result.text.length;
+      },
       // A failure is told to whoever waited, never kept for the next.
       () => units.get(key) === shared && units.delete(key),
     );
     return shared;
+  }
+
+  const unitsOf = (t: Ticket): Shared[] => t.units.flatMap((k) => units.get(k) ?? []);
+  /** None of what is left of it has begun: it waits its turn. */
+  const waits = (t: Ticket): boolean => t.settledAt === null && unitsOf(t).every((u) => u.settledAt !== null || queue.waits(u.waiting));
+  /** The readings that go before this one, null when it is under way. */
+  function ahead(id: string, t: Ticket): number | null {
+    if (!waits(t)) return null;
+    const first = unitsOf(t).find((u) => queue.waits(u.waiting));
+    const before = (first && queue.before(first.waiting)) ?? null;
+    if (before === null) return null;
+    const others = new Set(before.flatMap((token) => [...(token as Shared["waiting"]).keys()]));
+    others.delete(id);
+    return others.size;
+  }
+
+  /** Past what may be kept the oldest goes: of a reader their own answers, of all what nobody holds a ticket for first. Never `id`, just made. */
+  function trim(id: string, reader: string): void {
+    const settled = [...tickets].filter(([other, t]) => other !== id && t.settledAt !== null);
+    const drop = ([other, t]: [string, Ticket]) => (tickets.delete(other), leaveUnits(other, t));
+    let mine = (tickets.get(id)?.chars ?? 0) + settled.reduce((n, [, t]) => (t.reader === reader ? n + t.chars : n), 0);
+    for (const entry of settled) {
+      if (mine <= memory.reader) break;
+      if (entry[1].reader !== reader) continue;
+      mine -= entry[1].chars;
+      drop(entry);
+    }
+    // An answer of one repository is its unit's own text: counted once.
+    const kept = () => [...units.values()].reduce((n, u) => n + u.chars, 0) + [...tickets.values()].reduce((n, t) => (t.units.length === 1 && units.has(t.units[0]) ? n : n + t.chars), 0);
+    for (const [key, u] of units) {
+      if (kept() <= memory.all) return;
+      if (u.settledAt !== null && ![...u.waiting.keys()].some((k) => tickets.has(k))) units.delete(key);
+    }
+    for (const entry of settled) {
+      if (kept() <= memory.all) return;
+      if (!tickets.has(entry[0])) continue;
+      drop(entry);
+      for (const key of entry[1].units) {
+        const u = units.get(key);
+        if (u && u.settledAt !== null && ![...u.waiting.keys()].some((k) => tickets.has(k))) units.delete(key);
+      }
+    }
+  }
+
+  /** Nobody waits for anything: every answer asked for was given, or left. */
+  function hush(): void {
+    if (quiet.length === 0 || [...tickets.values()].some((t) => !t.handed)) return;
+    const told = quiet;
+    quiet = [];
+    for (const tell of told) tell();
   }
 
   function leaveUnits(id: string, t: Ticket): void {
@@ -93,6 +193,7 @@ export function createReadings(o: ReadingsOptions) {
       leaveUnits(id, t);
     }
     for (const [key, u] of units) if (u.settledAt !== null && now() - u.settledAt >= KEPT_MS) units.delete(key);
+    hush();
   }
 
   async function within<T>(answer: Promise<T>): Promise<T | null> {
@@ -108,40 +209,72 @@ export function createReadings(o: ReadingsOptions) {
     } catch (e) {
       tickets.delete(id);
       leaveUnits(id, t);
+      hush();
       if (!(e instanceof ReadingStopped)) throw e;
       return { status: "refused", code: e.code, key: null, detail: e.code === "badCall" ? e.message.slice(0, 4_000) : null };
     }
     t.seenAt = now();
     // They left while it was being read.
     if (t.left) return { status: "refused", code: "cancelled", key: null, detail: null };
-    if (!whole) {
-      const waits = t.units.flatMap((k) => units.get(k) ?? []).map((u) => o.ahead?.(u.unit) ?? null).filter((n) => n !== null);
-      return { status: "pending", ticket: id, ahead: waits.length ? Math.max(...waits) : null };
-    }
+    if (!whole) return { status: "pending", ticket: id, ahead: ahead(id, t) };
+    t.handed = true;
     const cut = partOf(whole.text, part, o.partChars ?? PART_CHARS);
     if (cut.parts === 1) tickets.delete(id);
+    hush();
     return { status: "done", ...cut, ticket: cut.parts > 1 ? id : null, stamp: digest([whole.sources, whole.skipped]), sources: whole.sources, skipped: whole.skipped, error: whole.error };
   }
 
+  function leave(req: LeaveRequest): void {
+    const t = tickets.get(req.ticket);
+    if (!t || t.reader !== req.reader) return;
+    t.left = true;
+    tickets.delete(req.ticket);
+    leaveUnits(req.ticket, t);
+    hush();
+  }
+
   return {
-    /** One tool over these repositories. `every`: none was named, so one that can't be read is left out, and said. */
-    async start(req: { reader: string; sources: readonly ReadSource[]; every: boolean }, call: CodeCall): Promise<ReadAnswer> {
+    /**
+     * One tool over these repositories. `every`: none was named, so one that can't be read is left out,
+     * and said. `gone`: whoever asked no longer waits for this first answer; without its ticket they
+     * could not say so themselves, so they have left.
+     */
+    async start(req: { reader: string; sources: readonly ReadSource[]; every: boolean }, call: CodeCall, gone?: AbortSignal): Promise<ReadAnswer> {
       sweep();
       const found = await Promise.all(req.sources.map(async (source) => ({ source, at: await o.locate(source) })));
       const missing = found.flatMap(({ source, at }) => (at.ok ? [] : [{ key: source.key, why: at.why }]));
       if (missing.length > 0 && !req.every) return { status: "refused", code: missing[0].why, key: missing[0].key, detail: null };
+      const asked = found.flatMap(({ source, at }): Unit[] => (at.ok ? [{ source, at: at.at, call }] : []));
+      // Decided once for all of it, before any of it is begun.
+      if (asked.some((u) => (known(u)?.settledAt ?? null) === null)) {
+        const line = [...tickets.values()].filter(waits);
+        if (line.length >= WAITING_MAX || line.filter((t) => t.reader === req.reader).length >= WAITING_EACH) return { status: "refused", code: "busy", key: null, detail: null };
+      }
       const id = (o.ticket ?? (() => randomBytes(24).toString("base64url")))();
-      const mine = found.flatMap(({ source, at }) => (at.ok ? [share({ source, at: at.at, call }, id)] : []));
-      const answer = Promise.all(mine.map(async (s) => ({ unit: s.unit, result: await s.result }))).then((results): Whole => ({
-        ...(results.length === 1 ? results[0].result : o.compose(call, results)),
-        sources: mine.map((s) => s.unit.at),
-        skipped: missing,
-      }));
-      const t: Ticket = { reader: req.reader, uses: mine.map((s) => ({ key: s.unit.at.key, rulesId: s.unit.at.rulesId })), units: mine.map((s) => unitKey(s.unit)), answer, settledAt: null, seenAt: now(), left: false };
+      const mine = asked.map((u) => share(u, id, req.reader));
+      const answer = Promise.all(mine.map(async (s) => ({ unit: s.unit, result: await s.result }))).then((results): Whole => {
+        const all = results.length === 1 ? results[0].result : o.compose(call, results);
+        if (all.text.length > memory.answer) throw new ReadingStopped("tooBig");
+        return { ...all, sources: mine.map((s) => s.unit.at), skipped: missing };
+      });
+      const t: Ticket = { reader: req.reader, uses: mine.map((s) => ({ key: s.unit.at.key, rulesId: s.unit.at.rulesId })), units: mine.map((s) => unitKey(s.unit)), answer, settledAt: null, seenAt: now(), left: false, handed: false, chars: 0 };
       tickets.set(id, t);
-      const settle = () => (t.settledAt = now());
-      answer.then(settle, settle);
-      return hand(id, t, 1);
+      answer.then(
+        (whole) => {
+          t.settledAt = now();
+          t.chars = whole.text.length;
+          trim(id, t.reader);
+        },
+        () => (t.settledAt = now()),
+      );
+      const left = () => leave({ reader: req.reader, ticket: id });
+      if (gone?.aborted) left();
+      gone?.addEventListener("abort", left, { once: true });
+      try {
+        return await hand(id, t, 1);
+      } finally {
+        gone?.removeEventListener("abort", left);
+      }
     },
     /** A ticket's answer, or its next part: only its reader's, and only while all it was read from is open to them by the same rules. */
     async more(req: MoreRequest): Promise<ReadAnswer> {
@@ -151,16 +284,17 @@ export function createReadings(o: ReadingsOptions) {
       if (t.uses.some((u) => !req.open.some((x) => x.key === u.key && x.rulesId === u.rulesId))) {
         tickets.delete(req.ticket);
         leaveUnits(req.ticket, t);
+        hush();
         return { status: "changed" };
       }
       return hand(req.ticket, t, req.part);
     },
-    leave(req: LeaveRequest): void {
-      const t = tickets.get(req.ticket);
-      if (!t || t.reader !== req.reader) return;
-      t.left = true;
-      tickets.delete(req.ticket);
-      leaveUnits(req.ticket, t);
+    leave,
+    /** When every answer asked for was given, or left (the runner stopping waits for it). */
+    drained: (): Promise<void> => {
+      const over = new Promise<void>((tell) => quiet.push(tell));
+      hush();
+      return over;
     },
     sweep,
     under: () => ({ units: units.size, tickets: tickets.size }),

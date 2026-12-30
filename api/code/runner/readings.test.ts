@@ -1,0 +1,202 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { rulesIdOf, type CodeCall } from "../tools";
+import type { ReadSource } from "./protocol";
+import { createQueue } from "./queue";
+import { createReadings, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
+
+// Whose turn it is, for how long, and how much is kept: the rest of a reading's contract is in
+// api/code/reading.test.ts, with the server's side.
+const COMMIT = "a".repeat(40);
+const source = (id: number): ReadSource => ({ key: `${id}.1.${"0".repeat(12)}`, folder: `repo${id}`, aliases: [], pinnedCommit: null, deny: [], rulesId: rulesIdOf([]) });
+const grep = (pattern: string): CodeCall => ({ tool: "grep", args: { pattern, output_mode: "content", "-i": false, "-n": true, literal: false, multiline: false, offset: 0 } });
+const settled = () => new Promise<void>((r) => setImmediate(r));
+
+type Run = { unit: Unit; what: string; signal: AbortSignal; answer: (text: string) => void; end: (e: unknown) => void };
+
+function world(over: Partial<ReadingsOptions> = {}) {
+  const runs: Run[] = [];
+  let tickets = 0;
+  const readings = createReadings({
+    holdMs: 1_000,
+    queue: createQueue({ short: { places: 6, each: 2 }, heavy: { places: 2, each: 1 } }),
+    ticket: () => `ticket-${++tickets}`,
+    locate: async (s) => ({ ok: true, at: { key: s.key, branch: "main", readCommit: s.pinnedCommit ?? COMMIT, committedAt: "2026-12-30T08:00:00Z", latestCommit: COMMIT, rulesId: s.rulesId } }),
+    run: (unit, signal) => new Promise<UnitResult>((answer, end) => void runs.push({ unit, what: unit.call.tool === "grep" ? unit.call.args.pattern : "", signal, answer: (text) => answer({ text, error: false }), end })),
+    compose: (_c, results) => ({ text: results.map((r) => r.result.text).join("\n"), error: false }),
+    weight: (c) => (c.tool === "grep" && c.args.pattern.startsWith("heavy") ? "heavy" : "short"),
+    ...over,
+  });
+  const ask = (reader: string, what: string, ids = [1], gone?: AbortSignal) => readings.start({ reader, sources: ids.map(source), every: ids.length > 1 }, grep(what), gone);
+  const of = (what: string) => runs.filter((r) => r.what === what);
+  return { runs, readings, ask, of, begun: () => runs.map((r) => r.what) };
+}
+
+beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+afterEach(() => void vi.useRealTimers());
+
+describe("whose turn it is", () => {
+  it("runs two of a reader at once, and lets whoever has the fewest under way go first", async () => {
+    const w = world();
+    for (const what of ["a1", "a2", "a3", "a4"]) void w.ask("ada", what);
+    for (const what of ["b1", "b2", "b3"]) void w.ask("bob", what);
+    for (const what of ["c1", "c2", "c3"]) void w.ask("cid", what);
+    await settled();
+    expect(w.begun()).toEqual(["a1", "a2", "b1", "b2", "c1", "c2"]);
+    // Eve comes last, after three who asked more than they may have at once.
+    void w.ask("eve", "e1");
+    await settled();
+    expect(w.begun()).toHaveLength(6);
+    w.of("a1")[0].answer("found");
+    await settled();
+    expect(w.begun().slice(6)).toEqual(["e1"]);
+    w.of("b1")[0].answer("found");
+    await settled();
+    expect(w.begun().slice(7)).toEqual(["a3"]);
+  });
+
+  it("keeps heavy ones in places of their own, one of a reader: a file is read all the same", async () => {
+    const w = world();
+    for (const what of ["heavy 1", "heavy 2"]) void w.ask("ada", what);
+    void w.ask("bob", "heavy 3");
+    void w.ask("cid", "heavy 4");
+    void w.ask("ada", "a file");
+    await settled();
+    expect(w.begun()).toEqual(["heavy 1", "heavy 3", "a file"]);
+    w.of("heavy 3")[0].answer("found");
+    await settled();
+    expect(w.begun()).toEqual(["heavy 1", "heavy 3", "a file", "heavy 4"]);
+  });
+
+  it("runs one that two wait for as soon as either may", async () => {
+    const w = world();
+    for (const what of ["a1", "a2", "same"]) void w.ask("ada", what);
+    await settled();
+    expect(w.begun()).toEqual(["a1", "a2"]);
+    void w.ask("bob", "same");
+    await settled();
+    // Nothing of Ada's ended: the place is Bob's.
+    expect(w.begun()).toEqual(["a1", "a2", "same"]);
+  });
+
+  it("says how many readings go before, a search over many repositories being one", async () => {
+    const w = world();
+    void w.ask("ada", "heavy 1");
+    void w.ask("bob", "heavy 2");
+    void w.ask("cid", "heavy wide", [1, 2, 3, 4]);
+    void w.ask("dan", "heavy 3");
+    const last = w.ask("eve", "heavy 4");
+    const first = w.ask("eve", "a file");
+    await settled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await last).toMatchObject({ status: "pending", ahead: 2 });
+    expect(await first).toMatchObject({ status: "pending", ahead: null });
+  });
+
+  it("counts none of the wait in the time a reading may take, and doesn't let it wait for ever", async () => {
+    const w = world();
+    void w.ask("ada", "heavy 1");
+    void w.ask("ada", "heavy 2");
+    void w.ask("ada", "heavy 3");
+    await settled();
+    await vi.advanceTimersByTimeAsync(RUN_MS - 1);
+    expect(w.of("heavy 1")[0].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(w.of("heavy 1")[0].signal.reason).toMatchObject({ code: "timedOut" });
+    expect(await w.readings.more({ reader: "ada", ticket: "ticket-1", part: 1, open: [{ key: source(1).key, rulesId: rulesIdOf([]) }] })).toMatchObject({ status: "refused", code: "timedOut" });
+    // Its place is free only once git is really over; then the next has all of its own time.
+    expect(w.of("heavy 2")).toHaveLength(0);
+    w.of("heavy 1")[0].end(new ReadingStopped("timedOut"));
+    await settled();
+    await vi.advanceTimersByTimeAsync(RUN_MS - 1);
+    expect(w.of("heavy 2")[0].signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(WAIT_MS - 2 * RUN_MS + 1);
+    expect(w.of("heavy 3")).toHaveLength(0);
+    expect(await w.readings.more({ reader: "ada", ticket: "ticket-3", part: 1, open: [{ key: source(1).key, rulesId: rulesIdOf([]) }] })).toMatchObject({ status: "refused", code: "busy" });
+  });
+
+  it("refuses past so many waiting, of one reader and of all; what is known already is given", async () => {
+    const w = world();
+    const known = w.ask("ada", "known");
+    await settled();
+    w.of("known")[0].answer("found");
+    await known;
+    for (let i = 0; i < WAITING_EACH + 2; i++) void w.ask("ada", `a${i}`);
+    await settled();
+    expect(await w.ask("ada", "one more")).toMatchObject({ status: "refused", code: "busy" });
+    expect(await w.ask("ada", "known")).toMatchObject({ status: "done", text: "found" });
+    for (let r = 0; r < (WAITING_MAX - WAITING_EACH) / WAITING_EACH; r++) for (let i = 0; i < WAITING_EACH + 2; i++) void w.ask(`reader${r}`, `r${r} ${i}`);
+    await settled();
+    // The other readers hold the last places too: everyone is told to come back.
+    expect(await w.ask("eve", "hello")).toMatchObject({ status: "refused", code: "busy" });
+  });
+
+  it("takes out of the line, never begun, one whoever asked left before having its ticket", async () => {
+    const w = world();
+    void w.ask("ada", "heavy 1");
+    const gone = new AbortController();
+    const waiting = w.ask("ada", "heavy 2", [1], gone.signal);
+    await settled();
+    gone.abort();
+    expect(await waiting).toMatchObject({ status: "refused", code: "cancelled" });
+    w.of("heavy 1")[0].answer("found");
+    await settled();
+    expect(w.begun()).toEqual(["heavy 1"]);
+    expect(w.readings.under().tickets).toBe(0);
+  });
+});
+
+describe("what is kept in memory", () => {
+  const open = [1, 2, 3].map((id) => ({ key: source(id).key, rulesId: rulesIdOf([]) }));
+  const wide = (over: Partial<ReadingsOptions> = {}) => {
+    const w = world({ partChars: 10, memory: { answer: 60, reader: 100, all: 150 }, run: async (u) => ({ text: (u.call.tool === "grep" ? u.call.args.pattern : "").padEnd(40, "."), error: false }), ...over });
+    const parts = async (reader: string, what: string, ids?: number[]) => {
+      const a = await w.ask(reader, what, ids);
+      if (a.status !== "done" || a.ticket === null) throw new Error(JSON.stringify(a));
+      return a.ticket;
+    };
+    const still = async (reader: string, ticket: string) => (await w.readings.more({ reader, ticket, part: 2, open })).status === "done";
+    return { ...w, parts, still };
+  };
+
+  it("lets a reader's own oldest answers go past what is theirs, nobody else's", async () => {
+    const w = wide();
+    const bob = await w.parts("bob", "b1");
+    const [one, two] = [await w.parts("ada", "a1"), await w.parts("ada", "a2")];
+    expect([await w.still("ada", one), await w.still("ada", two)]).toEqual([true, true]);
+    const three = await w.parts("ada", "a3");
+    expect([await w.still("ada", one), await w.still("ada", two), await w.still("ada", three), await w.still("bob", bob)]).toEqual([false, true, true, true]);
+  });
+
+  it("lets the oldest of all go past what all may take", async () => {
+    const w = wide();
+    const tickets: [string, string][] = [];
+    for (const who of ["ada", "bob", "cid", "dan"]) tickets.push([who, await w.parts(who, who)]);
+    const left = await Promise.all(tickets.map(([who, t]) => w.still(who, t)));
+    expect(left).toEqual([false, true, true, true]);
+  });
+
+  it("refuses an answer past what one may be, of one repository or of several together", async () => {
+    const w = wide({ run: async (u) => ({ text: ".".repeat(u.call.tool === "grep" && u.call.args.pattern === "long" ? 61 : 40), error: false }) });
+    expect(await w.ask("ada", "long")).toMatchObject({ status: "refused", code: "tooBig" });
+    expect(await w.ask("ada", "each fine", [1, 2])).toMatchObject({ status: "refused", code: "tooBig" });
+  });
+});
+
+describe("the runner stopping", () => {
+  it("waits until every answer asked for was given or left", async () => {
+    const w = world();
+    let over = false;
+    void w.ask("ada", "one");
+    void w.ask("bob", "two");
+    await settled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    void w.readings.drained().then(() => (over = true));
+    w.of("one")[0].answer("found");
+    await settled();
+    expect(over).toBe(false);
+    await w.readings.more({ reader: "ada", ticket: "ticket-1", part: 1, open: [{ key: source(1).key, rulesId: rulesIdOf([]) }] });
+    w.readings.leave({ reader: "bob", ticket: "ticket-2" });
+    await settled();
+    expect(over).toBe(true);
+  });
+});
