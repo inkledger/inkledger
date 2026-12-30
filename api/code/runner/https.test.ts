@@ -13,13 +13,14 @@ import { createGit, failureOf, GitFailure } from "./git";
 import { certificateFor, SIM_HOST, startHttpsSim, type HttpsSim } from "./httpsSim";
 import { createLibrary } from "./library";
 import { parseSync, repoTestSchema, type Remote, type SyncRepo } from "./protocol";
+import { gitIn } from "./gitSim";
 
 const base = mkdtempSync(join(tmpdir(), "ikl-https-"));
 const src = join(base, "served", "team", "shop.git");
 /** Made now: found nowhere on this machine but where it was put. */
 const CORE = randomBytes(12).toString("hex");
 const TOKEN = `tok-é/+ ${CORE}&1`;
-const sh = (...args: string[]) => execFileSync("git", args, { cwd: src, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+const sh = (...args: string[]) => gitIn(src, args);
 const commit = (text: string) => {
   writeFileSync(join(src, "app.ts"), `${text}\n`);
   sh("add", "-A");

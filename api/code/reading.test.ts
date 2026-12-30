@@ -54,7 +54,7 @@ function world(repos: Repo[], o: { partChars?: number } = {}) {
       compose: (_call, results) => ({ text: results.map((r) => r.result.text).join("\n"), error: false }),
     });
   const readings = make(60_000);
-  const sourceOf = (r: Repo): OpenSource => ({ id: r.id, key: sourceKeyOf(r), name: r.name, folder: foldersFor(state.repos).get(r.id)!, deny: r.deny, rulesId: rulesIdOf(r.deny) });
+  const sourceOf = (r: Repo): OpenSource => ({ id: r.id, key: sourceKeyOf(r), name: r.name, folder: foldersFor(state.repos).get(r.id)!, deny: r.deny, rulesId: rulesIdOf(r.deny), remote: null });
   const as = (who: string, over: Partial<ReadingDeps> = {}): ReadingDeps => ({
     reader: who.padEnd(16, "_"),
     open: async () => {

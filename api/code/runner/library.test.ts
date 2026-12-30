@@ -10,6 +10,7 @@ import { createLibrary, KEEP_MS, type LibraryOptions } from "./library";
 import type { ReadSource, SyncRepo } from "./protocol";
 import { PACKS_MAX } from "./archive";
 import { rulesIdOf, sourceKeyOf } from "../tools";
+import { gitIn, HOST_KEY } from "./gitSim";
 
 // The copies people read, with real git over file:// (a runner built for tests): what is ready stays
 // readable whatever happens to the next one, and nothing is deleted under whoever reads it.
@@ -27,8 +28,7 @@ const never = new AbortController().signal;
 function host() {
   const dir = join(base, `host-${++made}`);
   mkdirSync(dir);
-  const sh = (...args: string[]) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@example.com", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.com" } }).trim();
+  const sh = (...args: string[]) => gitIn(dir, args);
   const commit = (files: Record<string, string | Buffer>, message = "a change"): string => {
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -50,7 +50,7 @@ const repo = (id: number, h: Host, over: Partial<SyncRepo> = {}): SyncRepo => ({
   host: "git.example.it",
   ip: "10.0.0.7",
   port: 22,
-  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL",
+  hostKey: HOST_KEY,
   privateKey: "unused over file://",
   branch: "main",
   deny: [],

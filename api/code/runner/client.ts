@@ -2,7 +2,7 @@
 // set, the repositories people read are kept there. Nothing here imports the runner's own code (git,
 // ripgrep): the server image stays without it (api/code/runner/graph.test.ts).
 import { env } from "../../lib/env";
-import { readAnswerSchema, RUNNER_PROTOCOL_COPIES, type HostKeysRequest, type LeaveRequest, type MoreRequest, type ReadAnswer, type ReadRequest, type RepoTest, type RepoTestAnswer, type RunnerHealth, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
+import { readAnswerSchema, type HostKeysRequest, type LeaveRequest, type MoreRequest, type ReadAnswer, type ReadRequest, type RepoTest, type RepoTestAnswer, type RunnerHealth, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
 
 /** The runner can't take the request now: down or unreachable, at its limit, or refusing this server's token. */
 export class RunnerUnavailable extends Error {
@@ -93,7 +93,6 @@ export function currentRunner(): RunnerClient | null {
 export function useRunnerForTests(client: RunnerClient | null | undefined): void {
   override = client;
   health = null;
-  copiesSeen = null;
 }
 
 let health: { at: number; ok: boolean } | null = null;
@@ -109,23 +108,3 @@ export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "of
   return health.ok ? "ok" : "down";
 }
 
-/** What a call just showed about the runner (it answered, or not), kept for the next health question. */
-export function noteRunner(ok: boolean, now = Date.now()): void {
-  health = { at: now, ok };
-}
-
-/** The runner as the copies people read need it: ready, none set up, not answering, or older than they are. */
-export type CopiesState = "ok" | "off" | "down" | "outdated";
-let copiesSeen: { at: number; state: CopiesState } | null = null;
-
-/** Whether this process can read copies through the runner now (any role: every node reaches it), asked at most every 30 s. */
-export async function copiesState(now = Date.now()): Promise<CopiesState> {
-  const runner = currentRunner();
-  if (!runner) return "off";
-  // One that answered is trusted for a while; one that didn't is asked again soon.
-  if (copiesSeen && now - copiesSeen.at < (copiesSeen.state === "ok" ? HEALTH_TTL_MS : 5_000)) return copiesSeen.state;
-  const said = await runner.health();
-  const state: CopiesState = said === null ? "down" : said.protocol < RUNNER_PROTOCOL_COPIES ? "outdated" : "ok";
-  copiesSeen = { at: now, state };
-  return state;
-}

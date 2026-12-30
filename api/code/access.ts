@@ -5,7 +5,7 @@
 // their own checkout): their agents are then told to read the files where they run.
 import { and, asc, eq, inArray, isNotNull, isNull, max, ne, or } from "drizzle-orm";
 import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, users, type AiRepository, type User } from "@db/schema";
-import type { AccessSeen, CodeRefusal, CopiesStatus, RepoReaders } from "@contracts/code";
+import type { AccessSeen, CodeRefusal, CopiesRunner, CopiesStatus, RepoReaders } from "@contracts/code";
 import { breakGlassOwner, codeOpenersOf, codeOpenersOfAll, reposOpenedBy, userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { newAccountsGet } from "../sso/accounts";
@@ -13,9 +13,9 @@ import { ssoEnforced } from "../sso/store";
 import { rulesOf, settledDeny } from "./deny";
 import type { Opened, OpenSource } from "./reading";
 import { ChangedMeanwhile, inOrder, lockedRepo, sameIds, sameSource } from "./repos/row";
-import { copiesState, currentRunner, type CopiesState, type RunnerClient } from "./runner/client";
+import { currentRunner, type RunnerClient } from "./runner/client";
 import { RUNNER_PROTOCOL_READING } from "./runner/protocol";
-import { foldersFor, rulesIdOf, sourceKeyOf } from "./tools";
+import { foldersFor, remoteOf, rulesIdOf, sourceKeyOf } from "./tools";
 
 /** Who a repository is open to. */
 export type RepoAccess = { roleIds: number[]; teamIds: number[] };
@@ -89,16 +89,15 @@ export async function standingOf(userId: number, now = new Date()): Promise<Stan
   return { user, on, signIn: { over: typeof until === "string" ? until : null, until: ends, soon: ends !== null && ends.getTime() - now.getTime() < SIGN_IN_WARN_MS }, repos };
 }
 
-const reads = new WeakMap<RunnerClient, { at: number; state: CopiesState }>();
-/** The runner as reading needs it: one that answers and is as new as this server's questions (asked at most every 30 s, 5 s when it isn't). */
-export async function readingState(now = Date.now()): Promise<CopiesState> {
-  const state = await copiesState(now);
+const reads = new WeakMap<RunnerClient, { at: number; state: CopiesRunner }>();
+/** The runner as this process needs it (any role: every node reaches it): one that answers and is as new as this server's questions. Asked at most every 30 s, 5 s when it isn't. */
+export async function readingState(now = Date.now()): Promise<CopiesRunner> {
   const runner = currentRunner();
-  if (state !== "ok" || !runner) return state === "ok" ? "off" : state;
+  if (!runner) return "off";
   const seen = reads.get(runner);
   if (seen && now - seen.at < (seen.state === "ok" ? 30_000 : 5_000)) return seen.state;
   const said = await runner.health();
-  const found: CopiesState = said === null ? "down" : said.protocol < RUNNER_PROTOCOL_READING ? "outdated" : "ok";
+  const found: CopiesRunner = said === null ? "down" : said.protocol < RUNNER_PROTOCOL_READING ? "outdated" : "ok";
   reads.set(runner, { at: now, state: found });
   return found;
 }
@@ -106,7 +105,7 @@ export async function readingState(now = Date.now()): Promise<CopiesState> {
 const RUNNER_CODES = { off: "runnerOff", down: "runnerDown", outdated: "runnerOutdated" } as const;
 
 /** Why this person reads nothing now; null: they do. */
-export function refusalOf(s: Standing | null, runner: CopiesState): Extract<Opened, { ok: false }>["code"] | null {
+export function refusalOf(s: Standing | null, runner: CopiesRunner): Extract<Opened, { ok: false }>["code"] | null {
   if (!s || s.repos.length === 0) return "none";
   if (!s.on) return "off";
   if (s.signIn.over) return s.signIn.over;
@@ -118,7 +117,7 @@ export async function openFor(user: Pick<User, "id">, now = new Date(), held = f
   const [s, runner] = await Promise.all([standingOf(user.id, now), held ? ("ok" as const) : readingState()]);
   const code = refusalOf(s, runner);
   if (code !== null || !s) return { ok: false, code: code ?? "none" };
-  return { ok: true, sources: s.repos.map(({ row, folder, deny }): OpenSource => ({ id: row.id, key: sourceKeyOf(row), name: row.name, folder, deny, rulesId: rulesIdOf(deny) })) };
+  return { ok: true, sources: s.repos.map(({ row, folder, deny }): OpenSource => ({ id: row.id, key: sourceKeyOf(row), name: row.name, folder, deny, rulesId: rulesIdOf(deny), remote: remoteOf(row.url) })) };
 }
 
 /** Whether a person's agents read the server's copies (on unless they turned it off). */

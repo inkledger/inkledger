@@ -6,16 +6,13 @@
 // the host key the administrator pinned, at the address the server checked.
 import { execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { denies, denyGlob, expandBraces } from "@contracts/codeTools";
+import { ALWAYS_DENIED, denies, denyGlob, expandBraces } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { CORES, followed, givesWay, MB, MEMORY_MB, placesOn, startsWhole } from "./machine";
 import { hushed, overHttps, runWithSecret, withHttps, type Net, type RunError } from "./https";
 import type { Remote, RepoTestAnswer } from "./protocol";
-
-/** Always left out of a checkout, whatever the scope says: what would configure an agent reading it. */
-export const ALWAYS_DENIED = [".claude/**", ".mcp.json", "**/.claude/**", "**/.mcp.json"];
 
 export type GitFailureCode = Exclude<RepoTestAnswer, { ok: true }>["code"] | "git";
 
@@ -84,8 +81,6 @@ export type GitOptions = {
   protocol?: "ssh" | "file";
   /** Longest one git command may take */
   timeoutMs?: number;
-  /** More `-c` settings for every command: tests only (a server speaking the old protocol) */
-  config?: readonly string[];
 };
 
 export function createGit(o: GitOptions) {
@@ -146,7 +141,7 @@ export function createGit(o: GitOptions) {
   const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal, maxBuffer = 256 * MB, net?: Net): Promise<string> =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason as Error);
-      const whole = [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(net?.config ?? []).flatMap((c) => ["-c", c]), ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args];
+      const whole = [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(net?.config ?? []).flatMap((c) => ["-c", c]), ...args];
       const over = (err: Omit<RunError, "code"> & { code?: unknown } | null, stdout: string, stderr: string) => {
         signal?.removeEventListener("abort", stop);
         if (!err) return resolve(stdout);
@@ -300,23 +295,18 @@ export async function sweepGit(dir: string): Promise<void> {
 }
 const BRANCH = /^[A-Za-z0-9._/+@#-]{1,200}$/;
 
-/** Removes from a checkout anything a run may never read, and every link (none should be there). Returns what went. */
-export async function sweep(dir: string, deny: readonly string[]): Promise<string[]> {
-  const removed: string[] = [];
+/** Removes from a checkout anything a run may never read, and every link (none should be there). */
+export async function sweep(dir: string, deny: readonly string[]): Promise<void> {
   const denied = deniedBy(deny);
   async function walk(at: string): Promise<void> {
     for (const entry of await readdir(at, { withFileTypes: true })) {
       const full = join(at, entry.name);
       const rel = relative(dir, full).split("\\").join("/");
-      const st = await lstat(full);
-      if (st.isSymbolicLink() || denied(rel)) {
-        await (st.isDirectory() ? rm(full, { recursive: true, force: true }) : unlink(full));
-        removed.push(rel);
-      } else if (st.isDirectory()) await walk(full);
+      if (entry.isSymbolicLink() || denied(rel)) await (entry.isDirectory() ? rm(full, { recursive: true, force: true }) : unlink(full));
+      else if (entry.isDirectory()) await walk(full);
     }
   }
   await walk(dir);
-  return removed;
 }
 
 export type Git = ReturnType<typeof createGit>;

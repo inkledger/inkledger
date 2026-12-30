@@ -1,28 +1,27 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRunnerApp, type RunnerAppOptions } from "./app";
 import { createGit } from "./git";
 import { RUNNER_PROTOCOL, type Remote } from "./protocol";
+import { gitIn, HOST_KEY } from "./gitSim";
 
 // The runner over HTTP (Hono's fetch, no port): the token checked, host keys and Try access.
 const TOKEN = "t".repeat(40);
 const base = mkdtempSync(join(tmpdir(), "ikl-runner-"));
 const src = join(base, "src");
-const gitIn = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+const sh = (cwd: string, ...args: string[]) => gitIn(cwd, args);
 
 beforeAll(() => {
   mkdirSync(join(src, "src"), { recursive: true });
   writeFileSync(join(src, "src/app.ts"), "export const app = 1;\n");
-  gitIn(src, "init", "-q", "-b", "main");
-  gitIn(src, "add", "-A");
-  gitIn(src, "commit", "-q", "-m", "one");
+  sh(src, "init", "-q", "-b", "main");
+  sh(src, "add", "-A");
+  sh(src, "commit", "-q", "-m", "one");
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
-const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL";
 const repo = (): Remote => ({ url: "file://" + src, host: "git.example.test", ip: "10.0.0.7", port: 22, hostKey: HOST_KEY, privateKey: "unused", branch: null });
 
 const runner = (root: string, over: Partial<RunnerAppOptions> = {}) => createRunnerApp({ token: TOKEN, git: createGit({ root, protocol: "file" }), ...over });
@@ -48,6 +47,6 @@ describe("the AI runner", { timeout: 60_000 }, () => {
     expect(keys.keys[0].key).toBe(HOST_KEY);
     expect(keys.keys[0].fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/);
     expect((await post(app, "/hostkeys", { host: "-oProxyCommand=x", ip: "10.0.0.7", port: 22 })).status).toBe(400);
-    expect(await (await post(app, "/test", repo())).json()).toEqual({ ok: true, commit: gitIn(src, "rev-parse", "HEAD") });
+    expect(await (await post(app, "/test", repo())).json()).toEqual({ ok: true, commit: sh(src, "rev-parse", "HEAD") });
   });
 });

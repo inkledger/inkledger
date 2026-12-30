@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
 import { decode } from "./child";
 
-/** Past this a file is never read here (files.ts FILE_MAX). */
+/** Past this a file stays as it is: each is held whole while it is converted. */
 const FILE_MAX = 100 * 1024 * 1024;
 const BIG = 4 * 1024 * 1024;
 const AT_ONCE = 8;

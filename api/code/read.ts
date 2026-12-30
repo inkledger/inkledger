@@ -5,13 +5,14 @@
 // repository in a day is an audit event: who and which one, never at which commit or what was read.
 import { createHmac } from "node:crypto";
 import { asc, eq, inArray, lt } from "drizzle-orm";
-import { aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, type User } from "@db/schema";
+import { aiProjectScopes, aiScopeRepositories, codeReads, type User } from "@db/schema";
 import type { CodeReply, CodeSource, CodeSources } from "@contracts/code";
-import { PRIVATE_GLOBS } from "@contracts/codeTools";
+import { ALWAYS_DENIED, PRIVATE_GLOBS } from "@contracts/codeTools";
 import { t } from "@contracts/i18n";
 import { dayKey } from "@contracts/time";
 import { recordIn, type AuditRequest } from "../lib/audit";
 import { derivedKeys } from "../lib/crypto";
+import { userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { openFor, readingState, refusalOf, standingOf } from "./access";
 import { leaveCodeAs, moreCodeAs, readCodeAs, SAID, type CodeAsk, type ReadingDeps, type ReadingRunner } from "./reading";
@@ -49,11 +50,17 @@ export async function sourcesOf(user: Reader, now = new Date()): Promise<CodeSou
       behind: r.readyCommit !== null && r.copyError !== null,
       projects: [...new Set(links.filter((l) => l.id === r.id).map((l) => l.key))],
       remotes: [remoteOf(r.url)].filter((x) => x !== null),
-      excludes: [...deny, ...PRIVATE_GLOBS.filter((g) => !deny.includes(g) && !deny.includes(g.slice(3)))],
+      excludes: excludedBy(deny),
     }),
   );
   return { on: s?.on ?? true, runner, reason, message: reason === null ? null : t(SAID[reason]), signIn: s?.signIn.until ? { until: s.signIn.until.toISOString(), soon: s.signIn.soon } : null, repositories };
 }
+
+// All that is never read, as its reader is told: once where a name alone and the same name in any folder mean the same.
+const excludedBy = (deny: readonly string[]): string[] => {
+  const told = (g: string) => deny.includes(g) || (/^\*\*\/[^/]+$/.test(g) && deny.includes(g.slice(3)));
+  return [...deny, ...[...ALWAYS_DENIED, ...PRIVATE_GLOBS].filter((g) => !told(g))];
+};
 
 /** A reader as the runner tells one from another: the same on every node, and never who they are. */
 export const readerId = (userId: number): string => createHmac("sha256", derivedKeys("inkledger:code-reader")[0]).update(String(userId)).digest("hex").slice(0, 32);
@@ -70,17 +77,10 @@ export function readingFor(user: Reader, runner: ReadingRunner | null): ReadingD
     runner: runner ?? { read: none, more: none, leave: none },
     runnerRefusal: (e) => (e instanceof RunnerUnavailable ? (e.kind === "busy" ? "busy" : "runnerDown") : null),
     note: async (read) => {
-      const s = await standingOf(user.id);
-      if (!s) throw new Error("the reader is gone");
+      const who = await userById(user.id);
+      if (!who || who.disabledAt) throw new Error("the reader is gone");
       // Who and which repository: not from where, nor with which key (what the plan promises readers).
-      await noteReadings({ req: new Request("http://inkledger/"), user: s.user }, read.map((r) => r.source));
-    },
-    remotes: async (sources) => {
-      const rows = sources.length ? await getDb().select({ id: aiRepositories.id, url: aiRepositories.url }).from(aiRepositories).where(inArray(aiRepositories.id, sources.map((s) => s.id))) : [];
-      return new Map(rows.flatMap((r) => {
-        const remote = remoteOf(r.url);
-        return remote ? [[r.id, remote] as const] : [];
-      }));
+      await noteReadings({ req: new Request("http://inkledger/"), user: who }, read.map((r) => r.source));
     },
     say: t,
   };

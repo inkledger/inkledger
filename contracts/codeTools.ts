@@ -12,6 +12,9 @@ const PRIVATE_FILES = [".npmrc", ".netrc", ".pypirc", ".git-credentials", ".envr
 const PRIVATE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".p8", ".gpg", ".tfstate", ".tfstate.backup"];
 const ENV_EXAMPLES = [".env.example", ".env.sample", ".env.template"];
 
+/** Always left out of a checkout, whatever the repository says: what would configure an agent reading it. */
+export const ALWAYS_DENIED: readonly string[] = [".claude/**", ".mcp.json", "**/.claude/**", "**/.mcp.json"];
+
 /** What isPrivateName leaves out, as globs: told to a reader beside a repository's own, or a file not found reads as one that never was. */
 export const PRIVATE_GLOBS: readonly string[] = [
   "**/.env",

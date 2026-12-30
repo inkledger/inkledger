@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { asc, eq, inArray } from "drizzle-orm";
 import { aiRepositories, codeRepositoryAccess, type AiRepository } from "@db/schema";
+import type { CopyErrorCode } from "@contracts/code";
 import { env } from "../lib/env";
 import { inMaintenance, whenMaintenanceEnds } from "../lib/maintenance";
 import { listen, notify, onReconnect } from "../lib/pgListen";
@@ -17,10 +18,7 @@ import { lockedRepo, RepoGone } from "./repos/row";
 import { assertSafeSshHost, SshAddressError } from "./repos/sshAddress";
 import { openAccess } from "./repos/store";
 import { currentRunner } from "./runner/client";
-import type { CopyState, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./runner/protocol";
-
-/** Why a repository can't be handed to the runner at all: said beside the runner's own reasons. */
-export type CopyError = SyncError | "hostKeyMissing" | "keyUnreadable" | "secretMoved" | "host" | "unresolved";
+import type { CopyState, SyncAnswer, SyncRepo, SyncRequest } from "./runner/protocol";
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 /** While the runner is at work, how often it is asked how it goes. */
@@ -43,7 +41,7 @@ export async function openRepos(): Promise<AiRepository[]> {
 }
 
 /** A repository as the runner needs it for a look, or why it can't be reached now. */
-async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo: SyncRepo } | { ok: false; error: CopyError }> {
+async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo: SyncRepo } | { ok: false; error: CopyErrorCode }> {
   // Of the row this address was read from: a secret changed meanwhile is another look's.
   const opened = openAccess(r);
   if (!opened.ok) return opened;
@@ -59,7 +57,7 @@ async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo
 }
 
 /** Why some repositories couldn't be handed over in the last round, by id. */
-type Blocked = ReadonlyMap<number, CopyError>;
+type Blocked = ReadonlyMap<number, CopyErrorCode>;
 
 /** What the runner says of a repository, kept: only while its settings are still the ones it was looked at with. Why it couldn't be handed over since is the newer reason. */
 async function note(s: CopyState, blocked: Blocked): Promise<void> {
@@ -70,15 +68,18 @@ async function note(s: CopyState, blocked: Blocked): Promise<void> {
       const row = await lockedRepo(tx, s.id);
       const deny = rulesOf(row);
       if (deny === null || printOf(row, deny) !== s.print) return;
-      const readyAt = s.ready ? new Date(s.ready.committedAt) : null;
+      const at = s.ready ? new Date(s.ready.committedAt) : null;
+      const readyAt = at && !Number.isNaN(at.getTime()) ? at : null;
+      const said = { readyCommit: s.ready?.commit ?? null, readyBranch: s.ready?.branch ?? null, copyError: blocked.get(s.id) ?? s.error };
+      // While one is being copied the others are heard of every few seconds, with nothing new.
+      const same = row.readyCommit === said.readyCommit && row.readyBranch === said.readyBranch && row.copyError === said.copyError && row.readyAt?.getTime() === readyAt?.getTime() && row.checkedAt?.getTime() === checkedAt;
+      if (same && s.error !== "hostKey") return;
       await tx
         .update(aiRepositories)
         .set({
-          readyCommit: s.ready?.commit ?? null,
-          readyBranch: s.ready?.branch ?? null,
-          readyAt: readyAt && !Number.isNaN(readyAt.getTime()) ? readyAt : null,
+          ...said,
+          readyAt,
           checkedAt: new Date(checkedAt),
-          copyError: blocked.get(s.id) ?? s.error,
           // Another host key than the pinned one: no connection until an administrator confirms it again.
           ...(s.error === "hostKey" ? { status: "hostKeyChanged", errorCode: "hostKey" } : {}),
         })
@@ -105,17 +106,19 @@ export async function syncRound(now: readonly number[] = []): Promise<Round> {
   const rows = (await openRepos()).filter((r) => r.readersUrl === r.url);
   const repos: SyncRepo[] = [];
   const keep: SyncRequest["keep"] = [];
-  const blocked = new Map<number, CopyError>();
-  for (const r of rows) {
-    const deny = rulesOf(r);
+  const blocked = new Map<number, CopyErrorCode>();
+  const denied = rows.map((r) => ({ r, deny: rulesOf(r) }));
+  // Together: a name server that doesn't answer is waited for once, not once for each repository.
+  const ready = await Promise.all(denied.map(async ({ r, deny }) => (deny === null ? null : handed(r, deny))));
+  for (const [i, { r, deny }] of denied.entries()) {
     keep.push({ id: r.id, url: r.url, sourceVersion: r.sourceVersion, ...(deny === null ? {} : { deny }) });
     // What is left out can't be told: nobody reads it, and no copy is made without knowing. The one there stays.
-    if (deny === null) continue;
-    const h = await handed(r, deny);
+    const h = ready[i];
+    if (h === null) continue;
     if (h.ok) repos.push(h.repo);
     else blocked.set(r.id, h.error);
   }
-  const writeDown = async (id: number, error: CopyError) => {
+  const writeDown = async (id: number, error: CopyErrorCode) => {
     if (rows.find((r) => r.id === id)?.copyError !== error) await getDb().update(aiRepositories).set({ copyError: error }).where(eq(aiRepositories.id, id));
   };
   for (const [id, error] of blocked) await writeDown(id, error);

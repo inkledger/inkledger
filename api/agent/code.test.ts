@@ -1,7 +1,6 @@
 // The code an agent reads, end to end: its key's request, the server, a real runner's app on a real
 // port, real git over file://. On PGlite.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,6 +9,7 @@ import { serve } from "@hono/node-server";
 import { fetch as realFetch } from "undici";
 import type { CodeReply, CodeSources } from "@contracts/code";
 import type { CodeTools } from "../code/runner/app";
+import { gitIn, HOST_KEY } from "../code/runner/gitSim";
 
 process.env.DATABASE_URL = ":memory:";
 const base = mkdtempSync(join(tmpdir(), "ikl-agent-code-"));
@@ -50,7 +50,7 @@ const listening = (fetch: (r: Request) => Response | Promise<Response>): Promise
 function host(name: string, files: Record<string, string | Buffer>, submodule?: string): string {
   const dir = join(base, name);
   mkdirSync(dir);
-  const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@example.com", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.com" } }).trim();
+  const sh = (...args: string[]) => gitIn(dir, args);
   sh("init", "-q", "-b", "main");
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -104,7 +104,7 @@ beforeAll(async () => {
   // The host is a folder here; to the server it is the address it has.
   const at = (url: string) => "file://" + (repos.find((r) => r.url === url)?.dir ?? "");
   const library = createLibrary({ root, git: { ...git, tip: (r, ...rest) => git.tip({ ...r, url: at(r.url) }, ...rest), fetchHistory: (r, ...rest) => git.fetchHistory({ ...r, url: at(r.url) }, ...rest) }, maxBytes: 20 * GB, freeBytes: async () => 100 * GB });
-  const sync = repos.map((r) => ({ id: r.id, url: r.url, sourceVersion: r.sourceVersion, host: "10.0.0.7", ip: "10.0.0.7", port: 22, hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL", privateKey: "unused over file://", branch: "main", deny: r.deny, print: "p" }));
+  const sync = repos.map((r) => ({ id: r.id, url: r.url, sourceVersion: r.sourceVersion, host: "10.0.0.7", ip: "10.0.0.7", port: 22, hostKey: HOST_KEY, privateKey: "unused over file://", branch: "main", deny: r.deny, print: "p" }));
   await library.sync({ keep: sync.map((r) => ({ id: r.id, url: r.url, sourceVersion: r.sourceVersion })), repos: sync, now: sync.map((r) => r.id) });
   await library.settled();
   const tools = createCodeTools();

@@ -1,5 +1,4 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -13,6 +12,7 @@ import { createGit } from "./git";
 import { createLibrary, type Place } from "./library";
 import type { MoreRequest, ReadRequest, SyncRepo } from "./protocol";
 import type { UnitResult } from "./readings";
+import { gitIn, HOST_KEY } from "./gitSim";
 
 // Reading over the wire: the server's client, a real port, the runner's app, real git over file://. The
 // tool is the smallest there can be: the real ones come in through the same door (app.ts CodeTools).
@@ -32,7 +32,7 @@ let made = 0;
 function host(files: Record<string, string>) {
   const dir = join(base, `host-${++made}`);
   mkdirSync(dir);
-  const sh = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@example.com", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.com" } }).trim();
+  const sh = (...args: string[]) => gitIn(dir, args);
   sh("init", "-q", "-b", "main");
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(dir, path, ".."), { recursive: true });
@@ -62,7 +62,7 @@ async function runner(h: ReturnType<typeof host>, o: { run?: CodeTools["run"]; h
   });
   const client = runnerClientFor({ url: `http://127.0.0.1:${port}`, token: TOKEN });
   const url = "file://" + h.dir;
-  const repo: SyncRepo = { id: 1, url, host: "git.example.it", ip: "10.0.0.7", port: 22, hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL", privateKey: "unused", branch: null, deny: [], print: "settings" };
+  const repo: SyncRepo = { id: 1, url, host: "git.example.it", ip: "10.0.0.7", port: 22, hostKey: HOST_KEY, privateKey: "unused", branch: null, deny: [], print: "settings" };
   const key = sourceKeyOf({ id: 1, url, sourceVersion: 1 });
   const ask = (over: Partial<ReadRequest> = {}): ReadRequest => ({ reader: "ada_____________", sources: [{ key, folder: "shop", aliases: [], pinnedCommit: null, deny: [], rulesId: rulesIdOf([]) }], every: false, tool: "glob", args: { pattern: "*" }, ...over });
   const more = (ticket: string, part = 1): MoreRequest => ({ reader: "ada_____________", ticket, part, open: [{ key, rulesId: rulesIdOf([]) }] });

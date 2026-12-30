@@ -10,7 +10,7 @@ import type { CodeReply } from "@contracts/code";
 import { DESK_CODE_PATHS, DESK_CODE_TOOLS, type DeskCodeAnswer, type DeskCodeTool, type DeskReadMark, type DeskRepo } from "@contracts/deskChat";
 import { t } from "@contracts/i18n";
 import { aiFor } from "../ai/registry";
-import { currentRunner, leaveCodeAs, moreCodeAs, readCodeAs, readingFor, sourcesOf, type CodeCallName, type OpenSource, type ReadingDeps } from "../code";
+import { currentRunner, leaveCodeAs, moreCodeAs, readCodeAs, readingFor, sourcesOf, ticketSchema, type CodeCallName, type OpenSource, type ReadingDeps } from "../code";
 import { restUser } from "../context";
 import { createRateLimiter } from "../lib/security";
 
@@ -33,9 +33,8 @@ const readSchema = z.strictObject({
   pins: z.record(sourceKey, z.string().regex(/^[0-9a-f]{40,64}$/)).refine(atMost(REPOS_MAX)),
   seen: z.record(z.string().min(1).max(200), sourceKey).refine(atMost(REPOS_MAX)),
 });
-const ticket = z.string().regex(/^[\w-]{32}$/);
-const moreSchema = z.strictObject({ ticket, part: z.number().int().min(1).max(1_000_000) });
-const leaveSchema = z.strictObject({ ticket });
+const moreSchema = z.strictObject({ ticket: ticketSchema, part: z.number().int().min(1).max(1_000_000) });
+const leaveSchema = z.strictObject({ ticket: ticketSchema });
 
 /** Reading as this person, and what each answer was read from, by the very rules it was let out with. */
 function readerFor(user: Pick<User, "id">, signal: AbortSignal): { deps: ReadingDeps; told: (reply: CodeReply) => DeskCodeAnswer } {

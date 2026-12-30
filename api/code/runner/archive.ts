@@ -34,8 +34,12 @@ const REPLACE = "refs/replace/";
 /** The file that says up to which commit the contents may come from: written before any of them is, so an update cut off is known too. */
 const REACH = "inkledger-reach";
 
+/** As much of a hash as git shows, everywhere. */
+export const ABBREV = 12;
+/** How what stands for a content begins. */
+export const PLACEHOLDER = "[ikl-excluded:";
 /** What stands for a content that can't be read: by chance, one for each, so that two are still told apart. The refs remember which is whose. */
-const placeholder = (): string => `[ikl-excluded:${randomBytes(6).toString("hex")}]\n`;
+const placeholder = (): string => `${PLACEHOLDER}${randomBytes(6).toString("hex")}]\n`;
 /** Contents left out, each with the hash of what stands for it. */
 type Excluded = ReadonlyMap<string, string>;
 
@@ -250,7 +254,7 @@ export async function buildArchive(git: ArchiveGit, archive: string, tip: string
   await writeReach(archive, tip);
   const config = await readFile(join(archive, "config"), "utf8");
   // As many characters of a hash everywhere: git's own count depends on how many objects there are.
-  await writeFile(join(archive, "config"), `${config.trimEnd()}\n[core]\n\tabbrev = 12\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`);
+  await writeFile(join(archive, "config"), `${config.trimEnd()}\n[core]\n\tabbrev = ${ABBREV}\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`);
   const contents = await contentsOf(git.full, [tip], denied);
   const kept = [...contents].flatMap(([h, may]) => (may ? [h] : []));
   await pack(git.full, archive, [tip], kept);

@@ -4,8 +4,6 @@ import { asc, eq } from "drizzle-orm";
 import { aiDataSources } from "@db/schema";
 import { getDb } from "../../queries/connection";
 
-export const dataScope = (id: number) => `ai:db:${id}`;
-
 /** What is left of one, by name: never its address beyond that, never its password. */
 export type StoredDataSource = { id: number; name: string };
 

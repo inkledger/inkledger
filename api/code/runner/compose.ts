@@ -3,7 +3,8 @@
 // is one and how to go on; an answer with nothing in it says where it looked.
 import { CODE_ROOT } from "@contracts/code";
 import { folderOf, type CodeCall } from "../tools";
-import type { Author, Commit, Found, FoundFile, FoundLine, Missing, Submodule } from "./found";
+import type { Author, Commit, Found, FoundLine, Missing, Submodule } from "./found";
+import { PLACEHOLDER } from "./archive";
 import { joined } from "./budget";
 import type { About, Unit, UnitResult } from "./readings";
 import { MB } from "./machine";
@@ -93,10 +94,10 @@ function files(call: CodeCall, parts: readonly Of<"files">[]): Answer {
   if (call.tool === "grep" && call.args.output_mode === "content") return contents(call, parts);
   const counted = call.tool === "grep" && call.args.output_mode === "count";
   const [offset, limit] = call.tool === "glob" ? [call.args.offset, call.args.limit] : call.tool === "grep" ? [call.args.offset, call.args.head_limit] : [0, 0];
-  const all = parts.flatMap(({ unit, found }) => found.files.map((f: FoundFile) => `${at(unit)(f.path)}${counted ? `:${f.matches}` : ""}`));
-  const page = all.slice(offset, limit ? offset + limit : undefined);
+  const all = parts.flatMap(({ unit, found }) => found.files.map((f) => ({ path: at(unit)(f.path), matches: f.matches })));
+  const page = all.slice(offset, limit ? offset + limit : undefined).map((f) => `${f.path}${counted ? `:${f.matches}` : ""}`);
   const lines = parts.reduce((n, p) => n + p.found.total.lines, 0);
-  const total = byFolder(parts.flatMap(({ unit, found }) => found.files.map((f) => at(unit)(f.path))));
+  const total = byFolder(all.map((f) => f.path));
   return { body: joined(page, "\n"), empty: all.length === 0, page: [...pageNote("files", offset, page.length, all.length), ...(counted && all.length ? [`${many(lines, "matching line")} in ${many(all.length, "file")}`] : []), ...(total ? [total] : [])] };
 }
 
@@ -211,7 +212,7 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const notes = [
     ...top,
     ...right.flatMap(({ unit, result }) => (result.found?.notes ?? []).map((n) => `${right.length > 1 ? `${at(unit)("")}: ` : ""}${n(at(unit))}`)),
-    ...(answer.body.includes("[ikl-excluded:") ? ["[ikl-excluded:…] stands for a content never read here"] : []),
+    ...(answer.body.includes(PLACEHOLDER) ? [`${PLACEHOLDER}…] stands for a content never read here`] : []),
     ...(wrong.length ? [`not in this answer: ${failures(wrong, true).join("; ")}`] : []),
   ];
   const missing = right.flatMap(({ unit, result }) => (result.found ? leftOut(unit, result.found.missing, about) : []));

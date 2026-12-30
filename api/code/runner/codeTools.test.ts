@@ -17,13 +17,13 @@ import { CORES, searchCacheOn } from "./machine";
 import { modulesOf, submoduleRemote } from "./missing";
 import type { Linked, ReadSource, SyncRepo } from "./protocol";
 import { createReadings } from "./readings";
+import { gitIn, HOST_KEY } from "./gitSim";
 
 // The tools over real git and ripgrep, through the copies and the readings as the runner has them.
 const base = mkdtempSync(join(tmpdir(), "ikl-code-tools-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 vi.spyOn(console, "warn").mockImplementation(() => undefined);
 const GB = 1024 ** 3;
-const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL";
 
 /** A repository on its host, a minute between a commit and the next. */
 function host(name: string, startsAt: number) {
@@ -33,7 +33,7 @@ function host(name: string, startsAt: number) {
   let who = { name: "Ada Byron", email: "ada@example.com" };
   const sh = (...args: string[]) => {
     const date = `2026-03-0${1 + Math.floor(minute / 1440)}T${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`;
-    return execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim();
+    return gitIn(dir, args, { ...who, date });
   };
   const put = (path: string, text: string | Buffer) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });

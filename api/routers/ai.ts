@@ -147,6 +147,13 @@ const caInput = z.string().max(100_000).nullable();
 type RepoRefused = { ok: false; problem: AiRepoProblem; /** "linkBranch": the link read as an address, and the branches it can be */ link?: { url: string; branches: string[] }; /** "sharedKey": who else has the key */ sharedWith?: { id: number; name: string }[] };
 type RepoAnswer = { ok: true; id: number; publicKey: string } | RepoRefused;
 
+/** The repository a call is about. */
+async function theRepo(id: number): Promise<AiRepository> {
+  const row = await repoById(id);
+  if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+  return row;
+}
+
 /** A deploy key made here, the pasted one checked (OpenSSH, Ed25519, no passphrase), another repository's; or the token or password as given. */
 async function accessOf(input: KeyInput, name: string): Promise<{ ok: true; key: RepoAccessSecret } | RepoRefused> {
   const comment = `inkledger ${name}`;
@@ -438,8 +445,7 @@ export const aiRouter = createRouter({
     setAccess: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), roleIds: z.array(z.number().int().positive()).max(200), teamIds: z.array(z.number().int().positive()).max(500), seen: accessSeen.optional() }))
       .mutation(async ({ ctx, input }) => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         const { before, after, deny } = await setAccess(row.id, { wanted: { roleIds: input.roleIds, teamIds: input.teamIds }, seen: input.seen ?? null }).catch(repoRefusal);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...before }, after: { name: row.name, ...after, ...(deny === null ? {} : { denyGlobs: deny }) } });
         kickCodeSync();
@@ -454,8 +460,7 @@ export const aiRouter = createRouter({
     setDeny: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), seen: z.array(z.string()).max(2_000).nullable(), source: sourceSeen.optional(), deny: z.array(denyGlob).max(1_000), removing: z.array(z.string()).max(2_000).default([]) }))
       .mutation(async ({ ctx, input }): Promise<{ ok: true; denyGlobs: string[] } | { ok: false; removed: string[] }> => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name } });
         const done = await setDeny(row.id, { globs: input.deny, seen: input.seen, source: input.source ?? null, removing: input.removing }).catch(repoRefusal);
         if (!done.ok) {
@@ -475,8 +480,7 @@ export const aiRouter = createRouter({
     acceptHistory: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), same: z.boolean(), commit: z.string().regex(/^[0-9a-f]{40,64}$/), seen: sourceSeen }))
       .mutation(async ({ ctx, input }) => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         const readers = await accessByRepo();
         await acceptHistory(row.id, input).catch(repoRefusal);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...readers.get(row.id) }, after: { name: row.name, same: input.same, commit: input.commit } });
@@ -488,8 +492,7 @@ export const aiRouter = createRouter({
     refresh: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name } });
         kickCodeSync(row.id);
         return { asked: true };
@@ -526,8 +529,7 @@ export const aiRouter = createRouter({
     update: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName, key: keyInput.optional(), ca: caInput.optional(), seen: markSeen }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         const readers = await accessByRepo();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch, ...readers.get(row.id) } });
         // Before anything else is said of what was typed, and again once the row is held.
@@ -568,8 +570,7 @@ export const aiRouter = createRouter({
     rotateKey: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), key: keyInput, replaceIn: z.array(z.number().int().positive()).min(1).max(1_000).optional(), seen: markSeen }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, keyFingerprint: row.keyFingerprint }, after: { keySource: input.key.kind } });
         const refused = (r: RepoRefused) => {
           ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: r.problem } });
@@ -605,8 +606,7 @@ export const aiRouter = createRouter({
     hostKeys: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }): Promise<HostKeysAnswer> => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host, port: row.port } });
         if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
         const runner = runnerOrError();
@@ -625,8 +625,7 @@ export const aiRouter = createRouter({
     pinHostKey: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), key: hostKeyLine, seen: markSeen }))
       .mutation(async ({ ctx, input }) => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { hostKeyFingerprint: row.hostKeyFingerprint } });
         await assertSeen(row, input.seen).catch(repoRefusal);
         if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
@@ -646,8 +645,7 @@ export const aiRouter = createRouter({
     test: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }): Promise<RepoTestAnswer> => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host } });
         // Of the row this address was read from. A host that showed another key may be tried: it stays blocked all the same.
         const opened = openAccess({ ...row, status: "new" });
@@ -664,8 +662,7 @@ export const aiRouter = createRouter({
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), seen: markSeen }))
       .mutation(async ({ ctx, input }) => {
-        const row = await repoById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const row = await theRepo(input.id);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint } });
         await deleteRepo(row.id, input.seen).catch(repoRefusal);
         kickCodeSync();

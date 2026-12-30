@@ -88,7 +88,7 @@ async function prove(): Promise<void> {
     same("two names with one folder made", await wins(store.NameTaken, repo(`Same ${i}`), repo(`same-${i}`)), 1);
 
     // Two nodes answer the same person at once, over the same two repositories in another order.
-    const read = [r, moved].map((x) => ({ source: { id: x.id, key: sourceKeyOf(x), name: x.name, folder: "f", deny: [], rulesId: rulesIdOf([]) }, commit: "c".repeat(40) }));
+    const read = [r, moved].map((x) => ({ source: { id: x.id, key: sourceKeyOf(x), name: x.name, folder: "f", deny: [], rulesId: rulesIdOf([]), remote: null }, commit: "c".repeat(40) }));
     const d = readingFor({ id: person }, null);
     await Promise.all([d.note(read), d.note([...read].reverse()), d.note(read)]);
     const [n] = await q<{ rows: number; events: number }>("SELECT (SELECT count(*) FROM code_reads WHERE repository_id IN (?, ?))::int AS rows, (SELECT count(*) FROM audit_events WHERE action = 'code.read' AND target_id IN (?, ?))::int AS events", r.id, moved.id, String(r.id), String(moved.id));

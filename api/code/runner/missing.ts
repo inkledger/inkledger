@@ -3,6 +3,7 @@
 // Every answer says it, an empty one first of all: "nothing found" never passes for "there is nothing".
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { LruCache } from "../../lib/lruCache";
 import type { Remote } from "../tools";
 import { remoteOf } from "../tools";
 import { eachField } from "./archive";
@@ -11,8 +12,8 @@ import type { Missing, Submodule } from "./found";
 import type { Place } from "./library";
 import { rgLines } from "./ripgrep";
 
-/** Commits looked at lately. */
-const KEPT = 20;
+/** Copies looked at lately, as many as one search may go through, and the paths kept of them all. */
+const KEPT = { maxEntries: 500, maxSize: 200_000 };
 const LFS = "^version https://git-lfs\\.github\\.com/spec/v1";
 
 const clean = (path: string): string => path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
@@ -88,19 +89,8 @@ async function targets(place: Place, links: readonly { path: string; hash: strin
 
 /** Looked for once for each commit and rules: neither changes. */
 export function createMissing(): (place: Place) => Promise<Missing> {
-  const known = new Map<string, Promise<Missing>>();
-  return (place) => {
-    const there = known.get(place.files);
-    if (there) return there;
-    const found = look(place);
-    known.set(place.files, found);
-    found.catch(() => known.delete(place.files));
-    for (const key of known.keys()) {
-      if (known.size <= KEPT) break;
-      known.delete(key);
-    }
-    return found;
-  };
+  const known = new LruCache<string, Missing>({ ...KEPT, sizeOf: (m) => 1 + m.submodules.length + m.links.length + m.pointers.length });
+  return async (place) => (await known.load(place.files, () => look(place))) ?? look(place);
 }
 
 const under = (folder: string) => (path: string) => folder === "" || path === folder || path.startsWith(`${folder}/`);

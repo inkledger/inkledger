@@ -18,7 +18,8 @@ export function budget(max = ANSWER_MAX): Spend {
 }
 
 /** Texts in one, counted before they are put together. */
-export function joined(texts: readonly string[], separator: string, spend: Spend = budget()): string {
+export function joined(texts: readonly string[], separator: string): string {
+  const spend = budget();
   for (const t of texts) spend(t.length + separator.length);
   return texts.join(separator);
 }

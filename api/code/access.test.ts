@@ -101,7 +101,7 @@ describe("what is open to a person", () => {
     expect(await openFor(reader)).toEqual({ ok: false, code: "none" });
     await opened(r);
     const deny = [...DENY_DEFAULTS].sort();
-    expect(await openFor(reader)).toEqual({ ok: true, sources: [{ id: r.id, key: sourceKeyOf(r), name: "Shop Web", folder: "shop-web", deny, rulesId: rulesIdOf(deny) }] });
+    expect(await openFor(reader)).toEqual({ ok: true, sources: [{ id: r.id, key: sourceKeyOf(r), name: "Shop Web", folder: "shop-web", deny, rulesId: rulesIdOf(deny), remote: { host: "10.0.0.7", path: "acme/shop" } }] });
     expect(await openFor(admin)).toEqual({ ok: false, code: "none" });
     await as(reader).code.setMine({ on: false });
     expect(await openFor(reader)).toEqual({ ok: false, code: "off" });
@@ -151,7 +151,7 @@ describe("what is open to a person", () => {
     expect((await sourcesOf(reader)).repositories[0]).toMatchObject({ key: sourceKeyOf(r), remotes: [{ host: "10.0.0.7", path: "acme/shop" }], excludes: expect.arrayContaining([...DENY_DEFAULTS]) });
     const { excludes } = (await sourcesOf(reader)).repositories[0];
     // Left out by its name in every repository: said too, or "not found" reads as "never was there".
-    expect(excludes).toEqual(expect.arrayContaining(["**/*.p12", "**/.npmrc", "**/.aws/**"]));
+    expect(excludes).toEqual(expect.arrayContaining(["**/*.p12", "**/.npmrc", "**/.aws/**", "**/.claude/**"]));
     expect(excludes).toHaveLength(new Set(excludes).size);
   });
 });

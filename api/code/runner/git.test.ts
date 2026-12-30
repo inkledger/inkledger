@@ -1,17 +1,17 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGit, deniedPath, failureOf, sparsePatterns, type Git } from "./git";
 import { givesWay } from "./machine";
 import type { Remote } from "./protocol";
+import { gitIn, HOST_KEY } from "./gitSim";
 
 // The runner's git against a real repository over file:// (a runner built for tests): denied paths
 // never checked out, the checkout cut loose from the history, and ssh never offered another protocol.
 const base = mkdtempSync(join(tmpdir(), "ikl-git-"));
 const src = join(base, "src");
-const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+const sh = (cwd: string, ...args: string[]) => gitIn(cwd, args);
 const put = (rel: string, text: string) => {
   mkdirSync(join(src, rel, ".."), { recursive: true });
   writeFileSync(join(src, rel), text);
@@ -41,7 +41,7 @@ const repo = (over: Partial<Remote> = {}): Remote => ({
   host: "git.example.it",
   ip: "10.0.0.7",
   port: 22,
-  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL",
+  hostKey: HOST_KEY,
   privateKey: "unused over file://",
   branch: null,
   ...over,

@@ -13,6 +13,7 @@ import { isCopyError, type AccessKind, type CopiesRunner, type RepositoryView, t
 import { accessByRepo, type RepoAccess } from "../access";
 import { DENY_DEFAULTS, ownDenyOf, rulesOf } from "../deny";
 import { folderNameOf, foldersFor } from "../tools";
+import type { RepoTestAnswer } from "../runner/protocol";
 import { ChangedMeanwhile, inOrder, lockedRepo, NO_COPY, RepoGone, sameIds, sameSource } from "./row";
 import { certificatesOf } from "./caCertificate";
 import type { DeployKey } from "./sshKey";
@@ -335,11 +336,7 @@ export async function deleteRepo(id: number, seen: string | undefined): Promise<
   });
 }
 
-/** A scope's repositories, set whole (only ones that exist). `seen`: the ones the window showed; others now, and nothing is written. */
-export async function setScopeRepos(scopeId: number, repoIds: readonly number[], seen?: readonly number[]): Promise<number[]> {
-  return getDb().transaction((tx) => setScopeReposIn(tx, scopeId, repoIds, seen));
-}
-/** The same, with what else is written of the scope. */
+/** A scope's repositories, set whole (only ones that exist), with what else is written of it. `seen`: the ones the window showed; others now, and nothing is written. */
 export async function setScopeReposIn(tx: Tx, scopeId: number, repoIds: readonly number[], seen?: readonly number[]): Promise<number[]> {
   await tx.select({ id: aiProjectScopes.id }).from(aiProjectScopes).where(eq(aiProjectScopes.id, scopeId)).for("update");
   const linked = (await tx.select({ id: aiScopeRepositories.repositoryId }).from(aiScopeRepositories).where(eq(aiScopeRepositories.scopeId, scopeId))).map((l) => l.id);
@@ -378,7 +375,7 @@ export async function pinHostKey(read: AiRepository | number, key: string, finge
  * What Try access found: the tip it read, or why not. A host that showed another key stays blocked until
  * an administrator confirms one: a try that went well since doesn't say which of the two is right.
  */
-export async function noteRepoTest(read: AiRepository, answer: { ok: true; commit: string } | { ok: false; code: "hostKey" | "repoAuth" | "repoUnreachable" | "certificate" | "redirect" | "repoRef" }, now = new Date()): Promise<AiRepository> {
+export async function noteRepoTest(read: AiRepository, answer: RepoTestAnswer, now = new Date()): Promise<AiRepository> {
   return getDb().transaction(async (tx) => {
     const was = await lockedAsRead(tx, read);
     const blocked = was.status === "hostKeyChanged";

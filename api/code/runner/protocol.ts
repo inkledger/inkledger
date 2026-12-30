@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CODE_CALLS, ticketSchema, type ReadVersion } from "../tools";
-import { CODE_SKIPS } from "@contracts/code";
+import { CODE_SKIPS, type CopyErrorCode } from "@contracts/code";
 
 /** A host name or an IP address (an IPv6 one without brackets): what ssh is told, never an option. */
 const hostName = z
@@ -166,7 +166,7 @@ export function parseSync(body: unknown): { req: SyncRequest; refused: { id: num
  * isn't there yet; "lowDisk": the disk itself is nearly full; "tooBig": past what one repository may take;
  * "otherHistory": the branch has nothing in common with the copy ready (another project at that address?).
  */
-export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "certificate", "redirect", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed"] as const;
+export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "certificate", "redirect", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed"] as const satisfies readonly CopyErrorCode[];
 export type SyncError = (typeof SYNC_ERRORS)[number];
 /** How a repository's copy stands. */
 export type CopyState = {
@@ -238,10 +238,8 @@ export const readAnswerSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("refused"), code: z.enum(RUNNER_READ_REFUSALS), key: sourceKey.nullable(), /** Said to the model (badCall), or how big it was (tooBig) */ detail: z.string().max(4_000).nullable() }),
 ]);
 export type ReadAnswer = z.infer<typeof readAnswerSchema>;
-/** The first protocol with these: the server sends them only to a runner that says it. */
+/** The first protocol with these, and with copies by identity (sourceVersion): the server asks nothing of an older runner. */
 export const RUNNER_PROTOCOL_READING = 4;
 
 /** 3: the copies people read. 4: read by identity and in parts. A server sends each only to a runner that says it (1 and 2 ran analyses). */
 export const RUNNER_PROTOCOL = 4;
-/** By identity (sourceVersion) since 4: an older runner refuses what it doesn't know. */
-export const RUNNER_PROTOCOL_COPIES = 4;

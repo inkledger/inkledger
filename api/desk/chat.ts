@@ -364,7 +364,8 @@ async function deskChatReach(user: User, ai: AiChoice, panes: readonly ReadableS
  */
 async function codeNow(user: User, body: { panes: readonly ReadableSlot[]; code?: NonNullable<z.output<typeof requestSchema>["code"]> }, messages: readonly DeskChatWire[], stepsLeft: boolean) {
   const { projects } = body.code ? await shownIssues(user, body.panes) : { projects: [] };
-  const [reach, open] = await Promise.all([body.code ? deskRepos(user, projects.map(p => p.key)) : null, openNow(user)]);
+  const marked = messages.some(m => m.role === "tool" && m.marks.length > 0) || (body.code?.found ?? []).some(f => f.marks.length > 0);
+  const [reach, open] = await Promise.all([body.code ? deskRepos(user, projects.map(p => p.key)) : null, marked ? openNow(user) : () => true]);
   const shown = messages.map(m => (m.role === "tool" && !open(m.marks) ? { ...m, content: WITHHELD } : m));
   const readable = reach?.reason === null;
   const offered: DeskCodeTool[] = stepsLeft && readable ? [...new Set(body.code?.tools ?? [])] : [];

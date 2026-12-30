@@ -9,7 +9,6 @@ import { getDb } from "../queries/connection";
 import { openFor, sealFor } from "../lib/crypto";
 
 export const personalScope = (userId: number) => `ai:user:${userId}`;
-export const orgScope = (keyId: number) => `ai:org:${keyId}`;
 
 /** An API key as pasted: printable, no spaces, of a plausible length. Never echoed back. */
 export const apiKeySchema = z
@@ -36,12 +35,6 @@ function opened(sealed: string | null | undefined, scope: string): string | null
 export async function personalKeyOf(userId: number): Promise<string | null> {
   const [s] = await getDb().select({ sealed: aiUserSettings.sealedKey }).from(aiUserSettings).where(eq(aiUserSettings.userId, userId)).limit(1);
   return opened(s?.sealed, personalScope(userId));
-}
-
-/** Whether the person has a key of their own (nothing opened). */
-export async function hasPersonalKey(userId: number): Promise<boolean> {
-  const [s] = await getDb().select({ sealed: aiUserSettings.sealedKey }).from(aiUserSettings).where(eq(aiUserSettings.userId, userId)).limit(1);
-  return Boolean(s?.sealed);
 }
 
 /** The person's own key kept (sealed), with when it last answered a test. */

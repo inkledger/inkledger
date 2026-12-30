@@ -17,6 +17,8 @@ export type OpenSource = {
   folder: string;
   deny: string[];
   rulesId: string;
+  /** Where it comes from (null: not told by its address): what tells a submodule */
+  remote: Remote | null;
 };
 export type Opened = { ok: true; sources: OpenSource[] } | { ok: false; code: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "provisioningOff" | "runnerOff" | "runnerDown" | "runnerOutdated"> };
 
@@ -42,8 +44,6 @@ export type ReadingDeps = {
   runnerRefusal(e: unknown): Extract<CodeRefusal, "runnerDown" | "busy"> | null;
   /** The reading written down (audit); throws when it can't be */
   note(read: readonly { source: OpenSource; commit: string }[]): Promise<void>;
-  /** Where each comes from, by id: what tells a submodule. Without, none is told */
-  remotes?(sources: readonly OpenSource[]): Promise<ReadonlyMap<number, Remote>>;
   say: (key: MessageKey, params?: Record<string, string | number>) => string;
 };
 
@@ -170,18 +170,14 @@ export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeRepl
     if (sources.length === 0) return refused("badCall", d.say("server.code.allLocal", { folders: local.map((s) => s.folder).join(", ") }));
   }
   if (folders === null && sources.length > 1 && parsed.call.tool === "git" && ONE_ONLY.test(parsed.call.args.command)) return refused("badCall", d.say("server.code.whichRepo", { names: sources.map((s) => s.folder).join(", ") }));
-  const remotes = await d.remotes?.(open.sources);
   const request: ReadRequest = {
     reader: d.reader,
     every: folders === null,
     ...(local.length ? { local: local.map((s) => s.key) } : {}),
     tool: parsed.call.tool,
     args: parsed.call.args,
-    sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId, ...(remotes ? { remote: remotes.get(s.id) ?? null } : {}) })),
-    ...(remotes ? { linked: open.sources.flatMap((s) => {
-            const remote = remotes.get(s.id);
-            return remote ? [{ folder: s.folder, ...remote }] : [];
-          }) } : {}),
+    sources: sources.map((s) => ({ key: s.key, folder: s.folder, aliases: [...aliases].flatMap(([from, to]) => (to === s.folder ? [from] : [])), pinnedCommit: Object.hasOwn(ask.pins, s.key) ? ask.pins[s.key] : null, deny: s.deny, rulesId: s.rulesId, remote: s.remote })),
+    linked: open.sources.flatMap((s) => (s.remote ? [{ folder: s.folder, ...s.remote }] : [])),
   };
   return answered(d, () => d.runner.read(request), folders?.join(", ") ?? "");
 }

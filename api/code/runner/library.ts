@@ -78,8 +78,6 @@ export type LibraryOptions = {
   /** Always left free on the disk */
   reserveBytes?: number;
   now?: () => number;
-  /** Repositories fetched at once */
-  parallel?: number;
   /** The space some folders take (tests: their own); else `du` */
   sizeOf?: (dir: string) => Promise<number>;
   /** What is free on the disk (tests: their own) */
@@ -143,7 +141,7 @@ export function createLibrary(o: LibraryOptions) {
   const promised = new Map<string, number>();
   const work = new Set<Promise<void>>();
   const underway = new Set<string>();
-  const inTurn = createSlots(o.parallel ?? placesOn(CORES).fetches);
+  const inTurn = createSlots(placesOn(CORES).fetches);
   /** Archives are made one at a time: each reads a whole history. */
   const building = createSlots(1);
   let used = 0;

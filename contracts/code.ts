@@ -168,12 +168,6 @@ export function readRepoLink(raw: string, kind: AccessKind): RepoLink | null {
   return { ok: true, url: kind === "ssh" ? `git@${link.hostname}:${path}` : `https://${link.host}/${path}`, branch: branches.length === 1 ? branches[0] : null, branches: branches.length > 1 ? branches : [] };
 }
 
-/** The same for the form there is until it asks (null: not a link, or one not to be taken): the shortest branch it can be. */
-export function repoFromLink(raw: string): { url: string; branch: string | null } | null {
-  const link = readRepoLink(raw, "ssh");
-  return link?.ok ? { url: link.url, branch: link.branch ?? link.branches[0] ?? null } : null;
-}
-
 // --- reading, as the desktop app, the server and the runner say it (docs/work/reference-code.md)
 // One invariant: no answer holds a content all of whose paths are left out by the rules in force when it
 // leaves, whatever revision, ticket or copy it comes from. So who may read and by which rules is asked

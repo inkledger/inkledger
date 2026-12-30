@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { refsOf } from "./archive";
+import { ABBREV, refsOf } from "./archive";
 import { budget, EACH, LINE_COST, type Spend } from "./budget";
 import { ANSWER_MAX, decode, decodeLines, follow, tooBig, whole } from "./child";
 import { PAGE, PAGE_CHARS } from "./compose";
@@ -30,22 +30,20 @@ export const nameOf = (name: string): string => withoutEmails(name) === name ? n
 
 type Run = { place: Place; signal: AbortSignal; missing: Missing; /** The hashes of the contents left out, as far as they are shown: never said, a short secret could be guessed from its own */ hidden: () => Promise<ReadonlySet<string>> };
 
-/** As much of a hash as git shows (archive.ts core.abbrev). */
-const SHOWN = 12;
 function hiddenIn(archive: string): Run["hidden"] {
   let known: Promise<ReadonlySet<string>> | undefined;
-  return () => (known ??= refsOf(archive).then((refs) => new Set([...(refs?.excluded.keys() ?? [])].map((h) => h.slice(0, SHOWN)))));
+  return () => (known ??= refsOf(archive).then((refs) => new Set([...(refs?.excluded.keys() ?? [])].map((h) => h.slice(0, ABBREV)))));
 }
 /** Changes without the line that gives the hashes of a file before and after, where one is of a content left out. */
 const withoutHashes = (changes: string, hidden: ReadonlySet<string>): string =>
-  hidden.size === 0 ? changes : changes.replace(/^index ([0-9a-f,]+)\.\.([0-9a-f]+)(?: \d{6})?\n?/gm, (line, from: string, to: string) => ([...from.split(","), to].some((h) => hidden.has(h.slice(0, SHOWN))) ? "" : line));
+  hidden.size === 0 ? changes : changes.replace(/^index ([0-9a-f,]+)\.\.([0-9a-f]+)(?: \d{6})?\n?/gm, (line, from: string, to: string) => ([...from.split(","), to].some((h) => hidden.has(h.slice(0, ABBREV))) ? "" : line));
 
 const start = (r: Run, args: readonly string[]) => r.place.git.started(r.place.archive, ["-c", "core.quotePath=false", "-c", "diff.renames=true", ...args]);
 
 /** git's own words about a command it could not carry out, without where the archive is. */
 const failed = async (r: Run, said: string): Promise<ToolError> => {
   const hidden = await r.hidden();
-  const words = said.split("\n").filter((l) => /^(fatal|error):/.test(l)).map((l) => l.replace(/^(fatal|error): */, "").replace(/[0-9a-f]{12,64}/g, (h) => (hidden.has(h.slice(0, SHOWN)) ? "a content never read here" : h)));
+  const words = said.split("\n").filter((l) => /^(fatal|error):/.test(l)).map((l) => l.replace(/^(fatal|error): */, "").replace(/[0-9a-f]{12,64}/g, (h) => (hidden.has(h.slice(0, ABBREV)) ? "a content never read here" : h)));
   return new ToolError(`git could not answer that: ${withoutEmails(words.join("; ").split(r.place.archive).join("")).slice(0, 500) || "it gave no reason"}`);
 };
 
@@ -405,7 +403,7 @@ const walked = (r: Run, a: GitAsk, revs: readonly string[]): readonly string[] =
 
 /** Whether lines are counted, one of the contents left out among them: its placeholder is a line. */
 async function countsLeftOut(r: Run, a: GitAsk, changes: readonly string[]): Promise<boolean> {
-  if (!a.options.some((o) => /^--(?:stat|numstat|shortstat|dirstat)/.test(o)) || ((await refsOf(r.place.archive))?.excluded.size ?? 0) === 0) return false;
+  if (!a.options.some((o) => /^--(?:stat|numstat|shortstat|dirstat)/.test(o)) || (await r.hidden()).size === 0) return false;
   return changes.some((c) => c !== "" && (filesIn(c, a.options)?.some((p) => r.place.denied(p.split("/"))) ?? true));
 }
 
@@ -414,7 +412,7 @@ async function about(r: Run, a: GitAsk, { revs, paths }: Pick<Asked, "revs" | "p
   const notes: Said[] = [...a.notes].map((n) => () => n);
   if (await countsLeftOut(r, a, changes)) notes.push(() => "a content never read here counts as one line in these numbers, whatever its length");
   if (a.search) {
-    const kept = (await refsOf(r.place.archive))?.excluded.size ?? 0;
+    const kept = (await r.hidden()).size;
     if (kept > 0) notes.push(() => `${kept} content${kept === 1 ? "" : "s"} of this history ${kept === 1 ? "is" : "are"} never read here (code_sources says by which rules), so not searched either`);
   }
   // Said every time, never only when one was left out: that would tell which addresses there are.
@@ -584,7 +582,8 @@ async function blame(r: Run, a: GitAsk): Promise<Found> {
     else if (text.startsWith("filename ")) from = text.slice(9);
   }
   const extra = await about(r, a, { revs, paths }, false);
-  return { kind: "text", text: (name) => `${name(path)} at ${tip.slice(0, 12)} (lines ${first}-${now.line}, each group under the commit that last changed it)\n${lines.join("\n")}`, missing: extra.missing, notes: extra.notes };
+  const body = lines.join("\n");
+  return { kind: "text", text: (name) => `${name(path)} at ${tip.slice(0, 12)} (lines ${first}-${now.line}, each group under the commit that last changed it)\n${body}`, missing: extra.missing, notes: extra.notes };
 }
 
 export const git = (place: Place, a: GitAsk, missing: Missing, signal: AbortSignal): Promise<Found> => ({ log, show, diff, blame, shortlog, "rev-list": revList })[a.command]({ place, missing, signal, hidden: hiddenIn(place.archive) }, a);

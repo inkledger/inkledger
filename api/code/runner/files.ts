@@ -5,6 +5,7 @@
 import { createReadStream } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
+import { CODE_ROOT } from "@contracts/code";
 import { globMatch, repoPathParts } from "@contracts/codeTools";
 import type { CodeCallArgs } from "../tools";
 import { budget, EACH, LINE_COST, type Spend } from "./budget";
@@ -24,8 +25,8 @@ const byRule = (rel: string): Said => (at) => `${at(rel)}: never read here, by t
 
 /** A path as asked, inside the repository and one that may be read. `listed`: only which commits touched it is asked, and that is told of any. */
 export function placed(place: Pick<Place, "denied">, path: string, listed = false): string {
-  const parts = path.startsWith("/inkledger/") ? null : repoPathParts(path);
-  if (!parts) throw new ToolError(path.startsWith("/inkledger/") ? `${path}: in another repository than the one this command reads` : `${path}: write a path of the repository, without ".."`);
+  const parts = path.startsWith(CODE_ROOT) ? null : repoPathParts(path);
+  if (!parts) throw new ToolError(path.startsWith(CODE_ROOT) ? `${path}: in another repository than the one this command reads` : `${path}: write a path of the repository, without ".."`);
   const rel = parts.join("/");
   if (!listed && parts.length && place.denied(parts)) throw new ToolError(byRule(rel));
   return rel;
@@ -73,7 +74,7 @@ export async function glob(place: Place, a: CodeCallArgs["glob"], missing: Missi
   const matches = (path: string): boolean => {
     if (rooted) return (pattern.includes("/") || !path.includes("/")) && globMatch(pattern, path);
     // From the folder asked, or from the root: either way of writing the pattern finds it.
-    return globMatch(pattern, rel ? path.slice(rel.length + 1) : path) || globMatch(pattern, path);
+    return globMatch(pattern, path) || (rel !== "" && globMatch(pattern, path.slice(rel.length + 1)));
   };
   const files: FoundFile[] = [];
   const spend = budget();
