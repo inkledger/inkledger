@@ -13,7 +13,7 @@ import { dateFormat, t } from "@/i18n";
 /**
  * Settings › Agent access › inkledger's repositories (docs/work/reference-code.md): the reader's own
  * switch (off: work on one's own checkout), the repositories open to them, each at the commit their
- * agents read now, and why none can be read when none can. Draws nothing on a server that keeps none.
+ * agents read now, and why none can be read when none can. Draws nothing on a server with no runner.
  */
 export function AgentCodeGroup() {
   const utils = trpc.useUtils();
@@ -25,7 +25,8 @@ export function AgentCodeGroup() {
         <ErrorState message={errorText(mine.error)} onRetry={() => void mine.refetch()} className="py-4" />
       </SettingsGroup>
     );
-  if (!mine.data || (mine.data.repositories.length === 0 && mine.data.runner === "off")) return null;
+  // No runner set up: the module is off, whatever was opened to them. One that is down or old says so below.
+  if (!mine.data || mine.data.runner === "off") return null;
   const { on, reason, repositories } = mine.data;
   return (
     <SettingsGroup id="agents-code" title={t("settings.agents.code.title")} description={t("settings.agents.code.text")} keywords={t("settings.agents.code.keywords")}>

@@ -100,7 +100,7 @@
       "id": "repositories",
       "nativeOnly": false,
       "desktopOnly": false,
-      "permission": null
+      "permission": "manageServer"
     },
     {
       "id": "outlook",

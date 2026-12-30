@@ -25,6 +25,13 @@ describe("Settings › AI while the server's AI switch is off", () => {
     expect(ids(["manageUsers", "useAi"], true)).not.toContain("cluster");
   });
 
+  it("Repositories: only who manages the server, Agent access is everyone's and names none", () => {
+    expect(ids(["manageServer"], true)).toContain("repositories");
+    expect(ids(["manageUsers", "useAi"], true)).not.toContain("repositories");
+    const agents = visibleCategories([], true).find((c) => c.id === "agents");
+    expect(`${agents?.label} ${agents?.description} ${agents?.keywords}`).toMatch(/^Agent access (?!.*repositor)/i);
+  });
+
   it("the other categories don't change", () => {
     expect(ids(["useAi"], false)).toEqual(ids(["useAi"], true).filter((id) => id !== "ai"));
   });

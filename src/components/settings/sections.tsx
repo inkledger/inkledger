@@ -53,7 +53,7 @@ import { PinboardSection } from "@/components/settings/sections/Pinboard";
 import { TodosSection } from "@/components/settings/sections/Todos";
 import { EstimatesSection } from "@/components/settings/sections/Estimates";
 import { StatusPoliciesSection } from "@/components/settings/sections/StatusPolicies";
-import { RepositoriesSection } from "@/components/settings/sections/Repositories";
+import { PlanningRepositories } from "@/components/settings/sections/AiRepos";
 import { useTodoSurfaces } from "@/hooks/useTodoPanel";
 import { usePinboardSurfaces } from "@/hooks/usePinboardPanel";
 import { NotificationsSection } from "@/components/settings/sections/Notifications";
@@ -316,11 +316,10 @@ export const CATEGORIES: SettingsCategory[] = [
     get description() { return t("settings.categories.repositories.description"); },
     icon: FolderGit2,
     get keywords() { return t("settings.categories.repositories.keywords"); },
-    Content: RepositoriesSection,
+    permission: "manageServer",
+    Content: PlanningRepositories,
     Summary: function RepositoriesSummary() {
-      // The server's list is an administrator's: nobody else asks for it.
-      const manages = useAuth().user?.permissions.includes("manageServer") ?? false;
-      const list = trpc.ai.repos.list.useQuery(undefined, { staleTime: 60_000, enabled: manages }).data;
+      const list = trpc.ai.repos.list.useQuery(undefined, { staleTime: 60_000 }).data;
       return list ? t("settings.categories.repositories.summary", { count: list.length }) : null;
     },
   },

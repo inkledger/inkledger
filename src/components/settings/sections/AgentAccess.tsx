@@ -23,6 +23,7 @@ import { errorText, toastError } from "@/lib/errorText";
 import { mediumDate } from "@/lib/dates";
 import { agentLinkConfirm, agentLinkStatus, agentLinkStore, agentUnlink, isNative } from "@/lib/native";
 import { AgentCodeGroup } from "@/components/settings/AgentCodeGroup";
+import { AgentCommandGroup } from "@/components/settings/AgentCommandGroup";
 import { AgentSplitGroup } from "@/components/settings/AgentSplitGroup";
 import { t } from "@/i18n";
 
@@ -39,6 +40,7 @@ export function AgentAccessSection() {
       <LinkGroup />
       <AgentCodeGroup />
       <KeysGroup />
+      <AgentCommandGroup />
       <AgentSplitGroup />
     </>
   );
