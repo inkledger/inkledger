@@ -7,13 +7,14 @@ import { z } from "zod";
 import { isSafeDenyGlob } from "@contracts/codeTools";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource } from "@db/schema";
+import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource, type AiRepository } from "@db/schema";
 import { ACTIVE_STATUSES, type AiRepoProblem, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
-import { getDb } from "../queries/connection";
+import { getDb, type Tx } from "../queries/connection";
 import { roleAccess } from "../queries/accounts";
+import { recordIn } from "../lib/audit";
 import { setServerSetting } from "../lib/serverSettings";
 import { aiStatusFor, refusalError } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
@@ -25,16 +26,18 @@ import { openFor } from "../lib/crypto";
 import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess } from "../code/access";
 import { DenyUnreadable, setDeny } from "../code/deny";
 import { kickCodeSync } from "../code/sync";
-import type { CopiesStatus, RepoReaders, RepositoryView } from "@contracts/code";
+import { linkCredential, readRepoLink, type CopiesStatus, type RepoReaders, type RepositoryView } from "@contracts/code";
 import { scopeView } from "../ai/planning/scopes";
-import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../code/repos/sshKey";
-import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError, type SshAddress } from "../code/repos/sshAddress";
+import { DeployKeyError, generateDeployKey, parseDeployKey } from "../code/repos/sshKey";
+import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError } from "../code/repos/sshAddress";
+import { HttpsAddressError, parseHttpsAddress } from "../code/repos/httpsAddress";
+import { parseCa } from "../code/repos/caCertificate";
 import { assertSafeDataHost, DataHostError } from "../ai/data/address";
 import { cell, DataConnectError, withDataDb } from "../ai/data/db";
 import { blocking, checkRole } from "../ai/data/roleCheck";
 import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, rereads, setScopeData, stopRunsReadingData, updateData } from "../ai/data/store";
 import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
-import { acceptHistory, assertFreeName, createRepo, deleteRepo, NameTaken, noteRepoTest, pinHostKey, privateKeyOf, repoById, reposByScope, repoView, repoViews, rotateRepoKey, scopesReading, setScopeReposIn, stopRunsOn, updateRepo } from "../code/repos/store";
+import { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, stopRunsOn, updateRepo } from "../code/repos/store";
 import { ChangedMeanwhile, RepoGone } from "../code/repos/row";
 import { currentRunner, RunnerUnavailable, type RunnerClient } from "../code/runner/client";
 import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code/runner/protocol";
@@ -227,14 +230,34 @@ const branchName = z
   .refine((b) => b === null || (/^[A-Za-z0-9._/-]+$/.test(b) && !b.startsWith("-") && !b.startsWith("/") && !b.endsWith("/") && !b.endsWith(".lock") && !b.includes("..") && !b.includes("//")), {
     message: tr("server.ai.branchInvalid"),
   });
-const keyInput = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("generate") }), z.strictObject({ kind: z.literal("paste"), privateKey: z.string().min(1).max(10_000) })]);
+/** What reaches a repository: a deploy key made here, pasted, or another repository's; or, over HTTPS, a token or an account's password. */
+const oneLine = (max: number) => z.string().min(1).max(max).refine((v) => !/\p{Cc}/u.test(v), { message: tr("server.ai.secretInvalid") });
+const keyInput = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("generate") }),
+  z.strictObject({ kind: z.literal("paste"), privateKey: z.string().min(1).max(10_000) }),
+  z.strictObject({ kind: z.literal("same"), repositoryId: z.number().int().positive() }),
+  // Most hosts take a token whatever the account: "oauth2" is said when none is given. A deploy token has its own.
+  z.strictObject({ kind: z.literal("token"), user: oneLine(200).nullable().transform((u) => u?.trim() || "oauth2"), secret: oneLine(4_000).transform((s) => s.trim()).refine((s) => s !== "", { message: tr("server.ai.secretInvalid") }) }),
+  z.strictObject({ kind: z.literal("password"), user: oneLine(200), secret: oneLine(4_000) }),
+]);
+type KeyInput = z.infer<typeof keyInput>;
+const isHttps = (k: KeyInput): k is HttpsSecret => k.kind === "token" || k.kind === "password";
+/** The certificate authority of the repository's host, PEM; null: the public ones. */
+const caInput = z.string().max(100_000).nullable();
 
-type RepoAnswer = { ok: true; id: number; publicKey: string; stoppedRuns?: number } | { ok: false; problem: AiRepoProblem };
+type RepoRefused = { ok: false; problem: AiRepoProblem; /** "linkBranch": the link read as an address, and the branches it can be */ link?: { url: string; branches: string[] }; /** "sharedKey": who else has the key */ sharedWith?: { id: number; name: string }[] };
+type RepoAnswer = { ok: true; id: number; publicKey: string; stoppedRuns?: number } | RepoRefused;
 
-/** A deploy key made here, or the pasted one checked (OpenSSH, Ed25519, no passphrase). */
-function deployKeyOf(input: z.infer<typeof keyInput>, name: string): { ok: true; key: DeployKey } | { ok: false; problem: AiRepoProblem } {
+/** A deploy key made here, the pasted one checked (OpenSSH, Ed25519, no passphrase), another repository's; or the token or password as given. */
+async function accessOf(input: KeyInput, name: string): Promise<{ ok: true; key: RepoAccessSecret } | RepoRefused> {
   const comment = `inkledger ${name}`;
+  if (isHttps(input)) return { ok: true, key: { kind: input.kind, user: input.user, secret: input.secret } };
   if (input.kind === "generate") return { ok: true, key: generateDeployKey(comment) };
+  if (input.kind === "same") {
+    const from = await repoById(input.repositoryId);
+    const privateKey = from && privateKeyOf(from);
+    return from && privateKey ? { ok: true, key: { privateKey, publicKey: from.publicKey, fingerprint: from.keyFingerprint } } : { ok: false, problem: "sameKey" };
+  }
   try {
     return { ok: true, key: parseDeployKey(input.privateKey, comment) };
   } catch (e) {
@@ -243,17 +266,41 @@ function deployKeyOf(input: z.infer<typeof keyInput>, name: string): { ok: true;
   }
 }
 
-/** The address parsed, and its host one the server may reach. */
-async function checkedAddress(url: string): Promise<{ ok: true; address: SshAddress } | { ok: false; problem: AiRepoProblem }> {
+/** The address parsed, and its host one the server may reach. Over HTTPS a link to one of its pages is read as the address it is of, and the branch it shows. */
+async function checkedAddress(url: string, branch: string | null, https: boolean): Promise<{ ok: true; address: RepoAddress; branch: string | null } | RepoRefused> {
+  if (linkCredential(url)) return { ok: false, problem: "linkSecret" };
   try {
-    const address = parseSshAddress(url);
+    let [raw, on] = [url, branch];
+    const link = https && /\/(-|tree|blob|src)\//.test(url) ? readRepoLink(url, "token") : null;
+    if (link?.ok && (link.branch !== null || link.branches.length > 0)) {
+      if (on === null && link.branches.length > 0) return { ok: false, problem: "linkBranch", link: { url: link.url, branches: link.branches } };
+      raw = link.url;
+      const shown = branchName.safeParse(link.branch);
+      if (!shown.success) return { ok: false, problem: "address" };
+      on ??= shown.data;
+    }
+    const address = https ? parseHttpsAddress(raw) : parseSshAddress(raw);
     await assertSafeSshHost(address.host, { databaseUrl: env.databaseUrl });
-    return { ok: true, address };
+    return { ok: true, address: { url: address.url, host: address.host, port: address.port }, branch: on };
   } catch (e) {
+    if (e instanceof HttpsAddressError) return { ok: false, problem: e.problem === "credential" ? "linkSecret" : "address" };
     if (e instanceof SshAddressError) return { ok: false, problem: e.problem === "format" ? "address" : "host" };
     throw e;
   }
 }
+
+/** The certificates given, in one form (undefined: none said, the ones there are stay). */
+function checkedCa(ca: string | null | undefined): { ok: true; ca: string | null | undefined } | RepoRefused {
+  const parsed = typeof ca === "string" ? parseCa(ca) : ca;
+  return typeof ca === "string" && parsed === null ? { ok: false, problem: "certificate" } : { ok: true, ca: parsed };
+}
+
+/** What the store refused of an access, as an answer; anything else as it always is. */
+const accessRefusal = (e: unknown): RepoRefused => {
+  if (e instanceof AccessRefused) return { ok: false, problem: e.problem };
+  if (e instanceof KeyShared) return { ok: false, problem: "sharedKey", sharedWith: e.by };
+  return repoRefusal(e);
+};
 
 /** The host's address, checked again now (pinned for the runner); null when it is one the server won't reach. */
 async function checkedIp(host: string): Promise<string | null> {
@@ -507,9 +554,9 @@ export const aiRouter = createRouter({
   }),
 
   /**
-   * Repositories issue planning reads on the server (batch 6): an SSH address, a branch, and a
-   * deploy key made here (Ed25519) or pasted (no passphrase); only the public half is ever shown,
-   * nothing of the key is audited but its fingerprint. A changed or removed repository stops the
+   * Repositories read on the server: an address, a branch, and what reaches them: over SSH a deploy key
+   * made here (Ed25519), pasted (no passphrase) or shared with another repository; over HTTPS a token or
+   * a password. Only a key's public half is ever shown, nothing else audited but its fingerprint. A changed or removed repository stops the
    * server runs reading it. The host key is pinned and the repository tried by the runner.
    */
   repos: createRouter({
@@ -585,60 +632,103 @@ export const aiRouter = createRouter({
       }),
 
     create: permProcedure("manageServer")
-      .input(z.strictObject({ name: repoName, url: z.string().max(500), branch: branchName, key: keyInput }))
+      .input(z.strictObject({ name: repoName, url: z.string().max(500), branch: branchName, key: keyInput, ca: caInput.optional() }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         ctx.audit.set({ target: { type: "aiRepository", id: input.name }, after: { name: input.name, keySource: input.key.kind } });
         await assertFreeName(input.name).catch(repoRefusal);
-        const checked = await checkedAddress(input.url);
-        const key = checked.ok ? deployKeyOf(input.key, input.name) : checked;
-        if (!checked.ok || !key.ok) {
-          const problem = !checked.ok ? checked.problem : !key.ok ? key.problem : "address";
-          ctx.audit.set({ outcome: "failed", after: { name: input.name, keySource: input.key.kind, problem } });
-          return { ok: false, problem };
-        }
-        const row = await createRepo({ name: input.name, address: checked.address, branch: input.branch, key: key.key, createdBy: ctx.user.id }).catch(repoRefusal);
+        const refused = (r: RepoRefused) => {
+          ctx.audit.set({ outcome: "failed", after: { name: input.name, keySource: input.key.kind, problem: r.problem } });
+          return r;
+        };
+        const checked = await checkedAddress(input.url, input.branch, isHttps(input.key));
+        if (!checked.ok) return refused(checked);
+        const ca = checkedCa(input.ca);
+        if (!ca.ok) return refused(ca);
+        const key = await accessOf(input.key, input.name);
+        if (!key.ok) return refused(key);
+        const row = await createRepo({ name: input.name, address: checked.address, branch: checked.branch, key: key.key, ca: ca.ca, createdBy: ctx.user.id }).catch(accessRefusal);
+        if ("problem" in row) return refused(row);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name, host: row.host, port: row.port, branch: row.branch, keySource: input.key.kind, keyFingerprint: row.keyFingerprint } });
         return { ok: true, id: row.id, publicKey: row.publicKey };
       }),
 
-    /** Name, address and branch; runs reading it stop. Another address is another project: its readers and project links go; a new host must have its key confirmed again. */
+    /**
+     * Name, address and branch; runs reading it stop. Another address is another project: its readers and
+     * project links go; a new host must have its key confirmed again, or its token or password given
+     * again ("secret"). `key`: what reaches it from now on, always with an address of the other kind.
+     * `ca`: absent, the certificates there are stay; null, back to the public authorities.
+     */
     update: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName }))
+      .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName, key: keyInput.optional(), ca: caInput.optional() }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         const [scopes, readers] = await Promise.all([scopesReading(row.id), accessByRepo()]);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch, ...readers.get(row.id) } });
         if (input.name !== row.name) await assertFreeName(input.name, row.id).catch(repoRefusal);
-        const checked = await checkedAddress(input.url);
-        if (!checked.ok) {
-          ctx.audit.set({ outcome: "failed", after: { problem: checked.problem } });
-          return checked;
-        }
-        const reread = checked.address.url !== row.url || input.branch !== row.branch;
-        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: input.branch }).catch(repoRefusal);
+        const refused = (r: RepoRefused) => {
+          ctx.audit.set({ outcome: "failed", after: { problem: r.problem } });
+          return r;
+        };
+        const checked = await checkedAddress(input.url, input.branch, input.key ? isHttps(input.key) : row.accessKind !== "ssh");
+        // An address of the other kind, without what reaches it.
+        if (!checked.ok) return refused(checked.problem === "address" && !input.key && /^\s*https:/i.test(input.url) !== (row.accessKind !== "ssh") ? { ok: false, problem: "access" } : checked);
+        const ca = checkedCa(input.ca);
+        if (!ca.ok) return refused(ca);
+        const key = input.key ? await accessOf(input.key, input.name) : null;
+        if (key && !key.ok) return refused(key);
+        const reread = checked.address.url !== row.url || checked.branch !== row.branch || key !== null || (ca.ca !== undefined && ca.ca !== row.caCertificate);
+        const { user } = ctx;
+        let mirror: () => void = () => undefined;
+        // What reaches it changed too: an event of its own, kept only if the change is.
+        const written = async (tx: Tx, now: AiRepository) => {
+          if (input.key) ({ mirror } = await recordIn(tx, { ...ctx, user }, "ai.repos.rotateKey", { target: { type: "aiRepository", id: now.id }, before: { name: row.name, keyFingerprint: row.keyFingerprint }, after: { name: now.name, keySource: input.key.kind, keyFingerprint: now.keyFingerprint } }));
+        };
+        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: checked.branch, key: key?.key, ca: ca.ca }, written).catch(accessRefusal);
+        if ("problem" in updated) return refused(updated);
+        mirror();
         const stoppedRuns = reread ? await stopRunsOn(scopes, "repoChanged") : 0;
         ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch, stoppedRuns } });
         kickCodeSync(updated.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
       }),
 
-    /** A new deploy key (made here or pasted): the old one no longer works for us, runs reading it stop. */
+    /**
+     * What reaches the repository replaced, at the address there is: the old one no longer works for us,
+     * runs reading it stop, its branch is looked at now. A deploy key other repositories share is answered
+     * first ("sharedKey", with them); then `replaceIn` says where: this repository's id alone, or all of
+     * them, in one transaction and with an event each.
+     */
     rotateKey: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), key: keyInput }))
+      .input(z.strictObject({ id: z.number().int().positive(), key: keyInput, replaceIn: z.array(z.number().int().positive()).min(1).max(1_000).optional() }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, keyFingerprint: row.keyFingerprint }, after: { keySource: input.key.kind } });
-        const key = deployKeyOf(input.key, row.name);
-        if (!key.ok) {
-          ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: key.problem } });
-          return key;
-        }
-        const updated = await rotateRepoKey(row, key.key).catch(repoRefusal);
-        const stoppedRuns = await stopRunsOn(await scopesReading(row.id), "repoChanged");
-        ctx.audit.set({ after: { keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
-        kickCodeSync(updated.id);
+        const refused = (r: RepoRefused) => {
+          ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: r.problem } });
+          return r;
+        };
+        const key = await accessOf(input.key, row.name);
+        if (!key.ok) return refused(key);
+        const { user } = ctx;
+        const mirrors: (() => void)[] = [];
+        // This one's event is the procedure's own.
+        const written = async (tx: Tx, rows: AiRepository[], before: AiRepository[]) => {
+          for (const [i, r] of rows.entries()) {
+            if (r.id === row.id) continue;
+            const { mirror } = await recordIn(tx, { ...ctx, user }, "ai.repos.rotateKey", { target: { type: "aiRepository", id: r.id }, before: { name: r.name, keyFingerprint: before[i].keyFingerprint }, after: { name: r.name, keySource: input.key.kind, keyFingerprint: r.keyFingerprint } });
+            mirrors.push(mirror);
+          }
+        };
+        const replaced = await replaceAccess(row, key.key, input.replaceIn ?? null, written).catch(accessRefusal);
+        if ("problem" in replaced) return refused(replaced);
+        for (const mirror of mirrors) mirror();
+        const scopes = new Set((await Promise.all(replaced.map((r) => scopesReading(r.id)))).flat());
+        const stoppedRuns = await stopRunsOn([...scopes], "repoChanged");
+        const [updated] = replaced;
+        ctx.audit.set({ after: { name: updated.name, keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
+        for (const r of replaced) kickCodeSync(r.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
       }),
 
@@ -652,6 +742,7 @@ export const aiRouter = createRouter({
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host, port: row.port } });
+        if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
         const runner = runnerOrError();
         const ip = await checkedIp(row.host);
         if (!ip) {
@@ -670,6 +761,7 @@ export const aiRouter = createRouter({
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { hostKeyFingerprint: row.hostKeyFingerprint } });
+        if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
         const runner = runnerOrError();
         const ip = await checkedIp(row.host);
         const shown = ip ? await runner.hostKeys({ host: row.host, ip, port: row.port }).catch(runnerError) : [];
@@ -682,20 +774,19 @@ export const aiRouter = createRouter({
         return repoView(pinned, scopes, readers.get(pinned.id) ?? { roleIds: [], teamIds: [] }, state);
       }),
 
-    /** The repository read once with its deploy key and pinned host key (git ls-remote on the runner): its tip, or why not. */
+    /** The repository read once with what reaches it (git ls-remote on the runner): its tip, or why not. */
     test: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }): Promise<RepoTestAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host } });
-        if (!row.hostKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeyFirst") });
+        // Of the row this address was read from. A host that showed another key may be tried: it stays blocked all the same.
+        const opened = openAccess({ ...row, status: "new" });
+        if (!opened.ok) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr(opened.error === "secretMoved" ? "server.ai.secretMoved" : opened.error === "keyUnreadable" ? "server.ai.keyUnreadable" : "server.ai.hostKeyFirst") });
         const runner = runnerOrError();
-        // The key of the row this address was read from.
-        const privateKey = privateKeyOf(row);
         const ip = await checkedIp(row.host);
-        if (!privateKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.keyUnreadable") });
-        const answer: RepoTestAnswer = ip ? await runner.test({ url: row.url, host: row.host, ip, port: row.port, hostKey: row.hostKey, privateKey, branch: row.branch }).catch(runnerError) : { ok: false, code: "repoUnreachable" };
+        const answer: RepoTestAnswer = ip ? await runner.test({ url: row.url, host: row.host, ip, port: row.port, ...opened.access, branch: row.branch }).catch(runnerError) : { ok: false, code: "repoUnreachable" };
         await noteRepoTest(row, answer).catch(repoRefusal);
         ctx.audit.set({ outcome: answer.ok ? "ok" : "failed", after: answer.ok ? { host: row.host, commit: answer.commit } : { host: row.host, problem: answer.code } });
         return answer;

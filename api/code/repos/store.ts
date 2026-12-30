@@ -1,21 +1,92 @@
 // Repositories issue planning reads on the server (docs/work/ai-layer.md §4, batch 6): their SSH
-// address, branch and deploy key (sealed, scope ai:repo:<id>), the scopes that read them, and what
-// stops when one changes or goes. The host key is pinned and the repository fetched by the runner.
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+// or HTTPS address, branch and what reaches them, the scopes that read them, and what stops when one
+// changes or goes. The only place that opens a deploy key (sealed, scope ai:repo:<id>), a token or a
+// password (sealed with the host, port and user they are for, scope ai:repo-secret:<id>). The host key is pinned and the repository fetched by the runner.
+import { randomBytes } from "node:crypto";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { z } from "zod";
 import { ACTIVE_STATUSES, type AiRepoStatus } from "@contracts/aiPlanning";
 import { aiAnalyses, aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, codeRepositoryAccess, type AiRepository } from "@db/schema";
 import { getDb, type Tx } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
 import { finish, SERVER_PAY_MODES } from "../../ai/planning/store";
-import { isCopyError, type CopiesRunner, type RepositoryView, type RepoState } from "@contracts/code";
+import { isCopyError, type AccessKind, type CopiesRunner, type RepositoryView, type RepoState } from "@contracts/code";
 import { accessByRepo, type RepoAccess } from "../access";
 import { DENY_DEFAULTS, ownDenyOf, rulesOf } from "../deny";
 import { folderNameOf, foldersFor } from "../tools";
-import { ChangedMeanwhile, inOrder, lockedRepo, NO_COPY, sameIds } from "./row";
+import { ChangedMeanwhile, inOrder, lockedRepo, NO_COPY, RepoGone, sameIds } from "./row";
+import { certificatesOf } from "./caCertificate";
 import type { DeployKey } from "./sshKey";
-import type { SshAddress } from "./sshAddress";
 
 export const repoScope = (id: number) => `ai:repo:${id}`;
+const secretScope = (id: number) => `ai:repo-secret:${id}`;
+
+export type RepoAddress = { url: string; host: string; port: number };
+/** A token or a password, and the account it is of. */
+export type HttpsSecret = { kind: Exclude<AccessKind, "ssh">; user: string; secret: string };
+export type RepoAccessSecret = DeployKey | HttpsSecret;
+const isHttps = (a: RepoAccessSecret): a is HttpsSecret => "secret" in a;
+const kindOf = (r: Pick<AiRepository, "accessKind">): AccessKind => (r.accessKind === "token" || r.accessKind === "password" ? r.accessKind : "ssh");
+const httpsUrl = (url: string) => url.startsWith("https://");
+
+/** The address and what reaches it don't go together ("access"), or the secret kept is for another host or port ("secret"): nothing was written. */
+export class AccessRefused extends Error {
+  readonly problem: "access" | "secret";
+  constructor(problem: "access" | "secret") {
+    super(`access refused: ${problem}`);
+    this.problem = problem;
+  }
+}
+/** Other repositories use this key too, and nobody said whether it is replaced for them. */
+export class KeyShared extends Error {
+  readonly by: { id: number; name: string }[];
+  constructor(by: { id: number; name: string }[]) {
+    super("key shared");
+    this.by = by;
+  }
+}
+
+/** What reaches a repository, as its row keeps it: one way, nothing left of the other. */
+function accessColumns(id: number, at: Pick<RepoAddress, "host" | "port">, a: RepoAccessSecret) {
+  const secretVersion = randomBytes(12).toString("base64url");
+  return isHttps(a)
+    ? {
+        accessKind: a.kind, accessUser: a.user, secretVersion,
+        sealedSecret: sealFor(JSON.stringify({ host: at.host, port: at.port, user: a.user, secret: a.secret }), secretScope(id)),
+        // An older server finds no key and no host key: it stops before sending anything.
+        sealedPrivateKey: "", publicKey: "", keyFingerprint: "", hostKey: null, hostKeyFingerprint: null, hostKeyConfirmedAt: null, hostKeyConfirmedBy: null,
+      }
+    : { accessKind: "ssh", accessUser: null, secretVersion, sealedSecret: null, sealedPrivateKey: sealFor(a.privateKey, repoScope(id)), publicKey: a.publicKey, keyFingerprint: a.fingerprint };
+}
+
+/** What reaches a repository, opened. */
+export type OpenedAccess = { hostKey: string; privateKey: string } | { https: { user: string; secret: string; ca: string | null } };
+const sealedFor = z.object({ host: z.string(), port: z.number(), user: z.string(), secret: z.string().min(1) });
+
+/**
+ * What reaches a repository, opened for one job of the runner, or why not. From the row already read,
+ * never read again: a new secret must not go to the address there was before. A token or a password goes
+ * only to the host, port and user it was given for: any other on the row (an older server changes the
+ * address without knowing of it), and nothing is sent.
+ */
+export function openAccess(row: AiRepository): { ok: true; access: OpenedAccess } | { ok: false; error: "hostKeyMissing" | "hostKey" | "keyUnreadable" | "secretMoved" } {
+  if (kindOf(row) === "ssh") {
+    if (httpsUrl(row.url)) return { ok: false, error: "secretMoved" };
+    if (!row.hostKey) return { ok: false, error: "hostKeyMissing" };
+    if (row.status === "hostKeyChanged") return { ok: false, error: "hostKey" };
+    const privateKey = privateKeyOf(row);
+    return privateKey ? { ok: true, access: { hostKey: row.hostKey, privateKey } } : { ok: false, error: "keyUnreadable" };
+  }
+  if (!httpsUrl(row.url)) return { ok: false, error: "secretMoved" };
+  let kept: z.infer<typeof sealedFor>;
+  try {
+    kept = sealedFor.parse(JSON.parse(openFor(row.sealedSecret ?? "", secretScope(row.id))));
+  } catch {
+    return { ok: false, error: "keyUnreadable" };
+  }
+  if (kept.host !== row.host || kept.port !== row.port || kept.user !== row.accessUser) return { ok: false, error: "secretMoved" };
+  return { ok: true, access: { https: { user: kept.user, secret: kept.secret, ca: row.caCertificate } } };
+}
 
 const statusOf = (s: string): AiRepoStatus => (s === "ok" || s === "failed" || s === "hostKeyChanged" ? s : "new");
 
@@ -29,7 +100,7 @@ export class NameTaken extends Error {
 }
 
 /** Where it is and how it is reached: what a try, a key or an edit was made for. */
-const settingsOf = (r: AiRepository) => JSON.stringify([r.url, r.sourceVersion, r.branch, r.hostKey, r.hostKeyConfirmedAt?.getTime() ?? null, r.sealedPrivateKey, r.accessKind, r.accessUser, r.secretVersion]);
+const settingsOf = (r: AiRepository) => JSON.stringify([r.url, r.sourceVersion, r.branch, r.hostKey, r.hostKeyConfirmedAt?.getTime() ?? null, r.sealedPrivateKey, r.accessKind, r.accessUser, r.secretVersion, r.caCertificate]);
 
 /** The repository held, still with the settings it was read with: an answer about others is not written on these. */
 async function lockedAsRead(tx: Tx, read: AiRepository): Promise<AiRepository> {
@@ -68,6 +139,9 @@ export function repoView(r: AiRepository, scopeIds: number[], readers: RepoAcces
     readers,
     updatedAt: r.updatedAt.getTime(),
     state: repoState(r, readers, runner),
+    accessKind: kindOf(r),
+    accessUser: r.accessUser,
+    certificates: certificatesOf(r.caCertificate),
     sourceVersion: r.sourceVersion,
     denyGlobs: ownDenyOf(r),
     denyDefaults: [...DENY_DEFAULTS],
@@ -96,17 +170,18 @@ export async function assertFreeName(name: string, except?: number, db: Pick<Tx,
 /** Names are given one at a time: two at once could make the same folder. */
 const namesHeld = (tx: Tx) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('code-repository-names'))`);
 
-/** A new repository; its key sealed once its id is known. */
-export async function createRepo(o: { name: string; address: SshAddress; branch: string | null; key: DeployKey; createdBy: number }): Promise<AiRepository> {
+/** A new repository; what reaches it sealed once its id is known. */
+export async function createRepo(o: { name: string; address: RepoAddress; branch: string | null; key: RepoAccessSecret; ca?: string | null; createdBy: number }): Promise<AiRepository> {
+  if (isHttps(o.key) !== httpsUrl(o.address.url)) throw new AccessRefused("access");
   return getDb().transaction(async (tx) => {
     await namesHeld(tx);
     await assertFreeName(o.name, undefined, tx);
     const now = new Date();
     const [row] = await tx
       .insert(aiRepositories)
-      .values({ name: o.name, url: o.address.url, host: o.address.host, port: o.address.port, branch: o.branch, sealedPrivateKey: "", publicKey: o.key.publicKey, keyFingerprint: o.key.fingerprint, createdBy: o.createdBy, createdAt: now, updatedAt: now })
+      .values({ name: o.name, url: o.address.url, host: o.address.host, port: o.address.port, branch: o.branch, sealedPrivateKey: "", publicKey: "", keyFingerprint: "", caCertificate: isHttps(o.key) ? (o.ca ?? null) : null, createdBy: o.createdBy, createdAt: now, updatedAt: now })
       .returning();
-    const [sealed] = await tx.update(aiRepositories).set({ sealedPrivateKey: sealFor(o.key.privateKey, repoScope(row.id)) }).where(eq(aiRepositories.id, row.id)).returning();
+    const [sealed] = await tx.update(aiRepositories).set(accessColumns(row.id, o.address, o.key)).where(eq(aiRepositories.id, row.id)).returning();
     return sealed;
   });
 }
@@ -153,8 +228,16 @@ async function anotherProject(tx: Tx, row: AiRepository) {
   return { sourceVersion: row.sourceVersion + 1, acceptedCommit: null, readersUrl: null, lastCommit: null, lastFetchAt: null, ...NO_COPY };
 }
 
-/** Name, address, branch changed, if the settings are still the ones read: another address is another project, a new host forgets the pinned host key (to be confirmed again). */
-export async function updateRepo(read: AiRepository, o: { name: string; address: SshAddress; branch: string | null }): Promise<AiRepository> {
+/**
+ * Name, address, branch changed, if the settings are still the ones read: another address is another
+ * project, a new host forgets the pinned host key (to be confirmed again) and asks for a token or a
+ * password again. `key`: what reaches it from now on; `ca`: its host's certificate authority (absent:
+ * the one there is). `written`: what else belongs to the same transaction, last.
+ */
+export async function updateRepo(read: AiRepository, o: { name: string; address: RepoAddress; branch: string | null; key?: RepoAccessSecret; ca?: string | null }, written?: (tx: Tx, row: AiRepository) => Promise<void>): Promise<AiRepository> {
+  const https = o.key ? isHttps(o.key) : kindOf(read) !== "ssh";
+  if (https !== httpsUrl(o.address.url)) throw new AccessRefused("access");
+  if (https && !o.key && (o.address.host !== read.host || o.address.port !== read.port)) throw new AccessRefused("secret");
   return getDb().transaction(async (tx) => {
     if (o.name !== read.name) {
       await namesHeld(tx);
@@ -170,12 +253,15 @@ export async function updateRepo(read: AiRepository, o: { name: string; address:
         host: o.address.host,
         port: o.address.port,
         branch: o.branch,
+        ...(o.key ? { ...accessColumns(row.id, o.address, o.key), status: "new", errorCode: null } : {}),
+        caCertificate: https ? (o.ca === undefined ? row.caCertificate : o.ca) : null,
         ...(moved ? { hostKey: null, hostKeyFingerprint: null, hostKeyConfirmedAt: null, hostKeyConfirmedBy: null, status: "new", errorCode: null } : {}),
         ...(o.address.url !== row.url ? await anotherProject(tx, row) : o.branch !== row.branch ? { lastCommit: null, lastFetchAt: null, ...NO_COPY } : {}),
         updatedAt: new Date(),
       })
       .where(eq(aiRepositories.id, row.id))
       .returning();
+    await written?.(tx, updated);
     return updated;
   });
 }
@@ -197,16 +283,40 @@ export async function acceptHistory(id: number, o: { same: boolean; commit: stri
   });
 }
 
-/** A new deploy key: the old one stops working for us, so the repository waits to be tried again. */
-export async function rotateRepoKey(read: AiRepository, key: DeployKey): Promise<AiRepository> {
+/** Another secret for the address there is: the old one stops working for us, so the repository waits to be tried again. */
+export async function rotateRepoKey(read: AiRepository, key: RepoAccessSecret): Promise<AiRepository> {
+  return (await replaceAccess(read, key, [read.id]))[0];
+}
+
+/**
+ * The same, here or in every repository with the same deploy key: `ids` are exactly this one, or all of
+ * them as they were shown (null: not said, refused when others share it). All in one transaction, their
+ * rows held in one order; `written`: what else belongs to it, last. The first row returned is `read`'s.
+ */
+export async function replaceAccess(read: AiRepository, key: RepoAccessSecret, ids: readonly number[] | null, written?: (tx: Tx, rows: AiRepository[], before: AiRepository[]) => Promise<void>): Promise<AiRepository[]> {
   return getDb().transaction(async (tx) => {
-    await lockedAsRead(tx, read);
-    const [row] = await tx
-      .update(aiRepositories)
-      .set({ sealedPrivateKey: sealFor(key.privateKey, repoScope(read.id)), publicKey: key.publicKey, keyFingerprint: key.fingerprint, status: "new", errorCode: null, updatedAt: new Date() })
-      .where(eq(aiRepositories.id, read.id))
-      .returning();
-    return row;
+    const mine = eq(aiRepositories.id, read.id);
+    const held = await tx.select().from(aiRepositories).where(read.keyFingerprint ? or(mine, eq(aiRepositories.keyFingerprint, read.keyFingerprint)) : mine).orderBy(asc(aiRepositories.id)).for("update");
+    const now = held.find((r) => r.id === read.id);
+    if (!now) throw new RepoGone();
+    if (settingsOf(now) !== settingsOf(read)) throw new ChangedMeanwhile();
+    if (isHttps(key) !== httpsUrl(now.url)) throw new AccessRefused("access");
+    const others = held.filter((r) => r.id !== read.id);
+    if (ids === null && others.length) throw new KeyShared(others.map((r) => ({ id: r.id, name: r.name })));
+    const everywhere = ids !== null && !sameIds(ids, [read.id]);
+    if (everywhere && (isHttps(key) || !sameIds(ids, held.map((r) => r.id)))) throw new ChangedMeanwhile();
+    const before = [now, ...(everywhere ? others : [])];
+    const rows: AiRepository[] = [];
+    for (const r of before) {
+      const [row] = await tx
+        .update(aiRepositories)
+        .set({ ...accessColumns(r.id, r, key), status: "new", errorCode: null, updatedAt: new Date() })
+        .where(eq(aiRepositories.id, r.id))
+        .returning();
+      rows.push(row);
+    }
+    await written?.(tx, rows, before);
+    return rows;
   });
 }
 
@@ -257,7 +367,7 @@ export async function pinHostKey(read: AiRepository | number, key: string, finge
  * What Try access found: the tip it read, or why not. A host that showed another key stays blocked until
  * an administrator confirms one: a try that went well since doesn't say which of the two is right.
  */
-export async function noteRepoTest(read: AiRepository, answer: { ok: true; commit: string } | { ok: false; code: "hostKey" | "repoAuth" | "repoUnreachable" | "repoRef" }, now = new Date()): Promise<AiRepository> {
+export async function noteRepoTest(read: AiRepository, answer: { ok: true; commit: string } | { ok: false; code: "hostKey" | "repoAuth" | "repoUnreachable" | "certificate" | "redirect" | "repoRef" }, now = new Date()): Promise<AiRepository> {
   return getDb().transaction(async (tx) => {
     const was = await lockedAsRead(tx, read);
     const blocked = was.status === "hostKeyChanged";

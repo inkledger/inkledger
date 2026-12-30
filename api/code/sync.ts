@@ -15,12 +15,12 @@ import { readingState } from "./access";
 import { rulesOf } from "./deny";
 import { lockedRepo, RepoGone } from "./repos/row";
 import { assertSafeSshHost, SshAddressError } from "./repos/sshAddress";
-import { privateKeyOf } from "./repos/store";
+import { openAccess } from "./repos/store";
 import { currentRunner } from "./runner/client";
 import type { CopyState, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./runner/protocol";
 
 /** Why a repository can't be handed to the runner at all: said beside the runner's own reasons. */
-export type CopyError = SyncError | "hostKeyMissing" | "keyUnreadable" | "host" | "unresolved";
+export type CopyError = SyncError | "hostKeyMissing" | "keyUnreadable" | "secretMoved" | "host" | "unresolved";
 
 export const SYNC_EVERY_MS = 2 * 60_000;
 /** While the runner is at work, how often it is asked how it goes. */
@@ -28,11 +28,11 @@ const FOLLOW_MS = 4_000;
 
 /**
  * The settings a look is made with, in short: what was said of others isn't about this repository any
- * more. When the host's key was confirmed too: the same key confirmed again is a reason to look again.
+ * more. Another secret is a reason to look again at once. When the host's key was confirmed too: the same key confirmed again is a reason to look again.
  */
-export const printOf = (r: Pick<AiRepository, "url" | "sourceVersion" | "acceptedCommit" | "branch" | "hostKey" | "hostKeyConfirmedAt" | "keyFingerprint">, deny: readonly string[]): string =>
+export const printOf = (r: Pick<AiRepository, "url" | "sourceVersion" | "acceptedCommit" | "branch" | "hostKey" | "hostKeyConfirmedAt" | "keyFingerprint" | "accessKind" | "accessUser" | "secretVersion" | "caCertificate">, deny: readonly string[]): string =>
   createHash("sha256")
-    .update(JSON.stringify([r.url, r.sourceVersion, r.acceptedCommit, r.branch, r.hostKey, r.hostKeyConfirmedAt?.getTime() ?? null, r.keyFingerprint, [...deny].sort()]))
+    .update(JSON.stringify([r.url, r.sourceVersion, r.acceptedCommit, r.branch, r.hostKey, r.hostKeyConfirmedAt?.getTime() ?? null, r.keyFingerprint, r.accessKind, r.accessUser, r.secretVersion, r.caCertificate, [...deny].sort()]))
     .digest("hex")
     .slice(0, 32);
 
@@ -44,8 +44,9 @@ export async function openRepos(): Promise<AiRepository[]> {
 
 /** A repository as the runner needs it for a look, or why it can't be reached now. */
 async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo: SyncRepo } | { ok: false; error: CopyError }> {
-  if (!r.hostKey) return { ok: false, error: "hostKeyMissing" };
-  if (r.status === "hostKeyChanged") return { ok: false, error: "hostKey" };
+  // Of the row this address was read from: a secret changed meanwhile is another look's.
+  const opened = openAccess(r);
+  if (!opened.ok) return opened;
   let ip: string | undefined;
   try {
     [ip] = await assertSafeSshHost(r.host, { databaseUrl: env.databaseUrl });
@@ -53,11 +54,8 @@ async function handed(r: AiRepository, deny: string[]): Promise<{ ok: true; repo
     if (!(e instanceof SshAddressError)) throw e;
     return { ok: false, error: e.problem === "unresolved" ? "unresolved" : "host" };
   }
-  // The key of the row this address was read from: one changed meanwhile is another look's.
-  const privateKey = privateKeyOf(r);
-  if (!privateKey) return { ok: false, error: "keyUnreadable" };
   if (!ip) return { ok: false, error: "unresolved" };
-  return { ok: true, repo: { id: r.id, sourceVersion: r.sourceVersion, acceptedCommit: r.acceptedCommit, url: r.url, host: r.host, ip, port: r.port, hostKey: r.hostKey, privateKey, branch: r.branch, deny, print: printOf(r, deny) } };
+  return { ok: true, repo: { id: r.id, sourceVersion: r.sourceVersion, acceptedCommit: r.acceptedCommit, url: r.url, host: r.host, ip, port: r.port, ...opened.access, branch: r.branch, deny, print: printOf(r, deny) } };
 }
 
 /** Why some repositories couldn't be handed over in the last round, by id. */
@@ -117,8 +115,11 @@ export async function syncRound(now: readonly number[] = []): Promise<Round> {
     if (h.ok) repos.push(h.repo);
     else blocked.set(r.id, h.error);
   }
+  const said = await runner.sync({ keep, repos, now: [...now] });
+  // What the runner would not take of one repository: the others went on.
+  for (const id of said.refused ?? []) if (!blocked.has(id)) blocked.set(id, "failed");
   for (const [id, error] of blocked) if (rows.find((r) => r.id === id)?.copyError !== error) await getDb().update(aiRepositories).set({ copyError: error }).where(eq(aiRepositories.id, id));
-  return { told: true, busy: await noteAll(await runner.sync({ keep, repos, now: [...now] }), blocked), blocked };
+  return { told: true, busy: await noteAll(said, blocked), blocked };
 }
 
 async function noteAll(said: SyncAnswer, blocked: Blocked): Promise<boolean> {

@@ -151,8 +151,14 @@ export type AiScopeView = {
 export const REPO_STATUSES = ["new", "ok", "failed", "hostKeyChanged"] as const;
 export type AiRepoStatus = (typeof REPO_STATUSES)[number];
 
-/** Why a pasted deploy key or an address is refused. */
-export type AiRepoProblem = "address" | "host" | "format" | "encrypted" | "type" | "count";
+/**
+ * Why a pasted deploy key, an address or an access is refused. "linkSecret": the address holds a user or a
+ * token; "linkBranch": it can be more than one branch's; "access": the address and what reaches it don't
+ * go together; "secret": its host or port changed, so the token or the password is asked again;
+ * "certificate": not certificates; "sharedKey": other repositories use the key, here or everywhere?;
+ * "sameKey": the repository to take the key from has none to give.
+ */
+export type AiRepoProblem = "address" | "host" | "format" | "encrypted" | "type" | "count" | "linkSecret" | "linkBranch" | "access" | "secret" | "certificate" | "sharedKey" | "sameKey";
 
 /** A repository as Settings › AI lists it: never its private key. */
 export type AiRepositoryView = {

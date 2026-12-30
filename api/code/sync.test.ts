@@ -164,3 +164,16 @@ describe("Update now", () => {
     await stopped;
   });
 });
+
+describe("a repository the runner would not take", () => {
+  it("is said to have failed, and the others are written down all the same", async () => {
+    const [bad, good] = [await repo(), await repo()];
+    await syncRound();
+    const print = (id: number) => sent[0].repos.find((r) => r.id === id)?.print ?? "";
+    said = [state(good, print(good))];
+    useRunnerForTests(runner({ sync: async () => ({ repos: said, usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0, refused: [bad] }) }));
+    await syncRound();
+    expect((await rowOf(bad)).copy_error).toBe("failed");
+    expect(await rowOf(good)).toMatchObject({ copy_error: null, ready_commit: COMMIT });
+  });
+});

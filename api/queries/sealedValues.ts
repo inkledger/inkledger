@@ -104,6 +104,9 @@ const aiOrgKey = sealedText({ name: "ai_org_keys.sealed_key", table: aiOrgKeys, 
 /** A repository's deploy key for issue planning (scope ai:repo:<id>, api/code/repos/store.ts). */
 const aiRepoKey = sealedText({ name: "ai_repositories.sealed_private_key", table: aiRepositories, id: aiRepositories.id, value: aiRepositories.sealedPrivateKey, key: "sealedPrivateKey", scope: (id) => `ai:repo:${id}` });
 
+/** A repository's token or password, with the address it is for (scope ai:repo-secret:<id>, api/code/repos/store.ts). */
+const aiRepoSecret = sealedText({ name: "ai_repositories.sealed_secret", table: aiRepositories, id: aiRepositories.id, value: aiRepositories.sealedSecret, key: "sealedSecret", scope: (id) => `ai:repo-secret:${id}` });
+
 /** A data source's role password for issue planning (scope ai:db:<id>, api/ai/data/store.ts). */
 const aiDataPassword = sealedText({ name: "ai_data_sources.sealed_password", table: aiDataSources, id: aiDataSources.id, value: aiDataSources.sealedPassword, key: "sealedPassword", scope: (id) => `ai:db:${id}` });
 
@@ -239,7 +242,7 @@ const erased = <P>(col: Column<P>): Sealed => ({
 });
 
 /** Every sealed column (a new one is added here, or keys-status and reseal miss it). */
-const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret), erased(aiUserKey), erased(aiOrgKey), erased(aiRepoKey), erased(aiDataPassword)];
+const COLUMNS: readonly Sealed[] = [erased(encryptedSecret), erased(webhookSecret), erased(mailAccountSecret), erased(mailCopySealed), erased(ideaFileData), erased(alertsWebhook), erased(offsiteSecret), erased(aiUserKey), erased(aiOrgKey), erased(aiRepoKey), erased(aiRepoSecret), erased(aiDataPassword)];
 
 export type ColumnKeys = { column: string; total: number; unreadable: number } & Record<KeyName, number>;
 
