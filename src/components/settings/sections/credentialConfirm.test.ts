@@ -31,7 +31,16 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
   return { DropdownMenu: through, DropdownMenuTrigger: through, DropdownMenuContent: through, DropdownMenuSeparator: () => null, DropdownMenuLabel: through, DropdownMenuItem: (p: Pressable) => (pressables.push(p), createElement("div", null, p.children)) };
 });
 
+// An open confirmation, drawn where it stands.
+vi.mock("@/components/ui/alert-dialog", async () => {
+  const { createElement, Fragment } = await import("react");
+  const through = ({ children }: { children?: ReactNode }) => createElement(Fragment, null, children);
+  const press = (p: Pressable) => (pressables.push(p), createElement("button", null, p.children));
+  return { AlertDialog: ({ open, children }: { open?: boolean; children?: ReactNode }) => (open ? createElement(Fragment, null, children) : null), AlertDialogContent: through, AlertDialogHeader: through, AlertDialogTitle: through, AlertDialogDescription: through, AlertDialogFooter: through, AlertDialogTrigger: through, AlertDialogCancel: press, AlertDialogAction: press };
+});
+
 const { SsoSection } = await import("./Sso");
+const { EnforceSsoDialog } = await import("./EnforceSso");
 const { OutlookSection } = await import("./Outlook");
 
 // Cut-offs nobody can undo: an identity provider's provisioning, an installed add-in. One press only asks.
@@ -39,7 +48,7 @@ describe("credentials cut off only once confirmed", () => {
   it("a SCIM token is not revoked by the press of Revoke alone", () => {
     const revoke = vi.fn();
     mutations["sso.revokeScimToken"] = { mutate: revoke };
-    queries["sso.list"] = { data: { providers: [{ id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [{ id: 9, label: "Okta SCIM", lastUsedAt: null }] }], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1 } };
+    queries["sso.list"] = { data: { providers: [{ id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [{ id: 9, label: "Okta SCIM", lastUsedAt: null }] }], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped: [] } };
     pressables.length = 0;
     renderToString(createElement(MemoryRouter, null, createElement(SsoSection)));
     control(t("settings.sso.revoke")).onClick?.();
@@ -68,5 +77,49 @@ describe("credentials cut off only once confirmed", () => {
     renderToString(createElement(OutlookSection));
     control(t("settings.outlook.keyMake")).onClick?.();
     expect(make).toHaveBeenCalledOnce();
+  });
+});
+
+describe("single sign-on enforced", () => {
+  const person = (n: number) => ({ id: n, username: `user${n}`, displayName: n === 1 ? "Ann Example" : "" });
+  const provider = { id: 5, name: "Okta", kind: "oidc", issuer: "", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [] };
+  /** What a press of Enforce on the first provider sends at once. */
+  const pressed = (agentKeysStopped: unknown[], others: unknown[] = [], label = t("settings.sso.enforce"), over = {}) => {
+    const enforce = vi.fn();
+    mutations["sso.setEnforced"] = { mutate: enforce };
+    queries["sso.list"] = { data: { providers: [{ ...provider, ...over }, ...others], publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped } };
+    pressables.length = 0;
+    renderToString(createElement(MemoryRouter, null, createElement(SsoSection)));
+    control(label).onClick?.();
+    return enforce.mock.calls;
+  };
+
+  it("asks first when someone's agent would stop", () => {
+    expect(pressed([person(1)])).toEqual([]);
+  });
+
+  it("is enforced at once when nobody's would, or they stopped already with another provider", () => {
+    expect(pressed([])).toEqual([[{ id: 5, enforced: true }]]);
+    expect(pressed([person(1)], [{ ...provider, id: 6, enforced: true }])).toEqual([[{ id: 5, enforced: true }]]);
+  });
+
+  it("is lifted at once", () => {
+    expect(pressed([person(1)], [], t("settings.sso.stopEnforcing"), { enforced: true })).toEqual([[{ id: 5, enforced: false }]]);
+  });
+
+  it("says whose, some by name and how many more, and goes on only when told", () => {
+    const [onConfirm, onClose] = [vi.fn(), vi.fn()];
+    const drawn = (n: number) => {
+      pressables.length = 0;
+      return renderToString(createElement(EnforceSsoDialog, { open: true, people: Array.from({ length: n }, (_, i) => person(i + 1)), onConfirm, onClose }));
+    };
+    expect(drawn(1)).toContain("Ann Example");
+    const many = drawn(8);
+    expect(many).toContain("8 people");
+    expect(many).toContain("Ann Example, user2, user3, user4, user5 and 3 more");
+    expect(many).not.toContain("user6");
+    expect(onConfirm).not.toHaveBeenCalled();
+    control(t("settings.sso.enforce")).onClick?.();
+    expect(onConfirm).toHaveBeenCalledOnce();
   });
 });

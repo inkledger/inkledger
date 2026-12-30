@@ -1329,7 +1329,7 @@ export const pagesRest = {
     likelihood: { low: "low", medium: "medium", high: "high" },
     confidence: "Confidence: {level}",
     changedSince: "The issue changed since",
-    changedSinceHint: "The issue's text changed on the tracker after this analysis read it: Re-analyse reads it again.",
+    changedSinceHint: "The issue's text changed on the tracker after this analysis read it.",
     why: "Why",
     limits: "Limits",
     regressions: "What could break",

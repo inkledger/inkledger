@@ -44,6 +44,11 @@ analyses of its own.
 - Access: a role, team, invitation, password reset, sign-on map or SCIM token that opens a repository can be given
   only by someone who reads it or manages the server. With linked accounts, only an owner changes a sign-on
   provider's identity or makes a SCIM token.
+- Single sign-on: taking a team out of a provider's map or default access, or removing the provider, takes its
+  accounts out of that team at once, those an administrator placed there by hand too (team leads stay).
+- SCIM: a write that opens code to someone is refused (403) once whoever made the token is turned off or no longer
+  has the rights to give it. Make a new token before they leave.
+- Single sign-on: before enforcing it, Settings says whose agents stop.
 
 ### Removed
 - AI analyses run by inkledger, on the server or your computer, by hand or on assignment, and publishing them.

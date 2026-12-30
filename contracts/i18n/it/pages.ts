@@ -2047,7 +2047,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
     likelihood: { low: "bassa", medium: "media", high: "alta" },
     confidence: "Affidabilità: {level}",
     changedSince: "La issue è cambiata da allora",
-    changedSinceHint: "Il testo della issue è cambiato sul tracker dopo questa analisi: Analizza di nuovo lo rilegge.",
+    changedSinceHint: "Il testo della issue è cambiato sul tracker dopo questa analisi.",
     why: "Perché",
     limits: "Limiti",
     regressions: "Cosa potrebbe rompersi",

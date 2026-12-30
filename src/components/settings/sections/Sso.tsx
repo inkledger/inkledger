@@ -35,6 +35,7 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { t } from "@/i18n";
 import { roleLabel } from "@/components/settings/roleLabel";
+import { EnforceSsoDialog } from "./EnforceSso";
 
 type Provider = inferRouterOutputs<AppRouter>["sso"]["list"]["providers"][number];
 type Role = inferRouterOutputs<AppRouter>["roles"]["list"][number];
@@ -332,6 +333,7 @@ export function SsoSection() {
   const [token, setToken] = useState<{ name: string; value: string } | null>(null);
   // A token revoked stops the provider's provisioning at once: asked first.
   const [revoking, setRevoking] = useState<{ id: number; label: string } | null>(null);
+  const [enforcing, setEnforcing] = useState<number | null>(null);
   const refresh = () => void utils.sso.list.invalidate();
   const remove = trpc.sso.removeProvider.useMutation({
     onSuccess: () => {
@@ -353,7 +355,9 @@ export function SsoSection() {
 
   if (list.isPending) return <Skeleton className="m-6 h-48" />;
   if (list.error) return <ErrorState message={errorText(list.error)} onRetry={() => list.refetch()} />;
-  const { providers, publicUrl, scimBase, breakGlassOwners } = list.data;
+  const { providers, publicUrl, scimBase, breakGlassOwners, agentKeysStopped } = list.data;
+  // Whose agents enforcing stops: nobody's more while another provider is enforced already.
+  const losesAgent = providers.some(p => p.enforced && !p.disabled) ? [] : agentKeysStopped;
   const roleList: Role[] = roles.data ?? [];
   // "Last used" as of when the list was read.
   const now = list.dataUpdatedAt;
@@ -457,7 +461,7 @@ export function SsoSection() {
                   <p className="text-caption text-muted-foreground">{t("settings.sso.enforceHint")}</p>
                   <p className="text-caption text-muted-foreground">{breakGlassOwners > 0 ? t("settings.sso.breakGlassCount", { count: breakGlassOwners }) : t("settings.sso.breakGlassNone")}</p>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant={p.enforced ? "outline" : "default"} size="sm" disabled={p.disabled || setEnforced.isPending || (!p.enforced && breakGlassOwners === 0)} onClick={() => setEnforced.mutate({ id: p.id, enforced: !p.enforced })}>
+                    <Button variant={p.enforced ? "outline" : "default"} size="sm" disabled={p.disabled || setEnforced.isPending || (!p.enforced && breakGlassOwners === 0)} onClick={() => (!p.enforced && losesAgent.length > 0 ? setEnforcing(p.id) : setEnforced.mutate({ id: p.id, enforced: !p.enforced }))}>
                       {p.enforced ? t("settings.sso.stopEnforcing") : t("settings.sso.enforce")}
                     </Button>
                     {breakGlassOwners === 0 && me && (
@@ -516,6 +520,8 @@ export function SsoSection() {
       </SettingsGroup>
 
       {editing && <ProviderDialog key={editing === "new" ? "new" : editing.id} provider={editing === "new" ? null : editing} roles={roleList} onClose={() => setEditing(null)} />}
+
+      <EnforceSsoDialog open={enforcing !== null} people={losesAgent} onConfirm={() => enforcing !== null && setEnforced.mutate({ id: enforcing, enforced: true })} onClose={() => setEnforcing(null)} />
 
       <Dialog open={token !== null} onOpenChange={o => !o && setToken(null)}>
         <DialogContent>

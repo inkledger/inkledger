@@ -77,7 +77,8 @@ stay the original ones. Every object of the archive is checked before it is used
   on disk (memory-backed where there is one) only while git needs it.
 
 ## Copies
-- The worker looks every 2 minutes, and at once after a change. A new copy is made when the branch or
+- The worker looks every 2 minutes, and at once after a change: a push is normally there within about 3
+  minutes, the fetch included. A new copy is made when the branch or
   the rules changed. It is made aside and switched at the end: the last good one stays readable.
 - A branch with nothing in common with what was read before is not published: the administrator says
   whether it is still the same project.
@@ -146,11 +147,13 @@ one a search covers every repository.
 - Short readings: twice the cores, from 2 to 6, at most 2 per person. History-wide searches: cores minus
   2, at least 1, one per person. Whoever has the fewest under way goes next.
 - Waiting doesn't count in the 4 minutes a reading may run; it waits at most 10. Past 100 waiting, or
-  20 of one person, "try again soon". 600 readings a minute per person (`RATE_LIMIT_AGENT_CODE`).
+  20 of one person, "try again soon". History-wide searches wait in a shorter line: 3 of one person, 20 for
+  each place there is for them. 600 readings a minute per person (`RATE_LIMIT_AGENT_CODE`).
 - After 20 seconds the answer is a ticket the app comes back with. The same search asked by two people
   runs once; who may read is still asked for each.
 - The runner fits in 3 GB on two cores. On stop it takes nothing new and finishes what is under way
-  (the compose files give it 75 seconds). Its protocol is version 4: an older runner is reported to the
+  (the compose files give it 75 seconds). The app asks a question it was turned away with (`busy`,
+  `runnerDown`) once more, ten seconds later, when no part of the answer had come. Its protocol is version 4: an older runner is reported to the
   administrator and nothing is read.
 
 ## Plans
