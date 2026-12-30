@@ -41,6 +41,34 @@ export function resolveAccess(groupMap: readonly GroupMapEntry[], defaults: SsoA
   };
 }
 
+/** What a provider hands out: its group map, and its default access. */
+export type Hands = { groupMap: readonly GroupMapEntry[]; defaultAccess: SsoAccess };
+
+/**
+ * The roles and teams someone could receive from `after` and not from `before` (pure), whatever groups
+ * they are in: an entry taken out drops its people into the default access, one moved lets another role win.
+ * People in no group, in one or in two tell it all: teams add up group by group, and one role wins over
+ * another between the two groups that name them.
+ */
+export function newlyHanded(before: Hands, after: Hands, ownerRoleId: number | null): { roleIds: number[]; teamIds: number[] } {
+  const byGroup = (h: Hands) => {
+    const out = new Map<string, { at: number; entry: GroupMapEntry }[]>();
+    h.groupMap.forEach((entry, at) => out.set(entry.group.toLowerCase(), [...(out.get(entry.group.toLowerCase()) ?? []), { at, entry }]));
+    // Only the entries of these groups, in the map's order.
+    return (groups: readonly string[]) => resolveAccess(groups.flatMap((g) => out.get(g) ?? []).sort((a, b) => a.at - b.at).map((x) => x.entry), h.defaultAccess, groups, ownerRoleId);
+  };
+  const [was, is] = [byGroup(before), byGroup(after)];
+  const groups = [...new Set([...before.groupMap, ...after.groupMap].map((e) => e.group.toLowerCase()))];
+  const roleIds = new Set<number>();
+  const teamIds = new Set<number>();
+  for (const people of [[], ...groups.flatMap((g, i) => [[g], ...groups.slice(i + 1).map((other) => [g, other])])]) {
+    const [had, gets] = [was(people), is(people)];
+    if (gets.roleId !== null && gets.roleId !== had.roleId) roleIds.add(gets.roleId);
+    for (const id of gets.teamIds) if (!had.teamIds.includes(id)) teamIds.add(id);
+  }
+  return { roleIds: [...roleIds], teamIds: [...teamIds] };
+}
+
 /** The teams a provider manages membership of: those its group map or default access names. */
 export function managedTeams(groupMap: readonly GroupMapEntry[], defaults: SsoAccess): number[] {
   return [...new Set([...groupMap.flatMap((e) => e.teamIds), ...defaults.teamIds])];

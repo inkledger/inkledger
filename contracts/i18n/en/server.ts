@@ -284,6 +284,7 @@ export const server = {
   },
   sso: {
     ownerIdentity: "Accounts sign in through this provider: only an owner changes what it is known by.",
+    mapOpensCode: "With this change, people who sign in through this provider could read repositories your account doesn't: taking out or moving a group counts too, as do the scopes and the claim its groups come from. Ask whoever manages the server.",
     ownerScimToken: "Accounts sign in through an identity provider: only an owner makes a SCIM token.",
     useProvider: "This account signs in through single sign-on: use the provider's button on the sign-in page.",
     lastBreakGlass: "Single sign-on is enforced: at least one owner must keep password sign-in (break-glass).",

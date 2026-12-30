@@ -25,7 +25,18 @@ const said = (p: Promise<unknown>) =>
     (e: unknown) => (e instanceof Error && "code" in e ? `${String(e.code)}: ${e.message}` : String(e)),
   );
 const REFUSED = "FORBIDDEN: This access covers repositories your account doesn't read. Ask whoever manages the server.";
+const MAP_REFUSED = "FORBIDDEN: With this change, people who sign in through this provider could read repositories your account doesn't: taking out or moving a group counts too, as do the scopes and the claim its groups come from. Ask whoever manages the server.";
 const permissions = (...p: string[]) => JSON.stringify(p);
+/** The repositories an account reads now. */
+const reads = async (id: number) => (await (await import("../code/access")).standingOf(id))?.repos.map((r) => r.row.name) ?? null;
+/** Someone signing in through a provider, in these groups. */
+async function signIn(providerId: number, subject: string, groups: string[]): Promise<User> {
+  const provider = await (await import("../sso/store")).providerById(providerId);
+  if (!provider) throw new Error("no provider");
+  const out = await (await import("../sso/accounts")).accountFor(provider, { subject, username: subject, email: "", name: subject, groups }, { req: new Request("http://localhost/") });
+  if ("failure" in out) throw new Error(out.failure);
+  return out.user;
+}
 
 const role = async (key: string) => (await q<{ id: number }>("INSERT INTO roles (key, name, scope, permissions, system, created_at) VALUES (?, ?, 'server', '[]', 0, 1) RETURNING id", key, key))[0].id;
 const team = async (name: string, externalId: string | null = null) => (await q<{ id: number }>("INSERT INTO teams (name, external_id, created_at) VALUES (?, ?, 1) RETURNING id", name, externalId))[0].id;
@@ -144,12 +155,60 @@ describe("single sign-on", () => {
     const { id } = await as(owner).sso.createProvider(mapped);
     const update = (o: object) => said(as(itAdmin).sso.updateProvider({ ...mapped, id, ...o }));
     expect(await update({ name: "Renamed" })).toBe("done");
-    expect(await update({ groupMap: [...mapped.groupMap, { group: "others", permissions: [], teamIds: [readers] }] })).toBe(REFUSED);
-    expect(await update({ jitEnabled: true })).toBe(REFUSED);
-    expect(await update({ claimMap: { groups: "department" } })).toBe(REFUSED);
+    expect(await update({ groupMap: [...mapped.groupMap, { group: "others", permissions: [], teamIds: [readers] }] })).toBe(MAP_REFUSED);
+    expect(await update({ jitEnabled: true })).toBe(MAP_REFUSED);
+    expect(await update({ claimMap: { groups: "department" } })).toBe(MAP_REFUSED);
     expect(await update({ disabled: true })).toBe("done");
-    expect(await update({ disabled: false })).toBe(REFUSED);
+    expect(await update({ disabled: false })).toBe(MAP_REFUSED);
     expect(await update({ disabled: true, groupMap: [] })).toBe("done");
+  });
+
+  describe("a change to the map gives nobody code its author doesn't read", () => {
+    const none = { permissions: [], teamIds: [] };
+    const jit = { ...provider, jitEnabled: true };
+    const save = (id: number, o: object) => said(as(itAdmin).sso.updateProvider({ ...jit, id, ...o }));
+
+    it("a group taken out doesn't fall into a default access that reads some", async () => {
+      const map = { groupMap: [{ group: "contractors", ...none }, { group: "Contractors", ...none }], defaultAccess: { ...none, teamIds: [readers] } };
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      const who = await signIn(id, "contractor", ["contractors"]);
+      expect(await save(id, { ...map, groupMap: [] })).toBe(MAP_REFUSED);
+      await signIn(id, "contractor", ["contractors"]);
+      expect(await reads(who.id)).toEqual([]);
+      // Said twice, in two cases: one of them goes and nobody falls anywhere.
+      expect(await save(id, { ...map, groupMap: [map.groupMap[0]] })).toBe("done");
+    });
+
+    it("the order doesn't let another role win", async () => {
+      const plain = await role(`plain-${++n}`);
+      const [a, b, c] = [{ group: "ext", ...none, roleId: plain }, { group: "all", ...none, roleId: readerRole }, { group: "ops", ...none, teamIds: [plainTeam] }];
+      const { id } = await as(owner).sso.createProvider({ ...jit, groupMap: [a, b, c] });
+      const who = await signIn(id, "outside", ["ext", "all"]);
+      expect(await save(id, { groupMap: [b, a, c] })).toBe(MAP_REFUSED);
+      expect(await save(id, { groupMap: [{ ...a, roleId: null }, b, c] })).toBe(MAP_REFUSED);
+      expect(await save(id, { groupMap: [b, c] })).toBe(MAP_REFUSED);
+      await signIn(id, "outside", ["ext", "all"]);
+      expect(await reads(who.id)).toEqual([]);
+      // Nobody gains anything: a group that names no role moved, one that reads code taken out.
+      expect(await save(id, { groupMap: [c, a, b] })).toBe("done");
+      expect(await save(id, { groupMap: [c, a] })).toBe("done");
+    });
+
+    it("the scopes, which decide the groups that come back, are held as the groups' claim is", async () => {
+      const map = { scopes: "openid", groupMap: [{ group: "eng", ...none, teamIds: [readers] }] };
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      expect(await save(id, { ...map, scopes: "openid groups" })).toBe(MAP_REFUSED);
+      expect(await save(id, { ...map, name: "Renamed" })).toBe("done");
+    });
+
+    it("whoever reads what it hands out may; taking it away is anyone's", async () => {
+      const map = { groupMap: [{ group: "eng", ...none, teamIds: [readers] }] };
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      const reader = await account({ permissions: permissions("manageAuth") });
+      await join(readers, reader);
+      expect(await said(as(reader).sso.updateProvider({ ...jit, id, groupMap: [...map.groupMap, { group: "ops", ...none, teamIds: [readers] }] }))).toBe("done");
+      expect(await save(id, { groupMap: [{ group: "eng", ...none }, { group: "ops", ...none, teamIds: [readers] }] })).toBe("done");
+    });
   });
 
   it("what tells its people apart is an owner's to change once accounts are linked", async () => {

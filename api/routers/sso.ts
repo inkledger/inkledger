@@ -20,7 +20,7 @@ import { env } from "../lib/env";
 import { activeProviders, claimMapOf, defaultAccessOf, groupMapOf, providerById, sealClientSecret } from "../sso/store";
 import { assertIdpUrl, forgetProvider, SsoError } from "../sso/oidc";
 import { spUrls } from "../sso/urls";
-import { linkedCount } from "../sso/accounts";
+import { linkedCount, newlyHanded, type Hands } from "../sso/accounts";
 import { ssoTestOf } from "../sso/routes";
 
 const manage = permProcedure("manageAuth");
@@ -91,19 +91,12 @@ async function assertWithinCaller(user: User, p: ProviderInput): Promise<Account
   return me;
 }
 
-type Hands = Pick<ProviderInput, "groupMap" | "defaultAccess">;
-/** Each role and team a provider hands out, with the group it is for ("" for the default access). */
-const handedOut = (p: Hands) =>
-  [...p.groupMap.map((e) => ({ ...e, group: `group ${e.group.toLowerCase()}` })), { ...p.defaultAccess, group: "" }].flatMap((e) => [
-    ...(e.roleId == null ? [] : [{ to: `${e.group}|role ${e.roleId}`, roleId: e.roleId }]),
-    ...e.teamIds.map((teamId) => ({ to: `${e.group}|team ${teamId}`, teamId })),
-  ]);
-/** The roles and teams of `p` that code may be opened to, less the ones `kept` hands to the same group already. */
-function openersIn(p: Hands, kept?: Hands): CodeOpeners {
-  const had = new Set(kept ? handedOut(kept).map((h) => h.to) : []);
-  const fresh = handedOut(p).filter((h) => !had.has(h.to));
-  return { roleIds: fresh.flatMap((h) => ("roleId" in h ? [h.roleId] : [])), teamIds: fresh.flatMap((h) => ("teamId" in h ? [h.teamId] : [])) };
-}
+/** Every role and team a provider hands out, whoever to. */
+const openersIn = (p: Hands): CodeOpeners => {
+  const all = [...p.groupMap, p.defaultAccess];
+  return { roleIds: all.flatMap((e) => e.roleId ?? []), teamIds: all.flatMap((e) => e.teamIds) };
+};
+const handsOf = (p: IdentityProvider): Hands => ({ groupMap: groupMapOf(p), defaultAccess: defaultAccessOf(p) });
 
 /** What tells a provider's people apart: changed, someone else may answer for an account linked to it. */
 const knownBy = (p: ReturnType<typeof values>, claims: ProviderInput["claimMap"]) =>
@@ -225,9 +218,10 @@ export const ssoRouter = createRouter({
       if (!before) throw notFound();
       const sameIdentity = knownBy(values(input), input.claimMap) === storedKnownBy(before);
       if (!me.access.owner && !sameIdentity && (await hasAccounts(tx, before.id))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.ownerIdentity") });
-      // What it handed out already stays the owner's word, unless this lets new people have it: turned on, making accounts, or its groups read from elsewhere.
-      const opensUp = !input.disabled && (before.disabledAt !== null || (input.jitEnabled && before.jitEnabled !== 1) || !sameIdentity || (input.claimMap.groups ?? "") !== (claimMapOf(before).groups ?? ""));
-      await assertMayGiveCode(me, openersIn(input, opensUp ? undefined : { groupMap: groupMapOf(before), defaultAccess: defaultAccessOf(before) }), tx);
+      // What it handed out already stays the owner's word, unless this lets new people have it: turned on, making accounts, or its groups read from elsewhere (another claim, or scopes that bring others).
+      const opensUp = !input.disabled && (before.disabledAt !== null || (input.jitEnabled && before.jitEnabled !== 1) || !sameIdentity || (input.claimMap.groups ?? "") !== (claimMapOf(before).groups ?? "") || values(input).scopes !== before.scopes);
+      const given = opensUp ? openersIn(input) : newlyHanded(handsOf(before), input, (await roleByKey("owner", tx))?.id ?? null);
+      await assertMayGiveCode(me, given, tx, "server.sso.mapOpensCode");
       // Turned off, it can't stay enforced (nobody could sign in through it).
       const off = input.disabled ? { disabledAt: before.disabledAt ?? new Date(), enforced: 0 } : { disabledAt: null };
       const [after] = await tx.update(identityProviders).set({ ...values(input), ...secret, ...off }).where(eq(identityProviders.id, before.id)).returning();

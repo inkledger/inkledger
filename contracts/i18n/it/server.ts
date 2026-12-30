@@ -284,6 +284,7 @@ export const server: Shape<typeof en> = {
   },
   sso: {
     ownerIdentity: "Ci sono account che accedono con questo provider: solo un proprietario può cambiare ciò che lo identifica.",
+    mapOpensCode: "Con questa modifica chi accede con questo provider potrebbe leggere repository che il tuo account non legge: conta anche togliere o spostare un gruppo, come pure gli scope e il claim da cui arrivano i gruppi. Chiedi a chi gestisce il server.",
     ownerScimToken: "Ci sono account che accedono con un provider di identità: solo un proprietario può creare un token SCIM.",
     useProvider: "Questo account accede con il single sign-on: usa il pulsante del provider nella pagina di accesso.",
     lastBreakGlass: "Il single sign-on è obbligatorio: almeno un proprietario deve mantenere l'accesso con password (break-glass).",
