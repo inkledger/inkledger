@@ -304,7 +304,8 @@ function whyNoCode(code: CodeReach): string {
  * person when none is linked), and in plain words how the model reads them, or why it can't.
  */
 function CodeRow({ code }: { code: CodeReach }) {
-  if (code.loading) return null;
+  // With no runner configured nothing speaks of code.
+  if (code.loading || code.reason === "runnerOff") return null;
   const linked = code.repos.filter(r => r.linked);
   const shown = linked.length ? linked : code.repos;
   const more = shown.length - REPOS_SHOWN;
