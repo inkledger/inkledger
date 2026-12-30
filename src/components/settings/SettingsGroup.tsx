@@ -151,7 +151,9 @@ export function SettingsRow({
         )}
         {hint && <p className="text-caption text-muted-foreground">{hint}</p>}
       </div>
-      {children && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{children}</div>}
+      {children && (
+        <div className={cn("flex items-center gap-2", inline ? "shrink-0" : "min-w-0 max-w-full flex-wrap")}>{children}</div>
+      )}
     </div>
   );
 }
