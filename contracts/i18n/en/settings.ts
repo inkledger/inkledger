@@ -1333,6 +1333,12 @@ export const settings = {
     enforceHint: "Everyone signs in through this provider except break-glass owners, who keep their password in case the provider fails.",
     enforce: "Enforce",
     enforced: "Enforced",
+    enforceAskTitle: "Enforce single sign-on?",
+    enforceStops: {
+      one: "The coding agent of {names}, who has a password account, stops working here: it no longer tracks time, reads or writes.",
+      other: "The coding agents of {count} people with a password account stop working here: they no longer track time, read or write. They are {names}.",
+    },
+    enforceAgain: "Single sign-on gives each person an account of its own: their agent works again once they link it from there, or once you stop enforcing. Break-glass owners keep theirs.",
     stopEnforcing: "Stop enforcing",
     breakGlassCount: { one: "1 break-glass owner keeps password sign-in.", other: "{count} break-glass owners keep password sign-in." },
     breakGlassNone: "No owner keeps password sign-in yet: mark at least one as break-glass (Users) before enforcing.",
@@ -2092,7 +2098,7 @@ export const settings = {
   agents: {
     code: {
       title: "inkledger's repositories",
-      text: "Your coding agent can read these repositories through inkledger, always at the branch's last commit: ask it about the code or who changed what, with nothing to download. It never writes there. What it reads goes to the AI service your agent uses.",
+      text: "Your coding agent can read these repositories through inkledger: ask it about the code or who changed what, with nothing to download. A conversation starts from the branch's last commit and stays on it until you ask for the latest or leave it alone for 12 hours. It never writes there. What it reads goes to the AI service your agent uses.",
       keywords: "code repository repositories git history commit branch read claude mcp analyst",
       on: "Use inkledger's repositories",
       onHint: "Off, your agent reads only the files in the folder where you start it: the choice for working on your own checkout.",

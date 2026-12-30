@@ -1333,6 +1333,12 @@ export const settings: Shape<typeof en> = {
     enforceHint: "Tutti accedono tramite questo provider tranne i proprietari break-glass, che mantengono la password nel caso il provider non funzioni.",
     enforce: "Rendi obbligatorio",
     enforced: "Obbligatorio",
+    enforceAskTitle: "Rendere obbligatorio il single sign-on?",
+    enforceStops: {
+      one: "L'agente di codice di {names}, che ha un account con password, smette di funzionare qui: non registra più tempo, non legge e non scrive.",
+      other: "Gli agenti di codice di {count} persone con un account con password smettono di funzionare qui: non registrano più tempo, non leggono e non scrivono. Sono {names}.",
+    },
+    enforceAgain: "Il single sign-on dà a ogni persona un account a parte: il suo agente torna a funzionare quando lo ricollega da lì, o quando togli l'obbligo. I proprietari break-glass mantengono il proprio.",
     stopEnforcing: "Togli l'obbligo",
     breakGlassCount: { one: "1 proprietario break-glass mantiene l'accesso con password.", other: "{count} proprietari break-glass mantengono l'accesso con password." },
     breakGlassNone: "Nessun proprietario mantiene ancora l'accesso con password: segnane almeno uno come break-glass (Utenti) prima di rendere obbligatorio il single sign-on.",
@@ -2219,7 +2225,7 @@ export const settings: Shape<typeof en> = {
   agents: {
     code: {
       title: "Repository di inkledger",
-      text: "Il tuo agente di codice può leggere questi repository tramite inkledger, sempre all'ultimo commit del branch: chiedigli del codice o chi ha cambiato cosa, senza scaricare nulla. Non ci scrive mai. Ciò che legge arriva al servizio AI che il tuo agente usa.",
+      text: "Il tuo agente di codice può leggere questi repository tramite inkledger: chiedigli del codice o chi ha cambiato cosa, senza scaricare nulla. Una conversazione parte dall'ultimo commit del branch e resta su quello finché non chiedi il più recente o non la lasci ferma per 12 ore. Non ci scrive mai. Ciò che legge arriva al servizio AI che il tuo agente usa.",
       keywords: "codice repository repo git storia commit branch leggere claude mcp analista",
       on: "Usa i repository di inkledger",
       onHint: "Spento, il tuo agente legge solo i file della cartella in cui lo avvii: è la scelta per lavorare sulla tua copia.",

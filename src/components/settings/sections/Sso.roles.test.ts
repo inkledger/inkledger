@@ -13,7 +13,7 @@ const { SsoSection } = await import("./Sso");
 
 const provider = (over: Record<string, unknown> = {}) => ({ id: 5, name: "Okta", kind: "oidc", issuer: "https://idp.example.com", linked: 0, enforced: false, disabled: false, urls: null, scimTokens: [], ...over });
 const draw = (providers: unknown[], at = "/settings/sso") => {
-  queries["sso.list"] = { data: { providers, publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1 } };
+  queries["sso.list"] = { data: { providers, publicUrl: "https://ikl.example.com", scimBase: null, breakGlassOwners: 1, agentKeysStopped: [] } };
   return renderToString(createElement(MemoryRouter, { initialEntries: [at] }, createElement(SsoSection)));
 };
 
