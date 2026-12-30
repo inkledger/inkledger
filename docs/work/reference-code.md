@@ -114,10 +114,12 @@ one a search covers every repository.
   anyway. Anything with contents in it (`-p`, `--stat`, `-S`, `-L`, `--follow`, `show`, `blame`) is refused.
 - Whether the runner is there is asked before a reading, never once its answer is here: what a person may
   read is checked again then, and a runner being replaced goes away right after its last answer.
-- Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins
-  before the model sees them; Claude Code saves a very long one to a local file. A log with no number of
-  commits comes a page at a time and says so, before a long page as well as after it: of an answer kept in a
-  file the model sees how it begins. An answer over 32 MB is refused by the runner, and one over 16 MB by the app:
+- Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins.
+  Past 20,000 characters (50,000 of files read by name) the model gets how the answer begins, its totals and
+  what it left out, told that it is the beginning; the same call with `whole: true` gives all of it. The
+  client's own way with a long answer is a file it shows nothing of and tells the model to read whole: it cost
+  twenty times the same question on a checkout. A log with no number of commits comes a page at a time and says
+  so, before a long page as well as after it. An answer over 32 MB is refused by the runner, and one over 16 MB by the app:
   Claude Code closes the connection at a longer message, and the conversation would lose every tool.
 - The conversation keeps one commit per repository. `code_sources` with `latest: true` moves on, or 12
   hours without readings.

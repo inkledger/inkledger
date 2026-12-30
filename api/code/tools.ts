@@ -11,8 +11,8 @@ import { lineOf, pathsChanged, wordsOf } from "./gitWords";
 
 /**
  * How much of an answer comes at once (chars). Nothing is ever left out: a longer answer comes in parts,
- * each saying which it is and how many there are (partOf), so whoever reads gets all of it, as from a
- * checkout of their own. The app tells the client how long an answer may be (src-tauri/src/agent.rs).
+ * each saying which it is and how many there are (partOf). The app joins them, and gives a long answer by its
+ * beginning unless asked for the whole (src-tauri/src/code_reading.rs).
  */
 export const PART_CHARS = 100_000;
 export const READ_FILES_MAX = 10;

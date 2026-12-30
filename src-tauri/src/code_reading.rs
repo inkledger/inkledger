@@ -69,12 +69,65 @@ pub struct Reading {
     parts: Vec<String>,
     stamp: Option<String>,
     again: bool,
+    room: Room,
+}
+
+/// How much of an answer Claude is given at once (characters). Past what a message to it may hold, Claude Code
+/// puts the answer in a file, shows nothing of it and tells Claude to read all of the file: it cost twenty times
+/// the same question on a checkout, where a command that long shows how it begins. So does this, with what it
+/// adds up to and what it left out; all of it is the same call with `whole`.
+#[derive(Debug, Clone, Copy)]
+struct Room {
+    most: usize,
+    /// Of a longer one, this much
+    begins: usize,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Room { most: usize::MAX, begins: usize::MAX }
+    }
+}
+
+impl Room {
+    fn of(tool: &str) -> Self {
+        match tool {
+            // Files asked for by name are there to be read: as much as a reading tool gives at once.
+            "read" => Room { most: 50_000, begins: 40_000 },
+            _ => Room { most: 20_000, begins: 10_000 },
+        }
+    }
+
+    /// How a long answer begins, with its last notes, and what is said of the rest. None: it is given whole.
+    fn beginning(self, all: &str) -> Option<(String, String)> {
+        let chars = all.chars().count();
+        if chars <= self.most {
+            return None;
+        }
+        let end = all.char_indices().nth(self.begins).map_or(all.len(), |(i, _)| i);
+        let cut = all[..end].rfind('\n').filter(|&i| i > end / 2).unwrap_or(end);
+        let note = |l: &str| l.starts_with('[') && l.ends_with(']');
+        let foot = all[cut..].rsplit_once("\n\n").map(|(_, f)| f).filter(|f| f.len() < 5_000 && f.lines().all(note));
+        let shown = [Some(&all[..cut]), Some("…"), foot].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let lines = all[..cut].lines().count();
+        let said = format!(
+            "ONLY THE BEGINNING: lines 1-{lines} of {} ({} of {chars} characters). For the rest ask for less (a folder, a file, a period, fewer commits) or for a page (offset, or --skip); the same call with whole: true gives all of it.",
+            all.lines().count(),
+            all[..cut].chars().count()
+        );
+        Some((shown, said))
+    }
 }
 
 const CUT_OFF: &str = "The answer came in pieces that don't fit together, so none of it is shown: ask again.";
 const KEEPS_CHANGING: &str = "What may be read of these repositories is changing right now, so nothing is shown: ask again in a moment.";
 
 impl Reading {
+    /// `whole`: all of it, however long.
+    pub fn of(tool: &str, whole: bool) -> Self {
+        Reading { room: if whole { Room::default() } else { Room::of(tool) }, ..Self::default() }
+    }
+
     /// The server's answer to what was last asked.
     pub fn take(&mut self, reply: &Value, held: &mut Held) -> Next {
         match text(reply, "/status") {
@@ -119,7 +172,13 @@ impl Reading {
         held.remember(reply);
         let whole = std::mem::take(&mut self.parts).concat();
         let error = reply.get("error").and_then(Value::as_bool) == Some(true);
-        Next::Say(said(reply, &whole, error), error)
+        Next::Say(
+            match self.room.beginning(&whole).filter(|_| !error) {
+                Some((begins, note)) => format!("{note}\n{}\n{note}", said(reply, &begins, error)),
+                None => said(reply, &whole, error),
+            },
+            error,
+        )
     }
 }
 
@@ -272,6 +331,31 @@ mod tests {
         r.take(&part(1, "a"), &mut held);
         assert_eq!(r.take(&part(2, "b"), &mut held), Next::Start, "another version: from the start");
         assert_eq!(Reading::default().take(&json!({ "error": "HTTP 502" }), &mut held), Next::Say(CUT_OFF.into(), true));
+    }
+
+    #[test]
+    fn of_a_long_answer_how_it_begins_what_it_adds_up_to_and_what_it_left_out() {
+        let lines: String = (0..2_000).map(|i| format!("è{i} {}\n", "x".repeat(20))).collect();
+        let all = format!("[2000 files in all]\n\n{lines}\n\n[2000 files in all]\n[not gone through: 3 links]");
+        let reply = json!({ "status": "done", "text": all, "part": 1, "parts": 1, "ticket": null, "stamp": "s", "sources": [], "skipped": [], "renamed": [], "error": false });
+        let of = |tool: &str, whole: bool| match Reading::of(tool, whole).take(&reply, &mut Held::default()) {
+            Next::Say(text, false) => text,
+            n => panic!("{n:?}"),
+        };
+        let said = of("grep", false);
+        assert!(said.starts_with("ONLY THE BEGINNING: lines 1-") && said.trim_end().ends_with("gives all of it."), "{said}");
+        assert!(
+            said.contains("\n[2000 files in all]\n\nè0 ") && said.contains("…\n\n[2000 files in all]\n[not gone through: 3 links]\n=====")
+        );
+        assert!(said.chars().count() < 11_500 && !said.contains("è1999"));
+        // To the end of a line, never inside one.
+        assert!(said.split_once("\n\n…").unwrap().0.ends_with(&"x".repeat(20)));
+        assert!(of("grep", true).contains("è1999") && !of("grep", true).contains("ONLY"));
+        assert!(of("read", false).contains("è1500"), "a file asked for by name: as much as a reading tool gives");
+        // One line longer than there is room for.
+        let reply = json!({ "status": "done", "text": "à".repeat(30_000), "part": 1, "parts": 1, "stamp": "s", "error": false });
+        let Next::Say(said, _) = Reading::of("git", false).take(&reply, &mut Held::default()) else { panic!() };
+        assert!(said.contains("lines 1-1 of 1 (10000 of 30000 characters)"), "{said}");
     }
 
     #[test]

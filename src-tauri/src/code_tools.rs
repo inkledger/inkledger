@@ -98,6 +98,9 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         let mut properties = json!({ "account": account });
         if let (Some(all), Value::Object(more)) = (properties.as_object_mut(), own) {
             all.extend(more);
+            if name != "code_sources" {
+                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning." }));
+            }
         }
         json!({
             "name": name,
@@ -110,7 +113,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
     let path = |what: &str| json!({ "type": "string", "description": what });
     let sources = tool(
         "code_sources",
-        "The repositories the user's inkledger server keeps for their agents: the path of each, its branch, the commit this conversation reads, its tracker projects, behind when its copy may lag, the files left out (excludes, and excludesToo of that one: they can't be found or read here, so finding none doesn't mean there is or was none), and the user's own copies at hand (here: which to read; where they are is after the list). Call it first for a question about a project's code or history, unless you were told at the start which there are. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
+        "The repositories the user's inkledger server keeps for their agents: the path of each, its branch, the commit this conversation reads, its tracker projects, behind when its copy may lag, the files left out (excludes, and excludesToo of that one: they can't be found or read here, so finding none doesn't mean there is or was none), and the user's own copies at hand (here: which to read; where they are is after the list). When this server's instructions already list them, go straight to the other code tools: their answers name the commit read. Call it when they don't, or to ask what is left out. A conversation stays on the versions it began with; latest=true moves it to the latest ones.",
         json!({ "latest": { "type": "boolean", "description": "Move to the latest versions." } }),
         &[],
     );
@@ -465,14 +468,16 @@ impl Code {
         if let Some(m) = own.as_object_mut() {
             m.remove("account");
         }
+        // The app's alone: the server always gives all of an answer.
+        let whole = own.as_object_mut().and_then(|m| m.remove("whole")).and_then(|w| w.as_bool()) == Some(true);
         let said = match name {
             "code_sources" => self.tell_sources(link, &key, own.get("latest").and_then(Value::as_bool) == Some(true)).await,
-            _ => self.read(link, &key, name.trim_start_matches("code_"), &own).await,
+            _ => self.read(link, &key, name.trim_start_matches("code_"), &own, whole).await,
         };
         said.unwrap_or_else(|e| (e, true))
     }
 
-    async fn read(&self, link: &Link, key: &str, tool: &str, args: &Value) -> Result<Said, String> {
+    async fn read(&self, link: &Link, key: &str, tool: &str, args: &Value, whole: bool) -> Result<Said, String> {
         let server = self.server(&link.origin);
         let asked = folders(tool, args);
         let mut took = tokio::select! {
@@ -480,7 +485,8 @@ impl Code {
             () = cancelled() => return Ok(stopped()),
         };
         let mut epoch = locked(&server.kept).epoch;
-        let mut reading = Reading::default();
+        let fresh = || Reading::of(tool, whole);
+        let mut reading = fresh();
         let mut next = Next::Start;
         // The runner wasn't there once already, in this call.
         let mut away = false;
@@ -568,7 +574,7 @@ impl Code {
             if gone && std::mem::take(&mut took) {
                 self.begin(link, key, &server, &asked).await?;
                 epoch = locked(&server.kept).epoch;
-                (reading, next) = (Reading::default(), Next::Start);
+                (reading, next) = (fresh(), Next::Start);
             } else if turned_away && !begun && !std::mem::replace(&mut away, true) {
                 tokio::select! {
                     () = tokio::time::sleep(self.pause * AWAY_PAUSES) => next = Next::Start,
