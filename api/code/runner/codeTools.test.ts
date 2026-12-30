@@ -8,7 +8,9 @@ import { proveArchive, RULES_TWO } from "./archiveProof";
 import { createCodeTools } from "./codeTools";
 import { createGit } from "./git";
 import { aliasOf, merged, nameOf, withoutEmails, written } from "./history";
-import { createLibrary } from "./library";
+import { read } from "./files";
+import { NOTHING_MISSING } from "./found";
+import { createLibrary, type Place } from "./library";
 import { modulesOf, submoduleRemote } from "./missing";
 import type { Linked, ReadSource, SyncRepo } from "./protocol";
 import { createReadings } from "./readings";
@@ -181,6 +183,20 @@ describe("files", { timeout: 60_000 }, () => {
     if (!file_path.includes("..")) expect(a.text).toContain("/inkledger/shop/");
   });
 
+  it("a file past what one answer may be is read in pieces, never whole in memory", async () => {
+    const files = join(base, "large");
+    mkdirSync(files);
+    writeFileSync(join(files, "big.txt"), `${"x".repeat(99)}\n`.repeat(400_000));
+    const place = { files, denied: () => false } as unknown as Place;
+    const big = async (f: object) => {
+      const found = await read(place, { files: [{ file_path: "big.txt", ...f }] }, NOTHING_MISSING, new AbortController().signal);
+      if (found.kind !== "read") throw new Error(found.kind);
+      return { error: found.files[0].error, text: found.files[0].text((rel) => rel) };
+    };
+    expect(await big({})).toMatchObject({ error: true, text: expect.stringContaining("read it in pieces, with offset and limit") });
+    expect(await big({ offset: 399_999 })).toEqual({ error: false, text: `big.txt (lines 399999-400000 of 400000)\n399999\t${"x".repeat(99)}\n400000\t${"x".repeat(99)}` });
+  });
+
   it("read a folder, and the root", async () => {
     const { text } = await ask("read", { file_path: "/inkledger/shop" }, [shop]);
     expect(text).toMatch(/^\/inkledger\/shop\/ \(a folder\)\ncommon\/ \(a submodule/);
@@ -208,7 +224,9 @@ describe("history", { timeout: 60_000 }, () => {
     expect(body(await run(`log -n 1 --format=%an ${at.two}`))).toBe("CORP\\bob");
     expect(await run(`show ${at.two}`)).toContain("+// owner: ops@example.com");
     // Nor can one be looked for by the commits it finds.
-    expect(await run("log --grep=ada@example --oneline")).toContain("Nothing found");
+    const byAddress = await run("log --grep=ada@example --oneline");
+    expect(byAddress).toContain("Nothing found");
+    expect(byAddress).toContain("email addresses in commit messages are never shown, so not searched either");
     // An author is found by it, as git does, and it isn't shown.
     for (const by of ["bob@example.com", "'<bob'"])
       for (const command of [`log --author=${by} --format='%s|%an|%B'`, `log --author=${by} -s`, `log --author=${by} --format=fuller`, `shortlog --author=${by}`]) {

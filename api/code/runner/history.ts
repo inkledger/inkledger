@@ -350,6 +350,7 @@ async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean
     const kept = (await refsOf(r.place.archive))?.excluded.size ?? 0;
     if (kept > 0) notes.push(() => `${kept} content${kept === 1 ? "" : "s"} of this history ${kept === 1 ? "is" : "are"} never read here (code_sources says by which rules), so not searched either`);
   }
+  if (a.greps.some((g) => g.includes("@"))) notes.push(() => "email addresses in commit messages are never shown, so not searched either: --author finds a person by theirs");
   const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);
   if (empty) {
     notes.push(() => `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}`);
