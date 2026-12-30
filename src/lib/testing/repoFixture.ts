@@ -26,6 +26,7 @@ export const repo = (over: Partial<RepositoryView> = {}): RepositoryView => ({
   accessUser: null,
   certificates: [],
   sourceVersion: 1,
+  mark: "m1",
   denyGlobs: null,
   denyDefaults: [".env"],
   ...over,

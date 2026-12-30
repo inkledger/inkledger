@@ -96,20 +96,21 @@ describe("scopes", () => {
   it("a new key; a new host forgets its pinned key; another address is linked again by hand; removed", async () => {
     const shop = (await owner.c.ai.repos.list()).find((r) => r.name === "Shop")!;
     const s = (await owner.c.ai.scopes.list()).find((x) => x.projectKey === "SHOP")!;
-    const rotated = await owner.c.ai.repos.rotateKey({ id: shop.id, key: generate });
+    const seen = async () => (await owner.c.ai.repos.list()).find((r) => r.id === shop.id)?.mark;
+    const rotated = await owner.c.ai.repos.rotateKey({ id: shop.id, key: generate, seen: await seen() });
     expect(rotated).toMatchObject({ ok: true });
     if (rotated.ok) expect(rotated.publicKey).not.toBe(shop.publicKey);
 
     await q("UPDATE ai_repositories SET host_key = 'k', host_key_fingerprint = 'SHA256:pinned', host_key_confirmed_at = 1, status = 'ok' WHERE id = ?", shop.id);
-    await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.7:team/shop.git", branch: "develop" });
+    await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.7:team/shop.git", branch: "develop", seen: await seen() });
     expect((await owner.c.ai.repos.list()).find((r) => r.id === shop.id)).toMatchObject({ hostKeyFingerprint: "SHA256:pinned", status: "ok", branch: "develop" });
-    await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.70:team/shop.git", branch: "develop" });
+    await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.70:team/shop.git", branch: "develop", seen: await seen() });
     expect((await owner.c.ai.repos.list()).find((r) => r.id === shop.id)).toMatchObject({ hostKeyFingerprint: null, hostKeyConfirmedAt: null, status: "new", host: "10.0.0.70" });
 
     // Another address is another project: linked again by hand.
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.repositoryIds).toEqual([]);
     await scope("SHOP", [shop.id]);
-    expect(await owner.c.ai.repos.delete({ id: shop.id })).toEqual({ deleted: true });
+    expect(await owner.c.ai.repos.delete({ id: shop.id, seen: await seen() })).toEqual({ deleted: true });
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.repositoryIds).toEqual([]);
     await expect(owner.c.ai.repos.delete({ id: shop.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });

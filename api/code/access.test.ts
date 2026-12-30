@@ -12,7 +12,7 @@ const { readCode, readerId, readingFor, sourcesOf } = await import("./read");
 const { moreCodeAs, readCodeAs } = await import("./reading");
 const { RunnerUnavailable, useRunnerForTests } = await import("./runner/client");
 const { rulesIdOf, sourceKeyOf } = await import("./tools");
-const { DENY_DEFAULTS } = await import("./deny");
+const { DENY_DEFAULTS, DenyUnreadable } = await import("./deny");
 const store = await import("./repos/store");
 const { generateDeployKey } = await import("./repos/sshKey");
 const { parseSshAddress } = await import("./repos/sshAddress");
@@ -65,9 +65,11 @@ const runner = (): RunnerClient => ({
 async function repo(name = `Shop ${++n}`, url = URL_1): Promise<AiRepository> {
   return store.createRepo({ name, address: parseSshAddress(url), branch: "main", key: generateDeployKey("k"), createdBy: admin.id });
 }
+/** What a window opened now shows of it, and would send back. */
+const shown = async (id: number) => (await as(admin).ai.repos.list()).find((x) => x.id === id);
 /** Opened to the reader's team as the settings do it. */
 async function opened(r: AiRepository): Promise<void> {
-  await as(admin).ai.repos.setAccess({ id: r.id, roleIds: [], teamIds: [team], seen: { url: r.url, sourceVersion: r.sourceVersion, roleIds: [], teamIds: [] } });
+  await as(admin).ai.repos.setAccess({ id: r.id, roleIds: [], teamIds: [team], seen: { url: r.url, sourceVersion: r.sourceVersion, branch: r.branch, roleIds: [], teamIds: [] } });
 }
 /** One of the tools over all that is open to them. */
 const look = (u: User) => readCode(u, { tool: "glob", args: { pattern: "**" }, pins: {}, seen: {}, local: [] });
@@ -234,7 +236,7 @@ describe("the reading written down", () => {
     const d = readingFor(reader, { read: give, more: give, leave: async () => undefined });
     const ask = () => readCodeAs(d, { tool: "glob", args: { pattern: "**", path: "/inkledger/late" }, pins: {}, seen: {}, local: [] });
     expect(await ask()).toMatchObject({ status: "done" });
-    meanwhile = () => as(admin).ai.repos.setDeny({ id: r.id, seen: [], deny: ["docs/**"] });
+    meanwhile = () => as(admin).ai.repos.setDeny({ id: r.id, seen: [], source: { url: r.url, sourceVersion: 1, branch: "main" }, deny: ["docs/**"] });
     expect(await ask()).toEqual({ status: "changed" });
     meanwhile = () => q("DELETE FROM team_members WHERE user_id = ?", reader.id);
     expect(await moreCodeAs(d, { ticket: answer.ticket, part: 2 })).toMatchObject({ status: "refused", code: "none" });
@@ -261,7 +263,7 @@ describe("what is never read belongs to the repository", () => {
     await scope("AAA", ["private/**"], [r.id]);
     await opened(r);
     await q("UPDATE ai_repositories SET ready_commit = ? WHERE id = ?", COMMIT, r.id);
-    const set = (o: { seen: string[] | null; deny: string[]; removing?: string[] }) => as(admin).ai.repos.setDeny({ id: r.id, ...o });
+    const set = (o: { seen: string[] | null; deny: string[]; removing?: string[] }) => as(admin).ai.repos.setDeny({ id: r.id, source: { url: r.url, sourceVersion: 1, branch: "main" }, ...o });
     expect(await code(set({ seen: [], deny: ["x/**"] }))).toBe("CONFLICT");
     expect(await set({ seen: ["private/**"], deny: ["x/**"] })).toEqual({ ok: false, removed: ["private/**"] });
     expect(await set({ seen: ["private/**"], deny: ["x/**"], removing: ["y"] })).toEqual({ ok: false, removed: ["private/**"] });
@@ -281,7 +283,7 @@ describe("what is never read belongs to the repository", () => {
 describe("who saved last saw what there was", () => {
   it("readers: chosen on what the window showed, or not written", async () => {
     const r = await repo();
-    const seen = { url: r.url, sourceVersion: 1, roleIds: [] as number[], teamIds: [] as number[] };
+    const seen = { url: r.url, sourceVersion: 1, branch: "main", roleIds: [] as number[], teamIds: [] as number[] };
     const save = (o: object) => code(as(admin).ai.repos.setAccess({ id: r.id, roleIds: [], teamIds: [team], ...o }));
     expect(await save({})).toBe("CONFLICT");
     expect(await save({ seen: { ...seen, url: URL_2 } })).toBe("CONFLICT");
@@ -299,12 +301,12 @@ describe("who saved last saw what there was", () => {
     await opened(r);
     expect(await look(reader)).toMatchObject({ status: "done" });
     await q("UPDATE ai_repositories SET ready_commit = ?, accepted_commit = ? WHERE id = ?", COMMIT, COMMIT, r.id);
-    await as(admin).ai.repos.update({ id: r.id, name: r.name, url: URL_2, branch: "main" });
+    await as(admin).ai.repos.update({ id: r.id, name: r.name, url: URL_2, branch: "main", seen: (await shown(r.id))?.mark });
     expect(await names(reader)).toEqual([]);
     expect(await one("SELECT source_version, readers_url, ready_commit, accepted_commit, deny_globs FROM ai_repositories WHERE id = ?", r.id)).toEqual({ source_version: 2, readers_url: null, ready_commit: null, accepted_commit: null, deny_globs: '["private/**"]' });
     expect(await one("SELECT (SELECT count(*) FROM code_repository_access)::int AS access, (SELECT count(*) FROM ai_scope_repositories)::int AS links, (SELECT count(*) FROM code_reads)::int AS reads")).toEqual({ access: 0, links: 0, reads: 0 });
     // Back to the first address: still another identity than the one read before.
-    await as(admin).ai.repos.update({ id: r.id, name: r.name, url: URL_1, branch: "main" });
+    await as(admin).ai.repos.update({ id: r.id, name: r.name, url: URL_1, branch: "main", seen: (await shown(r.id))?.mark });
     expect(await names(reader)).toEqual([]);
     expect((await store.repoById(r.id))?.sourceVersion).toBe(3);
   });
@@ -312,7 +314,7 @@ describe("who saved last saw what there was", () => {
   it("another history at the same address: the same project from that commit, or as if the address had changed", async () => {
     const r = await repo();
     await opened(r);
-    const say = (same: boolean, sourceVersion = 1) => as(admin).ai.repos.acceptHistory({ id: r.id, same, commit: COMMIT, seen: { url: r.url, sourceVersion } });
+    const say = (same: boolean, sourceVersion = 1) => as(admin).ai.repos.acceptHistory({ id: r.id, same, commit: COMMIT, seen: { url: r.url, sourceVersion, branch: "main" } });
     expect(await code(say(true))).toBe("CONFLICT");
     const other = () => q("UPDATE ai_repositories SET copy_error = 'otherHistory' WHERE id = ?", r.id);
     await other();
@@ -357,8 +359,8 @@ describe("who saved last saw what there was", () => {
     expect(await code(make("shop web"))).toBe("CONFLICT");
     expect(await code(make("Shop-Web"))).toBe("CONFLICT");
     expect(await code(make("Shop Webs"))).toBe("done");
-    expect(await code(as(admin).ai.repos.update({ id: r.id, name: "Shop webs!", url: r.url, branch: "main" }))).toBe("CONFLICT");
-    expect(await code(as(admin).ai.repos.update({ id: r.id, name: "Shop  Web", url: r.url, branch: "main" }))).toBe("done");
+    expect(await code(as(admin).ai.repos.update({ id: r.id, name: "Shop webs!", url: r.url, branch: "main", seen: (await shown(r.id))?.mark }))).toBe("CONFLICT");
+    expect(await code(as(admin).ai.repos.update({ id: r.id, name: "Shop  Web", url: r.url, branch: "main", seen: (await shown(r.id))?.mark }))).toBe("done");
   });
 });
 
@@ -382,7 +384,7 @@ describe("how a repository stands", () => {
   it("nobody chosen on top of exclusions that can't be read", async () => {
     const r = await repo();
     await q("UPDATE ai_repositories SET deny_globs = '[' WHERE id = ?", r.id);
-    await expect(setAccess(r.id, { wanted: { roleIds: [], teamIds: [team] }, seen: { url: r.url, sourceVersion: 1, roleIds: [], teamIds: [] } })).rejects.toThrow();
+    await expect(setAccess(r.id, { wanted: { roleIds: [], teamIds: [team] }, seen: { url: r.url, sourceVersion: 1, branch: "main", roleIds: [], teamIds: [] } })).rejects.toBeInstanceOf(DenyUnreadable);
     expect(await q("SELECT 1 FROM code_repository_access")).toEqual([]);
   });
 });

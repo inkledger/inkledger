@@ -2,6 +2,7 @@
 // of the transaction, and why nothing was written when it isn't what the window or the job had read.
 import { eq } from "drizzle-orm";
 import { aiRepositories, type AiRepository } from "@db/schema";
+import type { SourceSeen } from "@contracts/code";
 import type { Tx } from "../../queries/connection";
 
 /** The settings changed since they were read (or shown): nothing was written. */
@@ -18,6 +19,10 @@ export async function lockedRepo(tx: Tx, id: number): Promise<AiRepository> {
   if (!row) throw new RepoGone();
   return row;
 }
+
+/** Still the content the window was about: the address, the project it leads to, the branch. */
+export const sameSource = (r: Pick<AiRepository, "url" | "sourceVersion" | "branch">, seen: SourceSeen | null | undefined): boolean =>
+  !!seen && seen.url === r.url && seen.sourceVersion === r.sourceVersion && seen.branch === r.branch;
 
 /** The same numbers, in whatever order. */
 export const sameIds = (a: readonly number[], b: readonly number[]): boolean => inOrder(a).join() === inOrder(b).join();

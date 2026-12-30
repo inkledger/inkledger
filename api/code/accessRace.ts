@@ -21,7 +21,7 @@ async function prove(): Promise<void> {
   const { setDeny } = await import("./deny");
   const { readingFor } = await import("./read");
   const { rulesIdOf, sourceKeyOf } = await import("./tools");
-  const { ChangedMeanwhile } = await import("./repos/row");
+  const { ChangedMeanwhile, RepoGone } = await import("./repos/row");
   const store = await import("./repos/store");
   const { generateDeployKey } = await import("./repos/sshKey");
   const { parseSshAddress } = await import("./repos/sshAddress");
@@ -42,7 +42,8 @@ async function prove(): Promise<void> {
 
   for (let i = 0; i < rounds; i++) {
     const r = await repo(`Readers ${i}`);
-    const seen = { url: r.url, sourceVersion: 1, roleIds: [], teamIds: [] };
+    const source = { url: r.url, sourceVersion: 1, branch: "main" };
+    const seen = { ...source, roleIds: [], teamIds: [] };
     const open = (team: number) => setAccess(r.id, { seen, wanted: { roleIds: [], teamIds: [team] } });
     same("two choices of readers written", await wins(ChangedMeanwhile, open(teams[0]), open(teams[1])), 1);
     same("readers after two choices", (await readers(r.id)).length, 1);
@@ -52,7 +53,7 @@ async function prove(): Promise<void> {
     const after = await store.repoById(moved.id);
     same("a new address, with the readers of the one before", [after?.url, after?.readersUrl, after?.sourceVersion, await readers(moved.id)], [url2.url, null, 2, []]);
 
-    const deny = (glob: string) => setDeny(r.id, { globs: [glob], seen: [], removing: [] });
+    const deny = (glob: string) => setDeny(r.id, { globs: [glob], seen: [], source, removing: [] });
     same("two changes of what is never read written", await wins(ChangedMeanwhile, deny("a/**"), deny("b/**")), 1);
 
     const tried = await repo(`Tried ${i}`);
@@ -61,8 +62,17 @@ async function prove(): Promise<void> {
 
     const other = await repo(`Other ${i}`);
     await q("UPDATE ai_repositories SET copy_error = 'otherHistory' WHERE id = ?", other.id);
-    const say = (yes: boolean) => store.acceptHistory(other.id, { same: yes, commit: "b".repeat(40), seen: { url: other.url, sourceVersion: 1 } });
+    const say = (yes: boolean) => store.acceptHistory(other.id, { same: yes, commit: "b".repeat(40), seen: source });
     same("two answers about a history written", await wins(ChangedMeanwhile, say(true), say(false)), 1);
+
+    // A window opened before anyone read it: another address takes nobody's reading away unseen, nor does a removal.
+    const edited = await repo(`Edited ${i}`);
+    const mark = await store.markNow(edited);
+    const chosen = () => setAccess(edited.id, { seen, wanted: { roleIds: [], teamIds: [teams[0]] } });
+    same("an edit and readers from the same window", await wins(ChangedMeanwhile, store.updateRepo(edited, { name: edited.name, address: url2, branch: "main", seen: mark }), chosen()), 1);
+    const gone = await repo(`Gone ${i}`);
+    const goneMark = await store.markNow(gone);
+    same("a removal and an edit from the same window", await wins(ChangedMeanwhile, store.deleteRepo(gone.id, goneMark), store.updateRepo(gone, { name: gone.name, address: url2, branch: "main", seen: goneMark }).catch((e: unknown) => Promise.reject(e instanceof RepoGone ? new ChangedMeanwhile() : e))), 1);
 
     // One deploy key in three repositories, replaced everywhere from two of them at once: all with one new key.
     const key = generateDeployKey("shared");

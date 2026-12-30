@@ -33,8 +33,10 @@ export const REPO_STATES = [
 ] as const;
 export type RepoState = (typeof REPO_STATES)[number];
 
-/** Who a repository was open to when a window was opened, and what it was: saving asks that it still is. */
-export type AccessSeen = { url: string; sourceVersion: number; roleIds: number[]; teamIds: number[] };
+/** What a repository led to when a window was opened: what is decided there is about that. Not said (a page from before 0.3.7): never the one there is. */
+export type SourceSeen = { url: string; sourceVersion: number; branch?: string | null };
+/** The same, and who it was open to: saving asks that it still is. */
+export type AccessSeen = SourceSeen & { roleIds: number[]; teamIds: number[] };
 
 /** How a repository is reached: its deploy key over ssh, or a token or a password over https. */
 export const ACCESS_KINDS = ["ssh", "token", "password"] as const;
@@ -52,6 +54,8 @@ export type RepositoryView = AiRepositoryView & {
   /** The certificate authority of its host, in place of the public ones (empty: those) */
   certificates: RepoCertificate[];
   sourceVersion: number;
+  /** All that an edit, a new access or a removal writes over or takes away, in short: sent back with it, so nothing is done to a repository that isn't the one shown any more */
+  mark: string;
   /** Its own globs never read; null: none settled yet (the first readers take the linked projects'), or unreadable: nobody reads it */
   denyGlobs: string[] | null;
   /** Left out of every repository, besides its own */

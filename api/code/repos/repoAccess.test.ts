@@ -46,6 +46,7 @@ const row = async (id: number) => {
   return r;
 };
 const view = async (id: number) => (await admin.c.ai.repos.list()).find((r) => r.id === id);
+const seen = async (id: number) => store.markNow(await row(id));
 const events = async () => q<{ action: string; target_id: string; after: string }>("SELECT action, target_id, after FROM audit_events ORDER BY id");
 
 beforeAll(async () => {
@@ -80,7 +81,7 @@ describe("a token or a password", () => {
 
   it("is asked again when the host or the port changes; the path and the name keep it", async () => {
     const id = await create();
-    const save = (url: string, more: object = {}) => admin.c.ai.repos.update({ id, name: "Shop", url, branch: "main", ...more });
+    const save = async (url: string, more: object = {}) => admin.c.ai.repos.update({ id, name: "Shop", url, branch: "main", seen: await seen(id), ...more });
     expect(await save("https://10.0.0.70/team/shop.git")).toEqual({ ok: false, problem: "secret" });
     expect(await save("https://10.0.0.7:8443/team/shop.git")).toEqual({ ok: false, problem: "secret" });
     expect(await save("git@10.0.0.7:team/shop.git")).toEqual({ ok: false, problem: "access" });
@@ -103,7 +104,7 @@ describe("a token or a password", () => {
     expect(await save({ ca: "ONE", key: { ...token, secret: "SENTINEL-4" } })).toBe("saved");
     expect(store.openAccess(await row(id))).toEqual({ ok: true, access: { https: { user: "deploy", secret: "SENTINEL-4", ca: "ONE" } } });
     expect([await save({ ca: "TWO" }), await save({ ca: null })]).toEqual(["secret", "secret"]);
-    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", ca: null })).toEqual({ ok: false, problem: "secret" });
+    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", ca: null, seen: await seen(id) })).toEqual({ ok: false, problem: "secret" });
     expect([await save({ ca: "ONE", name: "Renamed" }), await save({})]).toEqual(["saved", "saved"]);
     expect(await save({ ca: null, key: token })).toBe("saved");
     expect((await row(id)).caCertificate).toBeNull();
@@ -132,18 +133,18 @@ describe("a token or a password", () => {
   it("replaced: the next look isn't the one before, the same value too", async () => {
     const id = await create();
     await syncRound();
-    expect(await admin.c.ai.repos.rotateKey({ id, key: token })).toMatchObject({ ok: true, publicKey: "" });
+    expect(await admin.c.ai.repos.rotateKey({ id, key: token, seen: await seen(id) })).toMatchObject({ ok: true, publicKey: "" });
     await syncRound();
     expect(synced[1].repos[0].print).not.toBe(synced[0].repos[0].print);
     // A deploy key needs the SSH address too.
-    expect(await admin.c.ai.repos.rotateKey({ id, key: { kind: "generate" } })).toEqual({ ok: false, problem: "access" });
+    expect(await admin.c.ai.repos.rotateKey({ id, key: { kind: "generate" }, seen: await seen(id) })).toEqual({ ok: false, problem: "access" });
   });
 
   it("another way in with its address: nothing is left of the one before", async () => {
     const id = await create({ url: "git@10.0.0.7:team/shop.git", key: { kind: "generate" } });
     await q("UPDATE ai_repositories SET host_key = 'ssh-ed25519 AAAA', host_key_fingerprint = 'SHA256:x', status = 'hostKeyChanged' WHERE id = ?", id);
-    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main" })).toEqual({ ok: false, problem: "access" });
-    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", key: token })).toMatchObject({ ok: true, publicKey: "" });
+    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", seen: await seen(id) })).toEqual({ ok: false, problem: "access" });
+    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", key: token, seen: await seen(id) })).toMatchObject({ ok: true, publicKey: "" });
     expect(await row(id)).toMatchObject({ accessKind: "token", status: "new", sealedPrivateKey: "", publicKey: "", keyFingerprint: "", hostKey: null, hostKeyFingerprint: null });
     // Another address, so another project: who reads it is to be chosen again.
     expect(await row(id)).toMatchObject({ sourceVersion: 2, readersUrl: null });
@@ -151,7 +152,7 @@ describe("a token or a password", () => {
     const last = (await events()).slice(-2);
     expect(last.map((e) => e.action)).toEqual(["ai.repos.rotateKey", "ai.repos.update"]);
     expect(JSON.parse(last[0].after)).toMatchObject({ keySource: "token" });
-    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: "git@10.0.0.7:team/shop.git", branch: "main", key: { kind: "generate" } })).toMatchObject({ ok: true });
+    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: "git@10.0.0.7:team/shop.git", branch: "main", key: { kind: "generate" }, seen: await seen(id) })).toMatchObject({ ok: true });
     expect(await row(id)).toMatchObject({ accessKind: "ssh", accessUser: null, sealedSecret: null, caCertificate: null });
   });
 
@@ -189,7 +190,7 @@ describe("one deploy key for several repositories", () => {
     expect(new Set(sealed).size).toBe(3);
     expect(await store.repoPrivateKey(third)).toBe(await store.repoPrivateKey(first));
 
-    const rotate = (replaceIn?: number[]) => admin.c.ai.repos.rotateKey({ id: second, key: { kind: "generate" }, ...(replaceIn ? { replaceIn } : {}) });
+    const rotate = async (replaceIn?: number[]) => admin.c.ai.repos.rotateKey({ id: second, key: { kind: "generate" }, seen: await seen(second), ...(replaceIn ? { replaceIn } : {}) });
     expect(await rotate()).toMatchObject({ ok: false, problem: "sharedKey", sharedWith: [{ id: first }, { id: third }] });
     // Not all of those there are now: someone added one meanwhile, or took one away.
     await expect(rotate([first, second])).rejects.toMatchObject({ code: "CONFLICT" });

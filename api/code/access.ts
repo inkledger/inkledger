@@ -10,7 +10,7 @@ import { codeOpenersOf, reposOpenedBy, userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
 import { rulesOf, settledDeny } from "./deny";
 import type { Opened, OpenSource } from "./reading";
-import { ChangedMeanwhile, inOrder, lockedRepo, sameIds } from "./repos/row";
+import { ChangedMeanwhile, inOrder, lockedRepo, sameIds, sameSource } from "./repos/row";
 import { copiesState, currentRunner, type CopiesState, type RunnerClient } from "./runner/client";
 import { RUNNER_PROTOCOL_READING } from "./runner/protocol";
 import { foldersFor, rulesIdOf, sourceKeyOf } from "./tools";
@@ -159,7 +159,7 @@ export async function copiesStatus(): Promise<CopiesStatus> {
 /**
  * A repository opened to exactly these roles (of the whole server) and teams; ones that don't exist are
  * left out. `seen`: what the window showed when it was opened; anything else now, and nothing is written:
- * two administrators at once, or readers chosen for the address there was before. The first readers, and
+ * two administrators at once, or readers chosen for the address or the branch there was before. The first readers, and
  * the first at a new address, settle what is left out of it in the same transaction (deny.ts).
  */
 export async function setAccess(repositoryId: number, o: { wanted: RepoAccess; seen: AccessSeen | null }): Promise<{ before: RepoAccess; after: RepoAccess; /** Settled now */ deny: string[] | null }> {
@@ -168,7 +168,7 @@ export async function setAccess(repositoryId: number, o: { wanted: RepoAccess; s
     const had = await tx.select().from(codeRepositoryAccess).where(eq(codeRepositoryAccess.repositoryId, repositoryId)).orderBy(asc(codeRepositoryAccess.id));
     const before = { roleIds: had.flatMap((r) => r.roleId ?? []), teamIds: had.flatMap((r) => r.teamId ?? []) };
     const { seen, wanted } = o;
-    if (!seen || seen.url !== row.url || seen.sourceVersion !== row.sourceVersion || !sameIds(seen.roleIds, before.roleIds) || !sameIds(seen.teamIds, before.teamIds)) throw new ChangedMeanwhile();
+    if (!seen || !sameSource(row, seen) || !sameIds(seen.roleIds, before.roleIds) || !sameIds(seen.teamIds, before.teamIds)) throw new ChangedMeanwhile();
     const roleIds = wanted.roleIds.length ? (await tx.select({ id: roles.id }).from(roles).where(and(inArray(roles.id, inOrder(wanted.roleIds)), eq(roles.scope, "server"))).orderBy(asc(roles.id))).map((r) => r.id) : [];
     const teamIds = wanted.teamIds.length ? (await tx.select({ id: teams.id }).from(teams).where(inArray(teams.id, inOrder(wanted.teamIds))).orderBy(asc(teams.id))).map((r) => r.id) : [];
     await tx.delete(codeRepositoryAccess).where(eq(codeRepositoryAccess.repositoryId, repositoryId));

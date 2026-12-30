@@ -16,7 +16,7 @@ export { DeployKeyError, generateDeployKey, parseDeployKey } from "./repos/sshKe
 export { assertSafeSshHost, parseSshAddress, SshAddressError } from "./repos/sshAddress";
 export { HttpsAddressError, parseHttpsAddress } from "./repos/httpsAddress";
 export { parseCa } from "./repos/caCertificate";
-export { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, setScopeReposIn, updateRepo, type HttpsSecret, type RepoAccessSecret, type RepoAddress } from "./repos/store";
+export { AccessRefused, acceptHistory, assertFreeName, assertSeen, createRepo, deleteRepo, KeyShared, markNow, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, setScopeReposIn, updateRepo, type HttpsSecret, type RepoAccessSecret, type RepoAddress } from "./repos/store";
 export { ChangedMeanwhile, RepoGone } from "./repos/row";
 export { RunnerUnavailable, type RunnerClient } from "./runner/client";
 export { hostKeyLine, type ReadAnswer, type ReadRequest, type RepoTestAnswer, type ScannedHostKey } from "./runner/protocol";

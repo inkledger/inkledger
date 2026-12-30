@@ -2,18 +2,18 @@
 // or HTTPS address, branch and what reaches them, the scopes that read them, and what stops when one
 // changes or goes. The only place that opens a deploy key (sealed, scope ai:repo:<id>), a token or a
 // password (sealed with the host, port and user they are for, scope ai:repo-secret:<id>). The host key is pinned and the repository fetched by the runner.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { asc, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AiRepoStatus } from "@contracts/aiPlanning";
 import { aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, codeRepositoryAccess, type AiRepository } from "@db/schema";
 import { getDb, type Tx } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
-import { isCopyError, type AccessKind, type CopiesRunner, type RepositoryView, type RepoState } from "@contracts/code";
+import { isCopyError, type AccessKind, type CopiesRunner, type RepositoryView, type RepoState, type SourceSeen } from "@contracts/code";
 import { accessByRepo, type RepoAccess } from "../access";
 import { DENY_DEFAULTS, ownDenyOf, rulesOf } from "../deny";
 import { folderNameOf, foldersFor } from "../tools";
-import { ChangedMeanwhile, inOrder, lockedRepo, NO_COPY, RepoGone, sameIds } from "./row";
+import { ChangedMeanwhile, inOrder, lockedRepo, NO_COPY, RepoGone, sameIds, sameSource } from "./row";
 import { certificatesOf } from "./caCertificate";
 import type { DeployKey } from "./sshKey";
 
@@ -101,6 +101,24 @@ export class NameTaken extends Error {
 /** Where it is and how it is reached: what a try, a key or an edit was made for. */
 const settingsOf = (r: AiRepository) => JSON.stringify([r.url, r.sourceVersion, r.branch, r.hostKey, r.hostKeyConfirmedAt?.getTime() ?? null, r.sealedPrivateKey, r.accessKind, r.accessUser, r.secretVersion, r.caCertificate]);
 
+/**
+ * A repository as a window shows it, in short: its settings, its name, and what goes with it when its
+ * address changes or it is removed (who reads it, the projects linked). Not how its copy stands.
+ */
+const markOf = (r: AiRepository, readers: RepoAccess, scopeIds: readonly number[]): string =>
+  createHash("sha256").update(JSON.stringify([r.name, settingsOf(r), inOrder(readers.roleIds), inOrder(readers.teamIds), inOrder(scopeIds)])).digest("base64url").slice(0, 24);
+
+/** The same, of a row just read, from what the database has now. */
+export async function markNow(r: AiRepository, db: Pick<Tx, "select"> = getDb()): Promise<string> {
+  const readers = await db.select().from(codeRepositoryAccess).where(eq(codeRepositoryAccess.repositoryId, r.id));
+  const links = await db.select({ id: aiScopeRepositories.scopeId }).from(aiScopeRepositories).where(eq(aiScopeRepositories.repositoryId, r.id));
+  return markOf(r, { roleIds: readers.flatMap((a) => a.roleId ?? []), teamIds: readers.flatMap((a) => a.teamId ?? []) }, links.map((l) => l.id));
+}
+/** Written only by who saw the repository there is: `seen` is the mark of the one their window showed (none: a page from before 0.3.7). */
+export async function assertSeen(r: AiRepository, seen: string | undefined, db?: Pick<Tx, "select">): Promise<void> {
+  if (seen !== (await markNow(r, db))) throw new ChangedMeanwhile();
+}
+
 /** The repository held, still with the settings it was read with: an answer about others is not written on these. */
 async function lockedAsRead(tx: Tx, read: AiRepository): Promise<AiRepository> {
   const now = await lockedRepo(tx, read.id);
@@ -142,6 +160,7 @@ export function repoView(r: AiRepository, scopeIds: number[], readers: RepoAcces
     accessUser: r.accessUser,
     certificates: certificatesOf(r.caCertificate),
     sourceVersion: r.sourceVersion,
+    mark: markOf(r, readers, scopeIds),
     denyGlobs: ownDenyOf(r),
     denyDefaults: [...DENY_DEFAULTS],
   };
@@ -219,9 +238,9 @@ async function anotherProject(tx: Tx, row: AiRepository) {
  * Name, address, branch changed, if the settings are still the ones read: another address is another
  * project, a new host forgets the pinned host key (to be confirmed again) and asks for a token or a
  * password again, as another certificate authority does (whoever it vouches for would receive it). `key`: what reaches it from now on; `ca`: its host's certificate authority (absent:
- * the one there is). `written`: what else belongs to the same transaction, last.
+ * the one there is). `seen`: the mark of what the window showed (assertSeen), when one asked. `written`: what else belongs to the same transaction, last.
  */
-export async function updateRepo(read: AiRepository, o: { name: string; address: RepoAddress; branch: string | null; key?: RepoAccessSecret; ca?: string | null }, written?: (tx: Tx, row: AiRepository) => Promise<void>): Promise<AiRepository> {
+export async function updateRepo(read: AiRepository, o: { name: string; address: RepoAddress; branch: string | null; key?: RepoAccessSecret; ca?: string | null; seen?: string }, written?: (tx: Tx, row: AiRepository) => Promise<void>): Promise<AiRepository> {
   const https = o.key ? isHttps(o.key) : kindOf(read) !== "ssh";
   if (https !== httpsUrl(o.address.url)) throw new AccessRefused("access");
   if (https && !o.key && (o.address.host !== read.host || o.address.port !== read.port || (o.ca !== undefined && o.ca !== read.caCertificate))) throw new AccessRefused("secret");
@@ -231,6 +250,7 @@ export async function updateRepo(read: AiRepository, o: { name: string; address:
       await assertFreeName(o.name, read.id, tx);
     }
     const row = await lockedAsRead(tx, read);
+    if (o.seen !== undefined) await assertSeen(row, o.seen, tx);
     const moved = o.address.host !== row.host || o.address.port !== row.port;
     const [updated] = await tx
       .update(aiRepositories)
@@ -257,10 +277,10 @@ export async function updateRepo(read: AiRepository, o: { name: string; address:
  * The branch has nothing in common with what was read before: still the same project, from `commit` on,
  * or another one at the same address, as if the address had changed. `seen`: what the question was asked about.
  */
-export async function acceptHistory(id: number, o: { same: boolean; commit: string; seen: { url: string; sourceVersion: number } }): Promise<AiRepository> {
+export async function acceptHistory(id: number, o: { same: boolean; commit: string; seen: SourceSeen }): Promise<AiRepository> {
   return getDb().transaction(async (tx) => {
     const row = await lockedRepo(tx, id);
-    if (row.url !== o.seen.url || row.sourceVersion !== o.seen.sourceVersion || row.copyError !== "otherHistory") throw new ChangedMeanwhile();
+    if (!sameSource(row, o.seen) || row.copyError !== "otherHistory") throw new ChangedMeanwhile();
     const [updated] = await tx
       .update(aiRepositories)
       .set({ ...(o.same ? { acceptedCommit: o.commit, copyError: null } : await anotherProject(tx, row)), updatedAt: new Date() })
@@ -307,8 +327,12 @@ export async function replaceAccess(read: AiRepository, key: RepoAccessSecret, i
   });
 }
 
-export async function deleteRepo(id: number): Promise<void> {
-  await getDb().delete(aiRepositories).where(eq(aiRepositories.id, id));
+/** Gone, with its readers and links: only the one the window showed (`seen`, its mark), never what it was made into since. */
+export async function deleteRepo(id: number, seen: string | undefined): Promise<void> {
+  await getDb().transaction(async (tx) => {
+    await assertSeen(await lockedRepo(tx, id), seen, tx);
+    await tx.delete(aiRepositories).where(eq(aiRepositories.id, id));
+  });
 }
 
 /** A scope's repositories, set whole (only ones that exist). `seen`: the ones the window showed; others now, and nothing is written. */

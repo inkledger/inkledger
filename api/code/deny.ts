@@ -7,7 +7,8 @@
 import { eq } from "drizzle-orm";
 import { aiProjectScopes, aiRepositories, aiScopeRepositories, type AiRepository } from "@db/schema";
 import { getDb, type Tx } from "../queries/connection";
-import { ChangedMeanwhile, lockedRepo, NO_COPY } from "./repos/row";
+import type { SourceSeen } from "@contracts/code";
+import { ChangedMeanwhile, lockedRepo, NO_COPY, sameSource } from "./repos/row";
 
 /** Never read, anywhere: environment files, keys and certificates, secret folders, and an agent's own settings. */
 export const DENY_DEFAULTS: readonly string[] = [".env", ".env.*", "**/*.pem", "**/*.key", "**/secrets/**", "**/.ssh/**", ".claude/**", ".mcp.json", "**/id_rsa*", "**/id_ed25519*"];
@@ -54,14 +55,14 @@ const same = (a: readonly string[] | null, b: readonly string[] | null) => JSON.
 
 /**
  * The repository's own globs, set whole. `seen`: the ones the window showed (null: none); others now, and
- * nothing is written. Paths that would become readable are answered first, and written only when asked
+ * nothing is written, nor when it leads elsewhere than `source`. Paths that would become readable are answered first, and written only when asked
  * again with exactly those as `removing`.
  */
-export async function setDeny(id: number, o: { globs: readonly string[]; seen: readonly string[] | null; removing: readonly string[] }): Promise<{ ok: true; added: string[]; removed: string[]; globs: string[] } | { ok: false; removed: string[] }> {
+export async function setDeny(id: number, o: { globs: readonly string[]; seen: readonly string[] | null; source: SourceSeen | null; removing: readonly string[] }): Promise<{ ok: true; added: string[]; removed: string[]; globs: string[] } | { ok: false; removed: string[] }> {
   return getDb().transaction(async (tx) => {
     const row = await lockedRepo(tx, id);
     const before = ownDenyOf(row);
-    if (!same(before, o.seen === null ? null : listed(o.seen))) throw new ChangedMeanwhile();
+    if (!sameSource(row, o.source) || !same(before, o.seen === null ? null : listed(o.seen))) throw new ChangedMeanwhile();
     const globs = listed(o.globs);
     const removed = (before ?? []).filter((g) => !globs.includes(g));
     const added = globs.filter((g) => !before?.includes(g));

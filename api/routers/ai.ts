@@ -22,7 +22,7 @@ import { ollamaRefusal } from "../ai/providers/ollama";
 import { testClaudeKey } from "../ai/providers/claude";
 import { apiKeySchema, deleteOrgKey, last4, removePersonalKey, setPersonalKey, storedOrgKeys } from "../ai/keys";
 import { monthUsageOf } from "../ai/usage";
-import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess, DenyUnreadable, setDeny, kickCodeSync, DeployKeyError, generateDeployKey, parseDeployKey, assertSafeSshHost, parseSshAddress, SshAddressError, HttpsAddressError, parseHttpsAddress, parseCa, AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, updateRepo, ChangedMeanwhile, RepoGone, currentRunner, RunnerUnavailable, type RunnerClient, hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code";
+import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess, DenyUnreadable, setDeny, kickCodeSync, DeployKeyError, generateDeployKey, parseDeployKey, assertSafeSshHost, parseSshAddress, SshAddressError, HttpsAddressError, parseHttpsAddress, parseCa, AccessRefused, acceptHistory, assertFreeName, assertSeen, createRepo, deleteRepo, KeyShared, markNow, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, updateRepo, ChangedMeanwhile, RepoGone, currentRunner, RunnerUnavailable, type RunnerClient, hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code";
 import { linkCredential, readRepoLink, type CopiesStatus, type RepoReaders, type RepositoryView } from "@contracts/code";
 import { scopeView } from "../ai/planning/scopes";
 import { deleteData, storedDataSources } from "../ai/data/store";
@@ -100,7 +100,10 @@ const repoRefusal = (e: unknown): never => {
   if (e instanceof NameTaken) throw new TRPCError({ code: "CONFLICT", message: e.folder === null ? tr("server.ai.repoNameTaken") : tr("server.ai.repoFolderTaken", { folder: e.folder }) });
   throw e;
 };
-const accessSeen = z.strictObject({ url: z.string().max(500), sourceVersion: z.number().int(), roleIds: z.array(z.number().int()).max(1_000), teamIds: z.array(z.number().int()).max(1_000) });
+/** What the window showed of the repository, sent back with what it writes; missing (a page from before 0.3.7) or changed since, and nothing is written. */
+const sourceSeen = z.strictObject({ url: z.string().max(500), sourceVersion: z.number().int(), branch: z.string().max(200).nullable().optional() });
+const markSeen = z.string().max(100).optional();
+const accessSeen = sourceSeen.extend({ roleIds: z.array(z.number().int()).max(1_000), teamIds: z.array(z.number().int()).max(1_000) });
 const projectKey = z.string().trim().min(1).max(100);
 const scopeInput = z.strictObject({
   trackerType: z.string().trim().min(1).max(40),
@@ -209,7 +212,7 @@ async function checkedIp(host: string): Promise<string | null> {
   }
 }
 
-type HostKeysAnswer = { ok: true; keys: ScannedHostKey[]; pinned: string | null } | { ok: false; problem: "host" };
+type HostKeysAnswer = { ok: true; keys: ScannedHostKey[]; pinned: string | null; /** Whose they are, and the mark of the repository asked for: sent back with the one trusted */ host: string; seen: string } | { ok: false; problem: "host" };
 
 /** The runner set up on this server, or the error saying it isn't. */
 function runnerOrError(): RunnerClient {
@@ -446,15 +449,15 @@ export const aiRouter = createRouter({
     /**
      * The repository's own paths never read, set whole. `seen`: the ones the window showed (null: none
      * settled, or unreadable). Paths that would become readable are answered first (`removed`), and written
-     * once asked again with exactly those as `removing`.
+     * once asked again with exactly those as `removing`. `source`: the address and branch it was about.
      */
     setDeny: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), seen: z.array(z.string()).max(2_000).nullable(), deny: z.array(denyGlob).max(1_000), removing: z.array(z.string()).max(2_000).default([]) }))
+      .input(z.strictObject({ id: z.number().int().positive(), seen: z.array(z.string()).max(2_000).nullable(), source: sourceSeen.optional(), deny: z.array(denyGlob).max(1_000), removing: z.array(z.string()).max(2_000).default([]) }))
       .mutation(async ({ ctx, input }): Promise<{ ok: true; denyGlobs: string[] } | { ok: false; removed: string[] }> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name } });
-        const done = await setDeny(row.id, { globs: input.deny, seen: input.seen, removing: input.removing }).catch(repoRefusal);
+        const done = await setDeny(row.id, { globs: input.deny, seen: input.seen, source: input.source ?? null, removing: input.removing }).catch(repoRefusal);
         if (!done.ok) {
           ctx.audit.set({ outcome: "failed", after: { name: row.name, problem: "unconfirmed" } });
           return done;
@@ -470,7 +473,7 @@ export const aiRouter = createRouter({
      * more, and no project is linked to it, until an administrator says so again.
      */
     acceptHistory: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), same: z.boolean(), commit: z.string().regex(/^[0-9a-f]{40,64}$/), seen: z.strictObject({ url: z.string().max(500), sourceVersion: z.number().int() }) }))
+      .input(z.strictObject({ id: z.number().int().positive(), same: z.boolean(), commit: z.string().regex(/^[0-9a-f]{40,64}$/), seen: sourceSeen }))
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
@@ -518,15 +521,17 @@ export const aiRouter = createRouter({
      * project links go; a new host must have its key confirmed again, or its token or password given
      * again ("secret"). `key`: what reaches it from now on, always with an address of the other kind.
      * `ca`: absent, the certificates there are stay; null, back to the public authorities; any change asks
-     * for the token or password again too.
+     * for the token or password again too. `seen`: the mark of the repository the window showed.
      */
     update: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName, key: keyInput.optional(), ca: caInput.optional() }))
+      .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName, key: keyInput.optional(), ca: caInput.optional(), seen: markSeen }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         const readers = await accessByRepo();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch, ...readers.get(row.id) } });
+        // Before anything else is said of what was typed, and again once the row is held.
+        await assertSeen(row, input.seen).catch(repoRefusal);
         if (input.name !== row.name) await assertFreeName(input.name, row.id).catch(repoRefusal);
         const refused = (r: RepoRefused) => {
           ctx.audit.set({ outcome: "failed", after: { problem: r.problem } });
@@ -545,7 +550,7 @@ export const aiRouter = createRouter({
         const written = async (tx: Tx, now: AiRepository) => {
           if (input.key) ({ mirror } = await recordIn(tx, { ...ctx, user }, "ai.repos.rotateKey", { target: { type: "aiRepository", id: now.id }, before: { name: row.name, keyFingerprint: row.keyFingerprint }, after: { name: now.name, keySource: input.key.kind, keyFingerprint: now.keyFingerprint } }));
         };
-        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: checked.branch, key: key?.key, ca: ca.ca }, written).catch(accessRefusal);
+        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: checked.branch, key: key?.key, ca: ca.ca, seen: input.seen }, written).catch(accessRefusal);
         if ("problem" in updated) return refused(updated);
         mirror();
         ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch } });
@@ -557,10 +562,11 @@ export const aiRouter = createRouter({
      * What reaches the repository replaced, at the address there is: the old one no longer works for us,
      * its branch is looked at now. A deploy key other repositories share is answered
      * first ("sharedKey", with them); then `replaceIn` says where: this repository's id alone, or all of
-     * them, in one transaction and with an event each.
+     * them, in one transaction and with an event each. `seen`: the mark of the repository the window showed,
+     * so a token goes to no host but the one it was typed for.
      */
     rotateKey: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), key: keyInput, replaceIn: z.array(z.number().int().positive()).min(1).max(1_000).optional() }))
+      .input(z.strictObject({ id: z.number().int().positive(), key: keyInput, replaceIn: z.array(z.number().int().positive()).min(1).max(1_000).optional(), seen: markSeen }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
@@ -569,6 +575,8 @@ export const aiRouter = createRouter({
           ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: r.problem } });
           return r;
         };
+        // What else its mark says doesn't matter to a secret; the settings are looked at again once the row is held.
+        await assertSeen(row, input.seen).catch(repoRefusal);
         const key = await accessOf(input.key, row.name);
         if (!key.ok) return refused(key);
         const { user } = ctx;
@@ -602,6 +610,7 @@ export const aiRouter = createRouter({
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host, port: row.port } });
         if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
         const runner = runnerOrError();
+        const seen = await markNow(row);
         const ip = await checkedIp(row.host);
         if (!ip) {
           ctx.audit.set({ outcome: "failed", after: { problem: "host" } });
@@ -609,16 +618,17 @@ export const aiRouter = createRouter({
         }
         const keys = await runner.hostKeys({ host: row.host, ip, port: row.port }).catch(runnerError);
         ctx.audit.set({ after: { host: row.host, port: row.port, shown: keys.map((k) => k.fingerprint) } });
-        return { ok: true, keys, pinned: row.hostKeyFingerprint };
+        return { ok: true, keys, pinned: row.hostKeyFingerprint, host: row.host, seen };
       }),
 
-    /** One of the keys the host shows now, pinned: asked again here, so only a key the host really shows is kept. */
+    /** One of the keys the host shows now, pinned: asked again here, so only a key the host really shows is kept. `seen`: as `hostKeys` answered it. */
     pinHostKey: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), key: hostKeyLine }))
+      .input(z.strictObject({ id: z.number().int().positive(), key: hostKeyLine, seen: markSeen }))
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { hostKeyFingerprint: row.hostKeyFingerprint } });
+        await assertSeen(row, input.seen).catch(repoRefusal);
         if (row.accessKind !== "ssh") throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeySshOnly") });
         const runner = runnerOrError();
         const ip = await checkedIp(row.host);
@@ -650,15 +660,15 @@ export const aiRouter = createRouter({
         return answer;
       }),
 
-    /** A repository gone: the scopes no longer read it. */
+    /** A repository gone: the scopes no longer read it. `seen`: the mark of the one the window showed. */
     delete: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive() }))
+      .input(z.strictObject({ id: z.number().int().positive(), seen: markSeen }))
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        await deleteRepo(row.id);
-        kickCodeSync();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint } });
+        await deleteRepo(row.id, input.seen).catch(repoRefusal);
+        kickCodeSync();
         return { deleted: true };
       }),
   }),
