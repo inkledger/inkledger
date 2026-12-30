@@ -3,10 +3,10 @@
 // off); Groups are teams that came from it (teams.external_id). Accounts made here any other
 // way are invisible to SCIM: provisioning can't take over a local account.
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
-import { teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, not, or, sql, type SQL } from "drizzle-orm";
+import { scimTokens, teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
-import { assertOwnerStays, lockOwners, OwnerLockError, signOutEverywhere } from "../queries/accounts";
+import { assertOwnerStays, can, codeOpenersOf, lockOwners, mayGiveCode, OwnerLockError, reposOpenedBy, signOutEverywhere, withAccess, type CodeOpeners } from "../queries/accounts";
 import { accessFor, heldProvider, managedTeams, pendingSubject, ProviderOff, usernameFrom, writeAccess } from "../sso/accounts";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "../sso/store";
 import { SCIM_BASE } from "@contracts/sso";
@@ -170,6 +170,23 @@ export function userPatch(ops: unknown): UserFields {
 /** Where the token belongs, and who the request came from (the audit names both). */
 export type ScimActor = { provider: IdentityProvider; tokenId: number };
 
+/**
+ * What a token gives is given by the account that made it, as that account is now: `given` opens no
+ * repository, or its maker may give those (still on, still managing sign-in). A token outlives what was
+ * true when it was made: a team or the default access may have been opened to code since.
+ */
+async function assertMakerMayGive(tx: Tx, actor: ScimActor, given: CodeOpeners, what: string): Promise<void> {
+  if ((await reposOpenedBy(given, tx)).length === 0) return;
+  const [row] = await tx
+    .select({ maker: users })
+    .from(scimTokens)
+    .innerJoin(users, eq(users.id, scimTokens.createdBy))
+    .where(and(eq(scimTokens.id, actor.tokenId), isNull(scimTokens.revokedAt), isNull(users.disabledAt)));
+  const maker = row && (await withAccess(row.maker, tx));
+  if (maker && can(maker, "manageAuth") && (await mayGiveCode(maker, given, tx))) return;
+  throw new ScimError(403, `${what} reads repositories the account that made this token may not give: make a new token with one that manages the server or reads them`);
+}
+
 const takenName = () => new ScimError(409, "userName is taken", "uniqueness");
 
 async function assertFreeUserName(userName: string, exceptId?: number) {
@@ -201,6 +218,7 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
       return await getDb().transaction(async (tx) => {
         const provider = await heldProvider(tx, actor.provider.id);
         const access = await accessFor(provider, [], tx);
+        await assertMakerMayGive(tx, actor, { roleIds: access.roleId === null ? [] : [access.roleId], teamIds: access.teamIds }, "The default access");
         const [u] = await tx
           .insert(users)
           .values({
@@ -259,7 +277,7 @@ export async function deactivate(u: User): Promise<User> {
 /**
  * Applies what a PUT or PATCH sets, all of it or nothing: the fields, this provider's sign-in link
  * (it follows a new externalId, and a pending one a new userName), and active (turning off goes
- * through the owner lock).
+ * through the owner lock). Whoever its link leads to, or gets it back on, reads what the account reads.
  */
 export async function updateUser(actor: ScimActor, u: User, f: UserFields): Promise<{ user: User; deactivated: boolean; reactivated: boolean }> {
   if (f.userName && f.userName.toLowerCase() !== (u.scimUserName ?? "").toLowerCase()) await assertFreeUserName(f.userName, u.id);
@@ -277,18 +295,22 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
       // The owners before the account's own row, the order every other change takes them in.
       if (turnsOff) await lockOwners(tx);
       let user = u;
+      let opened = f.active === true && u.disabledAt !== null;
       if (Object.keys(values).length) [user] = await tx.update(users).set(values).where(eq(users.id, u.id)).returning();
       const link = and(eq(userIdentities.userId, u.id), eq(userIdentities.providerId, actor.provider.id));
       // A renamed account still waiting for its first sign-in waits under its new userName.
-      if (values.scimUserName && u.scimUserName) {
-        await tx.update(userIdentities).set({ subject: pendingSubject(values.scimUserName) }).where(and(link, eq(userIdentities.subject, pendingSubject(u.scimUserName))));
+      if (values.scimUserName && u.scimUserName && pendingSubject(values.scimUserName) !== pendingSubject(u.scimUserName)) {
+        const moved = await tx.update(userIdentities).set({ subject: pendingSubject(values.scimUserName) }).where(and(link, eq(userIdentities.subject, pendingSubject(u.scimUserName)))).returning({ id: userIdentities.id });
+        opened ||= moved.length > 0;
       }
       // Signed in by its externalId, or not signed in yet: a new one moves the link with it. A link
       // under another subject (the claim the provider signs in with is not the externalId) stays.
       if (relink) {
         const held = [u.externalId, ...[u.scimUserName, values.scimUserName].map((n) => (n ? pendingSubject(n) : null))].filter((s) => s !== null && s !== undefined);
-        if (held.length) await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held)));
+        const moved = held.length ? await tx.update(userIdentities).set({ subject: relink }).where(and(link, inArray(userIdentities.subject, held))).returning({ id: userIdentities.id }) : [];
+        opened ||= moved.length > 0;
       }
+      if (opened) await assertMakerMayGive(tx, actor, await codeOpenersOf(user, tx), "This account");
       if (turnsOff) return { user: await turnOff(tx, u.id), deactivated: true, reactivated: false };
       if (f.active === true && user.disabledAt) {
         [user] = await tx.update(users).set({ disabledAt: null }).where(eq(users.id, u.id)).returning();
@@ -310,12 +332,23 @@ export async function updateUser(actor: ScimActor, u: User, f: UserFields): Prom
 /** A team made by SCIM without an externalId gets one of its own (teams.external_id marks SCIM's teams). */
 const OWN_MARK = "scim:";
 
-export async function groupResource(t: Team): Promise<Json> {
+/**
+ * A provider's group: any team SCIM made, but one whose provisioned people are all another provider's.
+ * A team doesn't say which provider it came from: an empty one is still in every provider's reach, and
+ * what may be given through it is asked at each member added (assertMakerMayGive).
+ */
+const groupOf = (providerId: number) => {
+  const provisioned = (theirs: SQL) => sql`EXISTS (SELECT 1 FROM ${teamMembers} m JOIN ${users} u ON u.id = m.user_id WHERE m.team_id = ${teams.id} AND u.scim_managed = 1 AND ${theirs})`;
+  const mine = sql`EXISTS (SELECT 1 FROM ${userIdentities} i WHERE i.user_id = u.id AND i.provider_id = ${providerId})`;
+  return and(isNotNull(teams.externalId), or(provisioned(mine), not(provisioned(sql`true`))));
+};
+
+export async function groupResource(actor: ScimActor, t: Team): Promise<Json> {
   const members = await getDb()
     .select({ id: users.id, username: users.username })
     .from(teamMembers)
     .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(and(eq(teamMembers.teamId, t.id), eq(users.scimManaged, 1)))
+    .where(and(eq(teamMembers.teamId, t.id), scimUser, ofProvider(actor.provider.id)))
     .orderBy(asc(users.id));
   return {
     schemas: [GROUP_SCHEMA],
@@ -327,61 +360,68 @@ export async function groupResource(t: Team): Promise<Json> {
   };
 }
 
-export async function scimGroupById(rawId: string): Promise<Team> {
+export async function scimGroupById(actor: ScimActor, rawId: string): Promise<Team> {
   const id = Number(rawId);
-  const [t] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(teams).where(and(eq(teams.id, id), isNotNull(teams.externalId))).limit(1) : [];
+  const [t] = Number.isSafeInteger(id) && id > 0 ? await getDb().select().from(teams).where(and(eq(teams.id, id), groupOf(actor.provider.id))).limit(1) : [];
   if (!t) throw new ScimError(404, `Group ${rawId} not found`);
   return t;
 }
 
-export async function listGroups(q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
+export async function listGroups(actor: ScimActor, q: { filter?: string; startIndex?: string; count?: string }): Promise<Json> {
   const f = parseFilter(q.filter, ["displayName", "externalId"]);
+  const mine = groupOf(actor.provider.id);
   const where = f
-    ? and(isNotNull(teams.externalId), f.attr === "displayName" ? sql`lower(${teams.name}) = ${f.value.toLowerCase()}` : eq(teams.externalId, f.value))
-    : isNotNull(teams.externalId);
+    ? and(mine, f.attr === "displayName" ? sql`lower(${teams.name}) = ${f.value.toLowerCase()}` : eq(teams.externalId, f.value))
+    : mine;
   const { offset, limit, startIndex } = page(q);
   const [{ n }] = await getDb().select({ n: sql<number>`count(*)::int` }).from(teams).where(where);
   const rows = limit ? await getDb().select().from(teams).where(where).orderBy(asc(teams.id)).offset(offset).limit(limit) : [];
-  return listOf(await Promise.all(rows.map(groupResource)), n, startIndex);
+  return listOf(await Promise.all(rows.map((t) => groupResource(actor, t))), n, startIndex);
 }
 
-/** Member ids a request names, only accounts SCIM provisioned (others are not its to place). */
-async function memberIds(v: unknown): Promise<number[]> {
+/** Member ids a request names, only accounts this provider provisioned (others are not its to place). */
+async function memberIds(tx: Tx, actor: ScimActor, v: unknown): Promise<number[]> {
   if (!Array.isArray(v)) return [];
   const ids = v.filter(isObj).map((m) => Number(m.value)).filter((n) => Number.isSafeInteger(n) && n > 0);
   if (ids.length === 0) return [];
-  const rows = await getDb().select({ id: users.id }).from(users).where(and(inArray(users.id, ids), eq(users.scimManaged, 1)));
+  const rows = await tx.select({ id: users.id }).from(users).where(and(inArray(users.id, ids), scimUser, ofProvider(actor.provider.id))).orderBy(asc(users.id));
   return rows.map((r) => r.id);
 }
 
-async function addMembers(teamId: number, ids: number[]) {
-  if (ids.length) await getDb().insert(teamMembers).values(ids.map((userId) => ({ teamId, userId, role: "member" }))).onConflictDoNothing();
+async function addMembers(tx: Tx, actor: ScimActor, teamId: number, ids: number[]) {
+  if (ids.length === 0) return;
+  // Held before it is decided who is new: someone being taken out meanwhile is.
+  const there = await tx.select({ id: teamMembers.userId }).from(teamMembers).where(and(eq(teamMembers.teamId, teamId), inArray(teamMembers.userId, ids))).orderBy(asc(teamMembers.userId)).for("update");
+  const fresh = ids.filter((id) => !there.some((m) => m.id === id));
+  if (fresh.length === 0) return;
+  await assertMakerMayGive(tx, actor, { roleIds: [], teamIds: [teamId] }, "This group");
+  await tx.insert(teamMembers).values(fresh.map((userId) => ({ teamId, userId, role: "member" }))).onConflictDoNothing();
 }
 
-async function removeMembers(teamId: number, ids: number[]) {
-  if (ids.length) await getDb().delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), inArray(teamMembers.userId, ids), eq(teamMembers.role, "member")));
+async function removeMembers(tx: Tx, teamId: number, ids: number[]) {
+  if (ids.length) await tx.delete(teamMembers).where(and(eq(teamMembers.teamId, teamId), inArray(teamMembers.userId, ids), eq(teamMembers.role, "member")));
 }
 
-/** The SCIM members of the team become exactly `ids` (its leads, and accounts SCIM didn't make, stay). */
-async function setMembers(teamId: number, ids: number[]) {
-  const now = await getDb()
+/** This provider's members of the team become exactly `ids` (its leads, and any other account, stay). */
+async function setMembers(tx: Tx, actor: ScimActor, teamId: number, ids: number[]) {
+  const now = await tx
     .select({ id: users.id })
     .from(teamMembers)
     .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(and(eq(teamMembers.teamId, teamId), eq(users.scimManaged, 1)));
-  await removeMembers(teamId, now.map((r) => r.id).filter((id) => !ids.includes(id)));
-  await addMembers(teamId, ids);
+    .where(and(eq(teamMembers.teamId, teamId), scimUser, ofProvider(actor.provider.id)));
+  await removeMembers(tx, teamId, now.map((r) => r.id).filter((id) => !ids.includes(id)));
+  await addMembers(tx, actor, teamId, ids);
 }
 
 const takenGroup = () => new ScimError(409, "A team with this name exists", "uniqueness");
 
-async function renameTeam(t: Team, name: string | undefined, externalId: string | undefined): Promise<Team> {
+async function renameTeam(tx: Tx, t: Team, name: string | undefined, externalId: string | undefined): Promise<Team> {
   const values: Partial<typeof teams.$inferInsert> = {};
   if (name && name !== t.name) values.name = name;
   if (externalId && externalId !== t.externalId) values.externalId = externalId;
   if (!Object.keys(values).length) return t;
   try {
-    const [out] = await getDb().update(teams).set(values).where(eq(teams.id, t.id)).returning();
+    const [out] = await tx.update(teams).set(values).where(eq(teams.id, t.id)).returning();
     return out;
   } catch (e) {
     if (uniqueViolation(e)) throw takenGroup();
@@ -389,29 +429,37 @@ async function renameTeam(t: Team, name: string | undefined, externalId: string 
   }
 }
 
-export async function createGroup(body: Json): Promise<Team> {
+export async function createGroup(actor: ScimActor, body: Json): Promise<Team> {
   const name = str(body.displayName, 80);
   if (!name) throw new ScimError(400, "displayName is required", "invalidValue");
-  let t: Team;
-  try {
-    [t] = await getDb().insert(teams).values({ name, externalId: str(body.externalId) || `${OWN_MARK}${randomUUID()}` }).returning();
-  } catch (e) {
-    if (uniqueViolation(e)) throw takenGroup();
-    throw e;
-  }
-  await addMembers(t.id, await memberIds(body.members));
-  return t;
+  return getDb().transaction(async (tx) => {
+    let t: Team;
+    try {
+      [t] = await tx.insert(teams).values({ name, externalId: str(body.externalId) || `${OWN_MARK}${randomUUID()}` }).returning();
+    } catch (e) {
+      if (uniqueViolation(e)) throw takenGroup();
+      throw e;
+    }
+    await addMembers(tx, actor, t.id, await memberIds(tx, actor, body.members));
+    return t;
+  });
 }
 
-export async function replaceGroup(t: Team, body: Json): Promise<Team> {
-  const out = await renameTeam(t, str(body.displayName, 80), str(body.externalId));
-  await setMembers(t.id, await memberIds(body.members));
-  return out;
+export async function replaceGroup(actor: ScimActor, t: Team, body: Json): Promise<Team> {
+  return getDb().transaction(async (tx) => {
+    const out = await renameTeam(tx, t, str(body.displayName, 80), str(body.externalId));
+    await setMembers(tx, actor, t.id, await memberIds(tx, actor, body.members));
+    return out;
+  });
 }
 
-/** PATCH on a Group: members added, removed (by filter or list) or replaced; displayName replaced. */
-export async function patchGroup(t: Team, ops: unknown): Promise<Team> {
+/** PATCH on a Group, all of it or nothing: members added, removed (by filter or list) or replaced; displayName replaced. */
+export async function patchGroup(actor: ScimActor, t: Team, ops: unknown): Promise<Team> {
   if (!Array.isArray(ops)) throw new ScimError(400, "Operations must be a list", "invalidSyntax");
+  return getDb().transaction((tx) => patchedGroup(tx, actor, t, ops));
+}
+
+async function patchedGroup(tx: Tx, actor: ScimActor, t: Team, ops: readonly unknown[]): Promise<Team> {
   let team = t;
   for (const op of ops) {
     if (!isObj(op)) throw new ScimError(400, "Bad operation", "invalidSyntax");
@@ -419,17 +467,17 @@ export async function patchGroup(t: Team, ops: unknown): Promise<Team> {
     const path = str(op.path) ?? "";
     const p = path.toLowerCase();
     const one = /^members\[value eq "([^"]+)"\]$/i.exec(path);
-    if (kind === "add" && p === "members") await addMembers(t.id, await memberIds(op.value));
-    else if (kind === "remove" && one) await removeMembers(t.id, (await memberIds([{ value: one[1] }])));
+    if (kind === "add" && p === "members") await addMembers(tx, actor, t.id, await memberIds(tx, actor, op.value));
+    else if (kind === "remove" && one) await removeMembers(tx, t.id, (await memberIds(tx, actor, [{ value: one[1] }])));
     else if (kind === "remove" && p === "members") {
-      if (Array.isArray(op.value)) await removeMembers(t.id, await memberIds(op.value));
-      else await setMembers(t.id, []);
-    } else if (kind === "replace" && p === "members") await setMembers(t.id, await memberIds(op.value));
-    else if ((kind === "replace" || kind === "add") && p === "displayname") team = await renameTeam(team, str(op.value, 80), undefined);
-    else if ((kind === "replace" || kind === "add") && p === "externalid") team = await renameTeam(team, undefined, str(op.value));
+      if (Array.isArray(op.value)) await removeMembers(tx, t.id, await memberIds(tx, actor, op.value));
+      else await setMembers(tx, actor, t.id, []);
+    } else if (kind === "replace" && p === "members") await setMembers(tx, actor, t.id, await memberIds(tx, actor, op.value));
+    else if ((kind === "replace" || kind === "add") && p === "displayname") team = await renameTeam(tx, team, str(op.value, 80), undefined);
+    else if ((kind === "replace" || kind === "add") && p === "externalid") team = await renameTeam(tx, team, undefined, str(op.value));
     else if ((kind === "replace" || kind === "add") && !p && isObj(op.value)) {
-      team = await renameTeam(team, str(op.value.displayName, 80), str(op.value.externalId));
-      if (Array.isArray(op.value.members)) await (kind === "replace" ? setMembers(t.id, await memberIds(op.value.members)) : addMembers(t.id, await memberIds(op.value.members)));
+      team = await renameTeam(tx, team, str(op.value.displayName, 80), str(op.value.externalId));
+      if (Array.isArray(op.value.members)) await (kind === "replace" ? setMembers(tx, actor, t.id, await memberIds(tx, actor, op.value.members)) : addMembers(tx, actor, t.id, await memberIds(tx, actor, op.value.members)));
     } else if (kind !== "add" && kind !== "replace" && kind !== "remove") throw new ScimError(400, `Unknown op ${String(op.op)}`, "invalidSyntax");
   }
   return team;

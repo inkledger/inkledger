@@ -29,7 +29,8 @@ unchanged. The rest of the server imports it from `api/code/index.ts` only.
 - Readers are chosen for one address. Another address, or a history confirmed as another project, takes
   away the readers, the project links and the day's reading records.
 - Only someone who manages the server, or reads those repositories already, can give access that opens
-  them: a role, a team, an invitation, a password reset, a single sign-on map, a SCIM token.
+  them: a role, a team, an invitation, a password reset, a single sign-on map, a SCIM token (asked of
+  whoever made it, again at every write that opens code).
 - With linked accounts, only an owner changes what identifies a sign-in provider, or makes a SCIM token
   (a token can move a colleague's sign-in to another identity).
 - While single sign-on is enforced, agent keys count as sessions do: those of local accounts stop, but

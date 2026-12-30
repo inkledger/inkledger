@@ -272,7 +272,7 @@ export const ssoRouter = createRouter({
     const me = found && !found.disabledAt ? await withAccess(found) : undefined;
     if (!me) throw new TRPCError({ code: "FORBIDDEN", message: t("server.auth.notAllowed") });
     if (!me.access.owner && (await hasAccounts(getDb()))) throw new TRPCError({ code: "FORBIDDEN", message: t("server.sso.ownerScimToken") });
-    // It makes accounts with the default access, and puts them in any team that came from a provider.
+    // It makes accounts with the default access, and puts them in teams that came from a provider: said now, and asked again at each of those writes (api/scim/resources.ts).
     const synced = await getDb().select({ id: teams.id }).from(teams).where(isNotNull(teams.externalId));
     const defaults = openersIn({ groupMap: [], defaultAccess: defaultAccessOf(p) });
     await assertMayGiveCode(me, { roleIds: defaults.roleIds, teamIds: [...defaults.teamIds, ...synced.map((s) => s.id)] });

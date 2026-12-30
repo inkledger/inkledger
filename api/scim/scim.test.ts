@@ -163,6 +163,98 @@ describe("SCIM groups", () => {
   });
 });
 
+describe("a group whose team reads a repository", () => {
+  const permissions = (...p: string[]) => JSON.stringify(p);
+  const maker = async (name: string, granted: string[]) => (await q<{ id: number }>("INSERT INTO users (username, display_name, permissions, created_at) VALUES (?, ?, ?, 1) RETURNING id", name, name, permissions(...granted)))[0].id;
+  /** A provider with a token made by `createdBy`, and its simulator. */
+  async function provided(name: string, createdBy: number | null) {
+    const [{ id }] = await q<{ id: number }>("INSERT INTO identity_providers (kind, name, issuer, created_at) VALUES ('oidc', ?, 'https://idp.example/v2.0', 1) RETURNING id", name);
+    const secret = `ikl_scim_${name}-token-0123456789abcdef`;
+    await q("INSERT INTO scim_tokens (provider_id, token_hash, label, created_by, created_at) VALUES (?, ?, ?, ?, 1)", id, (await import("../lib/hash")).sha256Hex(secret), name, createdBy);
+    return { id, sim: (await import("../sso/simulators/scim")).scimSimulator(call, secret) };
+  }
+  const members = async (teamId: number) => (await q<{ user_id: number }>("SELECT user_id FROM team_members WHERE team_id = ? ORDER BY user_id", teamId)).map((r) => r.user_id);
+  const idOf = (r: { body: Record<string, unknown> | null }) => Number(r.body?.id);
+  let repo: number;
+  const open = (teamId: number) => q("INSERT INTO code_repository_access (repository_id, team_id) VALUES (?, ?)", repo, teamId);
+  beforeAll(async () => {
+    [{ id: repo }] = await q<{ id: number }>("INSERT INTO ai_repositories (name, url, host, sealed_private_key, public_key, key_fingerprint, readers_url, deny_globs, created_at, updated_at) VALUES ('Shop', 'ssh://git@10.0.0.7:22/shop.git', '10.0.0.7', '', 'k', 'f', 'ssh://git@10.0.0.7:22/shop.git', '[]', 1, 1) RETURNING id");
+  });
+
+  it("takes nobody in by a token whose maker may not give it, whichever way they are added, nor half a change", async () => {
+    const itAdmin = await maker("it-admin", ["manageAuth"]);
+    const { sim: idp } = await provided("late", itAdmin);
+    const was = idOf(await idp.okta.create({ userName: "was@example.com" }));
+    const mole = idOf(await idp.okta.create({ userName: "mole@example.com" }));
+    const group = idOf(await idp.entra.createGroup("Engineers", "late-eng"));
+    expect((await idp.entra.addMember(String(group), String(was))).status).toBe(200);
+    // Opened to code only now, after the token was made.
+    await open(group);
+    const value = [{ value: String(was) }, { value: String(mole) }];
+    const patch = (op: object) => idp.send("PATCH", `/Groups/${group}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "replace", path: "displayName", value: "Renamed" }, op] });
+    for (const out of [
+      await patch({ op: "add", path: "members", value }),
+      await patch({ op: "replace", path: "members", value }),
+      await patch({ op: "add", value: { members: value } }),
+      await patch({ op: "replace", value: { members: value } }),
+      await idp.send("PUT", `/Groups/${group}`, { displayName: "Renamed", members: value }),
+    ]) expect(out).toMatchObject({ status: 403, body: { detail: "This group reads repositories the account that made this token may not give: make a new token with one that manages the server or reads them" } });
+    expect(await q("SELECT name FROM teams WHERE id = ?", group)).toEqual([{ name: "Engineers" }]);
+    expect(await members(group)).toEqual([was]);
+    // Who was there stays, and goes; a maker who reads it may.
+    expect((await patch({ op: "replace", path: "members", value: [{ value: String(was) }] })).status).toBe(200);
+    await q("INSERT INTO team_members (team_id, user_id, role) VALUES (?, ?, 'member')", group, itAdmin);
+    expect((await idp.entra.addMember(String(group), String(mole))).status).toBe(200);
+    await q("UPDATE users SET disabled_at = 1 WHERE id = ?", itAdmin);
+    expect((await idp.entra.removeMember(String(group), String(mole))).status).toBe(200);
+    expect((await idp.entra.addMember(String(group), String(mole))).status).toBe(403);
+  });
+
+  it("nor does the default access give it, nor an account that has it change hands or come back", async () => {
+    const [itAdmin, boss] = [await maker("it-admin-2", ["manageAuth"]), await maker("boss", ["manageAuth", "manageServer"])];
+    const [{ id: readers }] = await q<{ id: number }>("INSERT INTO teams (name, created_at) VALUES ('Default readers', 1) RETURNING id");
+    await open(readers);
+    const { id, sim: idp } = await provided("defaults", itAdmin);
+    await q("UPDATE identity_providers SET default_access = ? WHERE id = ?", JSON.stringify({ permissions: [], teamIds: [readers] }), id);
+    expect((await idp.okta.create({ userName: "new@example.com" })).status).toBe(403);
+    expect(await q("SELECT 1 FROM users WHERE scim_user_name = 'new@example.com'")).toEqual([]);
+    const makes = (by: number) => q("UPDATE scim_tokens SET created_by = ? WHERE provider_id = ?", by, id);
+    await makes(boss);
+    const known = String(idOf(await idp.okta.create({ userName: "known@example.com" })));
+    expect(await members(readers)).toEqual([Number(known)]);
+    await makes(itAdmin);
+    const externalId = (value: string) => idp.send("PATCH", `/Users/${known}`, { schemas: ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], Operations: [{ op: "Replace", path: "externalId", value }] });
+    expect((await externalId("somebody-else")).status).toBe(403);
+    expect((await idp.okta.replace(known, { userName: "somebody@example.com" })).status).toBe(403);
+    expect(await q("SELECT subject FROM user_identities WHERE user_id = ?", Number(known))).toEqual([{ subject: "scim-pending:known@example.com" }]);
+    // Its name, and turning it off, open nothing; back on, it reads again.
+    expect((await idp.entra.rename(known, "Known")).status).toBe(200);
+    expect((await idp.entra.setActive(known, false)).status).toBe(200);
+    expect((await idp.entra.setActive(known, true)).status).toBe(403);
+    await makes(boss);
+    expect((await idp.entra.setActive(known, true)).status).toBe(200);
+    expect((await externalId("known-1")).status).toBe(200);
+  });
+
+  it("is reached, with its people, by the provider they are of", async () => {
+    const boss = await maker("boss-2", ["manageAuth", "manageServer"]);
+    const [{ sim: one }, { sim: two }] = [await provided("one", boss), await provided("two", boss)];
+    const [ann, bea] = [idOf(await one.okta.create({ userName: "ann@example.com" })), idOf(await two.okta.create({ userName: "bea@example.com" }))];
+    const group = idOf(await one.entra.createGroup("One's", "one-eng"));
+    // Another provider's person isn't this one's to place.
+    await one.entra.addMember(String(group), String(bea));
+    await one.entra.addMember(String(group), String(ann));
+    expect(await members(group)).toEqual([ann]);
+    expect((await two.entra.addMember(String(group), String(bea))).status).toBe(404);
+    expect((await two.send("GET", `/Groups/${group}`)).status).toBe(404);
+    expect((await two.remove(String(group))).status).toBe(404);
+    expect((await two.send("DELETE", `/Groups/${group}`)).status).toBe(404);
+    expect((await two.send("GET", `/Groups?filter=${encodeURIComponent('externalId eq "one-eng"')}`)).body?.totalResults).toBe(0);
+    expect((await one.send("GET", `/Groups?filter=${encodeURIComponent('externalId eq "one-eng"')}`)).body?.totalResults).toBe(1);
+    expect(await members(group)).toEqual([ann]);
+  });
+});
+
 describe("SCIM addresses", () => {
   it("meta.location and Location are absolute under PUBLIC_URL, the path alone while it is unset", async () => {
     const { scimUrl } = await import("./resources");

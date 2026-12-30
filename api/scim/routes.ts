@@ -214,28 +214,28 @@ export function registerScimRoutes(app: Hono<{ Bindings: HttpBindings }>): void 
     return c.body(null, 204);
   })));
 
-  scim.get("/Groups", h(async (c) => send(c, await listGroups(c.req.query()))));
-  scim.get("/Groups/:id", h(async (c) => send(c, await groupResource(await scimGroupById(c.req.param("id") ?? "")))));
+  scim.get("/Groups", h(async (c) => send(c, await listGroups(who(c), c.req.query()))));
+  scim.get("/Groups/:id", h(async (c) => send(c, await groupResource(who(c), await scimGroupById(who(c), c.req.param("id") ?? "")))));
   scim.post("/Groups", h(write("scim.createGroup", "team", async (c) => {
-    const team = await createGroup(await body(c));
+    const team = await createGroup(who(c), await body(c));
     await audit(c, "scim.createGroup", { target: { type: "team", id: team.id }, after: { name: team.name } });
     c.header("Location", scimUrl(`/Groups/${team.id}`));
-    return send(c, await groupResource(team), 201);
+    return send(c, await groupResource(who(c), team), 201);
   })));
   scim.put("/Groups/:id", h(write("scim.updateGroup", "team", async (c) => {
-    const before = await scimGroupById(c.req.param("id") ?? "");
-    const team = await replaceGroup(before, await body(c));
+    const before = await scimGroupById(who(c), c.req.param("id") ?? "");
+    const team = await replaceGroup(who(c), before, await body(c));
     await audit(c, "scim.updateGroup", { target: { type: "team", id: team.id }, before: { name: before.name }, after: { name: team.name } });
-    return send(c, await groupResource(team));
+    return send(c, await groupResource(who(c), team));
   })));
   scim.patch("/Groups/:id", h(write("scim.updateGroup", "team", async (c) => {
-    const before = await scimGroupById(c.req.param("id") ?? "");
-    const team = await patchGroup(before, (await body(c)).Operations);
+    const before = await scimGroupById(who(c), c.req.param("id") ?? "");
+    const team = await patchGroup(who(c), before, (await body(c)).Operations);
     await audit(c, "scim.updateGroup", { target: { type: "team", id: team.id }, before: { name: before.name }, after: { name: team.name } });
-    return send(c, await groupResource(team));
+    return send(c, await groupResource(who(c), team));
   })));
   scim.delete("/Groups/:id", h(write("scim.deleteGroup", "team", async (c) => {
-    const team = await scimGroupById(c.req.param("id") ?? "");
+    const team = await scimGroupById(who(c), c.req.param("id") ?? "");
     await deleteGroup(team);
     await audit(c, "scim.deleteGroup", { target: { type: "team", id: team.id }, before: { name: team.name } });
     return c.body(null, 204);
