@@ -46,8 +46,8 @@ function readerFor(user: Pick<User, "id">, signal: AbortSignal): { deps: Reading
   return {
     deps: {
       ...base,
-      open: async () => {
-        const now = await base.open();
+      open: async (held) => {
+        const now = await base.open(held);
         open = now.ok ? now.sources : [];
         return now;
       },
@@ -63,7 +63,7 @@ function readerFor(user: Pick<User, "id">, signal: AbortSignal): { deps: Reading
 
 /** Whether a text read before may go to the model now: every repository it is from still open to the person, by the same rules. */
 export async function openNow(user: Pick<User, "id">): Promise<(marks: readonly DeskReadMark[]) => boolean> {
-  const now = await readingFor(user, null).open();
+  const now = await readingFor(user, null).open(true);
   const rules = new Map(now.ok ? now.sources.map((s) => [s.key, s.rulesId]) : []);
   return (marks) => marks.every((m) => rules.get(m.key) === m.rulesId);
 }

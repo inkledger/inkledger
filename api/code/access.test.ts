@@ -240,6 +240,12 @@ describe("the reading written down", () => {
     const d = readingFor(reader, { read: give, more: give, leave: async () => undefined });
     const ask = () => readCodeAs(d, { tool: "glob", args: { pattern: "**", path: "/inkledger/late" }, pins: {}, seen: {}, local: [] });
     expect(await ask()).toMatchObject({ status: "done" });
+    // The runner went away right after answering (it is being replaced): the answer is here, and theirs.
+    const gone = { ...runner(), health: async () => null };
+    meanwhile = () => Promise.resolve(gone).then(useRunnerForTests);
+    expect(await ask()).toMatchObject({ status: "done", text: "secret" });
+    expect(await ask()).toMatchObject({ status: "refused", code: "runnerDown" });
+    useRunnerForTests(runner());
     meanwhile = () => as(admin).ai.repos.setDeny({ id: r.id, seen: [], source: { url: r.url, sourceVersion: 1, branch: "main" }, deny: ["docs/**"] });
     expect(await ask()).toEqual({ status: "changed" });
     meanwhile = () => q("DELETE FROM team_members WHERE user_id = ?", reader.id);

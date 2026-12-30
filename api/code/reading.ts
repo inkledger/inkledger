@@ -35,8 +35,8 @@ export type ReadingRunner = { read(req: ReadRequest): Promise<ReadAnswer>; more(
 export type ReadingDeps = {
   /** Who reads, as the runner tells one from another */
   reader: string;
-  /** Asked anew each time: what is open to them, by which rules */
-  open(): Promise<Opened>;
+  /** Asked anew each time: what is open to them, by which rules. `held`: an answer is here already, so whether the runner is there no longer counts */
+  open(held?: boolean): Promise<Opened>;
   runner: ReadingRunner;
   /** The runner can't be reached, or is at its limit: why, else null */
   runnerRefusal(e: unknown): Extract<CodeRefusal, "runnerDown" | "busy"> | null;
@@ -97,8 +97,9 @@ function named(folders: readonly string[], open: readonly OpenSource[], seen: He
 async function checked(d: ReadingDeps, answer: ReadAnswer, /** The folders it was asked of, for a refusal */ asked: string): Promise<CodeReply> {
   if (answer.status === "pending") return { status: "pending", ticket: answer.ticket, ahead: answer.ahead };
   if (answer.status === "changed") return { status: "changed" };
-  // Asked again once the text is here, not when it was asked for.
-  const open = await d.open();
+  // Asked again once the text is here, not when it was asked for; of the person alone, as a runner being
+  // replaced goes away right after its last answer.
+  const open = await d.open(true);
   if (!open.ok) return refused(open.code, d.say(SAID[open.code]));
   const by = new Map(open.sources.map((s) => [s.key, s]));
   if (answer.status === "refused") {

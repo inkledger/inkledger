@@ -66,7 +66,7 @@ export function readingFor(user: Reader, runner: ReadingRunner | null): ReadingD
   const none = () => Promise.reject(new RunnerUnavailable("unreachable", "none"));
   return {
     reader: readerId(user.id),
-    open: () => openFor(user),
+    open: (held) => openFor(user, new Date(), held),
     runner: runner ?? { read: none, more: none, leave: none },
     runnerRefusal: (e) => (e instanceof RunnerUnavailable ? (e.kind === "busy" ? "busy" : "runnerDown") : null),
     note: async (read) => {
