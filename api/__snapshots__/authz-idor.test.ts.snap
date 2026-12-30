@@ -177,6 +177,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
+  "ai.repos.acceptHistory": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
   "ai.repos.copies": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -241,6 +248,13 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "team-lead": "deny",
   },
   "ai.repos.setAccess": {
+    "auditor": "deny",
+    "it-admin": "allow",
+    "member": "deny",
+    "owner": "allow",
+    "team-lead": "deny",
+  },
+  "ai.repos.setDeny": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",
