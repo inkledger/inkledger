@@ -350,7 +350,9 @@ export function scanGeometry() {
     if (centred && startSide > wantStart + 2 && endSide > wantEnd + 2 && Math.abs(startSide - endSide) < 2) continue;
     const startAligned = !centred && st.justifyContent !== "space-between" && endSide > wantEnd + 2 && r.width > 160;
     const offStart = startSide - wantStart;
-    const offEnd = truncated || startAligned || anchored ? 0 : endSide - wantEnd;
+    // A part in a column is as wide as its group with the label at its start: room left at the end is
+    // the column's, but a label may still not run into the end padding.
+    const offEnd = truncated || startAligned || anchored ? 0 : inColumn ? Math.min(0, endSide - wantEnd) : endSide - wantEnd;
     const tol = TOL + 0.5;
     if (Math.abs(offStart) > tol || Math.abs(offEnd) > tol)
       found.push({ kind: "padding", sig: sig(el), path: path(el), text: label(el), h: +r.height.toFixed(2), border: e.l, cap: +m.cap.toFixed(2), lh: +m.lh.toFixed(2), above: +above.toFixed(2), below: +below.toFixed(2), start: +startSide.toFixed(2), end: +endSide.toFixed(2), wantStart: +wantStart.toFixed(2), wantEnd: +wantEnd.toFixed(2), lead: !first.text, trail: !last.text, pill, off: +(Math.abs(offStart) > Math.abs(offEnd) ? offStart : offEnd).toFixed(2), box: box(r) });
