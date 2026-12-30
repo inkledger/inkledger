@@ -4,7 +4,7 @@
 // from a list or the board; several picked in Issues opened together.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AXE, painted, settled, storedDeskWhen, withApp, inLook } from "./harness.mjs";
+import { AXE, answered, painted, settled, storedDeskWhen, withApp, inLook } from "./harness.mjs";
 
 const pane = key => ({ connectionId: 1, key, remoteId: key });
 const layout = (keys, preset) => ({ v: 1, preset, tracks: {}, panes: keys.map(pane), parked: [], maximized: null, compare: false, onlyDifferences: false, noteId: null });
@@ -306,8 +306,12 @@ test("desk flow: an empty slot is named, stays inside its place with a long titl
       await db.q("UPDATE issues SET summary = ?, seen_at = 1 WHERE key = 'DEMO-103'", "Manage the stock and the extra allowance when the app goes over what is available ".repeat(3).trim());
     },
   }, async ({ page, base, db }) => {
+    // "Opened lately" is what the server stored: the page says it was seen just after drawing the title,
+    // and a page load on top of that request drops it.
+    const seen = answered(page, "issues.markSeen", body => body.includes("DEMO-102"));
     await page.goto(base + "/issues/1/DEMO-102");
     await page.getByRole("heading", { level: 1, name: "Test task number 2" }).waitFor();
+    assert.equal((await seen).status(), 200, "the issue is stored as seen");
     await page.goto(base + "/issues/desk");
     const slot = page.getByRole("region", { name: "Open an issue here" });
     await slot.waitFor();
