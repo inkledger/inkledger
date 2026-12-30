@@ -346,7 +346,8 @@ it("a folder left out is left out whichever way its accent is written there", { 
   h.sh("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", `100644,${blob},donne\u0301es/x.txt`);
   h.sh("commit", "-q", "-m", "two");
   const accents: Repo = { id: 9, folder: "accents", url: "file://" + h.dir, deny: ["donn\u00e9es/**"] };
-  await copied(accents);
+  // With the others: a copy not named is no longer kept.
+  await copied(shop, lib, accents);
   expect((await ask("grep", { pattern: "APART_SECRET", output_mode: "content" }, [accents])).text).toContain("Nothing found");
   const log = (await ask("git", { command: "log -p" }, [accents])).text;
   expect(log).toContain("two");
