@@ -3,11 +3,11 @@
 // the provider's group map, else its default; never an owner unless a group explicitly maps
 // to the owner role. Accounts made by single sign-on get it again at every sign-in.
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { teamMembers, teams, userIdentities, users, type IdentityProvider, type User } from "@db/schema";
+import { identityProviders, teamMembers, teams, userIdentities, users, type IdentityProvider, type User } from "@db/schema";
 import { OWNER_ONLY_PERMISSIONS, USERNAME_RE, type Permission } from "@contracts/accounts";
 import type { GroupMapEntry, SsoAccess, SsoFailure } from "@contracts/sso";
 import { getDb, uniqueViolation } from "../queries/connection";
-import { assertOwnerStays, lockOwners, OwnerLockError, permissionsOf, roleById, roleByKey, storedPermissions, withAccess, type Tx } from "../queries/accounts";
+import { assertOwnerStays, lockOwners, OwnerLockError, permissionsOf, roleById, roleByKey, storedPermissions, withAccess, type Reader, type Tx } from "../queries/accounts";
 import { record, type AuditRequest } from "../lib/audit";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "./store";
 
@@ -85,6 +85,29 @@ export function usernameFrom(identity: Pick<Identity, "username" | "email" | "su
 /** The n-th candidate for a username taken already: "mario", "mario-2", "mario-3"… within 32 characters. */
 const candidate = (base: string, n: number) => (n === 1 ? base : `${base.slice(0, 32 - String(n).length - 1)}-${n}`);
 
+/**
+ * Within the transaction that changes what a provider hands out (its row held): the teams it hands to
+ * nobody any more are left by the accounts linked to it. Nothing says whether a plain place was given by
+ * the map or by hand, and a team may read code, so both go; leads, and accounts of this server, stay.
+ * A provisioned account has teams from the default access alone (its groups are SCIM's).
+ */
+export async function takeBackTeams(tx: Tx, providerId: number, before: Hands, after: Hands): Promise<void> {
+  const left = (was: readonly number[], is: readonly number[]) => was.filter((id) => !is.includes(id));
+  const teamsLeft = [
+    { scim: 0, ids: left(managedTeams(before.groupMap, before.defaultAccess), managedTeams(after.groupMap, after.defaultAccess)) },
+    { scim: 1, ids: left(before.defaultAccess.teamIds, after.defaultAccess.teamIds) },
+  ];
+  for (const { scim, ids } of teamsLeft) {
+    if (ids.length === 0) continue;
+    const theirs = tx
+      .select({ id: users.id })
+      .from(users)
+      .innerJoin(userIdentities, eq(userIdentities.userId, users.id))
+      .where(and(eq(userIdentities.providerId, providerId), eq(users.scimManaged, scim)));
+    await tx.delete(teamMembers).where(and(inArray(teamMembers.teamId, ids), eq(teamMembers.role, "member"), inArray(teamMembers.userId, theirs)));
+  }
+}
+
 /** Access as written to the account (users.role and its role together; teams within the managed ones). */
 export async function writeAccess(tx: Tx, userId: number, access: Resolved, managed: readonly number[]): Promise<void> {
   await tx
@@ -100,16 +123,29 @@ export async function writeAccess(tx: Tx, userId: number, access: Resolved, mana
 }
 
 /** A role id that still is a server-wide role (one removed since the map was saved counts as none). */
-async function liveRole(access: Resolved): Promise<Resolved> {
+async function liveRole(access: Resolved, db?: Reader): Promise<Resolved> {
   if (access.roleId === null) return access;
-  const role = await roleById(access.roleId);
+  const role = await roleById(access.roleId, db);
   return role && role.scope === "server" ? access : { ...access, roleId: null, owner: false };
 }
 
 /** The access this provider hands to these groups, with the roles as they are now. */
-export async function accessFor(provider: IdentityProvider, groups: readonly string[]): Promise<Resolved> {
-  const owner = await roleByKey("owner");
-  return liveRole(resolveAccess(groupMapOf(provider), defaultAccessOf(provider), groups, owner?.id ?? null));
+export async function accessFor(provider: IdentityProvider, groups: readonly string[], db?: Reader): Promise<Resolved> {
+  const owner = await roleByKey("owner", db);
+  return liveRole(resolveAccess(groupMapOf(provider), defaultAccessOf(provider), groups, owner?.id ?? null), db);
+}
+
+/** The provider was turned off, or is gone, since the sign-in or the request began. */
+export class ProviderOff extends Error {}
+
+/**
+ * The provider as it is now, held until the transaction ends: whoever changes what it hands out waits, or
+ * was first, and its old map gives nothing more. Taken before the account's own rows.
+ */
+export async function heldProvider(tx: Tx, id: number): Promise<IdentityProvider> {
+  const [now] = await tx.select().from(identityProviders).where(eq(identityProviders.id, id)).for("share");
+  if (!now || now.disabledAt) throw new ProviderOff();
+  return now;
 }
 
 const viewOfAccess = (a: Resolved) => ({ role: a.owner ? "owner" : a.roleId, permissions: a.permissions, teams: a.teamIds });
@@ -152,20 +188,20 @@ async function linked(providerId: number, subject: string): Promise<User | undef
  * and subject turns the second away, whose account goes with its transaction).
  */
 async function makeAccount(provider: IdentityProvider, identity: Identity, who: AuditRequest): Promise<User> {
-  const access = await accessFor(provider, identity.groups);
-  const managed = managedTeams(groupMapOf(provider), defaultAccessOf(provider));
   const base = usernameFrom(identity);
   for (let n = 1; n <= 50; n++) {
     try {
-      const made = await getDb().transaction(async (tx) => {
+      const { made, access } = await getDb().transaction(async (tx) => {
+        const held = await heldProvider(tx, provider.id);
+        const access = await accessFor(held, identity.groups, tx);
         const [user] = await tx
           .insert(users)
           .values({ username: candidate(base, n), displayName: identity.name || identity.username || base, email: identity.email, authSource: "sso", passwordHash: null })
           .returning();
         await tx.insert(userIdentities).values({ providerId: provider.id, userId: user.id, subject: identity.subject, emailAtLink: identity.email, lastLoginAt: new Date() });
-        await writeAccess(tx, user.id, access, managed);
+        await writeAccess(tx, user.id, access, managedTeams(groupMapOf(held), defaultAccessOf(held)));
         const [now] = await tx.select().from(users).where(eq(users.id, user.id));
-        return now;
+        return { made: now, access };
       });
       await record(who, "sso.accountCreated", { target: { type: "user", id: made.id, ownerUserId: made.id }, after: { username: made.username, provider: provider.name, ...viewOfAccess(access) } });
       return made;
@@ -186,11 +222,11 @@ async function makeAccount(provider: IdentityProvider, identity: Identity, who: 
  * server must keep someone who can sign in and fix the mapping.
  */
 async function refreshAccess(provider: IdentityProvider, user: User, identity: Identity, who: AuditRequest): Promise<User> {
-  const access = await accessFor(provider, identity.groups);
-  const managed = managedTeams(groupMapOf(provider), defaultAccessOf(provider));
   const before = await withAccess(user);
-  const updated = await getDb().transaction(async (tx) => {
+  const { updated, access } = await getDb().transaction(async (tx) => {
     const owners = await lockOwners(tx);
+    const held = await heldProvider(tx, provider.id);
+    const access = await accessFor(held, identity.groups, tx);
     let wanted = access;
     try {
       await assertOwnerStays(tx, owners, user.id, !access.owner, await ssoEnforced(tx));
@@ -198,9 +234,9 @@ async function refreshAccess(provider: IdentityProvider, user: User, identity: I
       if (!(e instanceof OwnerLockError)) throw e;
       wanted = { ...access, owner: true, roleId: before.roleId };
     }
-    await writeAccess(tx, user.id, wanted, managed);
+    await writeAccess(tx, user.id, wanted, managedTeams(groupMapOf(held), defaultAccessOf(held)));
     const [now] = await tx.select().from(users).where(eq(users.id, user.id));
-    return now;
+    return { updated: now, access };
   });
   const after = await withAccess(updated);
   const was = { owner: before.access.owner, permissions: permissionsOf(before) };
@@ -218,11 +254,16 @@ export async function accountFor(provider: IdentityProvider, identity: Identity,
     await linkProvisioned(provider, identity);
     user = await linked(provider.id, identity.subject);
   }
-  if (!user) {
-    if (provider.jitEnabled !== 1) return { failure: "notProvisioned" };
-    user = await makeAccount(provider, identity, who);
-  } else if (user.authSource === "sso" && !user.disabledAt) {
-    user = await refreshAccess(provider, user, identity, who);
+  try {
+    if (!user) {
+      if (provider.jitEnabled !== 1) return { failure: "notProvisioned" };
+      user = await makeAccount(provider, identity, who);
+    } else if (user.authSource === "sso" && !user.disabledAt) {
+      user = await refreshAccess(provider, user, identity, who);
+    }
+  } catch (e) {
+    if (e instanceof ProviderOff) return { failure: "unavailable" };
+    throw e;
   }
   if (user.disabledAt) return { failure: "disabled", userId: user.id };
   await getDb()

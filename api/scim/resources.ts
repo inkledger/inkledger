@@ -7,7 +7,7 @@ import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { teamMembers, teams, userIdentities, users, type IdentityProvider, type Team, type User } from "@db/schema";
 import { getDb, uniqueViolation, type Tx } from "../queries/connection";
 import { assertOwnerStays, lockOwners, OwnerLockError, signOutEverywhere } from "../queries/accounts";
-import { accessFor, managedTeams, pendingSubject, usernameFrom, writeAccess } from "../sso/accounts";
+import { accessFor, heldProvider, managedTeams, pendingSubject, ProviderOff, usernameFrom, writeAccess } from "../sso/accounts";
 import { defaultAccessOf, groupMapOf, ssoEnforced } from "../sso/store";
 import { SCIM_BASE } from "@contracts/sso";
 import { env } from "../lib/env";
@@ -168,7 +168,7 @@ export function userPatch(ops: unknown): UserFields {
 }
 
 /** Where the token belongs, and who the request came from (the audit names both). */
-export type ScimActor = { provider: IdentityProvider };
+export type ScimActor = { provider: IdentityProvider; tokenId: number };
 
 const takenName = () => new ScimError(409, "userName is taken", "uniqueness");
 
@@ -194,13 +194,13 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
   if (!f.userName) throw new ScimError(400, "userName is required", "invalidValue");
   await assertFreeUserName(f.userName);
   await assertFreeExternalId(actor.provider.id, f.externalId);
-  const access = await accessFor(actor.provider, []);
-  const managed = managedTeams(groupMapOf(actor.provider), defaultAccessOf(actor.provider));
   const base = usernameFrom({ username: f.userName, email: f.email ?? "", subject: f.externalId ?? "" });
   for (let n = 1; n <= 50; n++) {
     const username = n === 1 ? base : `${base.slice(0, 32 - String(n).length - 1)}-${n}`;
     try {
       return await getDb().transaction(async (tx) => {
+        const provider = await heldProvider(tx, actor.provider.id);
+        const access = await accessFor(provider, [], tx);
         const [u] = await tx
           .insert(users)
           .values({
@@ -216,11 +216,12 @@ export async function createUser(actor: ScimActor, body: Json): Promise<User> {
           .returning();
         // Linked by its externalId, or held for its first sign-in under its userName, within this provider only.
         await tx.insert(userIdentities).values({ providerId: actor.provider.id, userId: u.id, subject: f.externalId || pendingSubject(f.userName ?? ""), emailAtLink: f.email ?? "" });
-        await writeAccess(tx, u.id, access, managed);
+        await writeAccess(tx, u.id, access, managedTeams(groupMapOf(provider), defaultAccessOf(provider)));
         const [now] = await tx.select().from(users).where(eq(users.id, u.id));
         return now;
       });
     } catch (e) {
+      if (e instanceof ProviderOff) throw new ScimError(401, "The provider is turned off");
       if (!uniqueViolation(e)) throw e;
       // Linked meanwhile (a sign-in at the same moment): said at once. Only a taken username tries the next one.
       await assertFreeExternalId(actor.provider.id, f.externalId);

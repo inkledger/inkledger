@@ -211,6 +211,67 @@ describe("single sign-on", () => {
     });
   });
 
+  describe("a team the map no longer names", () => {
+    const none = { permissions: [], teamIds: [] };
+    const jit = { ...provider, jitEnabled: true };
+    const map = { groupMap: [{ group: "eng", ...none, teamIds: [readers, plainTeam] }] };
+    beforeAll(() => {
+      map.groupMap[0].teamIds = [readers, plainTeam];
+    });
+    beforeEach(() => q("DELETE FROM team_members"));
+
+    it("is left by who the map put there, at once and after another sign-in", async () => {
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      const [who, lead, local] = [await signIn(id, "eng1", ["eng"]), await signIn(id, "eng2", ["eng"]), await account()];
+      expect(await reads(who.id)).toEqual(["Shop"]);
+      await q("UPDATE team_members SET role = 'lead' WHERE team_id = ? AND user_id = ?", readers, lead.id);
+      await join(readers, local);
+      await as(owner).sso.updateProvider({ ...jit, id, groupMap: [{ ...map.groupMap[0], teamIds: [plainTeam] }] });
+      expect(await reads(who.id)).toEqual([]);
+      // A lead, and someone of this server, were put there by hand; the team still named keeps its people.
+      expect(await inTeam(readers)).toEqual([lead.id, local.id]);
+      expect(await inTeam(plainTeam)).toEqual([who.id, lead.id]);
+      await signIn(id, "eng1", ["eng"]);
+      expect(await reads(who.id)).toEqual([]);
+    });
+
+    it("is left when the provider goes, and by who had it from the default access", async () => {
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      const who = await signIn(id, "eng1", ["eng"]);
+      await as(owner).sso.removeProvider({ id });
+      expect(await inTeam(readers)).not.toContain(who.id);
+
+      const { createUser } = await import("../scim/resources");
+      const { providerById } = await import("../sso/store");
+      const other = await as(owner).sso.createProvider({ ...provider, defaultAccess: { ...none, teamIds: [readers] } });
+      const token = await as(owner).sso.createScimToken({ providerId: other.id, label: "" });
+      const row = await providerById(other.id);
+      if (!row) throw new Error("no provider");
+      const made = await createUser({ provider: row, tokenId: token.id }, { userName: "made" });
+      expect(await reads(made.id)).toEqual(["Shop"]);
+      // Still in the map, but for groups: a provisioned account has it from the default access alone.
+      await as(owner).sso.updateProvider({ ...provider, id: other.id, ...map });
+      expect(await reads(made.id)).toEqual([]);
+    });
+
+    it("isn't joined by a sign-in that began before the change", async () => {
+      const { providerById } = await import("../sso/store");
+      const { accountFor } = await import("../sso/accounts");
+      const { id } = await as(owner).sso.createProvider({ ...jit, ...map });
+      const known = await signIn(id, "eng1", ["eng"]);
+      const began = await providerById(id);
+      if (!began) throw new Error("no provider");
+      const end = (subject: string) => accountFor(began, { subject, username: subject, email: "", name: subject, groups: ["eng"] }, { req: new Request("http://localhost/") });
+      await as(owner).sso.updateProvider({ ...jit, id, groupMap: [] });
+      await end("eng1");
+      await end("eng2");
+      expect(await inTeam(readers)).toEqual([]);
+      await as(owner).sso.updateProvider({ ...jit, id, groupMap: [], disabled: true });
+      expect(await end("eng1")).toEqual({ failure: "unavailable" });
+      expect(known.authSource).toBe("sso");
+    });
+  });
+
   it("what tells its people apart is an owner's to change once accounts are linked", async () => {
     const { id } = await as(owner).sso.createProvider(provider);
     const update = (user: User, o: object) => said(as(user).sso.updateProvider({ ...provider, id, ...o }));

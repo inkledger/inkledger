@@ -20,7 +20,7 @@ import { env } from "../lib/env";
 import { activeProviders, claimMapOf, defaultAccessOf, groupMapOf, providerById, sealClientSecret } from "../sso/store";
 import { assertIdpUrl, forgetProvider, SsoError } from "../sso/oidc";
 import { spUrls } from "../sso/urls";
-import { linkedCount, newlyHanded, type Hands } from "../sso/accounts";
+import { linkedCount, newlyHanded, takeBackTeams, type Hands } from "../sso/accounts";
 import { ssoTestOf } from "../sso/routes";
 
 const manage = permProcedure("manageAuth");
@@ -225,6 +225,7 @@ export const ssoRouter = createRouter({
       // Turned off, it can't stay enforced (nobody could sign in through it).
       const off = input.disabled ? { disabledAt: before.disabledAt ?? new Date(), enforced: 0 } : { disabledAt: null };
       const [after] = await tx.update(identityProviders).set({ ...values(input), ...secret, ...off }).where(eq(identityProviders.id, before.id)).returning();
+      await takeBackTeams(tx, before.id, handsOf(before), input);
       return { before, after };
     });
     forgetProvider(before.id);
@@ -232,10 +233,15 @@ export const ssoRouter = createRouter({
     return providerRow(after);
   }),
 
-  /** Gone with its links and SCIM tokens; the accounts it brought stay (an admin turns them off or gives them a password). */
+  /** Gone with its links, its SCIM tokens and the places in teams it gave; the accounts it brought stay (an admin turns them off or gives them a password). */
   removeProvider: manage.input(z.object({ id: z.number().int().positive() })).mutation(async ({ input, ctx }) => {
-    const before = await existing(input.id);
-    await getDb().delete(identityProviders).where(eq(identityProviders.id, before.id));
+    const before = await getDb().transaction(async (tx) => {
+      const [held] = await tx.select().from(identityProviders).where(eq(identityProviders.id, input.id)).for("update");
+      if (!held) throw notFound();
+      await takeBackTeams(tx, held.id, handsOf(held), { groupMap: [], defaultAccess: { permissions: [], teamIds: [] } });
+      await tx.delete(identityProviders).where(eq(identityProviders.id, held.id));
+      return held;
+    });
     forgetProvider(before.id);
     ctx.audit.set({ target: providerTarget(before), before: { kind: before.kind, name: before.name } });
     return { ok: true };
