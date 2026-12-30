@@ -3,6 +3,7 @@
 // from what was read: nothing typed is passed on as it was. Formats are read too, and shown by history.ts
 // from fields git gives apart, so a name never comes with its address. Pure: it runs nothing.
 import { wordsOf } from "../gitWords";
+import { PAGE } from "./compose";
 import { ToolError } from "./found";
 
 export const GIT_COMMANDS = ["log", "show", "diff", "blame", "shortlog"] as const;
@@ -370,14 +371,22 @@ export function readGit(line: string): GitAsk {
 }
 
 const HISTORY = /^(?:[0-9a-f]{4,64}|HEAD|@)(?:[~^]\d*)*$|\.\./i;
-/** Whether a command goes through many contents: a text in the history, or changes with neither a file nor a small number of commits to keep to. */
+/** Whether a path keeps a log to a part of the repository: not its root, nor a wildcard. */
+const isPart = (path: string): boolean => !/^[./]*$/.test(path) && !/[*?[]/.test(path);
+/**
+ * Whether a command goes through most of the history's contents: a text looked for in it, or the changes of
+ * more commits than a page, with no path to keep to. On two cores, over an invented history of 12,000
+ * commits and 3,000 files, a page of changes took 1 s, all of them 9 s, a text 7 s.
+ */
 export function isHeavy(o: GitAsk): boolean {
   if (o.search) return true;
-  if (o.command === "blame") return o.options.filter((x) => x.startsWith("-C")).length > 1;
+  const copies = o.options.filter((x) => x.startsWith("-C")).length > 1;
+  if (o.command === "blame") return copies;
   if (o.command !== "log" || !o.changes) return false;
   const paths = [...o.before.filter((w) => !HISTORY.test(w)), ...o.after, ...o.ranges.map((r) => r.path)];
-  if (paths.length === 1 && /[^/]\.\w+$/.test(paths[0]) && !/[*?[]/.test(paths[0])) return false;
-  return o.ranges.length > 0 || o.follow || o.limit === null || o.limit + o.skip > FEW;
+  if (paths.length > 0 && paths.every(isPart)) return false;
+  // Without a number, a page of them is gone through.
+  return (o.limit ?? PAGE) + o.skip > (copies ? FEW : PAGE);
 }
-/** Commits whose changes are shown as fast as a file is read. */
+/** Commits for which every file is looked at, for a copy, as fast as a file is read. */
 const FEW = 50;
