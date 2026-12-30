@@ -283,7 +283,7 @@ From **Settings → Devices** you can add a phone or another computer. Use Tails
 
 ## AI runner
 
-Issue planning paid with an API key (an organisation key, or a person's own) runs in a container of its own, the AI runner (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). For each analysis it checks out the repositories set in Settings › Repository over ssh, with that repository's deploy key and its trusted host key, leaving out the paths the project's planning never reads; then it runs Claude Code, limited to reading those files, with the run's key. It holds none of the server's secrets (no database, no credentials key): the server sends it, per analysis, the key and the deploy keys that analysis needs.
+Issue planning paid with an API key (an organisation key, or a person's own) runs in a container of its own, the AI runner (`docker build --target runner`; tagged releases publish it as `ghcr.io/inkledger/inkledger-ai-runner`). For each analysis it checks out the repositories set in Settings › Repository, over ssh with that repository's deploy key and its trusted host key, or over https with its token (or user and password) and, for an internal authority, its certificate, leaving out the paths the project's planning never reads; then it runs Claude Code, limited to reading those files, with the run's key. It holds none of the server's secrets (no database, no credentials key): the server sends it, per analysis, the key and the access to the repositories that analysis needs.
 
 To turn it on:
 
@@ -292,7 +292,7 @@ To turn it on:
 3. Put `AI_RUNNER_TOKEN=<token>` alone in `.env.ai-runner` (`INKLEDGER_AI_RUNNER_ENV_FILE` names another path).
 4. `pnpm docker:update` builds and starts it after the app, and from then on updates it with the app; a runner that isn't healthy goes back to its previous image while the app stays updated (with `--cluster`, and from a package, the runner goes first and one that isn't healthy stops the whole update). With `docker-compose.yml`: `docker compose --profile ai up -d`.
 
-It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts over ssh and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
+It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts, over ssh or https as each repository is set, and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
 
 A git host that accepts partial clones (GitHub, GitLab, Bitbucket, Gitea) never sends the contents of the paths left out. One that doesn't is mirrored whole, outside every run's folder, and those paths are still never checked out.
 
