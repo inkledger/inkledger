@@ -3,8 +3,13 @@
 //! nothing else, and `ping` always answers; one thread writes, a message at a time. A call the agent cancels
 //! stops waiting and is never answered: a reading is left at the server, a write already asked of the user
 //! stays there for them to decide. The tools themselves: agent.rs and code_tools.rs.
+//!
+//! Two protocols, told apart request by request: up to 2025-06-18 the agent opens with `initialize`; from
+//! 2026-07-28 it opens with `server/discover`, every request names its version, and skills can be served
+//! (skills.rs). Which one the agent speaks is its choice.
 use crate::agent::{self, Link};
 use crate::code_tools::{self, Code, Offer};
+use crate::skills;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
@@ -14,6 +19,14 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+/// The protocol without a handshake, and the names it gives what goes with each message.
+const MODERN: &str = "2026-07-28";
+const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const SUBSCRIPTION: &str = "io.modelcontextprotocol/subscriptionId";
+/// For how long the agent may keep a list before it asks again.
+const LIST_TTL_MS: u64 = 60_000;
+/// The same for what changes only with the app.
+const FIXED_TTL_MS: u64 = 3_600_000;
 /// How long the list of tools waits for the servers to say what they offer: later, the agent is told it changed.
 const LIST_WAIT: Duration = Duration::from_secs(3);
 /// How long the calls still open have to end once the agent is gone.
@@ -75,6 +88,8 @@ pub(crate) struct Mcp {
     timers: tokio::sync::Mutex<()>,
     /// What the agent was last told there is
     listed: Mutex<Option<Offer>>,
+    /// Who is told of a change: every agent that opened with `initialize`; of the others, the requests that ask to be
+    listeners: Mutex<Option<Vec<Value>>>,
     list_wait: Duration,
 }
 
@@ -87,6 +102,7 @@ impl Mcp {
             running: Mutex::default(),
             timers: tokio::sync::Mutex::default(),
             listed: Mutex::default(),
+            listeners: Mutex::default(),
             list_wait: LIST_WAIT,
         }
     }
@@ -107,10 +123,17 @@ impl Mcp {
         let now = self.code.offer(&(self.links)());
         let mut listed = locked(&self.listed);
         // Never listed: nothing to correct.
-        if listed.is_some_and(|before| before != now) {
-            *listed = Some(now);
-            self.say(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+        if listed.is_none_or(|before| before == now) {
+            return;
         }
+        let changed = |params: Value| json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": params });
+        match locked(&self.listeners).as_ref() {
+            None => self.say(changed(json!({}))),
+            // Told once one listens.
+            Some(none) if none.is_empty() => return,
+            Some(ids) => ids.iter().for_each(|id| self.say(changed(json!({ "_meta": { SUBSCRIPTION: id } })))),
+        }
+        *listed = Some(now);
     }
 
     async fn list(self: &Arc<Self>) -> Value {
@@ -171,6 +194,7 @@ impl Mcp {
                 })
             }
             "ping" => json!({}),
+            _ if msg.pointer("/params/_meta").and_then(|m| m.get(VERSION)).is_some() => return self.answer_modern(id, method, msg).await,
             "tools/list" => self.list().await,
             "tools/call" => {
                 let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
@@ -184,9 +208,83 @@ impl Mcp {
         Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
     }
 
+    /// The answer to a request of the protocol without a handshake (None: there is none to give).
+    async fn answer_modern(self: &Arc<Self>, id: &Value, method: &str, msg: &Value) -> Option<Value> {
+        let failed = |error: Value| Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+        let param = |k: &str| msg.get("params").and_then(|p| p.get(k));
+        let asked = param("_meta").and_then(|m| m.get(VERSION));
+        if asked.and_then(Value::as_str) != Some(MODERN) {
+            let data = json!({ "supported": [MODERN], "requested": asked });
+            return failed(json!({ "code": -32022, "message": "Unsupported protocol version", "data": data }));
+        }
+        locked(&self.listeners).get_or_insert_default();
+        let uri = param("uri").and_then(Value::as_str).unwrap_or("");
+        let (mut result, ttl) = match method {
+            "server/discover" => (
+                json!({
+                    "supportedVersions": [MODERN],
+                    "capabilities": { "tools": { "listChanged": true }, "resources": {}, "extensions": { "io.modelcontextprotocol/skills": {} } },
+                    "instructions": instructions()
+                }),
+                Some(FIXED_TTL_MS),
+            ),
+            "tools/list" => (self.list().await, Some(LIST_TTL_MS)),
+            "tools/call" => {
+                let name = param("name").and_then(Value::as_str).unwrap_or("");
+                (self.call(name, param("arguments").unwrap_or(&json!({}))).await, None)
+            }
+            "skills/list" => (json!({ "skills": skills::list() }), Some(FIXED_TTL_MS)),
+            "resources/list" => (json!({ "resources": skills::resources() }), Some(FIXED_TTL_MS)),
+            "resources/templates/list" => (json!({ "resourceTemplates": [] }), Some(FIXED_TTL_MS)),
+            "skills/get" | "resources/read" => {
+                let found = if method == "skills/get" {
+                    skills::get(uri).map(|s| json!({ "skill": s }))
+                } else {
+                    skills::read(uri).map(|c| json!({ "contents": c }))
+                };
+                let Some(found) = found else {
+                    return failed(json!({ "code": -32602, "message": format!("There is no {uri} here.") }));
+                };
+                (found, Some(FIXED_TTL_MS))
+            }
+            "subscriptions/listen" => {
+                self.listen(id, msg.pointer("/params/notifications/toolsListChanged") == Some(&Value::Bool(true))).await;
+                return None;
+            }
+            _ => return failed(json!({ "code": -32601, "message": format!("Method not found: {method}") })),
+        };
+        result["resultType"] = json!("complete");
+        result["_meta"] = json!({ "io.modelcontextprotocol/serverInfo": { "name": "inkledger", "version": env!("CARGO_PKG_VERSION") } });
+        if let Some(ms) = ttl {
+            (result["ttlMs"], result["cacheScope"]) = (json!(ms), json!("private"));
+        }
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    }
+
+    /// A request that stays open to be told of changes, until the agent cancels it.
+    async fn listen(&self, id: &Value, tools: bool) {
+        let agreed = if tools { json!({ "toolsListChanged": true }) } else { json!({}) };
+        let params = json!({ "_meta": { SUBSCRIPTION: id }, "notifications": agreed });
+        self.say(json!({ "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged", "params": params }));
+        if tools {
+            locked(&self.listeners).get_or_insert_default().push(id.clone());
+            // Changed since it was listed, with nobody listening.
+            self.tell_if_changed();
+        }
+        agent::cancelled().await;
+        if let Some(ids) = locked(&self.listeners).as_mut() {
+            ids.retain(|i| i != id);
+        }
+    }
+
     /// The agent doesn't wait for a call any more: it stops where it can, and is not answered.
     fn cancel(&self, msg: &Value) {
-        if let Some(call) = msg.pointer("/params/requestId").and_then(|id| locked(&self.running).remove(&id.to_string())) {
+        let Some(id) = msg.pointer("/params/requestId") else { return };
+        // Told of nothing more from this very moment.
+        if let Some(ids) = locked(&self.listeners).as_mut() {
+            ids.retain(|i| i != id);
+        }
+        if let Some(call) = locked(&self.running).remove(&id.to_string()) {
             let _ = call.send(true);
         }
     }
@@ -275,6 +373,10 @@ pub(crate) mod tests {
     /// One message to a server with nothing linked.
     pub(crate) async fn handle(msg: &Value) -> Option<Value> {
         Arc::new(Mcp::new(std::sync::mpsc::channel().0, Vec::new, None)).answer(msg).await
+    }
+
+    pub(crate) fn names() -> Vec<String> {
+        tools(Offer::All).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     type Serving = (mpsc::UnboundedSender<String>, std::sync::mpsc::Receiver<Line>, std::thread::JoinHandle<()>);
@@ -419,7 +521,7 @@ pub(crate) mod tests {
         assert_eq!(listed(&next(&said)), 1, "turned off: code_sources only, which says why");
         *on.lock().unwrap() = true;
         send(&to, call(2, "code_sources", json!({})));
-        assert_eq!(next(&said), json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+        assert_eq!(next(&said), json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {} }));
         assert_eq!(next(&said)["id"], 2);
         send(&to, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }));
         assert_eq!(listed(&next(&said)), 5);
@@ -493,5 +595,80 @@ pub(crate) mod tests {
         let mut to = Vec::new();
         write_all(lines, &mut to);
         assert_eq!(String::from_utf8(to).unwrap(), "{\"a\":\"x\\ny\"}\n");
+    }
+
+    /// A request of the protocol without a handshake.
+    fn modern(id: u64, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({ VERSION: MODERN, "io.modelcontextprotocol/clientCapabilities": {} });
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+    }
+
+    #[test]
+    fn speaks_the_protocol_without_a_handshake_and_serves_the_skills() {
+        let ask = |method: &str, params: Value| block(handle(&modern(1, method, params))).unwrap();
+        let hello = ask("server/discover", json!({}))["result"].clone();
+        assert_eq!((&hello["supportedVersions"], &hello["resultType"]), (&json!([MODERN]), &json!("complete")));
+        assert!(
+            hello["capabilities"]["extensions"].get("io.modelcontextprotocol/skills").is_some()
+                && hello["capabilities"].get("resources").is_some()
+        );
+        assert_eq!(hello["instructions"], json!(instructions()));
+        for (method, what) in [("tools/list", "tools"), ("skills/list", "skills"), ("resources/list", "resources")] {
+            let r = ask(method, json!({}))["result"].clone();
+            assert!(
+                !r[what].as_array().unwrap().is_empty()
+                    && r["ttlMs"].is_u64()
+                    && r["cacheScope"] == "private"
+                    && r["resultType"] == "complete",
+                "{method}"
+            );
+        }
+        let at = "skill://read-code/SKILL.md";
+        assert_eq!(ask("skills/get", json!({ "uri": at }))["result"]["skill"]["frontmatter"]["name"], "read-code");
+        assert!(ask("resources/read", json!({ "uri": at }))["result"]["contents"][0]["text"].as_str().unwrap().starts_with("---"));
+        assert_eq!(ask("resources/read", json!({ "uri": "skill://no/SKILL.md" }))["error"]["code"], -32602);
+        let said = ask("tools/call", json!({ "name": "search_issues", "arguments": {} }))["result"].clone();
+        assert!(said["isError"] == true && said["resultType"] == "complete");
+        let mut later = modern(2, "tools/list", json!({}));
+        later["params"]["_meta"][VERSION] = json!("2099-01-01");
+        let refused = block(handle(&later)).unwrap();
+        assert_eq!((&refused["error"]["code"], &refused["error"]["data"]["supported"]), (&json!(-32022), &json!([MODERN])));
+        let before = block(handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "server/discover" }))).unwrap();
+        assert_eq!(before["error"]["code"], -32601, "without its version it isn't that protocol");
+    }
+
+    #[test]
+    fn tells_of_a_change_only_whoever_listens() {
+        let on = Arc::new(Mutex::new(true));
+        let serving = on.clone();
+        let (link, _) = serve(move |_, _| {
+            let mut v = sources(A);
+            v["on"] = json!(*serving.lock().unwrap());
+            (200, v.to_string())
+        });
+        let (to, said, end) = started(link);
+        let turn = |to_on: bool, id: u64| {
+            *on.lock().unwrap() = to_on;
+            send(&to, modern(id, "tools/call", json!({ "name": "code_sources", "arguments": {} })));
+        };
+        let told = json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": { "_meta": { SUBSCRIPTION: 7 } } });
+        send(&to, modern(1, "tools/list", json!({})));
+        assert_eq!(next(&said)["id"], 1);
+        turn(false, 2);
+        assert_eq!(next(&said)["id"], 2, "nobody listens yet");
+        send(&to, modern(7, "subscriptions/listen", json!({ "notifications": { "toolsListChanged": true, "promptsListChanged": true } })));
+        let agreed = next(&said);
+        assert_eq!(agreed["method"], "notifications/subscriptions/acknowledged");
+        assert_eq!(agreed["params"], json!({ "_meta": { SUBSCRIPTION: 7 }, "notifications": { "toolsListChanged": true } }));
+        assert_eq!(next(&said), told, "what changed before it listened");
+        turn(true, 3);
+        assert_eq!(next(&said), told);
+        assert_eq!(next(&said)["id"], 3);
+        send(&to, json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 7 } }));
+        turn(false, 4);
+        assert_eq!(next(&said)["id"], 4, "not told any more");
+        drop(to);
+        end.join().unwrap();
+        assert!(said.try_recv().is_err());
     }
 }

@@ -34,6 +34,8 @@ mod profiles;
 #[cfg(desktop)]
 mod shortcuts;
 #[cfg(desktop)]
+mod skills;
+#[cfg(desktop)]
 mod tailscale;
 #[cfg(desktop)]
 mod tray;
