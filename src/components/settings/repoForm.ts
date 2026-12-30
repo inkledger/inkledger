@@ -99,3 +99,7 @@ export type Refused = { field: RepoField | null; text: string } | null;
 export type CaDraft = { mode: "keep" } | { mode: "paste"; text: string } | { mode: "public" };
 /** As the server takes it: nothing said keeps what there is, null is the public authorities; never an empty text. */
 export const caOf = (d: CaDraft): string | null | undefined => (d.mode === "public" ? null : d.mode === "paste" ? d.text.trim() || undefined : undefined);
+
+/** The token or password there is must be typed again: it goes to no other host, nor under another authority, by itself; `asked`: the server said so. */
+export const asksAgain = (saved: { accessKind: AccessKind } | undefined, now: { kind: AccessKind; move: ReturnType<typeof addressMove>; ca: CaDraft; asked: boolean }): boolean =>
+  saved !== undefined && now.kind !== "ssh" && now.kind === saved.accessKind && (now.move === "host" || caOf(now.ca) !== undefined || now.asked);

@@ -2153,7 +2153,7 @@ export const settings: Shape<typeof en> = {
           token: "Resta il token in uso, che non si può mostrare. Per sostituirlo, usa il menu del repository.",
           password: "Resta la password in uso, che non si può mostrare. Per sostituirla, usa il menu del repository.",
         },
-        again: "Inserisci di nuovo l'accesso: a un indirizzo nuovo non viene mandato da solo.",
+        again: "Inserisci di nuovo l'accesso: non viene mandato da solo a un indirizzo nuovo, né con un'altra autorità di certificazione.",
       },
       ca: {
         title: "Certificato di un'autorità interna",
@@ -2280,7 +2280,7 @@ export const settings: Shape<typeof en> = {
         linkSecret: "Quel link conteneva un utente o un token, quindi non è stato tenuto. Incolla l'indirizzo senza, e inserisci il token nel suo campo.",
         linkBranch: "Quel link può essere di più di un branch: scegli quale.",
         access: "L'indirizzo e l'accesso non vanno insieme: una chiave vuole un indirizzo SSH, un token o una password uno https.",
-        secret: "L'host o la porta sono cambiati: inserisci di nuovo il token o la password.",
+        secret: "L'host, la porta o l'autorità di certificazione sono cambiati: inserisci di nuovo il token o la password.",
         certificate: "Incolla solo certificati, in formato PEM (-----BEGIN CERTIFICATE----- …), mai una chiave privata.",
         sharedKey: "Altri repository usano questa chiave: di' se sostituirla qui o in tutti.",
         sameKey: "Quel repository non ha una chiave da condividere: scegline un altro.",

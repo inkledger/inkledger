@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressFor, addressMove, emptyAccess, fieldOf, keyOf, readAddress, refusedField } from "./repoForm";
+import { addressFor, addressMove, asksAgain, emptyAccess, fieldOf, keyOf, readAddress, refusedField } from "./repoForm";
 
 describe("the access as the server takes it", () => {
   it("a key made here, pasted, or another repository's", () => {
@@ -16,6 +16,25 @@ describe("the access as the server takes it", () => {
     expect(keyOf({ ...emptyAccess("token"), user: " bot ", secret: "t" })).toEqual({ kind: "token", user: "bot", secret: "t" });
     expect(keyOf({ ...emptyAccess("password"), secret: "p" })).toBeNull();
     expect(keyOf({ ...emptyAccess("password"), user: "me", secret: " p " })).toEqual({ kind: "password", user: "me", secret: " p " });
+  });
+});
+
+describe("the token or the password there is", () => {
+  const kept = { accessKind: "token" as const };
+  const still = { kind: "token" as const, move: "same" as const, ca: { mode: "keep" as const }, asked: false };
+  it("is asked again before saving for another host, or another certificate authority", () => {
+    expect(asksAgain(kept, still)).toBe(false);
+    expect(asksAgain(kept, { ...still, move: "project" })).toBe(false);
+    expect(asksAgain(kept, { ...still, move: "host" })).toBe(true);
+    expect(asksAgain(kept, { ...still, ca: { mode: "paste", text: " " } })).toBe(false);
+    expect(asksAgain(kept, { ...still, ca: { mode: "paste", text: "-----BEGIN CERTIFICATE-----" } })).toBe(true);
+    expect(asksAgain(kept, { ...still, ca: { mode: "public" } })).toBe(true);
+    expect(asksAgain(kept, { ...still, asked: true })).toBe(true);
+  });
+  it("isn't, for a new repository, another kind of access, or a deploy key", () => {
+    expect(asksAgain(undefined, { ...still, move: "host" })).toBe(false);
+    expect(asksAgain(kept, { ...still, kind: "password", move: "host" })).toBe(false);
+    expect(asksAgain({ accessKind: "ssh" }, { ...still, kind: "ssh", move: "host" })).toBe(false);
   });
 });
 

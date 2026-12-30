@@ -656,7 +656,8 @@ export const aiRouter = createRouter({
      * Name, address and branch; runs reading it stop. Another address is another project: its readers and
      * project links go; a new host must have its key confirmed again, or its token or password given
      * again ("secret"). `key`: what reaches it from now on, always with an address of the other kind.
-     * `ca`: absent, the certificates there are stay; null, back to the public authorities.
+     * `ca`: absent, the certificates there are stay; null, back to the public authorities; any change asks
+     * for the token or password again too.
      */
     update: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName, key: keyInput.optional(), ca: caInput.optional() }))

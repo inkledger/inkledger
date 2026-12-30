@@ -64,7 +64,7 @@ stay the original ones. Every object of the archive is checked before it is used
 
 - Secrets are sealed and never shown again, to administrators neither.
 - A token or password is sealed with the host, port and user it is for. If the row no longer matches,
-  nothing is sent and it is asked again.
+  nothing is sent and it is asked again. Another certificate authority for the host asks for it too.
 - Over HTTPS: `https` only, certificate always verified (the public authorities, or only those given for
   the repository), redirects not followed, no proxy, address checked by the server and pinned. The
   secret reaches git through a pipe: not an argument, an environment variable or a file. An SSH key is

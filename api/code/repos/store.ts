@@ -29,7 +29,7 @@ const isHttps = (a: RepoAccessSecret): a is HttpsSecret => "secret" in a;
 const kindOf = (r: Pick<AiRepository, "accessKind">): AccessKind => (r.accessKind === "token" || r.accessKind === "password" ? r.accessKind : "ssh");
 const httpsUrl = (url: string) => url.startsWith("https://");
 
-/** The address and what reaches it don't go together ("access"), or the secret kept is for another host or port ("secret"): nothing was written. */
+/** The address and what reaches it don't go together ("access"), or the secret kept is for another host, port or certificate authority ("secret"): nothing was written. */
 export class AccessRefused extends Error {
   readonly problem: "access" | "secret";
   constructor(problem: "access" | "secret") {
@@ -231,13 +231,13 @@ async function anotherProject(tx: Tx, row: AiRepository) {
 /**
  * Name, address, branch changed, if the settings are still the ones read: another address is another
  * project, a new host forgets the pinned host key (to be confirmed again) and asks for a token or a
- * password again. `key`: what reaches it from now on; `ca`: its host's certificate authority (absent:
+ * password again, as another certificate authority does (whoever it vouches for would receive it). `key`: what reaches it from now on; `ca`: its host's certificate authority (absent:
  * the one there is). `written`: what else belongs to the same transaction, last.
  */
 export async function updateRepo(read: AiRepository, o: { name: string; address: RepoAddress; branch: string | null; key?: RepoAccessSecret; ca?: string | null }, written?: (tx: Tx, row: AiRepository) => Promise<void>): Promise<AiRepository> {
   const https = o.key ? isHttps(o.key) : kindOf(read) !== "ssh";
   if (https !== httpsUrl(o.address.url)) throw new AccessRefused("access");
-  if (https && !o.key && (o.address.host !== read.host || o.address.port !== read.port)) throw new AccessRefused("secret");
+  if (https && !o.key && (o.address.host !== read.host || o.address.port !== read.port || (o.ca !== undefined && o.ca !== read.caCertificate))) throw new AccessRefused("secret");
   return getDb().transaction(async (tx) => {
     if (o.name !== read.name) {
       await namesHeld(tx);

@@ -2026,7 +2026,7 @@ export const settings = {
           token: "The token in use stays and can't be shown. Replace it from the repository's menu.",
           password: "The password in use stays and can't be shown. Replace it from the repository's menu.",
         },
-        again: "Enter it again: it isn't sent to a new address by itself.",
+        again: "Enter it again: it isn't sent by itself to a new address, or under another certificate authority.",
       },
       ca: {
         title: "Certificate of an internal authority",
@@ -2153,7 +2153,7 @@ export const settings = {
         linkSecret: "That link held a user or a token, so it wasn't kept. Paste the address without it, and enter the token in its own field.",
         linkBranch: "That link can be of more than one branch: choose which.",
         access: "The address and the access don't go together: a key needs an SSH address, a token or a password an https one.",
-        secret: "The host or the port changed: enter the token or the password again.",
+        secret: "The host, the port or the certificate authority changed: enter the token or the password again.",
         certificate: "Paste certificates only, in PEM format (-----BEGIN CERTIFICATE----- …), never a private key.",
         sharedKey: "Other repositories use this key: say whether to replace it here or in all of them.",
         sameKey: "That repository has no key to share: choose another.",

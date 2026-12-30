@@ -94,6 +94,23 @@ describe("a token or a password", () => {
     expect(JSON.stringify(await events())).not.toContain("SENTINEL");
   });
 
+  it("is asked again when the host's certificate authority changes or goes; anything else keeps it", async () => {
+    const id = await create();
+    const save = async (o: { ca?: string | null; key?: typeof token; name?: string }) => {
+      const now = await row(id);
+      return store.updateRepo(now, { name: now.name, address: { url: now.url, host: now.host, port: now.port }, branch: now.branch, ...o }).then(() => "saved", (e: unknown) => (e instanceof store.AccessRefused ? e.problem : String(e)));
+    };
+    expect(await save({ ca: "ONE" })).toBe("secret");
+    expect((await row(id)).caCertificate).toBeNull();
+    expect(await save({ ca: "ONE", key: { ...token, secret: "SENTINEL-4" } })).toBe("saved");
+    expect(store.openAccess(await row(id))).toEqual({ ok: true, access: { https: { user: "deploy", secret: "SENTINEL-4", ca: "ONE" } } });
+    expect([await save({ ca: "TWO" }), await save({ ca: null })]).toEqual(["secret", "secret"]);
+    expect(await admin.c.ai.repos.update({ id, name: "Shop", url: URL_1, branch: "main", ca: null })).toEqual({ ok: false, problem: "secret" });
+    expect([await save({ ca: "ONE", name: "Renamed" }), await save({})]).toEqual(["saved", "saved"]);
+    expect(await save({ ca: null, key: token })).toBe("saved");
+    expect((await row(id)).caCertificate).toBeNull();
+  });
+
   it("on a row changed under it, by a server that knew nothing of it, goes nowhere, and it is said", async () => {
     const id = await create();
     for (const set of ["host = '10.0.0.66', url = 'https://10.0.0.66/team/shop.git'", "port = 8443", "access_user = 'root'", "url = 'ssh://git@10.0.0.7:22/team/shop.git'"]) {

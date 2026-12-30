@@ -11,7 +11,7 @@ import { FormError } from "@/components/auth/AuthShell";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { DotNote } from "@/components/app/DotNote";
 import { isConflict } from "@/components/settings/repoCopy";
-import { addressFor, addressMove, caOf, emptyAccess, fieldOf, keyOf, readAddress, refusedField, type AccessDraft, type CaDraft, type Refused } from "@/components/settings/repoForm";
+import { addressFor, addressMove, asksAgain, caOf, emptyAccess, fieldOf, keyOf, readAddress, refusedField, type AccessDraft, type CaDraft, type Refused } from "@/components/settings/repoForm";
 import { AccessFields, AccessKindField, CaField, RepoFormField } from "@/components/settings/sections/RepoAccess";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,7 +48,7 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
   };
   const https = access.kind !== "ssh";
   const move = repo ? addressMove(repo.url, url) : "same";
-  const again = repo !== undefined && access.kind === repo.accessKind && https && (move === "host" || asked);
+  const again = asksAgain(repo, { kind: access.kind, move, ca, asked });
   const needsAccess = !repo || access.kind !== repo.accessKind || again;
   const loses = repo !== undefined && move !== "same" && repo.readers.roleIds.length + repo.readers.teamIds.length + repo.scopeIds.length > 0;
 
