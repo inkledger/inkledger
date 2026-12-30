@@ -1,8 +1,7 @@
 // Claude through the API (docs/work/ai-layer.md §1, batch 5), end to end against the strict stand-in
 // for the Claude API (api/testing/claudeSim.ts, CLAUDE_API_URL): a person's own key is tried before
 // it is kept (a wrong one is refused in words), a note is tidied by Claude with it, what it used shows
-// in My AI, and an administrator adds an organisation key. The raw keys are never stored in the clear,
-// never audited, never shown again.
+// in My AI. The raw key is never stored in the clear, never audited, never shown again.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -12,7 +11,6 @@ import { answered, atRest, waitFor, withApp } from "./harness.mjs";
 
 const MINE = "sk-ant-api03-e2e-personal-key-000000wxyz";
 const WRONG = "sk-ant-api03-e2e-wrong-key-0000000000bad1";
-const ORG = "sk-ant-api03-e2e-organisation-key-00org1";
 const NOTE = "00000000-0000-4000-8000-0000000000c1";
 
 const ONLY_TIDY = { allowed: true, modes: ["personal"] };
@@ -49,8 +47,8 @@ const audited = async (db, dir) => {
   return rows + files;
 };
 
-test("Claude with a person's own key: a wrong key refused in words, the right one kept (its last four only), a note tidied by Claude, its use counted; an administrator adds an organisation key", async () => {
-  const sim = await startClaudeSim({ keys: [MINE, ORG] });
+test("Claude with a person's own key: a wrong key refused in words, the right one kept (its last four only), a note tidied by Claude, its use counted", async () => {
+  const sim = await startClaudeSim({ keys: [MINE] });
   try {
     await withApp({ viewport: { width: 1280, height: 900 }, env: { CLAUDE_API_URL: sim.url, PROVIDERS_READ_ONLY: "1" }, seed }, async ({ page, base, db, dir }) => {
       await page.goto(base + "/settings/ai");
@@ -106,25 +104,9 @@ test("Claude with a person's own key: a wrong key refused in words, the right on
       await page.getByText("This month: 1 run, 1.500 tokens.").or(page.getByText("This month: 1 run, 1,500 tokens.")).waitFor();
       await page.getByRole("list", { name: "By who paid" }).getByText(/^Your key: 1 run/).waitFor();
 
-      // An administrator adds an organisation key: tried, kept by its last four characters.
-      await atRest(page);
-      await page.getByRole("button", { name: "Add a key" }).click();
-      const add = page.getByRole("dialog", { name: "Add an organisation key" });
-      await add.getByLabel("Name").fill("Team Web");
-      await add.getByLabel("API key").fill(ORG);
-      const added = answered(page, "ai.orgKeys.create");
-      await add.getByRole("button", { name: "Test and add" }).click();
-      await added;
-      await add.waitFor({ state: "detached" });
-      const keys = page.getByRole("list", { name: "Organisation keys" });
-      await keys.getByText("Team Web").waitFor();
-      await keys.getByText(/ending in org1/).waitFor();
-      assert.equal(await page.getByText(ORG).count(), 0);
-      assert.ok(!JSON.stringify(await db.q("SELECT * FROM ai_org_keys")).includes(ORG), "never stored in the clear");
-
-      // Neither key in the audit: only their last four characters.
+      // Neither key in the audit: only the last four characters.
       const audit = await audited(db, dir);
-      for (const key of [MINE, WRONG, ORG]) assert.ok(!audit.includes(key), "no key in the audit");
+      for (const key of [MINE, WRONG]) assert.ok(!audit.includes(key), "no key in the audit");
       assert.match(audit, /wxyz/);
     });
   } finally {

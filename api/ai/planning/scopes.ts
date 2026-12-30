@@ -3,7 +3,7 @@ import type { AiProjectScope } from "@db/schema";
 import type { AiScopeView } from "@contracts/aiPlanning";
 import { parseStringList } from "../../lib/json";
 
-export const scopeView = (s: AiProjectScope, repositoryIds: number[] = [], dataSourceIds: number[] = []): AiScopeView => ({
+export const scopeView = (s: AiProjectScope, repositoryIds: number[] = []): AiScopeView => ({
   id: s.id,
   trackerType: s.trackerType,
   trackerBase: s.trackerBase,
@@ -12,6 +12,5 @@ export const scopeView = (s: AiProjectScope, repositoryIds: number[] = [], dataS
   addendum: s.addendum,
   linkedProjects: parseStringList(s.linkedProjects),
   repositoryIds,
-  dataSourceIds,
   updatedAt: s.updatedAt.getTime(),
 });

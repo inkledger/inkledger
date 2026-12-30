@@ -4,13 +4,12 @@
 // whose fields override the environment's only when set. OLLAMA_ALLOW_PUBLIC and the
 // simulator stay environment-only. Read on each call: tests change env while running.
 import { z } from "zod";
-import { AI_BUDGET_CAPS, CLAUDE_EFFORTS, CLAUDE_MODELS, DEFAULT_CLAUDE, NO_CAPS, type AiBudgetCaps, type AiProvidersSettings, type ClaudeSettings } from "@contracts/ai";
+import { CLAUDE_EFFORTS, CLAUDE_MODELS, DEFAULT_CLAUDE, type AiProvidersSettings, type ClaudeSettings } from "@contracts/ai";
 import { env, storeUrl } from "../lib/env";
 import { getServerSetting } from "../lib/serverSettings";
 
 export const AI_ENABLED_KEY = "ai.enabled";
 export const AI_PROVIDERS_KEY = "ai.providers";
-export const AI_BUDGETS_KEY = "ai.budgets";
 
 /** An address an admin may give Ollama: http(s), no user or password in it (they would end in the settings and the log). */
 export const ollamaUrlSchema = z
@@ -33,10 +32,6 @@ export const ollamaSettingsSchema = z.strictObject({
 /** What an admin may store for Claude: on or off, one of the offered models, an effort. */
 export const claudeSettingsSchema = z.strictObject({ enabled: z.boolean(), model: z.enum(CLAUDE_MODELS), effort: z.enum(CLAUDE_EFFORTS) });
 export const aiProvidersSchema = z.strictObject({ ollama: ollamaSettingsSchema, claude: claudeSettingsSchema.optional() });
-
-/** The organisation's caps, each a whole number or none. */
-const cap = z.number().int().nonnegative().max(1_000_000_000_000).nullable();
-export const aiBudgetsSchema = z.strictObject({ runsPerUserDay: cap, unitsPerUserMonth: cap, unitsPerOrgKeyMonth: cap, orgUnitsMonth: cap });
 
 /** Nothing stored: Ollama on, every field the environment's. */
 export const DEFAULT_PROVIDERS: AiProvidersSettings = { ollama: { enabled: true } };
@@ -84,12 +79,3 @@ export const effectiveClaude = (stored: AiProvidersSettings): ClaudeSettings => 
 
 /** The Claude settings in effect now. */
 export const claudeConfig = async (): Promise<ClaudeSettings> => effectiveClaude(await storedProviders());
-
-/** The organisation's caps (none stored: no cap). */
-export async function aiBudgets(): Promise<AiBudgetCaps> {
-  const parsed = aiBudgetsSchema.safeParse(await getServerSetting<unknown>(AI_BUDGETS_KEY, NO_CAPS));
-  return parsed.success ? parsed.data : NO_CAPS;
-}
-
-/** Every cap named (compile-time check that the schema and the list agree). */
-export const BUDGET_CAPS: readonly (keyof z.infer<typeof aiBudgetsSchema>)[] = AI_BUDGET_CAPS;

@@ -32,7 +32,6 @@ import { registerAuditRoutes } from "./auditExport";
 import { registerBackupRoutes } from "./backupDownload";
 import { registerUserDataRoutes } from "./gdpr/routes";
 import { registerFeedbackRoutes } from "./feedback/routes";
-import { registerRunDataRoutes } from "./ai/data/routes";
 import { registerAgentRoutes } from "./agent/routes";
 import { FEEDBACK_SCREENSHOT_MAX_BYTES } from "@contracts/feedback";
 import { flushAudit } from "./lib/audit";
@@ -252,8 +251,6 @@ registerSsoRoutes(app);
 registerScimRoutes(app);
 registerUserDataRoutes(app);
 registerFeedbackRoutes(app);
-// A server run's database tools on the AI runner (its own token per run; no session).
-registerRunDataRoutes(app);
 // A coding agent reading the user's issues with an agent key (no session).
 registerAgentRoutes(app);
 app.use("/api/trpc/*", async (c) => {

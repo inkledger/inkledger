@@ -108,8 +108,6 @@ export type AiScopeView = {
   linkedProjects: string[];
   /** The repositories its runs read on the server (batch 6) */
   repositoryIds: number[];
-  /** The databases its server runs read (batch 7) */
-  dataSourceIds: number[];
   updatedAt: number;
 };
 

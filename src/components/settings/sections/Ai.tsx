@@ -9,8 +9,8 @@ import { useAiEnabled, useAiStatus } from "@/hooks/useAi";
 import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
-import { PlanningDatabases } from "@/components/settings/sections/AiData";
-import { Budgets, ClaudeForm, MyUsage, OrgKeys, PersonalKey } from "@/components/settings/sections/AiKeys";
+import { StoredSecrets } from "@/components/settings/sections/AiData";
+import { ClaudeForm, MyUsage, PersonalKey } from "@/components/settings/sections/AiKeys";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { FormError } from "@/components/auth/AuthShell";
 import { ListRow } from "@/components/app/ListRow";
@@ -70,7 +70,6 @@ function useRefreshAi() {
       utils.ai.status.invalidate(),
       utils.ai.me.get.invalidate(),
       utils.ai.admin.get.invalidate(),
-      utils.ai.orgKeys.list.invalidate(),
       utils.auth.me.invalidate(),
       utils.notes.llm.invalidate(),
       utils.ideas.llm.invalidate(),
@@ -79,21 +78,18 @@ function useRefreshAi() {
 
 /**
  * Settings › AI: the caller's own AI, the server's switch and local model (manageServer), the policies
- * (manageUsers), where issue planning runs and its runs (manageServer).
+ * (manageUsers), and what is left to delete of the secrets issue planning stored (manageServer).
  */
 export default function AiSection() {
   const permissions = useAuth().user?.permissions ?? [];
-  const refresh = useRefreshAi();
   const server = permissions.includes("manageServer");
   const aiOn = useAiEnabled();
   return (
     <>
       {permissions.includes("useAi") && aiOn && <MyAi />}
       {server && <ServerAi />}
-      {server && <OrgKeys onChanged={refresh} />}
-      {server && <ServerBudgets />}
       {permissions.includes("manageUsers") && <Policies />}
-      {server && <PlanningDatabases />}
+      {server && <StoredSecrets />}
     </>
   );
 }
@@ -314,15 +310,6 @@ const claudeState = (view: AdminView): string =>
   !view.enabled || !view.effective.claude.enabled
     ? t("settings.ai.stateOff")
     : t("settings.ai.claude.state", { model: t(`settings.ai.claude.models.${view.effective.claude.model}`), effort: t(`settings.ai.claude.efforts.${view.effective.claude.effort}`) });
-
-/** The organisation's caps, from the same view as the server's settings. */
-function ServerBudgets() {
-  const admin = trpc.ai.admin.get.useQuery();
-  const refresh = useRefreshAi();
-  if (admin.error) return <ErrorState message={errorText(admin.error)} onRetry={() => void admin.refetch()} />;
-  if (!admin.data) return <Skeleton className="h-32" />;
-  return <Budgets key={JSON.stringify(admin.data.budgets)} view={admin.data} onSaved={refresh} />;
-}
 
 /** What the server runs with now: the stored fields over the environment's. */
 function Effective({ view }: { view: AdminView }) {

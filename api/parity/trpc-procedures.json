@@ -56,10 +56,6 @@
     "type": "query"
   },
   {
-    "path": "ai.admin.setBudgets",
-    "type": "mutation"
-  },
-  {
     "path": "ai.admin.setProviders",
     "type": "mutation"
   },
@@ -72,24 +68,12 @@
     "type": "mutation"
   },
   {
-    "path": "ai.dataSources.create",
-    "type": "mutation"
-  },
-  {
     "path": "ai.dataSources.delete",
     "type": "mutation"
   },
   {
     "path": "ai.dataSources.list",
     "type": "query"
-  },
-  {
-    "path": "ai.dataSources.test",
-    "type": "mutation"
-  },
-  {
-    "path": "ai.dataSources.update",
-    "type": "mutation"
   },
   {
     "path": "ai.me.get",
@@ -108,32 +92,12 @@
     "type": "mutation"
   },
   {
-    "path": "ai.orgKeys.assign",
-    "type": "mutation"
-  },
-  {
-    "path": "ai.orgKeys.create",
-    "type": "mutation"
-  },
-  {
     "path": "ai.orgKeys.delete",
     "type": "mutation"
   },
   {
     "path": "ai.orgKeys.list",
     "type": "query"
-  },
-  {
-    "path": "ai.orgKeys.rotate",
-    "type": "mutation"
-  },
-  {
-    "path": "ai.orgKeys.test",
-    "type": "mutation"
-  },
-  {
-    "path": "ai.orgKeys.update",
-    "type": "mutation"
   },
   {
     "path": "ai.policies.delete",

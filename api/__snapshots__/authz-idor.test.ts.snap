@@ -9,13 +9,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
-  "ai.admin.setBudgets": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
   "ai.admin.setProviders": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -37,13 +30,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
-  "ai.dataSources.create": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
   "ai.dataSources.delete": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -52,20 +38,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "team-lead": "deny",
   },
   "ai.dataSources.list": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.dataSources.test": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.dataSources.update": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",
@@ -100,20 +72,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "owner": "allow",
     "team-lead": "deny",
   },
-  "ai.orgKeys.assign": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.orgKeys.create": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
   "ai.orgKeys.delete": {
     "auditor": "deny",
     "it-admin": "allow",
@@ -122,27 +80,6 @@ exports[`each system role reaches what its permissions hold > matches the checke
     "team-lead": "deny",
   },
   "ai.orgKeys.list": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.orgKeys.rotate": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.orgKeys.test": {
-    "auditor": "deny",
-    "it-admin": "allow",
-    "member": "deny",
-    "owner": "allow",
-    "team-lead": "deny",
-  },
-  "ai.orgKeys.update": {
     "auditor": "deny",
     "it-admin": "allow",
     "member": "deny",

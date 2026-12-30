@@ -112,34 +112,9 @@ export const DEFAULT_CLAUDE: ClaudeSettings = { enabled: false, model: "claude-o
 /** What is stored; a server from before Claude has no `claude` (the default then). */
 export type AiProvidersSettings = { ollama: OllamaSettings; claude?: ClaudeSettings };
 
-/**
- * The caps on what the organisation pays (its keys), null for none: runs per person a day, units
- * (tokens in + out) per person a month, per organisation key a month, and in all a month. A person's
- * own key and their own computer never count against them.
- */
-export const AI_BUDGET_CAPS = ["runsPerUserDay", "unitsPerUserMonth", "unitsPerOrgKeyMonth", "orgUnitsMonth"] as const;
-export type AiBudgetCap = (typeof AI_BUDGET_CAPS)[number];
-export type AiBudgetCaps = Record<AiBudgetCap, number | null>;
-export const NO_CAPS: AiBudgetCaps = { runsPerUserDay: null, unitsPerUserMonth: null, unitsPerOrgKeyMonth: null, orgUnitsMonth: null };
-
 /** Why a key didn't answer a test: refused (wrong, revoked), the API unreachable, or too many requests now. */
 export type AiKeyProblem = "auth" | "unreachable" | "rateLimited";
 export type AiKeyTest = { ok: true } | { ok: false; kind: AiKeyProblem };
-
-/** An organisation key as Settings › AI lists it (never the key: its last four characters). */
-export type AiOrgKeyView = {
-  id: number;
-  name: string;
-  last4: string;
-  monthlyUnitCap: number | null;
-  disabled: boolean;
-  verifiedAt: number | null;
-  createdAt: number;
-  /** The people it pays for. */
-  users: { id: number; label: string }[];
-  /** Units it paid this month. */
-  monthUnits: number;
-};
 
 /** What a person used this month, by who paid. */
 export type AiUsageSummary = { month: string; runs: number; byPayer: { paidBy: PayMode; runs: number; units: number }[] };
@@ -155,9 +130,6 @@ export type AiAdminView = {
     ollama: { enabled: boolean; url: string | null; model: string; chatModel: string; allowPublic: boolean; refusal: OllamaProblem | null };
     claude: ClaudeSettings;
   };
-  budgets: AiBudgetCaps;
-  /** What the organisation's keys paid this month, in all. */
-  orgMonthUnits: number;
 };
 
 /** ai.me.get: the caller's own AI settings and the policy in effect. */
@@ -169,7 +141,5 @@ export type AiMe = {
   policySource: AiPolicySource;
   /** The caller's own Claude API key: its last four characters and when it last answered a test. */
   personalKey: { last4: string; verifiedAt: number | null } | null;
-  /** The organisation key assigned to the caller (issue planning only). */
-  orgKey: { name: string; disabled: boolean } | null;
   usage: AiUsageSummary;
 };

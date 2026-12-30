@@ -6,10 +6,10 @@
 import { z } from "zod";
 import { isSafeDenyGlob } from "@contracts/codeTools";
 import { TRPCError } from "@trpc/server";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource, type AiRepository } from "@db/schema";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiRepository } from "@db/schema";
 import type { AiRepoProblem, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
-import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
+import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
 import { getDb, type Tx } from "../queries/connection";
@@ -20,29 +20,24 @@ import { aiStatusFor, refusalError } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
 import { testClaudeKey } from "../ai/providers/claude";
-import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey } from "../ai/keys";
-import { monthUsageOf, orgMonthUnits } from "../ai/usage";
-import { openFor } from "../lib/crypto";
+import { apiKeySchema, deleteOrgKey, last4, removePersonalKey, setPersonalKey, storedOrgKeys } from "../ai/keys";
+import { monthUsageOf } from "../ai/usage";
 import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess } from "../code/access";
 import { DenyUnreadable, setDeny } from "../code/deny";
 import { kickCodeSync } from "../code/sync";
 import { linkCredential, readRepoLink, type CopiesStatus, type RepoReaders, type RepositoryView } from "@contracts/code";
 import { scopeView } from "../ai/planning/scopes";
 import { DeployKeyError, generateDeployKey, parseDeployKey } from "../code/repos/sshKey";
-import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError } from "../code/repos/sshAddress";
+import { assertSafeSshHost, parseSshAddress, SshAddressError } from "../code/repos/sshAddress";
 import { HttpsAddressError, parseHttpsAddress } from "../code/repos/httpsAddress";
 import { parseCa } from "../code/repos/caCertificate";
-import { assertSafeDataHost, DataHostError } from "../ai/data/address";
-import { cell, DataConnectError, withDataDb } from "../ai/data/db";
-import { blocking, checkRole } from "../ai/data/roleCheck";
-import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, setScopeData, updateData } from "../ai/data/store";
-import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
+import { deleteData, storedDataSources } from "../ai/data/store";
 import { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, updateRepo } from "../code/repos/store";
 import { ChangedMeanwhile, RepoGone } from "../code/repos/row";
 import { currentRunner, RunnerUnavailable, type RunnerClient } from "../code/runner/client";
 import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code/runner/protocol";
 import { env } from "../lib/env";
-import { AI_BUDGETS_KEY, AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiBudgets, aiBudgetsSchema, aiEnabled, claudeConfig, claudeSettingsSchema, effectiveClaude, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
+import { AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiEnabled, claudeConfig, claudeSettingsSchema, effectiveClaude, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
 
 const mode = z.enum(POLICY_PAY_MODES);
 const featurePolicy = z.strictObject({ allowed: z.boolean(), modes: z.array(mode).max(POLICY_PAY_MODES.length) });
@@ -128,94 +123,9 @@ const scopeInput = z.strictObject({
   linkedProjects: z.array(projectKey).max(20),
   /** The repositories its server runs read (batch 6); left as they are when not given */
   repositoryIds: z.array(z.number().int().positive()).max(20).optional(),
-  /** The databases its server runs read (batch 7); left as they are when not given */
-  dataSourceIds: z.array(z.number().int().positive()).max(20).optional(),
   /** The scope as the window showed it (updatedAt null: none yet): changed since, and nothing is written. Not sent by pages from before 0.3.7 */
   seen: z.strictObject({ updatedAt: z.number().nullable(), repositoryIds: z.array(z.number().int().positive()).max(1_000) }).optional(),
 });
-
-const dataName = z.string().trim().min(1).max(80);
-/** A Postgres identifier as typed (a database or a role): no control characters, at most 63 bytes. */
-const pgName = z
-  .string()
-  .trim()
-  .min(1)
-  .max(63)
-  .refine((s) => ![...s].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) && Buffer.byteLength(s) <= 63, { message: tr("server.ai.dataInvalid") });
-const dataHost = z
-  .string()
-  .trim()
-  .min(1)
-  .max(253)
-  .refine((h) => isValidHost(h.replace(/^\[|\]$/g, "")), { message: tr("server.ai.dataInvalid") })
-  .transform((h) => h.replace(/^\[|\]$/g, "").toLowerCase());
-const PEM_CERT = /^-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----(\r?\n-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----)*$/;
-const caCert = z
-  .string()
-  .trim()
-  .max(20_000)
-  .nullable()
-  .transform((c) => (c ? c : null))
-  .refine((c) => c === null || PEM_CERT.test(c), { message: tr("server.ai.caInvalid") });
-const dataFields = {
-  name: dataName,
-  host: dataHost,
-  port: z.number().int().min(1).max(65_535),
-  database: pgName,
-  login: pgName,
-  sslMode: z.enum(SSL_MODES),
-  caCert,
-  allowTables: z.array(z.string().trim().max(200).refine(isTablePattern, { message: tr("server.ai.dataInvalid") })).max(200),
-  denyTables: z.array(z.string().trim().max(200).refine(isTablePattern, { message: tr("server.ai.dataInvalid") })).max(200),
-  maskedColumns: z.array(z.string().trim().max(300).refine(isColumnPattern, { message: tr("server.ai.dataInvalid") })).max(500),
-  rowsEnabled: z.boolean(),
-  rowCap: z.number().int().min(1).max(ROW_CAP_MAX),
-  statementTimeoutMs: z.number().int().min(100).max(STATEMENT_TIMEOUT_MAX_MS),
-};
-const dataPassword = z.string().min(1).max(1_000);
-
-type DataAnswer = { ok: true; id: number; stoppedRuns?: number } | { ok: false; problem: AiDataProblem };
-
-/** The source's host checked now: its addresses, or why the server won't go there. */
-async function checkedDataHost(target: { host: string; port: number; database: string }): Promise<{ ok: true; ips: string[] } | { ok: false; problem: AiDataProblem }> {
-  try {
-    return { ok: true, ips: await assertSafeDataHost(target, { databaseUrl: env.databaseUrl, allowLocal: env.aiDataAllowLocal }) };
-  } catch (e) {
-    if (e instanceof DataHostError) return { ok: false, problem: e.problem };
-    throw e;
-  }
-}
-
-/** A source as the audit log keeps it: where, as whom, what is shown; never its password. */
-const auditedData = (f: { name: string; host: string; port: number; database: string; login: string; sslMode: string; rowsEnabled: boolean; allowTables: string[]; denyTables: string[]; maskedColumns: string[] }) => ({
-  name: f.name,
-  host: f.host,
-  port: f.port,
-  database: f.database,
-  login: f.login,
-  sslMode: f.sslMode,
-  rowsEnabled: f.rowsEnabled,
-  allowTables: f.allowTables.length,
-  denyTables: f.denyTables.length,
-  maskedColumns: f.maskedColumns.length,
-});
-
-/** A source's role checked now: its host again, its password opened, connected at the checked address, its grants read. */
-async function testDataSource(row: AiDataSource): Promise<AiDataTestAnswer> {
-  const host = await checkedDataHost(row);
-  if (!host.ok) return { ok: false, code: "host" };
-  const password = openPassword(row);
-  if (password === null) return { ok: false, code: "keyUnreadable" };
-  const view = dataView(row, []);
-  try {
-    const report = await withDataDb({ host: row.host, ip: host.ips[0], port: row.port, database: row.database, login: row.login, password, sslMode: view.sslMode, caCert: row.caCert }, { ceilingMs: 30_000 }, (db) => checkRole(db, listsOf(row)));
-    return { ok: true, status: blocking(report.findings, row.rowsEnabled).length ? "unsafe" : "ok", findings: report.findings, serverVersion: report.serverVersion };
-  } catch (e) {
-    if (e instanceof DataConnectError) return { ok: false, code: e.code };
-    const code = typeof e === "object" && e !== null && "code" in e ? cell(e.code) : "";
-    return { ok: false, code: code === "57014" || /timeout/i.test(e instanceof Error ? e.message : "") ? "timeout" : "connect" };
-  }
-}
 
 const repoName = z.string().trim().min(1).max(80);
 /** A git branch name (git check-ref-format, the safe subset), or null for the remote's default. */
@@ -352,33 +262,16 @@ const tryKey = async (key: string): Promise<AiKeyTest> => {
   return testClaudeKey(key, (await claudeOn()).model);
 };
 
-const keyName = z.string().trim().min(1).max(80);
-const unitCap = z.number().int().positive().max(1_000_000_000_000).nullable();
-const orgKeyGone = () => new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.orgKeyGone") });
-
-async function orgKeyRow(id: number) {
-  const [row] = await getDb().select().from(aiOrgKeys).where(eq(aiOrgKeys.id, id)).limit(1);
-  if (!row) throw orgKeyGone();
-  return row;
-}
-
-/** A name another key already has. */
-async function nameTaken(name: string, except?: number): Promise<boolean> {
-  const rows = await getDb().select({ id: aiOrgKeys.id }).from(aiOrgKeys).where(sql`lower(${aiOrgKeys.name}) = lower(${name})`);
-  return rows.some((r) => r.id !== except);
-}
-const nameTakenError = () => new TRPCError({ code: "CONFLICT", message: tr("server.ai.orgKeyNameTaken") });
-
 export const aiRouter = createRouter({
   /** Every feature for the caller: who pays and which provider, or why not. Never throws for a refusal. */
   status: protectedProcedure.query(({ ctx }) => aiStatusFor(ctx.user)),
 
   admin: createRouter({
     get: permProcedure("manageServer").query(async (): Promise<AiAdminView> => {
-      const [enabled, providers, budgets, orgUnits] = await Promise.all([aiEnabled(), storedProviders(), aiBudgets(), orgMonthUnits()]);
+      const [enabled, providers] = await Promise.all([aiEnabled(), storedProviders()]);
       const cfg = effectiveOllama(providers);
       const refusal = await ollamaRefusal({ url: cfg.url, allowPublic: cfg.allowPublic, simulator: null });
-      return { enabled, providers, effective: { ollama: { ...cfg, refusal }, claude: effectiveClaude(providers) }, budgets, orgMonthUnits: orgUnits };
+      return { enabled, providers, effective: { ollama: { ...cfg, refusal }, claude: effectiveClaude(providers) } };
     }),
 
     /** The master switch: off, nothing calls a model (every feature says "off"). */
@@ -409,15 +302,6 @@ export const aiRouter = createRouter({
           after: { ollamaEnabled: o.enabled, ollamaUrl: originOf(o.url), ollamaModel: o.model ?? null, ollamaChatModel: o.chatModel ?? null, claudeEnabled: claude?.enabled ?? false, claudeModel: claude?.model ?? null, claudeEffort: claude?.effort ?? null },
         });
         return { providers };
-      }),
-
-    /** The organisation's caps (none: no cap): runs per person a day, units per person, per key and in all a month. */
-    setBudgets: permProcedure("manageServer")
-      .input(aiBudgetsSchema)
-      .mutation(async ({ ctx, input }) => {
-        await setServerSetting(AI_BUDGETS_KEY, input);
-        ctx.audit.set({ target: { type: "server", id: AI_BUDGETS_KEY }, after: { ...input } });
-        return { budgets: input };
       }),
 
     /** Tries an address before it is saved (or the one in effect): nothing is stored. */
@@ -477,8 +361,8 @@ export const aiRouter = createRouter({
   /** Where issue planning may run: one tracker project each, its paths never read, its house rules, the projects read with it. */
   scopes: createRouter({
     list: permProcedure("manageServer").query(async (): Promise<AiScopeView[]> => {
-      const [rows, repos, data] = await Promise.all([getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey)), reposByScope(), dataByScope()]);
-      return rows.map((s) => scopeView(s, repos.get(s.id) ?? [], data.get(s.id) ?? []));
+      const [rows, repos] = await Promise.all([getDb().select().from(aiProjectScopes).orderBy(asc(aiProjectScopes.trackerBase), asc(aiProjectScopes.projectKey)), reposByScope()]);
+      return rows.map((s) => scopeView(s, repos.get(s.id) ?? []));
     }),
 
     /** The projects the server's catalogues hold (nothing asked of a tracker): what a scope may be set for. */
@@ -525,13 +409,12 @@ export const aiRouter = createRouter({
           })
           .catch(repoRefusal);
         const repositoryIds = linked ?? (await reposByScope()).get(row.id) ?? [];
-        const dataSourceIds = input.dataSourceIds === undefined ? ((await dataByScope()).get(row.id) ?? []) : await setScopeData(row.id, input.dataSourceIds);
         ctx.audit.set({
           target: { type: "aiScope", id: row.id },
-          after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds, dataSourceIds },
+          after: { tracker: originOf(input.trackerBase), projectKey: input.projectKey, denyGlobs: input.denyGlobs.length, addendum: input.addendum.trim().length > 0, linkedProjects: input.linkedProjects, repositoryIds },
         });
         kickCodeSync();
-        return scopeView(row, repositoryIds, dataSourceIds);
+        return scopeView(row, repositoryIds);
       }),
 
     /** A scope gone. */
@@ -796,184 +679,39 @@ export const aiRouter = createRouter({
       }),
   }),
 
-  /**
-   * Databases issue planning reads on the server (batch 7): a Postgres, a role made for it and its
-   * password (sealed, never shown or audited), TLS, the tables shown and the columns masked, rows
-   * on or off. Test connects as the role and checks its grants: a role that can do more than read
-   * (or, with rows on, read what is not shown) is unsafe and no run uses it. A change in what a
-   * source reads sends it back to be tried and stops the server runs reading it.
-   */
+  /** The databases issue planning read before 0.3.7: what is left to delete (their stored passwords). Gone in 0.3.8. */
   dataSources: createRouter({
-    list: permProcedure("manageServer").query((): Promise<AiDataSourceView[]> => dataViews()),
+    list: permProcedure("manageServer").query(() => storedDataSources()),
 
-    create: permProcedure("manageServer")
-      .input(z.strictObject({ ...dataFields, password: dataPassword }))
-      .mutation(async ({ ctx, input }): Promise<DataAnswer> => {
-        const { password, ...fields } = input;
-        ctx.audit.set({ target: { type: "aiDataSource", id: fields.name }, after: auditedData(fields) });
-        if (await dataNameTaken(fields.name)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.dataNameTaken") });
-        const host = await checkedDataHost(fields);
-        if (!host.ok) {
-          ctx.audit.set({ outcome: "failed", after: { ...auditedData(fields), problem: host.problem } });
-          return host;
-        }
-        const row = await createData(fields, password, ctx.user.id);
-        ctx.audit.set({ target: { type: "aiDataSource", id: row.id } });
-        return { ok: true, id: row.id };
-      }),
-
-    /** Everything but the password unless a new one is given; a change in what it reads sends it back to be tried and stops the runs reading it. */
-    update: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), ...dataFields, password: dataPassword.nullable() }))
-      .mutation(async ({ ctx, input }): Promise<DataAnswer> => {
-        const { id, password, ...fields } = input;
-        // Said first: a source that is gone still logs nothing of the password but whether one was given.
-        ctx.audit.set({ target: { type: "aiDataSource", id }, after: { ...auditedData(fields), passChanged: password !== null } });
-        const row = await dataById(id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
-        ctx.audit.set({ before: auditedData(dataView(row, [])) });
-        if (await dataNameTaken(fields.name, row.id)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.dataNameTaken") });
-        const host = await checkedDataHost(fields);
-        if (!host.ok) {
-          ctx.audit.set({ outcome: "failed", after: { ...auditedData(fields), problem: host.problem } });
-          return host;
-        }
-        await updateData(row, fields, password);
-        ctx.audit.set({ after: { ...auditedData(fields), passChanged: password !== null } });
-        return { ok: true, id: row.id };
-      }),
-
-    /** Connects as the role and checks its grants: safe or not (and what it may do), or why it could not. */
-    test: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive() }))
-      .mutation(async ({ ctx, input }): Promise<AiDataTestAnswer> => {
-        const row = await dataById(input.id);
-        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
-        ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, after: { host: row.host, database: row.database, login: row.login } });
-        const answer = await testDataSource(row);
-        await noteDataTest(row.id, answer);
-        ctx.audit.set({
-          outcome: answer.ok && answer.status === "ok" ? "ok" : "failed",
-          after: answer.ok ? { host: row.host, database: row.database, login: row.login, status: answer.status, findings: answer.findings.map((f) => f.code) } : { host: row.host, database: row.database, login: row.login, problem: answer.code },
-        });
-        return answer;
-      }),
-
-    /** A source gone: the scopes no longer read it, runs reading it stop. */
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
-        const row = await dataById(input.id);
+        const row = await deleteData(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
-        await deleteData(row.id);
         ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, before: { name: row.name, host: row.host, database: row.database, login: row.login } });
         return { deleted: true };
       }),
   }),
 
-  /**
-   * The organisation's Claude API keys, for issue planning only: named, capped, assigned one per
-   * person. A key is tried before it is kept; only its last four characters are ever shown or
-   * logged. A key replaced, turned off or gone stops the runs waiting or under way on it.
-   */
+  /** The organisation's Claude keys of before 0.3.7: what is left to delete. Gone in 0.3.8. */
   orgKeys: createRouter({
-    list: permProcedure("manageServer").query((): Promise<AiOrgKeyView[]> => orgKeyViews()),
+    list: permProcedure("manageServer").query(() => storedOrgKeys()),
 
-    create: permProcedure("manageServer")
-      .input(z.strictObject({ name: keyName, key: apiKeySchema, monthlyUnitCap: unitCap }))
-      .mutation(async ({ ctx, input }) => {
-        ctx.audit.set({ target: { type: "aiOrgKey", id: input.name }, after: { name: input.name, last4: last4(input.key), monthlyUnitCap: input.monthlyUnitCap } });
-        if (await nameTaken(input.name)) throw nameTakenError();
-        const test = await tryKey(input.key);
-        if (!test.ok) {
-          ctx.audit.set({ outcome: "failed", after: { name: input.name, last4: last4(input.key), kind: test.kind } });
-          return { ok: false as const, kind: test.kind };
-        }
-        const id = await createOrgKey({ name: input.name, key: input.key, monthlyUnitCap: input.monthlyUnitCap, createdBy: ctx.user.id });
-        ctx.audit.set({ target: { type: "aiOrgKey", id } });
-        return { ok: true as const, id };
-      }),
-
-    /** The key replaced (tried first): runs under way on the old one stop. */
-    rotate: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), key: apiKeySchema }))
-      .mutation(async ({ ctx, input }) => {
-        // Said first: a key that is gone still logs only the new key's last four characters.
-        ctx.audit.set({ target: { type: "aiOrgKey", id: input.id }, after: { last4: last4(input.key) } });
-        const row = await orgKeyRow(input.id);
-        ctx.audit.set({ before: { last4: row.keyLast4 }, after: { name: row.name, last4: last4(input.key) } });
-        const test = await tryKey(input.key);
-        if (!test.ok) {
-          ctx.audit.set({ outcome: "failed", after: { name: row.name, last4: last4(input.key), kind: test.kind } });
-          return { ok: false as const, kind: test.kind };
-        }
-        await rotateOrgKey(row.id, input.key);
-        ctx.audit.set({ after: { name: row.name, last4: last4(input.key) } });
-        return { ok: true as const, stoppedRuns: 0 };
-      }),
-
-    /** Its name, its own monthly cap, on or off (off: its runs stop, its people get no organisation key). */
-    update: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), name: keyName, monthlyUnitCap: unitCap, disabled: z.boolean() }))
-      .mutation(async ({ ctx, input }) => {
-        const row = await orgKeyRow(input.id);
-        if (await nameTaken(input.name, row.id)) throw nameTakenError();
-        await getDb().update(aiOrgKeys).set({ name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled, updatedAt: new Date() }).where(eq(aiOrgKeys.id, row.id));
-        ctx.audit.set({
-          target: { type: "aiOrgKey", id: row.id },
-          before: { name: row.name, monthlyUnitCap: row.monthlyUnitCap, disabled: row.disabled },
-          after: { name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled },
-        });
-        return { stoppedRuns: 0 };
-      }),
-
-    /** A key gone: its runs stop, its people get no organisation key; what it paid stays counted. */
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
-        const row = await orgKeyRow(input.id);
-        await getDb().delete(aiOrgKeys).where(eq(aiOrgKeys.id, row.id));
-        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, before: { name: row.name, last4: row.keyLast4 } });
+        const row = await deleteOrgKey(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.orgKeyGone") });
+        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, before: { name: row.name, last4: row.last4 } });
         return { deleted: true };
-      }),
-
-    /** Who the key pays for, set whole; someone on another key moves here. Accounts that don't exist are left out. */
-    assign: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), userIds: z.array(z.number().int().positive()).max(1_000) }))
-      .mutation(async ({ ctx, input }) => {
-        const row = await orgKeyRow(input.id);
-        const wanted = [...new Set(input.userIds)];
-        const found = wanted.length ? await getDb().select({ id: users.id }).from(users).where(inArray(users.id, wanted)) : [];
-        const ids = wanted.filter((id) => found.some((u) => u.id === id));
-        await assignOrgKey(row.id, ids);
-        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, after: { name: row.name, userIds: ids } });
-        return { userIds: ids };
-      }),
-
-    /** The kept key tried again (nothing spent): when it answers, the time it last did is kept. */
-    test: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive() }))
-      .mutation(async ({ ctx, input }): Promise<AiKeyTest> => {
-        const row = await orgKeyRow(input.id);
-        let key: string;
-        try {
-          key = openFor(row.sealedKey, orgScope(row.id));
-        } catch {
-          key = "";
-        }
-        const result: AiKeyTest = key ? await tryKey(key) : { ok: false, kind: "auth" };
-        if (result.ok) await getDb().update(aiOrgKeys).set({ keyVerifiedAt: new Date() }).where(eq(aiOrgKeys.id, row.id));
-        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, after: { name: row.name, last4: row.keyLast4, ok: result.ok, kind: result.ok ? null : result.kind } });
-        return result;
       }),
   }),
 
   me: createRouter({
     get: permProcedure("useAi").query(async ({ ctx }): Promise<AiMe> => {
-      const [[s], { policy, source }, orgKey, usage] = await Promise.all([
+      const [[s], { policy, source }, usage] = await Promise.all([
         getDb().select().from(aiUserSettings).where(eq(aiUserSettings.userId, ctx.user.id)).limit(1),
         policyOf(ctx.user),
-        orgKeyNameFor(ctx.user.id),
         monthUsageOf(ctx.user.id),
       ]);
       return {
@@ -983,7 +721,6 @@ export const aiRouter = createRouter({
         policy,
         policySource: source,
         personalKey: s?.sealedKey && s.keyLast4 ? { last4: s.keyLast4, verifiedAt: s.keyVerifiedAt?.getTime() ?? null } : null,
-        orgKey: orgKey ? { name: orgKey.name, disabled: orgKey.disabled } : null,
         usage,
       };
     }),
