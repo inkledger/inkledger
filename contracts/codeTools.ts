@@ -126,6 +126,8 @@ function globSteps(glob: string): GlobStep[] | null {
         steps[at].free.push(after);
         at = after;
         i += 2;
+        // Again and again says no more than once.
+        while (glob.startsWith("**/", i + 1)) i += 3;
       } else {
         at = next(loop);
         i += 1;
@@ -150,17 +152,74 @@ function globSteps(glob: string): GlobStep[] | null {
   return braces.length > 0 ? null : steps;
 }
 
-/** Globs read lately: the same few are asked of every file of a repository. */
-const readGlobs = new Map<string, GlobStep[] | null>();
-const GLOBS_KEPT = 200;
-function stepsOf(glob: string): GlobStep[] | null {
-  const known = readGlobs.get(glob);
-  if (known !== undefined) return known;
-  if (readGlobs.size >= GLOBS_KEPT) readGlobs.clear();
-  const steps = globSteps(glob);
-  readGlobs.set(glob, steps);
-  return steps;
+/**
+ * Globs read together as one machine over characters. A state is every place reached by then; where each
+ * character leads from there is worked out once and kept, so a path takes its own length, however many globs
+ * there are. What is kept has a limit: past it, it is worked out anew.
+ */
+type GlobState = { places: readonly number[]; matches: boolean; to: Map<string, GlobState> };
+type GlobMachine = { start(): GlobState; next(from: GlobState, ch: string): GlobState };
+const MACHINE_MAX = 100_000;
+
+function machineOf(globs: readonly string[]): GlobMachine {
+  const steps: GlobStep[] = [];
+  const starts: number[] = [];
+  const ends = new Set<number>();
+  for (const glob of globs) {
+    const own = globSteps(glob);
+    if (!own) continue;
+    const base = steps.length;
+    starts.push(base);
+    for (const s of own) steps.push({ free: s.free.map(n => n + base), on: s.on.map(o => ({ reads: o.reads, to: o.to + base })) });
+    ends.add(steps.length - 1);
+  }
+  let states = new Map<string, GlobState>();
+  let size = 0;
+  const state = (from: Iterable<number>): GlobState => {
+    const places = [...reached(steps, from)].sort((a, b) => a - b);
+    const key = places.join();
+    const known = states.get(key);
+    if (known) return known;
+    const made: GlobState = { places, matches: places.some(n => ends.has(n)), to: new Map() };
+    states.set(key, made);
+    size += places.length;
+    return made;
+  };
+  let first = state(starts);
+  return {
+    start: () => first,
+    next(from, ch) {
+      const known = from.to.get(ch);
+      if (known) return known;
+      const low = ch.toLowerCase();
+      const then = new Set<number>();
+      for (const n of from.places) for (const { reads, to } of steps[n].on) if (reads === null || (reads === "notSlash" ? low !== "/" : reads === low)) then.add(to);
+      if (++size > MACHINE_MAX) {
+        for (const s of states.values()) s.to.clear();
+        states = new Map();
+        size = 0;
+        first = state(starts);
+      }
+      const to = state(then);
+      from.to.set(ch, to);
+      return to;
+    },
+  };
 }
+
+/** Kept by what made it: the same few are asked of every file of a repository. */
+function kept<T>(max: number, make: (key: string) => T): (key: string) => T {
+  const all = new Map<string, T>();
+  return key => {
+    const known = all.get(key);
+    if (known !== undefined) return known;
+    if (all.size >= max) all.clear();
+    const made = make(key);
+    all.set(key, made);
+    return made;
+  };
+}
+const globMachine = kept(20, glob => machineOf([glob]));
 
 /** The places reached from these without reading anything, themselves included. */
 function reached(steps: GlobStep[], from: Iterable<number>): Set<number> {
@@ -179,13 +238,32 @@ export const denyGlob = (glob: string): string => glob.trim().replace(/\/+$/, ""
  * any one segment). The one rule every reader applies.
  */
 export function pathDenied(parts: readonly string[], deny: readonly string[]): boolean {
-  if (parts.some(isPrivateName)) return true;
-  const here = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
-  return deny.some(raw => {
-    const g = denyGlob(raw);
-    return g !== "" && (g.includes("/") ? here.some(p => globMatch(g, p)) : parts.some(s => globMatch(g, s)));
-  });
+  return denyRule(JSON.stringify(deny))(parts);
 }
+
+/** pathDenied for many paths: the globs are read once. */
+export const denies = (deny: readonly string[]): ((parts: readonly string[]) => boolean) => denyRule(JSON.stringify(deny));
+
+const denyRule = kept(20, key => {
+  const globs = (JSON.parse(key) as string[]).map(denyGlob).filter(g => g !== "");
+  const [rooted, bare] = [machineOf(globs.filter(g => g.includes("/"))), machineOf(globs.filter(g => !g.includes("/")))];
+  return (parts: readonly string[]): boolean => {
+    if (parts.some(isPrivateName)) return true;
+    // Once along the path: at the end of each segment, whether the path so far is matched, or the segment alone.
+    let path = rooted.start();
+    for (const [i, part] of parts.entries()) {
+      if (i > 0) path = rooted.next(path, "/");
+      let name = bare.start();
+      const text = part;
+      for (let k = 0; k < text.length; k++) {
+        path = rooted.next(path, text[k]);
+        name = bare.next(name, text[k]);
+      }
+      if (path.matches || name.matches) return true;
+    }
+    return false;
+  };
+});
 
 /**
  * A glob over repository paths (`/` separated): `*` and `?` within a segment, `**` across
@@ -194,17 +272,11 @@ export function pathDenied(parts: readonly string[], deny: readonly string[]): b
  * is followed at once, so the time grows with its length times the path's, whatever it holds.
  */
 export function globMatch(glob: string, path: string): boolean {
-  const steps = stepsOf(glob);
-  if (!steps) return false;
+  const machine = globMachine(glob);
   const target = glob.includes("/") ? path : (path.split("/").pop() ?? path);
-  let here = reached(steps, [0]);
-  for (let i = 0; i < target.length && here.size > 0; i++) {
-    const ch = target[i].toLowerCase();
-    const then: number[] = [];
-    for (const s of here) for (const { reads, to } of steps[s].on) if (reads === null || (reads === "notSlash" ? ch !== "/" : reads === ch)) then.push(to);
-    here = reached(steps, then);
-  }
-  return here.has(steps.length - 1);
+  let here = machine.start();
+  for (let i = 0; i < target.length && here.places.length > 0; i++) here = machine.next(here, target[i]);
+  return here.matches;
 }
 
 // Models send numbers and booleans as strings now and then: read them leniently.

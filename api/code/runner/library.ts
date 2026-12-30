@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { keyedLock } from "../../lib/locks";
 import { rulesIdOf, sourceKeyOf } from "../tools";
 import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, refsOf, updateArchive } from "./archive";
-import { deniedPath, GitFailure, sweepGit, type Git } from "./git";
+import { deniedBy, GitFailure, sweepGit, type Git } from "./git";
 import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
 import { ReadingStopped, type Located } from "./readings";
@@ -424,7 +424,7 @@ export function createLibrary(o: LibraryOptions) {
     const s = await stateOf(folder);
     const history = historyOf(folder);
     const rules = rulesIdOf(at.deny);
-    const denied = (path: string) => deniedPath(path, at.deny);
+    const denied = deniedBy(at.deny);
     const committedAt = (await o.git.readHistory(history, ["show", "-s", "--format=%cI", at.commit], GIT_MS)).trim();
     const files = filesAt(folder, at.commit, rules);
     let archive = s.ready?.rulesId === rules ? s.ready.archive : null;
@@ -504,7 +504,7 @@ export function createLibrary(o: LibraryOptions) {
         const rules = rulesIdOf(deny);
         if (there(filesAt(folder, commit, rules))) return;
         try {
-          const need = await sizeAt(historyOf(folder), commit, (p) => deniedPath(p, deny));
+          const need = await sizeAt(historyOf(folder), commit, deniedBy(deny));
           await room(folder, need, false);
           promised.set(folder, need);
           await makeFiles(folder, commit, deny, rules);
@@ -679,7 +679,8 @@ export function createLibrary(o: LibraryOptions) {
     if (!there(files) || !there(archive)) throw new ReadingStopped("commitGone");
     const release = hold([files, archive]);
     try {
-      return await fn({ source, at, files, archive, denied: (parts) => deniedPath(parts.join("/"), source.deny), git: o.git });
+      const denied = deniedBy(source.deny);
+      return await fn({ source, at, files, archive, denied: (parts) => denied(parts.join("/")), git: o.git });
     } finally {
       release();
     }

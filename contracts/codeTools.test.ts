@@ -2,6 +2,7 @@
 // repository, globs, the arguments a model sends, and what each result reads like.
 import { describe, expect, it } from "vitest";
 import { TOOL_RESULT_CHARS, formatToolResult, globMatch, isPrivateName, parseToolArgs, pathDenied, repoPathParts } from "./codeTools";
+import { globMatchPlainly, pathDeniedPlainly } from "./codeToolsPlain";
 
 describe("isPrivateName", () => {
   it("secrets and version-control folders are private; examples and ordinary files are not", () => {
@@ -131,5 +132,45 @@ describe("pathDenied", () => {
     const kept = (path: string) => pathDenied(path.split("/"), deny);
     expect(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"].filter(kept)).toEqual(["src/.env", "a/.git/config", "docs/internal/x.md", "db/seed.sql", "deep/dir/dump.sql"]);
     expect(["src/app.ts", "docs/public/internal/x.md", ".env.example"].filter(kept)).toEqual([]);
+  });
+});
+
+describe("globs read together", () => {
+  // Always the same ones: a failure can be looked at again.
+  let seed = 7;
+  const upTo = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
+  const one = <T,>(of: readonly T[]): T => of[upTo(of.length)];
+  const several = (max: number, make: () => string, by = "") => Array.from({ length: 1 + upTo(max) }, make).join(by);
+  const word = () => several(3, () => one(["a", "b", "A", ".", "é", "İ", "env", "secrets", ".key", "x+", " "]));
+  const path = () => several(5, word, "/");
+  const glob = (): string =>
+    several(6, () => one([word, word, () => "*", () => "?", () => "**", () => "**/", () => "/", () => "**/**/", () => "***/", () => `{${several(3, () => one([word(), "*", "a/b", "", "{a,b}", "**/"]), ",")}}`, () => one(["{", "}", ","])])());
+
+  it("say of every path what the plain reading says", () => {
+    let [matched, denied] = [0, 0];
+    for (let i = 0; i < 3_000; i++) {
+      const g = glob();
+      const deny = Array.from({ length: upTo(6) }, glob);
+      for (let k = 0; k < 12; k++) {
+        const p = k % 3 === 0 ? g.replace(/[*?{},]+/g, () => one(["", "a", "b/a"])) : path();
+        const m = globMatch(g, p);
+        if (m !== globMatchPlainly(g, p)) expect({ g, p, m }).toBe("as the plain reading");
+        const d = pathDenied(p.split("/"), deny);
+        if (d !== pathDeniedPlainly(p.split("/"), deny)) expect({ deny, p, d }).toBe("as the plain reading");
+        matched += Number(m);
+        denied += Number(d);
+      }
+    }
+    // Neither always nor never: there was something to compare.
+    for (const n of [matched, denied]) expect(n > 3_000 && n < 33_000, String(n)).toBe(true);
+  });
+
+  it("any number of files, whatever is repeated in the glob", () => {
+    // One step at a time for each file, these took minutes.
+    const glob = "**/".repeat(98) + "zz";
+    let found = 0;
+    for (let i = 0; i < 100_000; i++) found += Number(globMatch(glob, `src/main/java/com/acme/shop/orders/m${i % 100}/OrderServiceFactory${i}.java`));
+    expect(found).toBe(0);
+    expect(globMatch(glob, "a/b/zz")).toBe(true);
   });
 });

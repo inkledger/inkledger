@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { denyGlob, expandBraces, pathDenied } from "@contracts/codeTools";
+import { denies, denyGlob, expandBraces } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
 import { CORES, followed, givesWay, MB, MEMORY_MB, placesOn, startsWhole } from "./machine";
@@ -63,8 +63,11 @@ export function sparsePatterns(deny: readonly string[]): string[] {
 }
 
 /** A path a run never keeps: the server's own read rule (pathDenied), plus what always stays out. */
-export function deniedPath(rel: string, deny: readonly string[]): boolean {
-  return pathDenied(rel.split("/"), [...deny, ...ALWAYS_DENIED]);
+export const deniedPath = (rel: string, deny: readonly string[]): boolean => deniedBy(deny)(rel);
+/** The same for many paths: the globs are read once. */
+export function deniedBy(deny: readonly string[]): (rel: string) => boolean {
+  const denied = denies([...deny, ...ALWAYS_DENIED]);
+  return (rel) => denied(rel.split("/"));
 }
 
 /** A host asked over https answers a look within this, or is taken for one that isn't there. */
@@ -367,12 +370,13 @@ const BRANCH = /^[A-Za-z0-9._/+@#-]{1,200}$/;
 /** Removes from a checkout anything a run may never read, and every link (none should be there). Returns what went. */
 export async function sweep(dir: string, deny: readonly string[]): Promise<string[]> {
   const removed: string[] = [];
+  const denied = deniedBy(deny);
   async function walk(at: string): Promise<void> {
     for (const entry of await readdir(at, { withFileTypes: true })) {
       const full = join(at, entry.name);
       const rel = relative(dir, full).split("\\").join("/");
       const st = await lstat(full);
-      if (st.isSymbolicLink() || deniedPath(rel, deny)) {
+      if (st.isSymbolicLink() || denied(rel)) {
         await (st.isDirectory() ? rm(full, { recursive: true, force: true }) : unlink(full));
         removed.push(rel);
       } else if (st.isDirectory()) await walk(full);
