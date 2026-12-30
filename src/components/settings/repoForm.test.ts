@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { addressFor, addressMove, asksAgain, emptyAccess, fieldOf, keyOf, readAddress, refusedField } from "./repoForm";
+import { addressFor, addressMove, asksAgain, emptyAccess, fieldOf, keyOf, readAddress, rebased, rebasedAccess, refusedField, type RepoDraft } from "./repoForm";
+import { https, repo } from "@/lib/testing/repoFixture";
 
 describe("the access as the server takes it", () => {
   it("a key made here, pasted, or another repository's", () => {
@@ -80,5 +81,39 @@ describe("a refusal goes beside its field", () => {
     expect(refusedField({ data: { fields: { "key.secret": "no" } } })).toBe("secret");
     expect(refusedField({ data: { fields: { branch: "no" } } })).toBe("branch");
     expect(refusedField({ data: {} })).toBeNull();
+  });
+});
+
+describe("what was typed, on a repository someone changed meanwhile", () => {
+  const web = (over: Parameters<typeof repo>[0] = {}) => repo({ ...https, url: "https://git.example.test/team/shop.git", branch: "main", ...over });
+  const opened = (r: ReturnType<typeof repo>, over: Partial<RepoDraft> = {}): RepoDraft => ({ name: r.name, url: r.url, branch: r.branch ?? "", access: emptyAccess(r.accessKind), ...over });
+  const typed = { ...emptyAccess("token"), user: "bot", secret: "t" };
+
+  it("a field touched stays, the others show what is saved now", () => {
+    const now = web({ name: "Shop web", branch: "release" });
+    expect(rebased(opened(web(), { name: "Shop app" }), web(), now)).toEqual({ draft: { name: "Shop app", url: now.url, branch: "release", access: emptyAccess("token") }, dropped: false });
+    expect(rebased(opened(web(), { branch: "" }), web(), now).draft).toMatchObject({ name: "Shop web", branch: "" });
+  });
+
+  it("a token typed for the host there was is not kept for another; for the same host it is", () => {
+    expect(rebased(opened(web(), { access: typed }), web(), web({ url: "https://other.example.test/team/shop.git" }))).toEqual({ draft: opened(web({ url: "https://other.example.test/team/shop.git" })), dropped: true });
+    expect(rebased(opened(web(), { access: typed }), web(), web({ url: "https://git.example.test/team/next.git" }))).toMatchObject({ draft: { url: "https://git.example.test/team/next.git", access: typed }, dropped: false });
+    // Typed with its own address: they stay together.
+    expect(rebased(opened(web(), { url: "https://mine.example.test/a.git", access: typed }), web(), web({ url: "https://other.example.test/b.git" }))).toMatchObject({ draft: { url: "https://mine.example.test/a.git", access: typed }, dropped: false });
+  });
+
+  it("the address and the way in go together", () => {
+    const now = repo({ url: "ssh://git@git.example.test:22/team/shop.git" });
+    expect(rebased(opened(web(), { name: "Mine", access: typed }), web(), now)).toEqual({ draft: { name: "Mine", url: now.url, branch: "", access: emptyAccess("ssh") }, dropped: true });
+  });
+
+  it("a replacement: the secret only where it was typed for, the user there is now unless another was typed", () => {
+    const [was, moved] = [web({ accessUser: "bot" }), web({ accessUser: "deploy", url: "https://git.example.test:8443/team/shop.git" })];
+    expect(rebasedAccess(typed, was, moved)).toEqual({ draft: { ...typed, user: "deploy", secret: "" }, dropped: true });
+    expect(rebasedAccess({ ...typed, user: "me" }, was, web({ accessUser: "deploy" }))).toEqual({ draft: { ...typed, user: "me" }, dropped: false });
+    expect(rebasedAccess(typed, was, repo())).toEqual({ draft: emptyAccess("ssh"), dropped: true });
+    // A deploy key goes to no host.
+    const key = { ...emptyAccess("ssh"), source: "paste" as const, privateKey: "k" };
+    expect(rebasedAccess(key, repo(), repo({ url: "ssh://git@other.example.test:22/a.git" }))).toEqual({ draft: key, dropped: false });
   });
 });

@@ -7,7 +7,9 @@ import { trpc } from "@/lib/trpc";
 import { errorText } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { FormError } from "@/components/auth/AuthShell";
-import { accessSeenOf, isConflict } from "@/components/settings/repoCopy";
+import { accessSeenOf, isConflict, repoChanges } from "@/components/settings/repoCopy";
+import { RepoChanged, type Changed } from "@/components/settings/sections/RepoChanged";
+import { useRepoNow } from "@/hooks/useRepoNow";
 import { roleLabel } from "@/components/settings/roleLabel";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { ErrorState } from "@/components/app/States";
@@ -51,22 +53,23 @@ export function ReadersChoice({ choices, picked, onPicked }: { choices: Choices;
 }
 
 /** The roles and teams a repository is open to: none, and nobody reads it (no copy is kept). */
-export function ReadersDialog({ repo, onClose, onSaved }: { repo: RepositoryView; onClose: () => void; onSaved: () => void }) {
-  const utils = trpc.useUtils();
+export function ReadersDialog({ repo: opened, onClose, onSaved }: { repo: RepositoryView; onClose: () => void; onSaved: () => void }) {
+  const readNow = useRepoNow();
   const choices = trpc.ai.repos.readers.useQuery();
   // What this window shows, sent back with the save: never the list behind it, which refreshes itself.
-  const [seen, setSeen] = useState(() => accessSeenOf(repo));
-  const [picked, setPicked] = useState<Picked>(seen);
+  const [repo, setRepo] = useState(opened);
+  const [picked, setPicked] = useState<Picked>(repo.readers);
+  const [changed, setChanged] = useState<Changed | null>(null);
   const [error, setError] = useState<string | null>(null);
   const guard = useDirtyClose(onClose);
   const reload = async () => {
-    const now = (await utils.ai.repos.list.fetch(undefined, { staleTime: 0 })).find(r => r.id === repo.id);
+    const now = await readNow(repo.id);
     if (!now) return setError(t("server.ai.repoGone"));
-    const fresh = accessSeenOf(now);
-    setSeen(fresh);
-    setPicked(fresh);
+    setRepo(now);
+    setPicked(now.readers);
     guard.markDirty(false);
-    setError(t("settings.ai.repos.changedMeanwhile"));
+    // Who reads it is what the boxes show; where it leads now is said.
+    setChanged({ text: t("settings.ai.repos.changedMeanwhile"), changes: repoChanges(repo, now).filter(c => c.what === "url" || c.what === "branch") });
   };
   const save = trpc.ai.repos.setAccess.useMutation({
     onSuccess: () => {
@@ -100,12 +103,13 @@ export function ReadersDialog({ repo, onClose, onSaved }: { repo: RepositoryView
               }}
             />
           )}
+          <RepoChanged changed={changed} />
           <FormError message={error} />
           <DialogFooter>
             <Button variant="outline" onClick={() => guard.onOpenChange(false)}>
               {t("common.cancel")}
             </Button>
-            <Button disabled={!choices.data || save.isPending} onClick={() => save.mutate({ id: repo.id, roleIds: [...picked.roleIds], teamIds: [...picked.teamIds], seen })}>
+            <Button disabled={!choices.data || save.isPending} onClick={() => save.mutate({ id: repo.id, roleIds: [...picked.roleIds], teamIds: [...picked.teamIds], seen: accessSeenOf(repo) })}>
               {t("settings.ai.repos.readers.save")}
             </Button>
           </DialogFooter>

@@ -1936,6 +1936,21 @@ export const settings: Shape<typeof en> = {
       tested: "Letto {commit}: l'accesso funziona",
       testFailed: "L'accesso non funziona. {why}",
       changedMeanwhile: "Nel frattempo qualcuno l'ha cambiato e non è stato salvato nulla. Ora è così: controlla, poi salva di nuovo.",
+      changes: {
+        list: "Cosa è diverso ora",
+        now: "{what}: {value}",
+        key: "Chiave di deploy",
+        hostKey: "Chiave dell'host",
+        toConfirm: "da confermare",
+        replaced: "il token o la password è stato sostituito",
+        certificates: "Autorità di certificazione dell'host",
+        public: "quelle pubbliche",
+        readers: "Chi lo legge",
+        nobody: "nessuno",
+        projects: "Progetti",
+        none: "nessuno",
+        dropped: "Il token o la chiave che avevi scritto valeva per com'era prima, quindi è stato tolto: inserisci quello di questo indirizzo.",
+      },
       form: {
         newTitle: "Aggiungi un repository",
         newText: "Incolla il link della sua pagina: indirizzo e branch si leggono da lì.",
@@ -1956,6 +1971,7 @@ export const settings: Shape<typeof en> = {
         save: "Salva",
         added: "Repository aggiunto",
         saved: "Repository salvato",
+        changed: "Nel frattempo qualcuno ha cambiato questo repository e non è stato salvato nulla. Ciò che hai scritto è ancora qui, il resto è com'è adesso: controlla, poi salva di nuovo.",
         moved: "Un nuovo indirizzo è un altro progetto. Salvando, nessuno legge più questo repository e i suoi collegamenti ai progetti vanno via: li scegli di nuovo dopo. I percorsi mai letti restano.",
         movedHost: "Va confermata anche la chiave del nuovo host.",
       },
@@ -2019,6 +2035,7 @@ export const settings: Shape<typeof en> = {
         here: "Solo qui",
         everywhere: "In tutti e {count}",
         back: "Indietro",
+        changed: "Nel frattempo qualcuno ha cambiato questo repository e non è stato sostituito nulla. Guarda com'è adesso, poi sostituisci di nuovo l'accesso.",
       },
       key: {
         title: "Chiave di deploy di «{name}»",
@@ -2059,6 +2076,7 @@ export const settings: Shape<typeof en> = {
         text: "La sua copia va via, nessuno lo legge più e i progetti perdono il collegamento. Il repository sull'host git non viene toccato: togli anche lì la chiave o il token di inkledger.",
         save: "Rimuovi repository",
         done: "Repository rimosso",
+        changed: "Nel frattempo qualcuno ha cambiato questo repository, quindi non è stato rimosso. Guarda com'è adesso prima di rimuoverlo.",
       },
       readers: {
         title: "Chi legge «{name}»",
@@ -2087,6 +2105,7 @@ export const settings: Shape<typeof en> = {
         removeList: "Percorsi che diventano leggibili",
         removeSave: "Rendi leggibili",
         merged: "Nel frattempo qualcuno ha cambiato questi percorsi e non è stato salvato nulla. Questo è l'elenco di adesso, con i percorsi che avevi aggiunto: controlla, poi salva di nuovo.",
+        elsewhere: "Ora questo repository porta altrove e non è stato salvato nulla. Controlla che questi percorsi vadano ancora bene, poi salva di nuovo.",
       },
       links: {
         title: "Progetti e i loro repository",

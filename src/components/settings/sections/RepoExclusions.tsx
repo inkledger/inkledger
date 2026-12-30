@@ -10,7 +10,9 @@ import { t } from "@/i18n";
 import { FormError } from "@/components/auth/AuthShell";
 import { Chip } from "@/components/app/Chip";
 import { useDirtyClose } from "@/components/app/DirtyClose";
-import { isConflict, mergedDeny } from "@/components/settings/repoCopy";
+import { isConflict, mergedDeny, repoChanges, sourceSeenOf } from "@/components/settings/repoCopy";
+import { RepoChanged, type Changed } from "@/components/settings/sections/RepoChanged";
+import { useRepoNow } from "@/hooks/useRepoNow";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -19,10 +21,12 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 
 const linesOf = (text: string) => text.split("\n").map((l, i) => ({ text: l.trim(), line: i + 1 })).filter(l => l.text !== "");
 
-export function ExclusionsDialog({ repo, onClose, onSaved }: { repo: RepositoryView; onClose: () => void; onSaved: () => void }) {
-  const utils = trpc.useUtils();
-  // As this window shows them, sent back with the save (null: none settled, or unreadable).
-  const [seen, setSeen] = useState<readonly string[] | null>(repo.denyGlobs);
+export function ExclusionsDialog({ repo: opened, onClose, onSaved }: { repo: RepositoryView; onClose: () => void; onSaved: () => void }) {
+  const readNow = useRepoNow();
+  // As this window shows it, sent back with the save: its paths (null: none settled, or unreadable) and where it leads.
+  const [repo, setRepo] = useState(opened);
+  const seen = repo.denyGlobs;
+  const [changed, setChanged] = useState<Changed | null>(null);
   const [text, setText] = useState((repo.denyGlobs ?? []).join("\n"));
   const [removed, setRemoved] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,11 +35,12 @@ export function ExclusionsDialog({ repo, onClose, onSaved }: { repo: RepositoryV
   const typed = [...new Set(lines.map(l => l.text))];
   const bad = lines.filter(l => !isSafeDenyGlob(l.text));
   const reload = async () => {
-    const now = (await utils.ai.repos.list.fetch(undefined, { staleTime: 0 })).find(r => r.id === repo.id);
+    const now = await readNow(repo.id);
     if (!now) return setError(t("server.ai.repoGone"));
     setText(mergedDeny(now.denyGlobs ?? [], seen ?? [], typed).join("\n"));
-    setSeen(now.denyGlobs);
-    setError(t("settings.ai.repos.deny.merged"));
+    setRepo(now);
+    const elsewhere = repoChanges(repo, now).filter(c => c.what === "url" || c.what === "branch");
+    setChanged({ text: t(elsewhere.length ? "settings.ai.repos.deny.elsewhere" : "settings.ai.repos.deny.merged"), changes: elsewhere });
   };
   const set = trpc.ai.repos.setDeny.useMutation({
     onSuccess: r => {
@@ -50,7 +55,7 @@ export function ExclusionsDialog({ repo, onClose, onSaved }: { repo: RepositoryV
       return isConflict(e) ? reload().catch((failed: unknown) => setError(errorText(failed))) : setError(errorText(e));
     },
   });
-  const save = (removing: string[]) => set.mutate({ id: repo.id, seen: seen === null ? null : [...seen], deny: typed, removing });
+  const save = (removing: string[]) => set.mutate({ id: repo.id, seen: seen === null ? null : [...seen], source: sourceSeenOf(repo), deny: typed, removing });
   return (
     <>
       {guard.confirm}
@@ -101,6 +106,7 @@ export function ExclusionsDialog({ repo, onClose, onSaved }: { repo: RepositoryV
               </ul>
             </div>
           </div>
+          <RepoChanged changed={changed} />
           <FormError message={error} />
           <DialogFooter>
             <Button variant="outline" onClick={() => guard.onOpenChange(false)}>

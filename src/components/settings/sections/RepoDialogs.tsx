@@ -11,7 +11,9 @@ import { FormError } from "@/components/auth/AuthShell";
 import { Chip } from "@/components/app/Chip";
 import { ListRow } from "@/components/app/ListRow";
 import { ErrorState } from "@/components/app/States";
-import { isConflict } from "@/components/settings/repoCopy";
+import { isConflict, repoChanges, sourceSeenOf } from "@/components/settings/repoCopy";
+import { RepoChanged, type Changed } from "@/components/settings/sections/RepoChanged";
+import { useRepoNow } from "@/hooks/useRepoNow";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -55,13 +57,19 @@ export function PublicKeyDialog({ name, publicKey, fresh, onClose, onNext }: { n
  * pinned, and only that host is ever connected to.
  */
 export function HostKeyDialog({ repo, onClose, onPinned }: { repo: Pick<RepositoryView, "id" | "name" | "host">; onClose: () => void; onPinned: () => void }) {
-  const ask = trpc.ai.repos.hostKeys.useMutation();
+  // The host asked last: the one there is, whatever the page showed.
+  const [host, setHost] = useState(repo.host);
+  const ask = trpc.ai.repos.hostKeys.useMutation({ onSuccess: r => r.ok && setHost(r.host) });
   const pin = trpc.ai.repos.pinHostKey.useMutation({
     onSuccess: () => {
       toast.success(t("settings.ai.repos.host.confirmed"));
       onPinned();
     },
-    onError: e => toastError(e),
+    // Changed meanwhile, or another key now: what there is to trust is asked again.
+    onError: e => {
+      toastError(e);
+      if (isConflict(e)) ask.mutate({ id: repo.id });
+    },
   });
   // Asked once per opening (a development double mount must not ask twice).
   const asked = useRef(false);
@@ -82,7 +90,7 @@ export function HostKeyDialog({ repo, onClose, onPinned }: { repo: Pick<Reposito
         <div className="grid grid-cols-[minmax(0,1fr)] gap-2" aria-busy={ask.isPending}>
           {ask.isPending ? (
             <p role="status" className="text-caption text-muted-foreground">
-              {t("settings.ai.repos.host.asking", { host: repo.host })}
+              {t("settings.ai.repos.host.asking", { host })}
             </p>
           ) : ask.error ? (
             <ErrorState message={errorText(ask.error)} onRetry={() => ask.mutate({ id: repo.id })} />
@@ -91,7 +99,7 @@ export function HostKeyDialog({ repo, onClose, onPinned }: { repo: Pick<Reposito
           ) : answer && answer.keys.length === 0 ? (
             <ErrorState message={t("settings.ai.repos.host.none")} onRetry={() => ask.mutate({ id: repo.id })} />
           ) : answer ? (
-            <ul className="hairlines-y" aria-label={t("settings.ai.repos.host.list", { host: repo.host })}>
+            <ul className="hairlines-y" aria-label={t("settings.ai.repos.host.list", { host: answer.host })}>
               {answer.keys.map(k => (
                 <li key={k.key}>
                   <ListRow
@@ -104,7 +112,7 @@ export function HostKeyDialog({ repo, onClose, onPinned }: { repo: Pick<Reposito
                           {t("settings.ai.repos.host.pinned")}
                         </Chip>
                       ) : (
-                        <Button size="sm" variant="outline" disabled={pin.isPending} aria-label={t("settings.ai.repos.host.trustFor", { fingerprint: k.fingerprint })} onClick={() => pin.mutate({ id: repo.id, key: k.key })}>
+                        <Button size="sm" variant="outline" disabled={pin.isPending} aria-label={t("settings.ai.repos.host.trustFor", { fingerprint: k.fingerprint })} onClick={() => pin.mutate({ id: repo.id, key: k.key, seen: answer.seen })}>
                           {t("settings.ai.repos.host.trust")}
                         </Button>
                       )
@@ -169,7 +177,7 @@ function HistoryQuestion({ repo, leadsTo, onClose, onSaved }: { repo: Repository
         </DialogFooter>
       </>
     );
-  const answer = (same: boolean) => accept.mutate({ id: repo.id, same, commit, seen: { url: repo.url, sourceVersion: repo.sourceVersion } });
+  const answer = (same: boolean) => accept.mutate({ id: repo.id, same, commit, seen: sourceSeenOf(repo) });
   return (
     <>
       <DialogDescription>{t("settings.ai.repos.history.text", { commit: commit.slice(0, 10) })}</DialogDescription>
@@ -194,13 +202,28 @@ function HistoryQuestion({ repo, leadsTo, onClose, onSaved }: { repo: Repository
   );
 }
 
-export function RemoveRepo({ repo, onClose, onRemoved }: { repo: RepositoryView; onClose: () => void; onRemoved: () => void }) {
+export function RemoveRepo({ repo: opened, onClose, onRemoved }: { repo: RepositoryView; onClose: () => void; onRemoved: () => void }) {
+  // Confirmed for what this window shows: changed since, it is shown again and asked again.
+  const [repo, setRepo] = useState(opened);
+  const [changed, setChanged] = useState<Changed | null>(null);
+  const readNow = useRepoNow();
+  const failed = (e: unknown) => {
+    toastError(e);
+    onClose();
+  };
+  const conflicted = async () => {
+    const found = await readNow(repo.id);
+    // Someone else removed it.
+    if (!found) return onRemoved();
+    setRepo(found);
+    setChanged({ text: t("settings.ai.repos.remove.changed"), changes: repoChanges(repo, found) });
+  };
   const remove = trpc.ai.repos.delete.useMutation({
     onSuccess: () => {
       toast.success(t("settings.ai.repos.remove.done"));
       onRemoved();
     },
-    onError: e => toastError(e),
+    onError: e => (isConflict(e) ? conflicted().catch(failed) : failed(e)),
   });
   return (
     <AlertDialog open onOpenChange={open => !open && onClose()}>
@@ -209,9 +232,19 @@ export function RemoveRepo({ repo, onClose, onRemoved }: { repo: RepositoryView;
           <AlertDialogTitle>{t("settings.ai.repos.remove.title", { name: repo.name })}</AlertDialogTitle>
           <AlertDialogDescription>{t("settings.ai.repos.remove.text")}</AlertDialogDescription>
         </AlertDialogHeader>
+        <RepoChanged changed={changed} />
         <AlertDialogFooter>
           <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction onClick={() => remove.mutate({ id: repo.id })}>{t("settings.ai.repos.remove.save")}</AlertDialogAction>
+          <AlertDialogAction
+            disabled={remove.isPending}
+            onClick={e => {
+              // It closes once it is gone.
+              e.preventDefault();
+              remove.mutate({ id: repo.id, seen: repo.mark });
+            }}
+          >
+            {t("settings.ai.repos.remove.save")}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

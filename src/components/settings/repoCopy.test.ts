@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { COPY_ERRORS, REPO_STATES, type RepositoryView } from "@contracts/code";
 import { COPY, https, NOW, repo } from "@/lib/testing/repoFixture";
-import { accessSeenOf, faultOf, isConflict, mergedDeny, nextStep, refreshEvery, repoFacts, stateSays } from "./repoCopy";
+import { accessSeenOf, faultOf, isConflict, mergedDeny, nextStep, refreshEvery, repoChanges, repoFacts, stateSays } from "./repoCopy";
 
 const DAY = 86_400_000;
 
@@ -77,8 +77,23 @@ describe("the page and what it was opened on", () => {
     expect(refreshEvery([repo({ state: "ready" }), repo({ state: "preparing" })], false)).toBe(5_000);
   });
 
-  it("says back the address, its version and the readers it showed", () => {
-    expect(accessSeenOf(repo({ sourceVersion: 4, readers: { roleIds: [1, 2], teamIds: [7] } }))).toEqual({ url: "ssh://git@git.example.test:22/team/shop.git", sourceVersion: 4, roleIds: [1, 2], teamIds: [7] });
+  it("says back the address, its version, its branch and the readers it showed", () => {
+    expect(accessSeenOf(repo({ sourceVersion: 4, readers: { roleIds: [1, 2], teamIds: [7] } }))).toEqual({ url: "ssh://git@git.example.test:22/team/shop.git", sourceVersion: 4, branch: null, roleIds: [1, 2], teamIds: [7] });
+  });
+
+  it("says what someone changed under it, each with what there is now, and nothing of how the copy stands", () => {
+    const was = repo({ readers: { roleIds: [2, 1], teamIds: [] } });
+    const said = (over: Parameters<typeof repo>[0]) => repoChanges(was, repo({ readers: { roleIds: [1, 2], teamIds: [] }, mark: "m2", ...over })).map(c => `${c.label}: ${c.value}`);
+    expect(said({ copy: COPY, status: "failed", updatedAt: NOW + 1 })).toEqual([]);
+    expect(said({ name: "Shop web", branch: "main" })).toEqual(["Name: Shop web", "Branch: main"]);
+    expect(said({ ...https, url: "https://git.example.test/team/shop.git", accessUser: "bot", readers: { roleIds: [], teamIds: [] }, scopeIds: [3] })).toEqual(["Address: https://git.example.test/team/shop.git", "How inkledger reaches it: HTTPS token · bot", "Who reads it: nobody", "Projects: 1 project"]);
+    expect(said({ keyFingerprint: "SHA256:b", hostKeyFingerprint: null, hostKeyConfirmedAt: null })).toEqual(["Deploy key: SHA256:b", "Host key: to be confirmed"]);
+  });
+
+  it("a token replaced is never shown, so it is said", () => {
+    const was = repo({ ...https });
+    expect(repoChanges(was, repo({ ...https, mark: "m2" }))).toEqual([{ what: "access", label: "How inkledger reaches it", value: "its token or password was replaced" }]);
+    expect(repoChanges(was, repo({ ...https }))).toEqual([]);
   });
 
   it("tells a conflict from any other refusal", () => {

@@ -1,7 +1,7 @@
 // What a repository's form says to the server (Settings › Repository): the access as typed, a link
 // pasted from the browser, and beside which field a refusal goes. The server checks everything again.
 import type { AiRepoProblem } from "@contracts/aiPlanning";
-import { linkCredential, readRepoLink, type AccessKind } from "@contracts/code";
+import { linkCredential, readRepoLink, type AccessKind, type RepositoryView } from "@contracts/code";
 
 export type KeySource = "generate" | "paste" | "same";
 export type AccessDraft = { kind: AccessKind; source: KeySource; privateKey: string; sameAs: number | null; user: string; secret: string };
@@ -103,3 +103,37 @@ export const caOf = (d: CaDraft): string | null | undefined => (d.mode === "publ
 /** The token or password there is must be typed again: it goes to no other host, nor under another authority, by itself; `asked`: the server said so. */
 export const asksAgain = (saved: { accessKind: AccessKind } | undefined, now: { kind: AccessKind; move: ReturnType<typeof addressMove>; ca: CaDraft; asked: boolean }): boolean =>
   saved !== undefined && now.kind !== "ssh" && now.kind === saved.accessKind && (now.move === "host" || caOf(now.ca) !== undefined || now.asked);
+
+/** A form as typed. */
+export type RepoDraft = { name: string; url: string; branch: string; access: AccessDraft };
+/** `dropped`: what was typed to sign in was for another host, or another way in, and isn't there any more. */
+type Rebased<T> = { draft: T; dropped: boolean };
+
+/**
+ * What was typed in a window opened on `was`, over the repository as it is `now`: a field nobody touched
+ * shows what is saved, the others stay. The address and the kind of access go together. A token or a
+ * password stays only where its address does: it was typed for that host.
+ */
+export function rebased(typed: RepoDraft, was: RepositoryView, now: RepositoryView): Rebased<RepoDraft> {
+  const untouched = typed.url.trim() === was.url && typed.access.kind === was.accessKind;
+  const elsewhere = untouched && (now.accessKind !== was.accessKind || addressMove(was.url, now.url) === "host");
+  return {
+    draft: {
+      name: typed.name.trim() === was.name ? now.name : typed.name,
+      branch: typed.branch.trim() === (was.branch ?? "") ? (now.branch ?? "") : typed.branch,
+      url: untouched ? now.url : typed.url,
+      access: elsewhere ? emptyAccess(now.accessKind) : typed.access,
+    },
+    dropped: elsewhere && typed.access.secret !== "",
+  };
+}
+
+/** The user a new token or password starts from: the one there is ("oauth2" is said for none). */
+export const userOf = (r: Pick<RepositoryView, "accessUser">): string => (r.accessUser === null || r.accessUser === "oauth2" ? "" : r.accessUser);
+/** The same, of an access being replaced: at the address there is, whatever was typed. A deploy key is sent to nobody, so it stays. */
+export function rebasedAccess(typed: AccessDraft, was: RepositoryView, now: RepositoryView): Rebased<AccessDraft> {
+  if ((now.accessKind === "ssh") !== (was.accessKind === "ssh")) return { draft: { ...emptyAccess(now.accessKind), user: userOf(now) }, dropped: typed.secret + typed.privateKey !== "" };
+  const user = typed.user === userOf(was) ? userOf(now) : typed.user;
+  const elsewhere = addressMove(was.url, now.url) === "host";
+  return { draft: { ...typed, user, secret: elsewhere ? "" : typed.secret }, dropped: elsewhere && typed.secret !== "" };
+}

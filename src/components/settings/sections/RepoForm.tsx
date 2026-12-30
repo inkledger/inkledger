@@ -10,9 +10,11 @@ import { t } from "@/i18n";
 import { FormError } from "@/components/auth/AuthShell";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { DotNote } from "@/components/app/DotNote";
-import { isConflict } from "@/components/settings/repoCopy";
-import { addressFor, addressMove, asksAgain, caOf, emptyAccess, fieldOf, keyOf, readAddress, refusedField, type AccessDraft, type CaDraft, type Refused } from "@/components/settings/repoForm";
+import { isConflict, repoChanges } from "@/components/settings/repoCopy";
+import { addressFor, addressMove, asksAgain, caOf, emptyAccess, fieldOf, keyOf, readAddress, rebased, rebasedAccess, refusedField, userOf, type AccessDraft, type CaDraft, type Refused } from "@/components/settings/repoForm";
 import { AccessFields, AccessKindField, CaField, RepoFormField } from "@/components/settings/sections/RepoAccess";
+import { RepoChanged, type Changed } from "@/components/settings/sections/RepoChanged";
+import { useRepoNow } from "@/hooks/useRepoNow";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -26,7 +28,11 @@ const problemOf = (problem: AiRepoProblem): Refused => ({ field: fieldOf(problem
 const withKey = (all: readonly RepositoryView[], except?: number) => all.filter(r => r.accessKind === "ssh" && r.id !== except);
 
 /** A new repository, or one's name, address, branch and access. `onSaved`: its public key when a key was just given to it. */
-export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: RepositoryView; all: readonly RepositoryView[]; now: number; onClose: () => void; onSaved: (saved: { id: number; name: string; publicKey: string | null }) => void }) {
+export function RepoForm({ repo: opened, all, now, onClose, onSaved }: { repo?: RepositoryView; all: readonly RepositoryView[]; now: number; onClose: () => void; onSaved: (saved: { id: number; name: string; publicKey: string | null }) => void }) {
+  // What this window shows, its mark sent back with the save: never the list behind it, which refreshes itself.
+  const [repo, setRepo] = useState(opened);
+  const [changed, setChanged] = useState<Changed | null>(null);
+  const readNow = useRepoNow();
   const [name, setName] = useState(repo?.name ?? "");
   const [url, setUrl] = useState(repo?.url ?? "");
   const [branch, setBranch] = useState(repo?.branch ?? "");
@@ -91,13 +97,24 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
     toast.success(t(repo ? "settings.ai.repos.form.saved" : "settings.ai.repos.form.added"));
     onSaved({ id: r.id, name: name.trim(), publicKey: needsAccess && !https ? r.publicKey : null });
   };
-  // A conflict is a name already taken, unless it says someone changed the repository meanwhile.
-  const failed = (e: unknown) => {
-    const text = errorText(e);
-    setRefused({ text, field: refusedField(e) ?? (isConflict(e) && text !== t("server.ai.changedMeanwhile") ? "name" : null) });
+  const failed = (e: unknown) => setRefused({ text: errorText(e), field: refusedField(e) ?? (isConflict(e) ? "name" : null) });
+  // A conflict is a name already taken, unless the repository isn't the one shown any more: then what was typed stays, over what there is.
+  const conflicted = async (e: unknown, was: RepositoryView) => {
+    const found = await readNow(was.id);
+    if (!found) return setRefused({ field: null, text: t("server.ai.repoGone") });
+    if (found.mark === was.mark) return failed(e);
+    const { draft, dropped } = rebased({ name, url, branch, access }, was, found);
+    setName(draft.name);
+    setUrl(draft.url);
+    setBranch(draft.branch);
+    setAccess(draft.access);
+    setAsked(false);
+    setRefused(null);
+    setRepo(found);
+    setChanged({ text: t("settings.ai.repos.form.changed"), changes: repoChanges(was, found), dropped });
   };
   const create = trpc.ai.repos.create.useMutation({ onSuccess: done, onError: failed });
-  const update = trpc.ai.repos.update.useMutation({ onSuccess: done, onError: failed });
+  const update = trpc.ai.repos.update.useMutation({ onSuccess: done, onError: e => (repo && isConflict(e) ? conflicted(e, repo).catch(failed) : failed(e)) });
   const pending = create.isPending || update.isPending;
   const key = keyOf(access);
   const ready = name.trim() !== "" && url.trim() !== "" && branches.length === 0 && (!needsAccess || key !== null);
@@ -105,7 +122,7 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
     if (!ready || pending) return;
     const authority = https ? caOf(ca) : undefined;
     const base = { name: name.trim(), url: url.trim(), branch: branch.trim() || null, ...(authority === undefined ? {} : { ca: authority }) };
-    if (repo) update.mutate({ id: repo.id, ...base, ...(needsAccess && key ? { key } : {}) });
+    if (repo) update.mutate({ id: repo.id, seen: repo.mark, ...base, ...(needsAccess && key ? { key } : {}) });
     else if (key) create.mutate({ ...base, key });
   };
   return (
@@ -184,6 +201,7 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
               {loses && <DotNote>{t("settings.ai.repos.form.moved")}</DotNote>}
               {repo && !https && move === "host" && <DotNote>{t("settings.ai.repos.form.movedHost")}</DotNote>}
             </div>
+            <RepoChanged changed={changed} />
             <FormError message={refused?.field === null ? refused.text : null} />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => guard.onOpenChange(false)}>
@@ -201,12 +219,28 @@ export function RepoForm({ repo, all, now, onClose, onSaved }: { repo?: Reposito
 }
 
 /** What reaches a repository replaced; a key other repositories share is asked about: here, or in all of them. */
-export function RotateAccess({ repo, all, onClose, onSaved }: { repo: RepositoryView; all: readonly RepositoryView[]; onClose: () => void; onSaved: (publicKey: string | null) => void }) {
+export function RotateAccess({ repo: opened, all, onClose, onSaved }: { repo: RepositoryView; all: readonly RepositoryView[]; onClose: () => void; onSaved: (publicKey: string | null) => void }) {
+  // As this window shows it: a token typed here is for this host, and goes to no other.
+  const [repo, setRepo] = useState(opened);
+  const [changed, setChanged] = useState<Changed | null>(null);
+  const readNow = useRepoNow();
   const ssh = repo.accessKind === "ssh";
-  const [access, setAccess] = useState<AccessDraft>({ ...emptyAccess(repo.accessKind), user: repo.accessUser === "oauth2" ? "" : (repo.accessUser ?? "") });
+  const [access, setAccess] = useState<AccessDraft>({ ...emptyAccess(repo.accessKind), user: userOf(repo) });
   const [sharedWith, setSharedWith] = useState<{ id: number; name: string }[] | null>(null);
   const [refused, setRefused] = useState<Refused>(null);
   const guard = useDirtyClose(onClose);
+  const failed = (e: unknown) => setRefused({ field: refusedField(e), text: errorText(e) });
+  const conflicted = async (e: unknown) => {
+    const found = await readNow(repo.id);
+    if (!found) return setRefused({ field: null, text: t("server.ai.repoGone") });
+    // The repository is the one shown: it is who shares its key that changed.
+    if (found.mark === repo.mark) return failed(e);
+    const { draft, dropped } = rebasedAccess(access, repo, found);
+    setAccess(draft);
+    setRefused(null);
+    setRepo(found);
+    setChanged({ text: t("settings.ai.repos.rotate.changed"), changes: repoChanges(repo, found), dropped });
+  };
   const rotate = trpc.ai.repos.rotateKey.useMutation({
     onSuccess: r => {
       if (!r.ok) {
@@ -221,12 +255,12 @@ export function RotateAccess({ repo, all, onClose, onSaved }: { repo: Repository
     // Who shares the key changed meanwhile: asked again from the start.
     onError: e => {
       setSharedWith(null);
-      setRefused({ field: refusedField(e), text: errorText(e) });
+      return isConflict(e) ? conflicted(e).catch(failed) : failed(e);
     },
   });
   const key = keyOf(access);
   const save = (replaceIn?: number[]) => {
-    if (key && !rotate.isPending) rotate.mutate({ id: repo.id, key, ...(replaceIn ? { replaceIn } : {}) });
+    if (key && !rotate.isPending) rotate.mutate({ id: repo.id, seen: repo.mark, key, ...(replaceIn ? { replaceIn } : {}) });
   };
   const change = (d: AccessDraft) => {
     guard.markDirty(true);
@@ -279,6 +313,7 @@ export function RotateAccess({ repo, all, onClose, onSaved }: { repo: Repository
                 {!ssh && <AccessKindField kind={access.kind} kinds={["token", "password"]} onKind={kind => change({ ...emptyAccess(kind), user: access.user })} />}
                 <AccessFields draft={access} onDraft={change} shareable={withKey(all, repo.id)} refused={refused} />
               </div>
+              <RepoChanged changed={changed} />
               <FormError message={refused?.field === null ? refused.text : null} />
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => guard.onOpenChange(false)}>

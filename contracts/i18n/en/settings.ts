@@ -1809,6 +1809,21 @@ export const settings = {
       tested: "Read {commit}: access works",
       testFailed: "Access doesn't work. {why}",
       changedMeanwhile: "Someone changed this meanwhile and nothing was saved. This is how it is now: look at it, then save again.",
+      changes: {
+        list: "What is different now",
+        now: "{what}: {value}",
+        key: "Deploy key",
+        hostKey: "Host key",
+        toConfirm: "to be confirmed",
+        replaced: "its token or password was replaced",
+        certificates: "Certificate authority of the host",
+        public: "the public ones",
+        readers: "Who reads it",
+        nobody: "nobody",
+        projects: "Projects",
+        none: "none",
+        dropped: "The token or key you had typed was for how it was before, so it was cleared: enter the one for this address.",
+      },
       form: {
         newTitle: "Add a repository",
         newText: "Paste the link of its page: the address and the branch are read from it.",
@@ -1829,6 +1844,7 @@ export const settings = {
         save: "Save",
         added: "Repository added",
         saved: "Repository saved",
+        changed: "Someone changed this repository meanwhile and nothing was saved. What you typed is still here, the rest is as it is now: look at it, then save again.",
         moved: "A new address is another project. On saving, nobody reads this repository any more and its links to projects go: choose them again afterwards. What is never read stays as it is.",
         movedHost: "The new host's key has to be confirmed too.",
       },
@@ -1892,6 +1908,7 @@ export const settings = {
         here: "Only here",
         everywhere: "In all {count}",
         back: "Back",
+        changed: "Someone changed this repository meanwhile and nothing was replaced. Look at how it is now, then replace its access again.",
       },
       key: {
         title: "Deploy key of “{name}”",
@@ -1932,6 +1949,7 @@ export const settings = {
         text: "Its copy goes, nobody reads it any more and projects lose their link to it. The repository on the git host isn't touched: take inkledger's key or token away there too.",
         save: "Remove repository",
         done: "Repository removed",
+        changed: "Someone changed this repository meanwhile, so it wasn't removed. Look at how it is now before removing it.",
       },
       readers: {
         title: "Who reads “{name}”",
@@ -1960,6 +1978,7 @@ export const settings = {
         removeList: "Paths that become readable",
         removeSave: "Make readable",
         merged: "Someone changed these paths meanwhile and nothing was saved. This is the list as it is now, with the paths you had added: look at it, then save again.",
+        elsewhere: "This repository leads elsewhere now and nothing was saved. Check that these paths still suit it, then save again.",
       },
       links: {
         title: "Projects and their repositories",
