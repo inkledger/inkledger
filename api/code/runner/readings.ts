@@ -23,6 +23,8 @@ export const WAIT_MS = 10 * 60_000;
 /** Readings waiting their turn, all together and of one reader: past it, "try again soon". */
 export const WAITING_MAX = 100;
 export const WAITING_EACH = 20;
+/** Of one reader, all that are open, the ones under way too: many may ask for one search, and none of those waits its turn. */
+export const OPEN_EACH = 30;
 /** Heavy ones in line for each place: a history search takes about half a minute, and past these the last would wait in vain (WAIT_MS). */
 export const HEAVY_WAITING = 20;
 /** Of one reader, far fewer: nobody fills that line alone. */
@@ -34,9 +36,9 @@ const MEMORY: MemoryLimits = { answer: MEMORY_MB.answer * MB, reader: MEMORY_MB.
 export const queueFor = (cores: number): Queue => createQueue({ short: { places: placesOn(cores).short, each: 2 }, heavy: { places: placesOn(cores).heavy, each: 1 } });
 
 /** The version of a repository a reading takes. */
-export type Located = { ok: true; at: RunnerSourceRead } | { ok: false; why: Extract<RunnerReadRefusal, "preparing" | "commitGone"> };
+export type Located = { ok: true; at: RunnerSourceRead; /** Which history it is read from (library.ts): the same version may be read from another, with other contents left out */ archive?: string } | { ok: false; why: Extract<RunnerReadRefusal, "preparing" | "commitGone"> };
 /** `call`: as this repository is asked it (tools.ts callWithin), its paths from its root. */
-export type Unit = { source: ReadSource; at: RunnerSourceRead; call: CodeCall };
+export type Unit = { source: ReadSource; at: RunnerSourceRead; archive?: string; call: CodeCall };
 /** What one repository answers, for `compose` to put together. It is shared: nothing in it is about who asked. */
 export type UnitResult = { text: string; error: boolean; /** What was found, still to be put in order and cut to the page asked */ found?: Found; /** What it takes in memory, when more than its text */ chars?: number };
 const charsOf = (r: UnitResult): number => r.chars ?? r.text.length;
@@ -79,7 +81,7 @@ type Ticket = { reader: string; uses: { key: string; rulesId: string }[]; units:
 
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 24);
 /** The same reading of the same content: all that could make it differ. */
-export const unitKey = (u: Unit): string => digest([u.at.key, u.at.readCommit, u.at.rulesId, ANSWER_FORMAT, u.call.tool, u.call.args]);
+export const unitKey = (u: Unit): string => digest([u.at.key, u.at.readCommit, u.at.rulesId, u.archive ?? null, ANSWER_FORMAT, u.call.tool, u.call.args]);
 
 export function createReadings(o: ReadingsOptions) {
   const now = o.now ?? Date.now;
@@ -89,8 +91,10 @@ export function createReadings(o: ReadingsOptions) {
   const units = new Map<string, Shared>();
   const tickets = new Map<string, Ticket>();
   let quiet: (() => void)[] = [];
-  /** Chars of what searches under way hold of the repositories already read, all together. */
-  let gathered = 0;
+  /** What searches under way hold of the repositories already read: each result once, by the tickets that hold it and their readers. */
+  const holding = new Map<Shared, Map<string, string>>();
+  /** Its chars, of all or of one reader. */
+  const gathered = (reader?: string): number => [...holding].reduce((n, [s, by]) => (reader === undefined || [...by.values()].includes(reader) ? n + s.chars : n), 0);
 
   const known = (unit: Unit): Shared | null => {
     const u = units.get(unitKey(unit));
@@ -225,7 +229,7 @@ export function createReadings(o: ReadingsOptions) {
       leaveUnits(id, t);
       hush();
       if (!(e instanceof ReadingStopped)) throw e;
-      return { status: "refused", code: e.code, key: null, detail: e.code === "badCall" || (e.code === "tooBig" && e.message !== e.code) ? e.message.slice(0, 4_000) : null };
+      return { status: "refused", code: e.code, key: null, detail: e.code === "badCall" || ((e.code === "tooBig" || e.code === "busy") && e.message !== e.code) ? e.message.slice(0, 4_000) : null };
     }
     t.seenAt = now();
     // They left while it was being read.
@@ -261,10 +265,12 @@ export function createReadings(o: ReadingsOptions) {
       // Kept with the answer: it may be collected later, by its ticket, on another server.
       const local = (req.local ?? []).map((key) => ({ key, why: "local" as const }));
       const renamed = req.sources.flatMap((s) => s.aliases.map((from) => ({ key: s.key, from })));
-      const asked = found.flatMap(({ source, at }): Unit[] => (at.ok ? [{ source, at: at.at, call: callWithin(call, source) }] : []));
+      const asked = found.flatMap(({ source, at }): Unit[] => (at.ok ? [{ source, at: at.at, archive: at.archive, call: callWithin(call, source) }] : []));
       const lane = o.weight?.(call) ?? "short";
       // Decided once for all of it, before any of it is begun.
       if (asked.some((u) => (known(u)?.settledAt ?? null) === null)) {
+        if ([...tickets.values()].filter((t) => t.settledAt === null && t.reader === req.reader).length >= OPEN_EACH)
+          return { status: "refused", code: "busy", key: null, detail: `${OPEN_EACH} readings of yours are under way or waiting their turn already: wait for the answer to one of them, or cancel it, then ask this one` };
         const line = [...tickets.values()].filter(waits);
         if (lane === "heavy" && line.filter((t) => t.lane === "heavy" && t.reader === req.reader).length >= HEAVY_WAITING_EACH)
           return { status: "refused", code: "busy", key: null, detail: `${HEAVY_WAITING_EACH} long searches of yours (-S, -G, or the changes of many commits) are waiting their turn already: wait for the answer to one of them, or cancel it, then ask this one` };
@@ -285,21 +291,23 @@ export function createReadings(o: ReadingsOptions) {
       let parts = 0;
       let over = false;
       /** What was read waits for the rest: past what may be kept the search ends here, not once all of it is in memory. */
-      const gather = <T extends UnitResult | CodeSkip>(result: T): T => {
-        if (over || typeof result === "string") return result;
+      const gather = (s: Shared, result: UnitResult): UnitResult => {
+        if (over) return result;
         parts += charsOf(result);
-        gathered += charsOf(result);
+        holding.set(s, (holding.get(s) ?? new Map<string, string>()).set(id, req.reader));
         if (parts > memory.all) throw tooBig(parts);
+        // One reader's searches together hold no more than one may: the rest is the others'.
+        if (gathered(req.reader) > memory.all) throw new ReadingStopped("busy", "your searches under way hold all that one person's may: wait for the answer to one of them, or cancel it, then ask this one");
         // Too much of others' too: theirs were first.
-        if (gathered > 2 * memory.all) throw new ReadingStopped("busy");
+        if (gathered() > 2 * memory.all) throw new ReadingStopped("busy");
         return result;
       };
       const ended = () => {
         over = true;
-        gathered -= parts;
+        for (const s of mine) if (holding.get(s)?.delete(id) && holding.get(s)?.size === 0) holding.delete(s);
       };
       // Named as this reader named it: the unit may be another's.
-      const each = mine.map(async (s, i) => ({ unit: asked[i], result: gather(await s.result.catch((e: unknown) => alone(e, asked[i]))) }));
+      const each = mine.map(async (s, i) => ({ unit: asked[i], result: await s.result.then((r) => gather(s, r), (e: unknown) => alone(e, asked[i])) }));
       const answer = Promise.all(each).then((all): Whole => {
         const results = all.flatMap(({ unit, result }) => (typeof result === "string" ? [] : [{ unit, result }]));
         const { text, error } = o.compose(call, results, { every: req.every, linked: req.linked ?? [] });

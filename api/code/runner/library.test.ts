@@ -367,6 +367,9 @@ describe("the copies people read", { timeout: 240_000 }, () => {
     await w.look(now);
     expect(readdirSync(join(w.folder(), "files")).map((n) => n.split("-")[0]).sort()).toEqual([h.first, last].sort());
     expect(await readOf(w, source(r, { pinnedCommit: never }))).toBe("commitGone");
+    // The history it was read from had the one never read too: one of its own is made as soon as it is asked for.
+    expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toBe("preparing");
+    await w.lib.settled();
     expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toMatchObject({ commit: h.first, branch: "main", latest: last, text: "one\n" });
     w.clock.now += KEEP_MS - 1;
     await w.look(now);
@@ -376,6 +379,118 @@ describe("the copies people read", { timeout: 240_000 }, () => {
     await w.look(now);
     expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toBe("commitGone");
     expect(git(join(w.folder(), "repo.git"), "for-each-ref", "--format=%(refname)")).toBe(`refs/inkledger/kept/${last}\nrefs/inkledger/tip`);
+  });
+
+  // --- a branch written again (force-push): what it dropped may now be only in a file left out
+  /** Whether the history a source reads has this content, not only its placeholder. */
+  const holds = (w: ReturnType<typeof library>, s: ReadSource, blob: string) =>
+    readOf(w, s).then((got) => {
+      if (typeof got === "string") return got;
+      try {
+        git(got.place.archive, "--no-replace-objects", "cat-file", "-e", blob);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  const SECRET = "TOKEN=SECRET\n";
+  const archives = (w: ReturnType<typeof library>) => readdirSync(join(w.folder(), "archive"));
+
+  it("gives nothing a branch written again no longer has in a file that may be read; whoever reads the version before still has it, for as long as it is kept", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h, { deny: [".env"] });
+    const pushed = h.commit({ "key.txt": SECRET });
+    const blob = h.sh("rev-parse", "HEAD:key.txt");
+    await w.look(r);
+    expect(await holds(w, source(r), blob)).toBe(true);
+    h.sh("reset", "-q", "--hard", h.first);
+    const last = h.commit({ ".env": SECRET });
+    expect(h.sh("rev-parse", "HEAD:.env")).toBe(blob);
+    await w.look(r);
+    const got = await readOf(w, source(r));
+    if (typeof got === "string") throw new Error(got);
+    expect(got.commit).toBe(last);
+    expect(git(got.place.archive, "log", "-p", "-STOKEN", last)).not.toContain("SECRET");
+    expect(git(got.place.archive, "show", `${last}:.env`)).toContain("[ikl-excluded:");
+    expect(await holds(w, source(r), blob)).toBe(false);
+    expect(await holds(w, source(r, { pinnedCommit: pushed }), blob)).toBe(true);
+    // The branch goes on: still not there.
+    const next = h.commit({ "a.txt": "two\n" });
+    await w.look(r);
+    expect(await readOf(w, source(r))).toMatchObject({ commit: next });
+    expect(await holds(w, source(r), blob)).toBe(false);
+    expect(await holds(w, source(r, { pinnedCommit: pushed }), blob)).toBe(true);
+    expect(archives(w)).toHaveLength(2);
+    w.clock.now += KEEP_MS + 1;
+    await w.look(r);
+    expect(await readOf(w, source(r, { pinnedCommit: pushed }))).toBe("commitGone");
+    expect(await holds(w, source(r), blob)).toBe(false);
+    expect(archives(w)).toHaveLength(1);
+  });
+
+  it("gives an earlier version left behind with it only what that version had", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h, { deny: [".env"] });
+    const read = h.commit({ ".env": SECRET });
+    const blob = h.sh("rev-parse", "HEAD:.env");
+    await w.look(r);
+    expect(await holds(w, source(r), blob)).toBe(false);
+    // Pushed by mistake and never read, then all of it written again.
+    h.commit({ "key.txt": SECRET });
+    await w.look(r);
+    h.sh("reset", "-q", "--hard", h.first);
+    h.commit({ "a.txt": "two\n" });
+    await w.look(r);
+    const pinned = source(r, { pinnedCommit: read });
+    expect(await holds(w, pinned, blob)).toBe("preparing");
+    await w.lib.settled();
+    expect(await readOf(w, pinned)).toMatchObject({ commit: read, text: "one\n" });
+    expect(await holds(w, pinned, blob)).toBe(false);
+    // Nor has the one ready, which never had it at all.
+    expect(await holds(w, source(r), blob)).toBe(false);
+  });
+
+  it("doesn't keep what a copy cut off half way had brought, once the branch is back where it was", async () => {
+    const h = host();
+    const root = join(base, "root-half");
+    const real = createGit({ root, protocol: "file" });
+    let broken = false;
+    const w = library({ git: { ...real, filesOf: (...args) => (broken ? Promise.reject(new Error("cut off")) : real.filesOf(...args)) } }, root);
+    const r = repo(1, h, { deny: [".env"] });
+    const before = h.commit({ ".env": SECRET });
+    const blob = h.sh("rev-parse", "HEAD:.env");
+    await w.look(r);
+    h.commit({ "key.txt": SECRET });
+    broken = true;
+    expect(await w.look(r)).toMatchObject([{ error: "failed", ready: { commit: before } }]);
+    broken = false;
+    h.sh("reset", "-q", "--hard", before);
+    expect(await w.look(r)).toMatchObject([{ error: null, ready: { commit: before } }]);
+    expect(await holds(w, source(r), blob)).toBe(false);
+  });
+
+  it("drops the history of a version left behind to make room, and makes it again for whoever still reads it", async () => {
+    const h = host();
+    let over = false;
+    const w = library({ maxBytes: 50 * MB, sizeOf: async (dir) => (over && dir.endsWith("code") ? 60 * MB : 1024) });
+    const r = repo(1, h, { deny: [".env"] });
+    const pushed = h.commit({ "key.txt": SECRET });
+    const blob = h.sh("rev-parse", "HEAD:key.txt");
+    await w.look(r);
+    await readOf(w, source(r));
+    h.sh("reset", "-q", "--hard", h.first);
+    h.commit({ "a.txt": "two\n" });
+    over = true;
+    await w.look(r);
+    expect(archives(w)).toHaveLength(1);
+    over = false;
+    const pinned = source(r, { pinnedCommit: pushed });
+    expect(await readOf(w, pinned)).toBe("preparing");
+    await w.lib.settled();
+    expect(await holds(w, pinned, blob)).toBe(true);
+    expect(archives(w)).toHaveLength(2);
   });
 
   it("makes the files of a version again that went to make room, for whoever still reads it", async () => {

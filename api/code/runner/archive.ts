@@ -8,7 +8,9 @@
 // has them: whoever knows all the rest of a folder could still try guesses against its hash (accepted).
 //   A content that is, or was, at one path that may be read stays: it can be read from there.
 // Made aside and renamed by whoever calls (library.ts); brought up to date in place, the refs last, so a
-// reading under way of an earlier commit never sees half of it.
+// reading under way of an earlier commit never sees half of it. Only onwards: on a branch written again
+// what the commits it dropped had at a path that may be read may now be only in a file left out, so
+// another archive is made, of the new history alone.
 import { createHash, randomBytes } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { readdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -24,11 +26,13 @@ export type StartGit = (args: readonly string[]) => ChildProcess;
 export type Denied = (path: string) => boolean;
 
 /** Bump it when what an archive holds changes: the ones made before are made again. */
-export const ARCHIVE_VERSION = 2;
+export const ARCHIVE_VERSION = 3;
 /** Past this many packs it is made again rather than added to. */
 export const PACKS_MAX = 50;
 export const ARCHIVE_TIP = "refs/inkledger/tip";
 const REPLACE = "refs/replace/";
+/** The file that says up to which commit the contents may come from: written before any of them is, so an update cut off is known too. */
+const REACH = "inkledger-reach";
 
 /** What stands for a content that can't be read: by chance, one for each, so that two are still told apart. The refs remember which is whose. */
 const placeholder = (): string => `[ikl-excluded:${randomBytes(6).toString("hex")}]\n`;
@@ -199,6 +203,14 @@ export async function refsOf(archive: string): Promise<{ tip: string; excluded: 
   return tip === null ? null : { tip, excluded };
 }
 
+/** The commit all that is in the archive comes from, whatever its refs say: null when that isn't known. */
+export const reachOf = async (archive: string): Promise<string | null> => /^[0-9a-f]{40,64}$/.exec(await readFile(join(archive, REACH), "utf8").catch(() => ""))?.[0] ?? null;
+async function writeReach(archive: string, tip: string): Promise<void> {
+  const file = join(archive, REACH);
+  await writeFile(`${file}.new`, tip);
+  await rename(`${file}.new`, file);
+}
+
 /** Every content the archive holds, reachable or not. */
 async function held(read: StartGit): Promise<Set<string>> {
   const blobs = new Set<string>();
@@ -229,18 +241,19 @@ async function writeGraph(read: StartGit, split: boolean): Promise<void> {
 
 export type ArchiveGit = { full: StartGit; read: StartGit };
 
-/** A new archive in `archive` (not there yet) of everything up to `tip`, a commit's own hash: a branch may move meanwhile. `also`: earlier commits still read, that a branch written again may have left behind. */
-export async function buildArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied, also: readonly string[] = []): Promise<{ kept: number; excluded: number }> {
+/** A new archive in `archive` (not there yet) of everything up to `tip`, a commit's own hash: a branch may move meanwhile. */
+export async function buildArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied): Promise<{ kept: number; excluded: number }> {
   const init = git.full(["init", "--bare", "--quiet", "--ref-format=files", `--object-format=${tip.length === 64 ? "sha256" : "sha1"}`, "--template=", "--", archive]);
   out(init).resume();
   await ended(init, "making the archive");
   await writeFile(join(archive, "HEAD"), `ref: ${ARCHIVE_TIP}\n`);
+  await writeReach(archive, tip);
   const config = await readFile(join(archive, "config"), "utf8");
   // As many characters of a hash everywhere: git's own count depends on how many objects there are.
   await writeFile(join(archive, "config"), `${config.trimEnd()}\n[core]\n\tabbrev = 12\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`);
-  const contents = await contentsOf(git.full, [tip, ...also], denied);
+  const contents = await contentsOf(git.full, [tip], denied);
   const kept = [...contents].flatMap(([h, may]) => (may ? [h] : []));
-  await pack(git.full, archive, [tip, ...also], kept);
+  await pack(git.full, archive, [tip], kept);
   const excluded = await writePlaceholders(git.read, [...contents].flatMap(([h, may]) => (may ? [] : [h])));
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, false);
@@ -248,14 +261,21 @@ export async function buildArchive(git: ArchiveGit, archive: string, tip: string
   return { kept: kept.length, excluded: excluded.size };
 }
 
-/** An archive brought to `tip`, with the rules it was made with. A content left out until now that came to a path that may be read is there from now on. */
+/** An archive brought to `tip`, with the rules it was made with; it fails, nothing touched, unless all it has comes from `tip`'s own history (it doesn't on a branch written again). A content left out until now that came to a path that may be read is there from now on. */
 export async function updateArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied): Promise<{ kept: number; excluded: number }> {
   const before = await refsOf(archive);
-  if (!before) throw new ArchiveFailure("not an archive");
+  const reach = await reachOf(archive);
+  if (!before || reach === null) throw new ArchiveFailure("not an archive");
+  if (reach !== tip) {
+    const within = git.full(["merge-base", "--is-ancestor", reach, tip]);
+    out(within).resume();
+    await ended(within, "its branch was written again");
+  }
   if (before.tip === tip) return { kept: 0, excluded: before.excluded.size };
   const range = [tip, `^${before.tip}`];
   const contents = await contentsOf(git.full, range, denied);
   const had = await held(git.read);
+  await writeReach(archive, tip);
   const kept = [...contents].flatMap(([h, may]) => (may && !had.has(h) ? [h] : []));
   const excluded = new Map(before.excluded);
   for (const h of kept) excluded.delete(h);
