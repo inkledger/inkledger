@@ -41,14 +41,6 @@ const source = (o: Record<string, unknown> = {}) => ({
 });
 const scope = (projectKey: string, dataSourceIds?: number[]) =>
   owner.c.ai.scopes.upsert({ trackerType: "jira", trackerBase: "https://jira.example.it", projectKey, denyGlobs: [], addendum: "", linkedProjects: [], ...(dataSourceIds ? { dataSourceIds } : {}) });
-const run = async (scopeId: number, payMode: string, key: string) =>
-  (
-    await q<{ id: number }>(
-      "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, trigger, pay_mode, status, playbook_version, scope_id, created_at) VALUES ('jira', 'https://jira.example.it', ?, ?, 'SHOP', 'manual', ?, 'queued', 1, ?, 1) RETURNING id",
-      key, key, payMode, scopeId,
-    )
-  )[0].id;
-const statusOf = async (id: number) => (await q<{ status: string; error_code: string | null }>("SELECT status, error_code FROM ai_analyses WHERE id = ?", id))[0];
 const created = async (o: Record<string, unknown> = {}) => {
   const r = await owner.c.ai.dataSources.create({ ...source(o), password: PASSWORD });
   if (!r.ok) throw new Error(r.problem);
@@ -111,37 +103,6 @@ describe("a data source", () => {
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.dataSourceIds).toEqual([id]);
     await owner.c.ai.dataSources.delete({ id });
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.dataSourceIds).toEqual([]);
-  });
-
-  it("a change in what it reads sends it back to be tried and stops the server runs reading it (a desktop's untouched); a rename or a new cap stops nothing; removed: dataGone", async () => {
-    const id = await created({ name: "Runs" });
-    const s = await scope("RUNS", [id]);
-    await q("UPDATE ai_data_sources SET status = 'ok', check_report = '{\"findings\":[],\"serverVersion\":\"17.1\"}', checked_at = 1 WHERE id = ?", id);
-    const org = await run(s.id, "org", "RUNS-1");
-    const local = await run(s.id, "localClaude", "RUNS-2");
-    const renamed = await owner.c.ai.dataSources.update({ id, ...source({ name: "Runs 2", rowCap: 50, statementTimeoutMs: 1_000 }), password: null });
-    expect(renamed).toEqual({ ok: true, id, stoppedRuns: 0 });
-    expect((await owner.c.ai.dataSources.list()).find((d) => d.id === id)).toMatchObject({ name: "Runs 2", rowCap: 50, status: "ok", serverVersion: "17.1" });
-    expect(await statusOf(org)).toEqual({ status: "queued", error_code: null });
-    const reread = await owner.c.ai.dataSources.update({ id, ...source({ name: "Runs 2", rowsEnabled: true }), password: null });
-    expect(reread).toEqual({ ok: true, id, stoppedRuns: 1 });
-    expect(await statusOf(org)).toEqual({ status: "cancelled", error_code: "dataChanged" });
-    expect(await statusOf(local)).toEqual({ status: "queued", error_code: null });
-    expect((await owner.c.ai.dataSources.list()).find((d) => d.id === id)).toMatchObject({ status: "new", findings: [], serverVersion: null, checkedAt: null });
-    // A new password alone also means trying again; the old one is gone.
-    await q("UPDATE ai_data_sources SET status = 'ok' WHERE id = ?", id);
-    const again = await run(s.id, "personal", "RUNS-3");
-    expect(await owner.c.ai.dataSources.update({ id, ...source({ name: "Runs 2", rowsEnabled: true }), password: "new-secret" })).toEqual({ ok: true, id, stoppedRuns: 1 });
-    expect(await statusOf(again)).toEqual({ status: "cancelled", error_code: "dataChanged" });
-    const { openPassword, dataById } = await import("./store");
-    const row = await dataById(id);
-    expect(row && openPassword(row)).toBe("new-secret");
-    expect(await auditText()).not.toContain("new-secret");
-    const last = await run(s.id, "org", "RUNS-4");
-    expect(await owner.c.ai.dataSources.delete({ id })).toEqual({ deleted: true, stoppedRuns: 1 });
-    expect(await statusOf(last)).toEqual({ status: "cancelled", error_code: "dataGone" });
-    await expect(owner.c.ai.dataSources.delete({ id })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(owner.c.ai.dataSources.update({ id, ...source(), password: null })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
 
   it("Test says why it could not check the role, as a code: the host refused now, nothing listening, a password no key opens", async () => {

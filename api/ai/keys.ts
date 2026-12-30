@@ -3,13 +3,11 @@
 // (scopes ai:user:<id> and ai:org:<id>, api/queries/sealedValues.ts); only their last four
 // characters are ever shown or audited. A key is tested with the Models API before it is kept.
 import { z } from "zod";
-import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
-import { ACTIVE_STATUSES } from "@contracts/aiPlanning";
+import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import type { AiOrgKeyView } from "@contracts/ai";
-import { aiAnalyses, aiOrgKeyUsers, aiOrgKeys, aiUsageDaily, aiUserSettings, users } from "@db/schema";
+import { aiOrgKeyUsers, aiOrgKeys, aiUsageDaily, aiUserSettings, users } from "@db/schema";
 import { getDb } from "../queries/connection";
 import { openFor, sealFor } from "../lib/crypto";
-import { finish } from "./planning/store";
 import { monthOf } from "./usage";
 
 export const personalScope = (userId: number) => `ai:user:${userId}`;
@@ -130,20 +128,9 @@ export async function createOrgKey(input: { name: string; key: string; monthlyUn
   });
 }
 
-/** The key replaced (rotated): runs under way on the old one stop, they would fail on it. */
-export async function rotateOrgKey(id: number, key: string, now = new Date()): Promise<number> {
+/** The key replaced (rotated). */
+export async function rotateOrgKey(id: number, key: string, now = new Date()): Promise<void> {
   await getDb().update(aiOrgKeys).set({ sealedKey: sealFor(key, orgScope(id)), keyLast4: last4(key), keyVerifiedAt: now, updatedAt: now }).where(eq(aiOrgKeys.id, id));
-  return stopRunsOf(id, "keyChanged");
-}
-
-/** The runs waiting or under way on a key, stopped (it changed, went off or away). */
-export async function stopRunsOf(keyId: number, code: string): Promise<number> {
-  const active = await getDb()
-    .select()
-    .from(aiAnalyses)
-    .where(and(eq(aiAnalyses.orgKeyId, keyId), inArray(aiAnalyses.status, [...ACTIVE_STATUSES])));
-  for (const run of active) await finish(run, "cancelled", code);
-  return active.length;
 }
 
 /** Who a key pays for, set whole: people moved here from another key, the ones left out unassigned. */

@@ -1,10 +1,10 @@
-// Issue planning (docs/work/ai-layer.md §6–§8), shared by the server and the page: the plan a
-// model writes for an issue, a run's life, and what the issue section reads. Plain types only
-// (no zod on the client); the server's schema is api/ai/planning/schema.ts.
+// The analyses of issues made before 0.3.7, shared by the server and the page: the stored plan and
+// what the issue section reads; and the repository and project types of Settings › AI. Plain types
+// only (no zod on the client); the server's schema is api/ai/planning/schema.ts.
 import type { RepoCopy } from "./code";
-import type { AiRefusal, PayMode } from "./ai";
+import type { PayMode } from "./ai";
 
-/** What starts a run: the issue assigned to someone with automatic planning, a click, the issue's chat (batch 9). */
+/** What started a run: the issue's assignment, a click, the issue's chat. */
 export const PLANNING_TRIGGERS = ["assigned", "manual", "chat"] as const;
 export type PlanningTriggerKind = (typeof PLANNING_TRIGGERS)[number];
 
@@ -54,7 +54,7 @@ export type PlanningError = (typeof PLANNING_ERRORS)[number];
 export type FeasibilityVerdict = "feasible" | "risky" | "blocked";
 export type Likelihood = "low" | "medium" | "high";
 
-/** The plan a model writes (playbook api/ai/playbooks/issue-planning). */
+/** The plan a model wrote. */
 export type PlanningResult = {
   summary: string;
   feasibility: { verdict: FeasibilityVerdict; why: string };
@@ -67,15 +67,12 @@ export type PlanningResult = {
   confidence: Likelihood;
 };
 
-/** A run as the issue section and the Runs list show it (never the key that paid). */
-export type AiRunView = {
+/** A finished analysis (never the key that paid). */
+export type AiAnalysisView = {
   id: number;
   issueKey: string;
-  issueTitle: string;
-  status: AnalysisStatus;
   trigger: PlanningTriggerKind;
   payMode: PayMode;
-  provider: string | null;
   model: string | null;
   playbookVersion: number;
   version: number;
@@ -83,28 +80,7 @@ export type AiRunView = {
   requestedBy: string | null;
   /** A chat turn: who asked in the chat (the requester is the code host, whose settings it ran with); null otherwise or once gone */
   askedBy: string | null;
-  errorCode: string | null;
-  attempts: number;
-  createdAt: number;
-  startedAt: number | null;
   finishedAt: number | null;
-  /** How far a running run has got, while it runs (kept in the server's memory, never stored); null otherwise or before its first step */
-  progress: AiRunProgress | null;
-};
-
-/** What a run under way did last: a file it read, one a search found, one it listed (never a refused call). */
-export const PROGRESS_VIAS = ["read", "hit", "listed"] as const;
-export type ProgressVia = (typeof PROGRESS_VIAS)[number];
-
-/**
- * A run under way, as its viewers see it move: the runner fetching the code, or the agent at work
- * (steps: its turns on the runner, its tool calls on a desktop), with the last file it touched when
- * known (a desktop says it), relative to its folder. `at`: when the server heard it.
- */
-export type AiRunProgress = { phase: "fetch" | "agent"; steps: number; last: { via: ProgressVia; path: string } | null; at: number };
-
-/** A done run with its plan. */
-export type AiAnalysisView = AiRunView & {
   result: PlanningResult;
   /** When it was published on the tracker, and by whom (null once their account is gone) */
   publishedAt: number | null;
@@ -113,22 +89,12 @@ export type AiAnalysisView = AiRunView & {
 
 /** aiPlanning.get: everything the issue section needs. */
 export type AiPlanningState = {
-  /** The caller may use issue planning (permission and policy). */
-  allowed: boolean;
-  /** How a run asked now would be paid, or why it can't run. */
-  can: { payMode: PayMode } | { refusal: AiRefusal };
-  /** A scope is set for the issue's project. */
-  scoped: boolean;
   /** The newest done analysis. */
   current: AiAnalysisView | null;
-  /** The run under way (queued or running). */
-  active: AiRunView | null;
-  /** The newest run that ended without a plan after the current one (failed or cancelled). */
-  lastProblem: AiRunView | null;
+  /** The earlier ones, newest first. */
+  earlier: AiAnalysisView[];
   /** The issue changed on its tracker since the current analysis read it. */
   changedSince: boolean;
-  /** Earlier done versions, newest first. */
-  history: { id: number; version: number; finishedAt: number | null }[];
 };
 
 /** A project scope as Settings › AI lists and edits it. */

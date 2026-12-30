@@ -100,10 +100,6 @@
     "type": "mutation"
   },
   {
-    "path": "ai.me.reportDesktop",
-    "type": "mutation"
-  },
-  {
     "path": "ai.me.setKey",
     "type": "mutation"
   },
@@ -228,48 +224,12 @@
     "type": "query"
   },
   {
-    "path": "aiPlanning.analyse",
-    "type": "mutation"
-  },
-  {
-    "path": "aiPlanning.cancel",
-    "type": "mutation"
-  },
-  {
-    "path": "aiPlanning.claim",
-    "type": "mutation"
-  },
-  {
-    "path": "aiPlanning.comment",
-    "type": "query"
-  },
-  {
-    "path": "aiPlanning.complete",
-    "type": "mutation"
-  },
-  {
     "path": "aiPlanning.get",
     "type": "query"
   },
   {
-    "path": "aiPlanning.publish",
-    "type": "mutation"
-  },
-  {
-    "path": "aiPlanning.renew",
-    "type": "mutation"
-  },
-  {
-    "path": "aiPlanning.retry",
-    "type": "mutation"
-  },
-  {
     "path": "aiPlanning.runs",
     "type": "query"
-  },
-  {
-    "path": "aiPlanning.stop",
-    "type": "mutation"
   },
   {
     "path": "alerts.setWebhook",

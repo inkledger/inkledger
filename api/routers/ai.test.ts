@@ -128,13 +128,11 @@ describe("ai.admin", () => {
 });
 
 describe("ai.me", () => {
-  it("the caller's own settings and policy; the desktop's report; without useAi refused", async () => {
+  it("the caller's own settings and policy; without useAi refused", async () => {
     const owner = await account({ role: "admin" });
     expect(await owner.c.ai.me.get()).toMatchObject({ autoPlanOptOut: false, localSeenAt: null, localVersion: null, policySource: "owner" });
     await owner.c.ai.me.setPrefs({ autoPlanOptOut: true });
-    const seen = await owner.c.ai.me.reportDesktop({ version: "2.1.3 (Claude Code)" });
-    expect(await owner.c.ai.me.get()).toMatchObject({ autoPlanOptOut: true, localSeenAt: seen.localSeenAt, localVersion: "2.1.3 (Claude Code)" });
-    await expect(owner.c.ai.me.reportDesktop({ version: "x; rm -rf /" })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(await owner.c.ai.me.get()).toMatchObject({ autoPlanOptOut: true });
     const plain = await account();
     await expect(plain.c.ai.me.get()).rejects.toMatchObject({ code: "FORBIDDEN" });
     expect((await plain.c.ai.status()).features.deskChat).toEqual({ refusal: "forbidden" });

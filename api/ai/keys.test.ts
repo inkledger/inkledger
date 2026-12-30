@@ -167,28 +167,6 @@ describe("the organisation's keys", () => {
     expect(await orgKeyFor(ann.id)).toEqual({ id: second.id, key: ORG2 });
   });
 
-  it("replaced, turned off or removed: the runs waiting or under way on it stop", async () => {
-    vi.stubGlobal("fetch", sim.fetch);
-    const [mobile, web] = await owner.c.ai.orgKeys.list();
-    const run = async (keyId: number, key: string) =>
-      (await q<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, requested_by, trigger, pay_mode, status, playbook_version, org_key_id, created_at) VALUES ('jira', 'https://jira.example', ?, ?, 'APP', ?, 'manual', 'org', 'queued', 1, ?, 1) RETURNING id", `${key}-id`, key, owner.id, keyId))[0].id;
-    const status = async (id: number) => (await q<{ status: string; error_code: string | null }>("SELECT status, error_code FROM ai_analyses WHERE id = ?", id))[0];
-    const a = await run(mobile.id, "APP-1");
-    expect(await owner.c.ai.orgKeys.rotate({ id: mobile.id, key: "sk-ant-api03-wrong-key-000000000000nope" })).toEqual({ ok: false, kind: "auth" });
-    expect((await status(a)).status).toBe("queued");
-    expect(await owner.c.ai.orgKeys.rotate({ id: mobile.id, key: ORG2 })).toEqual({ ok: true, stoppedRuns: 1 });
-    expect(await status(a)).toMatchObject({ status: "cancelled" });
-    expect((await owner.c.ai.orgKeys.list())[0].last4).toBe("org2");
-    const b = await run(web.id, "APP-2");
-    expect(await owner.c.ai.orgKeys.update({ id: web.id, name: "Team Web", monthlyUnitCap: null, disabled: true })).toEqual({ stoppedRuns: 1 });
-    expect((await status(b)).status).toBe("cancelled");
-    const c = await run(mobile.id, "APP-3");
-    await owner.c.ai.orgKeys.delete({ id: mobile.id });
-    expect((await status(c)).status).toBe("cancelled");
-    expect((await q("SELECT org_key_id FROM ai_analyses WHERE id = ?", c))[0]).toEqual({ org_key_id: null });
-    await expect(owner.c.ai.orgKeys.test({ id: mobile.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
-    expect(await auditText()).not.toContain(ORG2);
-  });
 });
 
 describe("the organisation's caps", () => {

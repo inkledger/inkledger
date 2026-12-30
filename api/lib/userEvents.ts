@@ -14,8 +14,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { UserEvent } from "@contracts/liveEvents";
-import { ANALYSIS_STATUSES } from "@contracts/aiPlanning";
-import { PAY_MODES } from "@contracts/ai";
 import { listen, notify, NOTIFY_MAX_BYTES, onReconnect } from "./pgListen";
 
 export type { UserEvent };
@@ -93,7 +91,6 @@ export const userEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("notes"), id: z.string(), change: z.enum(NOTE_CHANGES) }),
   z.object({ type: z.literal("decisions"), id: z.string(), revision: z.number(), state: z.string(), fields: z.array(z.string()).optional() }),
   z.object({ type: z.literal("chat"), threadId: z.number(), change: z.enum(CHAT_CHANGES), by: z.number(), messageId: z.number().optional() }),
-  z.object({ type: z.literal("analysis"), id: z.number(), issueKey: z.string(), status: z.enum(ANALYSIS_STATUSES), payMode: z.enum(PAY_MODES) }),
 ]) satisfies z.ZodType<UserEvent>;
 
 const wireSchema = z.union([

@@ -1,3 +1,4 @@
+import { useAuth } from "@/hooks/useAuth";
 import { trpc } from "@/lib/trpc";
 import { Tabs, TabPanel } from "@/components/ui/tabs";
 import { deviceSetting } from "@/lib/storage";
@@ -18,7 +19,6 @@ import { IssueWorkSection } from "@/components/issue/IssueWorkSection";
 import { IssueQuestionnaireSection } from "@/components/questionnaire/IssueQuestionnaireSection";
 import { IssueAgentTimeSection } from "@/components/issue/IssueAgentTimeSection";
 import { lazyPart } from "@/components/app/lazyPart";
-import { useAiAllowed } from "@/hooks/useAi";
 import type { Issue, IssueData } from "@/components/issue/useIssueData";
 import { t } from "@/i18n";
 
@@ -90,13 +90,14 @@ export function IssueTextSections({
 const AiPlanningSection = lazyPart(() => import("@/components/issue/AiPlanningSection").then(m => m.default));
 
 /**
- * Draws nothing (no title, no room kept) unless the account may plan issues and the issue has a
- * scope, an analysis or a run: asked only then, so a page without AI is the page it always was.
+ * Draws nothing (no title, no room kept) unless the account may use AI and the issue has an
+ * analysis: a page without one is the page it always was.
  */
 function AiPlanning({ issueKey, connectionId, lazy }: { issueKey: string; connectionId: number; lazy: boolean }) {
-  const allowed = useAiAllowed("planning");
+  // The permission alone: an old analysis stays readable with AI off and whatever the policy says.
+  const allowed = useAuth().user?.permissions.includes("useAi") ?? false;
   const state = trpc.aiPlanning.get.useQuery({ issueKey, connectionId }, { enabled: allowed, retry: false }).data;
-  if (!allowed || !state?.allowed || !(state.scoped || state.current || state.active)) return null;
+  if (!allowed || !state?.current) return null;
   return (
     <LazySection lazy={lazy}>
       <AiPlanningSection issueKey={issueKey} connectionId={connectionId} />

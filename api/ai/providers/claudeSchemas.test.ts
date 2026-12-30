@@ -8,7 +8,6 @@ import { schemaProblem, startClaudeSim, type ClaudeSim } from "../../testing/cla
 import { env } from "../../lib/env";
 import { modelMarkdown } from "../../routers/notes";
 import { aiOutput, requestOutput } from "../../workspace/plannerService";
-import { planningResultSchema } from "../planning/schema";
 import { claudeProviderFor } from "./claude";
 
 const KEY = "sk-ant-api03-schema-test-0000000000abcd";
@@ -25,24 +24,11 @@ afterAll(async () => {
   await sim.close();
 });
 
-const planning = {
-  summary: "Add an export button.",
-  feasibility: { verdict: "feasible", why: "The list already has the data." },
-  limits: [],
-  regressions: [{ area: "Lists", risk: "A slower first paint", likelihood: "low", mitigation: "Load it lazily" }],
-  steps: [{ title: "Add the button", files: ["src/List.tsx"] }],
-  testsToAdd: ["The export holds every row"],
-  openQuestions: [],
-  filesRead: ["src/List.tsx"],
-  confidence: "medium",
-};
-
 const cases: [string, z.ZodType<unknown>, unknown][] = [
   ["note tidy, report, timeline", modelMarkdown, { markdown: "## Standup\n\nImport done" }],
   ["idea suggestions", ideaSuggestionSchema, { title: "Export", acceptance: ["CSV"], estimateMinutes: 60 }],
   ["layout planner: candidates", aiOutput, { candidateIds: ["candidate-1"] }],
   ["layout planner: a request", requestOutput, { status: "clarify", question: "Which panel?" }],
-  ["issue planning", planningResultSchema, planning],
 ];
 
 describe("the simulator refuses what structured outputs refuse", () => {

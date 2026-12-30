@@ -228,21 +228,11 @@ describe("one deploy key for several repositories", () => {
 });
 
 describe("a server that knows only deploy keys, on a repository reached over HTTPS", () => {
-  it("finds no key and no host key: a planning run stops before anything is asked or sent", async () => {
+  it("finds no key and no host key: nothing is asked of the host nor sent", async () => {
     const id = await create();
     const lookedAt = await row(id);
-    // What 0.3.6 looks at, in this order (runOnRunner, ai.repos.test): either is enough to stop it.
+    // What 0.3.6 looks at before a run (and in ai.repos.test): either is enough to stop it.
     expect([lookedAt.hostKey, lookedAt.sealedPrivateKey, await store.repoPrivateKey(id)]).toEqual([null, "", null]);
-    const scope = await admin.c.ai.scopes.upsert({ trackerType: "jira", trackerBase: "https://jira.example.com", projectKey: "SHOP", denyGlobs: [], addendum: "", linkedProjects: [], repositoryIds: [id] });
-    const [{ id: analysis }] = await q<{ id: number }>("INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, trigger, pay_mode, status, playbook_version, scope_id, created_at) VALUES ('jira', 'https://jira.example.com', '1', 'SHOP-1', 'SHOP', 'manual', 'org', 'running', 1, ?, 1) RETURNING id", scope.id);
-    const { aiAnalyses, aiProjectScopes, users } = await import("@db/schema");
-    const { eq } = await import("drizzle-orm");
-    const db = (await import("../../queries/connection")).getDb();
-    const [[r], [s], [u]] = await Promise.all([db.select().from(aiAnalyses).where(eq(aiAnalyses.id, analysis)), db.select().from(aiProjectScopes).where(eq(aiProjectScopes.id, scope.id)), db.select().from(users).where(eq(users.id, admin.id))]);
-    const { runOnRunner } = await import("../../ai/planning/serverRun");
-    await runOnRunner({ run: r, user: u, scope: s, now: () => 5 } as unknown as Parameters<typeof runOnRunner>[0]);
-    expect((await q<{ error_code: string }>("SELECT error_code FROM ai_analyses WHERE id = ?", analysis))[0].error_code).toBe("repoNotReady");
-    expect(run).not.toHaveBeenCalled();
     // Nor does this one ask such a host for SSH keys.
     await expect(admin.c.ai.repos.hostKeys({ id })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     expect(scanned).toBe(0);

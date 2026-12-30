@@ -9,7 +9,7 @@ import { useAiEnabled, useAiStatus } from "@/hooks/useAi";
 import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
 import { SettingsGroup, SettingsRow } from "@/components/settings/SettingsGroup";
-import { PlanningRuns, PlanningScopes } from "@/components/settings/sections/AiPlanning";
+import { PlanningScopes } from "@/components/settings/sections/AiPlanning";
 import { PlanningDatabases } from "@/components/settings/sections/AiData";
 import { Budgets, ClaudeForm, MyUsage, OrgKeys, PersonalKey } from "@/components/settings/sections/AiKeys";
 import { roleLabel } from "@/components/settings/roleLabel";
@@ -96,7 +96,6 @@ export default function AiSection() {
       {permissions.includes("manageUsers") && <Policies />}
       {server && <PlanningScopes />}
       {server && <PlanningDatabases />}
-      {server && <PlanningRuns />}
     </>
   );
 }

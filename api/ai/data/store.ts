@@ -1,14 +1,12 @@
 // Data sources issue planning reads (docs/work/ai-layer.md §4, batch 7): their address, role and
 // lists, the role's password sealed (scope ai:db:<id>; the CA certificate is public, kept as it
 // is), what the last role check found, the scopes that read them, and what stops when one changes or goes.
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { ACTIVE_STATUSES } from "@contracts/aiPlanning";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import { DATA_ERRORS, DATA_FINDINGS, type AiDataError, type AiDataFinding, type AiDataSourceView, type AiDataStatus, type AiSslMode } from "@contracts/aiData";
-import { aiAnalyses, aiDataSources, aiScopeDataSources, type AiDataSource } from "@db/schema";
+import { aiDataSources, aiScopeDataSources, type AiDataSource } from "@db/schema";
 import { getDb } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
 import { parseStringList } from "../../lib/json";
-import { finish, SERVER_PAY_MODES } from "../planning/store";
 import type { ShownLists } from "./roleCheck";
 
 export const dataScope = (id: number) => `ai:db:${id}`;
@@ -199,19 +197,6 @@ export async function noteDataTest(
     .where(eq(aiDataSources.id, id))
     .returning();
   return row;
-}
-
-/** The server-run analyses under way on scopes that read this source, stopped with `code`. */
-export async function stopRunsReadingData(sourceId: number, code: "dataGone" | "dataChanged"): Promise<number> {
-  const scopes = (await getDb().select({ id: aiScopeDataSources.scopeId }).from(aiScopeDataSources).where(eq(aiScopeDataSources.dataSourceId, sourceId))).map((s) => s.id);
-  if (!scopes.length) return 0;
-  const active = await getDb()
-    .select()
-    .from(aiAnalyses)
-    .where(and(inArray(aiAnalyses.scopeId, scopes), inArray(aiAnalyses.status, [...ACTIVE_STATUSES]), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
-  let stopped = 0;
-  for (const run of active) if (await finish(run, "cancelled", code)) stopped++;
-  return stopped;
 }
 
 /** A scope's sources, set whole (only ones that exist). */

@@ -50,7 +50,6 @@ import { revokeAgentKeysOf } from "../agent/keys";
 import { assertFreeUsername, renameInput, renameValues, renameWrite } from "./auth";
 import { assertMayGiveCode } from "./giveCode";
 import { ssoEnforced } from "../sso/store";
-import { stopRunning } from "../ai/planning/inflight";
 
 const manage = permProcedure("manageUsers");
 
@@ -450,8 +449,6 @@ export const usersRouter = createRouter({
       }).catch((e: unknown) => {
         throw e instanceof OwnerLockError ? ownerLockRefusal(e) : e;
       });
-      // Committed: the cancelled runs stop where they run (here, or on the worker) and spend no more.
-      stopRunning(erased.stoppedRuns);
       ctx.audit.set({
         target: { type: "user", id: input.id, ownerUserId: input.id },
         after: { erased: erasedLabel(input.id), rows: erased.rows, connections: erased.connections, auditPseudonymised: erased.auditPseudonymised },

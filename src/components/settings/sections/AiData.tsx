@@ -51,7 +51,7 @@ export function PlanningDatabases() {
   const utils = trpc.useUtils();
   const [dialog, setDialog] = useState<DataDialog | null>(null);
   const [removing, setRemoving] = useState<AiDataSourceView | null>(null);
-  const changed = () => void Promise.all([utils.ai.dataSources.list.invalidate(), utils.ai.scopes.list.invalidate(), utils.aiPlanning.runs.invalidate()]);
+  const changed = () => void Promise.all([utils.ai.dataSources.list.invalidate(), utils.ai.scopes.list.invalidate()]);
   const test = trpc.ai.dataSources.test.useMutation({
     onSuccess: (r, input) => {
       changed();
@@ -63,8 +63,8 @@ export function PlanningDatabases() {
     onError: e => toastError(e),
   });
   const remove = trpc.ai.dataSources.delete.useMutation({
-    onSuccess: r => {
-      toast.success(r.stoppedRuns ? t("settings.ai.data.removedStopped", { count: r.stoppedRuns }) : t("settings.ai.data.removed"));
+    onSuccess: () => {
+      toast.success(t("settings.ai.data.removed"));
       changed();
     },
     onError: e => toastError(e),

@@ -143,11 +143,6 @@ const CASES: Record<string, { input: (t: { member: number }) => unknown; action?
   // Issue planning: the tracker's origin, counts and flags only; never the house rules' words
   "ai.scopes.upsert": { input: () => ({ trackerType: "jira", trackerBase: "https://jira.example/SECRET-path", projectKey: "APP", denyGlobs: ["secrets/**"], addendum: "SECRET house rules", linkedProjects: ["API"] }) },
   "ai.scopes.delete": { input: () => ({ id: 999_999 }) },
-  "aiPlanning.analyse": { input: () => ({ issueKey: "APP-1" }) },
-  "aiPlanning.cancel": { input: () => ({ id: 999_999 }) },
-  "aiPlanning.stop": { input: () => ({ id: 999_999 }) },
-  "aiPlanning.retry": { input: () => ({ id: 999_999 }) },
-  "aiPlanning.publish": { input: () => ({ id: 999_999 }) },
 };
 
 let n = 0;

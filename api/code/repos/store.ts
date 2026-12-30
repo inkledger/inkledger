@@ -3,13 +3,12 @@
 // changes or goes. The only place that opens a deploy key (sealed, scope ai:repo:<id>), a token or a
 // password (sealed with the host, port and user they are for, scope ai:repo-secret:<id>). The host key is pinned and the repository fetched by the runner.
 import { randomBytes } from "node:crypto";
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { asc, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import { ACTIVE_STATUSES, type AiRepoStatus } from "@contracts/aiPlanning";
-import { aiAnalyses, aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, codeRepositoryAccess, type AiRepository } from "@db/schema";
+import type { AiRepoStatus } from "@contracts/aiPlanning";
+import { aiProjectScopes, aiRepositories, aiScopeRepositories, codeReads, codeRepositoryAccess, type AiRepository } from "@db/schema";
 import { getDb, type Tx } from "../../queries/connection";
 import { openFor, sealFor } from "../../lib/crypto";
-import { finish, SERVER_PAY_MODES } from "../../ai/planning/store";
 import { isCopyError, type AccessKind, type CopiesRunner, type RepositoryView, type RepoState } from "@contracts/code";
 import { accessByRepo, type RepoAccess } from "../access";
 import { DENY_DEFAULTS, ownDenyOf, rulesOf } from "../deny";
@@ -206,18 +205,6 @@ export async function repoPrivateKey(id: number): Promise<string | null> {
 /** The scopes that read this repository. */
 export async function scopesReading(repoId: number): Promise<number[]> {
   return (await getDb().select({ id: aiScopeRepositories.scopeId }).from(aiScopeRepositories).where(eq(aiScopeRepositories.repositoryId, repoId))).map((s) => s.id);
-}
-
-/** The server-run analyses under way on these scopes, stopped with `code`. */
-export async function stopRunsOn(scopes: readonly number[], code: "repoGone" | "repoChanged"): Promise<number> {
-  if (!scopes.length) return 0;
-  const active = await getDb()
-    .select()
-    .from(aiAnalyses)
-    .where(and(inArray(aiAnalyses.scopeId, [...scopes]), inArray(aiAnalyses.status, [...ACTIVE_STATUSES]), inArray(aiAnalyses.payMode, [...SERVER_PAY_MODES])));
-  let stopped = 0;
-  for (const run of active) if (await finish(run, "cancelled", code)) stopped++;
-  return stopped;
 }
 
 /** What an address leading to another project takes with it: who read the one before, the projects it was linked to, and the day's readings. What is left out stays: it never opens anything. */

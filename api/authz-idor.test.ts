@@ -155,8 +155,6 @@ const SKIPS: Record<string, string> = {
   "ai.orgKeys.assign id": "organisation keys are the server's, manageServer (the permission tests below)",
   "ai.orgKeys.assign userIds": "who an organisation key pays for: the server's people, manageServer (api/ai/keys.test.ts)",
   "ai.orgKeys.test": "organisation keys are the server's, manageServer (the permission tests below)",
-  "aiPlanning.retry": "any run, asked again for its requester: the server's Runs list, manageServer (the permission tests below; api/ai/planning/planning.test.ts)",
-  "aiPlanning.stop": "any run, stopped by an administrator from the server's Runs list, manageServer (the permission tests below)",
   "users.setAccess": "accounts, manageUsers (the permission tests below)",
   "users.rename": "accounts, manageUsers (the permission tests below)",
   "users.resetPassword": "accounts, manageUsers (the permission tests below)",
@@ -560,10 +558,6 @@ const CASES: Case[] = [
     { proc, fields: ["issueKey"], call: (c, a) => call(c, { issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
   ]),
 
-  // Issue planning: asking runs a model paid by the caller's own policy (the owner's call: api/ai/planning/planning.test.ts)
-  { proc: "aiPlanning.analyse", fields: ["connectionId", "issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key, connectionId: a.conn }), noOwner: "a run paid by the caller's policy (api/ai/planning/planning.test.ts)" },
-  { proc: "aiPlanning.analyse", fields: ["issueKey"], call: (c, a) => c.aiPlanning.analyse({ issueKey: a.key }), expect: "noLeak", name: "key alone", noOwner: "same as by connection" },
-  { proc: "aiPlanning.cancel", fields: ["id"], call: (c, a) => c.aiPlanning.cancel({ id: a.analysisRun }) },
   // Issue work: a plan is changed by its author only, and seen by teammates holding the issue (Bob is neither)
   { proc: "questionnaires.replace", fields: ["id"], call: (c, a) => c.questionnaires.replace({ id: a.questionnaire, file: FORM }) },
   { proc: "questionnaires.remove", fields: ["id"], call: (c, a) => c.questionnaires.remove({ id: a.questionnaire }) },
@@ -581,17 +575,6 @@ const CASES: Case[] = [
     fields: ["planId"],
     call: (c, a, b) => c.work.saveResolution({ issueKey: b.key, connectionId: b.conn, planId: a.work, commits: [] }),
     noOwner: "a plan of the same issue the caller sees (api/work/rules.test.ts, api/work/router.test.ts)",
-  },
-  // Publishing: a done plan of an issue in the caller's own catalogue, written with their own connection (api/ai/planning/publish.test.ts)
-  { proc: "aiPlanning.comment", fields: ["id"], call: (c, a) => c.aiPlanning.comment({ id: a.analysisRun }), noOwner: "a done plan only; the owner's own in api/ai/planning/publish.test.ts" },
-  { proc: "aiPlanning.publish", fields: ["id"], call: (c, a) => c.aiPlanning.publish({ id: a.analysisRun }), noOwner: "a done plan written on the tracker; the owner's own in api/ai/planning/publish.test.ts" },
-  // A desktop's claim: only the requester's own running run, at its generation (api/ai/planning/local.test.ts)
-  { proc: "aiPlanning.renew", fields: ["runId"], call: (c, a) => c.aiPlanning.renew({ runId: a.analysisRun, generation: 0 }), noOwner: "holds only while the requester's desktop runs it: api/ai/planning/local.test.ts" },
-  {
-    proc: "aiPlanning.complete",
-    fields: ["runId"],
-    call: (c, a) => c.aiPlanning.complete({ runId: a.analysisRun, generation: 0, outcome: "failed", errorCode: "cliFailed", result: null, observed: [], skipped: [], repos: [], usage: null, cliVersion: null, finishedAt: 1 }),
-    noOwner: "holds only while the requester's desktop runs it: api/ai/planning/local.test.ts",
   },
   // Followed projects
   { proc: "follows.options", fields: ["connectionId"], call: (c, a) => c.follows.options({ connectionId: a.conn }) },
@@ -1149,7 +1132,6 @@ const PERMISSION_OF: Record<string, Permission> = {
   "ai.policies.delete": "manageUsers",
   "ai.me.get": "useAi",
   "ai.me.setPrefs": "useAi",
-  "ai.me.reportDesktop": "useAi",
   "ai.me.setKey": "useAi",
   "ai.me.removeKey": "useAi",
   "ai.scopes.list": "manageServer",
@@ -1157,16 +1139,7 @@ const PERMISSION_OF: Record<string, Permission> = {
   "ai.scopes.upsert": "manageServer",
   "ai.scopes.delete": "manageServer",
   "aiPlanning.get": "useAi",
-  "aiPlanning.analyse": "useAi",
-  "aiPlanning.cancel": "useAi",
-  "aiPlanning.comment": "useAi",
-  "aiPlanning.publish": "useAi",
-  "aiPlanning.stop": "manageServer",
-  "aiPlanning.claim": "useAi",
-  "aiPlanning.renew": "useAi",
-  "aiPlanning.complete": "useAi",
   "aiPlanning.runs": "manageServer",
-  "aiPlanning.retry": "manageServer",
   "info.addHosts": "manageServer",
   "info.setAccess": "manageServer",
   "egress.list": "manageServer",

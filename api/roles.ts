@@ -1,5 +1,5 @@
 // What runs beside the requests (docs/self-hosting.md "Behind nginx"): the sync, the mail check,
-// the agents' timers, issue planning, the purges, licence renewals, backups and drills. One
+// the agents' timers, the purges, licence renewals, backups and drills. One
 // process runs them: role "all" (alone, at once, as always) or "worker". A worker holds a lease
 // row while it runs them, so a second worker started during a deploy waits until the first gives
 // it up (its shutdown) or stops renewing it (a crash), and never runs them alongside. One lease
@@ -25,8 +25,7 @@ import { purgeIdeas } from "./routers/ideas";
 import { purgeWorkspace } from "./workspace/purge";
 import { startSyncScheduler } from "./syncScheduler";
 import { sweepAgentTimers } from "./agent/timers";
-import { startPlanningWorker, stopPlanningWorker } from "./ai/planning/worker";
-import { purgeAi } from "./ai/planning/store";
+import { closeAnalyses, purgeAi } from "./ai/planning/store";
 import { purgeCodeReads, startCodeSync } from "./code";
 import { startBackupScheduler } from "./backup";
 import { startDrillScheduler } from "./backupDrill";
@@ -60,9 +59,12 @@ export function startJobs(): Stop {
     sweeping.unref();
     stops.push(() => Promise.resolve(clearInterval(sweeping)));
   }
-  // Issue planning paid by this server (docs/work/ai-layer.md §7): runs whose claim ran out are taken back, then what waits runs.
-  void startPlanningWorker().catch((e: unknown) => console.warn(`[ai] planning worker not started: ${String(e)}`));
-  stops.push(() => stopPlanningWorker());
+  // Analyses left waiting from before 0.3.7: closed by whoever runs the jobs, never by a web or canary node.
+  const closing = closeAnalyses().then(
+    () => undefined,
+    (e: unknown) => console.warn(`[ai] waiting analyses not closed: ${String(e)}`),
+  );
+  stops.push(() => closing);
   // The copies of the repositories people's agents read (docs/work/reference-code.md), kept at their branch's last commit.
   stops.push(startCodeSync());
   if (env.isProduction) stops.push(startHousekeeping());

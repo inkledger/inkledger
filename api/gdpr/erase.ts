@@ -55,7 +55,7 @@ async function deleteRows(tx: Tx, table: PgTable, column: string, userId: number
 }
 
 /** What an erasure removed: rows per table, and how many audit rows it pseudonymised. */
-export type Erased = { rows: Record<string, number>; connections: number; auditPseudonymised: number; /** AI runs it cancelled: stopRunning(them) once committed */ stoppedRuns: number[] };
+export type Erased = { rows: Record<string, number>; connections: number; auditPseudonymised: number };
 
 /**
  * Everything of account `userId` deleted, inside `tx` (the caller holds the owners' lock and
@@ -66,11 +66,10 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   if (!user) throw new Error("gdpr: no such account");
   await tx.update(connections).set({ archivedAt: now }).where(and(eq(connections.userId, userId), isNull(connections.archivedAt)));
   // AI analyses are shared: the person's waiting and running ones stop (no one pays for them now); done ones stay, their requester set null.
-  const stopped = await tx
+  await tx
     .update(aiAnalyses)
     .set({ status: "cancelled", errorCode: "requesterGone", finishedAt: now, leaseUntil: null, nextAttemptAt: null })
-    .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])))
-    .returning({ id: aiAnalyses.id });
+    .where(and(eq(aiAnalyses.requestedBy, userId), inArray(aiAnalyses.status, ["queued", "running"])));
   // Issue work is shared: the person's plans and resolutions stay for their teammates, without their sessions (the author goes null with the account).
   await tx.update(issueWork).set({ sessionId: null, sessionTitle: null, project: null, sourceId: null }).where(eq(issueWork.authorId, userId));
   // Questions they asked or answered, on anyone's rows, stay with their words but without their id.
@@ -97,5 +96,5 @@ export async function eraseUser(tx: Tx, userId: number, now = new Date()): Promi
   const former = { handles: found.handles.filter((h) => !heldNow.has(h.toLowerCase())), names: found.names };
   const auditPseudonymised = await pseudonymiseAudit(tx, userId, { handles: [user.username ?? "", user.scimUserName ?? "", ...former.handles], names: [user.displayName, user.email, ...former.names] }, now.getTime());
   await tx.delete(users).where(eq(users.id, userId));
-  return { rows, connections: gone, auditPseudonymised, stoppedRuns: stopped.map((r) => r.id) };
+  return { rows, connections: gone, auditPseudonymised };
 }

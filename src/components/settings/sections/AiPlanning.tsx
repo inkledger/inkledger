@@ -1,21 +1,17 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import type { AiRepositoryView, AiRunView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
+import type { AiRepositoryView, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
 import { hostOf } from "@contracts/hostOf";
 import type { AiDataSourceView } from "@contracts/aiData";
 import { trpc } from "@/lib/trpc";
 import { errorText, toastError } from "@/lib/errorText";
 import { t } from "@/i18n";
-import { dayMonthTime } from "@/lib/dates";
 import { SettingsGroup } from "@/components/settings/SettingsGroup";
 import { FormError } from "@/components/auth/AuthShell";
-import { ActionRow } from "@/components/app/ActionRow";
-import { Chip } from "@/components/app/Chip";
 import { ListRow } from "@/components/app/ListRow";
-import { SegmentedControl } from "@/components/app/SegmentedControl";
 import { ErrorState } from "@/components/app/States";
 import { useDirtyClose } from "@/components/app/DirtyClose";
-import { problemKey, refusedLines, STATUS_TONE } from "@/components/issue/aiPlanningText";
+import { refusedLines } from "@/components/issue/aiPlanningText";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
@@ -60,7 +56,7 @@ export function PlanningScopes() {
   const utils = trpc.useUtils();
   const [editing, setEditing] = useState<{ scope: AiScopeView | null } | null>(null);
   const [removing, setRemoving] = useState<{ scope: AiScopeView; name: string } | null>(null);
-  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.ai.repos.list.invalidate(), utils.ai.dataSources.list.invalidate(), utils.aiPlanning.get.invalidate(), utils.aiPlanning.runs.invalidate()]);
+  const changed = () => void Promise.all([utils.ai.scopes.list.invalidate(), utils.ai.repos.list.invalidate(), utils.ai.dataSources.list.invalidate(), utils.aiPlanning.get.invalidate()]);
   const remove = trpc.ai.scopes.delete.useMutation({
     onSuccess: () => {
       toast.success(t("settings.ai.scopes.removed"));
@@ -378,110 +374,5 @@ function ScopeEditor({
         </DialogContent>
       </Dialog>
     </>
-  );
-}
-
-type RunFilter = "all" | "active" | "failed";
-
-/** The server's runs (manageServer): newest first, filtered, each with Stop or Try again; kept live by the "analysis" event. */
-export function PlanningRuns() {
-  const [filter, setFilter] = useState<RunFilter>("all");
-  const runs = trpc.aiPlanning.runs.useQuery({ filter });
-  const utils = trpc.useUtils();
-  const changed = () => void Promise.all([utils.aiPlanning.runs.invalidate(), utils.aiPlanning.get.invalidate()]);
-  // An administrator stops anyone's run here, with or without AI access of their own.
-  const cancel = trpc.aiPlanning.stop.useMutation({
-    onSuccess: () => {
-      toast.success(t("pages.aiPlanning.cancelled"));
-      changed();
-    },
-    onError: e => {
-      toastError(e);
-      changed();
-    },
-  });
-  const retry = trpc.aiPlanning.retry.useMutation({
-    onSuccess: () => {
-      toast.success(t("settings.ai.runs.retried"));
-      changed();
-    },
-    onError: e => toastError(e),
-  });
-  return (
-    <SettingsGroup
-      id="ai-runs"
-      title={t("settings.ai.runs.title")}
-      description={t("settings.ai.runs.text")}
-      keywords={t("settings.ai.runs.keywords")}
-      actions={
-        <SegmentedControl<RunFilter>
-          label={t("settings.ai.runs.filter")}
-          value={filter}
-          onChange={setFilter}
-          options={[
-            { value: "all", label: t("settings.ai.runs.all") },
-            { value: "active", label: t("settings.ai.runs.active") },
-            { value: "failed", label: t("settings.ai.runs.failed") },
-          ]}
-          className="flex-wrap"
-        />
-      }
-    >
-      {runs.error ? (
-        <ErrorState message={errorText(runs.error)} onRetry={() => void runs.refetch()} />
-      ) : !runs.data ? (
-        <Skeleton className="h-24" />
-      ) : runs.data.length === 0 ? (
-        <p className="text-body-sm text-muted-foreground">{t(`settings.ai.runs.none.${filter}`)}</p>
-      ) : (
-        <ul className="hairlines-y" aria-label={t("settings.ai.runs.title")}>
-          {runs.data.map(run => (
-            <li key={run.id} className="py-2">
-              <RunRow run={run} busy={cancel.isPending || retry.isPending} onCancel={() => cancel.mutate({ id: run.id })} onRetry={() => retry.mutate({ id: run.id })} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </SettingsGroup>
-  );
-}
-
-/** One run: its issue, who asked and how it is paid, when, why it ended without a plan; Stop while under way, Try again once over. */
-function RunRow({ run, busy, onCancel, onRetry }: { run: AiRunView; busy: boolean; onCancel: () => void; onRetry: () => void }) {
-  const active = run.status === "queued" || run.status === "running";
-  const ended = run.status === "failed" || run.status === "cancelled";
-  // A chat turn is asked again in its chat, never from here.
-  const retriable = ended && run.trigger !== "chat";
-  const meta = [
-    t("settings.ai.runs.paidWith", { mode: t(`pages.aiPlanning.payMode.${run.payMode}`) }),
-    run.trigger === "chat" ? t("pages.aiPlanning.askedInChat", { name: run.askedBy ?? t("pages.aiPlanning.someoneGone"), host: run.requestedBy ?? t("pages.aiPlanning.someoneGone") }) : (run.requestedBy ?? t("pages.aiPlanning.someoneGone")),
-    dayMonthTime(run.createdAt),
-    ended || (active && run.errorCode !== null) ? t(problemKey(run)) : null,
-  ].filter(Boolean);
-  return (
-    <ActionRow
-      className="items-start max-sm:grid-cols-1"
-      actionsClassName="flex-wrap max-sm:justify-start"
-      actions={
-        <>
-          <Chip variant="dot" tone={STATUS_TONE[run.status]}>
-            {t(`pages.aiPlanning.status.${run.status}`)}
-          </Chip>
-          {active && (
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t("settings.ai.runs.cancelFor", { key: run.issueKey })} onClick={onCancel}>
-              {t("settings.ai.runs.cancel")}
-            </Button>
-          )}
-          {retriable && (
-            <Button size="sm" variant="ghost" disabled={busy} aria-label={t("settings.ai.runs.retryFor", { key: run.issueKey })} onClick={onRetry}>
-              {t("settings.ai.runs.retry")}
-            </Button>
-          )}
-        </>
-      }
-    >
-      <p className="truncate text-body-sm font-medium">{run.issueTitle ? t("settings.ai.runs.issue", { key: run.issueKey, title: run.issueTitle }) : run.issueKey}</p>
-      <p className="text-caption text-muted-foreground">{meta.join(" · ")}</p>
-    </ActionRow>
   );
 }

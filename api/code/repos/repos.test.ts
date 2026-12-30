@@ -32,14 +32,6 @@ beforeAll(async () => {
 const scope = (projectKey: string, repositoryIds?: number[]) =>
   owner.c.ai.scopes.upsert({ trackerType: "jira", trackerBase: "https://jira.example.it", projectKey, denyGlobs: [], addendum: "", linkedProjects: [], ...(repositoryIds ? { repositoryIds } : {}) });
 
-const run = async (scopeId: number, payMode: string, key: string) =>
-  (
-    await q<{ id: number }>(
-      "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, trigger, pay_mode, status, playbook_version, scope_id, created_at) VALUES ('jira', 'https://jira.example.it', ?, ?, 'SHOP', 'manual', ?, 'queued', 1, ?, 1) RETURNING id",
-      key, key, payMode, scopeId,
-    )
-  )[0].id;
-const statusOf = async (id: number) => (await q<{ status: string; error_code: string | null }>("SELECT status, error_code FROM ai_analyses WHERE id = ?", id))[0];
 
 describe("a repository's deploy key", () => {
   it("made here: the public half shown, the private half sealed (it pairs with it), nothing of it audited but its fingerprint", async () => {
@@ -88,7 +80,7 @@ describe("a repository's deploy key", () => {
   });
 });
 
-describe("scopes and runs", () => {
+describe("scopes", () => {
   it("a scope reads the repositories set (unknown ones dropped), keeps them when not given, loses one removed", async () => {
     const repos = await owner.c.ai.repos.list();
     const shop = repos.find((r) => r.name === "Shop")!;
@@ -101,18 +93,12 @@ describe("scopes and runs", () => {
     expect((await scope("SHOP", [shop.id])).repositoryIds).toEqual([shop.id]);
   });
 
-  it("a new key or address stops the server runs reading it (a desktop's untouched); a new host forgets its pinned key; removed: repoGone", async () => {
+  it("a new key; a new host forgets its pinned key; another address is linked again by hand; removed", async () => {
     const shop = (await owner.c.ai.repos.list()).find((r) => r.name === "Shop")!;
     const s = (await owner.c.ai.scopes.list()).find((x) => x.projectKey === "SHOP")!;
-    const org = await run(s.id, "org", "SHOP-1");
-    const local = await run(s.id, "localClaude", "SHOP-2");
-    // Renamed only: nothing re-read, nothing stops.
-    expect(await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: shop.url, branch: "main" })).toMatchObject({ ok: true, stoppedRuns: 0 });
     const rotated = await owner.c.ai.repos.rotateKey({ id: shop.id, key: generate });
-    expect(rotated).toMatchObject({ ok: true, stoppedRuns: 1 });
+    expect(rotated).toMatchObject({ ok: true });
     if (rotated.ok) expect(rotated.publicKey).not.toBe(shop.publicKey);
-    expect(await statusOf(org)).toEqual({ status: "cancelled", error_code: "repoChanged" });
-    expect((await statusOf(local)).status).toBe("queued");
 
     await q("UPDATE ai_repositories SET host_key = 'k', host_key_fingerprint = 'SHA256:pinned', host_key_confirmed_at = 1, status = 'ok' WHERE id = ?", shop.id);
     await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.7:team/shop.git", branch: "develop" });
@@ -123,9 +109,7 @@ describe("scopes and runs", () => {
     // Another address is another project: linked again by hand.
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.repositoryIds).toEqual([]);
     await scope("SHOP", [shop.id]);
-    const again = await run(s.id, "personal", "SHOP-3");
-    expect(await owner.c.ai.repos.delete({ id: shop.id })).toEqual({ deleted: true, stoppedRuns: 1 });
-    expect(await statusOf(again)).toEqual({ status: "cancelled", error_code: "repoGone" });
+    expect(await owner.c.ai.repos.delete({ id: shop.id })).toEqual({ deleted: true });
     expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.repositoryIds).toEqual([]);
     await expect(owner.c.ai.repos.delete({ id: shop.id })).rejects.toMatchObject({ code: "NOT_FOUND" });
   });

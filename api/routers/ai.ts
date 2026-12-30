@@ -7,8 +7,8 @@ import { z } from "zod";
 import { isSafeDenyGlob } from "@contracts/codeTools";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource, type AiRepository } from "@db/schema";
-import { ACTIVE_STATUSES, type AiRepoProblem, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
+import { aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource, type AiRepository } from "@db/schema";
+import type { AiRepoProblem, AiScopeCandidate, AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
@@ -20,7 +20,7 @@ import { aiStatusFor, refusalError } from "../ai/registry";
 import { policyOf, readPolicy } from "../ai/policy";
 import { ollamaRefusal } from "../ai/providers/ollama";
 import { testClaudeKey } from "../ai/providers/claude";
-import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey, stopRunsOf } from "../ai/keys";
+import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey } from "../ai/keys";
 import { monthUsageOf, orgMonthUnits } from "../ai/usage";
 import { openFor } from "../lib/crypto";
 import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess } from "../code/access";
@@ -35,15 +35,13 @@ import { parseCa } from "../code/repos/caCertificate";
 import { assertSafeDataHost, DataHostError } from "../ai/data/address";
 import { cell, DataConnectError, withDataDb } from "../ai/data/db";
 import { blocking, checkRole } from "../ai/data/roleCheck";
-import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, rereads, setScopeData, stopRunsReadingData, updateData } from "../ai/data/store";
+import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, setScopeData, updateData } from "../ai/data/store";
 import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
-import { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, stopRunsOn, updateRepo } from "../code/repos/store";
+import { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, type HttpsSecret, type RepoAccessSecret, type RepoAddress, setScopeReposIn, updateRepo } from "../code/repos/store";
 import { ChangedMeanwhile, RepoGone } from "../code/repos/row";
 import { currentRunner, RunnerUnavailable, type RunnerClient } from "../code/runner/client";
 import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code/runner/protocol";
 import { env } from "../lib/env";
-import { finish } from "../ai/planning/store";
-import { kickPlanning } from "../ai/planning/worker";
 import { AI_BUDGETS_KEY, AI_ENABLED_KEY, AI_PROVIDERS_KEY, aiBudgets, aiBudgetsSchema, aiEnabled, claudeConfig, claudeSettingsSchema, effectiveClaude, effectiveOllama, ollamaConfig, ollamaSettingsSchema, ollamaUrlSchema, storedProviders } from "../ai/settings";
 
 const mode = z.enum(POLICY_PAY_MODES);
@@ -391,8 +389,6 @@ export const aiRouter = createRouter({
         // TODO(0.3.1 integration): other signed-in users read the switch from auth.me only when it reloads
         // (a refusal marked aiRefusal "off" makes the page read it again). Telling every connected user
         // at once needs a userEvents broadcast, left for the step that merges the cluster runtime (S3 rewrites userEvents).
-        // Switched back on: the runs that waited may start.
-        if (input.enabled) kickPlanning();
         ctx.audit.set({ target: { type: "server", id: AI_ENABLED_KEY }, after: { enabled: input.enabled } });
         return { enabled: input.enabled };
       }),
@@ -538,17 +534,15 @@ export const aiRouter = createRouter({
         return scopeView(row, repositoryIds, dataSourceIds);
       }),
 
-    /** A scope gone: its project's runs under way stop (nothing new starts there). */
+    /** A scope gone. */
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
         const [row] = await getDb().select().from(aiProjectScopes).where(eq(aiProjectScopes.id, input.id)).limit(1);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.policyGone") });
-        const active = await getDb().select().from(aiAnalyses).where(and(eq(aiAnalyses.scopeId, row.id), inArray(aiAnalyses.status, [...ACTIVE_STATUSES])));
-        for (const run of active) await finish(run, "cancelled", "scopeGone");
         await getDb().delete(aiProjectScopes).where(eq(aiProjectScopes.id, row.id));
         kickCodeSync();
-        ctx.audit.set({ target: { type: "aiScope", id: row.id }, before: { tracker: originOf(row.trackerBase), projectKey: row.projectKey }, after: { cancelledRuns: active.length } });
+        ctx.audit.set({ target: { type: "aiScope", id: row.id }, before: { tracker: originOf(row.trackerBase), projectKey: row.projectKey } });
         return { deleted: true };
       }),
   }),
@@ -612,12 +606,11 @@ export const aiRouter = createRouter({
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        const [scopes, readers] = await Promise.all([scopesReading(row.id), accessByRepo()]);
+        const readers = await accessByRepo();
         await acceptHistory(row.id, input).catch(repoRefusal);
-        const stoppedRuns = input.same ? 0 : await stopRunsOn(scopes, "repoChanged");
-        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...readers.get(row.id) }, after: { name: row.name, same: input.same, commit: input.commit, stoppedRuns } });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...readers.get(row.id) }, after: { name: row.name, same: input.same, commit: input.commit } });
         kickCodeSync(row.id);
-        return { accepted: input.same, stoppedRuns };
+        return { accepted: input.same };
       }),
 
     /** The repository's branch looked at now, whatever the time since the last look. */
@@ -653,7 +646,7 @@ export const aiRouter = createRouter({
       }),
 
     /**
-     * Name, address and branch; runs reading it stop. Another address is another project: its readers and
+     * Name, address and branch. Another address is another project: its readers and
      * project links go; a new host must have its key confirmed again, or its token or password given
      * again ("secret"). `key`: what reaches it from now on, always with an address of the other kind.
      * `ca`: absent, the certificates there are stay; null, back to the public authorities; any change asks
@@ -664,7 +657,7 @@ export const aiRouter = createRouter({
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        const [scopes, readers] = await Promise.all([scopesReading(row.id), accessByRepo()]);
+        const readers = await accessByRepo();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch, ...readers.get(row.id) } });
         if (input.name !== row.name) await assertFreeName(input.name, row.id).catch(repoRefusal);
         const refused = (r: RepoRefused) => {
@@ -678,7 +671,6 @@ export const aiRouter = createRouter({
         if (!ca.ok) return refused(ca);
         const key = input.key ? await accessOf(input.key, input.name) : null;
         if (key && !key.ok) return refused(key);
-        const reread = checked.address.url !== row.url || checked.branch !== row.branch || key !== null || (ca.ca !== undefined && ca.ca !== row.caCertificate);
         const { user } = ctx;
         let mirror: () => void = () => undefined;
         // What reaches it changed too: an event of its own, kept only if the change is.
@@ -688,15 +680,14 @@ export const aiRouter = createRouter({
         const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: checked.branch, key: key?.key, ca: ca.ca }, written).catch(accessRefusal);
         if ("problem" in updated) return refused(updated);
         mirror();
-        const stoppedRuns = reread ? await stopRunsOn(scopes, "repoChanged") : 0;
-        ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch, stoppedRuns } });
+        ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch } });
         kickCodeSync(updated.id);
-        return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
+        return { ok: true, id: updated.id, publicKey: updated.publicKey };
       }),
 
     /**
      * What reaches the repository replaced, at the address there is: the old one no longer works for us,
-     * runs reading it stop, its branch is looked at now. A deploy key other repositories share is answered
+     * its branch is looked at now. A deploy key other repositories share is answered
      * first ("sharedKey", with them); then `replaceIn` says where: this repository's id alone, or all of
      * them, in one transaction and with an event each.
      */
@@ -725,12 +716,10 @@ export const aiRouter = createRouter({
         const replaced = await replaceAccess(row, key.key, input.replaceIn ?? null, written).catch(accessRefusal);
         if ("problem" in replaced) return refused(replaced);
         for (const mirror of mirrors) mirror();
-        const scopes = new Set((await Promise.all(replaced.map((r) => scopesReading(r.id)))).flat());
-        const stoppedRuns = await stopRunsOn([...scopes], "repoChanged");
         const [updated] = replaced;
-        ctx.audit.set({ after: { name: updated.name, keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
+        ctx.audit.set({ after: { name: updated.name, keySource: input.key.kind, keyFingerprint: updated.keyFingerprint } });
         for (const r of replaced) kickCodeSync(r.id);
-        return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
+        return { ok: true, id: updated.id, publicKey: updated.publicKey };
       }),
 
     /**
@@ -793,17 +782,17 @@ export const aiRouter = createRouter({
         return answer;
       }),
 
-    /** A repository gone: the scopes no longer read it, runs reading it stop. */
+    /** A repository gone: the scopes no longer read it. */
     delete: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive() }))
-      .mutation(async ({ ctx, input }) => {
+      // `stoppedRuns`: what the page reads of it; nothing runs on the server any more.
+      .mutation(async ({ ctx, input }): Promise<{ deleted: boolean; stoppedRuns?: number }> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        const stoppedRuns = await stopRunsOn(await scopesReading(row.id), "repoGone");
         await deleteRepo(row.id);
         kickCodeSync();
-        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint }, after: { stoppedRuns } });
-        return { deleted: true, stoppedRuns };
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint } });
+        return { deleted: true };
       }),
   }),
 
@@ -849,10 +838,9 @@ export const aiRouter = createRouter({
           ctx.audit.set({ outcome: "failed", after: { ...auditedData(fields), problem: host.problem } });
           return host;
         }
-        const stoppedRuns = rereads(row, fields, password !== null) ? await stopRunsReadingData(row.id, "dataChanged") : 0;
         await updateData(row, fields, password);
-        ctx.audit.set({ after: { ...auditedData(fields), passChanged: password !== null, stoppedRuns } });
-        return { ok: true, id: row.id, stoppedRuns };
+        ctx.audit.set({ after: { ...auditedData(fields), passChanged: password !== null } });
+        return { ok: true, id: row.id };
       }),
 
     /** Connects as the role and checks its grants: safe or not (and what it may do), or why it could not. */
@@ -877,10 +865,9 @@ export const aiRouter = createRouter({
       .mutation(async ({ ctx, input }) => {
         const row = await dataById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.dataGone") });
-        const stoppedRuns = await stopRunsReadingData(row.id, "dataGone");
         await deleteData(row.id);
-        ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, before: { name: row.name, host: row.host, database: row.database, login: row.login }, after: { stoppedRuns } });
-        return { deleted: true, stoppedRuns };
+        ctx.audit.set({ target: { type: "aiDataSource", id: row.id }, before: { name: row.name, host: row.host, database: row.database, login: row.login } });
+        return { deleted: true };
       }),
   }),
 
@@ -920,9 +907,9 @@ export const aiRouter = createRouter({
           ctx.audit.set({ outcome: "failed", after: { name: row.name, last4: last4(input.key), kind: test.kind } });
           return { ok: false as const, kind: test.kind };
         }
-        const stopped = await rotateOrgKey(row.id, input.key);
-        ctx.audit.set({ after: { name: row.name, last4: last4(input.key), stoppedRuns: stopped } });
-        return { ok: true as const, stoppedRuns: stopped };
+        await rotateOrgKey(row.id, input.key);
+        ctx.audit.set({ after: { name: row.name, last4: last4(input.key) } });
+        return { ok: true as const, stoppedRuns: 0 };
       }),
 
     /** Its name, its own monthly cap, on or off (off: its runs stop, its people get no organisation key). */
@@ -932,13 +919,12 @@ export const aiRouter = createRouter({
         const row = await orgKeyRow(input.id);
         if (await nameTaken(input.name, row.id)) throw nameTakenError();
         await getDb().update(aiOrgKeys).set({ name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled, updatedAt: new Date() }).where(eq(aiOrgKeys.id, row.id));
-        const stopped = input.disabled && !row.disabled ? await stopRunsOf(row.id, "keyDisabled") : 0;
         ctx.audit.set({
           target: { type: "aiOrgKey", id: row.id },
           before: { name: row.name, monthlyUnitCap: row.monthlyUnitCap, disabled: row.disabled },
-          after: { name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled, stoppedRuns: stopped },
+          after: { name: input.name, monthlyUnitCap: input.monthlyUnitCap, disabled: input.disabled },
         });
-        return { stoppedRuns: stopped };
+        return { stoppedRuns: 0 };
       }),
 
     /** A key gone: its runs stop, its people get no organisation key; what it paid stays counted. */
@@ -946,9 +932,8 @@ export const aiRouter = createRouter({
       .input(z.strictObject({ id: z.number().int().positive() }))
       .mutation(async ({ ctx, input }) => {
         const row = await orgKeyRow(input.id);
-        const stopped = await stopRunsOf(row.id, "keyGone");
         await getDb().delete(aiOrgKeys).where(eq(aiOrgKeys.id, row.id));
-        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, before: { name: row.name, last4: row.keyLast4 }, after: { stoppedRuns: stopped } });
+        ctx.audit.set({ target: { type: "aiOrgKey", id: row.id }, before: { name: row.name, last4: row.keyLast4 } });
         return { deleted: true };
       }),
 
@@ -1042,16 +1027,5 @@ export const aiRouter = createRouter({
         return { autoPlanOptOut: input.autoPlanOptOut };
       }),
 
-    /** The desktop app says its Claude Code is there (local mode, batch 4): when, and which version. */
-    reportDesktop: permProcedure("useAi")
-      .input(z.strictObject({ version: z.string().trim().min(1).max(40).regex(/^[\w.+ ()-]+$/) }))
-      .mutation(async ({ ctx, input }) => {
-        const now = new Date();
-        await getDb()
-          .insert(aiUserSettings)
-          .values({ userId: ctx.user.id, localSeenAt: now, localVersion: input.version, updatedAt: now })
-          .onConflictDoUpdate({ target: aiUserSettings.userId, set: { localSeenAt: now, localVersion: input.version, updatedAt: now } });
-        return { localSeenAt: now.getTime(), localVersion: input.version };
-      }),
   }),
 });
