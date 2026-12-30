@@ -45,7 +45,8 @@ export type ReadingDeps = {
   say: (key: MessageKey, params?: Record<string, string | number>) => string;
 };
 
-const SAID: Record<Exclude<CodeRefusal, "moved" | "sourceChanged" | "badCall">, MessageKey> = {
+/** Each refusal in words (the others say their own). */
+export const SAID: Record<Exclude<CodeRefusal, "moved" | "sourceChanged" | "badCall">, MessageKey> = {
   unknown: "server.code.unknown",
   none: "server.code.none",
   off: "server.code.off",

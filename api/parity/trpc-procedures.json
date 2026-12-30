@@ -152,6 +152,10 @@
     "type": "mutation"
   },
   {
+    "path": "ai.repos.acceptHistory",
+    "type": "mutation"
+  },
+  {
     "path": "ai.repos.copies",
     "type": "query"
   },
@@ -189,6 +193,10 @@
   },
   {
     "path": "ai.repos.setAccess",
+    "type": "mutation"
+  },
+  {
+    "path": "ai.repos.setDeny",
     "type": "mutation"
   },
   {

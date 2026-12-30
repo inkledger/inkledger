@@ -8,7 +8,7 @@ import { isSafeDenyGlob } from "@contracts/codeTools";
 import { TRPCError } from "@trpc/server";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { aiAnalyses, aiOrgKeys, aiProjectScopes, aiUserPolicies, aiUserSettings, connections, issues, roles, users, type AiDataSource } from "@db/schema";
-import { ACTIVE_STATUSES, type AiRepoProblem, type AiRepositoryView, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
+import { ACTIVE_STATUSES, type AiRepoProblem, type AiScopeCandidate, type AiScopeView } from "@contracts/aiPlanning";
 import { AI_FEATURES, POLICY_PAY_MODES, combinationAllowed, perFeature, type AiAdminView, type AiKeyTest, type AiMe, type AiOrgKeyView, type AiPolicyRow, type OllamaProblem } from "@contracts/ai";
 import { t as tr } from "@contracts/i18n";
 import { createRouter, permProcedure, protectedProcedure } from "../middleware";
@@ -22,9 +22,10 @@ import { testClaudeKey } from "../ai/providers/claude";
 import { apiKeySchema, assignOrgKey, createOrgKey, last4, orgKeyNameFor, orgKeyViews, orgScope, removePersonalKey, rotateOrgKey, setPersonalKey, stopRunsOf } from "../ai/keys";
 import { monthUsageOf, orgMonthUnits } from "../ai/usage";
 import { openFor } from "../lib/crypto";
-import { copiesStatus, readersToChoose, setAccess } from "../code/access";
+import { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess } from "../code/access";
+import { DenyUnreadable, setDeny } from "../code/deny";
 import { kickCodeSync } from "../code/sync";
-import type { CopiesStatus, RepoReaders } from "@contracts/code";
+import type { CopiesStatus, RepoReaders, RepositoryView } from "@contracts/code";
 import { scopeView } from "../ai/planning/scopes";
 import { DeployKeyError, generateDeployKey, parseDeployKey, type DeployKey } from "../code/repos/sshKey";
 import { assertSafeSshHost, isValidHost, parseSshAddress, SshAddressError, type SshAddress } from "../code/repos/sshAddress";
@@ -33,7 +34,8 @@ import { cell, DataConnectError, withDataDb } from "../ai/data/db";
 import { blocking, checkRole } from "../ai/data/roleCheck";
 import { createData, dataById, dataByScope, dataNameTaken, dataView, dataViews, deleteData, listsOf, noteDataTest, openPassword, rereads, setScopeData, stopRunsReadingData, updateData } from "../ai/data/store";
 import { isTablePattern, isColumnPattern, ROW_CAP_MAX, SSL_MODES, STATEMENT_TIMEOUT_MAX_MS, type AiDataProblem, type AiDataSourceView, type AiDataTestAnswer } from "@contracts/aiData";
-import { createRepo, deleteRepo, noteRepoTest, pinHostKey, repoById, repoNameTaken, repoPrivateKey, reposByScope, repoView, repoViews, rotateRepoKey, setScopeRepos, stopRunsReading, updateRepo } from "../code/repos/store";
+import { acceptHistory, assertFreeName, createRepo, deleteRepo, NameTaken, noteRepoTest, pinHostKey, privateKeyOf, repoById, reposByScope, repoView, repoViews, rotateRepoKey, scopesReading, setScopeReposIn, stopRunsOn, updateRepo } from "../code/repos/store";
+import { ChangedMeanwhile, RepoGone } from "../code/repos/row";
 import { currentRunner, RunnerUnavailable, type RunnerClient } from "../code/runner/client";
 import { hostKeyLine, type RepoTestAnswer, type ScannedHostKey } from "../code/runner/protocol";
 import { env } from "../lib/env";
@@ -106,6 +108,15 @@ async function ownersTarget(target: { roleId: number | null; userId: number | nu
 
 /** A path never read: relative to a repository, no way out of it, read the same way by the server and the desktop app. */
 const denyGlob = z.string().trim().min(1).max(200).refine(isSafeDenyGlob, { message: tr("server.ai.scopeInvalid") });
+/** Said to whoever saved: what they saw isn't what there is, or the name is taken; nothing was written. */
+const repoRefusal = (e: unknown): never => {
+  if (e instanceof RepoGone) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+  if (e instanceof ChangedMeanwhile) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.changedMeanwhile") });
+  if (e instanceof DenyUnreadable) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.denyUnreadable") });
+  if (e instanceof NameTaken) throw new TRPCError({ code: "CONFLICT", message: e.folder === null ? tr("server.ai.repoNameTaken") : tr("server.ai.repoFolderTaken", { folder: e.folder }) });
+  throw e;
+};
+const accessSeen = z.strictObject({ url: z.string().max(500), sourceVersion: z.number().int(), roleIds: z.array(z.number().int()).max(1_000), teamIds: z.array(z.number().int()).max(1_000) });
 const projectKey = z.string().trim().min(1).max(100);
 const scopeInput = z.strictObject({
   trackerType: z.string().trim().min(1).max(40),
@@ -118,6 +129,8 @@ const scopeInput = z.strictObject({
   repositoryIds: z.array(z.number().int().positive()).max(20).optional(),
   /** The databases its server runs read (batch 7); left as they are when not given */
   dataSourceIds: z.array(z.number().int().positive()).max(20).optional(),
+  /** The scope as the window showed it (updatedAt null: none yet): changed since, and nothing is written. Not sent by pages from before 0.3.7 */
+  seen: z.strictObject({ updatedAt: z.number().nullable(), repositoryIds: z.array(z.number().int().positive()).max(1_000) }).optional(),
 });
 
 const dataName = z.string().trim().min(1).max(80);
@@ -450,12 +463,25 @@ export const aiRouter = createRouter({
           updatedBy: ctx.user.id,
           updatedAt: now,
         };
-        const [row] = await getDb()
-          .insert(aiProjectScopes)
-          .values({ trackerType: input.trackerType, trackerBase: input.trackerBase, projectKey: input.projectKey, createdBy: ctx.user.id, createdAt: now, ...values })
-          .onConflictDoUpdate({ target: [aiProjectScopes.trackerType, aiProjectScopes.trackerBase, aiProjectScopes.projectKey], set: values })
-          .returning();
-        const repositoryIds = input.repositoryIds === undefined ? ((await reposByScope()).get(row.id) ?? []) : await setScopeRepos(row.id, input.repositoryIds);
+        const { row, linked } = await getDb()
+          .transaction(async (tx) => {
+            if (input.seen) {
+              const [was] = await tx
+                .select()
+                .from(aiProjectScopes)
+                .where(and(eq(aiProjectScopes.trackerType, input.trackerType), eq(aiProjectScopes.trackerBase, input.trackerBase), eq(aiProjectScopes.projectKey, input.projectKey)))
+                .for("update");
+              if ((was?.updatedAt.getTime() ?? null) !== input.seen.updatedAt) throw new ChangedMeanwhile();
+            }
+            const insert = tx.insert(aiProjectScopes).values({ trackerType: input.trackerType, trackerBase: input.trackerBase, projectKey: input.projectKey, createdBy: ctx.user.id, createdAt: now, ...values });
+            const target = [aiProjectScopes.trackerType, aiProjectScopes.trackerBase, aiProjectScopes.projectKey];
+            // Seen as not there: one made meanwhile by someone else isn't written over.
+            const [row] = await (input.seen?.updatedAt === null ? insert.onConflictDoNothing({ target }) : insert.onConflictDoUpdate({ target, set: values })).returning();
+            if (!row) throw new ChangedMeanwhile();
+            return { row, linked: input.repositoryIds === undefined ? null : await setScopeReposIn(tx, row.id, input.repositoryIds, input.seen?.repositoryIds) };
+          })
+          .catch(repoRefusal);
+        const repositoryIds = linked ?? (await reposByScope()).get(row.id) ?? [];
         const dataSourceIds = input.dataSourceIds === undefined ? ((await dataByScope()).get(row.id) ?? []) : await setScopeData(row.id, input.dataSourceIds);
         ctx.audit.set({
           target: { type: "aiScope", id: row.id },
@@ -487,22 +513,64 @@ export const aiRouter = createRouter({
    * server runs reading it. The host key is pinned and the repository tried by the runner.
    */
   repos: createRouter({
-    list: permProcedure("manageServer").query((): Promise<AiRepositoryView[]> => repoViews()),
+    list: permProcedure("manageServer").query(async (): Promise<RepositoryView[]> => repoViews(await readingState())),
 
     /** The roles of the whole server and the teams a repository may be opened to, and how the copies stand. */
     readers: permProcedure("manageServer").query((): Promise<RepoReaders> => readersToChoose()),
     copies: permProcedure("manageServer").query((): Promise<CopiesStatus> => copiesStatus()),
 
-    /** Who may read the repository's copy with their own agent: exactly these roles and teams (none: nobody, and no copy is kept). */
+    /**
+     * Who may read the repository's copy with their own agent: exactly these roles and teams (none:
+     * nobody, and no copy is kept). `seen`: what the window showed; without it, or changed since, nothing is written.
+     */
     setAccess: permProcedure("manageServer")
-      .input(z.strictObject({ id: z.number().int().positive(), roleIds: z.array(z.number().int().positive()).max(200), teamIds: z.array(z.number().int().positive()).max(500) }))
+      .input(z.strictObject({ id: z.number().int().positive(), roleIds: z.array(z.number().int().positive()).max(200), teamIds: z.array(z.number().int().positive()).max(500), seen: accessSeen.optional() }))
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        const { before, after } = await setAccess(row.id, { roleIds: input.roleIds, teamIds: input.teamIds });
-        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...before }, after: { name: row.name, ...after } });
+        const { before, after, deny } = await setAccess(row.id, { wanted: { roleIds: input.roleIds, teamIds: input.teamIds }, seen: input.seen ?? null }).catch(repoRefusal);
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...before }, after: { name: row.name, ...after, ...(deny === null ? {} : { denyGlobs: deny }) } });
         kickCodeSync();
         return after;
+      }),
+
+    /**
+     * The repository's own paths never read, set whole. `seen`: the ones the window showed (null: none
+     * settled, or unreadable). Paths that would become readable are answered first (`removed`), and written
+     * once asked again with exactly those as `removing`.
+     */
+    setDeny: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), seen: z.array(z.string()).max(2_000).nullable(), deny: z.array(denyGlob).max(1_000), removing: z.array(z.string()).max(2_000).default([]) }))
+      .mutation(async ({ ctx, input }): Promise<{ ok: true; denyGlobs: string[] } | { ok: false; removed: string[] }> => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name } });
+        const done = await setDeny(row.id, { globs: input.deny, seen: input.seen, removing: input.removing }).catch(repoRefusal);
+        if (!done.ok) {
+          ctx.audit.set({ outcome: "failed", after: { name: row.name, problem: "unconfirmed" } });
+          return done;
+        }
+        ctx.audit.set({ after: { name: row.name, added: done.added, removed: done.removed } });
+        kickCodeSync();
+        return { ok: true, denyGlobs: done.globs };
+      }),
+
+    /**
+     * The branch has nothing in common with the copy people read (copies.otherHistory): still the same
+     * project, from that commit on; or another one, as if the address had changed: nobody reads it any
+     * more, and no project is linked to it, until an administrator says so again.
+     */
+    acceptHistory: permProcedure("manageServer")
+      .input(z.strictObject({ id: z.number().int().positive(), same: z.boolean(), commit: z.string().regex(/^[0-9a-f]{40,64}$/), seen: z.strictObject({ url: z.string().max(500), sourceVersion: z.number().int() }) }))
+      .mutation(async ({ ctx, input }) => {
+        const row = await repoById(input.id);
+        if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
+        const [scopes, readers] = await Promise.all([scopesReading(row.id), accessByRepo()]);
+        await acceptHistory(row.id, input).catch(repoRefusal);
+        const stoppedRuns = input.same ? 0 : await stopRunsOn(scopes, "repoChanged");
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, ...readers.get(row.id) }, after: { name: row.name, same: input.same, commit: input.commit, stoppedRuns } });
+        kickCodeSync(row.id);
+        return { accepted: input.same, stoppedRuns };
       }),
 
     /** The repository's branch looked at now, whatever the time since the last look. */
@@ -520,7 +588,7 @@ export const aiRouter = createRouter({
       .input(z.strictObject({ name: repoName, url: z.string().max(500), branch: branchName, key: keyInput }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         ctx.audit.set({ target: { type: "aiRepository", id: input.name }, after: { name: input.name, keySource: input.key.kind } });
-        if (await repoNameTaken(input.name)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.repoNameTaken") });
+        await assertFreeName(input.name).catch(repoRefusal);
         const checked = await checkedAddress(input.url);
         const key = checked.ok ? deployKeyOf(input.key, input.name) : checked;
         if (!checked.ok || !key.ok) {
@@ -528,27 +596,28 @@ export const aiRouter = createRouter({
           ctx.audit.set({ outcome: "failed", after: { name: input.name, keySource: input.key.kind, problem } });
           return { ok: false, problem };
         }
-        const row = await createRepo({ name: input.name, address: checked.address, branch: input.branch, key: key.key, createdBy: ctx.user.id });
+        const row = await createRepo({ name: input.name, address: checked.address, branch: input.branch, key: key.key, createdBy: ctx.user.id }).catch(repoRefusal);
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { name: row.name, host: row.host, port: row.port, branch: row.branch, keySource: input.key.kind, keyFingerprint: row.keyFingerprint } });
         return { ok: true, id: row.id, publicKey: row.publicKey };
       }),
 
-    /** Name, address and branch; a new host must have its key confirmed again, and runs reading it stop. */
+    /** Name, address and branch; runs reading it stop. Another address is another project: its readers and project links go; a new host must have its key confirmed again. */
     update: permProcedure("manageServer")
       .input(z.strictObject({ id: z.number().int().positive(), name: repoName, url: z.string().max(500), branch: branchName }))
       .mutation(async ({ ctx, input }): Promise<RepoAnswer> => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch } });
-        if (await repoNameTaken(input.name, row.id)) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.repoNameTaken") });
+        const [scopes, readers] = await Promise.all([scopesReading(row.id), accessByRepo()]);
+        ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, port: row.port, branch: row.branch, ...readers.get(row.id) } });
+        if (input.name !== row.name) await assertFreeName(input.name, row.id).catch(repoRefusal);
         const checked = await checkedAddress(input.url);
         if (!checked.ok) {
           ctx.audit.set({ outcome: "failed", after: { problem: checked.problem } });
           return checked;
         }
         const reread = checked.address.url !== row.url || input.branch !== row.branch;
-        const stoppedRuns = reread ? await stopRunsReading(row.id, "repoChanged") : 0;
-        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: input.branch });
+        const updated = await updateRepo(row, { name: input.name, address: checked.address, branch: input.branch }).catch(repoRefusal);
+        const stoppedRuns = reread ? await stopRunsOn(scopes, "repoChanged") : 0;
         ctx.audit.set({ after: { name: updated.name, host: updated.host, port: updated.port, branch: updated.branch, stoppedRuns } });
         kickCodeSync(updated.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
@@ -566,8 +635,8 @@ export const aiRouter = createRouter({
           ctx.audit.set({ outcome: "failed", after: { keySource: input.key.kind, problem: key.problem } });
           return key;
         }
-        const stoppedRuns = await stopRunsReading(row.id, "repoChanged");
-        const updated = await rotateRepoKey(row.id, key.key);
+        const updated = await rotateRepoKey(row, key.key).catch(repoRefusal);
+        const stoppedRuns = await stopRunsOn(await scopesReading(row.id), "repoChanged");
         ctx.audit.set({ after: { keySource: input.key.kind, keyFingerprint: updated.keyFingerprint, stoppedRuns } });
         kickCodeSync(updated.id);
         return { ok: true, id: updated.id, publicKey: updated.publicKey, stoppedRuns };
@@ -606,10 +675,11 @@ export const aiRouter = createRouter({
         const shown = ip ? await runner.hostKeys({ host: row.host, ip, port: row.port }).catch(runnerError) : [];
         const chosen = shown.find((k) => k.key === input.key);
         if (!chosen) throw new TRPCError({ code: "CONFLICT", message: tr("server.ai.hostKeyMoved") });
-        const pinned = await pinHostKey(row.id, chosen.key, chosen.fingerprint, ctx.user.id);
+        const pinned = await pinHostKey(row, chosen.key, chosen.fingerprint, ctx.user.id).catch(repoRefusal);
         ctx.audit.set({ after: { hostKeyFingerprint: pinned.hostKeyFingerprint } });
         kickCodeSync(pinned.id);
-        return repoView(pinned, []);
+        const [scopes, readers, state] = await Promise.all([scopesReading(pinned.id), accessByRepo(), readingState()]);
+        return repoView(pinned, scopes, readers.get(pinned.id) ?? { roleIds: [], teamIds: [] }, state);
       }),
 
     /** The repository read once with its deploy key and pinned host key (git ls-remote on the runner): its tip, or why not. */
@@ -621,10 +691,12 @@ export const aiRouter = createRouter({
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, after: { host: row.host } });
         if (!row.hostKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.hostKeyFirst") });
         const runner = runnerOrError();
-        const [ip, privateKey] = await Promise.all([checkedIp(row.host), repoPrivateKey(row.id)]);
+        // The key of the row this address was read from.
+        const privateKey = privateKeyOf(row);
+        const ip = await checkedIp(row.host);
         if (!privateKey) throw new TRPCError({ code: "PRECONDITION_FAILED", message: tr("server.ai.keyUnreadable") });
         const answer: RepoTestAnswer = ip ? await runner.test({ url: row.url, host: row.host, ip, port: row.port, hostKey: row.hostKey, privateKey, branch: row.branch }).catch(runnerError) : { ok: false, code: "repoUnreachable" };
-        await noteRepoTest(row.id, answer);
+        await noteRepoTest(row, answer).catch(repoRefusal);
         ctx.audit.set({ outcome: answer.ok ? "ok" : "failed", after: answer.ok ? { host: row.host, commit: answer.commit } : { host: row.host, problem: answer.code } });
         return answer;
       }),
@@ -635,7 +707,7 @@ export const aiRouter = createRouter({
       .mutation(async ({ ctx, input }) => {
         const row = await repoById(input.id);
         if (!row) throw new TRPCError({ code: "NOT_FOUND", message: tr("server.ai.repoGone") });
-        const stoppedRuns = await stopRunsReading(row.id, "repoGone");
+        const stoppedRuns = await stopRunsOn(await scopesReading(row.id), "repoGone");
         await deleteRepo(row.id);
         kickCodeSync();
         ctx.audit.set({ target: { type: "aiRepository", id: row.id }, before: { name: row.name, host: row.host, keyFingerprint: row.keyFingerprint }, after: { stoppedRuns } });

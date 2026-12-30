@@ -3,40 +3,113 @@
 // neither unless their role or team is named. Asked at every reading, so a role, a team or an opening
 // taken away counts at once. A person may also turn it off for themselves (a developer working on
 // their own checkout): their agents are then told to read the files where they run.
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
-import { aiRepositories, aiUserSettings, codeRepositoryAccess, roleAssignments, roles, teamMembers, teams, type AiRepository, type User } from "@db/schema";
-import type { CopiesStatus, RepoReaders } from "@contracts/code";
+import { and, asc, eq, gte, inArray, isNull, max } from "drizzle-orm";
+import { aiRepositories, aiUserSettings, codeRepositoryAccess, identityProviders, roles, scimTokens, teams, userIdentities, type AiRepository, type User } from "@db/schema";
+import type { AccessSeen, CopiesStatus, RepoReaders } from "@contracts/code";
+import { codeOpenersOf, reposOpenedBy, userById } from "../queries/accounts";
 import { getDb } from "../queries/connection";
-import { copiesState, currentRunner } from "./runner/client";
+import { rulesOf, settledDeny } from "./deny";
+import type { Opened, OpenSource } from "./reading";
+import { ChangedMeanwhile, inOrder, lockedRepo, sameIds } from "./repos/row";
+import { copiesState, currentRunner, type CopiesState, type RunnerClient } from "./runner/client";
+import { RUNNER_PROTOCOL_READING } from "./runner/protocol";
+import { foldersFor, rulesIdOf, sourceKeyOf } from "./tools";
 
 /** Who a repository is open to. */
 export type RepoAccess = { roleIds: number[]; teamIds: number[] };
 
-/** The roles a person holds on the whole server: their account's own (never one meant for teams), and those assigned without a team. */
-async function serverRolesOf(user: Pick<User, "id" | "role" | "roleId">): Promise<number[]> {
-  const db = getDb();
-  const [assigned, own] = await Promise.all([
-    db.select({ id: roleAssignments.roleId }).from(roleAssignments).where(and(eq(roleAssignments.userId, user.id), isNull(roleAssignments.teamId))),
-    // users.role "admin" is the owner role (older rows, the first admin); role_id names it too.
-    db
-      .select({ id: roles.id })
-      .from(roles)
-      .where(and(eq(roles.scope, "server"), or(...(user.role === "admin" ? [eq(roles.key, "owner")] : []), ...(user.roleId === null ? [] : [eq(roles.id, user.roleId)]), eq(roles.id, 0)))),
-  ]);
-  return [...new Set([...assigned, ...own].map((r) => r.id))];
+/** How old the last company sign-in may be: someone who left reads no longer than this. */
+const SIGN_IN_MS = 7 * 86_400_000;
+/** How long before that it is said. */
+const SIGN_IN_WARN_MS = 2 * 86_400_000;
+
+/**
+ * Until when a person's company sign-in lets them read: null when nothing has to be renewed (an account
+ * of this server's, or one its provider still keeps through SCIM), "over" when it doesn't any more.
+ */
+async function signInOf(user: User, now: Date): Promise<Date | "over" | null> {
+  if (user.authSource === "local") return null;
+  const mine = and(eq(userIdentities.userId, user.id), isNull(identityProviders.disabledAt));
+  if (user.scimManaged === 1) {
+    const [kept] = await getDb()
+      .select({ id: scimTokens.id })
+      .from(userIdentities)
+      .innerJoin(identityProviders, eq(identityProviders.id, userIdentities.providerId))
+      .innerJoin(scimTokens, and(eq(scimTokens.providerId, identityProviders.id), isNull(scimTokens.revokedAt)))
+      .where(mine)
+      .limit(1);
+    return kept ? null : "over";
+  }
+  const [last] = await getDb()
+    .select({ at: max(userIdentities.lastLoginAt) })
+    .from(userIdentities)
+    .innerJoin(identityProviders, eq(identityProviders.id, userIdentities.providerId))
+    .where(and(mine, gte(userIdentities.lastLoginAt, new Date(now.getTime() - SIGN_IN_MS))));
+  return last?.at ? new Date(last.at.getTime() + SIGN_IN_MS) : "over";
 }
 
-/** The repositories open to a person, by name, whether or not they turned reading off. */
-export async function reposOpenTo(user: Pick<User, "id" | "role" | "roleId">): Promise<AiRepository[]> {
+/** What a person may read as the database has it now: the one answer for every way in. */
+export type Standing = {
+  user: User;
+  /** They want it (on unless they turned it off) */
+  on: boolean;
+  signIn: { over: boolean; until: Date | null; soon: boolean };
+  /** Open to them, by name, each with its folder and what is never read of it. One whose address changed, or whose exclusions can't be told, isn't here */
+  repos: { row: AiRepository; folder: string; deny: string[] }[];
+};
+
+/** Null: the account is gone or turned off. */
+export async function standingOf(userId: number, now = new Date()): Promise<Standing | null> {
+  const user = await userById(userId);
+  if (!user || user.disabledAt) return null;
   const db = getDb();
-  const [roleIds, teamRows] = await Promise.all([serverRolesOf(user), db.select({ id: teamMembers.teamId }).from(teamMembers).where(eq(teamMembers.userId, user.id))]);
-  const teamIds = teamRows.map((t) => t.id);
-  if (roleIds.length + teamIds.length === 0) return [];
-  const open = db
-    .select({ id: codeRepositoryAccess.repositoryId })
-    .from(codeRepositoryAccess)
-    .where(or(...(roleIds.length ? [inArray(codeRepositoryAccess.roleId, roleIds)] : []), ...(teamIds.length ? [inArray(codeRepositoryAccess.teamId, teamIds)] : [])));
-  return db.select().from(aiRepositories).where(inArray(aiRepositories.id, open)).orderBy(asc(aiRepositories.name), asc(aiRepositories.id));
+  const [on, until, ids, names] = await Promise.all([
+    readsRepositories(userId),
+    signInOf(user, now),
+    codeOpenersOf(user).then((o) => reposOpenedBy(o)),
+    db.select({ id: aiRepositories.id, name: aiRepositories.name }).from(aiRepositories).orderBy(asc(aiRepositories.id)),
+  ]);
+  const rows = ids.length ? await db.select().from(aiRepositories).where(inArray(aiRepositories.id, ids)).orderBy(asc(aiRepositories.name), asc(aiRepositories.id)) : [];
+  const folders = foldersFor(names);
+  const repos = rows.flatMap((row) => {
+    const deny = rulesOf(row);
+    const folder = folders.get(row.id);
+    return deny === null || folder === undefined ? [] : [{ row, folder, deny }];
+  });
+  const ends = until instanceof Date ? until : null;
+  return { user, on, signIn: { over: until === "over", until: ends, soon: ends !== null && ends.getTime() - now.getTime() < SIGN_IN_WARN_MS }, repos };
+}
+
+const reads = new WeakMap<RunnerClient, { at: number; state: CopiesState }>();
+/** The runner as reading needs it: one that answers and is as new as this server's questions (asked at most every 30 s, 5 s when it isn't). */
+export async function readingState(now = Date.now()): Promise<CopiesState> {
+  const state = await copiesState(now);
+  const runner = currentRunner();
+  if (state !== "ok" || !runner) return state === "ok" ? "off" : state;
+  const seen = reads.get(runner);
+  if (seen && now - seen.at < (seen.state === "ok" ? 30_000 : 5_000)) return seen.state;
+  const said = await runner.health();
+  const found: CopiesState = said === null ? "down" : said.protocol < RUNNER_PROTOCOL_READING ? "outdated" : "ok";
+  reads.set(runner, { at: now, state: found });
+  return found;
+}
+
+const RUNNER_CODES = { off: "runnerOff", down: "runnerDown", outdated: "runnerOutdated" } as const;
+
+/** Why this person reads nothing now; null: they do. */
+export function refusalOf(s: Standing | null, runner: CopiesState): Extract<Opened, { ok: false }>["code"] | null {
+  if (!s || s.repos.length === 0) return "none";
+  if (!s.on) return "off";
+  if (s.signIn.over) return "signInAgain";
+  return runner === "ok" ? null : RUNNER_CODES[runner];
+}
+
+/** What is open to a person now, by which rules (reading.ts): asked of the database every time. */
+export async function openFor(user: Pick<User, "id">, now = new Date()): Promise<Opened> {
+  const [s, runner] = await Promise.all([standingOf(user.id, now), readingState()]);
+  const code = refusalOf(s, runner);
+  if (code !== null || !s) return { ok: false, code: code ?? "none" };
+  return { ok: true, sources: s.repos.map(({ row, folder, deny }): OpenSource => ({ id: row.id, key: sourceKeyOf(row), name: row.name, folder, deny, rulesId: rulesIdOf(deny) })) };
 }
 
 /** Whether a person's agents read the server's copies (on unless they turned it off). */
@@ -74,23 +147,37 @@ export async function readersToChoose(): Promise<RepoReaders> {
   return { roles: roleRows.map((r) => ({ id: r.id, name: r.name, system: r.system === 1 ? r.key : null })), teams: teamRows };
 }
 
-/** How the copies stand on the server: the runner, and the space they take. */
+/** How the copies stand on the server: the runner, the space they take, and the branches whose history is another now. */
 export async function copiesStatus(): Promise<CopiesStatus> {
-  const runner = await copiesState();
+  const runner = await readingState();
   const said = runner === "ok" ? await currentRunner()?.copies().catch(() => null) : null;
-  return { runner: runner === "ok" && !said ? "down" : runner, usedBytes: said?.usedBytes ?? null, maxBytes: said?.maxBytes ?? null, full: said?.full ?? false };
+  const otherHistory = (said?.repos ?? []).flatMap((r: { id: number; error: string | null; otherTip?: string | null }) => (r.error === "otherHistory" && r.otherTip ? [{ id: r.id, commit: r.otherTip }] : []));
+  return { runner: runner === "ok" && !said ? "down" : runner, usedBytes: said?.usedBytes ?? null, maxBytes: said?.maxBytes ?? null, full: said?.full ?? false, otherHistory };
 }
 
-/** A repository opened to exactly these roles (of the whole server) and teams; ones that don't exist are left out. */
-export async function setAccess(repositoryId: number, wanted: RepoAccess): Promise<{ before: RepoAccess; after: RepoAccess }> {
+/**
+ * A repository opened to exactly these roles (of the whole server) and teams; ones that don't exist are
+ * left out. `seen`: what the window showed when it was opened; anything else now, and nothing is written:
+ * two administrators at once, or readers chosen for the address there was before. The first readers, and
+ * the first at a new address, settle what is left out of it in the same transaction (deny.ts).
+ */
+export async function setAccess(repositoryId: number, o: { wanted: RepoAccess; seen: AccessSeen | null }): Promise<{ before: RepoAccess; after: RepoAccess; /** Settled now */ deny: string[] | null }> {
   return getDb().transaction(async (tx) => {
+    const row = await lockedRepo(tx, repositoryId);
     const had = await tx.select().from(codeRepositoryAccess).where(eq(codeRepositoryAccess.repositoryId, repositoryId)).orderBy(asc(codeRepositoryAccess.id));
     const before = { roleIds: had.flatMap((r) => r.roleId ?? []), teamIds: had.flatMap((r) => r.teamId ?? []) };
-    const roleIds = wanted.roleIds.length ? (await tx.select({ id: roles.id }).from(roles).where(and(inArray(roles.id, wanted.roleIds), eq(roles.scope, "server"))).orderBy(asc(roles.id))).map((r) => r.id) : [];
-    const teamIds = wanted.teamIds.length ? (await tx.select({ id: teams.id }).from(teams).where(inArray(teams.id, wanted.teamIds)).orderBy(asc(teams.id))).map((r) => r.id) : [];
+    const { seen, wanted } = o;
+    if (!seen || seen.url !== row.url || seen.sourceVersion !== row.sourceVersion || !sameIds(seen.roleIds, before.roleIds) || !sameIds(seen.teamIds, before.teamIds)) throw new ChangedMeanwhile();
+    const roleIds = wanted.roleIds.length ? (await tx.select({ id: roles.id }).from(roles).where(and(inArray(roles.id, inOrder(wanted.roleIds)), eq(roles.scope, "server"))).orderBy(asc(roles.id))).map((r) => r.id) : [];
+    const teamIds = wanted.teamIds.length ? (await tx.select({ id: teams.id }).from(teams).where(inArray(teams.id, inOrder(wanted.teamIds))).orderBy(asc(teams.id))).map((r) => r.id) : [];
     await tx.delete(codeRepositoryAccess).where(eq(codeRepositoryAccess.repositoryId, repositoryId));
     const rows = [...roleIds.map((roleId) => ({ repositoryId, roleId, teamId: null })), ...teamIds.map((teamId) => ({ repositoryId, roleId: null, teamId }))];
-    if (rows.length) await tx.insert(codeRepositoryAccess).values(rows);
-    return { before, after: { roleIds, teamIds } };
+    let deny: string[] | null = null;
+    if (rows.length) {
+      await tx.insert(codeRepositoryAccess).values(rows);
+      if (row.denyGlobs === null || row.readersUrl !== row.url) deny = await settledDeny(tx, row);
+      await tx.update(aiRepositories).set({ readersUrl: row.url, ...(deny === null ? {} : { denyGlobs: JSON.stringify(deny) }), updatedAt: new Date() }).where(eq(aiRepositories.id, row.id));
+    }
+    return { before, after: { roleIds, teamIds }, deny };
   });
 }

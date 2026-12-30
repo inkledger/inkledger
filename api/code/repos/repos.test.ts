@@ -120,6 +120,9 @@ describe("scopes and runs", () => {
     await owner.c.ai.repos.update({ id: shop.id, name: "Shop web", url: "git@10.0.0.70:team/shop.git", branch: "develop" });
     expect((await owner.c.ai.repos.list()).find((r) => r.id === shop.id)).toMatchObject({ hostKeyFingerprint: null, hostKeyConfirmedAt: null, status: "new", host: "10.0.0.70" });
 
+    // Another address is another project: linked again by hand.
+    expect((await owner.c.ai.scopes.list()).find((x) => x.id === s.id)?.repositoryIds).toEqual([]);
+    await scope("SHOP", [shop.id]);
     const again = await run(s.id, "personal", "SHOP-3");
     expect(await owner.c.ai.repos.delete({ id: shop.id })).toEqual({ deleted: true, stoppedRuns: 1 });
     expect(await statusOf(again)).toEqual({ status: "cancelled", error_code: "repoGone" });

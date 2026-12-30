@@ -1,11 +1,13 @@
 // The server's copies of the repositories and who reads them (docs/work/reference-code.md): what the
 // settings and the agent API answer. Plain types only (no zod on the client).
 
+import type { AiRepositoryView } from "./aiPlanning";
+
 /** The runner that keeps the copies: ready, none set up, not answering, or older than they are. */
 export type CopiesRunner = "ok" | "off" | "down" | "outdated";
 
 /** Why a repository's copy isn't brought up to date: the runner's reasons, and the ones it can't be reached for. */
-export const COPY_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "failed", "hostKeyMissing", "keyUnreadable", "host", "unresolved"] as const;
+export const COPY_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed", "hostKeyMissing", "keyUnreadable", "host", "unresolved"] as const;
 export type CopyErrorCode = (typeof COPY_ERRORS)[number];
 export const isCopyError = (code: string | null): code is CopyErrorCode => (COPY_ERRORS as readonly (string | null)[]).includes(code);
 
@@ -19,16 +21,45 @@ export type RepoCopy = {
   error: CopyErrorCode | null;
 };
 
+/** How a repository stands, in one word for whoever looks after it, from the copy there really is. */
+export const REPO_STATES = [
+  "unassigned", // open to nobody: no copy is kept
+  "confirm", // an administrator has something to say first: who reads it at this address, what is left out, or whether it is still the same project
+  "waitingRunner", // no runner, or it doesn't answer, or is older than this
+  "preparing", // no copy with today's settings yet
+  "behind", // readable, but the last look failed
+  "failed", // no copy, and the last look failed
+  "ready",
+] as const;
+export type RepoState = (typeof REPO_STATES)[number];
+
+/** Who a repository was open to when a window was opened, and what it was: saving asks that it still is. */
+export type AccessSeen = { url: string; sourceVersion: number; roleIds: number[]; teamIds: number[] };
+
+/** A repository as an administrator sees it, with what reading its copy adds. */
+export type RepositoryView = AiRepositoryView & {
+  state: RepoState;
+  sourceVersion: number;
+  /** Its own globs never read; null: none settled yet (the first readers take the linked projects'), or unreadable: nobody reads it */
+  denyGlobs: string[] | null;
+  /** Left out of every repository, besides its own */
+  denyDefaults: string[];
+};
+
 /** The roles of the whole server and the teams a repository may be opened to. */
 export type RepoReaders = { roles: { id: number; name: string; system: string | null }[]; teams: { id: number; name: string }[] };
 
 /** How the copies stand on the server as a whole. */
-export type CopiesStatus = { runner: CopiesRunner; usedBytes: number | null; maxBytes: number | null; full: boolean };
+export type CopiesStatus = { runner: CopiesRunner; usedBytes: number | null; maxBytes: number | null; full: boolean; /** Repositories whose branch now has another history, and the commit it leads to: is it still the same project? */ otherHistory: { id: number; commit: string }[] };
 
 /** A repository a person's agents may read. */
 export type CodeSource = {
   id: number;
+  /** Its identity: the name and the folder are labels */
+  key: string;
   name: string;
+  /** Under CODE_ROOT */
+  folder: string;
   branch: string | null;
   commit: string | null;
   /** ISO time of that commit */
@@ -39,9 +70,22 @@ export type CodeSource = {
   behind: boolean;
   /** The projects it belongs to, by key */
   projects: string[];
+  /** Where a clone of it comes from: how the app tells one on the reader's computer */
+  remotes: { host: string; path: string }[];
+  /** The globs never read of it: files there are, that no answer shows */
+  excludes: string[];
 };
 /** What a person's agents read: `on` as they chose it, the repositories open to them, and the runner. */
-export type CodeSources = { on: boolean; runner: CopiesRunner; repositories: CodeSource[] };
+export type CodeSources = {
+  on: boolean;
+  runner: CopiesRunner;
+  /** Why nothing can be read now, and the same said to the reader; null: it can */
+  reason: Extract<CodeRefusal, "none" | "off" | "signInAgain" | "runnerOff" | "runnerDown" | "runnerOutdated"> | null;
+  message: string | null;
+  /** Until when their last company sign-in lets them read (ISO); null: nothing to renew. `soon`: worth saying now */
+  signIn: { until: string; soon: boolean } | null;
+  repositories: CodeSource[];
+};
 
 /**
  * A repository's page on its git host, as copied from the browser (GitHub, GitLab, Bitbucket, Gitea,

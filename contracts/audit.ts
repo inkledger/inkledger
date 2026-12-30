@@ -244,16 +244,19 @@ export const AUDIT_ACTIONS = {
   "ai.me.setPrefs": ["autoPlanOptOut"],
   "ai.scopes.upsert": ["tracker", "projectKey", "denyGlobs", "addendum", "linkedProjects", "repositoryIds", "dataSourceIds"],
   "ai.repos.create": ["name", "host", "port", "branch", "keySource", "keyFingerprint", "problem"],
-  "ai.repos.update": ["name", "host", "port", "branch", "stoppedRuns", "problem"],
+  "ai.repos.update": ["name", "host", "port", "branch", "stoppedRuns", "problem", "roleIds", "teamIds"],
   "ai.repos.rotateKey": ["name", "keyFingerprint", "keySource", "stoppedRuns", "problem"],
   "ai.repos.delete": ["name", "host", "keyFingerprint", "stoppedRuns"],
   "ai.repos.hostKeys": ["host", "port", "shown", "problem"],
   "ai.repos.pinHostKey": ["hostKeyFingerprint"],
   "ai.repos.test": ["host", "commit", "problem"],
-  "ai.repos.setAccess": ["name", "roleIds", "teamIds"],
+  "ai.repos.setAccess": ["name", "roleIds", "teamIds", "denyGlobs"],
+  // Which paths became readable or stopped being so: their globs, never what is in them
+  "ai.repos.setDeny": ["name", "added", "removed", "problem"],
+  "ai.repos.acceptHistory": ["name", "same", "commit", "roleIds", "teamIds", "stoppedRuns"],
   "ai.repos.refresh": ["name"],
-  // The server's copies of the repositories (docs/work/reference-code.md): who read which one, at which commit, never what
-  "code.read": ["name", "commit"],
+  // The server's copies of the repositories (docs/work/reference-code.md): who read which one, the first time in a day, never what
+  "code.read": ["name"],
   "code.setMine": ["on"],
   "ai.dataSources.create": ["name", "host", "port", "database", "login", "sslMode", "rowsEnabled", "allowTables", "denyTables", "maskedColumns", "problem"],
   "ai.dataSources.update": ["name", "host", "port", "database", "login", "sslMode", "rowsEnabled", "allowTables", "denyTables", "maskedColumns", "passChanged", "stoppedRuns", "problem"],

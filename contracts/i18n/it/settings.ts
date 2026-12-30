@@ -1121,6 +1121,8 @@ export const settings: Shape<typeof en> = {
           test: "Ha provato l'accesso a un repository",
           setAccess: "Ha cambiato chi legge un repository",
           refresh: "Ha chiesto di aggiornare la copia di un repository",
+          setDeny: "Ha cambiato i percorsi mai letti di un repository",
+          acceptHistory: "Ha detto se un repository è ancora lo stesso progetto",
         },
         dataSources: {
           create: "Ha aggiunto un database per la pianificazione",
@@ -2045,6 +2047,9 @@ export const settings: Shape<typeof en> = {
           repoRef: "il branch non è stato trovato",
           full: "non c'è spazio per questa copia",
           failed: "la copia non è riuscita",
+          lowDisk: "il disco del server è quasi pieno",
+          tooBig: "supera lo spazio che un repository può occupare",
+          otherHistory: "la sua storia è cambiata: conferma che è ancora lo stesso progetto",
           hostKeyMissing: "conferma prima la chiave dell'host",
           keyUnreadable: "la chiave di deploy non si apre con le chiavi del server: sostituiscila",
           host: "il server non può collegarsi a questo host",

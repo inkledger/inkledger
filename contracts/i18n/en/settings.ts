@@ -1121,6 +1121,8 @@ export const settings = {
           test: "Tried access to a repository",
           setAccess: "Changed who reads a repository",
           refresh: "Asked for a repository's copy to be updated",
+          setDeny: "Changed which paths of a repository are never read",
+          acceptHistory: "Said whether a repository is still the same project",
         },
         dataSources: {
           create: "Added a database for issue planning",
@@ -1918,6 +1920,9 @@ export const settings = {
           repoRef: "the branch wasn't found",
           full: "no room for this copy",
           failed: "the copy could not be made",
+          lowDisk: "the server's disk is nearly full",
+          tooBig: "it is bigger than one repository may take",
+          otherHistory: "its history changed: confirm it is still the same project",
           hostKeyMissing: "confirm the host's key first",
           keyUnreadable: "the deploy key can't be opened with the server's keys: replace it",
           host: "the server may not connect to this host",

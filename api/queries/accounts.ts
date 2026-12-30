@@ -244,7 +244,7 @@ export async function codeOpenersOf(user: Pick<User, "id" | "role" | "roleId">, 
 export async function reposOpenedBy(o: CodeOpeners, db: Reader = getDb()): Promise<number[]> {
   const by = [...(o.roleIds.length ? [inArray(codeRepositoryAccess.roleId, [...o.roleIds])] : []), ...(o.teamIds.length ? [inArray(codeRepositoryAccess.teamId, [...o.teamIds])] : [])];
   if (by.length === 0) return [];
-  return (await db.selectDistinct({ id: codeRepositoryAccess.repositoryId }).from(codeRepositoryAccess).where(or(...by))).map((r) => r.id);
+  return [...new Set((await db.select({ id: codeRepositoryAccess.repositoryId }).from(codeRepositoryAccess).where(or(...by))).map((r) => r.id))];
 }
 
 /**
