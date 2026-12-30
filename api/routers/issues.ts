@@ -28,7 +28,7 @@ import { env } from "../lib/env";
 import { parseStringList } from "../lib/json";
 import { issueKeyInput, LIST_MAX_ROWS } from "../lib/inputs";
 import { buildTimeline } from "../lib/history";
-import { agentCopy, issueHead } from "../issues/agentCopy";
+import { agentCopy } from "../issues/agentCopy";
 import { forgetRelationsOf, keptRelations, noRelations, relationsView, RELATIONS_LIMIT } from "../issues/relations";
 import {
   fetchIssueByKey,
@@ -48,7 +48,6 @@ import { patchKept } from "../issues/oversight";
 import { toRemoteIssue } from "../providers/jira/adapter";
 import { callMeta } from "../lib/callMeta";
 import { analyzeCommand, analyzePrompt } from "@contracts/analyze";
-import { pathsOf } from "./projectPaths";
 import { getSettings } from "./settings";
 
 
@@ -907,20 +906,17 @@ export const issuesRouter = createRouter({
     ),
 
   /**
-   * "Analyse": a command that starts the user's coding agent in the issue's project
-   * repositories, asking for an analysis only (contracts/analyze.ts). Copied, never run.
-   * An issue not in the catalogue too, when its project is one the connection knows.
+   * "Analyse": a command that starts the user's coding agent on the issue, asking for an
+   * analysis only (contracts/analyze.ts). Copied, never run. It names no folder: the agent
+   * reads the repositories through inkledger's tools, or the files where it is started.
    */
   analyzeCommand: protectedProcedure
     .input(z.object({ ...onConnection, key: issueKeyInput, minutes: z.number().int().min(5).max(1440).optional() }))
     .mutation(async ({ ctx, input }) => {
       const conn = await issueConnection(ctx.user.id, input.key, input.connectionId);
-      const head = await issueHead(ctx.user, conn, input.key);
-      const repos = head.containerId ? await pathsOf(ctx.user.id, head.containerId) : [];
-      if (!repos.length) throw new TRPCError({ code: "PRECONDITION_FAILED", message: t("server.projectPaths.none") });
-      const copy = await agentCopy(ctx.user, input.key, { connectionId: conn.id, minutes: input.minutes ?? 60, origin: new URL(ctx.req.url).origin, depth: 2, head });
+      const copy = await agentCopy(ctx.user, input.key, { connectionId: conn.id, minutes: input.minutes ?? 60, origin: new URL(ctx.req.url).origin, depth: 2 });
       const { agentCommand } = await getSettings(ctx.user.id);
-      return { command: analyzeCommand(agentCommand, repos, analyzePrompt(repos, copy.markdown)), expiresAt: copy.expiresAt };
+      return { command: analyzeCommand(agentCommand, analyzePrompt(input.key, copy.markdown)), expiresAt: copy.expiresAt };
     }),
 
   /** Links to other services on the issue (read only); only http(s) URLs. */

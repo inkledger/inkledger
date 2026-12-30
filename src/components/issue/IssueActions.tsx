@@ -174,9 +174,11 @@ export function IssueActions({
         <DropdownMenuShortcut>M</DropdownMenuShortcut>
       </DropdownMenuItem>
       <CopyForAgent issueKey={i.key} connectionId={i.connectionId ?? undefined} copy={act.copyForAgent} />
-      {i.containerId && (
-        <AnalyzeItem containerId={i.containerId} onSelect={() => void act.copyAnalyze(i.key, i.connectionId ?? undefined)} />
-      )}
+      {/* Not on a phone: a terminal command. */}
+      <DropdownMenuSeparator className="max-lg:hidden" />
+      <DropdownMenuItem className="max-lg:hidden" onSelect={() => void act.copyAnalyze(i.key, i.connectionId ?? undefined)}>
+        <TerminalSquare className="h-4 w-4" aria-hidden /> {t("pages.issueDetail.analyze")}
+      </DropdownMenuItem>
     </>
   );
 
@@ -318,21 +320,6 @@ export function IssueActions({
       {deskButton}
       <span className="contents max-lg:hidden">{logTime}</span>
       {importDialog}
-    </>
-  );
-}
-
-/** "Analyse in the code": only once the project has repositories (Settings → Repositories), and not on a phone (a terminal command). */
-function AnalyzeItem({ containerId, onSelect }: { containerId: number; onSelect: () => void }) {
-  const projects = trpc.projectPaths.list.useQuery(undefined, { staleTime: 60_000 });
-  const repos = projects.data?.find(p => p.id === containerId)?.paths ?? [];
-  if (!repos.length) return null;
-  return (
-    <>
-      <DropdownMenuSeparator className="max-lg:hidden" />
-      <DropdownMenuItem className="max-lg:hidden" onSelect={onSelect}>
-        <TerminalSquare className="h-4 w-4" aria-hidden /> {t("pages.issueDetail.analyze", { count: repos.length })}
-      </DropdownMenuItem>
     </>
   );
 }

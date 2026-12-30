@@ -568,7 +568,6 @@ export const server = {
   projectPaths: {
     badPath: "A repository path starts with / or ~/ and is one line.",
     badCommand: "The agent command is a program and its options (no ; & | $ ` or < >).",
-    none: "This issue's project has no repositories yet: add them in Settings → Repositories.",
   },
   workspace: {
     changed: "The layout changed meanwhile: reload it and try again.",

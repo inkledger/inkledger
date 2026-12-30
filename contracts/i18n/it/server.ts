@@ -576,7 +576,6 @@ export const server: Shape<typeof en> = {
   projectPaths: {
     badPath: "Il percorso di un repository inizia con / o ~/ ed è una sola riga.",
     badCommand: "Il comando dell'agente è un programma con le sue opzioni (niente ; & | $ ` o < >).",
-    none: "Il progetto di questa issue non ha ancora repository: aggiungili in Impostazioni → Repository.",
   },
   workspace: {
     changed: "Il layout è cambiato nel frattempo: ricaricalo e riprova.",

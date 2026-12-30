@@ -71,7 +71,7 @@ export function useIssueActions() {
     }
   };
 
-  /** "Analyse": a terminal command starting the coding agent in the project's repositories (contracts/analyze.ts). */
+  /** "Analyse": a terminal command starting the coding agent on the issue (contracts/analyze.ts). */
   const copyAnalyze = async (key: string, connectionId: number | undefined) => {
     const made = api.analyzeCommand.mutate({ key, connectionId });
     const copied = await copyLater(made.then(r => r.command));
