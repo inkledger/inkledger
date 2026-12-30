@@ -1,9 +1,6 @@
-// Issue planning for the visual sweep and the geometry scan (docs/work/ai-layer.md §8): a scope for the
-// LONG project with long paths and house rules, a plan on LONG-1000 (its second version, long texts in
-// every part) and a run on LONG-1001 that ended without a plan, so the issue section and Settings › AI's
-// scopes and runs are drawn with dense content. No run under way: it would keep the page busy.
-// Batch 5 too: Claude on, Mario's own key and policy, two organisation keys with long names (one
-// turned off) and people on them, this month's use by every payer, and the organisation's caps.
+// The AI layer (docs/work/ai-layer.md) for the visual sweep and the geometry scan, with long texts: the old
+// analyses of LONG-1000 (two versions, every part of the plan filled), a project with its repositories,
+// Mario's own key and policy, this month's use by every payer, and the secrets still stored.
 // The repositories people's agents read (docs/work/reference-code.md) in the states a copy has today, as
 // the runner of `repoRunner` reports them: start it with the server, or they all wait for one.
 import { sealedFor } from "../harness.mjs";
@@ -40,54 +37,24 @@ export async function seedAiPlanning(db) {
     now,
     now,
   );
-  const run = (key, title, status, version, at, extra = {}) =>
+  const plan = (version, at, trigger) =>
     db.q(
       `INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, issue_title, project_key, requested_by, connection_id, trigger, pay_mode, status, attempts,
-         playbook_version, provider, model, scope_id, result, error_code, version, created_at, started_at, finished_at)
-       VALUES ('jira', ?, ?, ?, ?, 'LONG', 1, 1, ?, 'localClaude', ?, 1, 1, 'claudeCode', ?, ?, ?, ?, ?, ?, ?, ?)`,
-      BASE, key, key, title, extra.trigger ?? "manual", status, extra.model ?? null, scope.id, extra.result ?? null, extra.error ?? null, version, at, at, at + 60_000,
+         playbook_version, provider, model, scope_id, result, version, created_at, started_at, finished_at)
+       VALUES ('jira', ?, 'LONG-1000', 'LONG-1000', ?, 'LONG', 1, 1, ?, 'localClaude', 'done', 1, 1, 'claudeCode', 'claude-opus', ?, ?, ?, ?, ?, ?)`,
+      BASE, "Aggiornare la sezione giacenze negative con il nuovo calcolo dei lotti e la riconciliazione notturna", trigger, scope.id, JSON.stringify(PLAN), version, at, at, at + 60_000,
     );
-  const title = "Aggiornare la sezione giacenze negative con il nuovo calcolo dei lotti e la riconciliazione notturna";
-  await run("LONG-1000", title, "done", 1, now - 9 * 86_400_000, { model: "claude-opus", result: JSON.stringify(PLAN) });
-  await run("LONG-1000", title, "done", 2, now - 86_400_000, { model: "claude-opus", trigger: "assigned", result: JSON.stringify(PLAN) });
-  await run("LONG-1001", "REST righe multiple per lotto", "failed", 1, now - 3_600_000, { error: "rootsUnavailable" });
+  await plan(1, now - 9 * 86_400_000, "manual");
+  await plan(2, now - 86_400_000, "assigned");
   await seedAiKeys(db, now);
   await seedAiRepos(db, scope.id, now);
-  await seedAiData(db, scope.id, now);
+  await seedAiData(db);
 }
 
-/**
- * Databases read on the server (Settings › AI): one whose role reads only, schema only; one with a
- * long name, rows on, and a role that may do more (long object names); one whose check failed.
- * Stand-in sealed passwords.
- */
-async function seedAiData(db, scopeId, now) {
-  const source = (name, host, database, login, o = {}) =>
-    db.q(
-      `INSERT INTO ai_data_sources (name, host, port, database, login, sealed_password, ssl_mode, allow_tables, deny_tables, masked_columns, rows_enabled, row_cap, statement_timeout_ms, status, check_report, checked_at, error_code, created_by, created_at, updated_at)
-       VALUES (?, ?, 5432, ?, ?, 'stand-in', ?, ?, ?, ?, ?, ?, 5000, ?, ?, ?, ?, 1, ?, ?) RETURNING id`,
-      name, host, database, login, o.ssl ?? "verify-full", JSON.stringify(o.allow ?? []), JSON.stringify(o.deny ?? []), JSON.stringify(o.masked ?? []), o.rows ?? false, o.cap ?? 100,
-      o.status ?? "new", o.report ? JSON.stringify(o.report) : null, o.status && o.status !== "new" ? now - 3_600_000 : null, o.error ?? null, now, now,
-    );
-  const [orders] = await source("Ordini", "10.20.0.15", "ordini", "inkledger_ai", { status: "ok", deny: ["public.utenti"], masked: ["email"], report: { findings: [], serverVersion: "17.2" } });
-  const [warehouse] = await source("Magazzino centrale e contabilità di gruppo con riconciliazione notturna dei lotti", "postgres-magazzino.reparto-logistica.example.internal", "magazzino_contabilita_produzione", "inkledger_pianificazione_lettura", {
-    status: "unsafe",
-    rows: true,
-    cap: 250,
-    allow: ["magazzino.*", "contabilita.movimenti_di_magazzino_riconciliati"],
-    deny: ["magazzino.credenziali_fornitori"],
-    masked: ["magazzino.fornitori.iban", "email", "telefono"],
-    report: {
-      serverVersion: "16.4",
-      findings: [
-        { code: "tableWrite", names: ["magazzino.movimenti_di_magazzino_riconciliati_per_lotto", "magazzino.giacenze_negative_storiche", "contabilita.registrazioni_di_chiusura_mensile"], more: 12 },
-        { code: "schemaCreate", names: ["public"], more: 0 },
-        { code: "maskedReadable", names: ["magazzino.fornitori.iban"], more: 0 },
-      ],
-    },
-  });
-  await source("Fatture", "fatture.example.internal", "fatture", "lettura", { status: "failed", error: "tls", ssl: "verify-full" });
-  await db.q("INSERT INTO ai_scope_data_sources (scope_id, data_source_id) VALUES (?, ?), (?, ?)", scopeId, orders.id, scopeId, warehouse.id);
+/** Databases issue planning used to read: only their name is shown, to delete the password still stored (a stand-in here). */
+async function seedAiData(db) {
+  for (const name of ["Ordini", "Magazzino centrale e contabilità di gruppo con riconciliazione notturna dei lotti", "Fatture"])
+    await db.q("INSERT INTO ai_data_sources (name, host, database, login, sealed_password, created_by, created_at, updated_at) VALUES (?, 'postgres.example.internal', 'app', 'reader', 'stand-in', 1, 1, 1)", name);
 }
 
 // Addresses that need no name looked up, on a network a test never reaches.
@@ -153,7 +120,6 @@ const OWN_OR_LOCAL = { allowed: true, modes: ["personal", "localModel"] };
 /** Claude's keys and use (Settings › AI): never opened by the sweep, so the sealed values are stand-ins. */
 async function seedAiKeys(db, now) {
   await db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.providers', ?, ?)", JSON.stringify({ ollama: { enabled: true }, claude: { enabled: true, model: "claude-opus-5-5", effort: "medium" } }), now);
-  await db.q("INSERT INTO server_settings (key, value, updated_at) VALUES ('ai.budgets', ?, ?)", JSON.stringify({ runsPerUserDay: 40, unitsPerUserMonth: 2_500_000, unitsPerOrgKeyMonth: 12_000_000, orgUnitsMonth: 50_000_000 }), now);
   // Mario's own policy: his key or the local model everywhere, issue planning on his Claude Code as the owner's.
   await db.q(
     "INSERT INTO ai_user_policies (user_id, modes, features, planning_trigger, updated_at) VALUES (1, ?, ?, 'manual', ?)",
@@ -166,19 +132,10 @@ async function seedAiKeys(db, now) {
     now,
     now,
   );
-  const [team] = await db.q(
-    "INSERT INTO ai_org_keys (name, sealed_key, key_last4, monthly_unit_cap, disabled, key_verified_at, created_by, created_at, updated_at) VALUES (?, 'stand-in', 'k7Qz', 8000000, false, ?, 1, ?, ?) RETURNING id",
-    "Squadra applicazioni mobili e integrazione magazzino con la contabilità generale",
-    now,
-    now,
-    now,
-  );
-  await db.q(
-    "INSERT INTO ai_org_keys (name, sealed_key, key_last4, monthly_unit_cap, disabled, key_verified_at, created_by, created_at, updated_at) VALUES ('Backend', 'stand-in', 'b4Rt', NULL, true, NULL, 1, ?, ?)",
-    now,
-    now,
-  );
-  await db.q("INSERT INTO ai_org_key_users (user_id, org_key_id) SELECT id, ? FROM users ORDER BY id LIMIT 6", team.id);
+  // The organisation's keys: left to delete, by name and last characters.
+  const orgKey = (name, last4) => db.q("INSERT INTO ai_org_keys (name, sealed_key, key_last4, created_by, created_at, updated_at) VALUES (?, 'stand-in', ?, 1, ?, ?) RETURNING id", name, last4, now, now);
+  const [team] = await orgKey("Squadra applicazioni mobili e integrazione magazzino con la contabilità generale", "k7Qz");
+  await orgKey("Backend", "b4Rt");
   const d = new Date(now);
   const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const use = (feature, provider, paidBy, orgKeyId, runs, input, output) =>
