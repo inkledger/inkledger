@@ -371,11 +371,11 @@ export function readGit(line: string): GitAsk {
 }
 
 const HISTORY = /^(?:[0-9a-f]{4,64}|HEAD|@)(?:[~^]\d*)*$|\.\./i;
-/** Whether a path keeps a log to a part of the repository: not its root, nor a wildcard. */
-const isPart = (path: string): boolean => !/^[./]*$/.test(path) && !/[*?[]/.test(path);
+/** Whether a path names one file: a folder may be most of the repository. */
+const isFile = (path: string): boolean => /[^/]\.\w+$/.test(path) && !/[*?[]/.test(path);
 /**
  * Whether a command goes through most of the history's contents: a text looked for in it, or the changes of
- * more commits than a page, with no path to keep to. On two cores, over an invented history of 12,000
+ * more commits than a page, but for files named one by one. On two cores, over an invented history of 12,000
  * commits and 3,000 files, a page of changes took 1 s, all of them 9 s, a text 7 s.
  */
 export function isHeavy(o: GitAsk): boolean {
@@ -384,7 +384,7 @@ export function isHeavy(o: GitAsk): boolean {
   if (o.command === "blame") return copies;
   if (o.command !== "log" || !o.changes) return false;
   const paths = [...o.before.filter((w) => !HISTORY.test(w)), ...o.after, ...o.ranges.map((r) => r.path)];
-  if (paths.length > 0 && paths.every(isPart)) return false;
+  if (paths.length > 0 && paths.every(isFile)) return false;
   // Without a number, a page of them is gone through.
   return (o.limit ?? PAGE) + o.skip > (copies ? FEW : PAGE);
 }

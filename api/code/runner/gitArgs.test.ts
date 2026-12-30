@@ -101,7 +101,9 @@ it.each<[string, boolean]>([
   ["log -L1,2:a.ts", false],
   ["log -p -- src/a.ts", false],
   ["log -p -- src", false],
-  ["log -p -n 9000 -- src", false],
+  ["log -p -n 9000 -- src", true],
+  ["log -p -n 9000 -- src/a.ts src/b.ts", false],
+  ["log -p -n 9000 -- src/a.ts src", true],
   // The whole of it, written as a path.
   ["log -p -n 9000 -- .", true],
   ["log -p -n 9000 -- '*.ts'", true],
