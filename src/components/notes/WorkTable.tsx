@@ -202,7 +202,9 @@ export function WorkTable({
     <Table
       aria-label={label}
       // Its own scroller both ways: sideways for the columns, down for the rows under a header that stays.
-      containerClassName="!mt-0 !pt-0 max-h-[70dvh] overflow-auto overscroll-x-contain lg:max-h-none lg:min-h-0 lg:flex-1"
+      // It fills its pane edge to edge, with no padding around to take the shadow room back from: with the
+      // room's negative margins its scrollbars would stand past the pane's edges, cut off.
+      containerClassName="!m-0 !p-0 max-h-[70dvh] overflow-auto overscroll-x-contain lg:max-h-none lg:min-h-0 lg:flex-1"
       className="w-max min-w-full"
     >
       <thead>

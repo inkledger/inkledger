@@ -555,19 +555,21 @@ test("Notes › Work's tables: the vault's Base views over every issue, rows ope
   });
 });
 
+/** The tables' data with 20 plans more: enough rows to scroll. */
+const seedLongTables = cookies => async db => {
+  await seedTables(cookies)(db);
+  const now = Date.now();
+  for (let n = 3; n < 23; n++)
+    await db.q(
+      `INSERT INTO issue_work (id, tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, implemented, relation, topic, tags, summary, plan_text, sections, questions, created_at, updated_at)
+       SELECT ?, 'jira', base_url, 'DEMO-104', 'DEMO-104', 'plan', ?, 1, 'approved', false, 'revision', 'Step ' || ?, '[]', '', 'x', '{}', '[]', ?, ? FROM connections WHERE id = 1`,
+      `00000000-0000-4000-8000-0000000b00${String(n).padStart(2, "0")}`, n, String(n), now, now,
+    );
+};
+
 test("Notes › Work's tables on a phone: sideways inside the table, its header stays on top, the page never sideways", { timeout: 600_000 }, async () => {
   const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
-  const many = cookies => async db => {
-    await seedTables(cookies)(db);
-    const now = Date.now();
-    for (let n = 3; n < 23; n++)
-      await db.q(
-        `INSERT INTO issue_work (id, tracker_type, tracker_base, remote_id, issue_key, kind, number, author_id, status, implemented, relation, topic, tags, summary, plan_text, sections, questions, created_at, updated_at)
-         SELECT ?, 'jira', base_url, 'DEMO-104', 'DEMO-104', 'plan', ?, 1, 'approved', false, 'revision', 'Step ' || ?, '[]', '', 'x', '{}', '[]', ?, ? FROM connections WHERE id = 1`,
-        `00000000-0000-4000-8000-0000000b00${String(n).padStart(2, "0")}`, n, String(n), now, now,
-      );
-  };
-  await withApp({ seed: many(cookies), viewport: { width: 320, height: 720 } }, async ({ page, base }) => {
+  await withApp({ seed: seedLongTables(cookies), viewport: { width: 320, height: 720 } }, async ({ page, base }) => {
     await page.goto(base + "/notes/work?layout=table&table=plans");
     const table = page.getByRole("table", { name: "Plans" });
     await table.getByRole("button", { name: "DEMO-104 Plan 22" }).waitFor();
@@ -593,5 +595,39 @@ test("Notes › Work's tables on a phone: sideways inside the table, its header 
     assert.equal(await table.isVisible(), false, "the pane takes the screen");
     await page.goBack();
     await table.getByRole("button", { name: "DEMO-104 Plan 2", exact: true }).waitFor();
+  });
+});
+
+test("Notes › Work's tables: the scroller stays inside its pane, both its scrollbars in reach", { timeout: 600_000 }, async () => {
+  const cookies = { giulia: randomBytes(32).toString("base64url"), luca: randomBytes(32).toString("base64url") };
+  await withApp({ seed: seedLongTables(cookies), classicScrollbars: true, viewport: { width: 1440, height: 700 } }, async ({ page, base }) => {
+    const plans = "/notes/work?layout=table&table=plans";
+    for (const [width, height, path] of [[1440, 700, plans], [1440, 700, `${plans}&sel=${P2}`], [390, 844, plans]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(base + path);
+      const table = page.getByRole("table", { name: "Plans" });
+      await table.getByRole("button", { name: "DEMO-104 Plan 22" }).waitFor();
+      await atRest(page);
+      const seen = await table.evaluate(t => {
+        const scroller = t.parentElement;
+        // Down to the page's end, as a person would: on a phone the table's bottom then clears the tab bar.
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" });
+        const box = scroller.getBoundingClientRect();
+        const place = scroller.parentElement.getBoundingClientRect();
+        // The bars' own middle: what a pointer aimed at them meets.
+        const bars = { down: scroller.offsetWidth - scroller.clientWidth, across: scroller.offsetHeight - scroller.clientHeight };
+        const meets = (x, y) => document.elementFromPoint(x, y) === scroller;
+        return {
+          past: { left: place.left - box.left, right: box.right - place.right, bottom: box.bottom - place.bottom },
+          bars,
+          down: meets(box.right - bars.down / 2, box.top + box.height / 2),
+          across: meets(box.left + box.width / 2, box.bottom - bars.across / 2),
+        };
+      });
+      const where = `${width} ${path}: ${JSON.stringify(seen)}`;
+      assert.ok(Object.values(seen.past).every(by => by <= 0.5), `nothing past the pane's edges, ${where}`);
+      assert.ok(seen.bars.down > 0 && seen.bars.across > 0, `it scrolls both ways, ${where}`);
+      assert.ok(seen.down && seen.across, `both scrollbars are in reach, ${where}`);
+    }
   });
 });
