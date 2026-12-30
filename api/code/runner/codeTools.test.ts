@@ -229,6 +229,8 @@ describe("history", { timeout: 60_000 }, () => {
     const byAddress = await run("log --grep=ada@example --oneline");
     expect(byAddress).toContain("Nothing found");
     expect(byAddress).toContain("email addresses in commit messages are never shown, so not searched either");
+    // One left out for that is said, also when what was asked doesn't look like an address, and when others are found.
+    for (const command of ["log --grep=example --oneline", "shortlog --grep=example", "log --grep=example --grep=APP --oneline"]) expect(await run(command)).toContain("email addresses in commit messages are never shown, so not searched either");
     // An author is found by it, as git does, and it isn't shown.
     for (const by of ["bob@example.com", "'<bob'"])
       for (const command of [`log --author=${by} --format='%s|%an|%B'`, `log --author=${by} -s`, `log --author=${by} --format=fuller`, `shortlog --author=${by}`]) {
