@@ -218,8 +218,8 @@ describe("the reading written down", () => {
     expect(readerId(reader.id)).toMatch(/^[\w-]{16,64}$/);
     expect(readerId(reader.id)).toBe(readingFor(reader, null).reader);
     expect(readerId(reader.id)).not.toBe(readerId(admin.id));
-    const { runnerRefusal } = readingFor(reader, null);
-    expect([runnerRefusal(new RunnerUnavailable("busy")), runnerRefusal(new RunnerUnavailable("unreachable")), runnerRefusal(new Error("x"))]).toEqual(["busy", "runnerDown", null]);
+    const d = readingFor(reader, null);
+    expect([new RunnerUnavailable("busy"), new RunnerUnavailable("unreachable"), new Error("x")].map((e) => d.runnerRefusal(e))).toEqual(["busy", "runnerDown", null]);
   });
 
   it("an answer that arrives after the exclusions changed isn't given, nor its next part to someone put out of the team", async () => {
