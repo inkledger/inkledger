@@ -264,6 +264,17 @@ export async function main(cfg) {
   }
 
   // ── The AI runner, before the app ────────────────────────────────────────
+  /**
+   * What the app is on now, to go back to: the image of the routed web container, else :latest. Not
+   * :latest alone: after a run cut off it may be the new one already. Nor :prev: with the same package
+   * again (code reading turned on) it is still the release before.
+   */
+  function appImageNow() {
+    const colour = activeColour();
+    const [web] = colour ? containersOf(webService(colour)) : [];
+    return (web && out("docker", ["inspect", "-f", "{{.Image}}", web])) || imageId(`${IMAGE}:latest`);
+  }
+
   /** The image the runner runs now (running or not), "" without one: what a failed update goes back to. */
   function runnerImageNow() {
     const [id] = out("docker", compose("ps", "-a", "-q", RUNNER)).split("\n").filter(Boolean);
@@ -310,10 +321,10 @@ export async function main(cfg) {
     const runnerId = cfg.withRunner ? imageId(runnerRef) : "";
     if (cfg.withRunner && !runnerId) fail(`✗ ${runnerRef} is not on this host. Nothing changed.`);
     if (cfg.withRunner && !labelOf(runnerRef, "io.inkledger.commit").startsWith(sha)) fail(`✗ ${runnerRef} was not built from commit ${sha}. Nothing changed.`);
-    const previous = imageId(`${IMAGE}:latest`);
+    const previous = appImageNow();
     const previousRunner = cfg.withRunner ? runnerImageNow() : "";
-    // The same image again (a run taken up after an interruption) leaves :prev alone.
-    if (previous && previous !== id) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
+    // The same package again leaves :prev alone.
+    if (previous && previous !== id) run("docker", ["tag", previous, `${IMAGE}:prev`]);
     run("docker", ["tag", ref, `${IMAGE}:latest`]);
     if (cfg.withRunner) {
       if (previousRunner && previousRunner !== runnerId) run("docker", ["tag", previousRunner, `${cfg.runnerImage}:prev`]);
@@ -328,9 +339,9 @@ export async function main(cfg) {
     if (loaded) return loadedImage(loaded);
     const sha = out("git", ["rev-parse", "--short", "HEAD"]);
     const full = out("git", ["rev-parse", "HEAD"]);
-    const previous = imageId(`${IMAGE}:latest`);
+    const previous = appImageNow();
     const previousRunner = cfg.withRunner ? runnerImageNow() : "";
-    if (previous) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
+    if (previous) run("docker", ["tag", previous, `${IMAGE}:prev`]);
     if (previousRunner) run("docker", ["tag", previousRunner, `${cfg.runnerImage}:prev`]);
     buildImages(run, {
       image: IMAGE,
@@ -508,18 +519,18 @@ export async function main(cfg) {
     }
     if (failure && !migrating) {
       // Nothing touched the database (the stop or the dump failed): the previous image again.
-      console.error(`↩ ${failure}: the database was not touched; back to ${IMAGE}:prev`);
-      if (previous) run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+      console.error(`↩ ${failure}: the database was not touched; back to the version before`);
+      if (previous) run("docker", ["tag", previous, `${IMAGE}:latest`]);
       await runnerBack(previousRunner);
       up(WORKER);
-      if ((await healthy(WORKER)) === null) fail(`✗ ${WORKER} on ${IMAGE}:prev is not healthy either: see its logs.`);
+      if ((await healthy(WORKER)) === null) fail(`✗ ${WORKER} on the version before is not healthy either: see its logs.`);
       up(webService(target));
-      if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on ${IMAGE}:prev is not healthy either: see its logs.`);
+      if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on the version before is not healthy either: see its logs.`);
       if (canaryWasOn) up(CANARY);
-      fail(`✗ Not updated: ${IMAGE}:prev runs as before.`, "rolled-back");
+      fail("✗ Not updated: the version before runs as it did.", "rolled-back");
     }
     if (failure) {
-      console.error(`↩ ${failure}: back to the database before the update and ${IMAGE}:prev`);
+      console.error(`↩ ${failure}: back to the database and the version before the update`);
       stop(...colours, WORKER);
       await runnerBack(previousRunner);
       if (!file) {
@@ -535,13 +546,13 @@ export async function main(cfg) {
       if (!previous) fail("✗ No previous image to go back to: the database is as it was before the update, every app process is stopped.");
       // The canary stays off (it was stopped): its server leaves nginx, else :8443 answers 502.
       canaryOff();
-      run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+      run("docker", ["tag", previous, `${IMAGE}:latest`]);
       up(WORKER);
-      if ((await healthy(WORKER)) === null) fail(`✗ ${WORKER} on ${IMAGE}:prev is not healthy either, on the restored database: see its logs.`);
+      if ((await healthy(WORKER)) === null) fail(`✗ ${WORKER} on the version before is not healthy either, on the restored database: see its logs.`);
       up(webService(target));
-      if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on ${IMAGE}:prev is not healthy either, on the restored database: see its logs.`);
+      if ((await healthy(webService(target))) === null) fail(`✗ ${webService(target)} on the version before is not healthy either, on the restored database: see its logs.`);
       routeTo(target);
-      fail(`✓ Rolled back: ${IMAGE}:prev on the database as it was before the update`, "rolled-back");
+      fail("✓ Rolled back: the version before, on the database as it was", "rolled-back");
     }
     // The canary's server out of nginx while it is off (else :8443 answers 502).
     canaryOff();
@@ -555,9 +566,9 @@ export async function main(cfg) {
   dump();
   const free = active ? otherColour(active) : "blue";
   const backToPrevious = async (why, routed) => {
-    console.error(`↩ ${why}: back to ${IMAGE}:prev (the database stays as it is)`);
+    console.error(`↩ ${why}: back to the version before (the database stays as it is)`);
     if (!previous) fail("✗ No previous image to go back to: the stack is left as it is.");
-    run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+    run("docker", ["tag", previous, `${IMAGE}:latest`]);
     if (!previousRunner) await runnerBack(previousRunner);
     if (routed && active) {
       // nginx serves the new colour: the old one must be healthy again before it is switched back,
@@ -566,7 +577,7 @@ export async function main(cfg) {
       if ((await healthy(webService(active))) === null) {
         stop(webService(active));
         if (fresh) run("docker", ["tag", fresh, `${IMAGE}:latest`]);
-        fail(`✗ ${active} on ${IMAGE}:prev is not healthy: ${free} stays up and routed on the new image, the worker too. See the logs of ${webService(active)}.`);
+        fail(`✗ ${active} on the version before is not healthy: ${free} stays up and routed on the new image, the worker too. See the logs of ${webService(active)}.`);
       }
       routeTo(active);
     }
@@ -576,7 +587,7 @@ export async function main(cfg) {
     if (previousRunner) await runnerBack(previousRunner);
     const back = started(WORKER) ? await healthy(WORKER) : null;
     if (back === null) fail("✗ The previous worker is not healthy either: see its logs.");
-    fail(`✓ Rolled back to ${IMAGE}:prev`, "rolled-back");
+    fail("✓ Rolled back to the version before", "rolled-back");
   };
   // The old worker stops before the new one starts: never two schedulers at once (background jobs
   // pause until it is healthy, a run's callback in flight is cut).

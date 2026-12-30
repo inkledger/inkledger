@@ -180,6 +180,34 @@ describe("docker-update --cluster with the AI runner", () => {
     expect(r.env).toBe("BEFORE=1\n");
   });
 
+  // The package installed yesterday, taken again to turn code reading on: :prev is still the release before it (none after a first install).
+  it.each([true, false])("turned on with the package already installed, a failure goes back to that package (an older :prev: %s)", (older) => {
+    const state = installation({ runnerRuns: false });
+    state.images["inkledger:latest"] = image("app-new", SHA);
+    if (older) state.images["inkledger:prev"] = image("app-older");
+    for (const c of ["inkledger-worker", "inkledger-web-blue"]) state.containers[c].image = "app-new";
+    state.broken = ["app-new"];
+    const r = update(state, { envBefore: "BEFORE=1\n" });
+    expect(r.code, r.out).toBe(1);
+    expect(r.after.images["inkledger:latest"]?.id).toBe("app-new");
+    expect(r.after.images["inkledger:prev"]?.id).toBe(older ? "app-older" : undefined);
+    expect(r.after.log.some((l) => l.endsWith("app-older"))).toBe(false);
+    expect(r.after.containers["ai-runner"]).toBeUndefined();
+    expect(r.env).toBe("BEFORE=1\n");
+  });
+
+  it("taken up after a run cut off, a failure goes back to what still serves, not to the new image", () => {
+    const state = installation({ runnerRuns: true });
+    state.images["inkledger:prev"] = state.images["inkledger:latest"];
+    state.images["inkledger:latest"] = image("app-new", SHA);
+    state.broken = ["app-new"];
+    const r = update(state);
+    expect(r.code, r.out).toBe(1);
+    expect(r.outcome).toBe("rolled-back");
+    expect(r.after.images["inkledger:latest"]?.id).toBe("app-old");
+    expect(running(r.after, "inkledger-worker")).toBe("app-old");
+  });
+
   it("a first installation whose runner does not start installs nothing", () => {
     const state = installation({ runnerRuns: false, installed: false });
     state.broken = ["runner-new"];
