@@ -260,6 +260,19 @@ describe("history", { timeout: 60_000 }, () => {
     expect(await run(`blame ${at.one} -- src/latin.txt`)).toContain("1\tattività uno");
   });
 
+  it.each(["log --format=%s -- .env", "log --format=%s .env"])("which commits touched a file never read, names and dates alone: %s", async (command) => {
+    const text = await run(command);
+    expect(body(text).split("\n")).toContain("first");
+    expect(text).toMatch(/contents? (is|are) never read here/);
+    expect(text).not.toContain("SECRET");
+  });
+
+  it("a name never read that no commit has: said, after looking at the whole history", async () => {
+    expect(await run("log --name-status -- '*.p12'")).toMatch(/Nothing found[^]*looked at the whole history/);
+    expect(await run("log --name-status --format=%s -- .env")).toMatch(/first\n+A\t.*\.env/);
+    expect(body(await run("shortlog -s -- .env"))).toMatch(/\d+\t/);
+  });
+
   it("-S with an accent finds it in either encoding, in the history's order", async () => {
     expect(body(await run("log -S attività --format=%s"))).toBe("second, APP-7\nfirst");
     expect(body(await run("log -G 'attività?' --format=%s -- src"))).toBe("second, APP-7\nfirst");
@@ -308,7 +321,8 @@ describe("history", { timeout: 60_000 }, () => {
     [() => `show ${at.one}:.env`, "never read here"],
     [() => `diff ${at.one}:.env ${at.one}:src/app.ts`, "never read here"],
     [() => `blame ${at.one} -- .env`, "never read here"],
-    [() => "log -- .env", "never read here"],
+    ...["-p", "--stat", "--numstat", "-U0", "--cc", "-S x", "-G x", "--follow", "--name-status -p"].map((o): [() => string, string] => [() => `log ${o} -- .env`, "never read here"]),
+    [() => `show --name-status ${at.one} -- .env`, "never read here"],
     [() => "log -L1,1:.env", "never read here"],
     [() => "log -- ':(top).env'", "plain paths"],
     [() => "log -- ':!src'", "plain paths"],

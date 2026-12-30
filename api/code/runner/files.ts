@@ -20,14 +20,14 @@ const NAMES_AT_ONCE = 200;
 
 const gone = (rel: string): Said => (at) => `${at(rel)}: not there, or never read here (code_sources says what is left out)`;
 /** Said of the name alone, whatever there is: "not there" would read as "there never was one". */
-const byRule = (rel: string): Said => (at) => `${at(rel)}: never read here, by the rules code_sources shows, so this doesn't say whether there is or ever was one. code_git log --name-status on the folder it would be in shows the names of such files`;
+const byRule = (rel: string): Said => (at) => `${at(rel)}: never read here, by the rules code_sources shows, so this doesn't say whether there is or ever was one. code_git log --name-status -- ${/^[\w./*-]+$/.test(rel) ? rel : `'${rel}'`} tells: which commits touched it, never what is in it`;
 
-/** A path as asked, inside the repository and one that may be read. */
-export function placed(place: Pick<Place, "denied">, path: string): string {
+/** A path as asked, inside the repository and one that may be read. `listed`: only which commits touched it is asked, and that is told of any. */
+export function placed(place: Pick<Place, "denied">, path: string, listed = false): string {
   const parts = path.startsWith("/inkledger/") ? null : repoPathParts(path);
   if (!parts) throw new ToolError(path.startsWith("/inkledger/") ? `${path}: in another repository than the one this command reads` : `${path}: write a path of the repository, without ".."`);
   const rel = parts.join("/");
-  if (parts.length && place.denied(parts)) throw new ToolError(byRule(rel));
+  if (!listed && parts.length && place.denied(parts)) throw new ToolError(byRule(rel));
   return rel;
 }
 

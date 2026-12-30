@@ -40,6 +40,8 @@ export type GitAsk = {
   short: boolean;
   /** It shows what changed, so contents are read */
   changes: boolean;
+  /** Something of the contents themselves is in what it shows, not only which files changed */
+  contents: boolean;
   follow: boolean;
   numbered: boolean;
   summary: boolean;
@@ -56,8 +58,10 @@ const number = (name: string, v: string): number => {
   return Number(v);
 };
 const plain = (option: string, also?: (o: GitAsk) => void): Option => ({ value: "none", take: (o) => (o.options.push(option), also?.(o)) });
-const changed = (o: GitAsk): void => void (o.changes = true);
+const changed = (o: GitAsk): void => void (o.changes = o.contents = true);
 const shows = (option: string): Option => plain(option, changed);
+/** Which files changed, and how: nothing of what is in them. */
+const listed = (o: GitAsk): void => void (o.changes = true);
 const noop: Option = { value: "none", take: () => undefined };
 /** With an optional number, a percentage among them (-M90%). */
 const scored = (name: string, option: string): Option => ({
@@ -146,8 +150,8 @@ const diffOptions: Record<string, Option> = {
   "--shortstat": shows("--shortstat"),
   "--numstat": shows("--numstat"),
   "--summary": shows("--summary"),
-  "--name-only": shows("--name-only"),
-  "--name-status": shows("--name-status"),
+  "--name-only": plain("--name-only", listed),
+  "--name-status": plain("--name-status", listed),
   "-p": shows("--patch"),
   "-u": shows("--patch"),
   "--patch": shows("--patch"),
@@ -185,7 +189,7 @@ const diffOptions: Record<string, Option> = {
     take: (o, v) => {
       if (!DIFF_FILTER.test(v)) throw new ToolError(`--diff-filter: letters such as A, D, M, R, not "${v}"`);
       o.options.push(`--diff-filter=${v}`);
-      changed(o);
+      listed(o);
     },
   },
   "--no-color": noop,
@@ -205,7 +209,7 @@ const formatOptions: Record<string, Option> = {
       o.options.push(`--date=${v}`);
     },
   },
-  "-m": shows("-m"),
+  "-m": plain("-m", listed),
   "-c": shows("-c"),
   "--cc": shows("--cc"),
 };
@@ -324,7 +328,7 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", contents: command === "show" || command === "diff", follow: false, numbered: false, summary: false, everyBranch: false };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.

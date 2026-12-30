@@ -106,16 +106,21 @@ async function toldApart(r: Run, a: GitAsk): Promise<Asked> {
       const at = word.indexOf(":");
       objects.push({ commit: await commitOf(r, word.slice(0, at)), path: placed(r.place, word.slice(at + 1)) });
     } else if (revOf(r, word)) revs.push(await commitOf(r, word));
-    else if (a.command === "blame" || (await isThere(r, word))) paths.push(word);
+    else if (a.command === "blame" || (await isThere(r, word, listsOnly(a)))) paths.push(word);
     else throw new ToolError(`${word}: neither a revision nor a path of the version read. Before a path that is no longer there write "--"; a revision is a commit's hash, HEAD or ${r.place.at.branch}, with ~n or ^n after it (no other branch and no tag is kept here)`);
   }
-  return { revs, objects, paths: [...paths, ...a.after].map((p) => pathOf(r, p)) };
+  return { revs, objects, paths: [...paths, ...a.after].map((p) => pathOf(r, p, listsOnly(a))) };
 }
 
 const WILD = /[*?[\]]/;
-const pathOf = (r: Run, path: string): string => {
+/**
+ * It tells which commits there are, by whom, and at most the names of the files they touched: as true of a
+ * file never read as of any other (without a path the same log names it), and nothing of what is in it.
+ */
+const listsOnly = (a: GitAsk): boolean => (a.command === "log" || a.command === "shortlog") && !a.contents && !a.search && !a.follow && a.ranges.length === 0;
+const pathOf = (r: Run, path: string, listed = false): string => {
   if (path.startsWith(":")) throw new ToolError(`${path}: write plain paths, git's ":" forms aren't read here`);
-  return placed(r.place, path);
+  return placed(r.place, path, listed);
 };
 /** A path as git takes it: as it is written, or with git's own wildcards. */
 const spec = (path: string): string => (WILD.test(path) ? path : `:(literal)${path}`);
@@ -127,7 +132,7 @@ async function kindOf(r: Run, commit: string, path: string): Promise<{ kind: str
   const [, kind, hash] = /^\d+ (\w+) ([0-9a-f]+)\t/.exec((await ask(r, ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", commit, "--", path])) ?? "") ?? [];
   return kind === undefined ? null : { kind, hash };
 }
-const isThere = async (r: Run, word: string): Promise<boolean> => WILD.test(word) || (await kindOf(r, r.place.at.readCommit, pathOf(r, word))) !== null || submoduleAt(r.missing, pathOf(r, word)) !== null;
+const isThere = async (r: Run, word: string, listed: boolean): Promise<boolean> => WILD.test(word) || (await kindOf(r, r.place.at.readCommit, pathOf(r, word, listed))) !== null || submoduleAt(r.missing, pathOf(r, word, listed)) !== null;
 
 // --- commits, as they come
 type Fields = Readonly<Record<string, string>>;
@@ -392,6 +397,7 @@ async function about(r: Run, a: GitAsk, paths: readonly string[], empty: boolean
   // Said every time, never only when one was left out: that would tell which addresses there are.
   if (a.greps.length > 0) notes.push(() => "email addresses in commit messages are never shown, so not searched either: --author finds a person by theirs");
   if (a.everyBranch) notes.push(() => `one branch of each repository is kept here, ${r.place.at.branch} of this one: what is only on another isn't in this answer`);
+  for (const p of paths) if (p !== "" && r.place.denied(p.split("/"))) notes.push((at) => `${at(p)}: its contents are never read here, by the rules code_sources shows: only which commits touched it`);
   const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);
   if (empty) {
     notes.push(() => `looked at the whole history of ${r.place.at.branch} up to ${r.place.at.readCommit.slice(0, 12)}${paths.length ? ", at these paths only" : ""}`);

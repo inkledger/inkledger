@@ -97,7 +97,11 @@ one a search covers every repository.
 - Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,
   submodules (and which repository they are), links, Git LFS files. A false "not found" is worse than
   an error: a path hidden by its name answers that this says nothing of whether there is or ever was one,
-  and `code_sources` lists every name and extension left out, not only the repository's globs.
+  and `code_sources` lists every name and extension left out, not only the repository's globs. Which commits
+  touched such a path is told when asked (`log`, `shortlog`, `--name-status`): a log without a path names it
+  anyway. Anything with contents in it (`-p`, `--stat`, `-S`, `-L`, `--follow`, `show`, `blame`) is refused.
+- Whether the runner is there is asked before a reading, never once its answer is here: what a person may
+  read is checked again then, and a runner being replaced goes away right after its last answer.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins
   before the model sees them; Claude Code saves a very long one to a local file. A log with no number of
   commits comes a page at a time and says so, before a long page as well as after it: of an answer kept in a
