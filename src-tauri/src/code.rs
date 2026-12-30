@@ -1015,25 +1015,25 @@ mod tests {
     #[test]
     fn tools_read_crlf_and_skip_what_isnt_code() {
         let t = Temp::new("tools");
-        t.file("README.md", b"# Shop\r\nMAGA-400 notes\r\n");
-        t.file("src/Inventory.kt", b"line 1\n// MAGA-400 stock\nline 3\n");
+        t.file("README.md", b"# Shop\r\nAPP-400 notes\r\n");
+        t.file("src/Inventory.kt", b"line 1\n// APP-400 stock\nline 3\n");
         t.file("src/logo.png", &[0x89, 0x50, 0, 0, b'M', b'A', b'G', b'A', b'-', b'4', b'0', b'0']);
-        t.file("node_modules/x/index.js", b"MAGA-400");
-        t.file(".git/HEAD", b"MAGA-400");
-        let hits = grep(&t.0, "maga-400", false, None).unwrap();
+        t.file("node_modules/x/index.js", b"APP-400");
+        t.file(".git/HEAD", b"APP-400");
+        let hits = grep(&t.0, "app-400", false, None).unwrap();
         assert_eq!(
             hits.hits,
             vec![
-                Hit { path: "README.md".into(), line: 2, text: "MAGA-400 notes".into() },
-                Hit { path: "src/Inventory.kt".into(), line: 2, text: "// MAGA-400 stock".into() }
+                Hit { path: "README.md".into(), line: 2, text: "APP-400 notes".into() },
+                Hit { path: "src/Inventory.kt".into(), line: 2, text: "// APP-400 stock".into() }
             ]
         );
         assert_eq!(grep(&t.0, r"stock$", true, Some("*.kt")).unwrap().hits.len(), 1);
         assert!(grep(&t.0, "(", true, None).is_err());
         let r = read(&t.0, "README.md", None, None).unwrap();
-        assert_eq!((r.total, r.lines.clone()), (2, vec!["# Shop".to_string(), "MAGA-400 notes".to_string()]));
+        assert_eq!((r.total, r.lines.clone()), (2, vec!["# Shop".to_string(), "APP-400 notes".to_string()]));
         assert!(read(&t.0, "src/logo.png", None, None).is_err());
-        assert_eq!(read(&t.0, "src/Inventory.kt", Some(2), Some(2)).unwrap().lines, vec!["// MAGA-400 stock"]);
+        assert_eq!(read(&t.0, "src/Inventory.kt", Some(2), Some(2)).unwrap().lines, vec!["// APP-400 stock"]);
         assert_eq!(find(&t.0, "*inventory*", "").unwrap().paths, vec!["src/Inventory.kt"]);
         assert_eq!(find(&t.0, "src/**/*.kt", "").unwrap().paths, vec!["src/Inventory.kt"]);
         let listed = ls(&t.0, "").unwrap();
@@ -1063,10 +1063,10 @@ mod tests {
         }
         let t = Temp::new("private");
         t.file(".git/config", b"url = https://token@example.com/shop.git");
-        t.file(".env", b"TOKEN=MAGA-400-secret");
+        t.file(".env", b"TOKEN=APP-400-secret");
         t.file(".env.example", b"TOKEN=");
-        t.file("deploy/server.pem", b"PRIVATE KEY MAGA-400");
-        t.file("src/a.kt", b"MAGA-400");
+        t.file("deploy/server.pem", b"PRIVATE KEY APP-400");
+        t.file("src/a.kt", b"APP-400");
         for path in [".git/config", ".git", ".env", "deploy/server.pem", r"deploy\SERVER.PEM"] {
             assert!(read(&t.0, path, None, None).is_err(), "{path}");
         }
@@ -1074,7 +1074,7 @@ mod tests {
         let names: Vec<String> = ls(&t.0, "").unwrap().entries.into_iter().map(|e| e.name).collect();
         assert!(!names.iter().any(|n| n == ".env" || n == ".git"), "{names:?}");
         assert!(names.iter().any(|n| n == ".env.example"));
-        let hits: Vec<String> = grep(&t.0, "MAGA-400|token@", true, None).unwrap().hits.into_iter().map(|h| h.path).collect();
+        let hits: Vec<String> = grep(&t.0, "APP-400|token@", true, None).unwrap().hits.into_iter().map(|h| h.path).collect();
         assert_eq!(hits, vec!["src/a.kt"]);
         assert!(find(&t.0, "*", "").unwrap().paths.iter().all(|p| !p.ends_with(".env") && !p.ends_with(".pem")));
         assert!(read(&t.0, ".env.example", None, None).is_ok());
@@ -1128,7 +1128,7 @@ mod tests {
 
     #[test]
     fn reads_git_log_output() {
-        let out = "\u{1e}abc123\u{1f}2026-10-01\u{1f}MAGA-400 fix stock\n\nM\tsrc/Stock.kt\nR100\told.kt\tnew.kt\n\u{1e}def456\u{1f}2026-09-30\u{1f}Other\n";
+        let out = "\u{1e}abc123\u{1f}2026-10-01\u{1f}APP-400 fix stock\n\nM\tsrc/Stock.kt\nR100\told.kt\tnew.kt\n\u{1e}def456\u{1f}2026-09-30\u{1f}Other\n";
         let commits = parse_git_log(out);
         assert_eq!(commits.len(), 2);
         assert_eq!(
@@ -1148,14 +1148,14 @@ mod tests {
         git(&["init", "-q"]);
         t.file("src/Stock.kt", b"val stock = 0\n");
         git(&["add", "."]);
-        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "MAGA-400 stock never below zero"]);
-        let log = git_log(&t.0, Some("maga-400"), None, 5).unwrap();
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "APP-400 stock never below zero"]);
+        let log = git_log(&t.0, Some("app-400"), None, 5).unwrap();
         assert_eq!(log.commits.len(), 1);
         assert_eq!(log.commits[0].files, vec![Changed { status: "A".into(), path: "src/Stock.kt".into() }]);
         let hash = &log.commits[0].hash[..10];
         let show = git_show(&t.0, hash, None).unwrap();
         assert!(show.text.contains("val stock = 0"), "{}", show.text);
-        assert!(git_log(&t.0, Some("MAGA-999"), None, 5).unwrap().commits.is_empty());
+        assert!(git_log(&t.0, Some("APP-999"), None, 5).unwrap().commits.is_empty());
     }
 
     #[test]

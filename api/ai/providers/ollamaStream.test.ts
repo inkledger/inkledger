@@ -46,13 +46,13 @@ describe("readOllamaPieces", () => {
   it("tool calls come as their own piece, arguments as an object or JSON text", async () => {
     const calls = (list: unknown[]) => `${JSON.stringify({ message: { role: "assistant", content: "", tool_calls: list }, done: false })}\n`;
     const out: unknown[] = [];
-    const text = line("Let me look") + calls([{ function: { name: "grep", arguments: { repo: "app", query: "MAGA-400" } } }, { function: { name: "read", arguments: '{"repo":"app","path":"a.kt"}' } }, { nope: 1 }]) + line("", true);
+    const text = line("Let me look") + calls([{ function: { name: "grep", arguments: { repo: "app", query: "APP-400" } } }, { function: { name: "read", arguments: '{"repo":"app","path":"a.kt"}' } }, { nope: 1 }]) + line("", true);
     for await (const piece of readOllamaPieces(chunks(text))) out.push(piece);
     expect(out).toEqual([
       { text: "Let me look" },
       {
         toolCalls: [
-          { name: "grep", arguments: { repo: "app", query: "MAGA-400" } },
+          { name: "grep", arguments: { repo: "app", query: "APP-400" } },
           { name: "read", arguments: { repo: "app", path: "a.kt" } },
         ],
       },
@@ -64,7 +64,7 @@ describe("toolCallsInText", () => {
   const tools = ["grep", "read", "find"];
   it("a call some models write as text instead of tool_calls (qwen2.5-coder): bare, fenced, tagged, several, an array", () => {
     expect(toolCallsInText('{"name": "find", "arguments": {"pattern": "*Desk*", "repo": "ikl"}}', tools)).toEqual([{ name: "find", arguments: { pattern: "*Desk*", repo: "ikl" } }]);
-    expect(toolCallsInText('```json\n{"name": "grep", "arguments": {"repo": "0", "query": "MAGA-400"}}\n```', tools)).toEqual([{ name: "grep", arguments: { repo: "0", query: "MAGA-400" } }]);
+    expect(toolCallsInText('```json\n{"name": "grep", "arguments": {"repo": "0", "query": "APP-400"}}\n```', tools)).toEqual([{ name: "grep", arguments: { repo: "0", query: "APP-400" } }]);
     expect(toolCallsInText('<tool_call>\n{"name": "read", "arguments": {"repo": "app", "path": "a.kt"}}\n</tool_call>', tools)).toEqual([{ name: "read", arguments: { repo: "app", path: "a.kt" } }]);
     expect(toolCallsInText('{"name": "grep", "arguments": {"query": "a"}}\n{"name": "grep", "arguments": {"query": "b"}}', tools)).toHaveLength(2);
     expect(toolCallsInText('[{"name": "grep", "arguments": {"query": "a"}}]', tools)).toEqual([{ name: "grep", arguments: { query: "a" } }]);
@@ -81,13 +81,13 @@ describe("toolCallsInText", () => {
 
   it("anything else stays an answer: prose, a call followed by more prose, a tool not offered, other JSON", () => {
     for (const text of [
-      "MAGA-400 looks solved: the commit changed the stock check.",
+      "APP-400 looks solved: the commit changed the stock check.",
       'For example {"name": "grep", "arguments": {"query": "a"}} would search, but I already know.',
       'I will run:\n{"name": "bash", "arguments": {"cmd": "ls"}}',
       '{"name": "bash", "arguments": {"cmd": "ls"}}',
       '{"name": "grep", "arguments": {"query": "a"}}\n{"name": "bash", "arguments": {}}',
       '{"status": "done"}',
-      "```json\n{\"key\": \"MAGA-400\"}\n```",
+      "```json\n{\"key\": \"APP-400\"}\n```",
       "",
     ])
       expect(toolCallsInText(text, tools), text).toBeNull();

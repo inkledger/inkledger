@@ -6,7 +6,7 @@
 ## Constraints and out of scope
 - `fix/move-runbook` postponed to 0.3.4 (user decision, 19 Dec): it removes the CI deploy job and its rehearsal (B3) and review (B4) are open.
 - No features, no rewritten migrations, no i18n text, mods stay 1.0.0.
-- Commits as lmuschera, no AI co-author trailer: gate on authors and trailers before every land push.
+- Commits as the git config identity, no AI co-author trailer: gate on authors and trailers before every land push.
 - Heavy work under /tmp/ikl-heavy.lock (load < 7, nice). Test servers with PROVIDERS_READ_ONLY=1.
 
 ## Decisions

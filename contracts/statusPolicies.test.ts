@@ -18,13 +18,13 @@ describe("which rule applies", () => {
     const rules = [
       ...team,
       rule({ scope: "user", teamId: null, situation: "fixPushed", targetStatusId: "7", targetStatusName: "In review" }),
-      rule({ scope: "user", teamId: null, projectKey: "GEOC", situation: "fixPushed", targetStatusId: "8", targetStatusName: "Pronto" }),
-      rule({ projectKey: "GEOC", situation: "fixPushed", targetStatusId: "9", targetStatusName: "Team GEOC" }),
+      rule({ scope: "user", teamId: null, projectKey: "APP", situation: "fixPushed", targetStatusId: "8", targetStatusName: "Pronto" }),
+      rule({ projectKey: "APP", situation: "fixPushed", targetStatusId: "9", targetStatusName: "Team APP" }),
     ];
-    expect(ruleFor(rules, "fixPushed", "GEOC")).toMatchObject({ targetStatusId: "8" });
-    expect(ruleFor(rules, "fixPushed", "VEND")).toMatchObject({ targetStatusId: "7" });
-    expect(ruleFor(team, "fixPushed", "VEND")).toMatchObject({ targetStatusId: "5" });
-    expect(ruleFor(rules.filter((r) => r.scope === "team"), "fixPushed", "geoc")).toMatchObject({ targetStatusId: "9" });
+    expect(ruleFor(rules, "fixPushed", "APP")).toMatchObject({ targetStatusId: "8" });
+    expect(ruleFor(rules, "fixPushed", "WEB")).toMatchObject({ targetStatusId: "7" });
+    expect(ruleFor(team, "fixPushed", "WEB")).toMatchObject({ targetStatusId: "5" });
+    expect(ruleFor(rules.filter((r) => r.scope === "team"), "fixPushed", "app")).toMatchObject({ targetStatusId: "9" });
   });
 
   it("two teams saying different things is a conflict, the same thing is not", () => {

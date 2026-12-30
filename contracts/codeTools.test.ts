@@ -84,8 +84,8 @@ describe("globMatch", () => {
 describe("parseToolArgs", () => {
   it("reads what models send: numbers and booleans as strings, defaults filled", () => {
     expect(parseToolArgs("read", { repo: "app", path: "a.ts", from: "10", to: 20 })).toEqual({ ok: true, args: { repo: "app", path: "a.ts", from: 10, to: 20 } });
-    expect(parseToolArgs("grep", { repo: 0, query: "MAGA-400", regex: "false" })).toEqual({ ok: true, args: { repo: 0, query: "MAGA-400", regex: false } });
-    expect(parseToolArgs("git_log", { repo: "app", grep: "MAGA-400" })).toMatchObject({ ok: true, args: { limit: 10 } });
+    expect(parseToolArgs("grep", { repo: 0, query: "APP-400", regex: "false" })).toEqual({ ok: true, args: { repo: 0, query: "APP-400", regex: false } });
+    expect(parseToolArgs("git_log", { repo: "app", grep: "APP-400" })).toMatchObject({ ok: true, args: { limit: 10 } });
     expect(parseToolArgs("ls", { repo: "app" })).toEqual({ ok: true, args: { repo: "app", path: "" } });
   });
 
@@ -109,15 +109,15 @@ describe("find", () => {
 
 describe("formatToolResult", () => {
   it("search hits as path:line, a file with its line numbers", () => {
-    expect(formatToolResult("grep", { hits: [{ path: "src/a.kt", line: 12, text: "  val x = MAGA-400" }], truncated: false, files: 3 })).toContain("src/a.kt:12: val x = MAGA-400");
+    expect(formatToolResult("grep", { hits: [{ path: "src/a.kt", line: 12, text: "  val x = APP-400" }], truncated: false, files: 3 })).toContain("src/a.kt:12: val x = APP-400");
     const read = formatToolResult("read", { path: "a.kt", from: 9, to: 10, total: 40, lines: ["one", "two"] });
     expect(read).toContain("9: one\n10: two");
     expect(read).toContain("lines 9–10 of 40");
   });
 
   it("commits with their files; capped with a note", () => {
-    const log = formatToolResult("git_log", { commits: [{ hash: "abc1234def", date: "2026-10-01", subject: "MAGA-400 fix stock", files: [{ status: "M", path: "src/Stock.kt" }] }] });
-    expect(log).toContain("abc1234def 2026-10-01 MAGA-400 fix stock");
+    const log = formatToolResult("git_log", { commits: [{ hash: "abc1234def", date: "2026-10-01", subject: "APP-400 fix stock", files: [{ status: "M", path: "src/Stock.kt" }] }] });
+    expect(log).toContain("abc1234def 2026-10-01 APP-400 fix stock");
     expect(log).toContain("M src/Stock.kt");
     const long = formatToolResult("git_show", { text: "x".repeat(TOOL_RESULT_CHARS * 2), truncated: false });
     expect(long.length).toBeLessThanOrEqual(TOOL_RESULT_CHARS);

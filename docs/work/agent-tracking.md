@@ -27,7 +27,7 @@ Done = batches 1-6 below landed with their checks, ci:local green, in v0.3.0.
 - Claude Code hooks live in the inkledger plugin (studio/claude-plugins until the public repo is created on explicit OK).
 - Full plan: ~/.claude/plans/coordinati-con-le-altre-sprightly-possum.md (two adversarial review passes).
 
-## Decisions (user, 2026-12-16): starts and stops confirmed in the app (GEOC-23359)
+## Decisions (user, 2026-12-16): starts and stops confirmed in the app
 - Every timer an agent would start or stop is a card (agent-write "timer-start" / "timer-stop", api/agent/writeRequests.ts):
   start_tracking and stop_tracking answer pending and wait up to two minutes, as the tracker writes; the auto-stop is a card
   too (once per tracking; the card never expires, and one put off with Later is asked again 4 h after
@@ -40,7 +40,7 @@ while the timer still runs, user decision 20 Dec 2026). No card where no time st
 - An older app (no `confirm`) is told to update. The session's heartbeat is registered when the start is pending, so a late
   approval is live at once; what the app measures meanwhile is not kept (no row followed yet: agent-activity, informative).
 - Plan: ~/.claude/plans/joyful-bubbling-gray.md (three review passes).
-- 2026-12-17 (user, after GEOC-23403): a session following the user's own timer never lets it run unnoticed: at work done,
+- 2026-12-17 (user): a session following the user's own timer never lets it run unnoticed: at work done,
   and on stop_tracking, the user gets the stop card too (Stop, or Let it go: it runs on, unfollowed); a paused timer asks
   nothing. track answers noteSaved (the note became the timer's, or the timer had one). Plan:
   ~/.claude/plans/followed-timer-stop-card.md.

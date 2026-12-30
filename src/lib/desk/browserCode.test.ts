@@ -31,16 +31,16 @@ function folder(name: string, tree: Tree): DirHandle {
 }
 
 const root = folder("shop", {
-  ".git": { HEAD: "ref: refs/heads/main MAGA-400", config: "url = https://token@example.com/shop.git" },
-  ".env": "TOKEN=MAGA-400-secret",
+  ".git": { HEAD: "ref: refs/heads/main APP-400", config: "url = https://token@example.com/shop.git" },
+  ".env": "TOKEN=APP-400-secret",
   ".env.example": "TOKEN=",
   // Not a key's real marker: the repository refuses anything shaped like one (modules.test.ts).
-  deploy: { "server.pem": "fake key material MAGA-400" },
-  node_modules: { lib: { "x.js": "MAGA-400 inside a dependency" } },
-  dist: { "app.js": "MAGA-400 built" },
-  "README.md": "# Shop\r\nMAGA-400 notes\r\n",
+  deploy: { "server.pem": "fake key material APP-400" },
+  node_modules: { lib: { "x.js": "APP-400 inside a dependency" } },
+  dist: { "app.js": "APP-400 built" },
+  "README.md": "# Shop\r\nAPP-400 notes\r\n",
   src: {
-    "InventoryService.kt": Array.from({ length: 900 }, (_, i) => (i === 41 ? "// MAGA-400: stock below zero" : `line ${i + 1}`)).join("\n"),
+    "InventoryService.kt": Array.from({ length: 900 }, (_, i) => (i === 41 ? "// APP-400: stock below zero" : `line ${i + 1}`)).join("\n"),
     "logo.png": new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0x4d, 0x41, 0x47, 0x41]),
   },
 });
@@ -52,11 +52,11 @@ describe("browserTool", () => {
   });
 
   it("grep: hits with line numbers, never in .git, node_modules, build output or binaries; CRLF read as lines", async () => {
-    const out = await browserTool(root, "grep", { repo: "shop", query: "maga-400" });
+    const out = await browserTool(root, "grep", { repo: "shop", query: "app-400" });
     expect(out.ok && out.result).toEqual({
       hits: [
-        { path: "README.md", line: 2, text: "MAGA-400 notes" },
-        { path: "src/InventoryService.kt", line: 42, text: "// MAGA-400: stock below zero" },
+        { path: "README.md", line: 2, text: "APP-400 notes" },
+        { path: "src/InventoryService.kt", line: 42, text: "// APP-400: stock below zero" },
       ],
       truncated: false,
       // README, the Kotlin file and .env.example: the binary and the private files aren't read.
@@ -74,11 +74,11 @@ describe("browserTool", () => {
 
   it("read: a line range, at most 400 lines a call", async () => {
     const out = await browserTool(root, "read", { repo: "shop", path: "src/InventoryService.kt", from: 41, to: 42 });
-    expect(out.ok && out.result).toEqual({ path: "src/InventoryService.kt", from: 41, to: 42, total: 900, lines: ["line 41", "// MAGA-400: stock below zero"] });
+    expect(out.ok && out.result).toEqual({ path: "src/InventoryService.kt", from: 41, to: 42, total: 900, lines: ["line 41", "// APP-400: stock below zero"] });
     const whole = await browserTool(root, "read", { repo: "shop", path: "src/InventoryService.kt" });
     expect(whole.ok && "lines" in whole.result && whole.result.lines.length).toBe(400);
     const crlf = await browserTool(root, "read", { repo: "shop", path: "README.md" });
-    expect(crlf.ok && crlf.result).toEqual({ path: "README.md", from: 1, to: 2, total: 2, lines: ["# Shop", "MAGA-400 notes"] });
+    expect(crlf.ok && crlf.result).toEqual({ path: "README.md", from: 1, to: 2, total: 2, lines: ["# Shop", "APP-400 notes"] });
     expect((await browserTool(root, "read", { repo: "shop", path: "src/logo.png" })).ok).toBe(false);
   });
 
@@ -130,8 +130,8 @@ describe("grep with a regular expression: nothing can hold the page", () => {
   });
 
   it("everyday patterns still run", async () => {
-    const code = folder("code", { "a.kt": "fun stockLevel(item: Item) = item.qty\nval x = MAGA-400" });
-    for (const query of ["fun\\s+\\w+\\s*\\(", "MAGA-\\d{3}", "(?:val|var) x", "stock(Level)?", "[a-z]+Level", "\\d{1,3}\\.\\d{1,3}|MAGA-400", "^val x( = )?", "\\w+\\s*=\\s*\\w+-\\d+", "fun\\s+\\w+\\s*\\(\\w+:\\s+\\w+\\)"]) {
+    const code = folder("code", { "a.kt": "fun stockLevel(item: Item) = item.qty\nval x = APP-400" });
+    for (const query of ["fun\\s+\\w+\\s*\\(", "APP-\\d{3}", "(?:val|var) x", "stock(Level)?", "[a-z]+Level", "\\d{1,3}\\.\\d{1,3}|APP-400", "^val x( = )?", "\\w+\\s*=\\s*\\w+-\\d+", "fun\\s+\\w+\\s*\\(\\w+:\\s+\\w+\\)"]) {
       const out = await browserTool(code, "grep", { repo: "code", query, regex: true });
       expect(out.ok && "hits" in out.result && out.result.hits.length, query).toBe(1);
     }

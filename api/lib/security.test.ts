@@ -19,7 +19,7 @@ describe("isForbiddenAddress", () => {
     (ip) => expect(isForbiddenAddress(ip)).toBe(true),
   );
 
-  it.each(["10.39.201.91", "192.168.1.10", "172.16.0.5", "203.0.113.10", "2001:db8::1"])(
+  it.each(["10.30.20.10", "192.168.1.10", "172.16.0.5", "203.0.113.10", "2001:db8::1"])(
     "allows %s (on-prem Jira lives on private ranges)",
     (ip) => expect(isForbiddenAddress(ip)).toBe(false),
   );
@@ -42,7 +42,7 @@ describe("isForbiddenAddress", () => {
   it.each(["64:ff9b::cb00:710a", "2002:cb00:710a::1", "::ffff:a00:1"])("allows %s (a translated public or private address)", (ip) =>
     expect(isForbiddenAddress(ip)).toBe(false),
   );
-  it.each(["10.39.201.91", "192.168.1.10", "172.16.0.5", "100.101.102.103", "fd12::1", "::ffff:10.0.0.1"])(
+  it.each(["10.30.20.10", "192.168.1.10", "172.16.0.5", "100.101.102.103", "fd12::1", "::ffff:10.0.0.1"])(
     "keeps a service on the internet off %s (private ranges are for self-hosted trackers)",
     (ip) => expect(isForbiddenAddress(ip, "public")).toBe(true),
   );

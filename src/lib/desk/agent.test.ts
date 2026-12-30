@@ -27,16 +27,16 @@ function server(rounds: (body: DeskChatRequest, n: number) => DeskChatEvent[]) {
 /** A conversation already under way: no evidence is gathered first (that has its own tests). */
 const earlier = [
   { role: "user" as const, content: "Which one first?" },
-  { role: "assistant" as const, content: "MAGA-400." },
+  { role: "assistant" as const, content: "APP-400." },
 ];
-const base = { history: [], question: "Is MAGA-400 solved?", panes: [], tools: ["code_grep", "code_read", "code_git"] as const, repos: ["app"], issues: [{ key: "MAGA-400", title: "Stock goes below zero" }] };
+const base = { history: [], question: "Is APP-400 solved?", panes: [], tools: ["code_grep", "code_read", "code_git"] as const, repos: ["app"], issues: [{ key: "APP-400", title: "Stock goes below zero" }] };
 
 const MARK = { key: "1.1.0123456789ab", rulesId: "0123456789ab" };
 const came = (text: string, more: Partial<Reading> = {}): Reading => ({ ok: true, text, marks: [MARK], read: [], ...more });
 
 describe("runAgent", () => {
   it("a tool round: the call runs here, its result goes back, then the answer", async () => {
-    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "MAGA-400" } }) : answer("Solved in **MAGA-400**.")));
+    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "APP-400" } }) : answer("Solved in **APP-400**.")));
     const ran: DeskChatToolCall[] = [];
     const events: AgentEvent[] = [];
     const end = await runAgent(
@@ -45,18 +45,18 @@ describe("runAgent", () => {
         post: body => s.post(body),
         runTool: async call => {
           ran.push(call);
-          return came("src/Stock.kt:12: // MAGA-400");
+          return came("src/Stock.kt:12: // APP-400");
         },
       },
       e => events.push(e),
     );
     expect(end).toBe("done");
-    expect(ran).toEqual([{ name: "code_grep", arguments: { pattern: "MAGA-400" } }]);
+    expect(ran).toEqual([{ name: "code_grep", arguments: { pattern: "APP-400" } }]);
     expect(s.posted[1].messages.map(m => m.role)).toEqual(["user", "assistant", "user", "assistant", "tool"]);
-    expect(s.posted[1].messages[4]).toEqual({ role: "tool", name: "code_grep", content: "src/Stock.kt:12: // MAGA-400", marks: [MARK] });
+    expect(s.posted[1].messages[4]).toEqual({ role: "tool", name: "code_grep", content: "src/Stock.kt:12: // APP-400", marks: [MARK] });
     expect(s.posted[0].code?.tools).toEqual(["code_grep", "code_read", "code_git"]);
     expect(events.filter(e => e.type === "step").map(e => e.type === "step" && e.step.status)).toEqual(["running", "done"]);
-    expect(events.at(-1)).toMatchObject({ type: "done", markdown: "Solved in **MAGA-400**." });
+    expect(events.at(-1)).toMatchObject({ type: "done", markdown: "Solved in **APP-400**." });
   });
 
   it("after the last round the model gets no tools and must answer", async () => {
@@ -110,16 +110,16 @@ describe("runAgent", () => {
         post: body => s.post(body),
         runTool: async call => {
           asked.push(call);
-          return call.name === "code_grep" ? came("src/Stock.kt:12: // MAGA-400 stock") : came("error: not now", { ok: false, marks: [] });
+          return call.name === "code_grep" ? came("src/Stock.kt:12: // APP-400 stock") : came("error: not now", { ok: false, marks: [] });
         },
         describe: call => call.name,
       },
       () => {},
     );
-    expect(asked[0]).toEqual({ name: "code_grep", arguments: { pattern: "MAGA-400", "-i": true, output_mode: "content", head_limit: 20, path: "/inkledger/app/" } });
-    expect(asked[1]).toEqual({ name: "code_git", arguments: { command: "log -n 20 -i --grep='MAGA-400'", repo: "app" } });
+    expect(asked[0]).toEqual({ name: "code_grep", arguments: { pattern: "APP-400", "-i": true, output_mode: "content", head_limit: 20, path: "/inkledger/app/" } });
+    expect(asked[1]).toEqual({ name: "code_git", arguments: { command: "log -n 20 -i --grep='APP-400'", repo: "app" } });
     expect(s.posted).toHaveLength(1);
-    expect(s.posted[0].code).toEqual({ tools: [], found: [1, 2].map(() => ({ label: "code_grep", text: "src/Stock.kt:12: // MAGA-400 stock", marks: [MARK] })) });
+    expect(s.posted[0].code).toEqual({ tools: [], found: [1, 2].map(() => ({ label: "code_grep", text: "src/Stock.kt:12: // APP-400 stock", marks: [MARK] })) });
   });
 
   it("the server is always told the page can have code read: with none in reach it says why", async () => {
@@ -132,7 +132,7 @@ describe("runAgent", () => {
 describe("runAgent: a tool given up on", () => {
   it("is told to stop when it takes too long", async () => {
     let seen: AbortSignal | undefined;
-    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "MAGA-400" } }) : answer("Too slow to say.")));
+    const s = server((_, n) => (n === 0 ? calls({ name: "code_grep", arguments: { pattern: "APP-400" } }) : answer("Too slow to say.")));
     const end = await runAgent(
       { ...base, history: earlier, tools: [...base.tools], mode: "tools" },
       {
@@ -175,7 +175,7 @@ describe("runAgent: evidence first, also for a model with tools", () => {
     const s = server(() => answer("ok"));
     const asked: string[] = [];
     await runAgent(
-      { ...base, history: [{ role: "user", content: "Is MAGA-400 solved?" }, { role: "assistant", content: "Yes." }], tools: [...base.tools], mode: "tools" },
+      { ...base, history: [{ role: "user", content: "Is APP-400 solved?" }, { role: "assistant", content: "Yes." }], tools: [...base.tools], mode: "tools" },
       { post: body => s.post(body), runTool: async call => (asked.push(call.name), came("x")) },
       () => {},
     );
@@ -214,7 +214,7 @@ describe("compactWire", () => {
 
 describe("what the loop searches by itself", () => {
   it("each key, then the title's distinctive words", () => {
-    expect(searchedFor([{ key: "MAGA-400", title: "Inventario: la giacenza va sotto zero dopo il reso" }])).toEqual({ keys: ["MAGA-400"], words: ["inventario", "giacenza"] });
+    expect(searchedFor([{ key: "APP-400", title: "Inventario: la giacenza va sotto zero dopo il reso" }])).toEqual({ keys: ["APP-400"], words: ["inventario", "giacenza"] });
   });
 
   it("the repositories of the issues' projects, three at most; every one at once when none is linked", () => {

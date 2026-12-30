@@ -29,15 +29,15 @@ async function fakeJira() {
   const host = privateAddress();
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
-    if (req.method === "GET" && url.pathname.endsWith("/issue/GEOC-16618")) {
+    if (req.method === "GET" && url.pathname.endsWith("/issue/APP-16618")) {
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({
         id: "16618",
-        key: "GEOC-16618",
+        key: "APP-16618",
         fields: {
           summary: "Planner outside the catalogue",
           status: { id: "1", name: "Aperto", statusCategory: { key: "new" } },
-          project: { key: "GEOC", name: "Geo" },
+          project: { key: "APP", name: "App" },
           issuetype: { name: "Task" },
           priority: { name: "Media" },
           labels: [],
@@ -59,7 +59,7 @@ test("a link by identity to an issue not imported opens it live from its tracker
   const jira = await fakeJira();
   try {
     await withApp({ seed: db => db.q("UPDATE connections SET base_url = ? WHERE id = 1", jira.url) }, async ({ page, base }) => {
-      await page.goto(`${base}/issues/1/16618?k=GEOC-16618`);
+      await page.goto(`${base}/issues/1/16618?k=APP-16618`);
       await page.getByRole("heading", { name: /Planner outside the catalogue/ }).first().waitFor();
       await page.getByRole("button", { name: /Import/ }).first().waitFor();
       assert.equal(await page.getByText("Page not found").count(), 0);

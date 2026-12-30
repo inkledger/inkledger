@@ -4,7 +4,7 @@ import { dayKey, painted, settled, start, trpcProcs, atRest } from "./harness.mj
 
 const ROUTES = ["/", "/issues", "/issues/desk", "/issues/DEMO-101", "/timesheet", "/timesheet?view=month", "/board", "/reports", "/settings", "/settings/store", "/settings/ai", "/settings/repositories", "/info", "/feedback", "/notes", "/notes/new", "/notes/trash", "/todos", "/pinboard"];
 const VIEWPORTS = [320, 390, 768, 1024, 1400];
-const TOKEN = "MAGA-398-ThisIsAVeryLongUnbrokenTokenThatMustNotPushActionsOutsideTheRow-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const TOKEN = "APP-398-ThisIsAVeryLongUnbrokenTokenThatMustNotPushActionsOutsideTheRow-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 async function seed(db) {
   const now = Date.now();
@@ -139,8 +139,8 @@ for (const width of VIEWPORTS) {
       const palette = page.getByRole("dialog").last();
       await palette.waitFor();
       // The server's search for it (sent once the typing pauses) answered, its results drawn.
-      const searched = page.waitForResponse(r => trpcProcs(r.url()).includes("notes.search") && decodeURIComponent(r.url()).includes("MAGA-398"));
-      await page.keyboard.type("MAGA-398");
+      const searched = page.waitForResponse(r => trpcProcs(r.url()).includes("notes.search") && decodeURIComponent(r.url()).includes("APP-398"));
+      await page.keyboard.type("APP-398");
       await searched;
       await palette.getByRole("option").filter({ hasText: "DEMO-101" }).first().waitFor();
       await atRest(page);

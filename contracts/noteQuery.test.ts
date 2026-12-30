@@ -14,12 +14,12 @@ describe("parseNoteQuery: dates beside the words", () => {
     const [d] = parseNoteQuery("creata:7d", now).dates;
     expect(d.field).toBe("created");
     expect(new Date(d.from!).getTime()).toBe(new Date(2026, 9, 24).getTime());
-    const [u] = parseNoteQuery("updated>2026-10-01 MAGA-12", now).dates;
+    const [u] = parseNoteQuery("updated>2026-10-01 APP-12", now).dates;
     expect(u).toEqual({ field: "updated", from: new Date(2026, 9, 2).toISOString(), to: undefined });
   });
 
   it("keys, links and other words stay text; a negated or unknown term is not a date", () => {
-    expect(parseNoteQuery("MAGA-12 https://x.it/a data:oggi", now).text).toBe("MAGA-12 https://x.it/a");
+    expect(parseNoteQuery("APP-12 https://x.it/a data:oggi", now).text).toBe("APP-12 https://x.it/a");
     expect(parseNoteQuery("-data:oggi metadata:oggi", now)).toEqual({ text: "-data:oggi metadata:oggi", dates: [], bad: [] });
   });
 

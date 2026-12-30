@@ -40,7 +40,7 @@ const sec = (ms: number) => ms / 1000;
 /** A timer's id in a split: its issue on its connection. */
 export const timerId = (connectionId: number, issueKey: string) => issueIdentity(connectionId, issueKey);
 
-/** The row a stretch's others make in the dialog ("With VEND-2352"). */
+/** The row a stretch's others make in the dialog ("With WEB-2352"). */
 export const groupKey = (others: string[]) => [...others].sort().join("|");
 
 /** The target's unlogged time, cut where the set of timers running beside it changes. */

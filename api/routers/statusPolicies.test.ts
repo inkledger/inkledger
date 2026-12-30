@@ -69,9 +69,9 @@ describe("status policies", () => {
   });
 
   it("one's own rule: set again replaces it, a status the tracker doesn't list is refused, nobody else removes it", async () => {
-    await as.max.statusPolicies.setMine({ connectionId: conn.max, projectKey: "geoc", situation: "verified", targetStatusId: "4" });
-    const again = await as.max.statusPolicies.setMine({ connectionId: conn.max, projectKey: "GEOC", situation: "verified", targetStatusId: "3", allowBackward: true });
-    expect(again).toMatchObject({ projectKey: "GEOC", targetStatusName: "Fatto", allowBackward: true });
+    await as.max.statusPolicies.setMine({ connectionId: conn.max, projectKey: "app", situation: "verified", targetStatusId: "4" });
+    const again = await as.max.statusPolicies.setMine({ connectionId: conn.max, projectKey: "APP", situation: "verified", targetStatusId: "3", allowBackward: true });
+    expect(again).toMatchObject({ projectKey: "APP", targetStatusName: "Fatto", allowBackward: true });
     expect((await as.max.statusPolicies.list({ connectionId: conn.max })).mine).toHaveLength(1);
     await expect(as.max.statusPolicies.setMine({ connectionId: conn.max, situation: "verified", targetStatusId: "99" })).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(as.ned.statusPolicies.setMine({ connectionId: conn.max, situation: "verified", targetStatusId: "3" })).rejects.toMatchObject({ code: "NOT_FOUND" });

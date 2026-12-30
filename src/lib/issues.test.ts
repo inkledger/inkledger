@@ -11,8 +11,8 @@ describe("branchName", () => {
         "issue error 500 spain BUT ALSO THE REST OF THE WORLD"
       )
     ).toBe("feature/DEMO-22744-issue-error-500-spain-but-also");
-    expect(branchName("MAGA-1", "Why is the café quality higher?")).toBe(
-      "feature/MAGA-1-why-is-the-cafe-quality-higher"
+    expect(branchName("APP-1", "Why is the café quality higher?")).toBe(
+      "feature/APP-1-why-is-the-cafe-quality-higher"
     );
     expect(
       branchName("REST-9", "REST (Pet-IT)(/AppVenditore/Pet/save) >>>>")
@@ -21,30 +21,30 @@ describe("branchName", () => {
   });
 
   it("never ends on a one-letter or linking word (a name that reads as cut)", () => {
-    expect(branchName("MAGA-399", "Creazione inventario da app magazziniere v.2 e altro")).toBe(
-      "feature/MAGA-399-creazione-inventario-da-app-magazziniere"
+    expect(branchName("APP-399", "Creazione inventario da app responsabile v.2 e altro")).toBe(
+      "feature/APP-399-creazione-inventario-da-app-responsabile"
     );
-    expect(branchName("MAGA-12", "Export of the orders for the")).toBe("feature/MAGA-12-export-of-the-orders");
-    expect(branchName("MAGA-13", "Import step 2")).toBe("feature/MAGA-13-import-step-2");
+    expect(branchName("APP-12", "Export of the orders for the")).toBe("feature/APP-12-export-of-the-orders");
+    expect(branchName("APP-13", "Import step 2")).toBe("feature/APP-13-import-step-2");
   });
 
   it("stays within the length, cut at a word", () => {
-    const name = branchName("MAGA-7", "Riconciliazione automatica movimentazioni magazzino internazionale straordinaria");
+    const name = branchName("APP-7", "Riconciliazione automatica movimentazioni magazzino internazionale straordinaria");
     expect(name.length).toBeLessThanOrEqual(60);
-    expect(name).toBe("feature/MAGA-7-riconciliazione-automatica-movimentazioni");
+    expect(name).toBe("feature/APP-7-riconciliazione-automatica-movimentazioni");
   });
 
   it("a bug is a bugfix branch, in the tracker's language too", () => {
-    expect(branchName("MAGA-5", "Crash on save", { issueType: "Bug" })).toBe("bugfix/MAGA-5-crash-on-save");
-    expect(branchName("MAGA-6", "Errore al salvataggio", { issueType: "Errore" })).toBe("bugfix/MAGA-6-errore-al-salvataggio");
-    expect(branchName("MAGA-8", "Nuova vista", { issueType: "Attività" })).toBe("feature/MAGA-8-nuova-vista");
+    expect(branchName("APP-5", "Crash on save", { issueType: "Bug" })).toBe("bugfix/APP-5-crash-on-save");
+    expect(branchName("APP-6", "Errore al salvataggio", { issueType: "Errore" })).toBe("bugfix/APP-6-errore-al-salvataggio");
+    expect(branchName("APP-8", "Nuova vista", { issueType: "Attività" })).toBe("feature/APP-8-nuova-vista");
   });
 });
 
 describe("commitMessage", () => {
   it("starts with the key, as Jira links commits by it", () => {
-    expect(commitMessage("MAGA-399", "  Creazione inventario\n da app ")).toBe("MAGA-399 Creazione inventario da app");
-    expect(commitMessage("MAGA-1", "")).toBe("MAGA-1");
+    expect(commitMessage("APP-399", "  Creazione inventario\n da app ")).toBe("APP-399 Creazione inventario da app");
+    expect(commitMessage("APP-1", "")).toBe("APP-1");
     // Control characters dropped: a terminal may act on them when the message is pasted.
     expect(commitMessage("APP-1", "Fix\x1b[31m red\x07 now\x9bx\x7f\r\nend")).toBe("APP-1 Fix[31m red nowx end");
   });
