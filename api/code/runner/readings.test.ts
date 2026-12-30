@@ -3,7 +3,7 @@ import { rulesIdOf, type CodeCall } from "../tools";
 import type { ReadSource } from "./protocol";
 import { placesOn, searchCacheOn } from "./machine";
 import { createQueue } from "./queue";
-import { createReadings, queueFor, HEAVY_WAITING, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
+import { createReadings, queueFor, HEAVY_WAITING, OPEN_EACH, ReadingStopped, RUN_MS, WAIT_MS, WAITING_EACH, WAITING_MAX, type ReadingsOptions, type Unit, type UnitResult } from "./readings";
 
 // Whose turn it is, for how long, and how much is kept: the rest of a reading's contract is in
 // api/code/reading.test.ts, with the server's side.
@@ -203,6 +203,58 @@ describe("whose turn it is", () => {
     expect(w.begun()).toEqual(["heavy 1"]);
     expect(w.readings.under().tickets).toBe(0);
   });
+
+  it("gives a place that frees to whoever was served least recently, however long the others' line", async () => {
+    const w = world({ queue: createQueue({ short: { places: 1, each: 1 }, heavy: { places: 1, each: 1 } }) });
+    for (const lane of ["heavy", "short"]) {
+      for (const what of ["a1", "a2", "a3"]) void w.ask("ada", `${lane} ${what}`);
+      for (const what of ["b1", "b2"]) void w.ask("bob", `${lane} ${what}`);
+      void w.ask("cid", `${lane} c1`);
+      await settled();
+      const order: string[] = [];
+      for (let i = 0; i < 6; i++) {
+        const last = w.runs[w.runs.length - 1];
+        order.push(last.what);
+        last.answer("found");
+        await settled();
+      }
+      expect(order).toEqual(["a1", "b1", "c1", "a2", "b2", "a3"].map((what) => `${lane} ${what}`));
+    }
+  });
+
+  it("holds what one reader has open to a number, what has begun too; what is known already is given", async () => {
+    const w = world();
+    const known = w.ask("ada", "known");
+    await settled();
+    w.of("known")[0].answer("found");
+    await known;
+    // All of the same search, under way: none of them waits its turn.
+    const open = Array.from({ length: OPEN_EACH }, () => w.ask("ada", "same"));
+    await settled();
+    expect(w.begun()).toEqual(["known", "same"]);
+    expect(await w.ask("ada", "same")).toMatchObject({ status: "refused", code: "busy", detail: expect.stringContaining("of yours") });
+    expect(await w.ask("ada", "known")).toMatchObject({ status: "done" });
+    const bob = w.ask("bob", "same");
+    await settled();
+    w.of("same")[0].answer("found");
+    expect((await Promise.all([...open, bob])).every((a) => a.status === "done")).toBe(true);
+    // Over: as many again.
+    void w.ask("ada", "more");
+    await settled();
+    expect(w.begun()).toEqual(["known", "same", "more"]);
+  });
+
+  it("shares nothing between two histories of the same version", async () => {
+    let archive = "before";
+    const w = world({ locate: async (s) => ({ ok: true, archive, at: { key: s.key, branch: "main", readCommit: COMMIT, committedAt: "2026-12-30T08:00:00Z", latestCommit: COMMIT, rulesId: s.rulesId } }) });
+    void w.ask("ada", "same");
+    await settled();
+    // The branch went on and came back: what may be read of it changed meanwhile.
+    archive = "after";
+    void w.ask("bob", "same");
+    await settled();
+    expect(w.of("same")).toHaveLength(2);
+  });
 });
 
 describe("what is kept in memory", () => {
@@ -266,6 +318,37 @@ describe("what is kept in memory", () => {
     await settled();
     for (const r of w.of("e")) r.answer("fine");
     expect(await next).toMatchObject({ status: "done" });
+  });
+
+  it("counts once what several searches under way share", async () => {
+    const w = world({ queue: createQueue({ short: { places: 30, each: 30 }, heavy: { places: 2, each: 1 } }), memory: { answer: 60, reader: 100, all: 150 }, compose: () => ({ text: "a page of it", error: false }) });
+    const same = Array.from({ length: 12 }, () => w.ask("ada", "same", [1, 2, 3]));
+    await settled();
+    expect(w.of("same")).toHaveLength(3);
+    for (const id of [0, 1]) w.of("same")[id].answer(".".repeat(40));
+    await settled();
+    const bob = w.ask("bob", "other", [1, 2]);
+    await settled();
+    for (const r of w.of("other")) r.answer(".".repeat(40));
+    expect(await bob).toMatchObject({ status: "done" });
+    w.of("same")[2].answer("");
+    expect((await Promise.all(same)).every((a) => a.status === "done")).toBe(true);
+  });
+
+  it("one reader alone never takes the room of the others: past their share only theirs stop", async () => {
+    const w = world({ queue: createQueue({ short: { places: 30, each: 30 }, heavy: { places: 2, each: 1 } }), memory: { answer: 60, reader: 100, all: 150 }, compose: () => ({ text: "a page of it", error: false }) });
+    const mine = ["a", "b", "c", "d"].map((what) => ({ what, answer: w.ask("ada", what, [1, 2, 3]) }));
+    await settled();
+    for (const { what } of mine) {
+      for (const id of [0, 1]) w.of(what)[id].answer(".".repeat(40));
+      await settled();
+    }
+    const bob = w.ask("bob", "other", [1, 2, 3]);
+    await settled();
+    for (const r of w.of("other")) r.answer(".".repeat(40));
+    expect(await bob).toMatchObject({ status: "done" });
+    for (const r of w.runs.filter((x) => !x.signal.aborted)) r.answer("");
+    expect((await Promise.all(mine.map((m) => m.answer))).map((a) => a.status)).toEqual(["done", "refused", "refused", "refused"]);
   });
 });
 
