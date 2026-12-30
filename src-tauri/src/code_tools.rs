@@ -170,7 +170,12 @@ fn folders(tool: &str, args: &Value) -> Option<Vec<String>> {
             None => vec![file(args)],
         },
         "git" => match text(args, "repo").trim() {
-            "" => vec![],
+            // Paths written whole in the command, bare or after a revision.
+            "" => text(args, "command")
+                .split(|c: char| c.is_whitespace() || c == '\'' || c == '"')
+                .filter_map(|w| of(w.find(ROOT).filter(|&i| i == 0 || w[..i].ends_with(':')).map_or("", |i| &w[i..])))
+                .map(Some)
+                .collect(),
             r if r.starts_with(ROOT) => vec![of(r)],
             r => vec![of(&format!("{ROOT}{r}"))],
         },
@@ -762,6 +767,9 @@ pub(crate) mod tests {
         assert_eq!(of("git", json!({ "command": "log", "repo": "shop" })), shop);
         assert_eq!(of("git", json!({ "command": "log", "repo": "/inkledger/shop/" })), shop);
         assert_eq!(of("git", json!({ "command": "log" })), None);
+        assert_eq!(of("git", json!({ "command": "log --oneline -- /inkledger/shop/src" })), shop);
+        assert_eq!(of("git", json!({ "command": "show HEAD:/inkledger/shop/a" })), shop);
+        assert_eq!(of("git", json!({ "command": "log --grep=not/inkledger/shop/a" })), None);
     }
 
     #[test]
