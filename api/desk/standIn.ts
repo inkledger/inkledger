@@ -1,8 +1,6 @@
 // The Desk's tests: repositories opened to people as the settings do it, and a runner that stands in for
 // the real one (api/code/runner/readings.ts proves that one), answering what the test says.
-import type { ReadAnswer, ReadRequest } from "../code/runner/protocol";
-import type { RunnerClient } from "../code/runner/client";
-import { sourceKeyOf } from "../code/tools";
+import { sourceKeyOf, type ReadAnswer, type ReadRequest, type RunnerClient } from "../code";
 import { newSessionId } from "../lib/crypto";
 import { hashSessionId } from "../lib/security";
 import { sessionCookie } from "../lib/session";

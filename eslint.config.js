@@ -5,6 +5,25 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
+// What a part of the server may not import: the same modules named by import() are caught too.
+// The agent's `await import("../router")` (api/agent/writeRequests.ts) stays allowed on purpose: it
+// is the tRPC caller, not the AI layer.
+const aiBoundary = {
+  selector: 'ImportExpression[source.value=/\\/(ai|chat\\/ai)(\\/|\\.|$)/]',
+  group: ['**/ai/**', '**/routers/ai*', '**/chat/ai*'],
+  message: 'Issue work and the agent API must not import the AI layer (api/ai/**, the ai routers, chat/ai): move what they share to api/work.',
+}
+const codeBoundary = {
+  selector: 'ImportExpression[source.value=/^(\\.\\.?\\/)+code\\/(?!index$)/]',
+  regex: '^(\\.\\.?/)+code/(?!index$)',
+  message: 'Import the repositories people read from api/code (its index) only.',
+}
+const serverBoundaries = (...boundaries) => ({
+  'no-restricted-syntax': ['error', ...boundaries.map(({ selector, message }) => ({ selector, message }))],
+  'no-restricted-imports': ['error', { patterns: boundaries.map(({ group, regex, message }) => (group ? { group, message } : { regex, message })) }],
+})
+const aiFree = ['api/agent/**/*.ts', 'api/work/**/*.ts', 'api/routers/work.ts', 'api/issues/agentCopy.ts']
+
 export default defineConfig([
   // Build outputs (the native shell's Rust and Android builds write JS there too), and the local-only studio
   globalIgnores(['dist', 'coverage', 'drizzle', 'drizzle.config.ts', 'src-tauri/target', 'src-tauri/gen', '.claude', 'studio', 'dist-pages', 'site/.gen']),
@@ -53,17 +72,26 @@ export default defineConfig([
     files: ['api/**/*.ts', 'db/**/*.ts', 'contracts/**/*.ts', 'scripts/**/*.ts', '*.config.ts'],
     languageOptions: { globals: globals.node },
   },
+  // Two boundaries of the server. A later block replaces an earlier one's rule, so a file under both
+  // is given both lists at once (serverBoundaries).
+  {
+    // The repositories people read are a module of their own: the rest of the server takes from its
+    // index only. Its runner (api/ai-runner.ts) is built from inside, and tests may look inside.
+    files: ['api/**/*.ts'],
+    ignores: ['api/code/**', 'api/ai-runner.ts', 'api/**/*.test.ts'],
+    rules: serverBoundaries(codeBoundary),
+  },
   {
     // The agent API and issue work never depend on the AI layer: MCP works with AI turned off.
     // This guards direct imports only: a file that imports one that imports the AI layer isn't seen
     // (the agent routes reach the whole appRouter through callerFor, so the chain can't be cut by a test either).
-    files: ['api/agent/**/*.ts', 'api/work/**/*.ts', 'api/routers/work.ts', 'api/issues/agentCopy.ts'],
-    rules: {
-      // A dynamic import() of the same modules is caught too. The agent's `await import("../router")`
-      // (api/agent/writeRequests.ts) stays allowed on purpose: it is the tRPC caller, not the AI layer.
-      'no-restricted-syntax': ['error', { selector: 'ImportExpression[source.value=/\\/(ai|chat\\/ai)(\\/|\\.|$)/]', message: 'Issue work and the agent API must not import the AI layer, not even dynamically.' }],
-      'no-restricted-imports': ['error', { patterns: [{ group: ['**/ai/**', '**/routers/ai*', '**/chat/ai*'], message: 'Issue work and the agent API must not import the AI layer (api/ai/**, the ai routers, chat/ai): move what they share to api/work.' }] }],
-    },
+    files: aiFree,
+    rules: serverBoundaries(aiBoundary),
+  },
+  {
+    files: aiFree,
+    ignores: ['api/**/*.test.ts'],
+    rules: serverBoundaries(aiBoundary, codeBoundary),
   },
   {
     files: ['scripts/**/*.mjs'],

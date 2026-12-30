@@ -5,8 +5,7 @@
 import type { Hono } from "hono";
 import type { HttpBindings } from "@hono/node-server";
 import { z } from "zod";
-import { leaveCode, moreCode, readCode, sourcesOf } from "../code";
-import { CODE_CALLS, ticketSchema } from "../code/tools";
+import { CODE_CALLS, leaveCode, moreCode, readCode, sourcesOf, ticketSchema } from "../code";
 import { AGENT_BASE, answer, asOwner, badBody, badInput, bodyOf } from "./http";
 
 /** What the app holds from the conversation (src-tauri/src/code_reading.rs) goes with each call. */

@@ -9,3 +9,15 @@ export { leaveCode, moreCode, readCode, readingFor, sourcesOf } from "./read";
 export { leaveCodeAs, moreCodeAs, readCodeAs, type OpenSource, type ReadingDeps } from "./reading";
 export type { CodeCallName } from "./tools";
 export { setReadsRepositories } from "./access";
+// The repositories as an administrator keeps them (the ai router).
+export { accessByRepo, copiesStatus, readersToChoose, readingState, setAccess } from "./access";
+export { DenyUnreadable, setDeny } from "./deny";
+export { DeployKeyError, generateDeployKey, parseDeployKey } from "./repos/sshKey";
+export { assertSafeSshHost, parseSshAddress, SshAddressError } from "./repos/sshAddress";
+export { HttpsAddressError, parseHttpsAddress } from "./repos/httpsAddress";
+export { parseCa } from "./repos/caCertificate";
+export { AccessRefused, acceptHistory, assertFreeName, createRepo, deleteRepo, KeyShared, NameTaken, noteRepoTest, openAccess, pinHostKey, privateKeyOf, replaceAccess, repoById, reposByScope, repoView, repoViews, scopesReading, setScopeReposIn, updateRepo, type HttpsSecret, type RepoAccessSecret, type RepoAddress } from "./repos/store";
+export { ChangedMeanwhile, RepoGone } from "./repos/row";
+export { RunnerUnavailable, type RunnerClient } from "./runner/client";
+export { hostKeyLine, type ReadAnswer, type ReadRequest, type RepoTestAnswer, type ScannedHostKey } from "./runner/protocol";
+export { CODE_CALLS, sourceKeyOf, ticketSchema } from "./tools";
