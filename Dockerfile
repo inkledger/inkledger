@@ -1,7 +1,6 @@
 # syntax=docker/dockerfile:1
 # Where the build stage runs: the image's own platform, unless scripts/deploy/package.mjs says this machine's
-# (nothing taken from it is compiled here, and Node is unreliable under emulation; the runner's one binary is
-# the target's: scripts/runner-dist.mjs).
+# (nothing taken from it is compiled here, and Node is unreliable under emulation).
 ARG INKLEDGER_BUILD_PLATFORM
 # Pinned by digest (reproducible builds; Dependabot proposes updates).
 FROM --platform=${INKLEDGER_BUILD_PLATFORM:-$TARGETPLATFORM} node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
@@ -12,30 +11,28 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN npm install -g --ignore-scripts "$(node -p 'require("./package.json").packageManager')"
 RUN pnpm install --frozen-lockfile
 COPY . .
-# The platform of the image being made (buildx sets it), for the runner's Claude Code binary.
-ARG TARGETARCH
-# The AI runner's files go aside before the prune (its SDK is a dev dependency): the server's dist/ stays as it was.
-RUN pnpm run build && node scripts/runner-dist.mjs /runner && pnpm prune --prod --ignore-scripts \
+# The AI runner's bundle (whole, nothing beside it) goes aside: the server's dist/ carries none of it.
+RUN pnpm run build && mkdir -p /runner/dist && mv dist/ai-runner.js /runner/dist/ && pnpm prune --prod --ignore-scripts \
     # Kept by the prune as drizzle-orm's optional peers, never loaded by the server: PGlite (tests,
     # pglite: URLs only), TypeScript (types), better-sqlite3 (a migration script). ~70 MB less.
     && rm -rf node_modules/.pnpm/@electric-sql+pglite@* node_modules/.pnpm/typescript@* node_modules/.pnpm/better-sqlite3@*
 
-# The AI runner (docker build --target runner; docs/work/ai-layer.md §4): issue planning paid with a key,
-# beside the server and without its secrets. Claude Code over the repositories each job checks out
-# with git over ssh. Before the server's stage, which stays the default target.
+# The AI runner (docker build --target runner; docs/work/reference-code.md): the copies of the repositories
+# people's agents read, beside the server and without its secrets. Before the server's stage, which stays
+# the default target.
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
 # The commit built: an update from a package checks it (scripts/docker-cluster.mjs).
 ARG INKLEDGER_COMMIT=""
 LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
-      org.opencontainers.image.description="inkledger AI runner — issue planning paid with a key" \
+      org.opencontainers.image.description="inkledger AI runner — the repositories people's agents read" \
       org.opencontainers.image.licenses="MIT" \
       io.inkledger.commit="${INKLEDGER_COMMIT}"
 WORKDIR /app
 ENV NODE_ENV=production \
     AI_REPOS_DIR=/app/ai-repos \
     AI_RUNNER_PORT=47830
-# git and ssh: the repositories; bash and ripgrep: Claude Code's own tools; libgcc/libstdc++: its binary.
-RUN apk add --no-cache git openssh-client bash ripgrep libgcc libstdc++ && mkdir -p /app/ai-repos && chown node:node /app/ai-repos
+# git and ssh: the repositories; ripgrep: the search over them.
+RUN apk add --no-cache git openssh-client ripgrep && mkdir -p /app/ai-repos && chown node:node /app/ai-repos
 COPY --from=build --chown=node:node /runner/ ./
 USER node
 EXPOSE 47830

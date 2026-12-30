@@ -1,8 +1,8 @@
-// The server's side of the AI runner (docs/work/ai-layer.md §4, batch 6): AI_RUNNER_URL and
-// AI_RUNNER_TOKEN set, issue planning paid with an API key runs there. Nothing here imports the
-// runner's own code (git, the Agent SDK): the server image stays as it is (api/code/runner/graph.test.ts).
+// The server's side of the AI runner (docs/work/reference-code.md): AI_RUNNER_URL and AI_RUNNER_TOKEN
+// set, the repositories people read are kept there. Nothing here imports the runner's own code (git,
+// ripgrep): the server image stays without it (api/code/runner/graph.test.ts).
 import { env } from "../../lib/env";
-import { readAnswerSchema, RUNNER_PROTOCOL_COPIES, type HostKeysRequest, type LeaveRequest, type MoreRequest, type ReadAnswer, type ReadRequest, type RepoTest, type RepoTestAnswer, type RunnerEvent, type RunnerHealth, type RunnerJob, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
+import { readAnswerSchema, RUNNER_PROTOCOL_COPIES, type HostKeysRequest, type LeaveRequest, type MoreRequest, type ReadAnswer, type ReadRequest, type RepoTest, type RepoTestAnswer, type RunnerHealth, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
 
 /** The runner can't take the request now: down or unreachable, at its limit, or refusing this server's token. */
 export class RunnerUnavailable extends Error {
@@ -15,8 +15,6 @@ export class RunnerUnavailable extends Error {
 
 export type RunnerClient = {
   health(): Promise<RunnerHealth | null>;
-  /** One job to its outcome; progress lines are passed on as they come. */
-  run(job: RunnerJob, o: { signal: AbortSignal; onProgress?: (e: Extract<RunnerEvent, { type: "progress" }>) => Promise<void> }): Promise<Extract<RunnerEvent, { type: "done" | "failed" }>>;
   hostKeys(req: HostKeysRequest): Promise<ScannedHostKey[]>;
   test(repo: RepoTest): Promise<RepoTestAnswer>;
   /** Which repositories people may read: answered at once, looked at in the background */
@@ -55,34 +53,6 @@ export function runnerClientFor(cfg: { url: string; token: string }): RunnerClie
       } catch {
         return null;
       }
-    },
-    async run(job, o) {
-      const res = await call("/jobs", { method: "POST", body: JSON.stringify(job), signal: o.signal });
-      if (!res.body) throw new RunnerUnavailable("unreachable", "no answer");
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      for (;;) {
-        let chunk: Awaited<ReturnType<typeof reader.read>>;
-        try {
-          chunk = await reader.read();
-        } catch (e) {
-          if (o.signal.aborted) throw e;
-          throw new RunnerUnavailable("unreachable", "cut off");
-        }
-        if (chunk.done) break;
-        buffer += chunk.value;
-        let nl: number;
-        while ((nl = buffer.indexOf("\n")) >= 0) {
-          const line = buffer.slice(0, nl).trim();
-          buffer = buffer.slice(nl + 1);
-          if (!line) continue;
-          const e = JSON.parse(line) as RunnerEvent;
-          // Kept before the next line is read: steps land in order, the last one last.
-          if (e.type === "progress") await o.onProgress?.(e);
-          else return e;
-        }
-      }
-      throw new RunnerUnavailable("unreachable", "ended without an outcome");
     },
     async hostKeys(req) {
       const body = (await (await call("/hostkeys", { method: "POST", body: JSON.stringify(req), timeoutMs: 30_000 })).json()) as { keys: ScannedHostKey[] };
@@ -131,7 +101,7 @@ const HEALTH_TTL_MS = 30_000;
 
 /** Whether the runner answers (asked at most every 30 s): "off" when none is set up. */
 export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "off"> {
-  // Runs go to the runner from the worker only: a web replica has no view of it worth saying.
+  // Said by the worker only: a web replica has no view of it worth saying.
   if (!env.runsBackground) return "off";
   const runner = currentRunner();
   if (!runner) return "off";
@@ -139,7 +109,7 @@ export async function runnerState(now = Date.now()): Promise<"ok" | "down" | "of
   return health.ok ? "ok" : "down";
 }
 
-/** What a job just showed about the runner (it answered, or not), kept for the next health question. */
+/** What a call just showed about the runner (it answered, or not), kept for the next health question. */
 export function noteRunner(ok: boolean, now = Date.now()): void {
   health = { at: now, ok };
 }

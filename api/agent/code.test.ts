@@ -108,7 +108,7 @@ beforeAll(async () => {
   await library.sync({ keep: sync.map((r) => ({ id: r.id, url: r.url, sourceVersion: r.sourceVersion })), repos: sync, now: sync.map((r) => r.id) });
   await library.settled();
   const tools = createCodeTools();
-  const runner = createRunnerApp({ token: TOKEN, root, git, library, query: async function* () {}, tools: { ...tools, run: (place, call, signal) => (held ?? tools.run)(place, call, signal) } });
+  const runner = createRunnerApp({ token: TOKEN, git, library, tools: { ...tools, run: (place, call, signal) => (held ?? tools.run)(place, call, signal) } });
   useRunnerForTests(runnerClientFor({ url: await listening(runner.app.fetch), token: TOKEN }));
   closing.push(() => useRunnerForTests(undefined));
 }, 60_000);

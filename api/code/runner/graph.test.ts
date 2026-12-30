@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { build } from "esbuild";
 import { join } from "node:path";
 
-// The server never loads the runner's own code: the Agent SDK (and the Claude Code binary it brings),
-// git and the runner's HTTP side stay in the runner's image (api/ai-runner.ts). The server's bundle
-// is built here as `pnpm build` builds it and its inputs and imports read.
+// The server never loads the runner's own code: git, ripgrep and the runner's HTTP side stay in the
+// runner's image (api/ai-runner.ts). Neither carries the Agent SDK. The server's bundle is built here
+// as `pnpm build` builds it and its inputs and imports read.
 const ROOT = join(import.meta.dirname, "../../..");
 
 async function graph(entry: string) {
@@ -15,9 +15,9 @@ async function graph(entry: string) {
 }
 
 describe("the server and the runner, apart", () => {
-  it("the server's bundle reaches neither the Agent SDK nor the runner's git, agent or HTTP side", { timeout: 60_000 }, async () => {
+  it("the server's bundle reaches neither the runner's git nor its HTTP side", { timeout: 60_000 }, async () => {
     const { inputs, external } = await graph("api/boot.ts");
-    expect(inputs.filter((i) => /api\/code\/runner\/(git|agent|app)\.ts$|api\/ai-runner\.ts$/.test(i))).toEqual([]);
+    expect(inputs.filter((i) => /api\/code\/runner\/(git|app)\.ts$|api\/ai-runner\.ts$/.test(i))).toEqual([]);
     expect(external.filter((p) => p.startsWith("@anthropic-ai/claude-agent-sdk"))).toEqual([]);
     // It does reach the runner's client and the protocol both sides share.
     expect(inputs.some((i) => i.endsWith("api/code/runner/client.ts"))).toBe(true);
@@ -27,6 +27,6 @@ describe("the server and the runner, apart", () => {
     const { inputs, external } = await graph("api/ai-runner.ts");
     expect(inputs.filter((i) => /api\/(queries|routers|lib\/(crypto|secrets|session|env))\b/.test(i))).toEqual([]);
     expect(external.filter((p) => /^(pg|drizzle-orm|@electric-sql)/.test(p))).toEqual([]);
-    expect(external).toContain("@anthropic-ai/claude-agent-sdk");
+    expect(external.filter((p) => p.startsWith("@anthropic-ai/claude-agent-sdk"))).toEqual([]);
   });
 });

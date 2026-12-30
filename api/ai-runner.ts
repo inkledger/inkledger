@@ -1,21 +1,18 @@
-// The AI runner (docs/work/ai-layer.md §4, batch 6): its own container, beside the server, for issue
-// planning paid with an API key (the organisation's or a person's). It holds no server secret (no
-// database, no credentials key, no session secret): the server sends, per job, the API key and the
-// deploy keys that job needs. Only the server calls it, with AI_RUNNER_TOKEN.
+// The AI runner (docs/work/reference-code.md): its own container, beside the server, keeping the copies
+// of the repositories people's agents read. It holds no server secret (no database, no credentials key,
+// no session secret): the server sends the deploy keys a request needs. Only the server calls it, with
+// AI_RUNNER_TOKEN.
 //   AI_RUNNER_TOKEN   required, at least 32 characters (the server's AI_RUNNER_TOKEN)
 //   AI_RUNNER_PORT    default 47830
-//   AI_REPOS_DIR      mirrors and run folders (a volume of its own, never backed up), default /app/ai-repos
+//   AI_REPOS_DIR      the copies (a volume of its own, never backed up), default /app/ai-repos
 //   AI_REPOS_MAX_GB   space for the copies people read, histories included, default 20
 //   AI_REPO_MAX_GB    space one repository may take at its worst, while its next copy is made, default 8
 //   AI_REPOS_RESERVE_GB  always left free on the disk: under it nothing new is made, default 10
-//   AI_RUNNER_JOBS    jobs at once, default 2
-//   AI_RUNNER_CLAUDE_BIN  Claude Code's binary, when not the one installed beside this file (optional)
 //   AI_RUNNER_HOST    address to listen on, default 0.0.0.0 (its container's network); pnpm dev:ai-runner: 127.0.0.1
 import { accessSync, constants } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { serve } from "@hono/node-server";
-import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createRunnerApp } from "./code/runner/app";
 import { createCodeTools } from "./code/runner/codeTools";
 import { createGit } from "./code/runner/git";
@@ -38,12 +35,6 @@ if (token.length < 32) {
 const root = (process.env.AI_REPOS_DIR ?? "").trim() || "/app/ai-repos";
 const port = Number(process.env.AI_RUNNER_PORT || 47830);
 const hostname = (process.env.AI_RUNNER_HOST ?? "").trim() || "0.0.0.0";
-const capacity = Math.max(1, Math.min(8, Number(process.env.AI_RUNNER_JOBS || 2)));
-const path = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
-// A stand-in for Anthropic: tests only (the e2e's simulator); never set in a deployment.
-const claudeApiUrl = (process.env.AI_RUNNER_CLAUDE_URL ?? "").trim() || null;
-const executable = (process.env.AI_RUNNER_CLAUDE_BIN ?? "").trim() || null;
-
 // Deploy keys are on disk only while git needs them: in memory where there is some (a container's /dev/shm).
 const inMemory = (() => {
   try {
@@ -62,14 +53,14 @@ const git = createGit({ root, keysDir: inMemory });
 const library = createLibrary({ root, git, maxBytes: gb("AI_REPOS_MAX_GB", 20, 0.1), maxRepoBytes: gb("AI_REPO_MAX_GB", 8, 0.1), reserveBytes: gb("AI_REPOS_RESERVE_GB", 10, 0) });
 await library.clean();
 
-// What a run left behind when the runner stopped mid-way: run folders and keys go (mirrors stay).
+// What was left behind when the runner stopped mid-way: keys go, and the folders of a run of before 0.3.7.
 for (const dir of ["runs", "keys"]) {
   for (const entry of await readdir(join(root, dir)).catch(() => [])) await rm(join(root, dir, entry), { recursive: true, force: true });
 }
 if (inMemory) await rm(inMemory, { recursive: true, force: true });
 
-const { app, running, stop: finish, sweep } = createRunnerApp({ token, root, git, library, tools: createCodeTools(), query, capacity, path, claudeApiUrl, executable });
-const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}, ${capacity} job(s) at once`));
+const { app, stop: finish, sweep } = createRunnerApp({ token, git, library, tools: createCodeTools() });
+const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}`));
 
 setInterval(sweep, 60_000).unref();
 
@@ -79,7 +70,7 @@ let stopping = false;
 const stop = async () => {
   if (stopping) return;
   stopping = true;
-  console.log(`[ai-runner] stopping (${running()} run(s) under way are cut off once the readings are over; the server queues them again)`);
+  console.log("[ai-runner] stopping (readings under way are finished first)");
   const all = await finish(STOP_MS);
   if (!all) console.warn("[ai-runner] some readings were cut off: they are asked again");
   // The last answers are on their way out; nothing it started goes on without the runner, nor what a place just freed began.

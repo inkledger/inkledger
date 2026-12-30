@@ -46,8 +46,6 @@ x-app-env: &app-env
   COOKIE_SECURE: "1"
   # Connections per process: replicas x this stays well under Postgres' 100.
   PG_POOL_MAX: "5"
-  # Where the AI runner reaches the app for a run's database tools: the worker opens and closes runs.
-  AI_RUNNER_CALLBACK_URL: http://inkledger-worker:47823
 
 services:
   db:
@@ -169,7 +167,7 @@ services:
       # Both builds' assets during a switch (docker-update.mjs copies them): no 404 for open pages.
       - inkledger-assets:/srv/inkledger/assets:ro
 
-  # Issue planning paid with a key (docker build --target runner): as in staging.yml.
+  # The repositories people's agents read (docker build --target runner): as in staging.yml.
   ai-runner:
     image: inkledger-ai-runner:latest
     profiles: ["ai"]
@@ -184,7 +182,6 @@ services:
     stop_grace_period: 75s
     # Sizes and load, from the server's settings (compose's variables), never a secret.
     environment:
-      AI_RUNNER_JOBS:
       AI_REPOS_MAX_GB:
       AI_REPO_MAX_GB:
       AI_REPOS_RESERVE_GB:

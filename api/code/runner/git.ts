@@ -1,20 +1,18 @@
-// The runner's git (docs/work/ai-layer.md §4, batch 6): a bare mirror per repository, fetched shallow
-// and without blobs, then per run a worktree checked out sparse (the paths never read are never even
-// downloaded), cut loose from the mirror and swept once more. git runs with no shell, no system or
-// global config, no hooks, no symlinks, no submodules or LFS, one protocol per repository (ssh, or https
-// for the copies people read: https.ts; file only on a runner built for tests, never from a job). ssh reads no config and no agent, takes only the job's deploy key,
-// and trusts only the host key the administrator pinned, at the address the server checked.
+// The runner's git (docs/work/reference-code.md): a repository's history on one branch, kept bare, and a
+// commit of it checked out sparse (the paths never read are not written), cut loose from the history
+// and swept once more. git runs with no shell, no system or global config, no hooks, no symlinks, no
+// submodules or LFS, one protocol per repository (ssh, or https: https.ts; file only on a runner built
+// for tests). ssh reads no config and no agent, takes only the repository's deploy key, and trusts only
+// the host key the administrator pinned, at the address the server checked.
 import { execFile, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { denies, denyGlob, expandBraces } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
-import { keyedLock } from "../../lib/locks";
 import { CORES, followed, givesWay, MB, MEMORY_MB, placesOn, startsWhole } from "./machine";
 import { hushed, overHttps, runWithSecret, withHttps, type Net, type RunError } from "./https";
-import type { Remote, RepoTestAnswer, RunnerRepo } from "./protocol";
+import type { Remote, RepoTestAnswer } from "./protocol";
 
 /** Always left out of a checkout, whatever the scope says: what would configure an agent reading it. */
 export const ALWAYS_DENIED = [".claude/**", ".mcp.json", "**/.claude/**", "**/.mcp.json"];
@@ -74,11 +72,11 @@ export function deniedBy(deny: readonly string[]): (rel: string) => boolean {
 /** A host asked over https answers a look within this, or is taken for one that isn't there. */
 const HTTPS_LOOK_MS = 45_000;
 
-type SshRemote = Pick<RunnerRepo, "host" | "ip" | "port" | "hostKey" | "privateKey">;
+type SshRemote = { host: string; ip: string; port: number; hostKey: string; privateKey: string };
 type Keys = { dir: string; key: string; knownHosts: string };
 
 export type GitOptions = {
-  /** Where mirrors, keys and runs live (AI_REPOS_DIR) */
+  /** Where the copies and keys live (AI_REPOS_DIR) */
   root: string;
   /** Where the keys are while git needs them: memory when there is some (ai-runner.ts), else under root */
   keysDir?: string;
@@ -90,15 +88,9 @@ export type GitOptions = {
   config?: readonly string[];
 };
 
-/** A host that takes the blob filter but won't hand out the blobs later (the old protocol without allowAnySHA1InWant). */
-const NO_LAZY_FETCH = /unadvertised object|could not fetch [0-9a-f]+ from promisor remote/i;
-
 export function createGit(o: GitOptions) {
   const protocol = o.protocol ?? "ssh";
   const timeoutMs = o.timeoutMs ?? 5 * 60_000;
-  const locked = keyedLock<string>();
-  const mirrorOf = (repo: Pick<RunnerRepo, "url">) => join(o.root, "mirrors", createHash("sha256").update(repo.url).digest("hex").slice(0, 32) + ".git");
-
   const allowed = (url: string) => url.startsWith(protocol + "://") || (protocol === "ssh" && url.startsWith("https://"));
 
   /** The ssh command git runs: no config, no agent, the job's key alone, the pinned host key at the checked address. */
@@ -204,7 +196,7 @@ export function createGit(o: GitOptions) {
   const asking = (net: Net, args: readonly string[], within = timeoutMs, signal?: AbortSignal): Promise<string> => git(args, net.env, undefined, within, signal, undefined, net);
   const lookMs = (repo: Remote): number => (overHttps(repo) ? Math.min(HTTPS_LOOK_MS, timeoutMs) : timeoutMs);
 
-  const refOf = (repo: Pick<RunnerRepo, "branch">) => (repo.branch ? `refs/heads/${repo.branch}` : "HEAD");
+  const refOf = (repo: Pick<Remote, "branch">) => (repo.branch ? `refs/heads/${repo.branch}` : "HEAD");
 
   /** The repository's tip as the host has it now (Try access): nothing kept. */
   async function testAccess(repo: Remote): Promise<RepoTestAnswer> {
@@ -217,65 +209,6 @@ export function createGit(o: GitOptions) {
       const code = e instanceof GitFailure && e.code !== "git" ? e.code : "repoUnreachable";
       return { ok: false, code };
     }
-  }
-
-  /**
-   * The tip fetched into the repository's mirror (made on first use: shallow, no blobs), then
-   * checked out into `dir` with the denied paths left out, cut loose from the mirror and swept:
-   * `dir` ends up a plain folder of the files a run may read. Returns the commit.
-   * A host that takes the blob filter but won't hand the blobs out afterwards gets a full shallow
-   * mirror instead, kept so from then on (marked inside it): the denied files' contents are then in
-   * the mirror, outside every run folder, and still never checked out.
-   */
-  async function checkout(repo: RunnerRepo, dir: string, deny: readonly string[]): Promise<string> {
-    if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
-    const mirror = mirrorOf(repo);
-    const fullMark = join(mirror, "inkledger-full");
-    return locked(mirror, () =>
-      withKeys(repo, async (k) => {
-        const env = envFor(repo, k);
-        await mkdir(join(o.root, "mirrors"), { recursive: true });
-        await mkdir(join(o.root, "home"), { recursive: true });
-        const attempt = async (): Promise<string> => {
-          const filter = existsSync(fullMark) ? [] : ["--filter=blob:none"];
-          if (!existsSync(mirror)) {
-            await git(["clone", "--bare", "--depth=1", ...filter, "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (e: unknown) => {
-              await rm(mirror, { recursive: true, force: true });
-              throw e;
-            });
-          }
-          await git(["--git-dir", mirror, "fetch", "--depth=1", ...filter, "--no-tags", "--no-recurse-submodules", "--force", "origin", `+${refOf(repo)}:refs/inkledger/tip`], env);
-          const commit = (await git(["--git-dir", mirror, "rev-parse", "--verify", "refs/inkledger/tip^{commit}"], env)).trim();
-          await git(["--git-dir", mirror, "worktree", "add", "--no-checkout", "--detach", "--force", "--", dir, commit], env);
-          try {
-            await git(["-C", dir, "sparse-checkout", "set", "--no-cone", "--stdin"], env, sparsePatterns(deny).join("\n") + "\n");
-            // Blobs of the files kept are fetched here (the deploy key is still on disk), the others never.
-            await git(["-C", dir, "checkout", "--force", "--detach", commit], env);
-          } finally {
-            // Cut loose: no .git link left for the agent to follow to the mirror.
-            await rm(join(dir, ".git"), { force: true, recursive: true });
-            await git(["--git-dir", mirror, "worktree", "prune"], env).catch(() => undefined);
-          }
-          return commit;
-        };
-        let commit: string;
-        try {
-          commit = await attempt();
-        } catch (e) {
-          if (existsSync(fullMark) || !(e instanceof GitFailure) || !NO_LAZY_FETCH.test(e.detail)) throw e;
-          console.warn(`[ai-runner] ${repo.host}: no blobs on demand from this host, its mirror is kept whole from now on`);
-          await Promise.all([rm(mirror, { recursive: true, force: true }), rm(dir, { recursive: true, force: true })]);
-          await git(["clone", "--bare", "--depth=1", "--no-tags", ...(repo.branch ? ["--branch", repo.branch] : []), "--", repo.url, mirror], env).catch(async (err: unknown) => {
-            await rm(mirror, { recursive: true, force: true });
-            throw err;
-          });
-          await writeFile(fullMark, "Kept whole: this host hands out no blobs on demand (docs/work/ai-layer.md, batch 6).\n");
-          commit = await attempt();
-        }
-        await sweep(dir, deny);
-        return commit;
-      }),
-    );
   }
 
   /** What the host has now, asked without fetching: the branch followed (the remote's default when none is set) and its last commit. */
@@ -292,8 +225,7 @@ export function createGit(o: GitOptions) {
 
   /**
    * A repository's whole history on one branch, in `dir` (bare): cloned on first use, its tip fetched
-   * from then on, a rewritten branch followed. Unlike a run's mirror it holds every file's content, the
-   * denied ones too: nobody reads it, what people read is made from it (archive.ts). What is fetched
+   * from then on, a rewritten branch followed. It holds every file's content, the denied ones too: nobody reads it, what people read is made from it (archive.ts). What is fetched
    * waits at INCOMING until it is taken (`take`). Returns the tip fetched. Stopped by `signal`: rejects
    * with its reason once nothing writes any more; what is left half made is swept by whoever stopped it.
    */
@@ -349,7 +281,7 @@ export function createGit(o: GitOptions) {
   const started = (dir: string, args: readonly string[]): ChildProcess =>
     startsWhole("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] });
 
-  return { checkout, testAccess, mirrorOf, tip, fetchHistory, take, filesOf, readHistory, started };
+  return { testAccess, tip, fetchHistory, take, filesOf, readHistory, started };
 }
 
 /** Where a history keeps the last commit taken, the one just fetched, and the earlier ones still read. */

@@ -70,8 +70,7 @@ export function standInRunner() {
   };
   const never = () => Promise.reject(new Error("not asked in these tests"));
   const client = {
-    health: async () => ({ ok: true, protocol: 4, running: 0, capacity: 1 }),
-    run: never,
+    health: async () => ({ ok: true, protocol: 4 }),
     hostKeys: never,
     test: never,
     sync: never,

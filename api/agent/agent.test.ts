@@ -706,7 +706,7 @@ describe("the agent API with the AI layer off", () => {
 
   it("the account has no AI at all, and the agent API still reads, copies, plans, assesses and asks for a comment", async () => {
     const me = await gus.again();
-    expect((await me.auth.me())?.ai).toMatchObject({ enabled: false, features: { planning: false, chatAgent: false, deskChat: false } });
+    expect((await me.auth.me())?.ai).toMatchObject({ enabled: false, features: { deskChat: false, tidy: false } });
     expect((await get("/me", key)).status).toBe(200);
     const list = await get("/issues", key);
     expect(list.status).toBe(200);

@@ -55,7 +55,7 @@ async function runner(h: ReturnType<typeof host>, o: { run?: CodeTools["run"]; h
   const git = { ...real, started: (dir: string, args: readonly string[]) => (o.onStarted?.(args), real.started(dir, args)) };
   const library = createLibrary({ root, git, maxBytes: 20 * GB, freeBytes: async () => 100 * GB });
   const run = o.run ?? (async (place: Place): Promise<UnitResult> => ({ text: readFileSync(join(place.files, "a.txt"), "utf8"), error: false }));
-  const app = createRunnerApp({ token: TOKEN, root, git, library, query: async function* () {}, holdMs: o.holdMs, tools: { run, compose: (_c, results) => ({ text: results.map((r) => r.result.text).join(""), error: false }), weight: () => "short" } });
+  const app = createRunnerApp({ token: TOKEN, git, library, holdMs: o.holdMs, tools: { run, compose: (_c, results) => ({ text: results.map((r) => r.result.text).join(""), error: false }), weight: () => "short" } });
   const port = await new Promise<number>((resolve) => {
     const server = serve({ fetch: app.app.fetch, port: 0, hostname: "127.0.0.1" }, (i: AddressInfo) => resolve(i.port));
     closing.push(() => server.close());

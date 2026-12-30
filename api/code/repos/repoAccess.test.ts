@@ -2,7 +2,7 @@
 // was told: a token or a password goes to the host, port and user it was given for and to no other,
 // nobody reads it back, a shared deploy key is replaced here or everywhere, and an older server stops
 // before sending anything.
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RunnerClient } from "../runner/client";
 import { repoTestSchema, syncRequestSchema, type RepoTest, type SyncRequest } from "../runner/protocol";
 
@@ -20,11 +20,10 @@ let tried: RepoTest[] = [];
 let synced: SyncRequest[] = [];
 let scanned = 0;
 const never = () => Promise.reject(new Error("not asked in these tests"));
-const run = vi.fn(never);
 const state = { repos: [], usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 };
 const runner: RunnerClient = {
-  health: async () => ({ ok: true, protocol: RUNNER_PROTOCOL_READING, running: 0, capacity: 1 }),
-  run, read: never, more: never, leave: never,
+  health: async () => ({ ok: true, protocol: RUNNER_PROTOCOL_READING }),
+  read: never, more: never, leave: never,
   hostKeys: async () => (scanned++, []),
   test: async (r) => (tried.push(r), { ok: true, commit: "a".repeat(40) }),
   copies: async () => state,
@@ -61,7 +60,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   await q("DELETE FROM ai_repositories");
   [tried, synced, scanned] = [[], [], 0];
-  run.mockClear();
   useRunnerForTests(runner);
 });
 

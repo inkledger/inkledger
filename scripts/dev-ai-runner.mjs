@@ -2,7 +2,7 @@
 // pnpm dev:ai-runner: the AI runner (api/ai-runner.ts) beside the dev server, as its container runs
 // it: with none of the server's secrets. Only AI_RUNNER_TOKEN is taken from .env (the dev server's
 // AI_RUNNER_TOKEN, with AI_RUNNER_URL=http://127.0.0.1:47830 there); everything else in .env and in
-// this shell stays out of its environment. Mirrors and run folders go under data/ai-repos.
+// this shell stays out of its environment. The copies go under data/ai-repos.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

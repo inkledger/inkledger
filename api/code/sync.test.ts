@@ -25,8 +25,7 @@ let sent: SyncRequest[] = [];
 let said: CopyState[] = [];
 const never = () => Promise.reject(new Error("not asked in these tests"));
 const runner = (o: Partial<RunnerClient> = {}): RunnerClient => ({
-  health: async () => ({ ok: true, protocol: RUNNER_PROTOCOL_READING, running: 0, capacity: 1 }),
-  run: never,
+  health: async () => ({ ok: true, protocol: RUNNER_PROTOCOL_READING }),
   hostKeys: never,
   test: never,
   read: never,

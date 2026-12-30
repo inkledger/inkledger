@@ -49,8 +49,7 @@ let calls: { deny: readonly string[] }[] = [];
 let protocol = 4;
 const never = () => Promise.reject(new Error("not asked in these tests"));
 const runner = (): RunnerClient => ({
-  health: async () => ({ ok: true, protocol, running: 0, capacity: 1 }),
-  run: never,
+  health: async () => ({ ok: true, protocol }),
   hostKeys: never,
   test: never,
   sync: never,

@@ -36,8 +36,6 @@ services:
       NODE_ENV: production
       PORT: "47823"
       SYNC_INTERVAL_MIN: "5"
-      # Where the AI runner reaches the app for a run's database tools (on the "ai" network, by name).
-      AI_RUNNER_CALLBACK_URL: http://inkledger:47823
     ports:
       - "127.0.0.1:47823:47823"
     networks:
@@ -53,7 +51,7 @@ services:
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
 
-  # Optional: issue planning paid with an API key (docs/self-hosting.md, "AI runner").
+  # Optional: the repositories people's agents read (docs/self-hosting.md, "AI runner").
   # docker compose --profile ai up -d. .env.ai-runner holds AI_RUNNER_TOKEN alone; .env.docker gets
   # AI_RUNNER_URL=http://ai-runner:47830 and the same AI_RUNNER_TOKEN. No port on the host.
   ai-runner:
@@ -74,14 +72,13 @@ services:
     stop_grace_period: 75s
     # Sizes and load, from the server's settings (compose's variables), never a secret.
     environment:
-      AI_RUNNER_JOBS:
       AI_REPOS_MAX_GB:
       AI_REPO_MAX_GB:
       AI_REPOS_RESERVE_GB:
     networks:
       - ai
     volumes:
-      # Repository mirrors only: never backed up (they come back from the git hosts).
+      # Copies of repositories only: never backed up (they come back from the git hosts).
       - inkledger-ai-repos:/app/ai-repos
 
 networks:

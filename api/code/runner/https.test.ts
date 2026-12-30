@@ -213,7 +213,7 @@ describe("/code/sync", { timeout: 60_000 }, () => {
     const looked: number[] = [];
     const library = createLibrary({ root, git, maxBytes: 1024 ** 3, reserveBytes: 0, onLooked: (id) => looked.push(id) });
     const told = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { app } = createRunnerApp({ token: "t".repeat(40), root, git, library, query: async function* () {} });
+    const { app } = createRunnerApp({ token: "t".repeat(40), git, library });
     const ask = async (body: unknown) => app.fetch(new Request("http://runner/code/sync", { method: "POST", body: JSON.stringify(body), headers: { authorization: `Bearer ${"t".repeat(40)}` } }));
     const res = await ask({ keep: [keep(1), keep(2)], repos: [{ ...wanted(1), https: { user: "reader", secret: `${CORE}\n2`, ca: null } }, wanted(2)], now: [] });
     expect(res.status).toBe(200);

@@ -80,7 +80,7 @@ describe("deploy package", () => {
     // Under Docker's 1024, which the web and the database keep.
     expect(block).toContain("cpu_shares: 512");
     expect(block).toContain("stop_grace_period: 75s");
-    for (const name of ["AI_RUNNER_JOBS", "AI_REPOS_MAX_GB", "AI_REPO_MAX_GB", "AI_REPOS_RESERVE_GB"]) expect(block).toMatch(new RegExp(`^      ${name}:$`, "m"));
+    for (const name of ["AI_REPOS_MAX_GB", "AI_REPO_MAX_GB", "AI_REPOS_RESERVE_GB"]) expect(block).toMatch(new RegExp(`^      ${name}:$`, "m"));
   });
 
   it("install.sh is valid sh", () => {

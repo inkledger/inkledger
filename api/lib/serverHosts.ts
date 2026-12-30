@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { serverHosts } from "@db/schema";
 import { getDb } from "../queries/connection";
-import { env, type ServerRole } from "./env";
+import { env } from "./env";
 import { getServerSetting, updateServerSetting } from "./serverSettings";
 import { listen, notify, onReconnect } from "./pgListen";
 import { t } from "@contracts/i18n";
@@ -125,24 +125,11 @@ export async function tailnetOrigins(): Promise<string[]> {
   );
 }
 
-/**
- * The name the AI runner calls a worker by (AI_RUNNER_CALLBACK_URL, e.g. http://inkledger-worker:47823):
- * a service name on the cluster's own network, never in ALLOWED_HOSTS, answered by the worker only.
- */
-export function internalHosts(role: ServerRole = env.role, callbackUrl: string | null = env.aiRunnerCallbackUrl): string[] {
-  if (role !== "worker" || !callbackUrl) return [];
-  try {
-    return [new URL(callbackUrl).hostname.toLowerCase()];
-  } catch {
-    return [];
-  }
-}
-
 /** Hosts the server answers to now: ALLOWED_HOSTS plus the runtime ones ([] = any). */
 export async function allowedHostsNow(): Promise<string[]> {
   if (env.allowedHosts.length === 0) return [];
   const a = await getAccess();
-  return [...env.allowedHosts, ...internalHosts(), ...(await extraHosts()), ...(a.tailscaleHost ? [a.tailscaleHost] : []), ...a.customHosts];
+  return [...env.allowedHosts, ...(await extraHosts()), ...(a.tailscaleHost ? [a.tailscaleHost] : []), ...a.customHosts];
 }
 
 /** After the database is replaced (a restore, a test's reset): every replica reads it again. */

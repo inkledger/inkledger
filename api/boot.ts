@@ -220,7 +220,7 @@ app.onError((err, c) => {
 registerOpsRoutes(app);
 app.get("/api/health", async (c) => {
   if (!(await pingDb())) return c.json({ status: "error" }, 503);
-  // The AI runner, when one is set up: down only delays issue planning paid with a key (never the server's health).
+  // The AI runner, when one is set up: down only stops people's agents reading the repositories (never the server's health).
   const aiRunner = await runnerState();
   const version = serverVersion();
   return c.json(aiRunner === "off" ? { status: "ok", version } : { status: "ok", version, aiRunner });

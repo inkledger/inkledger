@@ -3,13 +3,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGit, deniedPath, failureOf, sparsePatterns } from "./git";
+import { createGit, deniedPath, failureOf, sparsePatterns, type Git } from "./git";
 import { givesWay } from "./machine";
-import type { RunnerRepo } from "./protocol";
+import type { Remote } from "./protocol";
 
-// The runner's git against a real repository over file:// (a runner built for tests; jobs never
-// choose the protocol): denied paths never checked out nor even downloaded, the checkout cut loose
-// from the mirror, a later run fetching the new tip, and ssh never offered another protocol.
+// The runner's git against a real repository over file:// (a runner built for tests): denied paths
+// never checked out, the checkout cut loose from the history, and ssh never offered another protocol.
 const base = mkdtempSync(join(tmpdir(), "ikl-git-"));
 const src = join(base, "src");
 const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
@@ -37,8 +36,7 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 
-const repo = (over: Partial<RunnerRepo> = {}): RunnerRepo => ({
-  label: "shop",
+const repo = (over: Partial<Remote> = {}): Remote => ({
   url: "file://" + src,
   host: "git.example.it",
   ip: "10.0.0.7",
@@ -49,13 +47,21 @@ const repo = (over: Partial<RunnerRepo> = {}): RunnerRepo => ({
   ...over,
 });
 
+/** The host's tip fetched into a history of its own, and its files checked out without the denied paths. */
+async function filesAt(git: Git, name: string, deny: readonly string[]): Promise<{ dir: string; commit: string }> {
+  const history = join(base, name + ".git");
+  const commit = await git.fetchHistory(repo(), history, "main", 60_000);
+  const dir = join(base, name);
+  await git.filesOf(history, commit, dir, deny);
+  return { dir, commit };
+}
+
 // Real git processes: a ceiling above the default for a full parallel suite's load (never a wait).
 describe("the runner's git", { timeout: 60_000 }, () => {
-  it("a checkout: the files a run may read, nothing denied, no link, no .git; denied blobs never downloaded", async () => {
+  it("a commit's files: what may be read, nothing denied, no link, no .git, no key left", async () => {
     const root = join(base, "root1");
     const git = createGit({ root, protocol: "file" });
-    const dir = join(base, "run1");
-    const commit = await git.checkout(repo(), dir, ["secrets/**", "**/*.pem"]);
+    const { dir, commit } = await filesAt(git, "run1", ["secrets/**", "**/*.pem"]);
     expect(commit).toBe(sh(src, "rev-parse", "HEAD"));
     expect(readFileSync(join(dir, "src/app.ts"), "utf8")).toContain("app = 1");
     expect(existsSync(join(dir, ".env.example"))).toBe(true);
@@ -63,55 +69,7 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     // A link comes out as a plain file holding its target's name (core.symlinks=false): nothing is followed.
     expect(lstatSync(join(dir, "passwd")).isSymbolicLink()).toBe(false);
     expect(readFileSync(join(dir, "passwd"), "utf8")).toBe("/etc/passwd");
-    // The mirror never got the denied files' contents.
-    const mirror = git.mirrorOf(repo());
-    const missing = sh(base, "--git-dir", mirror, "rev-list", "--objects", "--all", "--missing=print");
-    const blob = (rel: string) => sh(src, "rev-parse", `HEAD:${rel}`);
-    expect(missing).toContain("?" + blob("secrets/prod.yml"));
-    expect(missing).toContain("?" + blob("config/keys/server.pem"));
-    expect(missing).not.toContain("?" + blob("src/app.ts"));
-    // No key left behind.
     expect(readdirSync(join(root, "keys"))).toEqual([]);
-  });
-
-  it("a host that takes the blob filter but hands out no blobs later (the old protocol): a whole mirror, kept so, the denied paths still not checked out", async () => {
-    const old = join(base, "old");
-    mkdirSync(join(old, "src"), { recursive: true });
-    mkdirSync(join(old, "secrets"));
-    writeFileSync(join(old, "src/app.ts"), "export const app = 1;\n");
-    writeFileSync(join(old, "secrets/prod.yml"), "password: SENTINEL-SECRET\n");
-    sh(old, "init", "-q", "-b", "main");
-    sh(old, "config", "uploadpack.allowFilter", "true");
-    sh(old, "add", "-A");
-    sh(old, "commit", "-q", "-m", "one");
-    const root = join(base, "root-old");
-    const git = createGit({ root, protocol: "file", config: ["protocol.version=0"] });
-    const commit = await git.checkout(repo({ url: "file://" + old }), join(base, "run-old"), ["secrets/**"]);
-    expect(commit).toBe(sh(old, "rev-parse", "HEAD"));
-    expect(readFileSync(join(base, "run-old/src/app.ts"), "utf8")).toContain("app = 1");
-    expect(existsSync(join(base, "run-old/secrets/prod.yml"))).toBe(false);
-    const mirror = git.mirrorOf(repo({ url: "file://" + old }));
-    expect(existsSync(join(mirror, "inkledger-full"))).toBe(true);
-    // Kept whole: the next run fetches without the filter, straight away.
-    writeFileSync(join(old, "src/app.ts"), "export const app = 2;\n");
-    sh(old, "commit", "-q", "-am", "two");
-    expect(await git.checkout(repo({ url: "file://" + old }), join(base, "run-old2"), ["secrets/**"])).toBe(sh(old, "rev-parse", "HEAD"));
-    expect(readFileSync(join(base, "run-old2/src/app.ts"), "utf8")).toContain("app = 2");
-    expect(existsSync(join(base, "run-old2/secrets/prod.yml"))).toBe(false);
-  });
-
-  it("a later run fetches the new tip into the same mirror; a branch is read as asked", async () => {
-    const root = join(base, "root2");
-    const git = createGit({ root, protocol: "file" });
-    await git.checkout(repo(), join(base, "run2a"), []);
-    put("src/app.ts", "export const app = 2;\n");
-    sh(src, "commit", "-q", "-am", "two");
-    const second = await git.checkout(repo(), join(base, "run2b"), []);
-    expect(second).toBe(sh(src, "rev-parse", "HEAD"));
-    expect(readFileSync(join(base, "run2b/src/app.ts"), "utf8")).toContain("app = 2");
-    const onRelease = await git.checkout(repo({ url: "file://" + src + "/.", branch: "release" }), join(base, "run2c"), []);
-    expect(onRelease).toBe(sh(src, "rev-parse", "release"));
-    expect(readFileSync(join(base, "run2c/src/app.ts"), "utf8")).toContain("app = 1");
   });
 
   it("try access: the tip, or a missing branch said as such; another protocol is never used", async () => {
@@ -120,7 +78,7 @@ describe("the runner's git", { timeout: 60_000 }, () => {
     expect(await git.testAccess(repo({ branch: "nope" }))).toEqual({ ok: false, code: "repoRef" });
     const sshOnly = createGit({ root: join(base, "root4") });
     expect(await sshOnly.testAccess(repo())).toEqual({ ok: false, code: "repoUnreachable" });
-    await expect(sshOnly.checkout(repo(), join(base, "run4"), [])).rejects.toThrow(/protocol not allowed/);
+    await expect(sshOnly.tip(repo())).rejects.toThrow(/protocol not allowed/);
   });
 
   it("what git does gives way to the rest of the machine, the runner itself doesn't", async () => {

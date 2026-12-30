@@ -115,14 +115,4 @@ describe("server hosts added at runtime (local network sharing)", () => {
     expect(await hosts.extraHosts(now + 1_000)).not.toContain("10.0.0.78");
     expect(await hosts.extraHosts(now + hosts.HOSTS_TTL_MS)).toContain("10.0.0.78");
   });
-
-  it("a worker answers to the name the AI runner calls it by, and only a worker", async () => {
-    const { internalHosts } = await import("./lib/serverHosts");
-    const { isAllowedHost } = await import("./lib/security");
-    const callback = "http://inkledger-worker:47823";
-    expect(internalHosts("worker", callback)).toEqual(["inkledger-worker"]);
-    expect(isAllowedHost("inkledger-worker:47823", ["ikl.example.com", ...internalHosts("worker", callback)])).toBe(true);
-    for (const role of ["web", "canary", "all"] as const) expect(internalHosts(role, callback)).toEqual([]);
-    expect(internalHosts("worker", null)).toEqual([]);
-  });
 });
