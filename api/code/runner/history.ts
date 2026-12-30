@@ -19,11 +19,13 @@ import { CORES, searchCacheOn } from "./machine";
 import { missingIn, submoduleAt } from "./missing";
 import { rgLines } from "./ripgrep";
 
+// Each is looked for once from where a run of its characters begins, never again from inside it: a message
+// may be a hundred thousand spaces, and the whole runner waits.
 /** An address in a commit's words is a person's: left out, the name beside it stays. */
 export const withoutEmails = (text: string): string =>
-  text.includes("@") ? text.replace(/[ \t]*<[^<>\s@]+@[^<>\s]+>/g, "").replace(/(?<![\p{L}\p{N}._%+-])(?!git@)[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}])/gu, "(email)") : text;
+  text.includes("@") ? text.replace(/(?<![ \t])[ \t]*<[^<>\s@]+@[^<>\s]+>/g, "").replace(/(?<![\p{L}\p{N}._%+-])(?!git@)[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+){0,100}\.\p{L}{2,}(?![\p{L}\p{N}])/gu, "(email)") : text;
 /** A name as it is; one that is an address is what comes before the "@". */
-export const nameOf = (name: string): string => withoutEmails(name) === name ? name : name.replace(/<?([^\s<>@]+)@[^\s<>]+>?/g, "$1");
+export const nameOf = (name: string): string => withoutEmails(name) === name ? name : name.replace(/<?(?<![^\s<>@])([^\s<>@]+)@[^\s<>]+>?/g, "$1");
 
 type Run = { place: Place; signal: AbortSignal; missing: Missing; /** The hashes of the contents left out, as far as they are shown: never said, a short secret could be guessed from its own */ hidden: () => Promise<ReadonlySet<string>> };
 
@@ -205,14 +207,14 @@ export function written(text: string): Buffer[] {
   return bytes.every((b): b is number => b !== undefined) ? [utf8, Buffer.from(bytes)] : [utf8];
 }
 
-function searchOf(a: GitAsk, paths: readonly string[]): Walk["search"] {
+export function searchOf(a: Pick<GitAsk, "search">, paths: readonly string[]): Walk["search"] {
   if (!a.search) return [];
   const { letter, text } = a.search;
   // eslint-disable-next-line no-control-regex -- everything past ASCII
   if (letter === "S" || /^[\x00-\x7f]*$/.test(text)) return written(text).map((bytes) => ({ option: `-${letter}`, bytes }));
   if (paths.length === 0 || paths.includes("")) throw new ToolError(`-G with an accent goes through the whole history many times: add a file or a folder after "--", or use -S with the text as it is written`);
   // git compares bytes: an accent in a [set] would be any of its own, and a * after it would repeat the last one.
-  if (/\[[^\]]*[^\x20-\x7e][^\]]*\]/.test(text)) throw new ToolError("-G: no accent inside [ ]: write (à|è) instead");
+  if (text.split("]").slice(0, -1).some((part) => part.includes("[") && /[^\x20-\x7e]/.test(part.slice(part.indexOf("["))))) throw new ToolError("-G: no accent inside [ ]: write (à|è) instead");
   return written(text.replace(/[^\x20-\x7e]/gu, "($&)")).map((bytes) => ({ option: "-G", bytes }));
 }
 

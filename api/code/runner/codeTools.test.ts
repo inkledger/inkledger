@@ -8,7 +8,7 @@ import { refsOf } from "./archive";
 import { proveArchive, RULES_TWO } from "./archiveProof";
 import { createCodeTools } from "./codeTools";
 import { createGit } from "./git";
-import { aliasOf, merged, nameOf, withoutEmails, written } from "./history";
+import { aliasOf, merged, nameOf, searchOf, withoutEmails, written } from "./history";
 import { read } from "./files";
 import { NOTHING_MISSING } from "./found";
 import { createLibrary, type Place } from "./library";
@@ -409,6 +409,39 @@ describe("what git is given", () => {
   it("addresses", () => {
     expect(withoutEmails("by A B <a.b+c@x.example>, x@y.example. a@b @scope/pkg lodash@4.17.1")).toBe("by A B, (email). a@b @scope/pkg lodash@4.17.1");
     expect([nameOf("CORP\\ada"), nameOf("ada@x.example"), nameOf("Ada <ada@x.example>")]).toEqual(["CORP\\ada", "ada", "Ada ada"]);
+  });
+
+  it("addresses: the same as when each was looked for from every character", () => {
+    const emails = (t: string) => t.replace(/[ \t]*<[^<>\s@]+@[^<>\s]+>/g, "").replace(/(?<![\p{L}\p{N}._%+-])(?!git@)[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}(?![\p{L}\p{N}])/gu, "(email)");
+    const name = (t: string) => (emails(t) === t ? t : t.replace(/<?([^\s<>@]+)@[^\s<>]+>?/g, "$1"));
+    const words = ["Ada", "a.b", "@", "<", ">", " ", "  ", "\t", "\n", "x@y.example", "git@h.example:a/b", "<a@b.example>", "à", ".", "é@è.fr", "1", "-", "@scope/pkg"];
+    // Every three of them, one after the other, twice over.
+    for (const a of words) for (const b of words) for (const c of words) for (const t of [a + b + c, a + b + c + b + a]) expect([withoutEmails(t), nameOf(t)]).toEqual([emails(t), name(t)]);
+  });
+
+  // Where the time grew with the square of the length these took far longer: past the test's own time, not a wait.
+  it("a very long run of anything is gone through once", () => {
+    const long = 100_000;
+    for (const run of [" ", "\t", "a", ".", "<", "@", "a.", "a@", "<a", "a@b."]) {
+      const text = `${run.repeat(long)}! x@y.example`;
+      expect(withoutEmails(text).endsWith("(email)")).toBe(true);
+      expect(nameOf(text).endsWith(" x")).toBe(true);
+    }
+    expect(() => searchOf({ search: { letter: "G", text: "[".repeat(2_000) + "à".repeat(4_000) } }, ["src"])).not.toThrow();
+  });
+
+  it.each([
+    ["[à]", true],
+    ["[^a-z à]x", true],
+    ["a[[b]à", false],
+    ["[a]à[b]", false],
+    ["[a[à]", true],
+    ["à]", false],
+    ["[à", false],
+  ])("-G %s: an accent in a set, %s", (text, refused) => {
+    const search = () => searchOf({ search: { letter: "G", text } }, ["src"]);
+    if (refused) expect(search).toThrow("no accent inside [ ]");
+    else expect(search()).toHaveLength(2);
   });
 
   it("where a submodule leads", () => {
