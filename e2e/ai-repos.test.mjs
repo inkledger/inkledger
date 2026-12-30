@@ -425,6 +425,19 @@ test("a password: never sent back, and asked again for another host or certifica
       const before = await row();
       assert.equal(before.access_kind, "password");
       assert.ok(!JSON.stringify(before).includes(TOKEN), "sealed");
+      const list = group.getByRole("list", { name: TITLE });
+      // Opened to a role, so the runner is handed the password, and again at the end.
+      const openToRole = async () => {
+        await group.getByRole("button", { name: "Choose who reads it… (Shop)" }).click();
+        const readers = page.getByRole("dialog", { name: "Who reads “Shop”" });
+        await readers.getByRole("group", { name: "Roles" }).getByRole("checkbox").first().click();
+        await readers.getByRole("button", { name: "Save" }).click();
+        await readers.waitFor({ state: "detached" });
+        await list.getByText("Up to date", { exact: true }).waitFor({ timeout: 30_000 });
+      };
+      const handed = host => runner.asked.filter(a => a.path === "/code/sync" && JSON.stringify(a.body.repos).includes(host));
+      await openToRole();
+      assert.ok(handed("10.0.0.7").some(a => JSON.stringify(a.body).includes(TOKEN)), "handed to the runner");
 
       await manage(page, group, "Shop", "Name, address, branch…");
       const edit = page.getByRole("dialog", { name: "Repository “Shop”" });
@@ -464,8 +477,11 @@ test("a password: never sent back, and asked again for another host or certifica
       assert.notEqual(after.secret_version, before.secret_version);
       assert.ok(!JSON.stringify(after).includes(typed), "sealed");
       for (const b of await answers()) assert.ok(!b.text.includes(TOKEN) && !b.text.includes(typed), b.url);
-      const toNewHost = runner.asked.filter(a => JSON.stringify(a.body ?? {}).includes("10.0.0.8"));
-      for (const a of toNewHost) assert.ok(!JSON.stringify(a.body).includes(TOKEN), "the old password goes to no other host");
+      // A new address has no readers: given some again, its copy is made with the new password alone.
+      await openToRole();
+      const toNewHost = handed("10.0.0.8");
+      assert.ok(toNewHost.length > 0);
+      for (const a of toNewHost) assert.ok(JSON.stringify(a.body).includes(typed) && !JSON.stringify(a.body).includes(TOKEN), "the old password goes to no other host");
     });
   } finally {
     await runner.close();
