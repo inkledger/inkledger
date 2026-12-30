@@ -22,7 +22,7 @@ export const server = {
     noRunner: "This server keeps no copies of the repositories: an administrator sets up the runner (docs/self-hosting.md).",
     runnerOutdated: "The runner is older than this server and can't read repositories yet: an administrator updates it.",
     runnerDown: "The repositories can't be read now: the runner doesn't answer. Try again in a minute.",
-    none: "No repository on this server is open to you. Work on the files in the folder where you run; an administrator opens repositories in Settings › Repository.",
+    none: "No repository on this server is open to you. Work on the files in the folder where you run; an administrator opens repositories in Settings › Repositories.",
     off: "Reading the server's repositories is turned off for you (Settings › Agent access). Work on the files in the folder where you run.",
     whichRepo: "Say which repository: {names}.",
     preparing: "The copy of {folder} is being prepared: try again in a minute.",

@@ -335,6 +335,7 @@ Before writing a component, look in `src/components/app/` and `src/components/ui
 | Parts of one control (a choice, ‹ Today ›, previous / next, presets) | `connected` on the group (`SegmentedControl` and `PeriodNav` already are) | Buttons sharing one border with dividers |
 | A list of like items (categories, an inbox) | `segmented` on the list, items with a fill or border of their own (§4.6) | Cards with gaps of their own, or a stack of shadows |
 | A small label | `Chip`: tone `neutral`, `info`, `success`, `warning` or `danger`; variant `soft` for alerts, `dot` for status in lists; `wrap` for a status sentence that may be longer than its box (it wraps inside it instead of running past it) | Coloured spans |
+| Something to know before going on (a copy that is behind, a choice that opens more) | `DotNote` (words with a dot of their tone, centred on the first line; `role="status"` when it appears by itself) | A coloured box, or colour alone |
 | Two to five exclusive choices | `SegmentedControl` (one radio group, arrows move) | A row of toggled buttons |
 | Text typed in a field | `Input` / `Textarea` (their type is `text-field`: never under 16 px on a phone, where iOS would zoom in) | A field's own smaller text size |
 | A choice from a list | `Select` (Radix, themed) | `<select>` or `<datalist>` (they ignore the theme; datalist is refused) |

@@ -857,7 +857,7 @@ pub(crate) fn tools() -> Value {
         },
         {
             "name": "save_resolution",
-            "description": format!("Saves how an issue was resolved, with its commits: of the given plan (planId), else the user's own latest plan still waiting for one, or the only one waiting; that plan becomes done. When more than one could be meant, the answer lists them with their ids: ask the user which, or give the planId of the plan that was carried out. The user's resolution of that plan already there gets the commits it hadn't and the sections given. The plan's questions still unanswered close with it, but for keep_open: the ids of those it doesn't cover (only when the plan is the user's own). {WRITE_NOTE}"),
+            "description": format!("Saves how an issue was resolved, with its commits: of the given plan (planId), else the user's own latest plan still waiting for one, or the only one waiting; that plan becomes done. When more than one could be meant, the answer lists them with their ids: ask the user which, or give the planId of the plan that was carried out. A colleague's plan its author hasn't approved yet is refused: save the resolution without planId, or on a plan of the user's. The user's resolution of that plan already there gets the commits it hadn't and the sections given. The plan's questions still unanswered close with it, but for keep_open: the ids of those it doesn't cover (only when the plan is the user's own). {WRITE_NOTE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {

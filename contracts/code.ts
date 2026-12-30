@@ -11,7 +11,7 @@ export const COPY_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "certifica
 export type CopyErrorCode = (typeof COPY_ERRORS)[number];
 export const isCopyError = (code: string | null): code is CopyErrorCode => (COPY_ERRORS as readonly (string | null)[]).includes(code);
 
-/** A repository's copy as Settings › Repository shows it. */
+/** A repository's copy as Settings › Repositories shows it. */
 export type RepoCopy = {
   /** The commit ready to read, its date and its branch (null: none yet) */
   commit: string | null;

@@ -125,7 +125,7 @@ export async function setReadsRepositories(userId: number, on: boolean, now = ne
     .onConflictDoUpdate({ target: aiUserSettings.userId, set: { readRepositories: on, updatedAt: now } });
 }
 
-/** Who every repository is open to (Settings › Repository). */
+/** Who every repository is open to (Settings › Repositories). */
 export async function accessByRepo(): Promise<Map<number, RepoAccess>> {
   const out = new Map<number, RepoAccess>();
   for (const r of await getDb().select().from(codeRepositoryAccess).orderBy(asc(codeRepositoryAccess.id))) {
