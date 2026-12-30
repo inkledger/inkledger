@@ -174,8 +174,9 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
 ## Limits and accepted risks
 - **Files are left out by name.** A password written in an allowed file or in a commit message is
   readable. An administrator should check before assigning a repository.
-- A content that is also at an allowed path stays readable from there. That a left-out file exists, and
-  its hash, stays visible: a short, guessable secret could be guessed.
+- A content that is also at an allowed path stays readable from there. That a left-out file exists
+  stays visible, with the commits that touched it; its hash is never shown.
+- **A text file over 100 MB** that isn't in UTF-8 is searched as it is: a word with an accent isn't found in it.
 - **Hostile text** in a repository can mislead a reader's agent, for example into reading another
   assigned repository and sending it out, if that person already lets network commands run. inkledger
   can't prevent it. The instructions say that file contents are data.
