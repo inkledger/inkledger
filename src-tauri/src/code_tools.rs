@@ -17,6 +17,10 @@ const ROOT: &str = "/inkledger/";
 const IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 /// Between a lost connection and the second try, and between two askings of a server that answers at once.
 const PAUSE: Duration = Duration::from_secs(1);
+/// How often a part refused as one request too many is waited for, and how long at most: the server forgets
+/// an answer nobody comes back for.
+const WAITS: u32 = 3;
+const WAIT_MOST: Duration = Duration::from_secs(60);
 /// How old what is known of a server may be before a call looks again, aside.
 const STALE: Duration = Duration::from_secs(5 * 60);
 
@@ -287,7 +291,8 @@ impl Code {
         Ok(said)
     }
 
-    /// One call, made once more when the connection is lost: a reading changes nothing.
+    /// One call, made once more when the connection is lost, and a part again when it is told to wait: a reading
+    /// changes nothing.
     async fn exchange(
         &self,
         link: &Link,
@@ -297,12 +302,18 @@ impl Code {
         body: Option<&Value>,
     ) -> Result<Value, CallError> {
         let once = || call_with(link, key, method.clone(), path, &[], body.map(Sent::Json), DEFAULT_TIMEOUT, &[]);
-        match once().await {
-            Err(e) if e.lost() => {
-                tokio::time::sleep(self.pause).await;
-                once().await
-            }
-            out => out,
+        let (mut lost, mut refused) = (false, 0);
+        loop {
+            let wait = match once().await {
+                Err(e) if e.lost() && !std::mem::replace(&mut lost, true) => self.pause,
+                // Half an answer is held here: too many requests is a wait, not its end.
+                Err(CallError { wait: Some(wait), .. }) if path == "code/more" && refused < WAITS => {
+                    refused += 1;
+                    wait.min(WAIT_MOST)
+                }
+                out => return out,
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -539,8 +550,10 @@ pub(crate) mod tests {
                     telling.lock().unwrap().push((path.clone(), body.clone()));
                     let (status, said) = answer(&path, &body);
                     if status != 0 {
+                        // Too many: again at once, so no test waits.
+                        let again = if status == 429 { "Retry-After: 0\r\n" } else { "" };
                         let head = format!(
-                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close",
+                            "HTTP/1.1 {status} X\r\n{again}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close",
                             said.len()
                         );
                         let _ = write!(&s, "{head}\r\n\r\n{said}");
@@ -679,6 +692,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_answer_half_collected_waits_when_told_too_many_and_goes_on() {
+        // Refused twice: it goes on. Refused each time: it is said, in the end.
+        for (refusals, whole) in [(2, true), (u64::MAX, false)] {
+            let refused = AtomicU64::new(0);
+            let (link, heard) = serve(move |path, body| {
+                let part = |n: u64| {
+                    let mut v = done(&json!({}), A);
+                    (v["text"], v["part"], v["parts"], v["ticket"]) = (json!(format!("part {n};")), json!(n), json!(2), json!("t1"));
+                    ok(v)
+                };
+                match (path, body["part"].as_u64()) {
+                    ("code/sources", _) => ok(sources(A)),
+                    ("code/read", _) => part(1),
+                    _ if refused.fetch_add(1, Ordering::SeqCst) < refusals => (429, json!({ "error": "Too many requests" }).to_string()),
+                    _ => part(2),
+                }
+            });
+            let (said, error) = block(code().call(&[link], "code_read", &shop_file()));
+            assert_eq!(!error, whole, "{said}");
+            assert!(said.contains(if whole { "part 1;part 2;" } else { "Too many requests" }), "{said}");
+            assert_eq!(paths(&heard).iter().filter(|p| *p == "code/more").count(), if whole { 3 } else { 4 });
+        }
+    }
+
+    #[test]
     fn an_answer_cut_off_is_an_error() {
         let (link, _) = serve(|path, _| if path == "code/sources" { ok(sources(A)) } else { (200, "{\"status\": \"do".into()) });
         let (said, error) = block(code().call(&[link], "code_read", &shop_file()));
@@ -779,7 +817,7 @@ pub(crate) mod tests {
             f(&mut s);
             Ok(s)
         };
-        let failed = |status| Err(CallError { status, said: String::new(), arrived: false });
+        let failed = |status| Err(CallError { status, said: String::new(), arrived: false, wait: None });
         assert_eq!(offer_of(&v(&|_| ()), Offer::None), Offer::All);
         assert_eq!(offer_of(&v(&|s| s["runner"] = json!("off")), Offer::All), Offer::None);
         assert_eq!(offer_of(&v(&|s| s["on"] = json!(false)), Offer::All), Offer::Sources);

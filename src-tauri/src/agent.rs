@@ -616,7 +616,7 @@ async fn await_answer(l: &Link, mut said: Value) -> Value {
     while said.get("status").and_then(Value::as_str) == Some("pending") && !id.is_empty() && Instant::now() < until {
         let asked = async {
             tokio::time::sleep(WRITE_POLL.min(until.saturating_duration_since(Instant::now()))).await;
-            let key = stored_key(l).await.map_err(|said| CallError { status: Some(401), said, arrived: false })?;
+            let key = stored_key(l).await.map_err(|said| CallError { status: Some(401), said, arrived: false, wait: None })?;
             call_with(l, &key, reqwest::Method::GET, &format!("issue/write/{id}"), &[], None, DEFAULT_TIMEOUT, &[]).await
         };
         let answer = tokio::select! {
@@ -1356,6 +1356,8 @@ pub(crate) struct CallError {
     pub said: String,
     /// The server may have had the call all the same: the connection was lost after it was made.
     pub arrived: bool,
+    /// Too many requests: when the server takes the same call again (Retry-After, in seconds).
+    pub wait: Option<Duration>,
 }
 
 impl CallError {
@@ -1406,7 +1408,7 @@ pub(crate) async fn call_with(
     timeout: Duration,
     roots: &[reqwest::Certificate],
 ) -> Result<Value, CallError> {
-    let unanswered = |said: String| CallError { status: None, said, arrived: false };
+    let unanswered = |said: String| CallError { status: None, said, arrived: false, wait: None };
     let client = client_with(&link.origin, roots).map_err(unanswered)?;
     let mut req = client.request(method, format!("{}/{API}/{path}", link.origin)).timeout(timeout).bearer_auth(key).query(query);
     match body {
@@ -1414,16 +1416,22 @@ pub(crate) async fn call_with(
         Some(Sent::File(b)) => req = req.header(reqwest::header::CONTENT_TYPE, "application/octet-stream").body(b),
         None => {}
     }
-    let gone =
-        |e: reqwest::Error| CallError { status: None, said: unreachable(&link.origin, &e), arrived: !e.is_connect() && !e.is_builder() };
+    let gone = |e: reqwest::Error| CallError {
+        status: None,
+        said: unreachable(&link.origin, &e),
+        arrived: !e.is_connect() && !e.is_builder(),
+        wait: None,
+    };
     let res = req.send().await.map_err(gone)?;
     let status = res.status().as_u16();
+    let after = res.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.trim().parse().ok());
+    let wait = after.filter(|_| status == 429).map(Duration::from_secs);
     let body = match res.json::<Value>().await {
         Ok(v) => v,
         // Cut off, or not the server's at all: never taken for an empty answer.
         Err(_) if status == 200 => {
             let said = format!("The answer of {} was cut off or can't be read.", link.origin);
-            return Err(CallError { status: None, said, arrived: true });
+            return Err(CallError { status: None, said, arrived: true, wait: None });
         }
         Err(_) => Value::Null,
     };
@@ -1441,7 +1449,7 @@ pub(crate) async fn call_with(
         _ if said.is_empty() => format!("{} answered HTTP {status}.", link.origin),
         _ => said,
     };
-    Err(CallError { status: Some(status), said, arrived: matches!(status, 502 | 504) })
+    Err(CallError { status: Some(status), said, arrived: matches!(status, 502 | 504), wait })
 }
 
 /// list_worklogs' arguments as the query of GET worklogs: the days, the issue and its connection.
