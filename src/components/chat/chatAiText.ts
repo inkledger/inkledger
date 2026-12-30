@@ -1,24 +1,17 @@
 import { AI_REFUSALS } from "@contracts/ai";
 import type { ChatMemberView, ChatMessageView } from "@contracts/chat";
 import { problemKey } from "@/components/issue/aiPlanningText";
-import { t, type MessageKey } from "@/i18n";
+import { t } from "@/i18n";
 import { nameIn } from "./chatText";
 
 // The lines the AI wrote in an issue chat, in words: what its events say and why a turn failed.
 // Older chats only: nothing writes these lines any more.
 
-const HOST_PROBLEMS = ["notMember", "noIssue", "ownKey", ...AI_REFUSALS] as const;
-type HostProblem = (typeof HOST_PROBLEMS)[number];
-const isHostProblem = (p: string): p is HostProblem => (HOST_PROBLEMS as readonly string[]).includes(p);
-
-/** Why a member couldn't host the AI, in words about them. */
-const hostProblemText = (problem: string | null): string => t(`pages.chat.ai.problem.${problem !== null && isHostProblem(problem) ? problem : "unknown"}`);
-
-/** Why a turn ended without an answer: the run's error, a refusal about its host, or general words. */
+/** Why a turn ended without an answer: a refusal about its host, the run's error, or general words. */
 export function failedText(problem: string): string {
-  if ((AI_REFUSALS as readonly string[]).includes(problem)) return hostProblemText(problem);
-  const key: MessageKey = problemKey({ status: problem === "cancelled" ? "cancelled" : "failed", errorCode: problem === "cancelled" ? null : problem });
-  return t(key);
+  const refusal = AI_REFUSALS.find(r => r === problem);
+  if (refusal) return t(`pages.chat.ai.problem.${refusal}`);
+  return t(problemKey(problem === "cancelled" ? { status: "cancelled", errorCode: null } : { status: "failed", errorCode: problem }));
 }
 
 /** Whose code and settings the AI works with, in words ("your …" for the reader, "their own …" for whoever chose themselves). */

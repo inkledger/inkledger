@@ -1747,7 +1747,6 @@ export const settings: Shape<typeof en> = {
       optedOut: "hai spento la pianificazione automatica",
       budget: "la quota di questo mese è finita",
     },
-    notYet: "non ancora disponibile",
     unknown: "non si sa: il server non ha risposto",
     meTitle: "La mia AI",
     meText: "Cosa usa un modello per te, e come gira. Copiare un prompt per un altro modello funziona per tutti.",

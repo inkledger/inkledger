@@ -1,6 +1,7 @@
 // The AI's lines in older chats, in words: its events, why a turn failed, and a list's last line
 // when the AI wrote it (withheld or not).
 import { describe, expect, it, vi } from "vitest";
+import { AI_REFUSALS } from "@contracts/ai";
 import type { ChatMemberView, ChatThreadView } from "@contracts/chat";
 
 vi.mock("@/hooks/useAuth", () => ({ useAuth: () => ({ user: null }) }));
@@ -33,7 +34,19 @@ describe("the AI's events", () => {
   });
 
   it("a turn refused about its host says why, for every reason the server gave", () => {
-    for (const p of ["off", "forbidden", "notAllowed", "noCredential", "noProvider", "noDesktop", "noScope", "optedOut", "budget"]) expect(failedText(p)).not.toMatch(/^pages\./);
+    expect(Object.fromEntries(AI_REFUSALS.map(p => [p, failedText(p)]))).toEqual({
+      off: "AI is turned off on this server",
+      forbidden: "can't use AI features",
+      notAllowed: "their AI settings don't include the AI in chats",
+      noCredential: "has no way to pay for it set up",
+      noProvider: "nothing can run it on this server yet",
+      noDesktop: "runs it with their own Claude Code: the desktop app hasn't been seen yet",
+      noScope: "issue planning isn't set up for this project",
+      optedOut: "turned it off",
+      budget: "their AI allowance is used up",
+    });
+    // Codes that refuse no turn: general words.
+    for (const p of ["notMember", "noIssue", "ownKey", "unknown"]) expect(failedText(p)).toBe("something went wrong");
   });
 });
 

@@ -1620,7 +1620,6 @@ export const settings = {
       optedOut: "you turned automatic planning off",
       budget: "this month's allowance is used up",
     },
-    notYet: "not available yet",
     unknown: "not known: the server didn't answer",
     meTitle: "My AI",
     meText: "What uses a model for you, and how it runs. Copying a prompt for another model works for everyone.",

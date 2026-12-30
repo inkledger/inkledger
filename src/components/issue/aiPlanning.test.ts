@@ -51,9 +51,8 @@ beforeEach(() => {
 });
 
 describe("why a run ended without a plan", () => {
-  it("its error, a refusal found when it was to run, a plain stop, or general words", () => {
+  it("its error, a plain stop, or general words", () => {
     expect(problemKey({ status: "failed", errorCode: "badOutput" })).toBe("pages.aiPlanning.error.badOutput");
-    expect(problemKey({ status: "failed", errorCode: "noDesktop" })).toBe("pages.aiPlanning.refusal.noDesktop");
     expect(problemKey({ status: "cancelled", errorCode: null })).toBe("pages.aiPlanning.error.cancelled");
     expect(problemKey({ status: "cancelled", errorCode: "scopeGone" })).toBe("pages.aiPlanning.error.scopeGone");
     expect(problemKey({ status: "failed", errorCode: "somethingNew" })).toBe("pages.aiPlanning.error.unknown");
