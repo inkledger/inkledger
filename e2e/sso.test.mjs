@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { tsImport } from "tsx/esm/api";
-import { withApp } from "./harness.mjs";
+import { answered, AXE, inLook, withApp } from "./harness.mjs";
 
 /** The simulated provider on a port of its own: its fetch handler answers real HTTP requests. */
 async function serveIdp() {
@@ -93,3 +93,38 @@ test("single sign-on: a failed sign-in comes back to the login page and says why
     await idp.close();
   }
 });
+
+test("single sign-on: enforcing it says first whose coding agents stop, and does nothing until it is confirmed", () =>
+  withApp({ viewport: { width: 390, height: 844 }, env: ({ base }) => ({ PUBLIC_URL: base, PROVIDERS_READ_ONLY: "1" }) }, async ({ page, base, db }) => {
+    const now = Date.now();
+    await db.q("UPDATE users SET break_glass = 1, password_hash = 'x' WHERE id = 1");
+    const [{ id }] = await db.q("INSERT INTO identity_providers (kind, name, issuer, client_id, jit_enabled, created_at) VALUES ('oidc', 'Corp IdP', 'https://idp.example.test', 'inkledger-e2e', 1, ?) RETURNING id", now);
+    const [{ id: bea }] = await db.q("INSERT INTO users (username, role, display_name, created_at) VALUES ('bea', 'member', 'Beatrice Longname-Example', ?) RETURNING id", now);
+    await db.q("INSERT INTO agent_keys (user_id, key_hash, label, scopes, created_at) VALUES (?, 'sso-stops-key', 'inkledger app · Test Mac', '[\"read\"]', ?)", bea, now);
+    const enforced = async () => (await db.q("SELECT enforced FROM identity_providers WHERE id = ?", id))[0].enforced;
+
+    await page.goto(base + "/settings/sso");
+    const enforce = page.getByRole("button", { name: "Enforce", exact: true });
+    await enforce.click();
+    const dialog = page.getByRole("alertdialog");
+    await dialog.getByText(/Beatrice Longname-Example/).waitFor();
+    for (const colorScheme of ["light", "dark"]) {
+      await inLook(page, colorScheme);
+      const box = await dialog.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844, JSON.stringify(box));
+      if (process.env.SSO_SHOT) await page.screenshot({ path: `${process.env.SSO_SHOT}-${colorScheme}.png` });
+      await page.evaluate(AXE);
+      const bad = await page.evaluate(async () => (await axe.run("[role=alertdialog]")).violations.map(v => v.id));
+      assert.deepEqual(bad, [], colorScheme);
+    }
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await enforced(), 0, "asked, not done");
+
+    await enforce.click();
+    const done = answered(page, "sso.setEnforced");
+    await dialog.getByRole("button", { name: "Enforce", exact: true }).click();
+    await done;
+    await page.getByRole("button", { name: "Stop enforcing" }).waitFor();
+    assert.equal(await enforced(), 1);
+  }));
