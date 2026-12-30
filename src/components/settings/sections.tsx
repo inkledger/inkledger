@@ -316,14 +316,12 @@ export const CATEGORIES: SettingsCategory[] = [
     get description() { return t("settings.categories.repositories.description"); },
     icon: FolderGit2,
     get keywords() { return t("settings.categories.repositories.keywords"); },
-    // A command to run in a terminal: nothing to do with it on a phone.
-    desktopOnly: true,
     Content: RepositoriesSection,
     Summary: function RepositoriesSummary() {
-      const list = trpc.projectPaths.list.useQuery(undefined, { staleTime: 60_000 }).data;
-      if (!list) return null;
-      const n = list.filter(p => p.paths.length > 0).length;
-      return t("settings.categories.repositories.summary", { count: n });
+      // The server's list is an administrator's: nobody else asks for it.
+      const manages = useAuth().user?.permissions.includes("manageServer") ?? false;
+      const list = trpc.ai.repos.list.useQuery(undefined, { staleTime: 60_000, enabled: manages }).data;
+      return list ? t("settings.categories.repositories.summary", { count: list.length }) : null;
     },
   },
   {
