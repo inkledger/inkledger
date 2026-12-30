@@ -25,7 +25,6 @@ const snapshot = (processes: ClusterProcess[], over: Partial<ClusterSnapshot> = 
   mixedVersions: false,
   worker: { mode: "single", holder: null, alive: true, beatAgeSeconds: 0 },
   jobs: {
-    planning: { queued: 0, running: 0 },
     backup: { schedule: "off", lastOkAt: null, lastErrorAt: null, nextAt: null },
     sync: { lastOkAt: null, running: 0, failing: 0, passAgeSeconds: null },
   },

@@ -3,8 +3,8 @@
 // from the database (rows each process writes on its beat, api/cluster/registry.ts), so any replica
 // answers the same; the answering process adds itself as it is now, never missing from what it says.
 // A read writes nothing.
-import { count, inArray, sql } from "drizzle-orm";
-import { aiAnalyses, connectionSync } from "@db/schema";
+import { sql } from "drizzle-orm";
+import { connectionSync } from "@db/schema";
 import { getDb, migrationsFolder } from "../queries/connection";
 import { classifyAll, readManifest, readMigrations, type Compat, type CompatManifest, type MigrationFile } from "../queries/migrationCompat";
 import { schemaState, type RawQuery } from "../queries/migrationGuard";
@@ -39,7 +39,6 @@ export type ClusterSnapshot = {
     beatAgeSeconds: number | null;
   };
   jobs: {
-    planning: { queued: number; running: number };
     backup: { schedule: string; lastOkAt: number | null; lastErrorAt: number | null; nextAt: number | null };
     sync: { lastOkAt: number | null; running: number; failing: number; passAgeSeconds: number | null };
   };
@@ -107,12 +106,7 @@ async function databaseView(): Promise<Omit<ClusterSnapshot["database"], "pool">
 async function jobsView(): Promise<ClusterSnapshot["jobs"]> {
   const db = getDb();
   const now = Date.now();
-  const [runs, syncRow, settings, backup] = await Promise.all([
-    db
-      .select({ status: aiAnalyses.status, n: count() })
-      .from(aiAnalyses)
-      .where(inArray(aiAnalyses.status, ["queued", "running"]))
-      .groupBy(aiAnalyses.status),
+  const [syncRow, settings, backup] = await Promise.all([
     db
       .select({
         lastOkAt: sql<number | string | null>`max(${connectionSync.lastOkAt})`,
@@ -123,10 +117,8 @@ async function jobsView(): Promise<ClusterSnapshot["jobs"]> {
     getBackupSettings(),
     getBackupState(),
   ]);
-  const runCount = (s: string) => Number(runs.find((r) => r.status === s)?.n ?? 0);
   const sync = syncRow[0];
   return {
-    planning: { queued: runCount("queued"), running: runCount("running") },
     backup: {
       schedule: settings.schedule,
       lastOkAt: backup.lastOkAt,

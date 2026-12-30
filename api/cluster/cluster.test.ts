@@ -105,7 +105,6 @@ describe("the snapshot", () => {
     expect(s.worker).toMatchObject({ mode: "single", holder: registry.PROCESS_NAME, alive: true });
     expect(s.mixedVersions).toBe(false);
     expect(s.canary).toBeNull();
-    expect(s.jobs.planning).toEqual({ queued: 0, running: 0 });
     expect(s.jobs.backup.schedule).toBeTypeOf("string");
     // The schema: the newest migration this build ships is the head, nothing pending.
     expect(s.database.head?.tag).toMatch(/^\d{4}_code_sources$/);

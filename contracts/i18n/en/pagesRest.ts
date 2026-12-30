@@ -1253,7 +1253,7 @@ export const pagesRest = {
       title: "Worker and jobs",
       single: "One process runs everything, the background jobs included.",
       holder: "The background jobs run on {who}, renewed {time} ago.",
-      noHolder: "No worker runs the background jobs: sync, backups and issue planning wait.",
+      noHolder: "No worker runs the background jobs: sync and backups wait.",
       holderLost: "The worker {who} stopped renewing {time} ago: another one takes the jobs over within 90 seconds.",
       planning: "Issue planning",
       planningValue: "{running} running · {queued} waiting",

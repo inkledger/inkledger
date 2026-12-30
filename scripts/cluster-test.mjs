@@ -3,7 +3,7 @@
 // web replicas of this checkout on a database of their own, made on the test Postgres (`pnpm test:db`,
 // or $E2E_DATABASE_URL) and dropped at the end. Checks what only several processes show:
 //   events published on one replica reach a page on another; a lost LISTEN makes pages resync;
-//   a kick from a web replica wakes the worker, which also takes back a dead worker's run;
+//   analyses left waiting from before 0.3.7 are closed by the worker that takes the jobs, never by a web replica;
 //   a host added on one replica is answered by the other; the sign-in limit holds across replicas;
 //   a device sign-in started on one replica is polled on the other, both polls at once asking once;
 //   a second worker waits while the first runs the background jobs and takes over when it stops;
@@ -221,37 +221,7 @@ async function main() {
   check((await back.until("event: hello")).includes('"resync":true'), "the page reconnecting to web-b is told to resync");
   back.close();
 
-  // 3. A kick from a web replica wakes the worker: a waiting run is claimed and ends (its requester may
-  // not use AI: failed at once, and told to them). 4. A run a dead worker left running, its claim run
-  // out, is taken back and run the same way. Each end is a live event, heard here on ikl_events.
-  const [nobody] = await q("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('ct-nobody', 'Nobody', 'member', '[]', 1) RETURNING id");
-  const now = Date.now();
-  const insertRun = (status, leaseUntil) =>
-    q(
-      "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, requested_by, trigger, pay_mode, status, attempts, playbook_version, lease_until, created_at) VALUES ('jira', 'https://jira.invalid', $1, $1, 'CT', $2, 'manual', 'simulator', $3, 0, 1, $4, $5) RETURNING id",
-      [`CT-${randomBytes(3).toString("hex")}`, nobody.id, status, leaseUntil, now],
-    );
-  const [queued] = await insertRun("queued", null);
-  const [orphan] = await insertRun("running", now - 1);
-  const events = new pg.Client({ connectionString: db });
-  await events.connect();
-  await events.query("LISTEN ikl_events");
-  const failedRuns = new Set();
-  const bothEnded = new Promise((resolve) =>
-    events.on("notification", (m) => {
-      const n = JSON.parse(m.payload ?? "{}");
-      if (n.u === nobody.id && n.e?.type === "analysis" && n.e.status === "failed") failedRuns.add(n.e.id);
-      if (failedRuns.has(queued.id) && failedRuns.has(orphan.id)) resolve();
-    }),
-  );
-  const kicked = await call(a, "ai.admin.setSwitch", { enabled: true }, cookie);
-  check(kicked.status === 200, "AI switched on from web-a (which kicks the planning worker)");
-  await within(bothEnded, 60_000, "the worker never ended the waiting runs").catch((e) => console.error(e.message));
-  await events.end();
-  check(failedRuns.has(queued.id), "the worker ran the queued run once kicked from web-a");
-  check(failedRuns.has(orphan.id), "a dead worker's run (claim run out) was taken back and run");
-
-  // 5. A host added on A is answered by B (told through ikl_hosts, not after the cache's 30 s).
+  // 3. A host added on A is answered by B (told through ikl_hosts, not after the cache's 30 s).
   check((await fetch(`${b.base}/api/health`, { headers: { host: "192.168.77.5" } })).status === 421, "web-b refuses an unknown LAN name");
   const hosts = await notified(db, "ikl_hosts");
   await call(a, "info.addHosts", { hosts: ["192.168.77.5"] }, cookie);
@@ -259,12 +229,12 @@ async function main() {
   await hosts.close();
   check((await fetch(`${b.base}/api/health`, { headers: { host: "192.168.77.5" } })).status === 200, "web-b answers the LAN name added on web-a");
 
-  // 6. A sign-in flood spread over both replicas meets the one per-account limit (10 in 5 minutes).
+  // 4. A sign-in flood spread over both replicas meets the one per-account limit (10 in 5 minutes).
   const tries = [];
   for (let i = 0; i < 12; i++) tries.push((await call(i % 2 ? b : a, "auth.login", { username: "flood-target", password: "wrong-password-x" })).status);
   check(tries.slice(0, 10).every((s) => s === 401) && tries.slice(10).every((s) => s === 429), `the sign-in limit holds across replicas (${tries.join(" ")})`);
 
-  // 7. A device sign-in started on A is polled on B; two polls at once (one per replica) take one turn.
+  // 5. A device sign-in started on A is polled on B; two polls at once (one per replica) take one turn.
   const started = await call(a, "mails.signInStart", undefined, cookie);
   const flowId = started.data?.flowId;
   check(typeof flowId === "string", "a Microsoft sign-in started on web-a (simulated Microsoft)");
@@ -273,11 +243,24 @@ async function main() {
   const [flow] = await q("SELECT next_at, interval_ms FROM device_login_flows WHERE id = $1", [flowId]);
   check(!flow || Number(flow.next_at) <= Date.now() + Number(flow.interval_ms), "the two polls took one turn (next_at moved once)");
 
-  // 8. A second worker (a deploy) waits; the first stopping, it takes the background jobs.
+  // 6. A second worker (a deploy) waits; the first stopping, it takes the background jobs. Analyses an
+  // older node left waiting stay while only web replicas see them, and are closed by the worker that
+  // takes the jobs (a clean stop waits for that).
+  const [asker] = await q("INSERT INTO users (username, display_name, role, permissions, created_at) VALUES ('ct-asker', 'Asker', 'member', '[]', 1) RETURNING id");
+  const now = Date.now();
+  const insertRun = (status, leaseUntil) =>
+    q(
+      "INSERT INTO ai_analyses (tracker_type, tracker_base, issue_remote_id, issue_key, project_key, requested_by, trigger, pay_mode, status, attempts, playbook_version, lease_until, created_at) VALUES ('jira', 'https://jira.invalid', $1, $1, 'CT', $2, 'manual', 'simulator', $3, 0, 1, $4, $5) RETURNING id",
+      [`CT-${randomBytes(3).toString("hex")}`, asker.id, status, leaseUntil, now],
+    );
+  const [queued] = await insertRun("queued", null);
+  const [orphan] = await insertRun("running", now - 1);
+  const runs = async () => (await q("SELECT status, error_code FROM ai_analyses WHERE id = ANY($1) ORDER BY id", [[queued.id, orphan.id]])).map((r) => `${r.status}:${r.error_code ?? ""}`).join(" ");
   const second = await start("worker", db, "worker-2");
   await second.says(/another worker runs the background jobs: waiting/);
   const [lease] = await q("SELECT holder FROM job_leases WHERE name = 'background'");
   check(lease && !lease.holder.includes(`:${second.child.pid}:`), "the first worker keeps the background jobs while a second one starts");
+  check((await runs()) === "queued: running:", "no web replica or waiting worker closes a waiting analysis");
   await stop(worker);
   await second.says(/this worker runs the background jobs/, 60_000);
   check(true, "the second worker took the background jobs once the first stopped");
@@ -285,9 +268,10 @@ async function main() {
   check(ready?.status === "ok" && ready?.worker?.alive === true, "web-a is ready and tells a live worker");
 
   await Promise.all([a, b, second].map((p) => stop(p)));
+  check((await runs()) === "cancelled:interrupted cancelled:interrupted", "the worker that took the jobs closed the analyses left waiting");
 
   if (TOGETHER) {
-    // 9. Three processes starting at once on a fresh database: one migrates, the others wait for it.
+    // 7. Three processes starting at once on a fresh database: one migrates, the others wait for it.
     const fresh = await makeDb();
     try {
       const all = await Promise.all([start("worker", fresh, "t-worker"), start("web", fresh, "t-web-a"), start("web", fresh, "t-web-b")]);

@@ -130,11 +130,11 @@ export function Fact({ term, children }: { term: string; children: ReactNode }) 
   );
 }
 
-/** Who runs the background jobs, and what they are doing: issue planning, backups, the sync. */
+/** Who runs the background jobs, and what they are doing: backups, the sync. */
 export function JobsBlock({ s }: { s: ClusterSnapshot }) {
   const runner = s.processes.find((p) => p.instance === s.worker.holder);
   const who = runner ? `${runner.host} · ${runner.pid}` : (s.worker.holder ?? "");
-  const { planning, backup, sync } = s.jobs;
+  const { backup, sync } = s.jobs;
   return (
     <>
       {s.worker.mode === "single" ? (
@@ -147,7 +147,6 @@ export function JobsBlock({ s }: { s: ClusterSnapshot }) {
         <Note tone="danger">{t("pages.cluster.jobs.holderLost", { who, time: elapsed(s.worker.beatAgeSeconds ?? 0) })}</Note>
       )}
       <dl className="region hairlines-y">
-        <Fact term={t("pages.cluster.jobs.planning")}>{t("pages.cluster.jobs.planningValue", { running: planning.running, queued: planning.queued })}</Fact>
         <Fact term={t("pages.cluster.jobs.backup")}>
           {backup.schedule === "off"
             ? t("pages.cluster.jobs.backupOff")

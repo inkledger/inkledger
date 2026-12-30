@@ -1971,7 +1971,7 @@ export const pages: Shape<(typeof en)["pages"]> = {
       title: "Worker e lavori",
       single: "Un solo processo fa tutto, compresi i lavori in background.",
       holder: "I lavori in background girano su {who}, rinnovati {time} fa.",
-      noHolder: "Nessun worker esegue i lavori in background: sincronizzazione, backup e pianificazione delle issue aspettano.",
+      noHolder: "Nessun worker esegue i lavori in background: sincronizzazione e backup aspettano.",
       holderLost: "Il worker {who} ha smesso di rinnovare {time} fa: un altro prende i lavori entro 90 secondi.",
       planning: "Pianificazione delle issue",
       planningValue: "{running} in corso · {queued} in attesa",
