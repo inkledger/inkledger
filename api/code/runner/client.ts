@@ -2,7 +2,7 @@
 // AI_RUNNER_TOKEN set, issue planning paid with an API key runs there. Nothing here imports the
 // runner's own code (git, the Agent SDK): the server image stays as it is (api/code/runner/graph.test.ts).
 import { env } from "../../lib/env";
-import { RUNNER_PROTOCOL_COPIES, toolAnswerSchema, type CallRequest, type CollectRequest, type HostKeysRequest, type RepoTest, type RepoTestAnswer, type RunnerEvent, type RunnerHealth, type RunnerJob, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
+import { readAnswerSchema, RUNNER_PROTOCOL_COPIES, toolAnswerSchema, type CallRequest, type CollectRequest, type HostKeysRequest, type LeaveRequest, type MoreRequest, type ReadAnswer, type ReadRequest, type RepoTest, type RepoTestAnswer, type RunnerEvent, type RunnerHealth, type RunnerJob, type ScannedHostKey, type SyncAnswer, type SyncRequest } from "./protocol";
 
 /** The runner can't take the request now: down or unreachable, at its limit, or refusing this server's token. */
 export class RunnerUnavailable extends Error {
@@ -29,7 +29,15 @@ export type RunnerClient = {
   call(req: CallRequest): Promise<CallAnswer>;
   /** An answer that wasn't ready, by its ticket */
   collect(req: CollectRequest): Promise<CallAnswer>;
+  /** One tool over the repositories a reading touches: its answer, or a ticket for it. `signal`: whoever asked left; the runner then stops what only they waited for. */
+  read(req: ReadRequest, o?: { signal?: AbortSignal }): Promise<ReadAnswer>;
+  /** That answer, or its next part, by its ticket. Given up on, it can be asked for again: only `leave` leaves it. */
+  more(req: MoreRequest, o?: { signal?: AbortSignal }): Promise<ReadAnswer>;
+  leave(req: LeaveRequest): Promise<void>;
 };
+
+/** The runner answers a reading within its hold (20 s, readings.ts), with a ticket if it isn't ready: well past that it isn't there. */
+const READ_MS = 60_000;
 
 export function runnerClientFor(cfg: { url: string; token: string }): RunnerClient {
   const call = async (path: string, init: RequestInit & { timeoutMs?: number }): Promise<Response> => {
@@ -98,6 +106,15 @@ export function runnerClientFor(cfg: { url: string; token: string }): RunnerClie
     },
     async collect(req) {
       return toolAnswerSchema.parse(await (await call("/code/collect", { method: "POST", body: JSON.stringify(req), timeoutMs: 60_000 })).json());
+    },
+    async read(req, o) {
+      return readAnswerSchema.parse(await (await call("/code/read", { method: "POST", body: JSON.stringify(req), signal: o?.signal, timeoutMs: READ_MS })).json());
+    },
+    async more(req, o) {
+      return readAnswerSchema.parse(await (await call("/code/more", { method: "POST", body: JSON.stringify(req), signal: o?.signal, timeoutMs: READ_MS })).json());
+    },
+    async leave(req) {
+      await (await call("/code/leave", { method: "POST", body: JSON.stringify(req), timeoutMs: 10_000 })).json();
     },
     async test(repo) {
       return (await (await call("/test", { method: "POST", body: JSON.stringify(repo), timeoutMs: 60_000 })).json()) as RepoTestAnswer;

@@ -6,6 +6,8 @@
 //   AI_RUNNER_PORT    default 47830
 //   AI_REPOS_DIR      mirrors and run folders (a volume of its own, never backed up), default /app/ai-repos
 //   AI_REPOS_MAX_GB   space for the copies people read, histories included, default 20
+//   AI_REPO_MAX_GB    space one repository may take at its worst, while its next copy is made, default 8
+//   AI_REPOS_RESERVE_GB  always left free on the disk: under it nothing new is made, default 10
 //   AI_RUNNER_JOBS    jobs at once, default 2
 //   AI_RUNNER_CLAUDE_BIN  Claude Code's binary, when not the one installed beside this file (optional)
 //   AI_RUNNER_HOST    address to listen on, default 0.0.0.0 (its container's network); pnpm dev:ai-runner: 127.0.0.1
@@ -49,9 +51,13 @@ const inMemory = (() => {
     return undefined;
   }
 })();
-const maxGb = Number(process.env.AI_REPOS_MAX_GB);
+/** A size in GB from the environment; what isn't one, or is under the least it may be, is the default. */
+const gb = (name: string, byDefault: number, least: number): number => {
+  const said = (process.env[name] ?? "").trim();
+  return (said !== "" && Number(said) >= least ? Number(said) : byDefault) * 1024 ** 3;
+};
 const git = createGit({ root, keysDir: inMemory });
-const library = createLibrary({ root, git, maxBytes: (Number.isFinite(maxGb) && maxGb > 0 ? maxGb : 20) * 1024 ** 3 });
+const library = createLibrary({ root, git, maxBytes: gb("AI_REPOS_MAX_GB", 20, 0.1), maxRepoBytes: gb("AI_REPO_MAX_GB", 8, 0.1), reserveBytes: gb("AI_REPOS_RESERVE_GB", 10, 0) });
 await library.clean();
 
 // What a run left behind when the runner stopped mid-way: run folders and keys go (mirrors stay).
@@ -60,13 +66,26 @@ for (const dir of ["runs", "keys"]) {
 }
 if (inMemory) await rm(inMemory, { recursive: true, force: true });
 
-const { app, running } = createRunnerApp({ token, root, git, library, query, capacity, path, claudeApiUrl, executable });
+const { app, running, stop: finish, sweep } = createRunnerApp({ token, root, git, library, query, capacity, path, claudeApiUrl, executable });
 const server = serve({ fetch: app.fetch, port, hostname }, () => console.log(`[ai-runner] listening on ${hostname}:${port}, ${capacity} job(s) at once`));
 
-const stop = () => {
-  console.log(`[ai-runner] stopping (${running()} run(s) under way are cut off; the server queues them again)`);
-  server.close();
-  process.exit(0);
+setInterval(sweep, 60_000).unref();
+
+/** Readings under way are finished within this (the container's stop_grace_period is longer). */
+const STOP_MS = 60_000;
+let stopping = false;
+const stop = async () => {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[ai-runner] stopping (${running()} run(s) under way are cut off once the readings are over; the server queues them again)`);
+  const all = await finish(STOP_MS);
+  if (!all) console.warn("[ai-runner] some readings were cut off: they are asked again");
+  // The last answers are on their way out; nothing git does goes on without the runner.
+  git.stop();
+  const over = () => process.exit(0);
+  setTimeout(over, 2_000).unref();
+  server.close(over);
+  if ("closeIdleConnections" in server) server.closeIdleConnections();
 };
-process.on("SIGTERM", stop);
-process.on("SIGINT", stop);
+process.on("SIGTERM", () => void stop());
+process.on("SIGINT", () => void stop());

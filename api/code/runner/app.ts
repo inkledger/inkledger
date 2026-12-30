@@ -10,15 +10,20 @@ import { execFile } from "node:child_process";
 import { Hono } from "hono";
 import { runAgent, type AgentQuery } from "./agent";
 import { GitFailure, type Git } from "./git";
-import type { Library } from "./library";
+import type { Library, Place } from "./library";
 import { createPending } from "./pending";
-import { parseToolCall } from "../tools";
+import type { Lane, Queue } from "./queue";
+import { createReadings, type ReadingsOptions, type UnitResult } from "./readings";
+import { parseCodeCall, parseToolCall, rulesIdOf, type CodeCall } from "../tools";
 import {
   callRequestSchema,
   collectRequestSchema,
   hostKeyFingerprint,
   hostKeyLine,
   hostKeysRequestSchema,
+  leaveRequestSchema,
+  moreRequestSchema,
+  readRequestSchema,
   repoTestSchema,
   runnerJobSchema,
   RUNNER_PROTOCOL,
@@ -27,6 +32,16 @@ import {
   type RunnerHealth,
   type ScannedHostKey,
 } from "./protocol";
+
+/** What reads a repository for whoever asked (files.ts, history.ts): the one place the tools come in. */
+export type CodeTools = {
+  /** One tool over one repository, reading only what `place` gives; stops, git too, when the signal says so, and is over only then. A ReadingStopped is a refusal (readings.ts) */
+  run(place: Place, call: CodeCall, signal: AbortSignal): Promise<UnitResult>;
+  /** Several repositories' answers in one */
+  compose: ReadingsOptions["compose"];
+  /** Whether a call goes through a lot (a text in the whole history) */
+  weight(call: CodeCall): Lane;
+};
 
 export type RunnerAppOptions = {
   token: string;
@@ -38,6 +53,10 @@ export type RunnerAppOptions = {
   holdMs?: number;
   /** The copies people read (library.ts) */
   library?: Library;
+  /** How they are read; without, /code/read answers nothing */
+  tools?: CodeTools;
+  /** Whose turn it is (else as many places as the machine's cores allow, readings.ts) */
+  queue?: Queue;
   /** Jobs at once; more are refused as busy (the server tries again later) */
   capacity?: number;
   /** PATH Claude Code and git run with */
@@ -75,11 +94,39 @@ export function createRunnerApp(o: RunnerAppOptions) {
   const path = o.path ?? process.env.PATH ?? "/usr/bin:/bin";
   let running = 0;
   const pending = createPending({ holdMs: o.holdMs });
+  const { library, tools } = o;
+  const readings =
+    library && tools
+      ? createReadings({
+          locate: library.locate,
+          run: (unit, signal) => library.reads(unit.source, unit.at, (place) => tools.run(place, unit.call, signal)),
+          compose: tools.compose,
+          weight: tools.weight,
+          queue: o.queue,
+          holdMs: o.holdMs,
+        })
+      : null;
+  /** Stopping: only what is under way goes on, and whoever waits for it may still come for it. */
+  let stopping = false;
+  let answering = 0;
+  let answered: () => void = () => undefined;
 
   app.use("*", async (c, next) => {
     const auth = c.req.header("authorization") ?? "";
     if (!auth.startsWith("Bearer ") || !sameToken(auth.slice(7), o.token)) return c.json({ error: "unauthorized" }, 401);
     await next();
+  });
+  const GOES_ON = new Set(["/health", "/code/state", "/code/more", "/code/leave", "/code/collect"]);
+  app.use("*", async (c, next) => {
+    if (stopping && !GOES_ON.has(c.req.path)) return c.json({ error: "busy" }, 503);
+    if (!c.req.path.startsWith("/code/")) return next();
+    answering++;
+    try {
+      await next();
+    } finally {
+      answering--;
+      if (answering === 0) answered();
+    }
   });
 
   app.get("/health", (c) => c.json<RunnerHealth>({ ok: true, protocol: RUNNER_PROTOCOL, running, capacity }));
@@ -120,6 +167,26 @@ export function createRunnerApp(o: RunnerAppOptions) {
     const req = collectRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!req.success) return c.json({ error: "bad request" }, 400);
     return c.json((await pending.collect(req.data.repositoryId, req.data.ticket)) ?? { ok: false, code: "ticketGone" });
+  });
+
+  // Reading over one or more repositories: a reading not ready while its request is held leaves a ticket.
+  app.post("/code/read", async (c) => {
+    const req = readRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!req.success || !readings || req.data.sources.some((s) => rulesIdOf(s.deny) !== s.rulesId)) return c.json({ error: "bad request" }, 400);
+    const call = parseCodeCall(req.data.tool, req.data.args);
+    if (!call.ok) return c.json({ status: "refused", code: "badCall", key: null, detail: call.error.slice(0, 4_000) });
+    return c.json(await readings.start(req.data, call.call, c.req.raw.signal));
+  });
+  app.post("/code/more", async (c) => {
+    const req = moreRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!req.success || !readings) return c.json({ error: "bad request" }, 400);
+    return c.json(await readings.more(req.data));
+  });
+  app.post("/code/leave", async (c) => {
+    const req = leaveRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!req.success || !readings) return c.json({ error: "bad request" }, 400);
+    readings.leave(req.data);
+    return c.json({ ok: true });
   });
 
   app.post("/jobs", async (c) => {
@@ -199,5 +266,22 @@ export function createRunnerApp(o: RunnerAppOptions) {
     }
   }
 
-  return { app, running: () => running };
+  /** Nothing new is taken; true once every reading under way was given to whoever waits for it, false if that took too long. */
+  async function stop(withinMs: number): Promise<boolean> {
+    stopping = true;
+    library?.stop();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>((r) => (timer = setTimeout(() => r(false), withinMs)));
+    const over = (async () => {
+      // A request still being answered may leave a ticket: looked at again until there is neither.
+      for (;;) {
+        await readings?.drained();
+        if (answering === 0) return true as const;
+        await new Promise<void>((r) => (answered = r));
+      }
+    })();
+    return Promise.race([over, late]).finally(() => clearTimeout(timer));
+  }
+
+  return { app, running: () => running, stop, /** Now and then, for what nobody comes back for (readings.ts) */ sweep: () => readings?.sweep() };
 }
