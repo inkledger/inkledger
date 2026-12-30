@@ -109,10 +109,13 @@ export type RepoDraft = { name: string; url: string; branch: string; access: Acc
 /** `dropped`: what was typed to sign in was for another host, or another way in, and isn't there any more. */
 type Rebased<T> = { draft: T; dropped: boolean };
 
+/** The host's certificate is vouched for by the same authority. */
+const sameTrust = (a: RepositoryView, b: RepositoryView) => JSON.stringify(a.certificates) === JSON.stringify(b.certificates);
+
 /**
  * What was typed in a window opened on `was`, over the repository as it is `now`: a field nobody touched
  * shows what is saved, the others stay. The address and the kind of access go together. A token or a
- * password stays only where its address does: it was typed for that host.
+ * password stays only where its address does, under the same certificate authority: it was typed for that host.
  */
 export function rebased(typed: RepoDraft, was: RepositoryView, now: RepositoryView): Rebased<RepoDraft> {
   const untouched = typed.url.trim() === was.url && typed.access.kind === was.accessKind;
@@ -122,9 +125,9 @@ export function rebased(typed: RepoDraft, was: RepositoryView, now: RepositoryVi
       name: typed.name.trim() === was.name ? now.name : typed.name,
       branch: typed.branch.trim() === (was.branch ?? "") ? (now.branch ?? "") : typed.branch,
       url: untouched ? now.url : typed.url,
-      access: elsewhere ? emptyAccess(now.accessKind) : typed.access,
+      access: elsewhere ? emptyAccess(now.accessKind) : sameTrust(was, now) ? typed.access : { ...typed.access, secret: "" },
     },
-    dropped: elsewhere && typed.access.secret !== "",
+    dropped: (elsewhere || !sameTrust(was, now)) && typed.access.secret !== "",
   };
 }
 
@@ -134,6 +137,6 @@ export const userOf = (r: Pick<RepositoryView, "accessUser">): string => (r.acce
 export function rebasedAccess(typed: AccessDraft, was: RepositoryView, now: RepositoryView): Rebased<AccessDraft> {
   if ((now.accessKind === "ssh") !== (was.accessKind === "ssh")) return { draft: { ...emptyAccess(now.accessKind), user: userOf(now) }, dropped: typed.secret + typed.privateKey !== "" };
   const user = typed.user === userOf(was) ? userOf(now) : typed.user;
-  const elsewhere = addressMove(was.url, now.url) === "host";
+  const elsewhere = addressMove(was.url, now.url) === "host" || !sameTrust(was, now);
   return { draft: { ...typed, user, secret: elsewhere ? "" : typed.secret }, dropped: elsewhere && typed.secret !== "" };
 }

@@ -102,6 +102,14 @@ describe("what was typed, on a repository someone changed meanwhile", () => {
     expect(rebased(opened(web(), { url: "https://mine.example.test/a.git", access: typed }), web(), web({ url: "https://other.example.test/b.git" }))).toMatchObject({ draft: { url: "https://mine.example.test/a.git", access: typed }, dropped: false });
   });
 
+  it("nor under another certificate authority, whoever it vouches for", () => {
+    const now = web({ certificates: [{ subject: "CN=Example internal CA", expiresAt: 1 }] });
+    const cleared = { ...typed, secret: "" };
+    expect(rebased(opened(web(), { access: typed }), web(), now)).toMatchObject({ draft: { access: cleared }, dropped: true });
+    expect(rebased(opened(web(), { url: "https://mine.example.test/a.git", access: typed }), web(), now)).toMatchObject({ draft: { access: cleared }, dropped: true });
+    expect(rebasedAccess(typed, web(), now)).toEqual({ draft: cleared, dropped: true });
+  });
+
   it("the address and the way in go together", () => {
     const now = repo({ url: "ssh://git@git.example.test:22/team/shop.git" });
     expect(rebased(opened(web(), { name: "Mine", access: typed }), web(), now)).toEqual({ draft: { name: "Mine", url: now.url, branch: "", access: emptyAccess("ssh") }, dropped: true });

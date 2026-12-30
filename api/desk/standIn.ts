@@ -63,6 +63,7 @@ export function standInRunner() {
       stamp: "s",
       sources: req.sources.map((s) => ({ key: s.key, branch: "main", readCommit: s.pinnedCommit ?? state.tip, committedAt: "2026-12-30T08:00:00Z", latestCommit: state.tip, rulesId: s.rulesId })),
       skipped: [],
+      renamed: req.sources.flatMap((s) => s.aliases.map((from) => ({ key: s.key, from }))),
       error: false,
     };
   };
