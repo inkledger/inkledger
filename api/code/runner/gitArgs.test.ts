@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import { lineOf, wordsOf } from "../gitWords";
+import { isHeavy, piecesOf, readGit } from "./gitArgs";
+import { asRust } from "./history";
+
+const why = (line: string): string => {
+  try {
+    return `taken: ${JSON.stringify(readGit(line).options)}`;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+};
+
+describe("a git command, read word by word", () => {
+  it.each([
+    ["log -S 'a b' --author=\"O'Neil\"", ["log", "-S", "a b", "--author=O'Neil"]],
+    ['log --grep="a \\"b\\" \\\\ | c"', ["log", '--grep=a "b" \\ | c']],
+    ["log -S''  -- 'a file.ts'", ["log", "-S", "--", "a file.ts"]],
+    ["log --author='CORP\\ada'", ["log", "--author=CORP\\ada"]],
+  ])("%s", (line, words) => {
+    expect(wordsOf(line)).toEqual({ ok: true, words });
+    expect(wordsOf(lineOf(words))).toEqual({ ok: true, words });
+  });
+
+  it.each(["log | head", "log; rm -rf x", "log && ls", "log > out", "log < in", "show $(cat x)", "show `x`", "log &", "log\nshow"])("never a second command: %s", (line) => {
+    expect(wordsOf(line)).toMatchObject({ ok: false, error: expect.stringContaining("one git command per call") });
+  });
+
+  it("a quote never closed is said", () => expect(wordsOf("log -S 'a")).toMatchObject({ ok: false, error: expect.stringContaining("never closed") }));
+});
+
+describe("options", () => {
+  it.each<[string, Partial<ReturnType<typeof readGit>>]>([
+    ["log -n 5 --skip=10", { limit: 5, skip: 10 }],
+    ["git log -5", { limit: 5 }],
+    ["log -n5", { limit: 5 }],
+    ["log --max-count 7", { limit: 7 }],
+    ["log -Sfoo", { search: { letter: "S", text: "foo" } }],
+    ["log -S -p", { search: { letter: "S", text: "-p" }, options: [] }],
+    ["log -G 'a.*b' -i", { search: { letter: "G", text: "a.*b" }, patterns: { ignoreCase: true, syntax: "basic", all: false } }],
+    ["log --grep fix --grep=bug --all-match -E", { greps: ["fix", "bug"], patterns: { ignoreCase: false, syntax: "extended", all: true } }],
+    ["log --author ada --since 2026-09-01 --until=2026-09-30", { authors: ["ada"], options: ["--since=2026-09-01T00:00:00", "--until=2026-09-30T23:59:59"] }],
+    ["log --since='2 weeks ago'", { options: ["--since=2 weeks ago"] }],
+    ["log --oneline --name-only", { options: ["--name-only"], short: true, changes: true }],
+    ["log --name-status --no-merges --first-parent", { options: ["--name-status", "--no-merges", "--first-parent"] }],
+    ["log --numstat --shortstat --merges", { options: ["--numstat", "--shortstat", "--merges"] }],
+    ["log --stat", { options: ["--stat=10000,9900", "--stat-graph-width=20"] }],
+    ["log -p -U0 -w -M -C", { options: ["--patch", "--unified=0", "--ignore-all-space", "-M", "-C"] }],
+    ["log -M90% --word-diff", { options: ["-M90%", "--word-diff=plain"] }],
+    ["log --reverse --follow -- a.ts", { reverse: true, follow: true, after: ["a.ts"], options: ["--follow"] }],
+    ["log -L 10,20:src/a.ts", { ranges: [{ range: "10,20", path: "src/a.ts" }] }],
+    ["log -L:main:src/a.ts", { ranges: [{ range: ":main", path: "src/a.ts" }] }],
+    ["show HEAD~2 --stat", { before: ["HEAD~2"], command: "show" }],
+    ["diff a1b2c3d..HEAD -- src", { before: ["a1b2c3d..HEAD"], after: ["src"] }],
+    ["blame -L 10,+5 -w -M -C a.ts", { ranges: [{ range: "10,+5", path: "" }], options: ["-w", "-M", "-C"] }],
+    ["shortlog -sn", { summary: true, numbered: true }],
+    ["shortlog -s -n --no-merges", { summary: true, numbered: true, options: ["--no-merges"] }],
+  ])("%s", (line, read) => expect(readGit(line)).toMatchObject(read));
+
+  // Each goes round what is allowed in a way of its own.
+  it.each([
+    "log --output=x", "log --output x", "diff --output=x", "show -ox", "log --ext-diff", "log --textconv", "diff --no-index a b", "log --binary", "log -p -a", "log --text", "log --raw", "log --full-index",
+    "log --graph", "log --all", "log --branches", "log --decorate", "log --color=always", "log --show-signature", "log --mailmap", "log --use-mailmap", "log --exclude=x", "log --glob=refs/*", "log --stdin", "log --walk-reflogs", "log -g",
+    "log --onel", "log --name-stat", "log --auth=x", "log --outpu=x", "log --invert-grep --grep=x", "log -O x", "log -Ox", "log --pickaxe-all -Sx", "log --pickaxe-regex -Sx", "log --find-object=abc1234", "log --notes", "log --submodule", "log -P --grep=x", "log --encoding=utf-8", "log --committer=x",
+    "shortlog -e", "shortlog -sne", "shortlog --email", "shortlog --group=trailer:co-authored-by", "shortlog --format=%ae", "blame --contents x a.ts", "blame -e a.ts", "blame -S revs a.ts", "blame --porcelain a.ts", "blame --ignore-revs-file=x a.ts", "log --name-only=x",
+  ])("refused by its name, with what can be used: %s", (line) => expect(why(line)).toMatch(/not used here.*you can use /s));
+
+  it.each([
+    ["-c alias.x=!sh log", "only log, show, diff, blame, shortlog"],
+    ["--git-dir=/etc log", "only log"],
+    ["-C /etc log", "only log"],
+    ["--exec-path=x log", "only log"],
+    ["grep x", "code_grep"],
+    ["cat-file -p HEAD", "only log"],
+    ["log -n x", 'a number, not "x"'],
+    ["log -n", "its value is missing"],
+    ["log --since=whenever", "a day as"],
+    ["log -U--output=x", "a number"],
+    ["log -M--output=x", "a percentage"],
+    ["log --word-diff=color", "plain or porcelain"],
+    ["log --diff-filter='A --output=x'", "letters"],
+    ["log --date=format:%s", "not"],
+    ["log -L 1,2:a.ts:../b", "taken"],
+    ["log -L nonsense", "lines of a file"],
+    ["log -L '/x/,/y/:a.ts'", "lines of a file"],
+    ["log -Sa -Gb", "one -S or -G"],
+  ])("%s", (line, said) => expect(why(line)).toContain(said));
+
+  it.each(["%ae", "%aE", "%al", "%aL", "%ce", "%cE", "%cl", "%cL"])("%s is an address: never shown", (f) => expect(why(`log --format='%h ${f}'`)).toContain("email"));
+  it.each(["%d", "%D", "%N", "%GG", "%(trailers)", "%(describe)", "%x00", "%w(10)", "%+b", "%-b", "%<|(20)%an", "%m", "%gE", "%e"])("%s isn't one this reads", (f) => expect(why(`log --format='${f}'`)).toMatch(/--format/));
+
+  it("a format as its pieces", () => {
+    expect(piecesOf("%h%x09%<(10)%aN%n100%%")).toEqual([{ field: "h", pad: 0 }, { text: "\t" }, { field: "an", pad: 10 }, { text: "\n" }, { text: "100" }, { text: "%" }]);
+    expect(readGit("log --abbrev-commit --format='%H'").format).toEqual([{ field: "h", pad: 0 }]);
+  });
+});
+
+it.each<[string, boolean]>([
+  ["log -Sx", true],
+  ["log -Gx -- a.ts", true],
+  ["log -L1,2:a.ts", false],
+  ["log -p -- src/a.ts", false],
+  ["log -p -- src", true],
+  ["log -p", true],
+  ["log -p -n 5", false],
+  ["log --stat", true],
+  ["log --follow -- a.ts", false],
+  ["log -n 500", false],
+  ["log", false],
+  ["show HEAD", false],
+  ["diff a1b2c3d", false],
+  ["blame a.ts", false],
+  ["blame -C -C -C a.ts", true],
+  ["shortlog -sn", false],
+])("%s goes through a lot: %s", (line, heavy) => expect(isHeavy(readGit(line))).toBe(heavy));
+
+it.each([
+  ["a(b)", false, "a\\(b\\)"],
+  ["a\\(b\\|c\\)", false, "a(b|c)"],
+  ["a(b|c)+", true, "a(b|c)+"],
+  ["\\<fix\\>", false, "\\bfix\\b"],
+  ["[]a\\]x", false, "[\\]a\\\\]x"],
+  ["a\\.b", false, "a\\.b"],
+])("grep's %s for ripgrep", (pattern, extended, rust) => expect(asRust(pattern, extended)).toBe(rust));

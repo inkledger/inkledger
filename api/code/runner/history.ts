@@ -68,13 +68,13 @@ async function commitOf(r: Run, word: string): Promise<string> {
   return commit;
 }
 
-type Object = { commit: string; path: string };
-type Asked = { /** Resolved, as git takes them */ revs: string[]; objects: Object[]; paths: string[] };
+type FileAt = { commit: string; path: string };
+type Asked = { /** Resolved, as git takes them */ revs: string[]; objects: FileAt[]; paths: string[] };
 
 /** The words of a command told apart: revisions first, then paths, as git does; after "--" only paths. */
 async function toldApart(r: Run, a: GitAsk): Promise<Asked> {
   const revs: string[] = [];
-  const objects: Object[] = [];
+  const objects: FileAt[] = [];
   const paths: string[] = [];
   for (const word of a.before) {
     if (paths.length > 0) {
@@ -204,7 +204,7 @@ function searchOf(a: GitAsk, paths: readonly string[]): Walk["search"] {
   return written(text.replace(/[^\x20-\x7e]/gu, "($&)")).map((bytes) => ({ option: "-G", bytes }));
 }
 
-type Record_ = { hash: string; at: number; fields: Fields; body: string };
+type Walked = { hash: string; at: number; fields: Fields; body: string };
 
 /** Two lists of the same history in one, each commit once: where they don't say it themselves, the later one first. */
 export function merged<T extends { hash: string; at: number }>(a: readonly T[], b: readonly T[], both: (x: T, y: T) => T): T[] {
@@ -223,9 +223,9 @@ export function merged<T extends { hash: string; at: number }>(a: readonly T[], 
 }
 
 /** The commits a command walks through, no more than `need` (and whether there are more). `soft`: past this many of them, enough is as much as a page. */
-async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Record_[]; more: boolean }> {
+async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | null): Promise<{ found: Walked[]; more: boolean }> {
   const one = async (search: Walk["search"][number] | null, most: number) => {
-    const found: Record_[] = [];
+    const found: Walked[] = [];
     let more = false;
     let chars = 0;
     let page = 0;
@@ -255,8 +255,8 @@ async function walk(r: Run, w: Walk, a: GitAsk, need: number, soft: number | nul
     const kept = all.slice(0, Math.min(end + 1, most));
     return { found: kept, more: last.length > 0 || kept.length < all.length };
   };
-  if (a.greps.length === 0) return both(need);
-  // What git found by an address in a message isn't found: only the messages as they are shown are searched.
+  if (a.greps.length === 0 && a.authors.length === 0) return both(need);
+  // What git found by an address isn't found: only names and messages as they are shown are searched.
   for (let most = need; ; most *= 4) {
     const { found, more } = await both(most);
     const kept = await stillFound(r, a, found);
@@ -273,24 +273,34 @@ async function together<T>(all: readonly Promise<T>[]): Promise<T[]> {
   });
 }
 
-/** Those whose message, as it is shown, still has what was looked for. ripgrep's time grows with the text alone, whatever the pattern. */
-async function stillFound(r: Run, a: GitAsk, found: readonly Record_[]): Promise<Record_[]> {
-  const doubtful = found.filter((c) => withoutEmails(c.fields.B) !== c.fields.B);
-  if (doubtful.length === 0) return [...found];
-  const lines: { hash: string; text: string }[] = doubtful.flatMap((c) => withoutEmails(c.fields.B).split("\n").map((text) => ({ hash: c.hash, text: text.replace(/[\r\0]/g, " ") })));
-  const by: Set<string>[] = [];
-  for (const pattern of a.greps) {
+/** Which of these texts, line by line, each pattern is in. ripgrep's time grows with the text alone, whatever the pattern. */
+async function having(r: Run, a: GitAsk, patterns: readonly string[], texts: ReadonlyMap<string, string>): Promise<Set<string>[]> {
+  const lines = [...texts].flatMap(([key, text]) => text.split("\n").map((l) => ({ key, text: l.replace(/[\r\0]/g, " ") })));
+  const fixed = a.patterns.syntax === "fixed";
+  const out: Set<string>[] = [];
+  for (const pattern of patterns) {
     const hits = new Set<string>();
-    const regex = a.patterns.syntax === "fixed" ? pattern : asRust(pattern, a.patterns.syntax === "extended");
-    await rgLines(r.place.files, ["--line-number", "--no-filename", "--text", "--only-matching", "--replace=", ...(a.patterns.syntax === "fixed" ? ["--fixed-strings"] : []), a.patterns.ignoreCase ? "--ignore-case" : "--case-sensitive", `--regexp=${regex}`, "--", "-"], r.signal, "\n", (piece) => {
+    const regex = fixed ? pattern : asRust(pattern, a.patterns.syntax === "extended");
+    await rgLines(r.place.files, ["--line-number", "--no-filename", "--text", "--only-matching", "--replace=", ...(fixed ? ["--fixed-strings"] : []), a.patterns.ignoreCase ? "--ignore-case" : "--case-sensitive", `--regexp=${regex}`, "--", "-"], r.signal, "\n", (piece) => {
       const line = lines.at(Number.parseInt(piece.toString("latin1"), 10) - 1);
-      if (line) hits.add(line.hash);
+      if (line) hits.add(line.key);
     }, lines.map((l) => `${l.text}\n`).join(""));
-    by.push(hits);
+    out.push(hits);
   }
-  const has = (hash: string) => (a.patterns.all ? by.every((h) => h.has(hash)) : by.some((h) => h.has(hash)));
-  const doubt = new Set(doubtful.map((c) => c.hash));
-  return found.filter((c) => !doubt.has(c.hash) || has(c.hash));
+  return out;
+}
+
+/** Those whose author's name and message, as they are shown, still have what was looked for. */
+async function stillFound(r: Run, a: GitAsk, found: readonly Walked[]): Promise<Walked[]> {
+  let kept = [...found];
+  if (a.authors.length && kept.length) {
+    const names = await having(r, a, a.authors, new Map(kept.map((c) => [c.fields.an, nameOf(c.fields.an)])));
+    kept = kept.filter((c) => names.some((n) => n.has(c.fields.an)));
+  }
+  const doubtful = new Map(a.greps.length ? kept.flatMap((c) => (withoutEmails(c.fields.B) === c.fields.B ? [] : [[c.hash, withoutEmails(c.fields.B)] as const])) : []);
+  if (doubtful.size === 0) return kept;
+  const by = await having(r, a, a.greps, doubtful);
+  return kept.filter((c) => !doubtful.has(c.hash) || (a.patterns.all ? by.every((h) => h.has(c.hash)) : by.some((h) => h.has(c.hash))));
 }
 
 /** A pattern of grep's as ripgrep writes it: in the basic syntax ( ) { } | + ? are themselves unless a backslash comes before. */
@@ -326,9 +336,10 @@ function shown(field: Field, f: Fields): string {
 }
 const padded = (text: string, pad: number) => (pad >= 0 ? text.padEnd(pad) : text.padStart(-pad));
 const headOf = (format: readonly Piece[], f: Fields): string => format.map((p) => ("text" in p ? p.text : padded(shown(p.field, f), p.pad))).join("").trimEnd();
-const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...(a.greps.length ? ["B"] : []), ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
+const fieldsOf = (a: GitAsk): string[] => [...new Set(["H", "ct", ...(a.greps.length ? ["B"] : []), ...(a.authors.length ? ["an"] : []), ...a.format.flatMap((p) => ("field" in p ? [asked(p.field)] : []))])];
 
 const grepOptions = (a: GitAsk): string[] => [
+  ...a.authors.map((n) => `--author=${n}`),
   ...a.greps.map((g) => `--grep=${g}`),
   ...(a.patterns.all ? ["--all-match"] : []),
   ...(a.patterns.ignoreCase ? ["--regexp-ignore-case"] : []),
@@ -375,13 +386,13 @@ async function shortlog(r: Run, a: GitAsk): Promise<Found> {
     if (!a.summary) author.subjects.push(withoutEmails(f.s));
   };
   const w: Walk = { command: "log", options: [...a.options, ...grepOptions(a)], revs: revs.some((x) => !x.startsWith("^")) ? revs : [r.place.at.readCommit, ...revs], paths, fields: ["H", "ct", "an", "s", ...(a.greps.length ? ["B"] : [])], search: [], contentless: true };
-  if (a.greps.length) for (const c of (await walk(r, w, a, Number.MAX_SAFE_INTEGER, null)).found) add(c.fields);
+  if (a.greps.length || a.authors.length) for (const c of (await walk(r, w, a, Number.MAX_SAFE_INTEGER, null)).found) add(c.fields);
   else await commits(r, w, null, (f) => (add(f), true));
   return { kind: "authors", authors: [...by.values()], page: { numbered: a.numbered, summary: a.summary }, ...(await about(r, a, paths, by.size === 0)) };
 }
 
 /** A file as it was at a commit. */
-async function fileAt(r: Run, { commit, path }: Object): Promise<Said> {
+async function fileAt(r: Run, { commit, path }: FileAt): Promise<Said> {
   const here = await kindOf(r, commit, path);
   const name = (at: (rel: string) => string) => `${at(path)} at ${commit.slice(0, 12)}`;
   if (here === null) throw new ToolError((at) => `${name(at)}: not there`);

@@ -136,6 +136,9 @@ async function asked(d: ReadingDeps, ask: () => Promise<ReadAnswer>, o: Paramete
   return checked(d, answer, o);
 }
 
+/** They are about one commit or one file: over several repositories they mean nothing. */
+const ONE_ONLY = /^\s*(?:git\s+)?(?:show|diff|blame)\b/;
+
 /** One of the tools, over the repositories it names or all of them. */
 export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeReply> {
   const parsed = parseCodeCall(ask.tool, ask.args);
@@ -155,6 +158,7 @@ export async function readCodeAs(d: ReadingDeps, ask: CodeAsk): Promise<CodeRepl
     sources = open.sources.filter((s) => !ask.local.includes(s.id));
     if (sources.length === 0) return refused("badCall", d.say("server.code.allLocal", { folders: local.map((s) => s.folder).join(", ") }));
   }
+  if (folders === null && sources.length > 1 && parsed.call.tool === "git" && ONE_ONLY.test(parsed.call.args.command)) return refused("badCall", d.say("server.code.whichRepo", { names: sources.map((s) => s.folder).join(", ") }));
   const remotes = await d.remotes?.(open.sources);
   const request: ReadRequest = {
     reader: d.reader,

@@ -46,6 +46,12 @@ const splitPath = (p: string) => p.replace(/^\.\//, "").split("/");
 /** Where a search starts, as an argument after "--": never read as an option. */
 const start = (rel: string) => ["--", rel ? `./${rel}` : "./"];
 
+/** What a search never says: what may not be read, and a link (the copy has its target's name as its content: missing.ts tells it). */
+function passedOver(place: Place, missing: Missing): (parts: readonly string[]) => boolean {
+  const links = new Set(missing.links.map((l) => l.path));
+  return (parts) => links.has(parts.join("/")) || place.denied([...parts]);
+}
+
 /** In one order, whatever order ripgrep's threads found them in: a page is always the same page. */
 const inOrder = <T extends { path: string }>(list: T[]): T[] => list.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
@@ -69,10 +75,11 @@ export async function glob(place: Place, a: CodeCallArgs["glob"], missing: Missi
     return globMatch(pattern, rel ? path.slice(rel.length + 1) : path) || globMatch(pattern, path);
   };
   const files: FoundFile[] = [];
+  const skipped = passedOver(place, missing);
   await rgLines(place.files, ["--files", "--null", ...start(rel)], signal, "\0", (piece) => {
     const parts = splitPath(decode(piece));
     const path = parts.join("/");
-    if (matches(path) && !place.denied(parts)) files.push({ path, matches: 0, lines: [], binary: false });
+    if (matches(path) && !skipped(parts)) files.push({ path, matches: 0, lines: [], binary: false });
   });
   return { kind: "files", files: inOrder(files), total: { files: files.length, lines: 0 }, notes: [], missing: missingIn(missing, rel) };
 }
@@ -82,7 +89,7 @@ const rgText = (t: RgText | undefined): string => (t?.text !== undefined ? t.tex
 type RgEvent = { type: string; data?: { path?: RgText; lines?: RgText; line_number?: number; binary_offset?: number | null } };
 
 /** The matching lines of a search, each file's with the ones around them. */
-async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, budget: { chars: number }): Promise<FoundFile[]> {
+async function linesOf(place: Place, how: readonly string[], where: readonly string[], signal: AbortSignal, budget: { chars: number }, skipped: ReturnType<typeof passedOver>): Promise<FoundFile[]> {
   const files: FoundFile[] = [];
   let lines: FoundLine[] = [];
   await rgLines(place.files, ["--json", ...how, ...where], signal, "\n", (piece) => {
@@ -98,7 +105,7 @@ async function linesOf(place: Place, how: readonly string[], where: readonly str
       const parts = splitPath(rgText(e.data?.path));
       const binary = (e.data?.binary_offset ?? null) !== null;
       const matches = binary ? 1 : lines.reduce((n, l) => (l.match ? n + 1 : n), 0);
-      if (!place.denied(parts)) files.push({ path: parts.join("/"), matches, lines: binary ? [] : lines, binary });
+      if (!skipped(parts)) files.push({ path: parts.join("/"), matches, lines: binary ? [] : lines, binary });
       lines = [];
     }
   });
@@ -117,16 +124,17 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
   const rest = { notes: [], missing: missingIn(missing, rel) };
   const sum = (files: readonly FoundFile[]) => files.reduce((n, f) => n + f.matches, 0);
   const budget = { chars: 0 };
+  const skipped = passedOver(place, missing);
   const need = a.head_limit ?? 0;
   if (a.output_mode === "content" && (need === 0 || a.multiline)) {
-    const files = inOrder(await linesOf(place, how, where, signal, budget));
+    const files = inOrder(await linesOf(place, how, where, signal, budget, skipped));
     return { kind: "files", files, total: { files: files.length, lines: sum(files) }, ...rest };
   }
   const all: FoundFile[] = [];
   await rgLines(place.files, ["--count", "--with-filename", "--null", ...what, ...where], signal, "\n", (piece) => {
     const cut = piece.indexOf(0);
     const parts = splitPath(decode(piece.subarray(0, cut)));
-    if (cut > 0 && !place.denied(parts)) all.push({ path: parts.join("/"), matches: Number(piece.subarray(cut + 1).toString("latin1")) || 0, lines: [], binary: false });
+    if (cut > 0 && !skipped(parts)) all.push({ path: parts.join("/"), matches: Number(piece.subarray(cut + 1).toString("latin1")) || 0, lines: [], binary: false });
   });
   inOrder(all);
   if (a.output_mode !== "content") return { kind: "files", files: all, total: { files: all.length, lines: sum(all) }, ...rest };
@@ -139,7 +147,7 @@ export async function grep(place: Place, a: CodeCallArgs["grep"], missing: Missi
       next.push(`./${all[at].path}`);
       lines += all[at].matches;
     }
-    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, budget)));
+    files.push(...inOrder(await linesOf(place, how, ["--", ...next], signal, budget, skipped)));
   }
   return { kind: "files", files, total: { files: all.length, lines: sum(files) + sum(all.slice(at)) }, ...rest };
 }

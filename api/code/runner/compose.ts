@@ -138,7 +138,8 @@ function together(parts: readonly Of<"commits">[]): { all: { unit: Unit; commit:
   }
 }
 
-function commits(parts: readonly Of<"commits">[], about: About): Answer {
+/** `named`: each says which repository it is of. */
+function commits(parts: readonly Of<"commits">[], named: boolean): Answer {
   const { page, reverse, short } = parts[0].found;
   const { all, more } = together(parts);
   let shown = all.slice(page.skip, page.skip + (page.limit ?? PAGE));
@@ -150,7 +151,7 @@ function commits(parts: readonly Of<"commits">[], about: About): Answer {
   const next = page.skip + shown.length;
   const rest = more || next < all.length;
   const texts = (reverse ? [...shown].reverse() : shown).map(({ unit, commit }) => {
-    const name = about.every ? `${CODE_ROOT}${unit.source.folder}${short ? "  " : "\n"}` : "";
+    const name = named ? `${CODE_ROOT}${unit.source.folder}${short ? "  " : "\n"}` : "";
     return `${name}${commit.head}${commit.body ? `${short ? "\n" : "\n\n"}${commit.body}` : ""}`;
   });
   const notes = page.limit === null && rest ? [`commits ${page.skip + 1}-${next}, the latest first${reverse ? " (shown the other way round)" : ""}; there are more: --skip=${next} for the next ones, or -n for as many as you want`] : [];
@@ -192,7 +193,7 @@ export function compose(call: CodeCall, results: readonly Part[], about: About):
   const right = parts.filter((p) => !p.result.error);
   if (right.length === 0) return { text: failures(wrong, about.every).join("\n"), error: true };
   const [listed, history, people, said] = [ofKind("files", right), ofKind("commits", right), ofKind("authors", right), ofKind("text", right)];
-  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, about) : people.length ? authors(people) : { body: said.map((s) => s.found.text(at(s.unit))).join("\n\n"), empty: said.length === 0, notes: [] };
+  const answer: Answer = listed.length ? files(call, listed) : history.length ? commits(history, results.length > 1) : people.length ? authors(people) : { body: said.map((s) => s.found.text(at(s.unit))).join("\n\n"), empty: said.length === 0, notes: [] };
   const notes = [
     ...answer.notes,
     ...right.flatMap(({ unit, result }) => (result.found?.notes ?? []).map((n) => `${right.length > 1 ? `${at(unit)("")}: ` : ""}${n(at(unit))}`)),

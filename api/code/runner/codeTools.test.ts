@@ -1,0 +1,396 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { parseCodeCall, rulesIdOf, sourceKeyOf, type CodeCallName } from "../tools";
+import { proveArchive, RULES_TWO } from "./archiveProof";
+import { createCodeTools } from "./codeTools";
+import { createGit } from "./git";
+import { aliasOf, merged, nameOf, withoutEmails, written } from "./history";
+import { createLibrary } from "./library";
+import { modulesOf, submoduleRemote } from "./missing";
+import type { Linked, ReadSource, SyncRepo } from "./protocol";
+import { createReadings } from "./readings";
+
+// The tools over real git and ripgrep, through the copies and the readings as the runner has them.
+const base = mkdtempSync(join(tmpdir(), "ikl-code-tools-"));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+vi.spyOn(console, "warn").mockImplementation(() => undefined);
+const GB = 1024 ** 3;
+const HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL";
+
+/** A repository on its host, a minute between a commit and the next. */
+function host(name: string, startsAt: number) {
+  const dir = join(base, name);
+  mkdirSync(dir);
+  let minute = startsAt;
+  let who = { name: "Ada Byron", email: "ada@example.com" };
+  const sh = (...args: string[]) => {
+    const date = `2026-03-0${1 + Math.floor(minute / 1440)}T${String(Math.floor(minute / 60) % 24).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}:00Z`;
+    return execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim();
+  };
+  const put = (path: string, text: string | Buffer) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  const commit = (message: string, by = who): string => {
+    who = by;
+    minute += 10;
+    sh("add", "-A");
+    sh("commit", "-q", "--allow-empty", "-m", message);
+    return sh("rev-parse", "HEAD");
+  };
+  sh("init", "-q", "-b", "main");
+  return { dir, sh, put, commit, move: (a: string, b: string) => renameSync(join(dir, a), join(dir, b)), remove: (p: string) => rmSync(join(dir, p), { recursive: true }) };
+}
+type Repo = { id: number; folder: string; url: string; deny: readonly string[]; remote?: { host: string; path: string } };
+
+const git = createGit({ root: join(base, "root"), protocol: "file" });
+const library = createLibrary({ root: join(base, "root"), git, maxBytes: 20 * GB, freeBytes: async () => 100 * GB });
+const tools = createCodeTools();
+const readings = createReadings({ locate: library.locate, run: (u, signal) => library.reads(u.source, u.at, (place) => tools.run(place, u.call, signal)), compose: (c, results, about) => tools.compose(c, results, about), weight: (c) => tools.weight(c), holdMs: 100_000 });
+
+async function copied(...repos: Repo[]): Promise<void> {
+  const all = repos.map((r): SyncRepo => ({ id: r.id, url: r.url, host: "git.example.it", ip: "10.0.0.7", port: 22, hostKey: HOST_KEY, privateKey: "unused over file://", branch: "main", deny: [...r.deny], print: "p" }));
+  await library.sync({ keep: all.map((r) => ({ id: r.id, url: r.url })), repos: all, now: all.map((r) => r.id) });
+  await library.settled();
+}
+const sourceOf = (r: Repo): ReadSource => ({ key: sourceKeyOf({ id: r.id, url: r.url, sourceVersion: 1 }), folder: r.folder, aliases: [], pinnedCommit: null, deny: [...r.deny], rulesId: rulesIdOf(r.deny), remote: r.remote ?? null });
+
+let shop: Repo;
+let lib: Repo;
+const at: Record<string, string> = {};
+const linked: Linked[] = [{ folder: "lib", host: "git.example.it", path: "acme/lib" }];
+
+/** What a tool answers, over these repositories (all of them, unless one is asked), whole. */
+async function ask(tool: CodeCallName, args: unknown, over: readonly Repo[] = [shop, lib], every = over.length > 1): Promise<{ text: string; error: boolean }> {
+  const call = parseCodeCall(tool, args);
+  if (!call.ok) throw new Error(call.error);
+  const a = await readings.start({ reader: "r".repeat(32), sources: over.map(sourceOf), every, linked }, call.call);
+  if (a.status !== "done" || a.parts > 1) throw new Error(JSON.stringify(a).slice(0, 500));
+  return a;
+}
+const run = async (command: string, over?: readonly Repo[]) => (await ask("git", { command }, over ?? [shop])).text;
+/** Without the notes after it. */
+const body = (text: string) => text.split("\n\n[")[0];
+
+beforeAll(async () => {
+  const other = host("lib", 5);
+  other.put("src/util.ts", "export const util = 1;\n");
+  at.lib1 = other.commit("util, the first");
+  other.put("src/util.ts", "export const util = 2;\n");
+  at.lib2 = other.commit("util, again", { name: "Bob", email: "bob@example.com" });
+
+  const h = host("shop", 0);
+  h.put("src/app.ts", "export const one = 1;\nexport function main() {\n  return one;\n}\n");
+  h.put("src/latin.txt", Buffer.from("attivit\xe0 uno\nplain\n", "latin1"));
+  h.put(".env", "TOKEN=SECRET_ONE\n");
+  h.put("docs/a b.md", "a page\nwith two needles needle\nneedle\nend\n");
+  h.put("logo.bin", Buffer.from([1, 0, 2, 110, 101, 101, 100, 108, 101, 0]));
+  h.put("empty.txt", "");
+  h.put("wide.txt", Buffer.from("\ufeffwide needle\r\n", "utf16le"));
+  at.one = h.commit("first\n\nmail ada@example.com about it\nCo-authored-by: Bob Roe <bob@example.com>\nuses node@18.0.0 and git@git.example.it:acme/lib.git");
+  h.put("src/utf.txt", "attività due\n");
+  h.put("src/app.ts", "export const one = 2;\nexport function main() {\n  return one;\n}\n// owner: ops@example.com\n");
+  at.two = h.commit("second, APP-7", { name: "CORP\\bob", email: "bob@example.com" });
+  h.move("src/app.ts", "src/main.ts");
+  h.put(".env", "TOKEN=SECRET_TWO\n");
+  at.three = h.commit("app renamed", { name: "ada@example.com", email: "ada@example.com" });
+  h.put(".gitmodules", '[submodule "common"]\n\tpath = common\n\turl = ../lib.git\n[submodule "far"]\n\tpath = vendor/far\n\turl = git@elsewhere.example:x/hidden-name.git\n');
+  h.put(".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n");
+  h.put("art.psd", `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12345\n`);
+  symlinkSync("src/main.ts", join(h.dir, "link.ts"));
+  h.sh("add", "-A");
+  h.sh("update-index", "--add", "--cacheinfo", `160000,${at.lib1},common`);
+  h.sh("update-index", "--add", "--cacheinfo", `160000,${"c".repeat(40)},vendor/far`);
+  h.sh("commit", "-q", "-m", "links");
+  at.four = h.sh("rev-parse", "HEAD");
+  at.envBlob = h.sh("rev-parse", `${at.one}:.env`);
+  at.tree = h.sh("rev-parse", `${at.one}:src`);
+  shop = { id: 1, folder: "shop", url: "file://" + h.dir, deny: [], remote: { host: "git.example.it", path: "acme/shop" } };
+  lib = { id: 2, folder: "lib", url: "file://" + other.dir, deny: [], remote: linked[0] && { host: linked[0].host, path: linked[0].path } };
+  await copied(shop, lib);
+}, 60_000);
+
+// Real processes: a ceiling above the default for a full parallel suite's load (never a wait).
+describe("files", { timeout: 60_000 }, () => {
+  it("glob over every repository, a page at a time, each page saying how to go on", async () => {
+    const all = await ask("glob", { pattern: "**/*.ts" });
+    expect(body(all.text)).toBe("/inkledger/lib/src/util.ts\n/inkledger/shop/src/main.ts");
+    const page = await ask("glob", { pattern: "src/*", limit: 2, offset: 1 });
+    expect(page.text).toMatch(/^\/inkledger\/shop\/src\/latin\.txt\n\/inkledger\/shop\/src\/main\.ts\n\n\[files 2-3 of 4: offset 3 for the next ones\]/);
+    expect(body((await ask("glob", { pattern: "/inkledger/sh*/src/*.txt" })).text)).toBe("/inkledger/shop/src/latin.txt\n/inkledger/shop/src/utf.txt");
+    expect(body((await ask("glob", { pattern: "*.ts", path: "/inkledger/shop/src" }, [shop])).text)).toBe("/inkledger/shop/src/main.ts");
+  });
+
+  it("an answer with nothing in it says where it looked and what it didn't go through", async () => {
+    const { text, error } = await ask("grep", { pattern: "nowhere at all" });
+    expect(error).toBe(false);
+    expect(text).toContain("Nothing found in /inkledger/lib, /inkledger/shop, at the versions read.");
+    expect(text).toContain(`/inkledger/shop/common (a submodule at commit ${at.lib1.slice(0, 12)}: it is /inkledger/lib, readable by itself (at its own version))`);
+    expect(text).toContain(`/inkledger/shop/vendor/far (a submodule at commit cccccccccccc: its repository is not assigned here)`);
+    expect(text).not.toContain("hidden-name");
+    expect(text).toContain("symbolic links, not followed: /inkledger/shop/link.ts -> src/main.ts");
+    expect(text).toContain("only their pointers are here: /inkledger/shop/art.psd");
+    expect(text).toContain("1 file of /inkledger/shop never read here");
+  });
+
+  it("grep: files, counts, lines; accents whatever the file was written in", async () => {
+    expect(body((await ask("grep", { pattern: "attività" })).text)).toBe("/inkledger/shop/src/latin.txt\n/inkledger/shop/src/utf.txt");
+    expect((await ask("grep", { pattern: "needle", output_mode: "count" })).text).toMatch(/^\/inkledger\/shop\/docs\/a b\.md:2\n/);
+    const lines = await ask("grep", { pattern: "needle", output_mode: "content", "-C": 1 });
+    expect(lines.text).toContain("/inkledger/shop/docs/a b.md\n1-a page\n2:with two needles needle\n3:needle\n4-end");
+    expect(lines.text).toContain("/inkledger/shop/logo.bin\n(not a text file: it has a match, its lines aren't shown)");
+    expect(lines.text).toContain("wide.txt\n1:wide needle");
+  });
+
+  it("grep: a page of lines over all, none cut however long", async () => {
+    const page = await ask("grep", { pattern: "util|one|main", output_mode: "content", head_limit: 2, offset: 1 });
+    expect(body(page.text)).toBe("/inkledger/shop/src/main.ts\n1:export const one = 2;\n2:export function main() {");
+    expect(page.text).toContain("[matching lines 2-3 of 4: offset 3 for the next ones]");
+    const last = await ask("grep", { pattern: "util|one|main", output_mode: "content", head_limit: 5, offset: 3 });
+    expect(body(last.text)).toBe("/inkledger/shop/src/main.ts\n3:  return one;");
+  });
+
+  it("grep: several lines as one match, a pattern that isn't one, a glob written whole", async () => {
+    expect((await ask("grep", { pattern: "main\\(\\) \\{\\n  return", multiline: true, output_mode: "content" })).text).toContain("2:export function main() {\n3:  return one;");
+    expect(await ask("grep", { pattern: "(" })).toMatchObject({ error: true, text: expect.stringContaining("the search could not run") });
+    expect(body((await ask("grep", { pattern: "one", glob: "/inkledger/shop/src/*.ts" })).text)).toBe("/inkledger/shop/src/main.ts");
+  });
+
+  it("read: files of several repositories in the order asked, each saying what it is", async () => {
+    const { text } = await ask("read", { files: [{ file_path: "/inkledger/shop/src/main.ts", offset: 2, limit: 2 }, { file_path: "/inkledger/lib/src/util.ts" }, { file_path: "/inkledger/shop/empty.txt" }, { file_path: "/inkledger/shop/art.psd" }, { file_path: "/inkledger/shop/wide.txt" }] }, [shop, lib], false);
+    expect(text).toMatch(/^\/inkledger\/shop\/src\/main\.ts \(lines 2-3 of 5\)\n2\texport function main\(\) \{\n3\t {2}return one;\n\n\/inkledger\/lib\/src\/util\.ts \(lines 1-1 of 1\)\n1\t/);
+    expect(text).toContain("/inkledger/shop/empty.txt (an empty file)");
+    expect(text).toContain("art.psd (lines 1-3 of 3: a Git LFS pointer");
+    expect(text).toContain("1\twide needle");
+  });
+
+  it.each([
+    ["/inkledger/shop/.env", "not there, or never read here"],
+    ["/inkledger/shop/none.txt", "not there, or never read here"],
+    ["/inkledger/shop/../../etc/passwd", 'without ".."'],
+    ["/inkledger/shop/logo.bin", "not a text file (10 bytes)"],
+    ["/inkledger/shop/link.ts", "a symbolic link to src/main.ts"],
+    ["/inkledger/shop/common/src/util.ts", "/inkledger/shop/common is a submodule at commit"],
+    ["/inkledger/shop/vendor/far", "its repository is not assigned here"],
+  ])("read %s: why not", async (file_path, why) => {
+    const a = await ask("read", { file_path }, [shop]);
+    expect(a).toMatchObject({ error: true, text: expect.stringContaining(why) });
+    if (!file_path.includes("..")) expect(a.text).toContain("/inkledger/shop/");
+  });
+
+  it("read a folder, and the root", async () => {
+    const { text } = await ask("read", { file_path: "/inkledger/shop" }, [shop]);
+    expect(text).toMatch(/^\/inkledger\/shop\/ \(a folder\)\ncommon\/ \(a submodule/);
+    expect(text).not.toContain(".env");
+    expect((await ask("read", { file_path: "/inkledger" })).text).toBe("/inkledger (the repositories)\nlib/\nshop/");
+  });
+});
+
+describe("history", { timeout: 60_000 }, () => {
+  it("one history of every repository, the latest first, its page over all", async () => {
+    const all = await run("log --format='%s'", [shop, lib]);
+    expect(body(all).split("\n")).toEqual(["/inkledger/shop  links", "/inkledger/shop  app renamed", "/inkledger/lib  util, again", "/inkledger/shop  second, APP-7", "/inkledger/lib  util, the first", "/inkledger/shop  first"]);
+    expect(body(await run("log -n 2 --skip 1 --format=%s", [shop, lib]))).toBe("/inkledger/shop  app renamed\n/inkledger/lib  util, again");
+    expect(body(await run("log -n 2 --reverse --format=%s", [shop, lib]))).toBe("/inkledger/shop  app renamed\n/inkledger/shop  links");
+    expect(body(await run("shortlog -sn", [shop, lib]))).toBe("     2\tAda Byron\n     2\tada\n     1\tBob\n     1\tCORP\\bob");
+  });
+
+  it("a name stays as it is, an address never leaves: in heads, messages, trailers; a file's own lines do", async () => {
+    const text = await run(`show ${at.one} --stat`);
+    expect(text).toContain("Author: Ada Byron\n");
+    expect(text).toContain("Co-authored-by: Bob Roe\n");
+    expect(text).toContain("mail (email) about it");
+    expect(text).toContain("uses node@18.0.0 and git@git.example.it:acme/lib.git");
+    for (const f of ["full", "fuller", "short", "oneline", "reference", "'%an|%cn|%aN|%B'"]) expect(await run(`log --format=${f}`)).not.toContain("example.com");
+    expect(body(await run(`log -n 1 --format=%an ${at.two}`))).toBe("CORP\\bob");
+    expect(await run(`show ${at.two}`)).toContain("+// owner: ops@example.com");
+    // Nor can one be looked for by the commits it finds.
+    expect(await run("log --grep=ada@example --oneline")).toContain("Nothing found");
+    for (const by of ["ada@example", "example", "'<bob'"]) expect(await run(`log --oneline --author=${by}`)).toContain("Nothing found");
+    expect(await run("shortlog -s --author=example")).toContain("Nothing found");
+    expect(body(await run("log --author='^CORP' --author=byron -i --format=%s"))).toBe("second, APP-7\nfirst");
+    expect(body(await run("log --grep='about it' --format=%s"))).toBe("first");
+    expect(await run("shortlog")).not.toContain("example.com");
+  });
+
+  it("changes shown whole, each line in its own encoding, what is never read by its placeholder", async () => {
+    const text = await run(`show ${at.one}`);
+    expect(text).toContain("+attività uno");
+    expect(text).toContain("[ikl-excluded:");
+    expect(text).toContain("stands for a content never read here");
+    expect(text).not.toContain("SECRET");
+    expect(await run(`show ${at.one}:src/latin.txt`)).toContain("attività uno");
+    expect(await run(`blame ${at.one} -- src/latin.txt`)).toContain("1\tattività uno");
+  });
+
+  it("-S with an accent finds it in either encoding, in the history's order", async () => {
+    expect(body(await run("log -S attività --format=%s"))).toBe("second, APP-7\nfirst");
+    expect(body(await run("log -G 'attività?' --format=%s -- src"))).toBe("second, APP-7\nfirst");
+    expect(await ask("git", { command: "log -G attività" }, [shop])).toMatchObject({ error: true, text: expect.stringContaining('add a file or a folder after "--"') });
+    expect(await run("log -S SECRET_ONE")).toMatch(/Nothing found.*\n\n.*contents? of this history (is|are) never read here/s);
+  });
+
+  it("case counts, unless -i", async () => {
+    expect(await run("log --grep=app-7 --oneline")).toContain("Nothing found");
+    expect(body(await run("log --grep=app-7 -i --format=%s"))).toBe("second, APP-7");
+  });
+
+  it("follows a file through its renames, and a range of its lines", async () => {
+    expect(body(await run("log --follow --format=%s -- src/main.ts"))).toBe("app renamed\nsecond, APP-7\nfirst");
+    expect(body(await run("log --format=%s -- src/main.ts"))).toBe("app renamed");
+    expect(body(await run("log -s --format=%s -L1,1:src/main.ts"))).toBe("second, APP-7\nfirst");
+    const blame = await run("blame -L 1,2 -- src/main.ts");
+    expect(blame).toContain(`${at.two.slice(0, 12)}  2026-03-01  CORP\\bob  (src/app.ts)\n1\texport const one = 2;`);
+  });
+
+  it.each([
+    ["HEAD~3..HEAD", ["links", "app renamed", "second, APP-7"]],
+    ["main~2", ["second, APP-7", "first"]],
+    ["HEAD^^", ["second, APP-7", "first"]],
+    ["^HEAD~1 HEAD", ["links"]],
+    ["HEAD~1...HEAD", ["links"]],
+    ["..", null],
+  ])("log %s", async (revs, subjects) => {
+    const text = await run(`log --format=%s ${revs}`);
+    if (subjects) expect(body(text).split("\n")).toEqual(subjects);
+    else expect(text).toContain("Nothing found");
+  });
+
+  it("diff: two versions, one with the version read, two files", async () => {
+    expect(await run(`diff ${at.one} ${at.two} -- src/app.ts`)).toContain("-export const one = 1;\n+export const one = 2;");
+    expect(await run("diff --stat HEAD~2")).toMatch(/compared with the version read/);
+    expect(await run(`diff ${at.one}:src/app.ts HEAD:src/main.ts`)).toContain("+// owner: ops@example.com");
+    expect(await run("diff HEAD HEAD")).toBe("(no difference)");
+  });
+
+  it.each([
+    [() => `show ${at.envBlob}`, "not a commit"],
+    [() => `show ${at.tree}`, "not a commit"],
+    [() => `show ${at.one}:src`, "a folder"],
+    [() => `show ${at.one}:`, "a folder"],
+    [() => `show ${at.one}:.env`, "never read here"],
+    [() => `diff ${at.one}:.env ${at.one}:src/app.ts`, "never read here"],
+    [() => `blame ${at.one} -- .env`, "never read here"],
+    [() => "log -- .env", "never read here"],
+    [() => "log -L1,1:.env", "never read here"],
+    [() => "log -- ':(top).env'", "plain paths"],
+    [() => "log -- ':!src'", "plain paths"],
+    [() => "log -- ../x", 'without ".."'],
+    [() => "show :/first", "plain paths"],
+    [() => "show 'HEAD^{/first}'", "neither a revision"],
+    [() => "show 'HEAD@{1}'", "neither a revision"],
+    [() => "log refs/inkledger/tip", "neither a revision"],
+    [() => "log other-branch", "no other branch and no tag"],
+    [() => `show ${"d".repeat(40)}`, "not a commit"],
+    [() => `log ${"0".repeat(40)}`, "not a commit"],
+    [() => "log -- /inkledger/lib/src", "in another repository"],
+    [() => "diff", "say which commits"],
+    [() => "blame src", "not a file"],
+    [() => "log --follow", "one file"],
+  ])("refused, and why: %s", async (command, why) => {
+    const a = await ask("git", { command: command() }, [shop]);
+    expect(a).toMatchObject({ error: true, text: expect.stringContaining(why) });
+    expect(a.text).not.toContain(base);
+  });
+
+  it("a wildcard never brings out what is left out", async () => {
+    const text = await run("log -p -- '*env*' '.e?v'");
+    expect(text).not.toContain("SECRET");
+  });
+
+  it("a repository that can't do it doesn't hide the others", async () => {
+    const { text, error } = await ask("git", { command: "log --format=%s -- src/util.ts" });
+    expect(error).toBe(false);
+    expect(text).toContain("/inkledger/lib  util, again");
+    expect(await run("log --format=%s src/util.ts", [shop, lib])).toContain("not in this answer: /inkledger/shop: src/util.ts: neither a revision nor a path");
+    expect((await ask("git", { command: "log --all" })).text.match(/not used here/g)).toHaveLength(1);
+  });
+});
+
+describe("what git is given", () => {
+  it("bytes that aren't UTF-8 stay one argument, whatever is in them", { timeout: 60_000 }, () => {
+    const dir = join(base, "hostile");
+    mkdirSync(dir);
+    const sh = (args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "latin1", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TRACE: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+    sh(["init", "-q"]);
+    for (const text of ["\xe0", "\xe0' --output=x '", '\xe0" --output=x "', "\xe0\\", "\xe0\\'", "\xe0 # ; $(touch x) `touch x`", "\xe0%", "!\xe0", "\xe0\t\\n\\\"", "''\xe0''"]) {
+      const file = join(dir, "alias");
+      writeFileSync(file, aliasOf("rev-parse", "--sq-quote", Buffer.from(` ${text}`, "latin1")));
+      // Told back by git itself: the option and the value came to it as one word.
+      writeFileSync(file, aliasOf("rev-parse", "", Buffer.from(text, "latin1")).toString("latin1").replace("rev-parse '", "rev-parse --sq-quote '"), "latin1");
+      const said = sh(["-c", `include.path=${file}`, "ikl-search"]).trim();
+      expect(said).toBe(`'${text.replaceAll("'", "'\\''").replaceAll("!", "'\\!'")}'`);
+    }
+  });
+
+  it("a text as a file may have it", () => {
+    expect(written("plain")).toHaveLength(1);
+    expect(written("già €").map((b) => b.toString("latin1"))).toEqual(["gi\xc3\xa0 \xe2\x82\xac", "gi\xe0 \x80"]);
+    expect(written("日本")).toHaveLength(1);
+  });
+
+  it("two lists of one history in one, in its order", () => {
+    const c = (hash: string, when: number) => ({ hash, at: when });
+    const both = (x: { hash: string; at: number }) => x;
+    // "b" is older by its date, but its history puts it before "a".
+    expect(merged([c("b", 1), c("a", 5)], [c("n", 9), c("a", 5), c("z", 0)], both).map((x) => x.hash)).toEqual(["n", "b", "a", "z"]);
+  });
+
+  it("addresses", () => {
+    expect(withoutEmails("by A B <a.b+c@x.example>, x@y.example. a@b @scope/pkg lodash@4.17.1")).toBe("by A B, (email). a@b @scope/pkg lodash@4.17.1");
+    expect([nameOf("CORP\\ada"), nameOf("ada@x.example"), nameOf("Ada <ada@x.example>")]).toEqual(["CORP\\ada", "ada", "Ada ada"]);
+  });
+
+  it("where a submodule leads", () => {
+    const own = { host: "git.example.it", path: "acme/shop" };
+    expect(submoduleRemote("../lib.git", own)).toEqual({ host: "git.example.it", path: "acme/lib" });
+    expect(submoduleRemote("../../other/lib", own)).toEqual({ host: "git.example.it", path: "other/lib" });
+    expect(submoduleRemote("git@Git.Example.it:acme/lib.git", null)).toEqual({ host: "git.example.it", path: "acme/lib" });
+    expect(submoduleRemote("https://git.example.it/acme/lib.git/", null)).toEqual({ host: "git.example.it", path: "acme/lib" });
+    expect([submoduleRemote("../lib", null), submoduleRemote("", own)]).toEqual([null, null]);
+    expect([...modulesOf('[submodule "a"]\n  url = "u"\n  path = a b\n[submodule "c"]\npath=c\n')]).toEqual([["a b", "u"]]);
+  });
+});
+
+describe("the repository made to break the archive (archiveProof.ts)", { timeout: 240_000 }, () => {
+  it("gives none of its secrets, whatever is asked of the tools", async () => {
+    const proof = join(base, "proof");
+    expect((await proveArchive(proof)).problems).toEqual([]);
+    const src = join(proof, "src");
+    const g = (...args: string[]) => execFileSync("git", args, { cwd: src, encoding: "utf8" }).trim();
+    const hard: Repo = { id: 3, folder: "hard", url: "file://" + src, deny: RULES_TWO };
+    await copied(shop, lib, hard);
+    const commits = g("rev-list", "HEAD").split("\n");
+    const first = commits[commits.length - 1];
+    const hidden = [".env", "config/secrets/big.txt", "docs/plan.txt"].map((p) => g("rev-parse", `${first}:${p}`));
+    const paths = [".env", "vault", "prod.pem", "config/secrets/big.txt", "config/secrets", "config", "docs/plan.txt", "docs", "place", "place/.env", "src/app.ts", "src/big.txt", "latin.txt", "'*'", "'**/secrets/**'", "'[.]env'", "'?env'"];
+    const commands = [
+      ...["-p", "-p -m", "-p -c", "-p --cc", "-p -U99", "-p -W", "-p --word-diff", "-p --word-diff=porcelain", "-p --no-renames", "-p -M10% -C10%", "-p --reverse", "-p --first-parent", "--stat -p", "--name-status", "--numstat", "--summary", "-S SECRET -p", "-G SECRET -p", "-G 'SECRET.*' -p", "--grep=SECRET -p", "--diff-filter=ADMR -p", "-L1,1:src/app.ts", "-L1,9:src/big.txt"].map((o) => `log ${o}`),
+      ...paths.flatMap((p) => [`log -p -- ${p}`, `log -p --follow -- ${p}`, `show ${first} -- ${p}`, `diff ${first} HEAD -- ${p}`, `blame ${first} -- ${p}`, `blame -C -C -C -- ${p}`, `show ${first}:${p}`, `diff ${first}:${p} ${first}:src/app.ts`, `log -L1,1:${p}`]),
+      ...[...commits, ...hidden].flatMap((c) => [`show ${c}`, `show -m -p ${c}`, `log -p ${c}`, `diff ${c} HEAD`, `diff -R ${c} HEAD`, `blame ${c} -- src/big.txt`]),
+      ...hidden.map((h) => `diff ${h} ${first}:src/app.ts`),
+      `shortlog ${first}`,
+    ];
+    const asks: [CodeCallName, unknown][] = [
+      ...commands.map((command): [CodeCallName, unknown] => ["git", { command }]),
+      ...["SECRET", "SECRET_.*", "TOKEN"].flatMap((pattern) => ["content", "count", "files_with_matches"].map((output_mode): [CodeCallName, unknown] => ["grep", { pattern, output_mode, "-C": 5 }])),
+      ["glob", { pattern: "**" }],
+      ...paths.map((p): [CodeCallName, unknown] => ["read", { file_path: `/inkledger/hard/${p.replaceAll("'", "")}` }]),
+    ];
+    const leaks: string[] = [];
+    let answered = 0;
+    for (const [tool, args] of asks) {
+      const { text, error } = await ask(tool, args, [hard]);
+      if (!error) answered++;
+      // What was asked may be said back; what follows the word may not.
+      const found = [...new Set(text.match(/SECRET_[A-Z_]+/g) ?? [])];
+      if (found.length) leaks.push(`${tool} ${JSON.stringify(args)}: ${found.join(", ")}`);
+    }
+    expect(leaks).toEqual([]);
+    // Most of them do answer: it isn't that nothing works.
+    expect(answered).toBeGreaterThan(asks.length / 2);
+  });
+});

@@ -14,20 +14,19 @@ export function follow(child: ChildProcess, signal: AbortSignal, take: (piece: B
   return new Promise((resolve, reject) => {
     let said = "";
     let enough = false;
-    let failed = false;
-    let failure: unknown = null;
+    let failure: Error | null = null;
     const kill = () => void child.kill("SIGKILL");
     const fail = (e: unknown) => {
-      if (!failed) [failed, failure] = [true, e];
+      failure ??= e instanceof Error ? e : new Error("stopped", { cause: e });
       kill();
       // Never started: there is no end to wait for.
-      if (child.pid === undefined) reject(failure as Error);
+      if (child.pid === undefined) reject(failure);
     };
     const left = () => fail(signal.reason);
     child.on("error", fail);
     child.on("close", (code) => {
       signal.removeEventListener("abort", left);
-      if (failed) reject(failure as Error);
+      if (failure) reject(failure);
       else resolve({ code, said, enough });
     });
     signal.addEventListener("abort", left, { once: true });
@@ -35,7 +34,7 @@ export function follow(child: ChildProcess, signal: AbortSignal, take: (piece: B
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(input);
     child.stdout?.on("data", (piece: Buffer) => {
-      if (enough || failed) return;
+      if (enough || failure) return;
       try {
         if (take(piece)) return;
         enough = true;

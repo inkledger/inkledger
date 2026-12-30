@@ -210,6 +210,47 @@ describe("what is kept in memory", () => {
   });
 });
 
+describe("a search over all of them", () => {
+  it("one repository stopped or broken doesn't hide the others: it is said in its place", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const w = world({ queue: createQueue({ short: { places: 6, each: 6 }, heavy: { places: 2, each: 1 } }) });
+    const asked = w.ask("ada", "x", [1, 2, 3, 4]);
+    await settled();
+    const [one, two, three, four] = w.of("x");
+    one.answer("found");
+    two.end(new ReadingStopped("tooBig", "32 MB"));
+    three.end(new Error("a disk"));
+    four.end(new ReadingStopped("commitGone"));
+    expect(await asked).toMatchObject({
+      status: "done",
+      text: "found\nnot read: more than one answer may be (32 MB), ask for less of it",
+      sources: [{ key: one.unit.source.key }, { key: two.unit.source.key }],
+      skipped: [{ key: three.unit.source.key, why: "failed" }, { key: four.unit.source.key, why: "commitGone" }],
+    });
+  });
+
+  it("asked by its name, or as one of all, a page further, or under an older name: read once", async () => {
+    const seen: string[] = [];
+    const w = world({ compose: (_c, results) => ({ text: results.map((r) => `${r.unit.source.folder}/${r.unit.source.aliases.join()}: ${r.result.text}`).join("; "), error: false }) });
+    const first = { ...source(1), aliases: ["old"] };
+    const call = (args: object): CodeCall => ({ tool: "grep", args: { ...grep("x").args, ...args } as Extract<CodeCall, { tool: "grep" }>["args"] });
+    const ask = async (s: ReadSource, args: object) => {
+      const a = w.readings.start({ reader: "ada", sources: [s], every: false }, call(args));
+      await settled();
+      for (const r of w.runs) r.answer("found");
+      const answer = await a;
+      seen.push(answer.status === "done" ? answer.text : answer.status);
+    };
+    await ask(source(1), { output_mode: "count" });
+    await ask(source(1), { output_mode: "count", path: "/inkledger/repo1", offset: 10, head_limit: 5 });
+    await ask(first, { output_mode: "count", path: "/inkledger/old/" });
+    expect(seen).toEqual(["repo1/: found", "repo1/: found", "repo1/old: found"]);
+    expect(w.runs).toHaveLength(1);
+    await ask(first, { output_mode: "count", path: "/inkledger/old/src" });
+    expect(w.runs[1].unit.call.args).toMatchObject({ path: "src" });
+  });
+});
+
 describe("the runner stopping", () => {
   it("waits until every answer asked for was given or left", async () => {
     const w = world();

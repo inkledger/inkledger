@@ -30,6 +30,8 @@ export type GitAsk = {
   search: { letter: "S" | "G"; text: string } | null;
   /** Patterns in the message */
   greps: string[];
+  /** Patterns in the author's name */
+  authors: string[];
   patterns: { ignoreCase: boolean; syntax: "basic" | "extended" | "fixed"; all: boolean };
   /** Of log: a range of a file's lines. Of blame: a range alone */
   ranges: { range: string; path: string }[];
@@ -228,7 +230,7 @@ const walkOptions: Record<string, Option> = {
   "--extended-regexp": syntax("extended"),
   "-F": syntax("fixed"),
   "--fixed-strings": syntax("fixed"),
-  "--author": { value: "needs", take: (o, v) => o.options.push(`--author=${v}`) },
+  "--author": { value: "needs", take: (o, v) => o.authors.push(v) },
   "--since": since,
   "--after": since,
   "--until": until,
@@ -317,12 +319,12 @@ export function readGit(line: string): GitAsk {
   if (words[0] === "--no-pager") words.shift();
   const command = GIT_COMMANDS.find((c) => c === words[0]);
   if (!command) throw new ToolError(`git ${(words[0] ?? "").slice(0, 100)}: only ${GIT_COMMANDS.join(", ")} can be used here, the command first. For the files as they are now: code_glob, code_grep and code_read`);
-  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false };
+  const o: GitAsk = { command, options: [], before: [], after: [], limit: null, skip: 0, reverse: false, search: null, greps: [], authors: [], patterns: { ignoreCase: false, syntax: "basic", all: false }, ranges: [], format: piecesOf(MEDIUM), short: false, changes: command === "show" || command === "diff", follow: false, numbered: false, summary: false };
   const table = OPTIONS[command];
   const known = (name: string): Option | undefined => (Object.hasOwn(table, name) ? table[name] : undefined);
   // What changes the format by itself comes after the format.
   const late: (() => void)[] = [];
-  const use = (name: string, option: Option, value: string) => void (name === "--abbrev-commit" ? late.push(() => option.take(o, value)) : option.take(o, value));
+  const apply = (name: string, option: Option, value: string) => void (name === "--abbrev-commit" ? late.push(() => option.take(o, value)) : option.take(o, value));
   for (let i = 1; i < words.length; i++) {
     const word = words[i];
     if (word === "--") {
@@ -343,7 +345,7 @@ export function readGit(line: string): GitAsk {
       const name = cut < 0 ? word : word.slice(0, cut);
       const option = known(name);
       if (!option || (option.value === "none" && cut >= 0)) throw refused(command, word);
-      use(name, option, cut >= 0 ? word.slice(cut + 1) : option.value === "needs" ? next(name) : "");
+      apply(name, option, cut >= 0 ? word.slice(cut + 1) : option.value === "needs" ? next(name) : "");
       continue;
     }
     if (/^-\d+$/.test(word) && known("--max-count")) {
@@ -354,14 +356,14 @@ export function readGit(line: string): GitAsk {
     const option = known(name);
     if (!option) throw refused(command, word);
     if (option.value !== "none") {
-      use(name, option, word.length > 2 ? word.slice(2) : option.value === "needs" ? next(name) : "");
+      apply(name, option, word.length > 2 ? word.slice(2) : option.value === "needs" ? next(name) : "");
       continue;
     }
     // Several without a value, written together (-sn).
     for (const letter of word.slice(1)) {
       const one = known(`-${letter}`);
       if (one?.value !== "none") throw refused(command, word);
-      use(`-${letter}`, one, "");
+      apply(`-${letter}`, one, "");
     }
   }
   for (const then of late) then();
