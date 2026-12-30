@@ -1,6 +1,6 @@
 // The Desk chat's agent loop (docs/work/desk.md, batch 4d, the Pi-style harness): one
 // state machine; the tools are read by the server (reading.test.ts).
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DESK_CHAT_ROUNDS, type DeskChatEvent, type DeskChatRequest, type DeskChatToolCall } from "@contracts/deskChat";
 import { compactWire, firstSearches, foundWithin, runAgent, searchedFor, type AgentEvent, type AgentWire } from "./agent";
 import type { Reading } from "./reading";
@@ -166,7 +166,7 @@ describe("runAgent: evidence first, also for a model with tools", () => {
       },
       () => {},
     );
-    expect(asked).toEqual(firstSearches(base.issues, base.repos));
+    expect(asked).toEqual(firstSearches(base.issues, base.repos).flat());
     expect(s.posted[0].code?.tools).toEqual(["code_grep", "code_read", "code_git"]);
     expect(JSON.stringify(s.posted[0].code?.found)).toContain("fix(stock): never below zero");
   });
@@ -180,6 +180,84 @@ describe("runAgent: evidence first, also for a model with tools", () => {
       () => {},
     );
     expect(asked).toEqual([]);
+  });
+});
+
+/** A promise the test settles itself. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>(done => (resolve = done));
+  return { promise, resolve };
+}
+
+describe("runAgent: the first searches through several repositories", () => {
+  afterEach(() => void vi.useRealTimers());
+  const repos = ["a", "b", "c"];
+  const repoOf = (call: DeskChatToolCall) => String(call.arguments.repo ?? call.arguments.path).replace(/^\/inkledger\/|\/$/g, "");
+  const describeCall = (call: DeskChatToolCall) => `${repoOf(call)} ${call.name} ${String(call.arguments.pattern ?? call.arguments.command)}`;
+
+  it("go side by side, each one's in order, and what was found is sent in the repositories' order whoever ends first", async () => {
+    const s = server(() => answer("Solved."));
+    const slow = deferred<void>();
+    const asked: string[] = [];
+    const underway = new Set<string>();
+    const ended = runAgent(
+      { ...base, repos, tools: [...base.tools], mode: "tools" },
+      {
+        post: body => s.post(body),
+        runTool: async call => {
+          const repo = repoOf(call);
+          expect(underway.has(repo), `one at a time in ${repo}`).toBe(false);
+          underway.add(repo);
+          asked.push(describeCall(call));
+          // The first repository ends after both the others have.
+          if (repo === "a") await slow.promise;
+          underway.delete(repo);
+          if (asked.filter(a => !a.startsWith("a ")).length === 8 && !underway.has("b") && !underway.has("c")) slow.resolve();
+          return came(`found in ${repo}`);
+        },
+        describe: describeCall,
+      },
+      () => {},
+    );
+    expect(asked.map(a => a[0])).toEqual(repos);
+    expect(await ended).toBe("done");
+    const inOrder = firstSearches(base.issues, repos).flat().map(describeCall);
+    expect(inOrder).toHaveLength(12);
+    for (const repo of repos) expect(asked.filter(a => a.startsWith(`${repo} `))).toEqual(inOrder.filter(a => a.startsWith(`${repo} `)));
+    expect(asked).not.toEqual(inOrder);
+    expect(s.posted[0].code?.found?.map(f => f.label)).toEqual(inOrder);
+  });
+
+  it("Stop reaches every one of them: no other search, no other word, not even from one that answers late", async () => {
+    vi.useFakeTimers();
+    const s = server(() => answer("never asked"));
+    const stop = new AbortController();
+    const late = deferred<Reading>();
+    const signals: (AbortSignal | undefined)[] = [];
+    const events: AgentEvent[] = [];
+    const ended = runAgent(
+      { ...base, repos, tools: [...base.tools], mode: "tools" },
+      {
+        post: body => s.post(body),
+        runTool: (call, signal) => {
+          signals.push(signal);
+          if (repoOf(call) === "b") return late.promise;
+          return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+        },
+      },
+      e => events.push(e),
+      stop.signal,
+    );
+    expect(signals).toHaveLength(3);
+    stop.abort();
+    expect(await ended).toBe("stopped");
+    expect(signals.every(x => x?.aborted)).toBe(true);
+    late.resolve(came("too late"));
+    await vi.runAllTimersAsync();
+    expect(signals).toHaveLength(3);
+    expect(events.map(e => e.type === "step" && e.step.status)).toEqual(["running", "running", "running"]);
+    expect(s.posted).toEqual([]);
   });
 });
 
@@ -219,15 +297,15 @@ describe("what the loop searches by itself", () => {
 
   it("the repositories of the issues' projects, three at most; every one at once when none is linked", () => {
     const issues = [{ key: "acme/web#1", title: "" }];
-    expect(firstSearches(issues, []).map(c => c.arguments)).toEqual([
+    expect(firstSearches(issues, []).flat().map(c => c.arguments)).toEqual([
       { pattern: "acme/web#1", "-i": true, output_mode: "content", head_limit: 20 },
       { command: "log -n 20 -i --grep='acme/web#1'" },
     ]);
-    expect(new Set(firstSearches(issues, ["a", "b", "c", "d"]).map(c => c.arguments.repo ?? c.arguments.path))).toEqual(new Set(["/inkledger/a/", "a", "/inkledger/b/", "b", "/inkledger/c/", "c"]));
+    expect(new Set(firstSearches(issues, ["a", "b", "c", "d"]).flat().map(c => c.arguments.repo ?? c.arguments.path))).toEqual(new Set(["/inkledger/a/", "a", "/inkledger/b/", "b", "/inkledger/c/", "c"]));
   });
 
   it("a key is looked for as it is written, never as a regular expression nor out of its quotes", () => {
-    const [grep, log] = firstSearches([{ key: "a.b/c(d)#1'--output=x", title: "" }], []);
+    const [grep, log] = firstSearches([{ key: "a.b/c(d)#1'--output=x", title: "" }], []).flat();
     expect(grep.arguments.pattern).toBe("a\\.b/c\\(d\\)#1'--output=x");
     expect(log.arguments.command).toBe("log -n 20 -i --grep='a.b/c(d)#1--output=x'");
   });

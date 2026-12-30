@@ -134,14 +134,14 @@ export function searchedFor(issues: readonly { key: string; title: string }[]): 
   return { keys, words: [...new Set(words)].slice(0, Math.max(0, SEARCHED_WORDS - keys.length)) };
 }
 
-/** The searches the loop makes by itself: the keys, then the words, in the files and in the commits' messages (a fix seldom names the key). */
-export function firstSearches(issues: readonly { key: string; title: string }[], repos: readonly string[]): DeskChatToolCall[] {
+/** The searches the loop makes by itself, repository by repository: the keys, then the words, in the files and in the commits' messages (a fix seldom names the key). */
+export function firstSearches(issues: readonly { key: string; title: string }[], repos: readonly string[]): DeskChatToolCall[][] {
   const { keys, words } = searchedFor(issues);
   const plain = (text: string) => text.replace(/[\\^$.|?*+()[\]{}]/g, "\\$&");
   // One line for git's own words: a key or a title's word holds no quote.
   const inLog = (list: readonly string[]) => `log -n ${SEARCHED_HITS} -i ${list.map(w => `--grep='${w.replace(/['\\]/g, "")}'`).join(" ")}`;
   const scopes = repos.length ? repos.slice(0, SEARCHED_REPOS) : [null];
-  return scopes.flatMap(repo =>
+  return scopes.map(repo =>
     [keys, words]
       .filter(list => list.length > 0)
       .flatMap((list): DeskChatToolCall[] => [
@@ -200,8 +200,9 @@ export async function runAgent(input: AgentInput, deps: AgentDeps, emit: (e: Age
         signal?.removeEventListener("abort", stopOwn);
       }
     }
-    emit({ type: "step", step: { ...s, status: run.ok ? "done" : "failed", text: run.text, read: run.read } });
+    // Stopped meanwhile: one that answers late says nothing more.
     check();
+    emit({ type: "step", step: { ...s, status: run.ok ? "done" : "failed", text: run.text, read: run.read } });
     return { ...run, brief: s.brief };
   };
 
@@ -211,13 +212,17 @@ export async function runAgent(input: AgentInput, deps: AgentDeps, emit: (e: Age
     // and, on a conversation's first question, for one with tools too (small models start
     // from facts instead of guessing, seen with real ones).
     if (input.mode === "found" || (input.mode === "tools" && input.history.length === 0)) {
-      const came: DeskFound[] = [];
-      for (const call of firstSearches(input.issues, input.repos)) {
-        if (!input.tools.includes(call.name)) continue;
-        const run = await step(call);
-        if (run.ok) came.push({ label: run.brief.slice(0, 300), text: run.text, marks: run.marks });
-      }
-      found = foundWithin(came);
+      const search = async (calls: readonly DeskChatToolCall[]): Promise<DeskFound[]> => {
+        const came: DeskFound[] = [];
+        for (const call of calls) {
+          if (!input.tools.includes(call.name)) continue;
+          const run = await step(call);
+          if (run.ok) came.push({ label: run.brief.slice(0, 300), text: run.text, marks: run.marks });
+        }
+        return came;
+      };
+      // The repositories side by side; what each gave goes in their order, whoever ends first.
+      found = foundWithin((await Promise.all(firstSearches(input.issues, input.repos).map(search))).flat());
     }
 
     let wire: AgentWire[] = [...input.history, { role: "user", content: input.question }];
