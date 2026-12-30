@@ -51,7 +51,7 @@ type Outcome = { ok: true } | { ok: false; code: string };
 const outcomeOf = (p: Promise<unknown>): Promise<Outcome> =>
   p.then(
     () => ({ ok: true as const }),
-    (e: { code?: string; cause?: { code?: string } }) => ({ ok: false as const, code: String(e.cause?.code ?? e.code ?? e) }),
+    (e: Error & { code?: string; cause?: { code?: string } }) => ({ ok: false as const, code: e.cause?.code ?? e.code ?? e.message }),
   );
 
 /** `writes` started in order while `lock` is held elsewhere, each once the one before waits or is done; then let go. */

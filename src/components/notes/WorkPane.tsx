@@ -494,31 +494,33 @@ export function WorkIssuePane({ issue, select }: { issue: WorkTreeIssue; select:
         </Block>
       )}
       <Block title={t("pages.notes.work.tree")}>
-        {byAuthor(issue.items, me).map(group => {
-          const name = group.name ?? t("pages.notes.work.formerMember");
-          return (
-            <section key={group.authorId ?? "none"} aria-label={t("pages.notes.work.workOf", { name })} className="grid min-w-0 gap-1">
-              <h4 className="text-caption font-medium text-muted-foreground [overflow-wrap:anywhere]">{name}</h4>
-              <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
-                {group.items.map(row => {
-                  const merged = mergedText(row);
-                  return (
-                    <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-2">
-                      <RowLink item={row} select={select} />
-                      <StatusChip item={row} />
-                      {merged && <p className="min-w-0 basis-full text-caption text-muted-foreground [overflow-wrap:anywhere]">{merged}</p>}
-                      {row.summary && (
-                        <div className="min-w-0 basis-full text-muted-foreground">
-                          <Markdown text={row.summary} />
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          );
-        })}
+        <div className="grid min-w-0 gap-3">
+          {byAuthor(issue.items, me).map(group => {
+            const name = group.name ?? t("pages.notes.work.formerMember");
+            return (
+              <section key={group.authorId ?? "none"} aria-label={t("pages.notes.work.workOf", { name })} className="grid min-w-0 gap-1">
+                <h4 className="text-caption font-medium text-muted-foreground [overflow-wrap:anywhere]">{name}</h4>
+                <ul className="grid grid-cols-[minmax(0,1fr)] gap-1">
+                  {group.items.map(row => {
+                    const merged = mergedText(row);
+                    return (
+                      <li key={row.id} className="flex min-w-0 flex-wrap items-center gap-2">
+                        <RowLink item={row} select={select} />
+                        <StatusChip item={row} />
+                        {merged && <p className="min-w-0 basis-full text-caption text-muted-foreground [overflow-wrap:anywhere]">{merged}</p>}
+                        {row.summary && (
+                          <div className="min-w-0 basis-full text-muted-foreground">
+                            <Markdown text={row.summary} />
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       </Block>
     </article>
   );
