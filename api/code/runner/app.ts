@@ -23,11 +23,11 @@ import {
   hostKeysRequestSchema,
   leaveRequestSchema,
   moreRequestSchema,
+  parseSync,
   readRequestSchema,
   repoTestSchema,
   runnerJobSchema,
   RUNNER_PROTOCOL,
-  syncRequestSchema,
   type RunnerEvent,
   type RunnerHealth,
   type ScannedHostKey,
@@ -152,9 +152,10 @@ export function createRunnerApp(o: RunnerAppOptions) {
 
   // The copies people read: which there are (looked at in the background), how they stand, and one tool over one of them.
   app.post("/code/sync", async (c) => {
-    const req = syncRequestSchema.safeParse(await c.req.json().catch(() => null));
-    if (!req.success || !o.library) return c.json({ error: "bad request" }, 400);
-    return c.json(await o.library.sync(req.data));
+    const asked = parseSync(await c.req.json().catch(() => null));
+    if (!asked || !o.library) return c.json({ error: "bad request" }, 400);
+    for (const r of asked.refused) console.warn(`[ai-runner] repository ${r.id}: not valid, left aside (${r.fields})`);
+    return c.json({ ...(await o.library.sync(asked.req)), refused: asked.refused.map((r) => r.id) });
   });
   app.get("/code/state", async (c) => (o.library ? c.json(await o.library.state()) : c.json({ error: "bad request" }, 400)));
   app.post("/code/call", async (c) => {

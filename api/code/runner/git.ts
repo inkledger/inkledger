@@ -1,8 +1,8 @@
 // The runner's git (docs/work/ai-layer.md §4, batch 6): a bare mirror per repository, fetched shallow
 // and without blobs, then per run a worktree checked out sparse (the paths never read are never even
 // downloaded), cut loose from the mirror and swept once more. git runs with no shell, no system or
-// global config, no hooks, no symlinks, no submodules or LFS, one protocol (ssh; file only on a runner
-// built for tests, never from a job). ssh reads no config and no agent, takes only the job's deploy key,
+// global config, no hooks, no symlinks, no submodules or LFS, one protocol per repository (ssh, or https
+// for the copies people read: https.ts; file only on a runner built for tests, never from a job). ssh reads no config and no agent, takes only the job's deploy key,
 // and trusts only the host key the administrator pinned, at the address the server checked.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,7 +13,8 @@ import { denyGlob, expandBraces, pathDenied } from "@contracts/codeTools";
 import { shellWord } from "@contracts/analyze";
 import { keyedLock } from "../../lib/locks";
 import { CORES, givesWay, MB, MEMORY_MB, placesOn } from "./machine";
-import type { RepoTestAnswer, RunnerRepo } from "./protocol";
+import { hushed, overHttps, runWithSecret, withHttps, type Net, type RunError } from "./https";
+import type { Remote, RepoTestAnswer, RunnerRepo } from "./protocol";
 
 /** Always left out of a checkout, whatever the scope says: what would configure an agent reading it. */
 export const ALWAYS_DENIED = [".claude/**", ".mcp.json", "**/.claude/**", "**/.mcp.json"];
@@ -34,6 +35,11 @@ export class GitFailure extends Error {
 /** What went wrong, from ssh's and git's own words (never shown: only the code leaves the runner). */
 export function failureOf(stderr: string): GitFailureCode {
   if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No (ED25519|ECDSA|RSA) host key is known/i.test(stderr)) return "hostKey";
+  // Over https: what the host answered, or why it isn't trusted. Said before the rest, as git ends all of them alike.
+  if (/The requested URL returned error: 3\d\d/i.test(stderr)) return "redirect";
+  if (/SSL certificate problem|certificate verif|certificate has expired|no alternative certificate subject name|certificate subject name|SSL peer certificate|setting certificate/i.test(stderr)) return "certificate";
+  if (/Authentication failed for|The requested URL returned error: 40[13]|could not read (Username|Password)|^fatal: repository '.*' not found/im.test(stderr)) return "repoAuth";
+  if (/Failed to connect|Couldn't connect|Operation too slow|The requested URL returned error|Empty reply from server|SSL_connect|SSL_ERROR|SSL routines/i.test(stderr)) return "repoUnreachable";
   if (/Connection refused|Connection timed out|timed out|No route to host|Network is unreachable|Could not resolve|Connection closed by|kex_exchange_identification/i.test(stderr)) return "repoUnreachable";
   if (/Permission denied|Could not read from remote repository|access denied|not authorized|repository not found/i.test(stderr)) return "repoAuth";
   if (/couldn't find remote ref|Remote branch .* not found|not our ref|invalid refspec/i.test(stderr)) return "repoRef";
@@ -61,6 +67,10 @@ export function deniedPath(rel: string, deny: readonly string[]): boolean {
   return pathDenied(rel.split("/"), [...deny, ...ALWAYS_DENIED]);
 }
 
+/** A host asked over https answers a look within this, or is taken for one that isn't there. */
+const HTTPS_LOOK_MS = 45_000;
+
+type SshRemote = Pick<RunnerRepo, "host" | "ip" | "port" | "hostKey" | "privateKey">;
 type Keys = { dir: string; key: string; knownHosts: string };
 
 export type GitOptions = {
@@ -85,10 +95,10 @@ export function createGit(o: GitOptions) {
   const locked = keyedLock<string>();
   const mirrorOf = (repo: Pick<RunnerRepo, "url">) => join(o.root, "mirrors", createHash("sha256").update(repo.url).digest("hex").slice(0, 32) + ".git");
 
-  const allowed = (url: string) => url.startsWith(protocol + "://");
+  const allowed = (url: string) => url.startsWith(protocol + "://") || (protocol === "ssh" && url.startsWith("https://"));
 
   /** The ssh command git runs: no config, no agent, the job's key alone, the pinned host key at the checked address. */
-  const sshCommand = (repo: RunnerRepo | Omit<RunnerRepo, "label">, k: Keys) =>
+  const sshCommand = (repo: SshRemote, k: Keys) =>
     [
       "ssh",
       "-F /dev/null",
@@ -108,7 +118,7 @@ export function createGit(o: GitOptions) {
       "-o ServerAliveCountMax=4",
     ].join(" ");
 
-  const envFor = (repo: RunnerRepo | Omit<RunnerRepo, "label"> | null, k: Keys | null): NodeJS.ProcessEnv => ({
+  const envFor = (repo: SshRemote | null, k: Keys | null): NodeJS.ProcessEnv => ({
     PATH: process.env.PATH ?? "/usr/bin:/bin",
     HOME: join(o.root, "home"),
     LANG: "C",
@@ -146,24 +156,23 @@ export function createGit(o: GitOptions) {
     return child;
   };
 
-  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal, maxBuffer = 256 * MB): Promise<string> =>
+  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal, maxBuffer = 256 * MB, net?: Net): Promise<string> =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason as Error);
+      const whole = [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(net?.config ?? []).flatMap((c) => ["-c", c]), ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args];
+      const over = (err: Omit<RunError, "code"> & { code?: unknown } | null, stdout: string, stderr: string) => {
+        signal?.removeEventListener("abort", stop);
+        if (!err) return resolve(stdout);
+        if (signal?.aborted) return reject(signal.reason as Error);
+        // Killed for its time: git had nothing to say about it.
+        const late = err.killed && err.signal === "SIGTERM" && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? `ETIMEDOUT: timed out after ${Math.round(within / 1000)} s ` : "";
+        const said = late + (stderr || err.message);
+        reject(new GitFailure(failureOf(`${said} ${err.message}`), hushed(net, said)));
+      };
       const child = followed(
-        execFile(
-          "git",
-          [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
-          { env, timeout: within, maxBuffer, encoding: "utf8" },
-          (err, stdout, stderr) => {
-            signal?.removeEventListener("abort", stop);
-            if (!err) return resolve(String(stdout));
-            if (signal?.aborted) return reject(signal.reason as Error);
-            // Killed for its time: git had nothing to say about it.
-            const late = err.killed && err.signal === "SIGTERM" && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? `ETIMEDOUT: timed out after ${Math.round(within / 1000)} s ` : "";
-            const said = late + (String(stderr) || err.message);
-            reject(new GitFailure(failureOf(`${said} ${err.message}`), said));
-          },
-        ),
+        net?.secret === undefined
+          ? execFile("git", whole, { env, timeout: within, maxBuffer, encoding: "utf8" }, (err, stdout, stderr) => over(err && { message: err.message, killed: err.killed ?? false, signal: err.signal ?? null, code: err.code }, stdout, stderr))
+          : runWithSecret(whole, { env, timeout: within, maxBuffer, secret: net.secret }, over),
       );
       // Killed, not left: the answer comes once it and what it started are gone, and nothing writes any more.
       const stop = () => void child.kill();
@@ -172,7 +181,7 @@ export function createGit(o: GitOptions) {
     });
 
   /** The job's deploy key and pinned host key on disk (0600 in a 0700 folder), removed once `fn` is over. */
-  async function withKeys<T>(repo: RunnerRepo | Omit<RunnerRepo, "label">, fn: (k: Keys) => Promise<T>): Promise<T> {
+  async function withKeys<T>(repo: SshRemote, fn: (k: Keys) => Promise<T>): Promise<T> {
     const keys = o.keysDir ?? join(o.root, "keys");
     await mkdir(keys, { recursive: true, mode: 0o700 });
     const dir = await mkdtemp(join(keys, "k-"));
@@ -188,13 +197,25 @@ export function createGit(o: GitOptions) {
     }
   }
 
+  /** What reaches a repository, whichever its way, for the time of `fn`. */
+  function reaching<T>(repo: Remote, fn: (net: Net) => Promise<T>): Promise<T> {
+    if (overHttps(repo)) return withHttps(repo, { env: envFor(null, null), home: join(o.root, "home"), tmp: o.keysDir ?? join(o.root, "keys") }, fn);
+    const { hostKey, privateKey } = repo;
+    if (hostKey === undefined || privateKey === undefined) throw new GitFailure("repoAuth", "no key to reach it with");
+    const ssh = { ...repo, hostKey, privateKey };
+    return withKeys(ssh, (k) => fn({ env: envFor(ssh, k), config: [], hush: [] }));
+  }
+  /** One command that talks to the host. */
+  const asking = (net: Net, args: readonly string[], within = timeoutMs, signal?: AbortSignal): Promise<string> => git(args, net.env, undefined, within, signal, undefined, net);
+  const lookMs = (repo: Remote): number => (overHttps(repo) ? Math.min(HTTPS_LOOK_MS, timeoutMs) : timeoutMs);
+
   const refOf = (repo: Pick<RunnerRepo, "branch">) => (repo.branch ? `refs/heads/${repo.branch}` : "HEAD");
 
   /** The repository's tip as the host has it now (Try access): nothing kept. */
-  async function testAccess(repo: Omit<RunnerRepo, "label">): Promise<RepoTestAnswer> {
+  async function testAccess(repo: Remote): Promise<RepoTestAnswer> {
     if (!allowed(repo.url)) return { ok: false, code: "repoUnreachable" };
     try {
-      const out = await withKeys(repo, (k) => git(["ls-remote", "--", repo.url, refOf(repo)], envFor(repo, k)));
+      const out = await reaching(repo, (net) => asking(net, ["ls-remote", "--", repo.url, refOf(repo)], lookMs(repo)));
       const commit = out.split(/\s/)[0] ?? "";
       return /^[0-9a-f]{40,64}$/.test(commit) ? { ok: true, commit } : { ok: false, code: "repoRef" };
     } catch (e) {
@@ -262,12 +283,10 @@ export function createGit(o: GitOptions) {
     );
   }
 
-  type Remote = Omit<RunnerRepo, "label">;
-
   /** What the host has now, asked without fetching: the branch followed (the remote's default when none is set) and its last commit. */
   async function tip(repo: Remote): Promise<{ branch: string; commit: string }> {
     if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
-    const out = await withKeys(repo, (k) => git(["ls-remote", ...(repo.branch ? [] : ["--symref"]), "--", repo.url, refOf(repo)], envFor(repo, k)));
+    const out = await reaching(repo, (net) => asking(net, ["ls-remote", ...(repo.branch ? [] : ["--symref"]), "--", repo.url, refOf(repo)], lookMs(repo)));
     const lines = out.split("\n");
     const commit = lines.map((l) => /^([0-9a-f]{40,64})\t/.exec(l)?.[1]).find((c) => c !== undefined);
     const branch = repo.branch ?? lines.map((l) => /^ref: refs\/heads\/(\S+)\tHEAD$/.exec(l)?.[1]).find((b) => b !== undefined);
@@ -285,8 +304,8 @@ export function createGit(o: GitOptions) {
    */
   async function fetchHistory(repo: Remote, dir: string, branch: string, firstTimeoutMs: number, signal?: AbortSignal): Promise<string> {
     if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
-    return withKeys(repo, async (k) => {
-      const env = envFor(repo, k);
+    return reaching(repo, async (net) => {
+      const env = envFor(null, null);
       await mkdir(join(o.root, "home"), { recursive: true });
       const first = !existsSync(dir);
       if (first) {
@@ -298,7 +317,8 @@ export function createGit(o: GitOptions) {
       }
       // A first fetch cut off leaves an empty repository: the next one starts it again.
       const known = !first && (await git(["--git-dir", dir, "rev-parse", "--verify", "--quiet", `${TIP}^{commit}`], env).then(() => true, () => false));
-      await git(["--git-dir", dir, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false", ...PACKING, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--force", "--", repo.url, `+refs/heads/${branch}:${INCOMING}`], env, undefined, known ? timeoutMs : firstTimeoutMs, signal);
+      // Its address as it is now: the history itself remembers none.
+      await asking(net, ["--git-dir", dir, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false", ...PACKING, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--force", "--", repo.url, `+refs/heads/${branch}:${INCOMING}`], known ? timeoutMs : firstTimeoutMs, signal);
       return (await git(["--git-dir", dir, "rev-parse", "--verify", `${INCOMING}^{commit}`], env)).trim();
     });
   }

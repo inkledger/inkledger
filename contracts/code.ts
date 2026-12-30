@@ -7,7 +7,7 @@ import type { AiRepositoryView } from "./aiPlanning";
 export type CopiesRunner = "ok" | "off" | "down" | "outdated";
 
 /** Why a repository's copy isn't brought up to date: the runner's reasons, and the ones it can't be reached for. */
-export const COPY_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed", "hostKeyMissing", "keyUnreadable", "host", "unresolved"] as const;
+export const COPY_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "certificate", "redirect", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed", "hostKeyMissing", "keyUnreadable", "secretMoved", "host", "unresolved"] as const;
 export type CopyErrorCode = (typeof COPY_ERRORS)[number];
 export const isCopyError = (code: string | null): code is CopyErrorCode => (COPY_ERRORS as readonly (string | null)[]).includes(code);
 
@@ -36,9 +36,21 @@ export type RepoState = (typeof REPO_STATES)[number];
 /** Who a repository was open to when a window was opened, and what it was: saving asks that it still is. */
 export type AccessSeen = { url: string; sourceVersion: number; roleIds: number[]; teamIds: number[] };
 
+/** How a repository is reached: its deploy key over ssh, or a token or a password over https. */
+export const ACCESS_KINDS = ["ssh", "token", "password"] as const;
+export type AccessKind = (typeof ACCESS_KINDS)[number];
+/** One of the certificates trusted for a repository's host. */
+export type RepoCertificate = { subject: string; /** epoch ms */ expiresAt: number };
+
 /** A repository as an administrator sees it, with what reading its copy adds. */
 export type RepositoryView = AiRepositoryView & {
   state: RepoState;
+  /** Never its secret: it can only be replaced. Over https `publicKey` and `keyFingerprint` are empty; the same fingerprint on two is one key they share */
+  accessKind: AccessKind;
+  /** The account a token or a password is of; null over ssh */
+  accessUser: string | null;
+  /** The certificate authority of its host, in place of the public ones (empty: those) */
+  certificates: RepoCertificate[];
   sourceVersion: number;
   /** Its own globs never read; null: none settled yet (the first readers take the linked projects'), or unreadable: nobody reads it */
   denyGlobs: string[] | null;
@@ -87,31 +99,69 @@ export type CodeSources = {
   repositories: CodeSource[];
 };
 
+/** Whether an address or a link carries a user or a token: refused as it is, and never said back. An ssh address names its user, which is no secret. */
+export function linkCredential(raw: string): boolean {
+  const s = raw.trim();
+  if (/^ssh:/i.test(s)) return /^ssh:\/\/[^/@]*:[^/]*@/i.test(s);
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(s) || /[?&#;][^=&]*(token|secret|password|passwd|api_?key|private_?key)[^=&]*=/i.test(s);
+}
+
+/** What a link copied from the browser says of its repository. */
+export type RepoLink =
+  | {
+      ok: true;
+      /** Its address, for the kind of access asked */
+      url: string;
+      /** The branch it shows, when there is only one it can be */
+      branch: string | null;
+      /** Else the ones it can be: "tree/a/b" is the branch a/b, or the folder b of the branch a. To be asked */
+      branches: string[];
+    }
+  | { ok: false; problem: "linkSecret" };
+
+const TWO_LEVELS = new Set(["github.com", "bitbucket.org", "codeberg.org", "gitea.com"]);
+const PAGE = /^(tree|blob|raw|blame|commits?|pulls?|issues|releases|actions|wiki)$/;
+
 /**
  * A repository's page on its git host, as copied from the browser (GitHub, GitLab, Bitbucket, Gitea,
- * a folder or a branch of it open or not), read as the SSH address it is cloned from and the branch it
- * shows. Null for anything that isn't such a link. The host may listen for SSH elsewhere: shown to be
- * checked, never taken silently.
+ * a folder or a branch of it open or not), read as the address it is cloned from. A GitLab of one's own
+ * has groups at any depth: the whole path is taken, unless it says where the page begins. Null for
+ * anything that isn't such a link. Over ssh the host may listen elsewhere: shown to be checked, never
+ * taken silently.
  */
-export function repoFromLink(raw: string): { url: string; branch: string | null } | null {
+export function readRepoLink(raw: string, kind: AccessKind): RepoLink | null {
+  const s = raw.trim();
+  if (linkCredential(s)) return { ok: false, problem: "linkSecret" };
   let link: URL;
+  let parts: string[];
   try {
-    link = new URL(raw.trim());
+    link = new URL(s);
+    parts = link.pathname.split("/").filter(Boolean).map((p) => decodeURIComponent(p));
   } catch {
     return null;
   }
   if (link.protocol !== "https:" && link.protocol !== "http:") return null;
-  const host = link.hostname.toLowerCase();
-  const parts = link.pathname.split("/").filter(Boolean).map(p => decodeURIComponent(p));
-  // GitLab: any depth of groups, its own pages after "-"; the others: owner and name, then the page.
   const dash = parts.indexOf("-");
-  const at = dash >= 0 ? dash : host === "gitlab.com" ? parts.length : Math.min(parts.length, 2);
+  const named = parts.findIndex((p) => p.endsWith(".git"));
+  const gitea = parts[2] === "src" && /^(branch|commit|tag)$/.test(parts[3] ?? "");
+  const two = TWO_LEVELS.has(link.hostname) || gitea || PAGE.test(parts[2] ?? "");
+  const at = dash >= 0 ? dash : named >= 0 ? named + 1 : two ? Math.min(parts.length, 2) : parts.length;
   const project = parts.slice(0, at);
   if (project.length < 2) return null;
   const page = parts.slice(dash >= 0 ? dash + 1 : at);
-  // "tree/<branch>", "blob/<branch>/<file>", "src/branch/<branch>": a branch with slashes can't be told from a folder, its first part is taken.
-  const branch = page[0] === "src" && page[1] === "branch" ? page[2] : page[0] === "tree" || page[0] === "blob" || page[0] === "src" ? page[1] : undefined;
-  return { url: `git@${host}:${project.join("/").replace(/\.git$/, "")}.git`, branch: branch ?? null };
+  // What follows "tree", "blob" or "src/branch": the branch, then a folder or a file.
+  const after = page[0] === "src" && page[1] === "branch" ? page.slice(2) : page[0] === "tree" || page[0] === "blob" || (page[0] === "src" && !gitea) ? page.slice(1) : [];
+  // The last part of a blob is its file.
+  const last = page[0] === "blob" ? after.length - 1 : after.length;
+  const branches = after.slice(0, Math.max(last, 0)).map((_, i) => after.slice(0, i + 1).join("/"));
+  const path = `${project.join("/").replace(/\.git$/, "")}${project.includes("_git") ? "" : ".git"}`;
+  return { ok: true, url: kind === "ssh" ? `git@${link.hostname}:${path}` : `https://${link.host}/${path}`, branch: branches.length === 1 ? branches[0] : null, branches: branches.length > 1 ? branches : [] };
+}
+
+/** The same for the form there is until it asks (null: not a link, or one not to be taken): the shortest branch it can be. */
+export function repoFromLink(raw: string): { url: string; branch: string | null } | null {
+  const link = readRepoLink(raw, "ssh");
+  return link?.ok ? { url: link.url, branch: link.branch ?? link.branches[0] ?? null } : null;
 }
 
 // --- reading, as the desktop app, the server and the runner say it (docs/work/reference-code.md)

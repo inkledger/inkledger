@@ -120,6 +120,10 @@ export const RUNNER_FAILURES = [
   "repoAuth",
   /** The host could not be reached */
   "repoUnreachable",
+  /** The host's certificate is not one to trust (HTTPS) */
+  "certificate",
+  /** The host answered with another address, never followed (HTTPS) */
+  "redirect",
   /** The branch is not there */
   "repoRef",
   /** Anthropic refused the API key */
@@ -164,9 +168,34 @@ export type HostKeysRequest = z.infer<typeof hostKeysRequestSchema>;
 /** A key the host showed, with its fingerprint as ssh-keygen -l prints it. */
 export type ScannedHostKey = { key: string; fingerprint: string };
 
-export const repoTestSchema = runnerRepoSchema.omit({ label: true });
-export type RepoTest = z.infer<typeof repoTestSchema>;
-export type RepoTestAnswer = { ok: true; commit: string } | { ok: false; code: Extract<RunnerFailure, "hostKey" | "repoAuth" | "repoUnreachable" | "repoRef"> };
+/** A repository's address, for a look or a copy: over ssh, or https (file:// only on a runner built for tests). Never with a user or a token in an https one. */
+const remoteUrl = z.union([runnerRepoSchema.shape.url, z.string().max(600).regex(/^https:\/\/[^\s@?#]+$/)]);
+/** What signs in over HTTPS, opened for this look: a token or a password, for the account it is of. */
+export const httpsAccessSchema = z.strictObject({
+  user: z.string().regex(/^[^\p{Cc}]{1,200}$/u),
+  /** One line: git reads no more of it */
+  secret: z.string().regex(/^[^\p{Cc}]{1,4000}$/u),
+  /** The certificate authority that takes the place of the public ones, PEM; null: the public ones */
+  ca: z.string().max(100_000).nullable(),
+});
+export type HttpsAccess = z.infer<typeof httpsAccessSchema>;
+/** A repository reached one way: its deploy key and the pinned host key over ssh, or `https`. */
+const remoteShape = runnerRepoSchema.omit({ label: true }).extend({ url: remoteUrl, hostKey: hostKeyLine.optional(), privateKey: runnerRepoSchema.shape.privateKey.optional(), https: httpsAccessSchema.optional() });
+export type Remote = z.infer<typeof remoteShape>;
+/** One way only, the address's own; and over https the address leads to the host and port that were checked. */
+const oneWay = (r: Remote): boolean => {
+  if (!r.url.startsWith("https:")) return r.https === undefined && r.hostKey !== undefined && r.privateKey !== undefined;
+  if (r.https === undefined || r.hostKey !== undefined || r.privateKey !== undefined) return false;
+  try {
+    const u = new URL(r.url);
+    return u.hostname.replace(/^\[|\]$/g, "") === r.host && Number(u.port || 443) === r.port;
+  } catch {
+    return false;
+  }
+};
+export const repoTestSchema = remoteShape.refine(oneWay);
+export type RepoTest = Remote;
+export type RepoTestAnswer = { ok: true; commit: string } | { ok: false; code: Extract<RunnerFailure, "hostKey" | "repoAuth" | "repoUnreachable" | "certificate" | "redirect" | "repoRef"> };
 
 /** A key line's fingerprint as ssh-keygen -l prints it ("SHA256:…", no padding). */
 export const hostKeyFingerprint = (line: string): string =>
@@ -181,11 +210,11 @@ export type RunnerHealth = { ok: true; protocol: number; running: number; capaci
 /** What a repository's address leads to: grows when that becomes another project (tools.ts sourceKeyOf). Absent: 1, as the column. */
 const sourceVersion = z.number().int().positive().optional();
 /** A repository as the runner tells it from the others: its id, its version and its address (another one is another copy). */
-const repoRef = z.strictObject({ id: z.number().int().positive(), url: runnerRepoSchema.shape.url, sourceVersion });
+const repoRef = z.strictObject({ id: z.number().int().positive(), url: remoteUrl, sourceVersion });
 /** Globs never read: the defaults and those of every project the repository is linked to. */
 const denySchema = z.array(z.string().max(200)).max(2_000);
 const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
-export const syncRepoSchema = runnerRepoSchema.omit({ label: true }).extend({
+const syncRepoShape = remoteShape.extend({
   id: z.number().int().positive(),
   sourceVersion,
   deny: denySchema,
@@ -194,7 +223,8 @@ export const syncRepoSchema = runnerRepoSchema.omit({ label: true }).extend({
   /** The tip an administrator said is still this project's, though its history has nothing in common with the copy ready */
   acceptedCommit: commitHash.nullable().optional(),
 });
-export type SyncRepo = z.infer<typeof syncRepoSchema>;
+export const syncRepoSchema = syncRepoShape.refine(oneWay);
+export type SyncRepo = z.infer<typeof syncRepoShape>;
 export const syncRequestSchema = z.strictObject({
   /** Every repository people may read: the copies of any other go */
   keep: z.array(repoRef.extend({ /** Its rules, for one that can't be reached now: the copy is made again by them from what is on the disk */ deny: denySchema.optional() })).max(1_000),
@@ -205,12 +235,43 @@ export const syncRequestSchema = z.strictObject({
 });
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
 
+const syncEnvelope = z.strictObject({ keep: z.array(z.unknown()).max(1_000), repos: z.array(z.unknown()).max(1_000), now: syncRequestSchema.shape.now });
+/** What tells a kept repository, whatever is wrong with the rest: without it nobody could say whose copy goes. */
+const keptAnyhow = z.object({ id: z.number().int().positive(), url: z.string().min(1).max(2_000), sourceVersion });
+/**
+ * A sync read one repository at a time: one that isn't valid is `refused` (its id; what is wrong, by
+ * field, never a value) and stops no other. Kept all the same, without its rules if they are what is
+ * wrong: a mistake never takes a copy away. Null: not a sync, or a kept one that can't be told.
+ */
+export function parseSync(body: unknown): { req: SyncRequest; refused: { id: number; fields: string }[] } | null {
+  const envelope = syncEnvelope.safeParse(body);
+  if (!envelope.success) return null;
+  const refused = new Map<number, string>();
+  const refuse = (id: number, e: z.ZodError) => refused.set(id, [...new Set(e.issues.map((i) => i.path.join(".") || "access"))].join(", "));
+  const keep: SyncRequest["keep"] = [];
+  for (const k of envelope.data.keep) {
+    const whole = syncRequestSchema.shape.keep.element.safeParse(k);
+    const told = whole.success ? whole : keptAnyhow.safeParse(k);
+    if (!told.success) return null;
+    if (!whole.success) refuse(told.data.id, whole.error);
+    keep.push(told.data);
+  }
+  const repos: SyncRepo[] = [];
+  for (const r of envelope.data.repos) {
+    const whole = syncRepoSchema.safeParse(r);
+    const id = keptAnyhow.shape.id.safeParse(typeof r === "object" && r !== null && "id" in r ? r.id : null);
+    if (whole.success) repos.push(whole.data);
+    else if (id.success) refuse(id.data, whole.error);
+  }
+  return { req: { keep, repos, now: envelope.data.now }, refused: [...refused].map(([id, fields]) => ({ id, fields })) };
+}
+
 /**
  * Why a look at a repository failed. "full": the copies take all the space they may, none for one that
  * isn't there yet; "lowDisk": the disk itself is nearly full; "tooBig": past what one repository may take;
  * "otherHistory": the branch has nothing in common with the copy ready (another project at that address?).
  */
-export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed"] as const;
+export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "certificate", "redirect", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed"] as const;
 export type SyncError = (typeof SYNC_ERRORS)[number];
 /** How a repository's copy stands. */
 export type CopyState = {
@@ -226,7 +287,7 @@ export type CopyState = {
   /** With "otherHistory": the tip that was there, for an administrator to accept */
   otherTip: string | null;
 };
-export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean; /** Free on the disk (null: not known), and what is kept free: under it nothing new is made */ freeBytes: number | null; reserveBytes: number };
+export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean; /** Free on the disk (null: not known), and what is kept free: under it nothing new is made */ freeBytes: number | null; reserveBytes: number; /** Repositories whose part of the request wasn't valid: not looked at */ refused?: number[] };
 
 /** One tool over a repository's copy (api/code/tools.ts checks the arguments, here and on the server). */
 export const callRequestSchema = z.strictObject({
