@@ -133,14 +133,37 @@ export function createGit(o: GitOptions) {
     "-c", "advice.detachedHead=false",
   ];
 
-  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs): Promise<string> =>
+  /** Everything git is doing now: stopped with the runner. */
+  const underWay = new Set<ChildProcess>();
+  const followed = (child: ChildProcess): ChildProcess => {
+    underWay.add(child);
+    const over = () => underWay.delete(child);
+    child.on("close", over).on("error", over);
+    return child;
+  };
+
+  const git = (args: readonly string[], env: NodeJS.ProcessEnv, input?: string, within = timeoutMs, signal?: AbortSignal): Promise<string> =>
     new Promise((resolve, reject) => {
-      const child = execFile(
-        "git",
-        [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
-        { env, timeout: within, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" },
-        (err, stdout, stderr) => (err ? reject(new GitFailure(failureOf(String(stderr) + " " + err.message), String(stderr) || err.message)) : resolve(String(stdout))),
+      if (signal?.aborted) return reject(signal.reason as Error);
+      const child = followed(
+        execFile(
+          "git",
+          [...SAFE, "-c", `protocol.${protocol}.allow=always`, ...(o.config ?? []).flatMap((c) => ["-c", c]), ...args],
+          { env, timeout: within, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" },
+          (err, stdout, stderr) => {
+            signal?.removeEventListener("abort", stop);
+            if (!err) return resolve(String(stdout));
+            if (signal?.aborted) return reject(signal.reason as Error);
+            // Killed for its time: git had nothing to say about it.
+            const late = err.killed && err.signal === "SIGTERM" && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? `ETIMEDOUT: timed out after ${Math.round(within / 1000)} s ` : "";
+            const said = late + (String(stderr) || err.message);
+            reject(new GitFailure(failureOf(`${said} ${err.message}`), said));
+          },
+        ),
       );
+      // Killed, not left: the answer comes once it and what it started are gone, and nothing writes any more.
+      const stop = () => void child.kill();
+      signal?.addEventListener("abort", stop, { once: true });
       if (input !== undefined) child.stdin?.end(input);
     });
 
@@ -251,11 +274,12 @@ export function createGit(o: GitOptions) {
 
   /**
    * A repository's whole history on one branch, in `dir` (bare): cloned on first use, its tip fetched
-   * from then on, a rewritten branch followed. Unlike a run's mirror it holds every file's content,
-   * the denied ones too: only ever read through the rules (api/code/runner/history.ts), never handed out.
-   * Returns the tip fetched.
+   * from then on, a rewritten branch followed. Unlike a run's mirror it holds every file's content, the
+   * denied ones too: nobody reads it, what people read is made from it (archive.ts). What is fetched
+   * waits at INCOMING until it is taken (`take`). Returns the tip fetched. Stopped by `signal`: rejects
+   * with its reason once nothing writes any more; what is left half made is swept by whoever stopped it.
    */
-  async function fetchHistory(repo: Remote, dir: string, branch: string, firstTimeoutMs: number): Promise<string> {
+  async function fetchHistory(repo: Remote, dir: string, branch: string, firstTimeoutMs: number, signal?: AbortSignal): Promise<string> {
     if (!allowed(repo.url)) throw new GitFailure("repoUnreachable", "protocol not allowed here");
     return withKeys(repo, async (k) => {
       const env = envFor(repo, k);
@@ -266,14 +290,22 @@ export function createGit(o: GitOptions) {
         const part = `${dir}.part`;
         await rm(part, { recursive: true, force: true });
         await git(["init", "--bare", "--quiet", "--", part], env);
-        await git(["--git-dir", part, "remote", "add", "origin", repo.url], env);
         await rename(part, dir);
       }
       // A first fetch cut off leaves an empty repository: the next one starts it again.
       const known = !first && (await git(["--git-dir", dir, "rev-parse", "--verify", "--quiet", `${TIP}^{commit}`], env).then(() => true, () => false));
-      await git(["--git-dir", dir, "-c", "gc.autoDetach=false", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--force", "origin", `+refs/heads/${branch}:${TIP}`], env, undefined, known ? timeoutMs : firstTimeoutMs);
-      return (await git(["--git-dir", dir, "rev-parse", "--verify", `${TIP}^{commit}`], env)).trim();
+      await git(["--git-dir", dir, "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false", ...PACKING, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--force", "--", repo.url, `+refs/heads/${branch}:${INCOMING}`], env, undefined, known ? timeoutMs : firstTimeoutMs, signal);
+      return (await git(["--git-dir", dir, "rev-parse", "--verify", `${INCOMING}^{commit}`], env)).trim();
     });
+  }
+
+  /** What was fetched becomes the history's tip (null: it is left aside, and git drops it in time), and the commits still read are held: a branch written again takes none of them away. */
+  async function take(dir: string, commit: string | null, kept: readonly string[]): Promise<void> {
+    const env = envFor(null, null);
+    const there = (await git(["--git-dir", dir, "for-each-ref", "--format=%(refname)", "refs/inkledger/"], env)).split("\n").filter(Boolean);
+    const wanted = new Set([TIP, ...kept.map((c) => KEPT + c)]);
+    const lines = [...(commit ? [`update ${TIP} ${commit}`] : []), ...kept.map((c) => `update ${KEPT}${c} ${c}`), ...there.filter((r) => !wanted.has(r)).map((r) => `delete ${r}`)];
+    await git(["--git-dir", dir, "update-ref", "--stdin"], env, lines.join("\n") + "\n");
   }
 
   /** `commit` of a history checked out into `dir` without the denied paths, cut loose from it and swept: plain files, no link, no .git. */
@@ -296,13 +328,30 @@ export function createGit(o: GitOptions) {
 
   /** A git command over a repository on this disk, started: no key, no network. Its output is read as it comes (archive.ts). */
   const started = (dir: string, args: readonly string[]): ChildProcess =>
-    spawn("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+    followed(spawn("git", [...SAFE, "--no-pager", "--no-optional-locks", "--git-dir", dir, ...args], { env: { ...envFor(null, null), GIT_ALLOW_PROTOCOL: "none", GIT_NO_LAZY_FETCH: "1" }, stdio: ["pipe", "pipe", "pipe"] }));
 
-  return { checkout, testAccess, mirrorOf, tip, fetchHistory, filesOf, readHistory, started };
+  /** The runner stops: so does whatever git was doing. */
+  const stop = (): void => {
+    for (const child of underWay) child.kill();
+  };
+
+  return { checkout, testAccess, mirrorOf, tip, fetchHistory, take, filesOf, readHistory, started, stop };
 }
 
-/** Where a history keeps the last commit fetched. */
+/** Where a history keeps the last commit taken, the one just fetched, and the earlier ones still read. */
 export const TIP = "refs/inkledger/tip";
+const INCOMING = "refs/inkledger/incoming";
+const KEPT = "refs/inkledger/kept/";
+
+/** What git may take while it packs: a very big file goes in as it is, and few threads with a small window each. Not for commands that show a file: past that size git calls it binary. */
+export const PACKING = ["-c", "core.bigFileThreshold=64m", "-c", "pack.windowMemory=64m", "-c", "pack.deltaCacheSize=64m", "-c", "pack.threads=2"] as const;
+
+/** What a git command cut off leaves in a repository, and would stop the next one: its locks, packs half written. Only while nothing writes there. */
+export async function sweepGit(dir: string): Promise<void> {
+  for (const e of await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => [])) {
+    if (/\.lock$|^tmp_|^packed-refs\.new$|^pack-[0-9a-f]+\.keep$/.test(e.name)) await rm(join(e.parentPath, e.name), { recursive: true, force: true });
+  }
+}
 const BRANCH = /^[A-Za-z0-9._/+@#-]{1,200}$/;
 
 /** Removes from a checkout anything a run may never read, and every link (none should be there). Returns what went. */

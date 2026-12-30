@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { setImmediate as breathe } from "node:timers/promises";
+import { PACKING } from "./git";
 
 /** git started on a repository, no key and no network (git.ts `started`). */
 export type StartGit = (args: readonly string[]) => ChildProcess;
@@ -33,7 +34,7 @@ export class ArchiveFailure extends Error {}
 
 const BREATH_MS = 10;
 /** Lets the rest of the process run when this work has held it for a while. */
-function breather(): () => Promise<void> | undefined {
+export function breather(): () => Promise<void> | undefined {
   let since = performance.now();
   return () => {
     if (performance.now() - since < BREATH_MS) return undefined;
@@ -44,10 +45,13 @@ function breather(): () => Promise<void> | undefined {
 const ended = (child: ChildProcess, what: string): Promise<void> => {
   let said = "";
   child.stderr?.setEncoding("utf8").on("data", (d: string) => (said = (said + d).slice(-2_000)));
-  return new Promise((resolve, reject) => {
+  const over = new Promise<void>((resolve, reject) => {
     child.on("error", reject);
     child.on("close", (code) => (code === 0 ? resolve() : reject(new ArchiveFailure(`${what}: exit ${code}: ${said.trim().slice(-500)}`))));
   });
+  // Whoever stops reading its output first never comes to wait for its end: that failure is theirs to tell.
+  over.catch(() => undefined);
+  return over;
 };
 
 const out = (child: ChildProcess): Readable => {
@@ -85,8 +89,8 @@ async function linesOf(child: ChildProcess, what: string, each: (line: string) =
   await done;
 }
 
-/** `--raw -z` output as it comes: its fields, split on NUL across chunks. */
-async function eachField(child: ChildProcess, what: string, each: (field: string) => void): Promise<void> {
+/** `-z` output as it comes: its fields, split on NUL across chunks. */
+export async function eachField(child: ChildProcess, what: string, each: (field: string) => void): Promise<void> {
   const done = ended(child, what);
   const pause = breather();
   let rest: Buffer = Buffer.alloc(0);
@@ -140,7 +144,7 @@ async function contentsOf(full: StartGit, range: readonly string[], denied: Deni
 async function pack(full: StartGit, archive: string, range: readonly string[], contents: Iterable<string>): Promise<void> {
   const objects: string[] = [];
   await linesOf(full(["rev-list", "--objects", "--no-object-names", "--filter=blob:none", ...range, "--"]), "listing the commits", (l) => void objects.push(l));
-  const packing = full(["pack-objects", "--quiet", "--delta-base-offset", "--non-empty", join(archive, "objects/pack/pack")]);
+  const packing = full([...PACKING, "pack-objects", "--quiet", "--delta-base-offset", "--non-empty", join(archive, "objects/pack/pack")]);
   out(packing).resume();
   const done = ended(packing, "packing");
   function* names() {
@@ -220,8 +224,8 @@ async function writeGraph(read: StartGit, split: boolean): Promise<void> {
 
 export type ArchiveGit = { full: StartGit; read: StartGit };
 
-/** A new archive in `archive` (not there yet) of everything up to `tip`, a commit's own hash: a branch may move meanwhile. */
-export async function buildArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied): Promise<{ kept: number; excluded: number }> {
+/** A new archive in `archive` (not there yet) of everything up to `tip`, a commit's own hash: a branch may move meanwhile. `also`: earlier commits still read, that a branch written again may have left behind. */
+export async function buildArchive(git: ArchiveGit, archive: string, tip: string, denied: Denied, also: readonly string[] = []): Promise<{ kept: number; excluded: number }> {
   const init = git.full(["init", "--bare", "--quiet", "--ref-format=files", `--object-format=${tip.length === 64 ? "sha256" : "sha1"}`, "--template=", "--", archive]);
   out(init).resume();
   await ended(init, "making the archive");
@@ -229,10 +233,10 @@ export async function buildArchive(git: ArchiveGit, archive: string, tip: string
   const config = await readFile(join(archive, "config"), "utf8");
   // As many characters of a hash everywhere: git's own count depends on how many objects there are.
   await writeFile(join(archive, "config"), `${config.trimEnd()}\n[core]\n\tabbrev = 12\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n`);
-  const contents = await contentsOf(git.full, [tip], denied);
+  const contents = await contentsOf(git.full, [tip, ...also], denied);
   const kept = [...contents].flatMap(([h, may]) => (may ? [h] : []));
   const excluded = new Set([...contents].flatMap(([h, may]) => (may ? [] : [h])));
-  await pack(git.full, archive, [tip], kept);
+  await pack(git.full, archive, [tip, ...also], kept);
   await writePlaceholders(git.read, [...excluded]);
   await writeRefs(archive, tip, excluded);
   await writeGraph(git.read, false);

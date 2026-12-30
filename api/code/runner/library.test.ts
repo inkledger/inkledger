@@ -1,0 +1,436 @@
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createGit } from "./git";
+import { createLibrary, KEEP_MS, type LibraryOptions } from "./library";
+import type { ReadSource, SyncRepo } from "./protocol";
+import { PACKS_MAX } from "./archive";
+import { rulesIdOf, sourceKeyOf } from "../tools";
+
+// The copies people read, with real git over file:// (a runner built for tests): what is ready stays
+// readable whatever happens to the next one, and nothing is deleted under whoever reads it.
+const base = mkdtempSync(join(tmpdir(), "ikl-library-"));
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+const MB = 1024 ** 2;
+const GB = 1024 ** 3;
+let made = 0;
+
+/** A repository on its host, and what is done to it. */
+function host() {
+  const dir = join(base, `host-${++made}`);
+  mkdirSync(dir);
+  const sh = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Ada", GIT_AUTHOR_EMAIL: "ada@example.com", GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.com" } }).trim();
+  const commit = (files: Record<string, string | Buffer>, message = "a change"): string => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), text);
+    }
+    sh("add", "-A");
+    sh("commit", "-q", "--allow-empty", "-m", message);
+    return sh("rev-parse", "HEAD");
+  };
+  sh("init", "-q", "-b", "main");
+  const first = commit({ "a.txt": "one\n" }, "first");
+  return { dir, sh, commit, first };
+}
+type Host = ReturnType<typeof host>;
+
+const repo = (id: number, h: Host, over: Partial<SyncRepo> = {}): SyncRepo => ({
+  id,
+  url: "file://" + h.dir,
+  host: "git.example.it",
+  ip: "10.0.0.7",
+  port: 22,
+  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0dXk3v5nq7Yx2c1fKXo8n1mYw6yQv3o9dD0kQwqhL",
+  privateKey: "unused over file://",
+  branch: "main",
+  deny: [],
+  print: "settings",
+  ...over,
+});
+
+function library(over: Partial<LibraryOptions> = {}, root = join(base, `root-${++made}`)) {
+  const clock = { now: 1_800_000_000_000 };
+  const git = createGit({ root, protocol: "file" });
+  const lib = createLibrary({ root, git, maxBytes: 20 * GB, now: () => clock.now, freeBytes: async () => 100 * GB, ...over });
+  const code = join(root, "code");
+  return {
+    root,
+    code,
+    clock,
+    git,
+    lib,
+    /** One look at these repositories, over when it is done */
+    async look(...repos: SyncRepo[]) {
+      await lib.sync({ keep: repos.map((r) => ({ id: r.id, url: r.url })), repos, now: repos.map((r) => r.id) });
+      await lib.settled();
+      return (await lib.state()).repos;
+    },
+    call: (r: SyncRepo, over: { commit?: string; deny?: string[] } = {}) => lib.call({ id: r.id, url: r.url, commit: over.commit ?? null, deny: over.deny ?? r.deny, part: 1 }, { tool: "read", args: { files: [{ path: "a.txt" }] } }),
+    folder: () => join(code, readdirSync(code).find((n) => /^\d/.test(n)) ?? "none"),
+  };
+}
+
+function gate() {
+  let open: () => void = () => undefined;
+  const opened = new Promise<void>((r) => (open = r));
+  let reached: () => void = () => undefined;
+  const arrived = new Promise<void>((r) => (reached = r));
+  return { open, opened, reached, arrived };
+}
+
+// Real git processes: a ceiling above the default for a full parallel suite's load (never a wait).
+describe("the copies people read", { timeout: 60_000 }, () => {
+  it("never deletes a copy that came back into use while room was being made", async () => {
+    const [one, two] = [host(), host()];
+    const later = one.commit({ "a.txt": "two\n" });
+    one.sh("reset", "-q", "--hard", one.first);
+    const held = gate();
+    const lookedAt = gate();
+    let full = false;
+    let hold = false;
+    const w = library({
+      maxBytes: 50 * MB,
+      onLooked: (id) => id === 1 && full && lookedAt.open(),
+      sizeOf: async (dir) => {
+        if (hold) {
+          hold = false;
+          held.reached();
+          await held.opened;
+        }
+        return dir.endsWith("code") && full ? 60 * MB : 1024;
+      },
+    });
+    const [a, b] = [repo(1, one), repo(2, two)];
+    const keep = [a, b].map((r) => ({ id: r.id, url: r.url }));
+    await w.look(a);
+    expect(await w.call(a)).toMatchObject({ ok: true });
+    one.sh("reset", "-q", "--hard", later);
+    await w.look(a);
+    // The second repository's look makes room, the first commit's copy among what can go, when the branch goes back to it.
+    [full, hold] = [true, true];
+    await w.lib.sync({ keep, repos: [b], now: [2] });
+    await held.arrived;
+    one.sh("reset", "-q", "--hard", one.first);
+    await w.lib.sync({ keep, repos: [a], now: [1] });
+    await lookedAt.opened;
+    held.open();
+    await w.lib.settled();
+    expect(await w.call(a)).toMatchObject({ ok: true, version: { commit: one.first } });
+  });
+
+  it("lets another repository in once one was closed to everyone", async () => {
+    const [one, two] = [host(), host()];
+    const w: ReturnType<typeof library> = library({
+      maxBytes: 50 * MB,
+      sizeOf: async (dir) => (dir === w.code ? readdirSync(w.code).filter((n) => /^\d/.test(n) && existsSync(join(w.code, n, "files")) && readdirSync(join(w.code, n, "files")).length > 0).length * 60 * MB : 1024),
+    });
+    await w.look(repo(1, one));
+    expect((await w.lib.state()).full).toBe(true);
+    await w.look(repo(2, two));
+    expect((await w.look(repo(2, two))).find((r) => r.id === 2)).toMatchObject({ error: null, ready: { commit: two.first } });
+  });
+
+  it("goes on after a stop in the middle of a fetch left its locks", async () => {
+    const h = host();
+    const before = library();
+    await before.look(repo(1, h));
+    writeFileSync(join(before.folder(), "repo.git/refs/inkledger/tip.lock"), "");
+    writeFileSync(join(before.folder(), "repo.git/packed-refs.lock"), "");
+    writeFileSync(join(before.folder(), "repo.git/objects/pack/tmp_pack_cutoff"), "half a pack");
+    const next = h.commit({ "a.txt": "two\n" });
+    const after = library({}, before.root);
+    await after.lib.clean();
+    expect(readdirSync(join(after.folder(), "repo.git/objects/pack")).filter((n) => n.startsWith("tmp_"))).toEqual([]);
+    expect(await after.look(repo(1, h))).toMatchObject([{ error: null, ready: { commit: next } }]);
+  });
+
+  it("makes a history anew beside one that is broken, the last copy readable all along", async () => {
+    const h = host();
+    const w = library();
+    await w.look(repo(1, h));
+    writeFileSync(join(w.folder(), "repo.git/HEAD"), "not a repository any more\n");
+    const next = h.commit({ "a.txt": "two\n" });
+    expect(await w.look(repo(1, h))).toMatchObject([{ error: "failed", ready: { commit: h.first } }]);
+    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, version: { commit: h.first } });
+    await w.look(repo(1, h));
+    expect(await w.look(repo(1, h))).toMatchObject([{ error: null, ready: { commit: next } }]);
+  });
+
+  it("closes a repository to new readings at once, and deletes it only a day later", async () => {
+    const h = host();
+    const held = gate();
+    const w = library();
+    const slow = library({ git: { ...w.git, readHistory: async (...args) => (args[1].includes("log") ? (held.reached(), await held.opened) : undefined, w.git.readHistory(...args)) } }, w.root);
+    const r = repo(1, h);
+    await slow.look(r);
+    const reading = slow.lib.call({ id: 1, url: r.url, commit: null, deny: [], part: 1 }, { tool: "log", args: { files: false, limit: 10, offset: 0 } });
+    await held.arrived;
+    await slow.lib.sync({ keep: [], repos: [], now: [] });
+    await slow.lib.settled();
+    held.open();
+    expect(await reading).toMatchObject({ ok: true, error: false, text: expect.stringContaining("first") });
+    expect(await slow.call(r)).toMatchObject({ ok: false, code: "preparing" });
+    expect((await slow.lib.state()).repos).toEqual([]);
+    slow.clock.now += KEEP_MS + 1;
+    await slow.lib.sync({ keep: [], repos: [], now: [] });
+    await slow.lib.settled();
+    expect(readdirSync(slow.code).filter((n) => /^\d/.test(n))).toEqual([]);
+  });
+
+  it("never reads a copy made by rules no longer in force", async () => {
+    const h = host();
+    const w = library();
+    await w.look(repo(1, h));
+    expect(await w.call(repo(1, h))).toMatchObject({ ok: true });
+    expect(await w.call(repo(1, h), { deny: ["docs/**"] })).toMatchObject({ ok: false, code: "preparing" });
+    expect(await w.call(repo(1, h), { deny: ["docs/**"], commit: h.first })).toMatchObject({ ok: false });
+  });
+
+  it("fetches nothing under the space the disk must keep, and goes on giving the last copy", async () => {
+    const h = host();
+    let free = 100 * GB;
+    let fetched = 0;
+    const git = createGit({ root: join(base, `root-${made + 2}`), protocol: "file" });
+    const w = library({ freeBytes: async () => free, reserveBytes: 10 * GB, git: { ...git, fetchHistory: (...args) => (fetched++, git.fetchHistory(...args)) } });
+    await w.look(repo(1, h));
+    expect(fetched).toBe(1);
+    h.commit({ "a.txt": "two\n" });
+    free = 9 * GB;
+    expect(await w.look(repo(1, h))).toMatchObject([{ error: "lowDisk", ready: { commit: h.first } }]);
+    expect(fetched).toBe(1);
+    expect(await w.call(repo(1, h))).toMatchObject({ ok: true, version: { commit: h.first } });
+  });
+
+  // --- by identity and by rules (what api/code/reading.ts asks)
+  const source = (r: SyncRepo, over: Partial<ReadSource> = {}): ReadSource => ({ key: sourceKeyOf({ id: r.id, url: r.url, sourceVersion: r.sourceVersion ?? 1 }), folder: "shop", aliases: [], pinnedCommit: null, deny: r.deny, rulesId: rulesIdOf(over.deny ?? r.deny), ...over });
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["--git-dir", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
+  /** Where a source is read now, and its first file. */
+  async function readOf(w: ReturnType<typeof library>, s: ReadSource) {
+    const at = await w.lib.locate(s);
+    if (!at.ok) return at.why;
+    return w.lib.reads(s, at.at, async (place) => ({ commit: at.at.readCommit, latest: at.at.latestCommit, branch: at.at.branch, text: readFileSync(join(place.files, "a.txt"), "utf8"), place }));
+  }
+
+  it("gives a reading the files in UTF-8 and a history without what may not be read", async () => {
+    const h = host();
+    const binary = Buffer.from([0x50, 0x00, 0xe0, 0x0a, 0xff]);
+    h.commit({ "latin.txt": Buffer.from("attivit\xe0 \x80\r\nsecond\n", "latin1"), "utf8.txt": "\ufeffattività\r\n", "photo.bin": binary, "big.txt": Buffer.from("perch\xe9 no\n".repeat(150_000), "latin1"), "vault/key.txt": "SECRET\n" });
+    const w = library();
+    const r = repo(1, h, { deny: ["vault/**"] });
+    await w.look(r);
+    const got = await readOf(w, source(r));
+    if (typeof got === "string") throw new Error(got);
+    const file = (name: string) => readFileSync(join(got.place.files, name));
+    expect(file("latin.txt").toString("utf8")).toBe("attività €\r\nsecond\n");
+    expect(file("utf8.txt").toString("utf8")).toBe("\ufeffattività\r\n");
+    expect(file("photo.bin").equals(binary)).toBe(true);
+    expect(file("big.txt").toString("utf8")).toBe("perché no\n".repeat(150_000));
+    expect(existsSync(join(got.place.files, "vault"))).toBe(false);
+    expect(got.place.denied(["vault", "key.txt"])).toBe(true);
+    // The history: the same commits and contents, the denied one not there at all.
+    expect(git(got.place.archive, "rev-parse", "refs/inkledger/tip")).toBe(got.commit);
+    const secret = h.sh("rev-parse", "HEAD:vault/key.txt");
+    expect(git(got.place.archive, "cat-file", "-p", secret)).toContain("[ikl-excluded:");
+    expect(() => git(got.place.archive, "--no-replace-objects", "cat-file", "-p", secret)).toThrow();
+    expect(git(got.place.archive, "rev-parse", `${got.commit}:latin.txt`)).toBe(h.sh("rev-parse", "HEAD:latin.txt"));
+  });
+
+  it("makes everything again by new rules from what is on the disk, the host not asked", async () => {
+    const h = host();
+    h.commit({ "docs/plan.txt": "SECRET\n" });
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    const old = await w.lib.locate(source(r));
+    if (!old.ok) throw new Error(old.why);
+    const blob = h.sh("rev-parse", "HEAD:docs/plan.txt");
+    rmSync(h.dir, { recursive: true });
+    const deny = ["docs/**"];
+    // The host can't be reached: it is only among the ones kept, with its rules of now.
+    await w.lib.sync({ keep: [{ id: 1, url: r.url, deny }], repos: [], now: [] });
+    expect(await readOf(w, source(r, { deny }))).toBe("preparing");
+    await w.lib.settled();
+    const got = await readOf(w, source(r, { deny }));
+    if (typeof got === "string") throw new Error(got);
+    expect(existsSync(join(got.place.files, "docs"))).toBe(false);
+    expect(() => git(got.place.archive, "--no-replace-objects", "cat-file", "-p", blob)).toThrow();
+    // Nothing more is read by the rules of before, not even what was located by them; asked again, they change nothing.
+    await expect(w.lib.reads(source(r), old.at, async () => "read")).rejects.toMatchObject({ code: "preparing" });
+    expect(await readOf(w, source(r))).toBe("preparing");
+    await w.lib.settled();
+    expect(await readOf(w, source(r, { deny }))).toMatchObject({ commit: old.at.readCommit });
+    expect(readdirSync(join(w.folder(), "archive"))).toHaveLength(1);
+    expect(readdirSync(join(w.folder(), "files"))).toHaveLength(1);
+  });
+
+  it("makes a copy again as soon as a request brings rules it hasn't seen", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    const now = source(r, { deny: ["docs/**"] });
+    expect(await readOf(w, now)).toBe("preparing");
+    await w.lib.settled();
+    expect(await readOf(w, now)).toMatchObject({ commit: h.first });
+    // Rules and their short form must be the same ones.
+    expect(await readOf(w, { ...now, deny: [] })).toBe("preparing");
+  });
+
+  it("doesn't take another project's history at the same address, until told it is the same project", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    h.sh("checkout", "-q", "--orphan", "other");
+    const other = h.commit({ "a.txt": "another project\n" });
+    h.sh("branch", "-q", "-f", "main", other);
+    expect(await w.look(r)).toMatchObject([{ error: "otherHistory", otherTip: other, ready: { commit: h.first } }]);
+    expect(await readOf(w, source(r))).toMatchObject({ commit: h.first, text: "one\n" });
+    // Accepted: the same identity, and a conversation on the version of before goes on.
+    expect(await w.look({ ...r, acceptedCommit: other })).toMatchObject([{ error: null, otherTip: null, ready: { commit: other } }]);
+    expect(await readOf(w, source(r))).toMatchObject({ commit: other, text: "another project\n" });
+    expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toMatchObject({ commit: h.first, latest: other, text: "one\n" });
+    // What was accepted once goes for what comes after it too.
+    const next = h.commit({ "a.txt": "more\n" });
+    h.sh("branch", "-q", "-f", "main", next);
+    expect(await w.look({ ...r, acceptedCommit: other })).toMatchObject([{ error: null, ready: { commit: next } }]);
+  });
+
+  it("keeps a version read, with its branch's name, a day after its last reading, a branch written again or not; one never read goes at once", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    await readOf(w, source(r));
+    const never = h.commit({ "a.txt": "never read\n" });
+    await w.look(r);
+    h.sh("reset", "-q", "--hard", h.first);
+    h.sh("commit", "-q", "--amend", "-m", "written again");
+    h.sh("branch", "-q", "-m", "main", "trunk");
+    const last = h.commit({ "a.txt": "last\n" });
+    // Written again, with a parent of its own: nothing in common, said to be the same project.
+    const now = { ...r, branch: "trunk", acceptedCommit: last };
+    await w.look(now);
+    expect(readdirSync(join(w.folder(), "files")).map((n) => n.split("-")[0]).sort()).toEqual([h.first, last].sort());
+    expect(await readOf(w, source(r, { pinnedCommit: never }))).toBe("commitGone");
+    expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toMatchObject({ commit: h.first, branch: "main", latest: last, text: "one\n" });
+    w.clock.now += KEEP_MS - 1;
+    await w.look(now);
+    expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toMatchObject({ commit: h.first });
+    // Read just then: another day.
+    w.clock.now += KEEP_MS + 1;
+    await w.look(now);
+    expect(await readOf(w, source(r, { pinnedCommit: h.first }))).toBe("commitGone");
+    expect(git(join(w.folder(), "repo.git"), "for-each-ref", "--format=%(refname)")).toBe(`refs/inkledger/kept/${last}\nrefs/inkledger/tip`);
+  });
+
+  it("makes the files of a version again that went to make room, for whoever still reads it", async () => {
+    const h = host();
+    let over = false;
+    const w = library({ maxBytes: 50 * MB, sizeOf: async (dir) => (over && dir.endsWith("code") ? 60 * MB : 1024) });
+    const r = repo(1, h);
+    await w.look(r);
+    await readOf(w, source(r));
+    h.commit({ "a.txt": "two\n" });
+    over = true;
+    await w.look(r);
+    expect(readdirSync(join(w.folder(), "files"))).toHaveLength(1);
+    over = false;
+    const pinned = source(r, { pinnedCommit: h.first });
+    expect(await readOf(w, pinned)).toBe("preparing");
+    await w.lib.settled();
+    expect(await readOf(w, pinned)).toMatchObject({ commit: h.first, text: "one\n" });
+  });
+
+  it("reads all the same when the reading can't be written down", async () => {
+    const h = host();
+    const w = library();
+    await w.look(repo(1, h));
+    writeFileSync(join(w.folder(), "used"), "a file where the folder should be");
+    expect(await readOf(w, source(repo(1, h)))).toMatchObject({ commit: h.first });
+    await w.lib.settled();
+    expect(await readOf(w, source(repo(1, h)))).toMatchObject({ commit: h.first });
+  });
+
+  it("stops a fetch that takes more than it may, and leaves nothing of it", async () => {
+    const h = host();
+    const root = join(base, "root-watched");
+    const real = createGit({ root, protocol: "file" });
+    let look: () => void = () => undefined;
+    let stopped = false;
+    const w = library(
+      {
+        maxRepoBytes: 10 * MB,
+        sizeOf: async (dir) => (dir.endsWith("repo.git") && existsSync(dir) ? 11 * MB : 0),
+        watch: (fn) => ((look = fn), () => (stopped = true)),
+        git: {
+          ...real,
+          // A fetch that never ends by itself, once the history is there.
+          fetchHistory: async (r, dir, branch, ms, signal) => {
+            await real.fetchHistory(r, dir, branch, ms);
+            writeFileSync(join(dir, "objects/pack/tmp_pack_half"), "");
+            return new Promise((_, reject) => {
+              signal?.addEventListener("abort", () => reject(signal.reason as Error));
+              look();
+            });
+          },
+        },
+      },
+      root,
+    );
+    expect(await w.look(repo(1, h))).toMatchObject([{ error: "tooBig", ready: null }]);
+    expect(stopped).toBe(true);
+    expect(existsSync(join(w.folder(), "repo.git"))).toBe(false);
+  });
+
+  it("refuses a copy that would not fit before writing it, all of its peak counted", async () => {
+    const h = host();
+    h.commit({ "big.bin": Buffer.alloc(3 * MB) });
+    const w = library({ maxRepoBytes: 2 * MB });
+    expect(await w.look(repo(1, h))).toMatchObject([{ error: "tooBig", ready: null }]);
+    expect(readdirSync(join(w.folder(), "files"))).toEqual([]);
+    expect(existsSync(join(w.folder(), "repo.git"))).toBe(false);
+  });
+
+  it("makes an archive in too many pieces again beside it, whoever reads the one before undisturbed", async () => {
+    const h = host();
+    const w = library();
+    const r = repo(1, h);
+    await w.look(r);
+    const at = await w.lib.locate(source(r));
+    if (!at.ok) throw new Error(at.why);
+    const [before] = readdirSync(join(w.folder(), "archive"));
+    for (let i = 0; i <= PACKS_MAX; i++) writeFileSync(join(w.folder(), "archive", before, `objects/pack/pack-${i}.pack`), "");
+    const next = h.commit({ "a.txt": "two\n" });
+    await w.lib.reads(source(r), at.at, async (place) => {
+      await w.look(r);
+      expect(git(place.archive, "log", "--format=%s", h.first)).toBe("first");
+      expect(readdirSync(join(w.folder(), "archive"))).toHaveLength(2);
+    });
+    expect(await readOf(w, source(r))).toMatchObject({ commit: next });
+    w.clock.now += 3_600_000;
+    await w.look(r);
+    expect(readdirSync(join(w.folder(), "archive"))).not.toContain(before);
+    expect(readdirSync(join(w.folder(), "archive"))).toHaveLength(1);
+  });
+
+  it("is what it was after the runner starts again", async () => {
+    const h = host();
+    const before = library();
+    const r = repo(1, h, { sourceVersion: 3 });
+    await before.lib.sync({ keep: [{ id: 1, url: r.url, sourceVersion: 3 }], repos: [r], now: [] });
+    await before.lib.settled();
+    const after = library({}, before.root);
+    await after.lib.clean();
+    expect((await after.lib.state()).repos).toMatchObject([{ id: 1, folder: source(r).key, ready: { commit: h.first } }]);
+    expect(await readOf(after, source(r))).toMatchObject({ commit: h.first });
+    // The same row and address under another version is another project's copy.
+    expect(await readOf(after, source({ ...r, sourceVersion: 4 }))).toBe("preparing");
+  });
+});

@@ -178,15 +178,26 @@ export const hostKeyFingerprint = (line: string): string =>
 export type RunnerHealth = { ok: true; protocol: number; running: number; capacity: number };
 // --- the copies people read (docs/work/reference-code.md), protocol 3
 
-/** A repository as the runner tells it from the others: its id, and its address (another address is another copy). */
-const repoRef = z.strictObject({ id: z.number().int().positive(), url: runnerRepoSchema.shape.url });
+/** What a repository's address leads to: grows when that becomes another project (tools.ts sourceKeyOf). Absent: 1, as the column. */
+const sourceVersion = z.number().int().positive().optional();
+/** A repository as the runner tells it from the others: its id, its version and its address (another one is another copy). */
+const repoRef = z.strictObject({ id: z.number().int().positive(), url: runnerRepoSchema.shape.url, sourceVersion });
 /** Globs never read: the defaults and those of every project the repository is linked to. */
 const denySchema = z.array(z.string().max(200)).max(2_000);
-export const syncRepoSchema = runnerRepoSchema.omit({ label: true }).extend({ id: z.number().int().positive(), deny: denySchema, /** The settings this look is made with, in short (api/code/sync.ts) */ print: z.string().min(1).max(100) });
+const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
+export const syncRepoSchema = runnerRepoSchema.omit({ label: true }).extend({
+  id: z.number().int().positive(),
+  sourceVersion,
+  deny: denySchema,
+  /** The settings this look is made with, in short (api/code/sync.ts) */
+  print: z.string().min(1).max(100),
+  /** The tip an administrator said is still this project's, though its history has nothing in common with the copy ready */
+  acceptedCommit: commitHash.nullable().optional(),
+});
 export type SyncRepo = z.infer<typeof syncRepoSchema>;
 export const syncRequestSchema = z.strictObject({
   /** Every repository people may read: the copies of any other go */
-  keep: z.array(repoRef).max(1_000),
+  keep: z.array(repoRef.extend({ /** Its rules, for one that can't be reached now: the copy is made again by them from what is on the disk */ deny: denySchema.optional() })).max(1_000),
   /** The ones that can be reached now, each with its key for this look */
   repos: z.array(syncRepoSchema).max(1_000),
   /** Asked for by hand: looked at whatever the time since the last look */
@@ -194,12 +205,28 @@ export const syncRequestSchema = z.strictObject({
 });
 export type SyncRequest = z.infer<typeof syncRequestSchema>;
 
-/** Why a look at a repository failed; "full": no space left for one that isn't there yet. */
-export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "failed"] as const;
+/**
+ * Why a look at a repository failed. "full": the copies take all the space they may, none for one that
+ * isn't there yet; "lowDisk": the disk itself is nearly full; "tooBig": past what one repository may take;
+ * "otherHistory": the branch has nothing in common with the copy ready (another project at that address?).
+ */
+export const SYNC_ERRORS = ["hostKey", "repoAuth", "repoUnreachable", "repoRef", "full", "lowDisk", "tooBig", "otherHistory", "failed"] as const;
 export type SyncError = (typeof SYNC_ERRORS)[number];
 /** How a repository's copy stands. */
-export type CopyState = { id: number; folder: string; print: string; busy: boolean; ready: ReadVersion | null; /** epoch ms */ checkedAt: number | null; error: SyncError | null };
-export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean };
+export type CopyState = {
+  id: number;
+  /** Its identity (tools.ts sourceKeyOf) */
+  folder: string;
+  print: string;
+  busy: boolean;
+  ready: ReadVersion | null;
+  /** epoch ms */
+  checkedAt: number | null;
+  error: SyncError | null;
+  /** With "otherHistory": the tip that was there, for an administrator to accept */
+  otherTip: string | null;
+};
+export type SyncAnswer = { repos: CopyState[]; usedBytes: number; maxBytes: number; full: boolean; /** Free on the disk (null: not known), and what is kept free: under it nothing new is made */ freeBytes: number | null; reserveBytes: number };
 
 /** One tool over a repository's copy (api/code/tools.ts checks the arguments, here and on the server). */
 export const callRequestSchema = z.strictObject({
@@ -228,7 +255,6 @@ export const toolAnswerSchema = z.union([
 
 // --- reading over one or more repositories (docs/work/reference-code.md), protocol 4
 
-const commitHash = z.string().regex(/^[0-9a-f]{40,64}$/);
 /** Who reads, as the runner tells one from another: never who they are. */
 const reader = z.string().regex(/^[\w-]{16,64}$/);
 export const sourceKey = z.string().regex(/^\d{1,10}\.\d{1,10}\.[0-9a-f]{12}$/);
@@ -277,7 +303,8 @@ export type ReadAnswer = z.infer<typeof readAnswerSchema>;
 /** The first protocol with these: the server sends them only to a runner that says it. */
 export const RUNNER_PROTOCOL_READING = 4;
 
-/** 2: jobs may carry `data` (the database tools). 3: the copies people read. A server sends each only to a runner that says it. */
-export const RUNNER_PROTOCOL = 3;
-export const RUNNER_PROTOCOL_COPIES = 3;
+/** 2: jobs may carry `data` (the database tools). 3: the copies people read. 4: read by identity and in parts. A server sends each only to a runner that says it. */
+export const RUNNER_PROTOCOL = 4;
+/** By identity (sourceVersion) since 4: an older runner refuses what it doesn't know. */
+export const RUNNER_PROTOCOL_COPIES = 4;
 export const RUNNER_PROTOCOL_DATA = 2;
