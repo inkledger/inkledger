@@ -270,17 +270,22 @@ export async function proveArchive(base: string): Promise<Proof> {
   for (const a of said) if (!a.ok || !a.bytes.equals(after)) say(`a reading during the update: ${a.ok ? "neither answer" : a.bytes.toString().slice(-200)}`);
   await attack(two, ["SECRET_FIRST"], "after an update");
   await sameAsOriginal(two, next, deniedBy(RULES_TWO), "after an update");
-  // A branch written again from an earlier commit is followed too.
+  // A branch written again from an earlier commit: what was opened after it is a secret again. The archive
+  // goes no further, and stays as it is for whoever reads that version; the new one has another.
   g("reset", "-q", "--hard", `${next}~2`);
   put("src/app.ts", "export const one = 5;\n");
   put("prod.pem", "SECRET_REWRITTEN\n");
   commit("written again");
   fetch();
   const rewritten = g("rev-parse", "HEAD");
-  await updateArchive(opened(two), two, rewritten, deniedBy(RULES_TWO));
-  await attack(two, ["SECRET_FIRST"], "after a rewrite");
-  if ((await ask(two, ["show", `${rewritten}:src/app.ts`])).bytes.toString() !== "export const one = 5;\n") say("the rewritten branch can't be read");
-  if ((await refsOf(two))?.tip !== rewritten) say("the tip isn't the rewritten branch's");
+  if (await updateArchive(opened(two), two, rewritten, deniedBy(RULES_TWO)).then(() => true, () => false)) say("an archive goes on to a branch written again");
+  await sameAsOriginal(two, next, deniedBy(RULES_TWO), "after a rewrite, the version before");
+  const three = join(base, "three.git");
+  await buildArchive(opened(three), three, rewritten, deniedBy(RULES_TWO));
+  await attack(three, [], "after a rewrite");
+  await sameAsOriginal(three, rewritten, deniedBy(RULES_TWO), "after a rewrite");
+  if ((await ask(three, ["show", `${rewritten}:src/app.ts`])).bytes.toString() !== "export const one = 5;\n") say("the rewritten branch can't be read");
+  if ((await refsOf(three))?.tip !== rewritten) say("the tip isn't the rewritten branch's");
 
   return { problems, commands, git: execFileSync("git", ["--version"], { encoding: "utf8" }).trim() };
 }

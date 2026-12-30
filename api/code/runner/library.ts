@@ -9,8 +9,10 @@
 // here, asking the host nothing). A copy is made aside and renamed and state.json is written last, so
 // half a copy is never read; what is ready stays readable while the next is made and whatever goes wrong.
 // Earlier commits are kept a day after they were last read: a conversation goes on with the version it
-// began with. One writer at a time per repository; whoever reads never waits for it, and what they read
-// is not deleted under them. The runner holds no key: each look brings the ones it needs.
+// began with. One a branch written again left behind has an archive of its own, of what it had: the new
+// one's has nothing the branch dropped. One writer at a time per repository; whoever reads never waits
+// for it, and what they read is not deleted under them. The runner holds no key: each look brings the
+// ones it needs.
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -18,7 +20,7 @@ import { mkdir, readdir, readFile, rename, rm, stat, statfs, utimes, writeFile }
 import { join } from "node:path";
 import { keyedLock } from "../../lib/locks";
 import { rulesIdOf, sourceKeyOf } from "../tools";
-import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, refsOf, updateArchive } from "./archive";
+import { ARCHIVE_VERSION, buildArchive, eachField, PACKS_MAX, packsOf, reachOf, refsOf, updateArchive } from "./archive";
 import { deniedBy, GitFailure, sweepGit, type Git } from "./git";
 import { CORES, givesWay, placesOn } from "./machine";
 import type { CopyState, ReadSource, RunnerSourceRead, SyncAnswer, SyncError, SyncRepo, SyncRequest } from "./protocol";
@@ -46,12 +48,14 @@ const GIT_MS = 60_000;
 const GB = 1024 ** 3;
 
 type Version = { branch: string; committedAt: string };
+/** `own`: the archive of one that is no longer in the history of the one ready, null when it is still to be made; without it, it is read from the one ready's. */
+type Kept = Version & { own?: string | null };
 type Ready = Version & { commit: string; rulesId: string; archive: string };
 type Stored = {
   print: string;
   ready: Ready | null;
   /** The commits that may be read, the one ready among them */
-  versions: Record<string, Version>;
+  versions: Record<string, Kept>;
   checkedAt: number | null;
   error: SyncError | null;
   failures: number;
@@ -159,6 +163,7 @@ export function createLibrary(o: LibraryOptions) {
   const there = (path: string) => !going.has(path) && existsSync(path);
   /** One an older version of this program made is as if it weren't there: it is made again. */
   const ofNow = (r: Ready) => r.archive.startsWith(`${r.rulesId}-${ARCHIVE_VERSION}-`);
+  const archiveOf = (r: Ready, v: Kept): string | null => (v.own === undefined ? r.archive : v.own);
   const whole = (folder: string, r: Ready) => ofNow(r) && there(filesAt(folder, r.commit, r.rulesId)) && there(archiveAt(folder, r.archive));
 
   /** Work that goes on by itself: `settled` waits for it. */
@@ -266,7 +271,7 @@ export function createLibrary(o: LibraryOptions) {
     }
     if (!s.ready) return;
     const { ready } = s;
-    const kept: Record<string, Version> = {};
+    const kept: Record<string, Kept> = {};
     for (const [commit, v] of Object.entries(s.versions)) {
       const at = commit === ready.commit ? now() : await lastRead(folder, commit);
       if ((at !== null && now() - at <= KEEP_MS) || readers.has(filesAt(folder, commit, ready.rulesId)) || (readAt.get(readKey(folder, commit)) ?? 0) > now() - KEEP_MS) kept[commit] = v;
@@ -277,12 +282,14 @@ export function createLibrary(o: LibraryOptions) {
       for (const commit of await readdir(join(dirOf(folder), "used")).catch(() => [] as string[])) if (!Object.hasOwn(kept, commit)) await rm(join(dirOf(folder), "used", commit), { force: true });
     }
     for (const c of await copiesOf(folder)) if (c.rules !== ready.rulesId || !Object.hasOwn(kept, c.commit)) await discard(filesAt(folder, c.commit, c.rules));
-    for (const name of await readdir(join(dirOf(folder), "archive")).catch(() => [] as string[])) if (name !== ready.archive) await discard(archiveAt(folder, name));
+    const archives = new Set([ready.archive, ...Object.values(kept).map((v) => archiveOf(ready, v))]);
+    for (const name of await readdir(join(dirOf(folder), "archive")).catch(() => [] as string[])) if (!archives.has(name)) await discard(archiveAt(folder, name));
   }
   /**
    * Room made until there is enough: first the repositories closed to everyone, then the files of earlier
-   * commits, the longest unread first (they can be made again from the history: `restore`). One being
-   * written is passed over; `inside`: the one whoever asks is already the writer of; `among`: where from.
+   * commits, and the archives only they have, the longest unread first (they can be made again from the
+   * history: `restore`). One being written is passed over; `inside`: the one whoever asks is already the
+   * writer of; `among`: where from.
    */
   async function squeeze(enough: () => Promise<boolean>, inside: string | null, among: () => Promise<string[]> = folders): Promise<boolean> {
     if (await enough()) return true;
@@ -290,7 +297,10 @@ export function createLibrary(o: LibraryOptions) {
     for (const folder of await among()) {
       const s = await stateOf(folder);
       if (s.closedAt !== null) spare.push({ folder, commit: null, at: Number.NEGATIVE_INFINITY });
-      else for (const c of await copiesOf(folder)) if (c.commit !== s.ready?.commit) spare.push({ folder, commit: c.commit, at: (await lastRead(folder, c.commit)) ?? 0 });
+      else {
+        const commits = new Set([...(await copiesOf(folder)).map((c) => c.commit), ...Object.keys(s.versions).filter((c) => s.versions[c].own)]);
+        for (const commit of commits) if (commit !== s.ready?.commit) spare.push({ folder, commit, at: (await lastRead(folder, commit)) ?? 0 });
+      }
     }
     spare.sort((a, b) => a.at - b.at);
     for (const x of spare) {
@@ -298,7 +308,10 @@ export function createLibrary(o: LibraryOptions) {
         if (x.commit === null) return forget(x.folder);
         // It may have come back into use since the list was made.
         const s = await stateOf(x.folder);
-        if (x.commit !== s.ready?.commit) for (const c of await copiesOf(x.folder)) if (c.commit === x.commit) await discard(filesAt(x.folder, c.commit, c.rules));
+        if (x.commit === s.ready?.commit) return;
+        for (const c of await copiesOf(x.folder)) if (c.commit === x.commit) await discard(filesAt(x.folder, c.commit, c.rules));
+        const own = Object.hasOwn(s.versions, x.commit) ? s.versions[x.commit].own : null;
+        if (own) await discard(archiveAt(x.folder, own));
       };
       if (x.folder === inside) await drop();
       else if (writers.has(x.folder)) continue;
@@ -394,6 +407,8 @@ export function createLibrary(o: LibraryOptions) {
 
   // --- making a copy
   const has = (history: string, commit: string) => o.git.readHistory(history, ["cat-file", "-e", `${commit}^{commit}`], GIT_MS).then(() => true, () => false);
+  /** Whether a commit is in the history of another. */
+  const within = (history: string, commit: string, tip: string) => o.git.readHistory(history, ["merge-base", "--is-ancestor", commit, tip], GIT_MS).then(() => true, () => false);
 
   async function makeFiles(folder: string, commit: string, deny: readonly string[], rules: string): Promise<void> {
     const part = join(code, `.part-${folder}-files`);
@@ -407,11 +422,11 @@ export function createLibrary(o: LibraryOptions) {
     }
   }
 
-  async function makeArchive(folder: string, commit: string, denied: (path: string) => boolean, rules: string, also: readonly string[]): Promise<string> {
+  async function makeArchive(folder: string, commit: string, denied: (path: string) => boolean, rules: string): Promise<string> {
     const part = join(code, `.part-${folder}-archive`);
     await rm(part, { recursive: true, force: true });
     try {
-      await buildArchive({ full: (a) => o.git.started(historyOf(folder), a), read: (a) => o.git.started(part, a) }, part, commit, denied, also);
+      await buildArchive({ full: (a) => o.git.started(historyOf(folder), a), read: (a) => o.git.started(part, a) }, part, commit, denied);
       const name = `${rules}-${ARCHIVE_VERSION}-${randomBytes(4).toString("hex")}`;
       await mkdir(join(dirOf(folder), "archive"), { recursive: true });
       await rename(part, archiveAt(folder, name));
@@ -440,8 +455,6 @@ export function createLibrary(o: LibraryOptions) {
       await room(folder, forFiles + forArchive, s.ready === null);
       promised.set(folder, forFiles + forArchive);
     };
-    const versions: Record<string, Version> = {};
-    for (const [commit, v] of Object.entries(s.versions)) if (commit !== at.commit && (await has(history, commit))) versions[commit] = v;
     try {
       if (archive !== null) {
         const path = archiveAt(folder, archive);
@@ -456,10 +469,20 @@ export function createLibrary(o: LibraryOptions) {
       }
       if (archive === null) {
         await asks(await sizeOf(history));
-        archive = await building(() => makeArchive(folder, at.commit, denied, rules, Object.keys(versions)));
+        archive = await building(() => makeArchive(folder, at.commit, denied, rules));
       }
       if (!there(files)) await makeFiles(folder, at.commit, at.deny, rules);
-      versions[at.commit] = { branch: at.branch, committedAt };
+      const versions: Record<string, Kept> = { [at.commit]: { branch: at.branch, committedAt } };
+      for (const [commit, { own, ...v }] of Object.entries(s.versions)) {
+        if (commit === at.commit || !(await has(history, commit))) continue;
+        if (await within(history, commit, at.commit)) versions[commit] = v;
+        else {
+          // Left behind: the archive it had, if that has its history and no more; else it is made when it is read (restore).
+          const its = commit === s.ready?.commit ? s.ready.archive : (own ?? "");
+          const good = its !== archive && its.startsWith(`${rules}-${ARCHIVE_VERSION}-`) && there(archiveAt(folder, its)) && (await reachOf(archiveAt(folder, its))) === commit;
+          versions[commit] = { ...v, own: good ? its : null };
+        }
+      }
       await o.git.take(history, at.commit, Object.keys(versions));
       if (s.ready && s.ready.rulesId !== rules) {
         const before = past.get(folder) ?? new Set<string>();
@@ -496,7 +519,7 @@ export function createLibrary(o: LibraryOptions) {
       }),
     );
   }
-  /** The files of an earlier commit, dropped to make room, made again for the conversation that still reads it. */
+  /** What an earlier commit is read from, its files or an archive of its own, dropped to make room or never made: made for the conversation that still reads it. */
   function restore(folder: string, commit: string, deny: readonly string[]): void {
     const key = readKey(folder, commit);
     if (underway.has(key)) return;
@@ -504,17 +527,32 @@ export function createLibrary(o: LibraryOptions) {
     goOn(`${key}: not made again`, () =>
       alone(folder, async () => {
         const rules = rulesIdOf(deny);
-        if (there(filesAt(folder, commit, rules))) return;
+        const denied = deniedBy(deny);
+        const { ready, versions } = await stateOf(folder);
+        // Gone, or by other rules since it was asked.
+        if (ready?.rulesId !== rules || !Object.hasOwn(versions, commit)) return;
+        const files = filesAt(folder, commit, rules);
+        const version = versions[commit];
+        const noFiles = !there(files);
+        const noArchive = version.own !== undefined && (version.own === null || !there(archiveAt(folder, version.own)));
+        if (!noFiles && !noArchive) return;
+        // What it still has isn't what makes room for the rest.
+        const release = hold([files, ...(version.own ? [archiveAt(folder, version.own)] : [])]);
         try {
-          const need = await sizeAt(historyOf(folder), commit, deniedBy(deny));
+          const need = (noFiles ? await sizeAt(historyOf(folder), commit, denied) : 0) + (noArchive ? await sizeOf(historyOf(folder)) : 0);
           await room(folder, need, false);
           promised.set(folder, need);
-          await makeFiles(folder, commit, deny, rules);
+          if (noFiles) await makeFiles(folder, commit, deny, rules);
+          if (noArchive) {
+            const own = await building(() => makeArchive(folder, commit, denied, rules));
+            await save(folder, { versions: { ...versions, [commit]: { ...version, own } } });
+          }
           lost.delete(key);
         } catch (e) {
           lost.set(key, now());
           throw e;
         } finally {
+          release();
           promised.delete(folder);
         }
       }).finally(() => underway.delete(key)),
@@ -526,7 +564,7 @@ export function createLibrary(o: LibraryOptions) {
   async function sameProject(history: string, ready: string, tip: string, accepted: string | null): Promise<boolean> {
     if ((await has(history, ready)) && (await o.git.readHistory(history, ["merge-base", ready, tip], GIT_MS).then((out) => out.trim() !== "", () => false))) return true;
     if (accepted === null) return false;
-    return accepted === tip || o.git.readHistory(history, ["merge-base", "--is-ancestor", accepted, tip], GIT_MS).then(() => true, () => false);
+    return accepted === tip || within(history, accepted, tip);
   }
 
   async function look(repo: SyncRepo, folder: string): Promise<void> {
@@ -551,7 +589,9 @@ export function createLibrary(o: LibraryOptions) {
         }
       }
       const tip = await o.git.tip(repo);
-      if (!s.ready || s.ready.commit !== tip.commit || s.ready.branch !== tip.branch || s.ready.rulesId !== rules || !whole(folder, s.ready)) {
+      // Brought on to a commit that was never published (cut off, or failed after): not what the one ready may be read from.
+      const ahead = s.ready !== null && (await reachOf(archiveAt(folder, s.ready.archive))) !== s.ready.commit;
+      if (!s.ready || ahead || s.ready.commit !== tip.commit || s.ready.branch !== tip.branch || s.ready.rulesId !== rules || !whole(folder, s.ready)) {
         // Asked already, and nobody said it is the same project: nothing to fetch.
         if (s.otherTip === tip.commit && s.accepted === accepted) throw new OtherHistory(tip.commit);
         const anew = s.broken >= BROKEN_MAX && existsSync(history);
@@ -665,20 +705,25 @@ export function createLibrary(o: LibraryOptions) {
     const version = Object.hasOwn(versions, commit) ? versions[commit] : null;
     if (!version) return { ok: false, why: "commitGone" };
     noteRead(folder, commit);
-    if (!there(filesAt(folder, commit, ready.rulesId))) {
+    const archive = archiveOf(ready, version);
+    if (!there(filesAt(folder, commit, ready.rulesId)) || archive === null || !there(archiveAt(folder, archive))) {
       if (now() - (lost.get(readKey(folder, commit)) ?? Number.NEGATIVE_INFINITY) < BACKOFF_MS) return { ok: false, why: "commitGone" };
       restore(folder, commit, source.deny);
       return preparing;
     }
-    return { ok: true, at: { key: folder, branch: version.branch, readCommit: commit, committedAt: version.committedAt, latestCommit: ready.commit, rulesId: ready.rulesId } };
+    return { ok: true, archive, at: { key: folder, branch: version.branch, readCommit: commit, committedAt: version.committedAt, latestCommit: ready.commit, rulesId: ready.rulesId } };
   }
 
   /** `fn` over what was located, which stays there until it is over. It may have waited its turn a while: what is no longer there is said. */
   async function reads<T>(source: ReadSource, at: RunnerSourceRead, fn: (place: Place) => Promise<T>): Promise<T> {
-    const { ready, closedAt } = await stateOf(at.key);
+    const { ready, versions, closedAt } = await stateOf(at.key);
     if (!ready || closedAt !== null || ready.rulesId !== at.rulesId) throw new ReadingStopped("preparing");
-    const [files, archive] = [filesAt(at.key, at.readCommit, at.rulesId), archiveAt(at.key, ready.archive)];
-    if (!there(files) || !there(archive)) throw new ReadingStopped("commitGone");
+    const files = filesAt(at.key, at.readCommit, at.rulesId);
+    if (!Object.hasOwn(versions, at.readCommit) || !there(files)) throw new ReadingStopped("commitGone");
+    const name = archiveOf(ready, versions[at.readCommit]);
+    // Left behind by a branch written again while this waited: asked again, one is made for it.
+    if (name === null || !there(archiveAt(at.key, name))) throw new ReadingStopped("preparing");
+    const archive = archiveAt(at.key, name);
     const release = hold([files, archive]);
     try {
       const denied = deniedBy(source.deny);
