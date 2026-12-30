@@ -96,10 +96,12 @@ one a search covers every repository.
   `--grep` doesn't find a message that matches only by an address in it.
 - Every answer says what it left out and why, an empty one first: repositories skipped, excluded files,
   submodules (and which repository they are), links, Git LFS files. A false "not found" is worse than
-  an error.
+  an error: a path hidden by its name answers that this says nothing of whether there is or ever was one,
+  and `code_sources` lists every name and extension left out, not only the repository's globs.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins
   before the model sees them; Claude Code saves a very long one to a local file. A log with no number of
-  commits comes a page at a time and says so. Over 32 MB an answer is refused.
+  commits comes a page at a time and says so, before a long page as well as after it: of an answer kept in a
+  file the model sees how it begins. Over 32 MB an answer is refused.
 - The conversation keeps one commit per repository. `code_sources` with `latest: true` moves on, or 12
   hours without readings.
 - Who may read and by which rules is checked again before every part leaves. If it changes half way,
