@@ -17,6 +17,9 @@ const ROOT: &str = "/inkledger/";
 const IDLE: Duration = Duration::from_secs(12 * 60 * 60);
 /// Between a lost connection and the second try, and between two askings of a server that answers at once.
 const PAUSE: Duration = Duration::from_secs(1);
+/// A question the runner wasn't there for (it is being replaced, or full) is asked once more after this many
+/// pauses: its server takes it for gone for five seconds before looking again (api/code/access.ts).
+const AWAY_PAUSES: u32 = 10;
 /// How often a part refused as one request too many is waited for, and how long at most: the server forgets
 /// an answer nobody comes back for.
 const WAITS: u32 = 3;
@@ -450,9 +453,12 @@ impl Code {
         let mut epoch = locked(&server.kept).epoch;
         let mut reading = Reading::default();
         let mut next = Next::Start;
+        // The runner wasn't there once already, in this call.
+        let mut away = false;
         // The repositories read here in place of the server's.
         let mut local: Vec<Local> = Vec::new();
         loop {
+            let begun = matches!(next, Next::More { part, .. } if part > 1);
             let (path, body, ticket) = match next {
                 Next::Say(said, error) => {
                     let here = match &asked {
@@ -519,6 +525,7 @@ impl Code {
                 e.said
             })?;
             let gone = text(&reply, "code") == "commitGone";
+            let turned_away = matches!(text(&reply, "code"), "runnerDown" | "busy");
             next = {
                 let mut kept = locked(&server.kept);
                 kept.last = Some((self.now)());
@@ -533,6 +540,11 @@ impl Code {
                 self.begin(link, key, &server, &asked).await?;
                 epoch = locked(&server.kept).epoch;
                 (reading, next) = (Reading::default(), Next::Start);
+            } else if turned_away && !begun && !std::mem::replace(&mut away, true) {
+                tokio::select! {
+                    () = tokio::time::sleep(self.pause * AWAY_PAUSES) => next = Next::Start,
+                    () = cancelled() => return Ok(stopped()),
+                }
             } else if text(&reply, "status") == "pending" {
                 // The server holds each asking a while; one that doesn't isn't asked in a rush.
                 tokio::time::sleep(self.pause.saturating_sub(began.elapsed())).await;
@@ -846,6 +858,79 @@ pub(crate) mod tests {
             assert!(said.contains(if whole { "part 1;part 2;" } else { "Too many requests" }), "{said}");
             assert_eq!(paths(&heard).iter().filter(|p| *p == "code/more").count(), if whole { 3 } else { 4 });
         }
+    }
+
+    fn refused(code: &str) -> (u16, String) {
+        ok(json!({ "status": "refused", "code": code, "message": format!("said: {code}"), "forget": { "folders": [], "keys": [] } }))
+    }
+
+    #[test]
+    fn a_question_the_runner_was_not_there_for_is_asked_once_more() {
+        // Turned away `times`, asked or while it waited with a ticket: once is made up for, twice is said.
+        for (code_said, waiting, times, whole) in [
+            ("runnerDown", false, 1, true),
+            ("busy", false, 1, true),
+            ("runnerDown", true, 1, true),
+            ("busy", false, 2, false),
+            ("timedOut", false, 1, false),
+        ] {
+            let away = AtomicU64::new(0);
+            let (link, heard) = serve(move |path, body| match path {
+                "code/sources" => ok(sources(A)),
+                "code/read" if waiting && away.load(Ordering::SeqCst) == 0 => {
+                    ok(json!({ "status": "pending", "ticket": "t1", "ahead": 2 }))
+                }
+                _ if away.fetch_add(1, Ordering::SeqCst) < times => refused(code_said),
+                _ => ok(done(body, A)),
+            });
+            let (said, error) = block(code().call(&[link], "code_read", &shop_file()));
+            assert_eq!(!error, whole, "{code_said}: {said}");
+            assert!(said.contains(&if whole { format!("read at {A}") } else { format!("said: {code_said}") }), "{said}");
+            let asked = paths(&heard).iter().filter(|p| *p == "code/read").count();
+            assert_eq!(asked, if code_said == "timedOut" { 1 } else { 2 }, "{code_said}, waiting: {waiting}");
+        }
+    }
+
+    #[test]
+    fn an_answer_begun_is_not_asked_again_when_the_runner_goes() {
+        let (link, heard) = serve(|path, _| match path {
+            "code/sources" => ok(sources(A)),
+            "code/read" => {
+                let mut v = done(&json!({}), A);
+                (v["parts"], v["ticket"]) = (json!(2), json!("t1"));
+                ok(v)
+            }
+            _ => refused("runnerDown"),
+        });
+        let (said, error) = block(code().call(&[link], "code_read", &shop_file()));
+        assert!(error && said.contains("said: runnerDown"), "{said}");
+        assert_eq!(paths(&heard), ["code/sources", "code/read", "code/more"]);
+    }
+
+    #[test]
+    fn the_wait_for_the_runner_can_be_cancelled() {
+        // The clock is read last before the wait: cancelled there, it is the wait that is left.
+        static AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static STOP: Mutex<Option<tokio::sync::watch::Sender<bool>>> = Mutex::new(None);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        *STOP.lock().unwrap() = Some(stop);
+        let (link, heard) = serve(|path, _| {
+            if path == "code/sources" {
+                return ok(sources(A));
+            }
+            AWAY.store(true, Ordering::SeqCst);
+            refused("runnerDown")
+        });
+        let now = || {
+            if AWAY.load(Ordering::SeqCst) {
+                STOP.lock().unwrap().as_ref().unwrap().send(true).unwrap();
+            }
+            SystemTime::now()
+        };
+        let code = Code { pause: Duration::from_secs(3600), now, ..Code::new(None) };
+        let (said, error) = block(crate::agent::CANCELLED.scope(stopped, code.call(&[link], "code_read", &shop_file())));
+        assert!(error && said.starts_with("Stopped"), "{said}");
+        assert_eq!(paths(&heard), ["code/sources", "code/read"]);
     }
 
     #[test]
