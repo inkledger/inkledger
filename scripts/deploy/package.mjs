@@ -5,6 +5,10 @@
 //
 //   node scripts/deploy/package.mjs [--commit HEAD] [--repo .] [--platform linux/amd64] [--out release/deploy] [--released yes|no]
 //
+// A release is made in this order: the tag, CI green on it (which publishes the images and the desktop
+// app), then this package from that tag, then install.sh on the server. Packed before the release is
+// published, the server never offers the apps their update.
+//
 // Only what is committed goes in: the tree comes from git archive, never from the working folder.
 // Whether the commit is a published release is asked of GitHub (the apps are told to update only then);
 // without an answer nothing is packed, unless --released says it.
@@ -66,12 +70,14 @@ const build = (target, ref) =>
   run("docker", ["buildx", "build", "--load", "--provenance=false", "--platform", o.platform, "--build-arg", `INKLEDGER_BUILD_PLATFORM=${machine}`, "--build-arg", `INKLEDGER_COMMIT=${commit}`, "--build-arg", `INKLEDGER_RELEASED=${release.released ? 1 : 0}`, ...(target ? ["--target", target] : []), "-t", ref, tree]);
 build(null, images.app);
 build("proxy", images.proxy);
+// Loaded on every server, run only where code reading is on (install.sh --enable-code).
+build("runner", images.runner);
 
 const name = `inkledger-${short}`;
 const dir = join(work, name);
 mkdirSync(dir);
 for (const f of PACKAGE_FILES) cpSync(join(tree, f), join(dir, f), { recursive: true });
-run("docker", ["save", "-o", join(dir, "images.tar"), images.app, images.proxy]);
+run("docker", ["save", "-o", join(dir, "images.tar"), ...Object.values(images)]);
 writeFileSync(join(dir, "COMMIT"), `${commit}\n`);
 writeFileSync(join(dir, "PLATFORM"), `${o.platform}\n`);
 
@@ -89,5 +95,5 @@ const file = join(out, `${name}.tar.gz`);
 run("tar", ["--no-xattrs", "-czf", `${file}.next`, "-C", work, name]);
 renameSync(`${file}.next`, file);
 // Tags of this machine's Docker: another platform's image must not be taken for one to run here.
-spawnSync("docker", ["rmi", images.app, images.proxy], { stdio: "ignore" });
+spawnSync("docker", ["rmi", ...Object.values(images)], { stdio: "ignore" });
 console.log(`✓ ${file} (${(statSync(file).size / 1024 / 1024).toFixed(0)} MB, ${o.platform})\n  sha256 ${await sha256(file)}\n  ${releaseNote}`);

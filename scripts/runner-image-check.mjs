@@ -79,7 +79,8 @@ function composeChecks() {
     const runner = cfg.services["ai-runner"];
     const files = (runner.env_file ?? []).map((f) => f.path.split("/").pop());
     ok(files.length === 1 && files[0] === ".env.ai-runner" && runner.env_file[0].required === false, `${file}: the runner reads .env.ai-runner alone (and runs without one only when started by hand)`, JSON.stringify(runner.env_file));
-    ok(!runner.environment || Object.keys(runner.environment).every((k) => k.startsWith("AI_RUNNER_")), `${file}: no other variable given to the runner`, JSON.stringify(runner.environment));
+    const sizes = ["AI_RUNNER_JOBS", "AI_REPOS_MAX_GB", "AI_REPO_MAX_GB", "AI_REPOS_RESERVE_GB"];
+    ok(Object.keys(runner.environment ?? {}).every((k) => sizes.includes(k)), `${file}: no other variable given to the runner`, JSON.stringify(runner.environment));
     ok(!runner.ports?.length, `${file}: no port of the runner on the host`);
     ok(Object.keys(runner.networks ?? {}).join() === "ai" && !Object.keys(cfg.services.db.networks ?? {}).includes("ai") && Object.keys(cfg.services.inkledger.networks ?? {}).includes("ai"), `${file}: the runner on its own network, with the app and without the database`);
     ok(runner.profiles?.includes("ai") && runner.volumes?.some((v) => v.target === "/app/ai-repos" && v.source === "inkledger-ai-repos"), `${file}: behind the "ai" profile, its mirrors in a volume of their own`);

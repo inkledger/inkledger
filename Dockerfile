@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Where the build stage runs: the image's own platform, unless scripts/deploy/package.mjs says this machine's
-# (nothing the app's image takes from it is native code, and Node doesn't run under emulation). Never for the
-# runner: its Claude Code binary is the build stage's platform's.
+# (nothing taken from it is compiled here, and Node is unreliable under emulation; the runner's one binary is
+# the target's: scripts/runner-dist.mjs).
 ARG INKLEDGER_BUILD_PLATFORM
 # Pinned by digest (reproducible builds; Dependabot proposes updates).
 FROM --platform=${INKLEDGER_BUILD_PLATFORM:-$TARGETPLATFORM} node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
@@ -12,6 +12,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 RUN npm install -g --ignore-scripts "$(node -p 'require("./package.json").packageManager')"
 RUN pnpm install --frozen-lockfile
 COPY . .
+# The platform of the image being made (buildx sets it), for the runner's Claude Code binary.
+ARG TARGETARCH
 # The AI runner's files go aside before the prune (its SDK is a dev dependency): the server's dist/ stays as it was.
 RUN pnpm run build && node scripts/runner-dist.mjs /runner && pnpm prune --prod --ignore-scripts \
     # Kept by the prune as drizzle-orm's optional peers, never loaded by the server: PGlite (tests,
@@ -22,9 +24,12 @@ RUN pnpm run build && node scripts/runner-dist.mjs /runner && pnpm prune --prod 
 # beside the server and without its secrets. Claude Code over the repositories each job checks out
 # with git over ssh. Before the server's stage, which stays the default target.
 FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runner
+# The commit built: an update from a package checks it (scripts/docker-cluster.mjs).
+ARG INKLEDGER_COMMIT=""
 LABEL org.opencontainers.image.source="https://github.com/inkledger/inkledger" \
       org.opencontainers.image.description="inkledger AI runner — issue planning paid with a key" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      io.inkledger.commit="${INKLEDGER_COMMIT}"
 WORKDIR /app
 ENV NODE_ENV=production \
     AI_REPOS_DIR=/app/ai-repos \

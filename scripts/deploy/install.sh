@@ -6,7 +6,11 @@
 #   sh install.sh                      install or update to this package's commit
 #   sh install.sh --new <host name>    first install with new secrets and an empty database
 #   sh install.sh --status             what runs, and how the last update ended
+#   --enable-code                      turn code reading on (the AI runner): a token and its volume
 #   --yes                              no question asked
+#
+# A release comes in this order: the tag, CI green on it, the desktop app CI publishes, the package
+# (scripts/deploy/package.mjs), then this script here.
 #
 # Settings: /opt/inkledger/env. Logs: /opt/inkledger/logs. Backups: INKLEDGER_BACKUP_DIR.
 set -eu
@@ -16,6 +20,8 @@ LC_ALL=C
 export PATH LC_ALL
 BASE=/opt/inkledger
 ENV=$BASE/env
+# The AI runner's own file (its token alone): code reading is on when it is there.
+RUNNER_ENV=$BASE/env.ai-runner
 OUTCOME=$BASE/outcome.json
 UNIT=inkledger-deploy
 
@@ -29,18 +35,19 @@ random() { od -An -tx1 -N "$1" /dev/urandom | tr -d ' \n'; }
 compose() {
   release=$1
   shift
-  INKLEDGER_ENV_FILE=$ENV docker compose -p inkledger --env-file "$ENV" -f "$release/deploy/cluster.yml" -f "$release/deploy/behind-proxy.yml" "$@"
+  INKLEDGER_ENV_FILE=$ENV INKLEDGER_AI_RUNNER_ENV_FILE=$RUNNER_ENV docker compose -p inkledger --env-file "$ENV" -f "$release/deploy/cluster.yml" -f "$release/deploy/behind-proxy.yml" "$@"
 }
 
 [ "$(id -u)" = 0 ] || stop "run it as root"
 here=$(cd "$(dirname "$0")/../.." && pwd)
-mode=install name='' yes=
+mode=install name='' yes= code_on=
 while [ $# -gt 0 ]; do
   case "$1" in
     --new) mode=new name=${2:-}; [ $# -ge 2 ] || stop "--new needs the server's host name"; shift ;;
     --status) mode=status ;;
     --apply) mode=apply ;;
     --yes) yes=1 ;;
+    --enable-code) code_on=1 ;;
     *) stop "unknown argument $1" ;;
   esac
   shift
@@ -50,7 +57,7 @@ if [ "$mode" = status ]; then
   [ -e "$BASE/current" ] || { say "Nothing installed yet."; [ ! -f "$OUTCOME" ] || cat "$OUTCOME"; exit 0; }
   say "Installed: $(cat "$BASE/current/COMMIT")"
   [ ! -f "$OUTCOME" ] || cat "$OUTCOME"
-  compose "$BASE/current" --profile blue --profile green --profile canary ps
+  compose "$BASE/current" --profile blue --profile green --profile canary --profile ai ps
   exit 0
 fi
 
@@ -60,8 +67,14 @@ if [ "$mode" = apply ]; then
   backups=$(get INKLEDGER_BACKUP_DIR)
   started=
   finish() {
+    status=$?
     # A run that never reached the update script leaves its own word.
     [ -n "$started" ] || printf '{"outcome":"unchanged","commit":"%s"}\n' "$short" >"$OUTCOME"
+    # An update that turned code reading on and failed leaves it off, as it found it.
+    if [ -f "$ENV.before-code" ]; then
+      [ "$status" = 0 ] || { cat "$ENV.before-code" >"$ENV"; rm -f "$RUNNER_ENV"; }
+      rm -f "$ENV.before-code"
+    fi
   }
   trap finish EXIT
   proxy_before=$(docker image inspect -f '{{.Id}}' inkledger-proxy:latest 2>/dev/null || true)
@@ -74,12 +87,15 @@ if [ "$mode" = apply ]; then
   started=1
   rm -f "$OUTCOME"
   code=0
+  env_before=
+  [ ! -f "$ENV.before-code" ] || env_before=$ENV.before-code
   env INKLEDGER_PROJECT=inkledger \
+    INKLEDGER_ENV_BEFORE="$env_before" \
     INKLEDGER_COMPOSE_FILE="$here/deploy/cluster.yml" \
     INKLEDGER_COMPOSE_OVERLAY="$here/deploy/behind-proxy.yml" \
     INKLEDGER_COMPOSE_ENV_FILE="$ENV" \
     INKLEDGER_ENV_FILE="$ENV" \
-    INKLEDGER_AI_RUNNER_ENV_FILE="$BASE/env.ai-runner" \
+    INKLEDGER_AI_RUNNER_ENV_FILE="$RUNNER_ENV" \
     INKLEDGER_BACKUP_DIR="$backups" \
     INKLEDGER_LOADED_IMAGE="inkledger:$short" \
     INKLEDGER_COMMIT="$(cat "$here/COMMIT")" \
@@ -169,7 +185,10 @@ fi
 compose "$here" config --quiet || stop "docker compose refuses the settings"
 
 before=$(cut -c1-12 "$BASE/current/COMMIT" 2>/dev/null || true)
-say "" "Server:   https://$host" "Now:      ${before:-nothing installed}" "Then:     $short" "Backups:  $backups" ""
+reading=off
+[ ! -f "$RUNNER_ENV" ] || reading=on
+[ -z "$code_on" ] || [ "$reading" = on ] || reading="turned on by this update"
+say "" "Server:   https://$host" "Now:      ${before:-nothing installed}" "Then:     $short" "Backups:  $backups" "Code:     reading $reading" ""
 if [ -z "$yes" ]; then
   [ -t 0 ] || stop "no terminal to ask on: add --yes"
   printf 'Go on? [y/N] '
@@ -188,6 +207,20 @@ if [ "$here" != "$release" ]; then
   mkdir "$release.next"
   (cd "$here" && cp -R COMMIT PLATFORM deploy scripts "$release.next/")
   mv "$release.next" "$release"
+fi
+
+# Left by a run cut short: never put back over newer settings.
+rm -f "$ENV.before-code"
+# Code reading on: one token, in the app's settings and alone in the runner's file. The runner and its
+# volume are made by the update. Already on: nothing changes, the token stays.
+if [ -n "$code_on" ] && [ ! -e "$RUNNER_ENV" ]; then
+  token=$(get AI_RUNNER_TOKEN)
+  [ "${#token}" -ge 32 ] || token=$(random 32)
+  cp -p "$ENV" "$ENV.before-code"
+  { grep -vE '^(AI_RUNNER_URL|AI_RUNNER_TOKEN)=' "$ENV"; printf 'AI_RUNNER_URL=http://ai-runner:47830\nAI_RUNNER_TOKEN=%s\n' "$token"; } >"$ENV.next"
+  mv "$ENV.next" "$ENV"
+  printf 'AI_RUNNER_TOKEN=%s\n' "$token" >"$RUNNER_ENV"
+  say "+ Code reading turned on: $RUNNER_ENV made"
 fi
 
 # ── The update ──

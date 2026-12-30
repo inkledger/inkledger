@@ -154,19 +154,22 @@ It needs Node 24, git and Docker, no `pnpm install`. It makes three files, reada
 
 ### From a package, behind a proxy that already serves HTTPS
 
-For a server with neither the repository nor a registry, whose own proxy holds `443` and the certificate. On a computer with the repository and Docker:
+For a server with neither the repository nor a registry, whose own proxy holds `443` and the certificate. On a computer with the repository and Docker (a release goes in this order: the tag, CI green on it, the desktop app CI publishes, the package from that tag, then the server):
 
 ```sh
 node scripts/deploy/package.mjs --commit <sha> --platform linux/amd64 --out release/deploy
 ```
 
-It builds that commit's own tree and writes `inkledger-<sha12>.tar.gz`: the images, the compose files and the update scripts, with their checksums, no setting and no secret. It asks GitHub whether the commit is a published release (its tag and its GitHub Release): only then do the apps offer the update. Pack a release after it is published; without an answer from GitHub the script stops, and `--released yes` or `--released no` says it instead. On the server, as root:
+It builds that commit's own tree and writes `inkledger-<sha12>.tar.gz`: the images (the app, the proxy and the [AI runner](#ai-runner)), the compose files and the update scripts, with their checksums, no setting and no secret. It asks GitHub whether the commit is a published release (its tag and its GitHub Release): only then do the apps offer the update. Pack a release after it is published; without an answer from GitHub the script stops, and `--released yes` or `--released no` says it instead. On the server, as root:
 
 ```sh
 tar xzf inkledger-<sha12>.tar.gz
 sh inkledger-<sha12>/scripts/deploy/install.sh --new <host name>   # the first time: new secrets, empty database
 sh inkledger-<sha12>/scripts/deploy/install.sh                     # an update
+sh inkledger-<sha12>/scripts/deploy/install.sh --enable-code       # once, to turn the AI runner on
 ```
+
+`--enable-code` (also with `--new`) makes the runner's token, in `/opt/inkledger/env` and `/opt/inkledger/env.ai-runner`, and its volume; without it no runner runs. Every later update moves the runner with the app: the runner starts first, one that doesn't stops the update before the app or the database is touched, and an update that goes back takes both back. It is limited to 3 GB of memory; `AI_RUNNER_JOBS`, `AI_REPO_MAX_GB`, `AI_REPOS_RESERVE_GB` and `AI_REPOS_MAX_GB` in the settings file size it.
 
 It needs Docker 25 with Compose 2.24.4, and Node 20 (from the system's packages when missing). It checks everything before changing anything, asks, dumps the database, then updates as [the cluster does](it/runbook-upgrade.md#cluster-behind-nginx), going back to the version before when the new one is not healthy. The update goes on when the terminal closes; `install.sh --status` tells how it ended. Settings and secrets are in `/opt/inkledger/env`, backups in `INKLEDGER_BACKUP_DIR` (`/var/backups/inkledger`).
 
@@ -287,7 +290,7 @@ To turn it on:
 1. Make a token: `openssl rand -hex 32`.
 2. Put `AI_RUNNER_URL=http://ai-runner:47830` and `AI_RUNNER_TOKEN=<token>` in the app's env file (`.env.inkledger` for `deploy/staging.yml`, `.env.docker` for `docker-compose.yml`).
 3. Put `AI_RUNNER_TOKEN=<token>` alone in `.env.ai-runner` (`INKLEDGER_AI_RUNNER_ENV_FILE` names another path).
-4. `pnpm docker:update` builds and starts it after the app, and from then on updates it with the app; a runner that isn't healthy goes back to its previous image while the app stays updated. With `docker-compose.yml`: `docker compose --profile ai up -d`.
+4. `pnpm docker:update` builds and starts it after the app, and from then on updates it with the app; a runner that isn't healthy goes back to its previous image while the app stays updated (with `--cluster`, and from a package, the runner goes first and one that isn't healthy stops the whole update). With `docker-compose.yml`: `docker compose --profile ai up -d`.
 
 It publishes no port: the app reaches it on a network of their own, which the database isn't on. It needs to reach your git hosts over ssh and `api.anthropic.com`. Its volume `inkledger-ai-repos` holds only repository mirrors and is never backed up (they come back from the git hosts). `/api/health` adds `aiRunner: "ok" | "down"` when one is set up; `/api/metrics` counts runs by who paid and how they ended (`inkledger_ai_runs_total`) and the units used (`inkledger_ai_units_total`).
 

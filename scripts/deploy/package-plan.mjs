@@ -14,7 +14,7 @@ export const PACKAGE_FILES = [
 ];
 
 /** @param {string} short */
-export const imagesOf = (short) => ({ app: `inkledger:${short}`, proxy: `inkledger-proxy:${short}` });
+export const imagesOf = (short) => ({ app: `inkledger:${short}`, proxy: `inkledger-proxy:${short}`, runner: `inkledger-ai-runner:${short}` });
 
 /**
  * Files that look like settings or keys, never packed (env.example has no values).

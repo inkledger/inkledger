@@ -177,6 +177,17 @@ services:
     env_file:
       - path: "${INKLEDGER_AI_RUNNER_ENV_FILE:-../.env.ai-runner}"
         required: false
+    # Git over large repositories: bounded, behind the app and the database when the processor is
+    # short, and given time to finish the readings under way (60 s) before it is replaced.
+    mem_limit: 3g
+    cpu_shares: 512
+    stop_grace_period: 75s
+    # Sizes and load, from the server's settings (compose's variables), never a secret.
+    environment:
+      AI_RUNNER_JOBS:
+      AI_REPOS_MAX_GB:
+      AI_REPO_MAX_GB:
+      AI_REPOS_RESERVE_GB:
     networks:
       - ai
     volumes:

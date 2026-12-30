@@ -11,9 +11,11 @@
 // A rollback of a blue/green update puts the previous image back, never the database: the old
 // version runs on the "ahead but compatible" schema (S2's guard lets it start there). A rollback
 // after a breaking migration restores this run's dump, with every app process stopped.
+// The AI runner goes before the app: one that does not start stops the update there, and an app that
+// does not start takes the runner back with it, so the two never stay on different versions.
 // One run at a time: a lock file in the backups folder (a deploy and a manual --canary or --restore).
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { canarySwitchNote, colourOf, otherColour, migrationVerdict, parseDotEnv, setsHttpsPublicUrl, upstreamConf, webService } from "./docker-cluster-plan.mjs";
 import { dumpTo, newImages as buildImages, pgRestoreArgs, pruneImages, recreateDatabase, restoreDump as restoreDumpInto, stamp } from "./lib/docker-ops.mjs";
@@ -79,6 +81,8 @@ export async function main(cfg) {
   const httpsPort = Number(composeVar("INKLEDGER_HTTPS_PORT")) || 443;
   const canaryEnvRaw = composeVar("INKLEDGER_CANARY_ENV_FILE") || "../.env.canary";
   const canaryEnvFile = isAbsolute(canaryEnvRaw) ? canaryEnvRaw : resolve(composeDir, canaryEnvRaw);
+  const appEnvRaw = composeVar("INKLEDGER_ENV_FILE") || "../.env.inkledger";
+  const appEnvFile = isAbsolute(appEnvRaw) ? appEnvRaw : resolve(composeDir, appEnvRaw);
 
   // Every profile on: a service of an idle colour or of the canary is still found, stopped, listed.
   const compose = (...argv) => ["compose", "-p", project, ...composeFiles, "--profile", "blue", "--profile", "green", "--profile", "canary", "--profile", "ai", ...argv];
@@ -172,11 +176,9 @@ export async function main(cfg) {
    * secrets. Null when it can't be read.
    */
   function compatReportOf(ref) {
-    const envRaw = composeVar("INKLEDGER_ENV_FILE") || "../.env.inkledger";
-    const envFile = isAbsolute(envRaw) ? envRaw : resolve(composeDir, envRaw);
     const r = spawnSync(
       "docker",
-      ["run", "--rm", "--network", `${project}_default`, "--env-file", envFile, "-e", "NODE_ENV=production", "-e", "INKLEDGER_ROLE=web", "-e", "PG_POOL_MAX=1", "--entrypoint", "node", ref, "dist/cli.js", "migrations-compat", "--db"],
+      ["run", "--rm", "--network", `${project}_default`, "--env-file", appEnvFile, "-e", "NODE_ENV=production", "-e", "INKLEDGER_ROLE=web", "-e", "PG_POOL_MAX=1", "--entrypoint", "node", ref, "dist/cli.js", "migrations-compat", "--db"],
       { cwd: root, encoding: "utf8" },
     );
     if (r.status !== 0) {
@@ -261,19 +263,35 @@ export async function main(cfg) {
     inImage(newRef, `cp -a ${ASSETS_IN_IMAGE}/. /to/`);
   }
 
-  // ── The AI runner, after the web (as the single mode) ────────────────────
-  async function swapRunner(previousRunner) {
-    if (!cfg.withRunner) return true;
-    up(RUNNER);
-    if ((await healthy(RUNNER, 120_000)) !== null && !opts.rehearse) return true;
-    if (!previousRunner) {
-      console.error("✗ No previous AI runner image to go back to: it is left as it is.");
-      return false;
+  // ── The AI runner, before the app ────────────────────────────────────────
+  /** The image the runner runs now (running or not), "" without one: what a failed update goes back to. */
+  function runnerImageNow() {
+    const [id] = out("docker", compose("ps", "-a", "-q", RUNNER)).split("\n").filter(Boolean);
+    return id ? out("docker", ["inspect", "-f", "{{.Image}}", id]) : "";
+  }
+  /** The new runner, healthy; true without one. */
+  async function startRunner() {
+    return !cfg.withRunner || (started(RUNNER) && (await healthy(RUNNER, 120_000)) !== null);
+  }
+  /**
+   * The runner as before this update: its image again, or no runner when there was none. When this
+   * run turned it on (INKLEDGER_ENV_BEFORE: the app's settings without it), those settings come back
+   * too, before any app container is made again. A step that fails is said and the rollback goes on.
+   */
+  async function runnerBack(previousRunner) {
+    if (!cfg.withRunner) return;
+    try {
+      if (!previousRunner) {
+        run("docker", compose("rm", "-sf", RUNNER));
+        const before = process.env.INKLEDGER_ENV_BEFORE;
+        if (before && !dry) copyFileSync(before, appEnvFile);
+        return;
+      }
+      run("docker", ["tag", previousRunner, `${cfg.runnerImage}:latest`]);
+      if (!started(RUNNER) || (await healthy(RUNNER, 120_000)) === null) console.error("✗ The previous AI runner is not healthy either: see its logs.");
+    } catch (e) {
+      console.error(`✗ The AI runner could not be put back: ${e instanceof Error ? e.message : String(e)}`);
     }
-    run("docker", ["tag", `${cfg.runnerImage}:prev`, `${cfg.runnerImage}:latest`]);
-    up(RUNNER);
-    await healthy(RUNNER, 120_000);
-    return false;
   }
 
   /**
@@ -287,11 +305,21 @@ export async function main(cfg) {
     requireRoles(ref);
     const sha = ref.slice("inkledger:".length);
     if (!labelOf(ref, "io.inkledger.commit").startsWith(sha)) fail(`✗ ${ref} was not built from commit ${sha}. Nothing changed.`);
+    // The runner's too, from the same package: checked before any tag moves.
+    const runnerRef = `${cfg.runnerImage}:${sha}`;
+    const runnerId = cfg.withRunner ? imageId(runnerRef) : "";
+    if (cfg.withRunner && !runnerId) fail(`✗ ${runnerRef} is not on this host. Nothing changed.`);
+    if (cfg.withRunner && !labelOf(runnerRef, "io.inkledger.commit").startsWith(sha)) fail(`✗ ${runnerRef} was not built from commit ${sha}. Nothing changed.`);
     const previous = imageId(`${IMAGE}:latest`);
+    const previousRunner = cfg.withRunner ? runnerImageNow() : "";
     // The same image again (a run taken up after an interruption) leaves :prev alone.
     if (previous && previous !== id) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
     run("docker", ["tag", ref, `${IMAGE}:latest`]);
-    return { sha, previous, previousRunner: cfg.withRunner ? imageId(`${cfg.runnerImage}:latest`) : "" };
+    if (cfg.withRunner) {
+      if (previousRunner && previousRunner !== runnerId) run("docker", ["tag", previousRunner, `${cfg.runnerImage}:prev`]);
+      run("docker", ["tag", runnerRef, `${cfg.runnerImage}:latest`]);
+    }
+    return { sha, previous, previousRunner };
   }
 
   /** The new image (and runner's), built from this checkout or pulled; the running ones kept as :prev. */
@@ -301,9 +329,9 @@ export async function main(cfg) {
     const sha = out("git", ["rev-parse", "--short", "HEAD"]);
     const full = out("git", ["rev-parse", "HEAD"]);
     const previous = imageId(`${IMAGE}:latest`);
-    const previousRunner = cfg.withRunner ? imageId(`${cfg.runnerImage}:latest`) : "";
+    const previousRunner = cfg.withRunner ? runnerImageNow() : "";
     if (previous) run("docker", ["tag", `${IMAGE}:latest`, `${IMAGE}:prev`]);
-    if (previousRunner) run("docker", ["tag", `${cfg.runnerImage}:latest`, `${cfg.runnerImage}:prev`]);
+    if (previousRunner) run("docker", ["tag", previousRunner, `${cfg.runnerImage}:prev`]);
     buildImages(run, {
       image: IMAGE,
       sha,
@@ -320,7 +348,7 @@ export async function main(cfg) {
     if (dry) return;
     // From a package (INKLEDGER_LOADED_IMAGE) the proxy's image comes along, and the host may not be ours alone.
     const loaded = Boolean(process.env.INKLEDGER_LOADED_IMAGE);
-    pruneImages({ repos: [IMAGE, ...(cfg.withRunner ? [cfg.runnerImage] : []), ...(loaded ? ["inkledger-proxy"] : [])], keep: ["latest", "prev", "canary", "canary-prev"], cwd: root, ownOnly: loaded });
+    pruneImages({ repos: [IMAGE, ...(cfg.withRunner || loaded ? [cfg.runnerImage] : []), ...(loaded ? ["inkledger-proxy"] : [])], keep: ["latest", "prev", "canary", "canary-prev"], cwd: root, ownOnly: loaded });
   }
 
   // ── --restore <dump> ─────────────────────────────────────────────────────
@@ -442,6 +470,14 @@ export async function main(cfg) {
   const colours = ["blue", "green"].map(webService);
   const fresh = imageId(`${IMAGE}:latest`);
 
+  // The runner first: it starts on its own, and nothing of the app or the database has moved yet.
+  touched = true;
+  if (!(await startRunner())) {
+    if (previous) run("docker", ["tag", previous, `${IMAGE}:latest`]);
+    await runnerBack(previousRunner);
+    fail("✗ Not updated: the AI runner did not start; the app was not touched.", previous ? "rolled-back" : "unchanged");
+  }
+
   if (verdict.verdict === "breaking") {
     // Everything stops before the dump: a write made after it (an outbox entry sent to a tracker)
     // would be sent again after a restore.
@@ -451,7 +487,6 @@ export async function main(cfg) {
     let file;
     let migrating = false;
     let failure = "";
-    touched = true;
     try {
       stop(CANARY, ...colours, WORKER);
       file = dump();
@@ -475,6 +510,7 @@ export async function main(cfg) {
       // Nothing touched the database (the stop or the dump failed): the previous image again.
       console.error(`↩ ${failure}: the database was not touched; back to ${IMAGE}:prev`);
       if (previous) run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+      await runnerBack(previousRunner);
       up(WORKER);
       if ((await healthy(WORKER)) === null) fail(`✗ ${WORKER} on ${IMAGE}:prev is not healthy either: see its logs.`);
       up(webService(target));
@@ -485,6 +521,7 @@ export async function main(cfg) {
     if (failure) {
       console.error(`↩ ${failure}: back to the database before the update and ${IMAGE}:prev`);
       stop(...colours, WORKER);
+      await runnerBack(previousRunner);
       if (!file) {
         fail(
           [
@@ -508,7 +545,6 @@ export async function main(cfg) {
     }
     // The canary's server out of nginx while it is off (else :8443 answers 502).
     canaryOff();
-    if (!(await swapRunner(previousRunner))) process.exit(1);
     prune();
     console.log(`✓ ${IMAGE} up on ${target} after a full stop. The canary stays off: its build is behind the schema now (--canary <sha>).`);
     return;
@@ -522,6 +558,7 @@ export async function main(cfg) {
     console.error(`↩ ${why}: back to ${IMAGE}:prev (the database stays as it is)`);
     if (!previous) fail("✗ No previous image to go back to: the stack is left as it is.");
     run("docker", ["tag", `${IMAGE}:prev`, `${IMAGE}:latest`]);
+    if (!previousRunner) await runnerBack(previousRunner);
     if (routed && active) {
       // nginx serves the new colour: the old one must be healthy again before it is switched back,
       // and the only routed colour is never stopped.
@@ -536,13 +573,13 @@ export async function main(cfg) {
     // The new colour no longer routed (or never was), then the worker back on :prev.
     stop(webService(free));
     stop(WORKER);
+    if (previousRunner) await runnerBack(previousRunner);
     const back = started(WORKER) ? await healthy(WORKER) : null;
     if (back === null) fail("✗ The previous worker is not healthy either: see its logs.");
     fail(`✓ Rolled back to ${IMAGE}:prev`, "rolled-back");
   };
   // The old worker stops before the new one starts: never two schedulers at once (background jobs
   // pause until it is healthy, a run's callback in flight is cut).
-  touched = true;
   stop(WORKER);
   if (!started(WORKER) || (await healthy(WORKER)) === null) return backToPrevious("The new worker is not healthy", false);
   if (!started(webService(free)) || (await healthy(webService(free))) === null) return backToPrevious(`${free} is not healthy`, false);
@@ -550,7 +587,6 @@ export async function main(cfg) {
   routeTo(free);
   if (active) stop(webService(active));
   if (opts.rehearse) return backToPrevious("Rehearsing the rollback (the new image was healthy)", true);
-  if (!(await swapRunner(previousRunner))) process.exit(1);
   prune();
   console.log(`✓ ${IMAGE} up on ${free}${active ? ` (${active} stopped)` : ""}`);
 }

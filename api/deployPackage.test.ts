@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { describe, expect, it } from "vitest";
-import { PACKAGE_FILES, refusedIn, releaseOf } from "../scripts/deploy/package-plan.mjs";
+import { imagesOf, PACKAGE_FILES, refusedIn, releaseOf } from "../scripts/deploy/package-plan.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 const read = (f: string): string => readFileSync(join(ROOT, f), "utf8");
@@ -65,6 +65,22 @@ describe("deploy package", () => {
       expect(read("scripts/deploy/package.mjs")).toContain("`INKLEDGER_RELEASED=${release.released ? 1 : 0}`");
       expect(read("Dockerfile")).toMatch(/^ARG INKLEDGER_RELEASED=/m);
     });
+  });
+
+  it("carries the runner's image, built for the platform asked and labelled with its commit", () => {
+    expect(imagesOf("abc").runner).toBe("inkledger-ai-runner:abc");
+    expect(read("scripts/deploy/package.mjs")).toContain('build("runner", images.runner)');
+    const stage = read("Dockerfile").split(" AS runner\n")[1]?.split("\nFROM ")[0];
+    expect(stage).toContain('io.inkledger.commit="${INKLEDGER_COMMIT}"');
+  });
+
+  it.each(["deploy/cluster.yml", "deploy/staging.yml", "docker-compose.yml"])("%s bounds the runner and lets its readings finish", (file) => {
+    const block = read(file).split("\n  ai-runner:\n")[1]?.split(/\n(?=\S)/)[0];
+    expect(block).toContain("mem_limit: 3g");
+    // Under Docker's 1024, which the web and the database keep.
+    expect(block).toContain("cpu_shares: 512");
+    expect(block).toContain("stop_grace_period: 75s");
+    for (const name of ["AI_RUNNER_JOBS", "AI_REPOS_MAX_GB", "AI_REPO_MAX_GB", "AI_REPOS_RESERVE_GB"]) expect(block).toMatch(new RegExp(`^      ${name}:$`, "m"));
   });
 
   it("install.sh is valid sh", () => {

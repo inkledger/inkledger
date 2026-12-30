@@ -1,5 +1,5 @@
 export const PACKAGE_FILES: string[];
-export function imagesOf(short: string): { app: string; proxy: string };
+export function imagesOf(short: string): { app: string; proxy: string; runner: string };
 export function refusedIn(files: string[]): string[];
 export function releaseOf(o: {
   version: string;
