@@ -76,8 +76,6 @@ export function standInRunner() {
     test: never,
     sync: never,
     copies: never,
-    call: never,
-    collect: never,
     read: async (req) => {
       state.asked.push(req);
       const ticket = String(state.asked.length).padStart(32, "t");

@@ -24,7 +24,7 @@ const run = vi.fn(never);
 const state = { repos: [], usedBytes: 0, maxBytes: 1, full: false, freeBytes: null, reserveBytes: 0 };
 const runner: RunnerClient = {
   health: async () => ({ ok: true, protocol: RUNNER_PROTOCOL_READING, running: 0, capacity: 1 }),
-  run, call: never, collect: never, read: never, more: never, leave: never,
+  run, read: never, more: never, leave: never,
   hostKeys: async () => (scanned++, []),
   test: async (r) => (tried.push(r), { ok: true, commit: "a".repeat(40) }),
   copies: async () => state,

@@ -3,7 +3,9 @@
 // works whole without it, and nothing here fails for that.
 export { purgeCodeReads } from "./read";
 export { startCodeSync, kickCodeSync } from "./sync";
-export { runnerState } from "./runner/client";
+export { currentRunner, runnerState } from "./runner/client";
 export { leaveCode, moreCode, readCode, readingFor, sourcesOf } from "./read";
-export type { CodeAsk } from "./reading";
+/** For a reader that must know what each answer was read from (the Desk's chat): the same calls, over its own deps. */
+export { leaveCodeAs, moreCodeAs, readCodeAs, type OpenSource, type ReadingDeps } from "./reading";
+export type { CodeCallName } from "./tools";
 export { setReadsRepositories } from "./access";

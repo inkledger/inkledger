@@ -10,11 +10,7 @@ import type { CodeReply } from "@contracts/code";
 import { DESK_CODE_PATHS, DESK_CODE_TOOLS, type DeskCodeAnswer, type DeskCodeTool, type DeskReadMark, type DeskRepo } from "@contracts/deskChat";
 import { t } from "@contracts/i18n";
 import { aiFor } from "../ai/registry";
-import { readingFor, sourcesOf } from "../code";
-// Not given by the module's entry point yet: the only place the Desk reaches inside it.
-import { leaveCodeAs, moreCodeAs, readCodeAs, type OpenSource, type ReadingDeps } from "../code/reading";
-import { currentRunner } from "../code/runner/client";
-import type { CodeCallName } from "../code/tools";
+import { currentRunner, leaveCodeAs, moreCodeAs, readCodeAs, readingFor, sourcesOf, type CodeCallName, type OpenSource, type ReadingDeps } from "../code";
 import { restUser } from "../context";
 import { createRateLimiter } from "../lib/security";
 
