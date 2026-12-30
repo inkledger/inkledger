@@ -99,7 +99,7 @@ pub fn tools(offer: Offer) -> Vec<Value> {
         if let (Some(all), Value::Object(more)) = (properties.as_object_mut(), own) {
             all.extend(more);
             if name != "code_sources" {
-                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning." }));
+                all.insert("whole".into(), json!({ "type": "boolean", "description": "All of a long answer, not its beginning: your client may save it to a local file, to search there." }));
             }
         }
         json!({

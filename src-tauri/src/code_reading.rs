@@ -5,6 +5,7 @@
 //! each repository it reads, and which repository each folder was. The server's side: api/code/reading.ts; both
 //! are held to the same conversations (api/code/codeCases.json).
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// What a conversation holds on to, for one server.
@@ -75,17 +76,20 @@ pub struct Reading {
 /// How much of an answer Claude is given at once (characters). Past what a message to it may hold, Claude Code
 /// puts the answer in a file, shows nothing of it and tells Claude to read all of the file: it cost twenty times
 /// the same question on a checkout, where a command that long shows how it begins. So does this, with what it
-/// adds up to and what it left out; all of it is the same call with `whole`.
+/// adds up to and what it left out; all of it is the same call with `whole`. The client shows 46,000 whole and
+/// not 54,000, the head and foot included.
 #[derive(Debug, Clone, Copy)]
 struct Room {
     most: usize,
     /// Of a longer one, this much
     begins: usize,
+    /// And of each of its lines: one of a minified file would take all the room by itself.
+    line: usize,
 }
 
 impl Default for Room {
     fn default() -> Self {
-        Room { most: usize::MAX, begins: usize::MAX }
+        Room { most: usize::MAX, begins: usize::MAX, line: usize::MAX }
     }
 }
 
@@ -93,8 +97,8 @@ impl Room {
     fn of(tool: &str) -> Self {
         match tool {
             // Files asked for by name are there to be read: as much as a reading tool gives at once.
-            "read" => Room { most: 50_000, begins: 40_000 },
-            _ => Room { most: 20_000, begins: 10_000 },
+            "read" => Room { most: 45_000, begins: 40_000, line: 2_000 },
+            _ => Room { most: 20_000, begins: 10_000, line: 500 },
         }
     }
 
@@ -104,6 +108,25 @@ impl Room {
         if chars <= self.most {
             return None;
         }
+        let mut long = 0;
+        let short: Vec<_> = all
+            .split('\n')
+            .map(|l| match l.char_indices().nth(self.line) {
+                Some((i, _)) => {
+                    long += 1;
+                    Cow::Owned(format!("{}… [{} more characters]", &l[..i], l[i..].chars().count()))
+                }
+                None => Cow::Borrowed(l),
+            })
+            .collect();
+        let all = &short.join("\n");
+        let cuts = match long {
+            0 => String::new(),
+            n => format!(" Lines past {} characters are cut where it is marked: {n} of them.", self.line),
+        };
+        if all.chars().count() <= self.most {
+            return Some((all.clone(), format!("LONG LINES CUT:{cuts} The same call with whole: true gives all of it.")));
+        }
         let end = all.char_indices().nth(self.begins).map_or(all.len(), |(i, _)| i);
         let cut = all[..end].rfind('\n').filter(|&i| i > end / 2).unwrap_or(end);
         let note = |l: &str| l.starts_with('[') && l.ends_with(']');
@@ -111,7 +134,7 @@ impl Room {
         let shown = [Some(&all[..cut]), Some("…"), foot].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         let lines = all[..cut].lines().count();
         let said = format!(
-            "ONLY THE BEGINNING: lines 1-{lines} of {} ({} of {chars} characters). For the rest ask for less (a folder, a file, a period, fewer commits) or for a page (offset, or --skip); the same call with whole: true gives all of it.",
+            "ONLY THE BEGINNING: lines 1-{lines} of {} ({} of {chars} characters).{cuts} For the rest ask for less (a folder, a file, a period, fewer commits) or for a page (offset, or --skip); the same call with whole: true gives all of it.",
             all.lines().count(),
             all[..cut].chars().count()
         );
@@ -355,7 +378,13 @@ mod tests {
         // One line longer than there is room for.
         let reply = json!({ "status": "done", "text": "à".repeat(30_000), "part": 1, "parts": 1, "stamp": "s", "error": false });
         let Next::Say(said, _) = Reading::of("git", false).take(&reply, &mut Held::default()) else { panic!() };
-        assert!(said.contains("lines 1-1 of 1 (10000 of 30000 characters)"), "{said}");
+        assert!(said.starts_with("LONG LINES CUT: Lines past 500 characters are cut where it is marked: 1 of them."), "{said}");
+        assert!(said.contains(&format!("{}… [29500 more characters]", "à".repeat(500))) && said.chars().count() < 1_200, "{said}");
+        // A minified file among what was found takes the room of a line, not of all the rest.
+        let all = format!("a.min.js:1:{}\n{lines}", "y".repeat(900_000));
+        let reply = json!({ "status": "done", "text": all, "part": 1, "parts": 1, "stamp": "s", "error": false });
+        let Next::Say(said, _) = Reading::of("grep", false).take(&reply, &mut Held::default()) else { panic!() };
+        assert!(said.starts_with("ONLY THE BEGINNING") && said.contains("marked: 1 of them.") && said.contains("è100 "), "{said}");
     }
 
     #[test]

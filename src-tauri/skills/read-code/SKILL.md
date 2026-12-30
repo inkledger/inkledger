@@ -23,6 +23,6 @@ description: Answer a question about a project's code or its history from the re
 
 ## Long readings
 
-Give a wide search, or many large files, to a subagent and keep its conclusion with the paths and the commit. Of a long answer you get the beginning, how much it adds up to and what it left out. Ask for less or for a page; when you need all of it, the same call with `whole: true`: your client may save it to a local file, to search there.
+Give a wide search, or many large files, to a subagent and keep its conclusion with the paths and the commit. Of a long answer you get the beginning, its longest lines cut where it is marked, how much it adds up to and what it left out. Ask for less or for a page; when you need all of it, the same call with `whole: true`: your client may save it to a local file, to search there.
 
 A conversation stays on the versions it began with. Move to the latest with `code_sources` and `latest: true` only when the user asks for it, and then read again what you rely on.

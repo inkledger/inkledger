@@ -84,7 +84,9 @@ stay the original ones. Every object of the archive is checked before it is used
   whether it is still the same project.
 - The checked-out files are converted to UTF-8, so accents in older Windows files are found. History
   keeps its bytes and hashes; only the text shown is converted.
-- A commit a conversation reads is kept 24 hours after its last reading.
+- A commit a conversation reads is kept 24 hours after its last reading. After a force-push the new version
+  gets a history of its own, without what the branch dropped; one left behind keeps the history it had, or
+  has it made again when it is read ("being prepared" meanwhile). Each force-push costs a full build.
 - Disk: `AI_REPOS_MAX_GB` (20) for all copies, `AI_REPO_MAX_GB` (8) for one repository at its worst,
   `AI_REPOS_RESERVE_GB` (10) always left free. Below that nothing new is made and the copies stay.
 - Nothing is deleted because a host, a name or a key failed. Only a repository open to nobody goes.
@@ -115,8 +117,9 @@ one a search covers every repository.
 - Whether the runner is there is asked before a reading, never once its answer is here: what a person may
   read is checked again then, and a runner being replaced goes away right after its last answer.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins.
-  Past 20,000 characters (50,000 of files read by name) the model gets how the answer begins, its totals and
-  what it left out, told that it is the beginning; the same call with `whole: true` gives all of it. The
+  Past 20,000 characters (45,000 of files read by name) the model gets how the answer begins, its totals and
+  what it left out, told that it is the beginning, with its longest lines (a minified file's) cut where it is
+  marked; the same call with `whole: true` gives all of it. The
   client's own way with a long answer is a file it shows nothing of and tells the model to read whole: it cost
   twenty times the same question on a checkout. A log with no number of commits comes a page at a time and says
   so, before a long page as well as after it. An answer over 32 MB is refused by the runner, and one over 16 MB by the app:
@@ -147,10 +150,12 @@ one a search covers every repository.
 
 ## Load
 - Short readings: twice the cores, from 2 to 6, at most 2 per person. History-wide searches: cores minus
-  2, at least 1, one per person. Whoever has the fewest under way goes next.
+  2, at least 1, one per person. Whoever has the fewest under way goes next,
+  and between two the one served least recently.
 - Waiting doesn't count in the 4 minutes a reading may run; it waits at most 10. Past 100 waiting, or
   20 of one person, "try again soon". History-wide searches wait in a shorter line: 3 of one person, 20 for
-  each place there is for them. 600 readings a minute per person (`RATE_LIMIT_AGENT_CODE`).
+  each place there is for them. A person has at most 30 readings open, and what their searches under way hold
+  in memory is at most 96 MB. 600 readings a minute per person (`RATE_LIMIT_AGENT_CODE`).
 - After 20 seconds the answer is a ticket the app comes back with. The same search asked by two people
   runs once; who may read is still asked for each.
 - The runner fits in 3 GB on two cores. On stop it takes nothing new and finishes what is under way
