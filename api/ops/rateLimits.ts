@@ -29,6 +29,8 @@ export function makeLimiters(l: Limits = opsConfig.rateLimit) {
     agent: createRateLimiter(l.agent, l.windowMs, { name: "agent" }),
     /** The agent API's readings of repositories, per person whatever key they use: a bucket of their own, so they never use up the others'. */
     agentCode: createRateLimiter(l.agentCode, l.windowMs, { name: "agent_code" }),
+    /** The parts those come in, and, counted apart from them, those left (ops/routes.ts). */
+    agentCodeParts: createRateLimiter(l.agentCodeParts, l.windowMs, { name: "agent_code_parts" }),
     /** The agent API's writes (api/agent/work.ts), per key: a bucket of their own, apart from its reads. */
     agentWrite: createRateLimiter(l.agentWrite, l.windowMs, { name: "agent_write" }),
     /** Exports (audit log, personal data), per account (exportWait). */

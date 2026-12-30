@@ -98,9 +98,13 @@ export function registerOpsRoutes(app: App, o: { token?: string } = {}): void {
   app.use("/api/agent/*", limitRoute(() => limiters().agent, (c) => (readsCode(c.req.path) ? null : agentKey(c))));
   const codeReader = async (c: Parameters<typeof agentKey>[0]): Promise<string | null> => {
     const reader = await agentKeyUser(c.req.header("authorization")).catch(() => null);
-    return reader ? `u:${reader.user.id}` : agentKey(c);
+    if (!reader) return agentKey(c);
+    // Collecting what was admitted never waits for what is asked, nor leaving it, which frees its place, for either.
+    const of = c.req.path === `${AGENT_BASE}/code/more` ? "part:" : c.req.path === `${AGENT_BASE}/code/leave` ? "part:leave:" : "";
+    return `${of}u:${reader.user.id}`;
   };
-  app.use(`${AGENT_BASE}/code/*`, limitRoute(() => limiters().agentCode, codeReader));
+  const readings = { hit: (key: string) => (key.startsWith("part:") ? limiters().agentCodeParts : limiters().agentCode).hit(key) };
+  app.use(`${AGENT_BASE}/code/*`, limitRoute(() => readings, codeReader));
 
   setGauges({
     pool: poolStats,

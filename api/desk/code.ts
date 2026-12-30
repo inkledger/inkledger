@@ -16,8 +16,11 @@ import { createRateLimiter } from "../lib/security";
 
 const CALL_OF: Record<DeskCodeTool, CodeCallName> = { code_glob: "glob", code_grep: "grep", code_read: "read", code_git: "git" };
 
-/** A question takes a few searches and up to twelve rounds of a few calls: a page gone wrong is stopped. */
-const limiter = createRateLimiter(300, 60_000);
+/**
+ * A question takes a few searches and up to twelve rounds of a few calls: a page gone wrong is stopped. The
+ * parts of what was admitted are counted apart, as an agent's are (ops/config.ts agentCodeParts).
+ */
+export const limits = { asked: createRateLimiter(300, 60_000), parts: createRateLimiter(6_000, 60_000) };
 
 const sourceKey = z.string().regex(/^\d{1,10}\.\d{1,10}\.[0-9a-f]{12}$/);
 /** Repositories a question may keep, or a text may come from: as many as one reading takes. */
@@ -97,7 +100,7 @@ export function registerDeskCodeRoutes(app: Hono<{ Bindings: HttpBindings }>): v
       await leaveCodeAs(deps, p.data).catch(() => undefined);
       return c.json({ ok: true });
     }
-    const wait = limiter.hit(String(who.user.id));
+    const wait = (c.req.path === DESK_CODE_PATHS.more ? limits.parts : limits.asked).hit(String(who.user.id));
     if (wait > 0) return c.json({ error: t("server.rateLimit.tooMany", { count: wait }) }, 429, { "Retry-After": String(wait) });
     let reply: CodeReply;
     try {

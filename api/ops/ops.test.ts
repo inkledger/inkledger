@@ -136,7 +136,7 @@ describe("routes", { timeout: 60_000 }, () => {
     const { newAgentKey, agentKeyHash } = await import("../agent/keys");
     const g = globalThis as { __iklLimiters?: ReturnType<typeof makeLimiters> };
     const kept = g.__iklLimiters;
-    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentCode: 2, agentWrite: 100, export: 100 });
+    g.__iklLimiters = makeLimiters({ enabled: true, windowMs: 60_000, perUser: 100, perIp: 100, sso: 100, scim: 2, agent: 2, agentCode: 2, agentCodeParts: 3, agentWrite: 100, export: 100 });
     const ask = async (path: string, token: string, remoteAddress: string) => (await app.request(path, { headers: { authorization: `Bearer ${token}` } }, { incoming: { socket: { remoteAddress } } })).status;
     try {
       for (const [path, address] of [["/api/agent/v1/none", "198.51.100.21"], ["/scim/v2/none", "198.51.100.22"]]) {
@@ -153,6 +153,12 @@ describe("routes", { timeout: 60_000 }, () => {
       const other = newAgentKey();
       await q("INSERT INTO agent_keys (user_id, key_hash, label, created_at) VALUES (?, ?, 'm', 1)", id, agentKeyHash(other));
       expect([await ask("/api/agent/v1/code/none", key, "198.51.100.21"), await ask("/api/agent/v1/code/none", other, "198.51.100.21"), await ask("/api/agent/v1/code/none", other, "198.51.100.23")]).toEqual([404, 404, 429]);
+      // An answer's parts have a count of their own, and leaving one another: neither waits for what was asked. A loop on either is stopped.
+      const go = async (path: string, token = key) => (await app.request(`/api/agent/v1/code/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}` } }, { incoming: { socket: { remoteAddress: "198.51.100.24" } } })).status;
+      expect([await go("more"), await go("more", other), await go("more"), await go("more")]).toEqual([404, 404, 404, 429]);
+      expect([await go("leave"), await go("leave"), await go("leave"), await go("leave")]).toEqual([404, 404, 404, 429]);
+      // A key that doesn't open has no such count: its address is held to the readings'.
+      expect([await go("more", "unknown-token-number-4"), await go("leave", "unknown-token-number-5"), await go("more", "unknown-token-number-6")]).toEqual([404, 404, 429]);
     } finally {
       g.__iklLimiters = kept;
     }
@@ -178,7 +184,7 @@ describe("routes", { timeout: 60_000 }, () => {
 });
 
 describe("rate limits", () => {
-  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, agent: 2, agentCode: 2, agentWrite: 2, export: 1 };
+  const limits = { enabled: true, windowMs: 60_000, perUser: 3, perIp: 5, sso: 2, scim: 2, agent: 2, agentCode: 2, agentCodeParts: 2, agentWrite: 2, export: 1 };
 
   const ctx = (userId: number | null, remoteAddress?: string) => ({ user: userId === null ? null : { id: userId }, req: new Request("http://localhost/api/trpc/x"), remoteAddress, resHeaders: new Headers() });
 

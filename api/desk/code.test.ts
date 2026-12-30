@@ -8,6 +8,7 @@ process.env.DATABASE_URL = ":memory:";
 
 const { env } = await import("../lib/env");
 const { q } = await import("../queries/connection");
+const { limits } = await import("./code");
 const { useRunnerForTests } = await import("../code/runner/client");
 const { CODE_CALLS } = await import("../code/tools");
 const { FIRST, LATER, openRepo, person, standInRunner } = await import("./standIn");
@@ -146,6 +147,11 @@ describe("the Desk's readings", () => {
     const over = await post(DESK_CODE_PATHS.read, eve.cookie, grep());
     expect([over.status, Number(over.headers.get("retry-after")) > 0]).toEqual([429, true]);
     expect((await post(DESK_CODE_PATHS.leave, eve.cookie, { ticket: "t".repeat(32) })).status).toBe(200);
+    // What was admitted is collected all the same; a page asking for it without end is stopped too.
+    const more = () => post(DESK_CODE_PATHS.more, eve.cookie, { ticket: "1".padStart(32, "t"), part: 1 });
+    expect((await more()).status).toBe(200);
+    while (limits.parts.hit(String(eve.id)) === 0);
+    expect((await more()).status).toBe(429);
     expect((await post(DESK_CODE_PATHS.read, ada.cookie, grep())).status).toBe(200);
   });
 });

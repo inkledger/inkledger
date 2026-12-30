@@ -31,8 +31,14 @@ export const opsConfig = {
     scim: positiveNumber(process.env.RATE_LIMIT_SCIM, 600),
     /** Agent API calls (api/agent), per key (unknown keys too). */
     agent: positiveNumber(process.env.RATE_LIMIT_AGENT, 300),
-    /** Agent API readings of repositories (api/agent/code.ts), per person, counted apart: an answer takes many. */
+    /** Agent API readings of repositories (api/agent/code.ts), per person, counted apart from the rest: what is asked, not the parts it comes in. */
     agentCode: positiveNumber(process.env.RATE_LIMIT_AGENT_CODE, 600),
+    /**
+     * The parts of those answers, and the looks at one not ready yet: a ticket may be asked for again without
+     * end, so they have a limit too, above what is collected in earnest (an answer of the largest size is
+     * about 340 parts, some 30 a second come one after the other). The app waits and goes on past it.
+     */
+    agentCodeParts: positiveNumber(process.env.RATE_LIMIT_AGENT_CODE_PARTS, 6000),
     /** Agent API writes (issue work), per key, counted apart from its reads. */
     agentWrite: positiveNumber(process.env.RATE_LIMIT_AGENT_WRITE, 120),
     /** Exports (audit, personal data), per account. */
