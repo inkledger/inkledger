@@ -23,11 +23,13 @@ docker build -q -t "$IMAGE" "$ROOT/scripts/windows" >/dev/null
 
 # The checkout is mounted, caches and build output live in named volumes (fast, kept between builds,
 # and the Mac's src-tauri/target is never mixed with Windows objects). package.json sits next to
-# src-tauri as tauri.conf.json's "version": "../package.json" expects.
+# src-tauri as tauri.conf.json's "version": "../package.json" expects, and the conversations the
+# tests share with the server where src/code_reading.rs reads them.
 in_image() {
   docker run --rm \
     -v "$ROOT/src-tauri:/src-tauri" \
     -v "$ROOT/package.json:/package.json:ro" \
+    -v "$ROOT/api/code/codeCases.json:/api/code/codeCases.json:ro" \
     -v inkledger-windows-target:/target \
     -v inkledger-windows-xwin:/xwin \
     -v inkledger-windows-cargo:/usr/local/cargo/registry \
