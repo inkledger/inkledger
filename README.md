@@ -48,6 +48,7 @@ Tempo is a paid Jira app; Kimai is a general time tracker whose Jira sync comes 
 - **Timers and quick log**: live timers, familiar syntax (`2h 30m`, `1d`), idle detection, an end-of-day review.
 - **Timesheet and reports**: week and month views, close a week, any date range grouped by day, issue, project or client, CSV export.
 - **Board**: per tracker with its own workflow, by category or with your own columns, plus a pinboard of post-its.
+- **Desk**: up to six issues side by side, with a chat about them and their code on a model of your choice (off until an admin turns AI on).
 - **Private notes**: dated notes on any issue, kept in inkledger and never sent to the tracker.
 - **Search**: one query language for every tracker, also sent to the trackers themselves.
 - **Trackers**: Jira, GitHub and GitLab are verified on real accounts; eighteen more trackers and five time trackers (Tempo, Harvest, Clockify, Toggl Track, Everhour) are built against simulators and only read until you allow writes. See the [capability matrix](api/providers/CATALOG.md).
@@ -58,7 +59,15 @@ Tempo is a paid Jira app; Kimai is a general time tracker whose Jira sync comes 
 
 ## With Claude Code
 
-The inkledger desktop app links Claude Code to your server, with the scopes you choose: the agent reads your issues, keeps the plans it makes for them in inkledger, shared with your teammates, and writes on the tracker (comments, status, new issues, logged time) only after you approve each request. More on [inkledger + Claude Code](https://inkledger.github.io/inkledger/claude/).
+The inkledger desktop app (macOS and Windows) links Claude Code to your server, with the scopes you choose:
+
+- **Issues**: the agent looks up, filters and reads the issues inkledger syncs, from every tracker.
+- **Plans**: the plans it makes for an issue stay in inkledger under your name, with their resolutions, shared with the teammates who hold the issue. Several plans can be merged into one.
+- **Time**: it can run your timer on the issue it works on, and tells your time from Claude's.
+- **Code, with nothing to clone**: it finds, searches and reads the files and the git history of the repositories an administrator opened to you. The server keeps read-only copies at the last commit; your agent answers on your computer, with your account. Off until the server has the optional [AI runner](docs/self-hosting.md#ai-runner). How it works and where it stops: [reading the server's repositories](docs/work/reference-code.md).
+- **Nothing written without you**: comments, status moves, new issues and logged time reach the tracker only after you approve each request.
+
+inkledger runs no analysis of its own. More on [inkledger + Claude Code](https://inkledger.github.io/inkledger/claude/).
 
 ## Screenshots
 
@@ -124,7 +133,7 @@ Mods are small, signed packages that add something on top of the app (a desk bun
 
 **Sandbox.** Framed modules run in a sandboxed iframe with an opaque origin: no access to the app's cookies, storage or DOM, no network (`connect-src 'none'`), and only the capabilities their signed manifest declares, through a message broker with a watchdog. Modules built for the older in-page API still run in the page.
 
-**Store and licences.** Optional modules are available through the in-app Store (Settings → Store), under the [module terms](docs/modules-terms.md). Kanbunny is a test mod for exploring the page in a different way and sharing feedback. The Store is the only outbound call besides your trackers and optional weather; `STORE_URL=off` turns it off.
+**Store and licences.** Optional modules are available through the in-app Store (Settings → Store), under the [module terms](docs/modules-terms.md). Kanbunny is a test mod for exploring the page in a different way and sharing feedback. `STORE_URL=off` turns the Store off.
 
 ## Engineering
 
@@ -132,8 +141,9 @@ Mods are small, signed packages that add something on top of the app (a desk bun
 
 ## Security and privacy
 
-- Self-hosted, no telemetry.
-- Tracker secrets are sealed with AES-256-GCM and used only server-to-tracker.
+- Self-hosted, no telemetry. Every host the server calls, and how to turn each off: [outbound connections](docs/it/outbound.md).
+- Secrets of trackers and repositories are sealed with AES-256-GCM and used only between the server and them.
+- Nobody reads a repository's code until an administrator opens it to a role or a team. Files are left out by name: a password written inside an allowed file stays readable, so check before opening one.
 - Trackers not verified on a real account only read until you allow writes; `PROVIDERS_READ_ONLY=1` refuses every write.
 
 More in [docs/self-hosting.md](docs/self-hosting.md#security-and-privacy). Report vulnerabilities privately: [SECURITY.md](SECURITY.md).

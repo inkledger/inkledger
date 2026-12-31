@@ -163,7 +163,7 @@ export const DETAILS: Record<string, FeatureDetail> = {
     limits: [
       "A link to an issue is optional and is not inherited by child notes.",
       "Notes are not written to the tracker, whatever the tracker.",
-      "Under Notes, **Work** keeps the plans a coding agent makes for an issue. See the Claude Code page.",
+      "Under Notes, **Work** keeps the plans coding agents make for an issue, by author. See the Claude Code page.",
     ],
     shots: [
       { src: "notes.webp", alt: "A private note linked to an issue, in a folder", caption: "A note in a folder, linked to an issue" },
@@ -267,6 +267,7 @@ export const DETAILS: Record<string, FeatureDetail> = {
     ],
     limits: [
       "The desk holds at most six issues. A small window draws a simpler layout than the one you chose.",
+      "**Ask AI**, a chat about the issues shown and the code of the repositories open to you, is there only once an admin has turned AI on and given you the permission.",
       "The TODO list and the pinboard can be turned off (Settings › TODO, Settings › Pinboard). Their shortcuts work only while they are on.",
       "Pictures taken out of an idea's text count toward your space until you delete them.",
     ],

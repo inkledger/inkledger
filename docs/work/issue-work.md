@@ -93,7 +93,7 @@ each batch green on its own checks before the next starts.
 - Routing: `/notes/work` beside `/notes/diary` and `/notes/trash` (same NotesPage switch); the notes' tree and search
   queries are disabled there. The tree is a new read-only `WorkTree` with NoteTree's row look and keys (NoteTree is
   unchanged). URL keeps view, author, status, tag, team, q and sel (sel pushes a history entry: Back closes the pane).
-- The issue page's Work section (`IssueWorkSection`) sits right after the AI planning section and draws nothing while
+- The issue page's Work section (`IssueWorkSection`) sits after the comments (and an old AI analysis, when there is one) and draws nothing while
   the caller sees no row of the issue.
 
 - Batches 2-3 (2026-12-14): scopes are `["read"]` or `["read","work:write"]` only; keys made before stay read

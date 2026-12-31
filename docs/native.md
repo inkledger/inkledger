@@ -197,7 +197,7 @@ user's issues on that server and, when the user allows it, write their plans and
   read as false); the app keeps it
   in the login Keychain (service `io.github.inkledger.app.agent`, one item per server origin) and
   lists the linked servers, with whether writing was allowed, in `agent-links.json` in its data
-  folder. **Link again** asks both questions again: the new key replaces (revokes) the old one, the
+  folder. **Link again** asks all of them again: the new key replaces (revokes) the old one, the
   way to allow or withdraw writing later. Settings lists each key with what it may do.
 - **Reading code** (`code_tools.rs`, `code_reading.rs`, `clones.rs`, `skills.rs`): `inkledger mcp` offers
   `code_sources`, `code_glob`, `code_grep`, `code_read` and `code_git` over the server's repositories, as far
@@ -215,7 +215,7 @@ user's issues on that server and, when the user allows it, write their plans and
   `list_work`, `get_work_issue`, `plan_answers` (the answers to an issue's or a plan's questions, `since`
   an ISO time or `sinceMyLastPlan`, to pick a plan up again). Write tools (readOnlyHint false; they need the write permission
   chosen when linking, else the server's 403 is said as "link again and allow writing"):
-  `save_plan`, `classify_plan`, `update_work` (also `add_questions`, `remove_questions`: the open
+  `save_plan` (`mergedFrom` and `mergeInto`: one plan from several), `classify_plan`, `update_work` (also `add_questions`, `remove_questions`: the open
   questions on the user's own row; `keep_open`: a resolved plan's questions that stay open),
   `answer_question` (any row the user sees; `null` opens it again), `save_resolution` (`keep_open` too),
   `set_issue_info`, `remove_work` (the user's own row; a plan with a resolution stays: the server's 412 is said). `get_work_issue` shows each row's questions.

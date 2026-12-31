@@ -316,10 +316,13 @@ A volume of its own for the copies is a good idea. The app and the runner go tog
 ## Security and privacy
 
 - Self-hosted, **no telemetry**. Outbound calls go to the trackers you connect, to the module
-  store (only when Settings → Store is opened or a licence is pending; `STORE_URL=off` stops it)
-  and to Open-Meteo for modules that ask for weather (coordinates rounded to 0.1°; `WEATHER=off`).
+  store (only when Settings → Store is opened or a licence is pending; `STORE_URL=off` stops it),
+  to Open-Meteo for modules that ask for weather (coordinates rounded to 0.1°; `WEATHER=off`) and to
+  what you set up yourself: git hosts for the AI runner, a model, sign-in, mail, off-site backups.
+  The whole list, with what turns each off: [outbound connections](it/outbound.md).
 - In production, without `REMOTE_ALLOWED_HOSTS`, only an admin may connect a self-hosted tracker.
 - Tracker secrets are sealed with AES-256-GCM, bound to their connection, and only used server-to-tracker.
+- **Repositories' code** (Settings → Repositories, with the [AI runner](#ai-runner)). Nobody reads one until an administrator opens it to roles or teams. Its key, token or password is sealed, bound to its host, and never shown again. The first reading of a day by each person is in the audit log.
 - Trackers not verified on a real account only read until you allow writes; `PROVIDERS_READ_ONLY=1` refuses every write.
 - `HttpOnly` / `SameSite=Lax` cookies (`Secure` over HTTPS), session ids stored as hashes, `Origin` check on writes, rate-limited sign-in.
 - Remembered devices hold only a rotating token. The remembered token is rotated on every use.

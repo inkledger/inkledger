@@ -141,7 +141,7 @@ export const features: Page = {
 export const claude: Page = {
   path: "claude/",
   title: "inkledger and Claude Code",
-  description: "Link Claude Code to your inkledger server: it reads your issues, keeps the plans it makes for them, and writes on your tracker only after you approve.",
+  description: "Link Claude Code to your inkledger server: it reads your issues and your repositories' code, keeps the plans it makes, and writes on your tracker only after you approve.",
   body: (
     <section className="site-row narrow">
       <p className="eyebrow">inkledger + Claude Code</p>
@@ -150,14 +150,21 @@ export const claude: Page = {
         The inkledger desktop app (macOS and Windows) links Claude Code to your server with a key kept in the system's credential store, and only the scopes you choose. The{" "}
         <a href="https://github.com/inkledger/claude-plugins">inkledger plugin</a> comes from a public marketplace.
       </p>
-      <h2>In 0.3.0</h2>
+      <h2>What it does</h2>
       <ul className="checks">
         <li>
           <strong>Your issues, read by the agent.</strong> It looks up, filters and reads the issues inkledger syncs, from every tracker, with the key's read scope.
         </li>
         <li>
           <strong>Plans kept with the issue.</strong> The plans an agent makes for an issue, with their resolutions and open questions, are kept in inkledger and shared with the
-          teammates who hold the issue (Notes › Work).
+          teammates who hold the issue (Notes › Work). Each plan has its author, nobody's replaces another's, and several can be merged into one.
+        </li>
+        <li>
+          <strong>Code, with nothing to clone.</strong> The agent finds, searches and reads the files and the git history of the repositories an admin opened to you, from read-only copies your
+          server keeps at the last commit. New in 0.3.7; it needs an optional container on the server, off until an admin turns it on.
+        </li>
+        <li>
+          <strong>Time told apart.</strong> The agent can run your timer on the issue it works on, and inkledger shows how much was yours and how much was Claude's.
         </li>
         <li>
           <strong>Nothing written without you.</strong> Comments, status moves, new issues and logged time are held as a request on every page you have open; you can change the text
@@ -165,12 +172,6 @@ export const claude: Page = {
         </li>
       </ul>
       <Shot src="work.webp" alt="Notes › Work: a plan an agent made for an issue, with its resolution" caption="A plan and its resolution, kept with the issue (Notes › Work)" />
-      <h2>Coming next</h2>
-      <p>Built and tested against simulators, being tried on real work before we call them done:</p>
-      <ul>
-        <li>Tracking an agent's working time on its issue, and telling your time apart from Claude's.</li>
-        <li>Asking your own agent about the code in your server's repositories, without cloning them.</li>
-      </ul>
       <h2>Where your data goes</h2>
       <p>
         inkledger runs on your server. The agent runs on your computer with your Claude account, and reads only what its key's scopes allow (and, of the code, the repositories an admin opened to you); what it sends to Anthropic is what

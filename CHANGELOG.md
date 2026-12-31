@@ -17,6 +17,9 @@ analyses of its own.
 - Choose who reads each repository (Settings › Repositories › Who reads it). Until then nobody does, the owner
   neither. Agent keys already linked read them without a new consent.
 - Agents need the updated desktop app to read code.
+- The apps offer an update once the server runs a published release. A server installed from a release package now
+  says so by itself: `INKLEDGER_RELEASED=1` added to its settings by hand can go.
+- Deploying from GitHub: a tag is deployed only where the repository variable `INKLEDGER_DEPLOY` is `1`.
 - While single sign-on is enforced, agent keys of password accounts now stop (break-glass owners aside): their
   agents' timers and writes stop too.
 - Single sign-on without SCIM: code is readable only within 7 days of the last company sign-in.
@@ -34,6 +37,7 @@ analyses of its own.
   you (code_sources, code_glob, code_grep, code_read, code_git). A clone near the agent's folder is read instead
   when it holds the server's commit. You can turn it off for yourself (Settings › Agent access).
 - Coding agents: skills served by inkledger (reading code; issues and time; plans).
+- Cluster: the repositories' runner, with its load and how many readings are waiting.
 - Notes › Work: plans by author, one plan merged from several (yours and colleagues'), and "covered" plans.
 - Audit: the first time a day a person reads a repository: who and which one, never what.
 
@@ -51,6 +55,9 @@ analyses of its own.
 - SCIM: a write that opens code to someone is refused (403) once whoever made the token is turned off or no longer
   has the rights to give it. Make a new token before they leave.
 - Single sign-on: before enforcing it, Settings says whose agents stop.
+- Coding agents: several calls are answered at once, so a long one no longer holds up the others.
+- Releases: each platform's app is published when it is ready. An app hears of an update only once its own file is
+  there.
 
 ### Removed
 - AI analyses run by inkledger, on the server or your computer, by hand or on assignment, and publishing them.
@@ -64,6 +71,9 @@ analyses of its own.
 - Server: it stays up when Postgres restarts, instead of ending and starting again.
 - Coding agents: while the database is down, an agent is told in plain words what was and wasn't done, and whether to
   try again. An unexpected error no longer carries the text of a database query.
+- Desktop app: a server installed from a release package now lets the apps offer the update.
+- Desktop app: `inkledger` with a command it doesn't know ends with an error, instead of opening the window.
+- A page left open from before an update reloads by itself, instead of failing on something that is gone.
 - Account: your real role shows, or that you have none, instead of always "Member".
 
 ## 0.3.6 — 2026-12-29

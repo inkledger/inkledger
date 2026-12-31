@@ -7,6 +7,7 @@ One page for a security review. Details are in the linked documents.
 - One self-hosted server (Hono and tRPC on Node) and one Postgres database, run by you, usually with the Docker stack. Single replica per database: rate limits and live streams are kept in memory.
 - Clients are a web app (also installable as a PWA) and a native shell around the same server. Nothing is stored by a vendor: no cloud component, no telemetry.
 - The image runs as a non-root user, with a health check. Data flow: [data-flow.md](data-flow.md). Outbound connections: [outbound.md](outbound.md) (live list in Settings → Network).
+- Optional: the AI runner, a second container that keeps read-only copies of git repositories for people's own coding agents to read. It publishes no port, is not on the database's network, holds none of the server's secrets and calls no AI service. Without it nothing of the feature runs.
 
 ## Authentication and sessions
 
@@ -19,7 +20,7 @@ One page for a security review. Details are in the linked documents.
 ## Encryption
 
 - In transit: HTTPS to the server ([../https.md](../https.md)).
-- At rest: tracker credentials, webhook secrets, mailbox sign-ins, mail copies and idea pictures are sealed with AES-256-GCM, each bound to its record, with `CREDENTIALS_KEY` (rotation: [runbook-rotation.md](runbook-rotation.md)). Passwords are hashed, session and invite tokens are stored as hashes. The rest of the database is not encrypted by the application: use disk or volume encryption on the host if you need it. Backup files in `BACKUP_DIR` are not encrypted by the application either, but are written readable by the server's user only; off-site copies are encrypted before they leave.
+- At rest: tracker credentials, repositories' keys, tokens and passwords, webhook secrets, mailbox sign-ins, mail copies and idea pictures are sealed with AES-256-GCM, each bound to its record, with `CREDENTIALS_KEY` (rotation: [runbook-rotation.md](runbook-rotation.md)). Passwords are hashed, session and invite tokens are stored as hashes. The rest of the database is not encrypted by the application: use disk or volume encryption on the host if you need it. Backup files in `BACKUP_DIR` are not encrypted by the application either, but are written readable by the server's user only; off-site copies are encrypted before they leave.
 
 ## Permissions
 
@@ -33,6 +34,16 @@ Accounts are `admin` or `member`. Members hold none of these unless granted: `ma
 - Each step is audited.
 
 The full rules are in [who-pays.md](who-pays.md).
+
+## Repositories' code
+
+- An administrator opens each repository to roles or teams; until then nobody reads it, the owner neither. It is asked again at every reading, so taking access away works at once.
+- Read only: five tools over MCP, run by a person's agent with that person's key. The server runs no shell. The desktop app's agent runs on the person's computer, and what it reads goes to the AI service that person uses.
+- Environment files, keys, certificates and the paths an administrator lists are left out, of the history too. They are left out **by name**: a password written in an allowed file or a commit message stays readable. Check a repository before opening it.
+- Whoever can write in a repository can try to mislead the agent of whoever reads it. Accounts on single sign-on without SCIM read code only within 7 days of their last company sign-in.
+- The first reading of each repository a day by each person is audited: who and which, never what.
+
+How it works, and the risks accepted: [reading the server's repositories](../work/reference-code.md).
 
 ## Audit log
 

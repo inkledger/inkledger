@@ -92,6 +92,8 @@ stay the original ones. Every object of the archive is checked before it is used
 - Disk: `AI_REPOS_MAX_GB` (20) for all copies, `AI_REPO_MAX_GB` (8) for one repository at its worst,
   `AI_REPOS_RESERVE_GB` (10) always left free. Below that nothing new is made and the copies stay.
 - Nothing is deleted because a host, a name or a key failed. Only a repository open to nobody goes.
+- While the first copy is being made, a reader is told so. When it could not be made, that the server tries again by
+  itself and an administrator sees why: never the reason, which is on the repository's row.
 - The volume is never backed up: the copies come back from the git hosts.
 
 ## Reading
@@ -119,6 +121,9 @@ one a search covers every repository.
   by its name answers that this says nothing of whether there is or ever was one, and `code_sources` lists every name and extension left out, not only the repository's globs. Which commits
   touched such a path is told when asked (`log`, `shortlog`, `--name-status`): a log without a path names it
   anyway. Anything with contents in it (`-p`, `--stat`, `-S`, `-L`, `--follow`, `show`, `blame`) is refused.
+- With the database down the agent is told that nothing was read and to ask again in a minute (503, tried once more by
+  the app first). A write it had started may have been recorded: check before repeating it. No error carries the text
+  of a query (`api/agent/http.ts`).
 - Whether the runner is there is asked before a reading, never once its answer is here: what a person may
   read is checked again then, and a runner being replaced goes away right after its last answer.
 - Nothing is truncated in silence. Long answers come in parts of 100,000 characters that the app joins.
@@ -197,6 +202,21 @@ repositories, nothing about what is deployed, text shown in UTF-8, no pipes.
   the last good copy is still the one read.
 - One runner node. Someone who is root on the server can read the copies and the secrets in use.
 - One person's account can read all their repositories; there is no per-branch or per-folder access.
+
+## Checked
+Against the same questions asked on a clone, the answers judged without knowing which side they came from:
+
+| Questions | Facts right, here / on a clone | Answers with something false | Cost |
+|---|---|---|---|
+| 60 new ones, twice each | 97.6% / 94.8% | 7 of 120 / 9 of 120 | 1.15 times |
+| 30 sealed until the code was final, twice each | 99.4% / 98.8% | 2 of 60 / 7 of 60 | 1.13 times |
+
+On a Mac (an estimate for any other machine), with 3 GB for the runner and everyone asking at once: 20 people on two
+cores wait at most 5 seconds for a short reading; 30 people need four. Its memory stayed under 1 GB. Five
+history-wide searches at once on two cores: the last ends after about 5 minutes.
+
+Tried with a real GitLab over HTTPS, on macOS. Not yet: SSH keys with a real host (only a test server), the app on
+Windows by hand, the times on a Linux server.
 
 ## Going back to 0.3.6
 Migrations 0092 to 0094 only add. Take the app and the runner back together. Plans, issues and time go
