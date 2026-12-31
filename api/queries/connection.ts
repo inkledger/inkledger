@@ -202,6 +202,18 @@ function pgLocked(pool: pg.Pool, migrate: (client: pg.PoolClient) => Promise<unk
   };
 }
 
+/**
+ * A pool whose process stays up when Postgres restarts. pg says a lost connection with an "error" event, on
+ * the pool for an idle one and on the client for one in use, and node ends a process where nobody hears it.
+ * The queries under way still fail, and the pool opens a new connection for the next ones.
+ */
+export function outlivesPostgres(pool: pg.Pool): pg.Pool {
+  pool.on("error", (e) => console.error("[db] connection lost:", e.message));
+  // One in use tells its query too: nothing more to say.
+  pool.on("connect", (client) => client.on("error", () => undefined));
+  return pool;
+}
+
 async function open(url: string, options: OpenOptions): Promise<Opened> {
   // Under the tests only an in-process database: a test must never write to a real one.
   if (process.env.VITEST && !(url === ":memory:" || url.startsWith("pglite:"))) {
@@ -223,7 +235,7 @@ async function open(url: string, options: OpenOptions): Promise<Opened> {
   }
   const { drizzle } = await import("drizzle-orm/node-postgres");
   const { migrate } = await import("drizzle-orm/node-postgres/migrator");
-  const pool = new pg.Pool({ connectionString: url, max: PG_POOL_MAX });
+  const pool = outlivesPostgres(new pg.Pool({ connectionString: url, max: PG_POOL_MAX }));
   livePool = pool;
   const db = drizzle(pool, { schema: fullSchema }) as unknown as Db;
   const query: RawQuery = (text, params) => pool.query(text, params);

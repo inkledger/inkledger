@@ -59,6 +59,7 @@ analyses of its own.
 
 ### Fixed
 - Notes › Work: with scrollbars always shown, the table's are in view and in reach again.
+- Server: it stays up when Postgres restarts, instead of ending and starting again.
 
 ## 0.3.6 — 2026-12-29
 
