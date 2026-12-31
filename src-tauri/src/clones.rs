@@ -99,8 +99,18 @@ pub fn named(clones: &[&Local]) -> String {
 }
 
 /// Whether a name shows as it is: no line break or control, nothing invisible or that turns the text round.
+/// The characters are said here: what `escape_debug` escapes changes with the version of Rust (1.93 leaves an
+/// accent written apart from its letter, as macOS may keep one, and 1.101 escapes it).
 fn plain(name: &str) -> bool {
-    name.escape_debug().map(char::len_utf8).sum::<usize>() == name.len() + name.matches(['\\', '"', '\'']).count()
+    !name.chars().any(|c| {
+        c.is_control()
+            || (c.is_whitespace() && c != ' ')
+            || matches!(c,
+                '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}' | '\u{e000}'..='\u{f8ff}' | '\u{e0000}'..='\u{10ffff}')
+    })
 }
 
 /// An address as host and path, however it is written: https://host:port/a/b.git, user@host:a/b, ssh://…
@@ -484,10 +494,34 @@ pub(crate) mod tests {
 
     #[test]
     fn a_name_is_shown_as_it_is_or_not_at_all() {
-        for good in ["/home/me/shop", "/a b/it's \"x\"", "C:\\work\\shop", "/perch\u{e9}/perche\u{301}", "/\u{5e97}"] {
+        for good in [
+            "/home/me/shop",
+            "/a b/it's \"x\"",
+            "C:\\work\\shop",
+            "/perch\u{e9}/perche\u{301}",
+            "/\u{5e97}",
+            "/\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+            "/\u{2764}\u{fe0f}",
+        ] {
             assert!(plain(good), "{good:?}");
         }
-        for bad in ["/a\nb", "/a\tb", "/a\u{1b}[2J", "/a\u{85}b", "/a\u{2028}b", "/a\u{202e}b", "/a\u{200b}b", "/a\u{e0041}b"] {
+        for bad in [
+            "/a\nb",
+            "/a\tb",
+            "/a\u{1b}[2J",
+            "/a\u{85}b",
+            "/a\u{2028}b",
+            "/a\u{202e}b",
+            "/a\u{200b}b",
+            "/a\u{e0041}b",
+            "/a\u{a0}b",
+            "/a\u{ad}b",
+            "/a\u{2066}b",
+            "/a\u{feff}b",
+            "/a\u{3164}b",
+            "/a\u{fe01}b",
+            "/a\u{f8ff}b",
+        ] {
             assert!(!plain(bad), "{bad:?}");
         }
     }
