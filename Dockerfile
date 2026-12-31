@@ -92,7 +92,7 @@ CMD ["sh", "demo-entry.sh"]
 
 # nginx behind a proxy that already ends TLS (docker build --target proxy; deploy/behind-proxy.yml):
 # its configuration is in the image, so a deploy carries it and the server needs no checkout.
-FROM nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11 AS proxy
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 AS proxy
 COPY deploy/nginx/behind-proxy.conf /etc/nginx/inkledger/inkledger.conf
 COPY deploy/nginx/behind-proxy-canary.conf /etc/nginx/inkledger/canary.conf
 COPY deploy/nginx/upstream.conf /etc/nginx/inkledger/upstream.conf
