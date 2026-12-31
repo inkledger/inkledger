@@ -4,6 +4,8 @@ All notable changes. The version is `package.json`'s; the native apps take it fr
 
 ## Unreleased
 
+## 0.3.7 — 2026-12-31
+
 Your own coding agent reads the server's repositories, plans are kept per author, and inkledger no longer runs
 analyses of its own.
 
@@ -60,6 +62,9 @@ analyses of its own.
 ### Fixed
 - Notes › Work: with scrollbars always shown, the table's are in view and in reach again.
 - Server: it stays up when Postgres restarts, instead of ending and starting again.
+- Coding agents: while the database is down, an agent is told in plain words what was and wasn't done, and whether to
+  try again. An unexpected error no longer carries the text of a database query.
+- Account: your real role shows, or that you have none, instead of always "Member".
 
 ## 0.3.6 — 2026-12-29
 
