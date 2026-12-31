@@ -471,6 +471,8 @@ export const server = {
     noTimerScope: "This agent key can't track or log your time: in the inkledger app, open Settings › Agent access › Link again, and allow tracking time on your issues.",
     badBody: "The request body must be a JSON object.",
     readFailed: "Its tracker couldn't be read now.",
+    databaseGone: "The inkledger database isn't answering, so nothing was read or written: try again in a minute.",
+    databaseGoneWriting: "The inkledger database stopped answering while this was being written, so it may have been saved: check before asking again.",
   },
   mails: {
     notFound: "Mail not found",

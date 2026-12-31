@@ -272,6 +272,25 @@ export async function migrateDb(): Promise<void> {
 export const uniqueViolation = (error: unknown) =>
   (error as { code?: string }).code === "23505" || (error as { cause?: { code?: string } }).cause?.code === "23505";
 
+/** What pg says of a connection that went without a code of its own (Postgres stopped under a query, or under a transaction). */
+const CONNECTION_LOST = /^(Connection terminated|Client has encountered a connection error)/;
+/** Postgres stopping, crashed or still starting (57P01-57P03), a connection of its own that failed (08xxx), or nobody at its address. */
+const DB_GONE_CODES = /^(57P0[123]|08\w{3}|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE)$/;
+
+/**
+ * Whether it failed because the database doesn't answer, not because of what was asked of it. Another
+ * service out of reach has the same socket codes: under fetch's TypeError, never the database's.
+ */
+export function databaseGone(error: unknown): boolean {
+  let e = error;
+  for (let i = 0; i < 6 && e instanceof Error && !(e instanceof TypeError); i++) {
+    const { code } = e as { code?: unknown };
+    if ((typeof code === "string" && DB_GONE_CODES.test(code)) || CONNECTION_LOST.test(e.message)) return true;
+    e = e.cause;
+  }
+  return false;
+}
+
 export function getDb(): Db {
   if (!instance) throw new Error("Database not initialized: await initDb() at startup");
   return instance;

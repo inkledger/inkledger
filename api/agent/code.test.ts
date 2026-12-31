@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import { fetch as realFetch } from "undici";
 import type { CodeReply, CodeSources } from "@contracts/code";
+import { t } from "@contracts/i18n";
 import type { CodeTools } from "../code/runner/app";
 import { gitIn, HOST_KEY } from "../code/runner/gitSim";
 
@@ -22,7 +23,7 @@ afterAll(() => {
 vi.stubGlobal("fetch", (url: string, init?: Parameters<typeof realFetch>[1]) => (url.startsWith("http://127.0.0.1:") ? realFetch(url, init) : Promise.reject(new Error("only this test's servers"))));
 vi.spyOn(console, "warn").mockImplementation(() => undefined);
 
-const { q, resetDbForTests } = await import("../queries/connection");
+const { getDb, q, resetDbForTests } = await import("../queries/connection");
 const app = (await import("../boot")).default;
 const { newAgentKey, agentKeyHash } = await import("./keys");
 const { useRunnerForTests, runnerClientFor } = await import("../code/runner/client");
@@ -154,6 +155,17 @@ describe("the code an agent reads", { timeout: 60_000 }, () => {
     expect((await post("read", { ...HOLDS, tool: "glob", args: { pattern: "**" } }, "ikl_none")).status).toBe(401);
     expect(await post("leave", { ticket: "x".repeat(32) })).toEqual({ status: 200, body: { ok: true } });
     expect((await app.request("/api/agent/v1/code/call", { method: "POST" })).status).toBe(404);
+  });
+
+  it("the database not answering is said so, from the key's look-up on, then it reads again", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const down = vi.spyOn(getDb(), "select").mockImplementation(() => {
+      throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
+    });
+    expect(await post("read", { ...HOLDS, tool: "read", args: { file_path: "/inkledger/web/src/app.ts" } })).toEqual({ status: 503, body: { error: t("server.agent.databaseGone") } });
+    down.mockRestore();
+    log.mockRestore();
+    expect((await done("read", { file_path: "/inkledger/web/src/app.ts" })).text).toContain("export const app");
   });
 
   it("whoever goes away stops what only they waited for", async () => {

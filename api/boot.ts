@@ -17,7 +17,7 @@ import { registerAttachmentRoutes, UPLOAD_MAX_BYTES } from "./attachments";
 import { registerIdeaFileRoutes } from "./ideaFiles";
 import { registerChatFileRoutes } from "./chat/files";
 import { registerAgentFileRoutes } from "./agent/files";
-import { AGENT_ATTACHMENT_PATH } from "./agent/http";
+import { AGENT_ATTACHMENT_PATH, AGENT_BASE, refused } from "./agent/http";
 import { CHAT_FILE_MAX_BYTES } from "@contracts/chat";
 import { IDEA_FILE_MAX_BYTES } from "@contracts/ideaFiles";
 import { registerDownloadRoutes } from "./downloads";
@@ -214,6 +214,8 @@ app.use("/api/*", async (c, next) => {
 });
 
 app.onError((err, c) => {
+  // An agent's call that failed before its handler, looking its key up: nothing was done yet.
+  if (c.req.path.startsWith(`${AGENT_BASE}/`)) return refused(c, err);
   console.error(err);
   return c.json({ error: "Internal Server Error" }, 500);
 });

@@ -12,6 +12,7 @@ import { t } from "@contracts/i18n";
 import { appRouter } from "../router";
 import { ProviderError } from "../providers/core/errors";
 import { providerTrpcError } from "../providers/trpc";
+import { databaseGone } from "../queries/connection";
 import { limiters } from "../ops/rateLimits";
 import type { AuditRequest } from "../lib/audit";
 import { agentKeyUser, type AgentScope } from "./keys";
@@ -34,10 +35,21 @@ function issuesText(cause: unknown): string | null {
     .join("; ");
 }
 
-/** The error a procedure ended with, as an HTTP answer in the user's words. */
-export function refused(c: C, e: unknown): Response {
+/**
+ * The error a call ended with, as an HTTP answer in the user's words. The database not answering is said as
+ * such; `writing`: something may be written by then, so it isn't said to be safe to ask again. A fault nobody
+ * put in words keeps its details (a query, its values) in the server's log.
+ */
+export function refused(c: C, e: unknown, writing = false): Response {
+  if (databaseGone(e)) {
+    console.error(e);
+    return c.json({ error: t(writing ? "server.agent.databaseGoneWriting" : "server.agent.databaseGone") }, 503, noStore);
+  }
   const err = e instanceof ProviderError ? providerTrpcError(e) : e;
-  if (!(err instanceof TRPCError)) throw e;
+  if (!(err instanceof TRPCError) || (err.code === "INTERNAL_SERVER_ERROR" && err.cause !== undefined && err.message === err.cause.message)) {
+    console.error(e);
+    return c.json({ error: t("server.internal.error") }, 500, noStore);
+  }
   const message = (err.code === "BAD_REQUEST" && issuesText(err.cause)) || err.message;
   return c.json({ error: message }, getHTTPStatusCodeFromError(err) as 400, noStore);
 }
@@ -79,7 +91,7 @@ export async function asOwner(c: C, a: AgentScope | Run, b?: Run, o: { bucket?: 
   try {
     return await fn(who.user, who.keyId, who.scopes);
   } catch (e) {
-    return refused(c, e);
+    return refused(c, e, need !== null && need !== "read");
   }
 }
 
