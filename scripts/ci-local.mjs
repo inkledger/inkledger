@@ -270,14 +270,16 @@ async function main() {
   execFileSync("git", ["worktree", "add", "--detach", work, sha], { cwd: REPO, stdio: "ignore" });
   try {
     if (!(await job("setup", [["pnpm", ["install", "--frozen-lockfile"]]]))) return false;
-    // check and audit, as CI runs them side by side.
-    const [check] = await Promise.all([
+    // check and audit, as CI runs them side by side. The lint, one thread for most of check's time, runs beside the rest of it.
+    const passed = await Promise.all([
       // migrate-race: several processes migrating one real Postgres at once, on the test-db (`pnpm test:db`): required here.
       // Type-aware lint over the whole repo needs more than node's default ~4 GB heap, as on the runner (ci.yml).
-      job("check", [["pnpm", ["lint"], { env: { NODE_OPTIONS: "--max-old-space-size=8192" } }], ["pnpm", ["check"]], ["pnpm", ["test"]], ["node", ["scripts/migrate-race.mjs", "--require"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
+      job("lint", [["pnpm", ["lint"], { env: { NODE_OPTIONS: "--max-old-space-size=8192" } }]]),
+      job("check", [["pnpm", ["check"]], ["pnpm", ["test"]], ["node", ["scripts/migrate-race.mjs", "--require"]], ["pnpm", ["build"]], ["pnpm", ["test:smoke"]]]),
       job("audit", [["pnpm", ["audit", "--prod", "--audit-level=high"]]]),
     ]);
-    if (!check) return false;
+    // (A failed audit is told at the end, as before.)
+    if (!passed[0] || !passed[1]) return false;
     // The browser tests: every file, in shards side by side, one file at a time in each (as each CI machine runs them).
     const e2eEnv = {
       // As on GitHub: CI=true (the visual sweep runs its CI matrix, SWEEP=full the whole one).

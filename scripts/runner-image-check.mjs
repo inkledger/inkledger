@@ -87,7 +87,9 @@ try {
   const deploy = keypair();
   const other = keypair();
   docker("run", "-d", "--name", n.git, "--network", n.net, "-e", `DEPLOY_PUB=${deploy.pub}`, "alpine:3", "sh", "-c", GIT_HOST);
-  docker("run", "-d", "--name", n.runner, "--network", n.net, "-p", "127.0.0.1::47830", "-e", `AI_RUNNER_TOKEN=${TOKEN}`, image);
+  // No room kept free: the check is of the image, not of this machine's disk (the default keeps 10 GB, and a
+  // build machine may have less left). What happens under it: api/code/runner/library.test.ts.
+  docker("run", "-d", "--name", n.runner, "--network", n.net, "-p", "127.0.0.1::47830", "-e", `AI_RUNNER_TOKEN=${TOKEN}`, "-e", "AI_REPOS_RESERVE_GB=0", image);
   const port = docker("port", n.runner, "47830").split("\n")[0].split(":").pop();
   const base = `http://127.0.0.1:${port}`;
   const auth = { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
