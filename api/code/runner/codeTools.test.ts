@@ -222,6 +222,17 @@ describe("history", { timeout: 60_000 }, () => {
     expect(body(await run("shortlog -sn", [shop, lib]))).toBe("     2\tAda Byron\n     2\tada\n     1\tBob\n     1\tCORP\\bob");
   });
 
+  it("a | in --grep without -E is an ordinary character, and said to be", async () => {
+    const note = "without -E a | in --grep is an ordinary character";
+    expect(await run("log --grep=node|nowhere --oneline")).toContain(note);
+    for (const line of ["log -E --grep=node|nowhere --oneline", "log --grep='node\\|nowhere' --oneline"]) {
+      const text = await run(line);
+      expect(text).not.toContain(note);
+      expect(text).not.toContain("Nothing found");
+    }
+    for (const line of ["log -F --grep='a|b'", "log --grep=node"]) expect(await run(line)).not.toContain(note);
+  });
+
   it("a name stays as it is, an address never leaves: in heads, messages, trailers; a file's own lines do", async () => {
     const text = await run(`show ${at.one} --stat`);
     expect(text).toContain("Author: Ada Byron\n");

@@ -437,6 +437,8 @@ async function about(r: Run, a: GitAsk, { revs, paths }: Pick<Asked, "revs" | "p
   }
   // Said every time, never only when one was left out: that would tell which addresses there are.
   if (a.greps.length > 0) notes.push(() => "email addresses in commit messages are never shown, so not searched either: --author finds a person by theirs");
+  // git's basic syntax: a bare | is looked for as it is, and what one of the two texts finds is missed.
+  if (a.patterns.syntax === "basic" && a.greps.some((g) => /(?:^|[^\\])(?:\\\\)*\|/.test(g))) notes.push(() => "without -E a | in --grep is an ordinary character, as in git: add -E for commits with either text");
   if (a.everyBranch) notes.push(() => `one branch of each repository is kept here, ${r.place.at.branch} of this one: what is only on another isn't in this answer`);
   for (const p of paths) if (p !== "" && r.place.denied(p.split("/"))) notes.push((at) => `${at(p)}: its contents are never read here, by the rules code_sources shows: only which commits touched it`);
   const subs = paths.flatMap((p) => submoduleAt(r.missing, p) ?? []);

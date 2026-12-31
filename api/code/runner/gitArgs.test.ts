@@ -17,12 +17,17 @@ describe("a git command, read word by word", () => {
     ['log --grep="a \\"b\\" \\\\ | c"', ["log", '--grep=a "b" \\ | c']],
     ["log -S''  -- 'a file.ts'", ["log", "-S", "--", "a file.ts"]],
     ["log --author='CORP\\ada'", ["log", "--author=CORP\\ada"]],
+    // A | in the text of an option, with no quotes: no shell reads this line, so it isn't a pipe.
+    ["log -E --grep=fix(es)?|bug --format=%h|%ad|%s -5", ["log", "-E", "--grep=fix(es)?|bug", "--format=%h|%ad|%s", "-5"]],
+    ["log --grep one|two -Ga|b", ["log", "--grep", "one|two", "-Ga|b"]],
+    ["log --grep=sort\\|head", ["log", "--grep=sort\\|head"]],
+    ["log --grep=headers|category", ["log", "--grep=headers|category"]],
   ])("%s", (line, words) => {
     expect(wordsOf(line)).toEqual({ ok: true, words });
     expect(wordsOf(lineOf(words))).toEqual({ ok: true, words });
   });
 
-  it.each(["log | head", "log; rm -rf x", "log && ls", "log > out", "log < in", "show $(cat x)", "show `x`", "log &", "log\nshow"])("never a second command: %s", (line) => {
+  it.each(["log --format=%h|head -5", "log --grep=fix|wc", "log --grep=a|sort|uniq -c", "log --grep=fix| head", "log --grep=fix |head", "log --grep=a||b", "log --oneline|more", "log a|b", "log | head", "log; rm -rf x", "log && ls", "log > out", "log < in", "show $(cat x)", "show `x`", "log &", "log\nshow"])("never a second command: %s", (line) => {
     expect(wordsOf(line)).toMatchObject({ ok: false, error: expect.stringContaining("one git command per call") });
   });
 

@@ -3,6 +3,14 @@
 // here, outside quotes. Pure: the server and the runner both load it.
 const SHELL = /[|;&<>`\n]|\$\(/;
 
+/** Options whose next word is a text to look for: a path in it is not one of the command's. */
+const TEXT_NEXT = new Set(["-S", "-G", "--grep", "--author", "--format", "--pretty"]);
+/** What a line is piped into: before one of these a | is a pipe, wherever it is written. */
+const PIPED = /^(?:head|tail|wc|sort|uniq|[ef]?grep|rg|cut|awk|sed|xargs|cat|tr|less|more|nl|tee|column|perl|python3?|jq|git|sh|bash)(?![^\s|])/;
+/** A | within an option's text (--grep=one|two, --format=%h|%s): nothing here is a shell, so it can only be that text's. */
+const inText = (word: string | null, before: string | undefined, rest: string): boolean =>
+  word !== null && (/^(?:--[a-z-]+=|-[SG])./.test(word) || (before !== undefined && TEXT_NEXT.has(before))) && !word.endsWith("|") && /^[^\s|&;]/.test(rest) && (word.endsWith("\\") || !PIPED.test(rest));
+
 export type Words = { ok: true; words: string[] } | { ok: false; error: string };
 
 export const ONE_COMMAND = "one git command per call, with no pipe, redirection or second command: filter with git's own options, and put quotes around a text that holds | ; & < > or `";
@@ -32,8 +40,8 @@ export function wordsOf(command: string): Words {
       word = null;
       bare += " ";
     } else {
+      bare += ch === "|" && inText(word, words.at(-1), command.slice(i + 1)) ? " " : ch;
       word = (word ?? "") + ch;
-      bare += ch;
     }
   }
   if (word !== null) words.push(word);
@@ -43,8 +51,6 @@ export function wordsOf(command: string): Words {
 /** Words as one line that splits into the same ones. */
 export const lineOf = (words: readonly string[]): string => words.map((w) => (/^[\w./:=~^,@%+-]+$/.test(w) ? w : w.includes("'") ? `"${w.replace(/["\\]/g, "\\$&")}"` : `'${w}'`)).join(" ");
 
-/** Options whose next word is a text to look for: a path in it is not one of the command's. */
-const TEXT_NEXT = new Set(["-S", "-G", "--grep", "--author", "--format", "--pretty"]);
 /** Each word that may name a file, changed by `change`; options and the texts to look for stay as they are. */
 export function pathsChanged(words: readonly string[], change: (word: string) => string): string[] {
   let after = false;

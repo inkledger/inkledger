@@ -95,14 +95,16 @@ stay the original ones. Every object of the archive is checked before it is used
 - The volume is never backed up: the copies come back from the git hosts.
 
 ## Reading
-Five MCP tools, read only: `code_sources`, `code_glob`, `code_grep`, `code_read` (up to 10 files),
+Five MCP tools, read only: `code_sources`, `code_glob`, `code_grep`, `code_read` (up to 10 files: said to be
+for those known to be needed, or agents open several to find the one that matters, and it costs more),
 `code_git` (`log`, `show`, `diff`, `blame`, `shortlog`, `rev-list --count`). Paths are `/inkledger/<repository>/…`; without
 one a search covers every repository.
 
 - **Why MCP tools and not a command.** A shell command on server folders that don't exist on the
   computer breaks on `cd`, loops and `xargs`. The tools mirror the agent's own. The shell stays on the
   user's computer and the server runs no shell.
-- A git command is split on spaces and quotes only, read option by option, and rebuilt. No pipes.
+- A git command is split on spaces and quotes only, read option by option, and rebuilt. No pipes: a
+  `|` written inside an option's text (`--grep=a|b`) is that text's, unless a program such as `head` follows it.
 - **An answer counts.** On a checkout a pipe counts what a command lists; here nothing does, and a list read
   only to be counted is most of what a question costs. So a long answer says how many there are in all, of which kinds and in
   which folders, whatever part of it was asked (`api/code/runner/totals.ts`), and git counts commits by author,
