@@ -44,6 +44,8 @@ export async function publicUser(found: User) {
     displayName: u.displayName,
     avatarUrl: u.avatarUrl,
     role: roleOf(u),
+    /** The roles held on the whole server, by name (none is said as none: what is opened to "Member" isn't open to them) */
+    roles: [...(u.access.role ? [u.access.role] : []), ...u.access.extra].map(({ key, name, system }) => ({ key, name, system })),
     permissions: permissionsOf(u),
     /** Held only within teams (a lead's viewTeamTime): the page narrows to them */
     scopedPermissions: scopedPermissionsOf(u),

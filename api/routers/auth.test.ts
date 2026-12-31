@@ -93,6 +93,23 @@ describe("auth: sessions, cookies, login hardening", () => {
     }
   });
 
+  it("says the roles held on the whole server: the one given, others added, or none", async () => {
+    const u = await account("rolly");
+    const roles = async () => (await appRouter.createCaller(await session({ username: "rolly" })).auth.me())?.roles;
+    expect(await roles()).toEqual([]);
+    const made = async (key: string) => ((await q("INSERT INTO roles (key, name, permissions, system, created_at) VALUES (?, ?, '[]', 0, 1) RETURNING id", key, `The ${key}`))[0] as { id: number }).id;
+    const [analyst, helper, lead] = [await made("analyst"), await made("helper"), await made("squad-lead")];
+    await q("UPDATE users SET role_id = ? WHERE id = ?", analyst, u.id);
+    await q("INSERT INTO role_assignments (user_id, role_id, team_id) VALUES (?, ?, NULL)", u.id, helper);
+    // Held within a team only: not a role of the whole server.
+    const [team] = await q("INSERT INTO teams (name, created_at) VALUES ('Squad', 1) RETURNING id");
+    await q("INSERT INTO role_assignments (user_id, role_id, team_id) VALUES (?, ?, ?)", u.id, lead, team.id);
+    expect(await roles()).toEqual([
+      { key: "analyst", name: "The analyst", system: false },
+      { key: "helper", name: "The helper", system: false },
+    ]);
+  });
+
   it("an account without a password (not activated yet) can't sign in with one", async () => {
     await account("legacy", { passwordHash: null });
     await expect(login(anon(), { username: "legacy" })).rejects.toMatchObject({ code: "UNAUTHORIZED" });

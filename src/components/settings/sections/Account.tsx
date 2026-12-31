@@ -26,6 +26,7 @@ import { ChangePasswordForm } from "@/components/auth/ChangePasswordForm";
 import { surface, surfaceFace } from "@/components/app/surface";
 import { useDirtyClose } from "@/components/app/DirtyClose";
 import { RenameForm } from "@/components/settings/RenameForm";
+import { roleLabel } from "@/components/settings/roleLabel";
 import { forgetAccountData } from "@/lib/accountData";
 
 export function AccountSection() {
@@ -92,7 +93,7 @@ export function AccountSection() {
               {user?.username ?? "—"} ·{" "}
               {user?.role === "admin"
                 ? t("settings.users.admin")
-                : t("settings.users.member")}
+                : user?.roles.map(roleLabel).join(", ") || t("settings.users.noRole")}
             </p>
           </div>
         </div>
