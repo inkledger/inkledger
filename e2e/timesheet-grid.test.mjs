@@ -125,3 +125,40 @@ test("the month on a phone: one calendar, one Tab stop, arrows by day and week, 
     assert.equal(back.index, landed.index - 7, "a week up, inside November's calendar");
   });
 });
+
+test("the month on a phone: a day's hours stay inside its cell", { timeout: 300_000 }, async () => {
+  // "5h 30m" ran over the next day's cell, "10h 45m" further: seen only once a day had that long a text.
+  const today = new Date(2026, 9, 14, 12);
+  const seed = async db => {
+    for (const [day, seconds] of [[12, 19_800], [13, 38_700], [14, 86_100]]) {
+      await db.q("INSERT INTO worklogs (user_id, connection_id, issue_key, jira_worklog_id, time_spent_seconds, started, comment, synced_at) VALUES (1, 1, 'DEMO-101', ?, ?, ?, '', 1)", `month-${day}`, seconds, new Date(2026, 9, day, 0, 5).getTime());
+    }
+  };
+  await withApp({ viewport: { width: 390, height: 844 }, seed }, async ({ page, base }) => {
+    await page.clock.install({ time: today });
+    for (const density of ["comfortable", "compact"]) {
+      await page.goto(base + "/timesheet?view=month");
+      await page.evaluate(d => localStorage.setItem("ikl-density", d), density);
+      for (const width of [320, 360, 390, 430]) {
+        await page.setViewportSize({ width, height: 844 });
+        await page.reload();
+        const grid = page.getByRole("grid", { name: "Days of the month" });
+        await grid.getByRole("gridcell", { name: /23 h 55 min/ }).waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const out = await grid.evaluate(root =>
+          [...root.querySelectorAll("[role=gridcell]")].flatMap(cell => {
+            const box = cell.getBoundingClientRect();
+            return [...cell.querySelectorAll("span")]
+              .filter(span => span.childElementCount === 0 && span.textContent && span.getClientRects().length > 0)
+              .flatMap(span => {
+                const range = document.createRange();
+                range.selectNodeContents(span);
+                return [...range.getClientRects()].filter(r => r.left < box.left || r.right > box.right || r.bottom > box.bottom).map(r => `${span.textContent}: ${Math.round(r.right - box.right)} px`);
+              });
+          })
+        );
+        assert.deepEqual(out, [], `${density}, ${width} px`);
+      }
+    }
+  });
+});

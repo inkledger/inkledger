@@ -115,8 +115,8 @@ export function MonthView({
             >
               <span className={cn("text-caption tabular", isToday ? "font-semibold" : "text-muted-foreground")}>{c.date.getDate()}</span>
               <span className="grid gap-1">
-                {/* Narrow: the short hours; wide: the full ones. */}
-                <span className={cn("whitespace-nowrap text-2xs font-semibold tabular @m:hidden", total === 0 && "font-normal text-muted-foreground")}>
+                {/* Narrow: the short hours, the minutes under them where one line is too short; wide: the full ones. */}
+                <span className={cn("text-2xs font-semibold tabular @m:hidden", total === 0 && "font-normal text-muted-foreground")}>
                   {total > 0 ? formatSeconds(total, { days: false }) : ""}
                 </span>
                 <span className={cn("hidden text-body-sm font-semibold tabular @m:inline", total === 0 && "font-normal text-muted-foreground")}>
