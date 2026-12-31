@@ -4,7 +4,7 @@
 // widget, in its looks, with its geometry. Times are minutes ago, few of them: they have to be today.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atRest, inLook, mockNative, settled, withApp } from "./harness.mjs";
+import { atRest, inLook, mockNative, nearMidnight, settled, withApp } from "./harness.mjs";
 import { still } from "./visual-sweep.mjs";
 import { scanGeometry } from "./geometry.mjs";
 
@@ -16,6 +16,8 @@ const clock = ms => {
   return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 };
 const TITLE = "Start the timer on DEMO-103?";
+/** Just after midnight those minutes are yesterday's, which the card never proposes (agentWriteAnswer.ts). */
+const TODAY = { skip: nearMidnight(2 * MIN, 13 * MIN) };
 
 /** DEMO-102 running since `since`, and the start asked on DEMO-103 from `from`. */
 const seed = (since, from) => async db => {
@@ -40,7 +42,7 @@ const seed = (since, from) => async db => {
 const timersOf = async db =>
   Object.fromEntries((await db.q("SELECT issue_key, state, started_at, paused_at, accumulated_seconds FROM timers WHERE user_id = 1")).map(t => [t.issue_key, { state: t.state, startedAt: Number(t.started_at), pausedAt: Number(t.paused_at), seconds: t.accumulated_seconds }]));
 
-test("Switch ends the running timer at the time proposed and starts the new one there", () => {
+test("Switch ends the running timer at the time proposed and starts the new one there", TODAY, () => {
   const since = ago(12);
   const from = ago(6);
   return withApp({ viewport: { width: 1280, height: 900 }, env: { PROVIDERS_READ_ONLY: "1" }, seed: seed(since, from) }, async ({ page, base, db }) => {
@@ -56,7 +58,7 @@ test("Switch ends the running timer at the time proposed and starts the new one 
   });
 });
 
-test("a time proposed too early leaves the field empty, saying why; one typed too early stops Switch, never Parallel, which starts now", () => {
+test("a time proposed too early leaves the field empty, saying why; one typed too early stops Switch, never Parallel, which starts now", TODAY, () => {
   const since = ago(6);
   const from = ago(12);
   return withApp({ viewport: { width: 1280, height: 900 }, env: { PROVIDERS_READ_ONLY: "1" }, seed: seed(since, from) }, async ({ page, base, db }) => {
@@ -85,7 +87,7 @@ test("a time proposed too early leaves the field empty, saying why; one typed to
   });
 });
 
-test("the card fits the floating widget in every look, with its time and with a time refused", () =>
+test("the card fits the floating widget in every look, with its time and with a time refused", TODAY, () =>
   withApp({ viewport: { width: 340, height: 440 }, env: { PROVIDERS_READ_ONLY: "1" }, seed: seed(ago(6), ago(12)) }, async ({ page, context, base }) => {
     await mockNative(context, { native_info: { version: "0.3.0", platform: "macos", desktop: true, autostart: false, shortcuts: [] } });
     await page.emulateMedia({ reducedMotion: "reduce" });
